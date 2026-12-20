@@ -10,7 +10,7 @@ from Rattle.transition.crate.given use
     committees-impl-Step-a-find_ptcs-given, committees-impl-Step-a-select-given,
     deposits-impl-Step-a-process_pending_deposits-given,
     epoch-impl-Step-a-process_builder_pending_payments-given, exits-impl-Step-a-cancel_payments-given,
-    genesis-genesis_state-given, justification-impl-Step-a-process_justification_and_finalization-given,
+    genesis-genesis_state-given, justification-impl-Step-a-justify-given,
     math-square_root-given, registrations-impl-Step-a-builder_registration-given,
     registrations-impl-Step-a-validator_registration-given,
     registry-impl-Step-a-process_effective_balance_updates-given,
@@ -19,11 +19,11 @@ from Rattle.transition.crate.given use
     rewards-impl-Step-a-attesters_of-given, rewards-impl-Step-a-balance_of-given,
     rewards-impl-Step-a-component_deltas-given, rewards-impl-Step-a-flag_deltas-given,
     rewards-impl-Step-a-inactivity_deltas-given, rewards-impl-Step-a-inclusion_deltas-given,
-    rewards-impl-Step-a-leak_deltas-given, rewards-impl-Step-a-participating_balance-given,
-    rewards-impl-Step-a-process_inactivity_updates-given,
-    rewards-impl-Step-a-process_rewards_and_penalties-given, shared-impl-Shared-find_committees-given,
+    rewards-impl-Step-a-brief-given, rewards-impl-Step-a-leak_deltas-given, rewards-impl-Step-a-participating_balance-given,
+    rewards-impl-Step-a-update_inactivity-given,
+    rewards-impl-Step-a-reward-given, shared-impl-Shared-find_committees-given,
     shared-impl-Shared-place-given, shared-impl-Shared-places-given, shuffle-impl-Shuffle-apply-given,
-    shuffle-impl-Shuffle-new-given, shuffle-impl-Shuffle-swap_pairs-given, signing-domain-given,
+    shuffle-impl-Shuffle-new-given, shuffle-impl-Shuffle-round_hashes-given, shuffle-impl-Shuffle-swap_pairs-given, signing-domain-given,
     signing-fork_digest-given, slashings-impl-Step-a-check_attester_slashing-given,
     slots-impl-Step-a-process_slots-given, step-impl-Step-a-active_indices-given,
     sync_committee-impl-Step-a-process_sync_aggregate-given, upgrade-impl-Step-a-upgrade_to_altair-given,
@@ -51,8 +51,8 @@ registrations-impl-Step-a-validator_registration = record {
   loop-i-measure = λ now. length now.registrations - now.i;
 }
 
-abbrev pub rewards-impl-Step-a-process_rewards_and_penalties {𝓁} : rewards-impl-Step-a-process_rewards_and_penalties-given {𝓁, _}
-rewards-impl-Step-a-process_rewards_and_penalties = record {
+abbrev pub rewards-impl-Step-a-reward {𝓁} : rewards-impl-Step-a-reward-given {𝓁, _}
+rewards-impl-Step-a-reward = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. now.count - now.i;
   loop-part = λ now. ⊤;
@@ -245,7 +245,12 @@ rewards-impl-Step-a-balance_of = record {
 abbrev pub rewards-impl-Step-a-participating_balance {𝓁} : rewards-impl-Step-a-participating_balance-given {𝓁, _}
 rewards-impl-Step-a-participating_balance = record {
   loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.validators - now.i;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub rewards-impl-Step-a-brief {𝓁} : rewards-impl-Step-a-brief-given {𝓁, _}
+rewards-impl-Step-a-brief = record {
+  loop-validator = λ now. ⊤;
 }
 
 abbrev pub rewards-impl-Step-a-inactivity_deltas {𝓁} : rewards-impl-Step-a-inactivity_deltas-given {𝓁, _}
@@ -278,8 +283,8 @@ rewards-impl-Step-a-component_deltas = record {
   loop-i-measure = λ now. now.count - now.i;
 }
 
-abbrev pub rewards-impl-Step-a-process_inactivity_updates {𝓁} : rewards-impl-Step-a-process_inactivity_updates-given {𝓁, _}
-rewards-impl-Step-a-process_inactivity_updates = record {
+abbrev pub rewards-impl-Step-a-update_inactivity {𝓁} : rewards-impl-Step-a-update_inactivity-given {𝓁, _}
+rewards-impl-Step-a-update_inactivity = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. now.count - now.i;
 }
@@ -335,8 +340,8 @@ step-impl-Step-a-active_indices = record {
   loop-i-measure = λ now. length now.validators - now.i;
 }
 
-abbrev pub justification-impl-Step-a-process_justification_and_finalization {𝓁} : justification-impl-Step-a-process_justification_and_finalization-given {𝓁, _}
-justification-impl-Step-a-process_justification_and_finalization = record {
+abbrev pub justification-impl-Step-a-justify {𝓁} : justification-impl-Step-a-justify-given {𝓁, _}
+justification-impl-Step-a-justify = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. now.i;
 }
@@ -363,6 +368,14 @@ abbrev pub shuffle-impl-Shuffle-swap_pairs {𝓁} : shuffle-impl-Shuffle-swap_pa
 shuffle-impl-Shuffle-swap_pairs = record {
   loop-low = λ now. now.high < length now.items.old;
   loop-low-measure = λ now. now.high - now.low;
+}
+
+abbrev pub shuffle-impl-Shuffle-round_hashes {𝓁} : shuffle-impl-Shuffle-round_hashes-given {𝓁, _}
+shuffle-impl-Shuffle-round_hashes = record {
+  loop-bucket = λ now. ⊤;
+  loop-bucket-measure = λ now. now.buckets - now.bucket;
+  loop-lane = λ now. ⊤;
+  loop-lane-measure = λ now. 8 - now.lane;
 }
 
 abbrev pub shuffle-impl-Shuffle-new {𝓁} : shuffle-impl-Shuffle-new-given {𝓁, _}

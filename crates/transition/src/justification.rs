@@ -2,13 +2,14 @@
 
 use crate::constants::{GENESIS_EPOCH, TIMELY_TARGET};
 use crate::math::{Outcome, add, multiply};
+use crate::rewards::Brief;
 use crate::step::Step;
 use types::{Checkpoint, Fork};
 
 impl<'a> Step<'a> {
     /// The balance that attested to the right targets in the previous epoch and
     /// in the current one.
-    fn target_balances(&mut self) -> Outcome<(u64, u64)> {
+    fn target_balances(&mut self, brief: &Brief) -> Outcome<(u64, u64)> {
         if !self.s.has(Fork::Altair) {
             let previous = self.attesters_of(self.previous_epoch())?;
             let current = self.attesters_of(self.current_epoch())?;
@@ -19,18 +20,24 @@ impl<'a> Step<'a> {
         }
         let flag = TIMELY_TARGET as u32;
         Ok((
-            self.participating_balance(flag, true)?,
-            self.participating_balance(flag, false)?,
+            self.participating_balance(brief, flag, true)?,
+            self.participating_balance(brief, flag, false)?,
         ))
     }
 
     pub fn process_justification_and_finalization(&mut self) -> Outcome {
+        let brief = self.brief();
+        self.justify(&brief)
+    }
+
+    /// As `process_justification_and_finalization`.
+    pub(crate) fn justify(&mut self, brief: &Brief) -> Outcome {
         // The first checkpoints have no real roots.
         if self.current_epoch() <= GENESIS_EPOCH + 1 {
             return Ok(());
         }
         let total = self.active().balance;
-        let (previous_balance, current_balance) = self.target_balances()?;
+        let (previous_balance, current_balance) = self.target_balances(brief)?;
         let previous = self.previous_epoch();
         let current = self.current_epoch();
         let old_previous = self.state.previous_justified_checkpoint;

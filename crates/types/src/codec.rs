@@ -36,6 +36,13 @@ pub trait Ssz: Sized {
     /// Brings remembered roots up to date, which makes `root` cheap.
     fn refresh(&mut self, _s: &Spec) {}
 
+    /// Adds the chunks of the tree whose top is the root, two to the power of its depth,
+    /// and gives that depth. `None` if the root is found in another way. Then nothing may
+    /// have been added.
+    fn tree_into(&self, _s: &Spec, _chunks: &mut Vec<Root>) -> Option<usize> {
+        None
+    }
+
     /// Puts a value that shares chunks into one.
     fn place(&self, _chunk: &mut Root, _at: usize) {}
 
@@ -397,6 +404,22 @@ impl Leaves {
         }
     }
 
+    /// As `Ssz::tree_into`, for the container with these fields.
+    pub fn tree_into(&self, chunks: &mut Vec<Root>) -> Option<usize> {
+        if self.is_progressive {
+            return None;
+        }
+        let depth = depth_for(self.roots.len() as u64);
+        let width = 1usize.checked_shl(depth as u32)?;
+        chunks.extend_from_slice(&self.roots);
+        let mut i = self.roots.len();
+        while i < width {
+            chunks.push(ZERO_ROOT);
+            i += 1;
+        }
+        Some(depth)
+    }
+
     /// The siblings on the way up from the field at a place.
     pub fn branch(&self, place: usize) -> Vec<Root> {
         if self.is_progressive {
@@ -509,6 +532,14 @@ macro_rules! container {
 
             fn root(&self, s: &$crate::spec::Spec) -> [u8; 32] {
                 self.leaves(s).root()
+            }
+
+            fn tree_into(
+                &self,
+                s: &$crate::spec::Spec,
+                chunks: &mut Vec<[u8; 32]>,
+            ) -> Option<usize> {
+                self.leaves(s).tree_into(chunks)
             }
 
             fn refresh(&mut self, s: &$crate::spec::Spec) {

@@ -27,6 +27,16 @@ FAULTS = [
     ("ssz_read", "bits.rs", "an overflow", [("before.len().checked_mul(8)", "Some(before.len() * 8)")]),
     ("hashes", "keccak.rs", "an index past the end", [("while i < block.len() && i < RATE {", "while i < block.len() {")]),
     ("hashes", "keccak.rs", "a loop without an end", [("        rest = &rest[RATE..];\n", "")]),
+    ("hashes", "wide.rs", "an underflow", [
+        ("x >> by | x << 32u32.wrapping_sub(by)", "x >> by | x << (32 - by)")]),
+    ("hashes", "wide.rs", "an index past the end", [
+        ("        while lane < 8 {\n            let block = &blocks[lane];", "        while lane <= 8 {\n            let block = &blocks[lane];")]),
+    ("ssz", "tree.rs", "an overflow", [
+        ("let left = parent.saturating_mul(2);", "let left = parent * 2;")]),
+    ("types", "lists.rs", "a shift by too much", [
+        ("width.checked_add(1usize.checked_shl(found as u32)?)?", "width.checked_add(1usize << found)?")]),
+    ("transition", "shuffle.rs", "a loop without an end", [
+        ("            bucket = bucket.saturating_add(8);\n", "")]),
     ("ssz", "proof.rs", "an index past the end", [("if index == 0 || branch.len() != depth_of(index) {", "if index == 0 {"),
         ("    while i < branch.len() {\n        node =", "    while i < depth_of(index) {\n        node =")]),
     ("ssz", "proof.rs", "an underflow", [("branch.len().checked_sub(depth_of(index))?", "branch.len() - depth_of(index)")]),

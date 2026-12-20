@@ -41,3 +41,39 @@ fn pairs_and_pieces_agree_with_the_whole() {
         assert_eq!(hasher.finish(), sha256(&data));
     }
 }
+
+#[test]
+fn levels_are_hashed_like_single_pairs() {
+    let mut nodes = Vec::new();
+    for i in 0..75u32 {
+        nodes.push(crate::sha256(&i.to_le_bytes()));
+    }
+    let spare = crate::sha256(b"spare");
+    for count in [0, 1, 2, 15, 16, 17, 32, 33, 75] {
+        let mut above = Vec::new();
+        crate::sha256_level(&nodes[..count], &spare, &mut above);
+        assert_eq!(above.len(), count.div_ceil(2));
+        for (i, parent) in above.iter().enumerate() {
+            let right = nodes[..count].get(2 * i + 1).unwrap_or(&spare);
+            assert_eq!(*parent, crate::sha256_pair(&nodes[2 * i], right));
+        }
+    }
+}
+
+#[test]
+fn blocks_are_hashed_like_short_messages() {
+    let mut blocks = [[0u8; 64]; 8];
+    let mut messages = Vec::new();
+    for (lane, block) in blocks.iter_mut().enumerate() {
+        let length = 6 * lane + 13;
+        let message: Vec<u8> = (0..length).map(|i| (31 * i + 7 * lane) as u8).collect();
+        block[..length].copy_from_slice(&message);
+        block[length] = 0x80;
+        block[56..].copy_from_slice(&(8 * length as u64).to_be_bytes());
+        messages.push(message);
+    }
+    let hashes = crate::sha256_blocks(&blocks);
+    for (hash, message) in hashes.iter().zip(&messages) {
+        assert_eq!(*hash, crate::sha256(message));
+    }
+}

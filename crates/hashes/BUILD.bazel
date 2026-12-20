@@ -3,6 +3,7 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 rattle_library(
     name = "hashes",
     root = "src/total.rt",
+    crate_features = ["simd"],
     visibility = ["//visibility:public"],
     deps = ["@rattle//library/std"],
 )

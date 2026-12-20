@@ -4,7 +4,8 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.hashes.crate.given use
     keccak-absorb-given, keccak-keccak256-given, keccak-permute-given, sha256-compress-given, sha256-compress_all-given,
     sha256-digest-given, sha256-impl-Hasher-finish-given, sha256-rounds-given, sha256-schedule-given,
-    sha256-sha256_pair-given
+    sha256-sha256_pair-given, wide-rounds-given, wide-schedule-given, wide-sha256_level-given,
+    wide-sha256_pairs-given, wide-digests-given, wide-sha256_blocks-given, wide-start-given
 from RattleGenerated.Prelude use length, ℕ, ⊤, ◌%◌, ◌-◌, ◌≡◌, ◌≤◌
 
 abbrev pub keccak-permute {𝓁} : keccak-permute-given {𝓁, _}
@@ -81,4 +82,62 @@ abbrev pub sha256-impl-Hasher-finish {𝓁} : sha256-impl-Hasher-finish-given {�
 sha256-impl-Hasher-finish = record {
   loop-tail = λ now. ⊤;
   loop-tail-measure = λ now. (120 - length now.tail % 64) % 64;
+}
+
+abbrev pub wide-schedule {𝓁} : wide-schedule-given {𝓁, _}
+wide-schedule = record {
+  loop-i = λ now. now.i ≤ 16;
+  loop-i-measure = λ now. 16 - now.i;
+  loop-i-2 = λ now. 16 ≤ now.i;
+  loop-i-2-measure = λ now. 64 - now.i;
+  loop-i-3 = λ now. ⊤;
+  loop-i-3-measure = λ now. 64 - now.i;
+}
+
+abbrev pub wide-rounds {𝓁} : wide-rounds-given {𝓁, _}
+wide-rounds = record {
+  loop-i = λ now. now.i % 8 ≡ 0;
+  loop-i-measure = λ now. 64 - now.i;
+  loop-i-2 = λ now. ⊤;
+  loop-i-2-measure = λ now. 8 - now.i;
+}
+
+abbrev pub wide-start {𝓁} : wide-start-given {𝓁, _}
+wide-start = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub wide-digests {𝓁} : wide-digests-given {𝓁, _}
+wide-digests = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 8 - now.i;
+  loop-lane = λ now. now.i ≤ 7;
+  loop-lane-measure = λ now. 8 - now.lane;
+}
+
+abbrev pub wide-sha256_pairs {𝓁} : wide-sha256_pairs-given {𝓁, _}
+wide-sha256_pairs = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 16 - now.i;
+  loop-pair = λ now. (now.side ≤ 1) × (now.at ≤ 28);
+  loop-pair-measure = λ now. 8 - now.pair;
+  loop-i-2 = λ now. ⊤;
+  loop-i-2-measure = λ now. 64 - now.i;
+}
+
+abbrev pub wide-sha256_blocks {𝓁} : wide-sha256_blocks-given {𝓁, _}
+wide-sha256_blocks = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 16 - now.i;
+  loop-lane = λ now. now.i ≤ 15;
+  loop-lane-measure = λ now. 8 - now.lane;
+}
+
+abbrev pub wide-sha256_level {𝓁} : wide-sha256_level-given {𝓁, _}
+wide-sha256_level = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+  loop-rest-2 = λ now. ⊤;
+  loop-rest-2-measure = λ now. length now.rest;
 }

@@ -173,7 +173,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 62 faults were put into the code, one at a time, and
+control, 67 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.
@@ -238,17 +238,18 @@ full as a block can be:
 
 | | Rattle, with proofs | Stable rustc 1.100 |
 |---|---|---|
-| A block, with all signatures and the state root | 229 ms | 136 ms |
-| The end of an epoch | 250 ms | 175 ms |
-| The state's root after that | 122 ms | 147 ms |
-| Once: the root of the whole state | 3.7 s | 4.5 s |
+| A block, with all signatures and the state root | 221 ms | 126 ms |
+| The end of an epoch | 151 ms | 123 ms |
+| The state's root after that | 42 ms | 72 ms |
+| Once: the root of the whole state | 1.5 s | 2.4 s |
 | Once: a block's 250,000 public keys | 21.4 s | 14.3 s |
 | Memory, at most | 0.9 GB | 1.1 GB |
 
 `tests/speed` measures this, and these are the best of three runs. The left column is from a
 2.25 GHz EPYC 7B12, and the right one from an Apple M1 Pro, so they don't compare the
-compilers. Cargo's build checks for integer overflows while it runs. The numbers say nothing
-about a full node, and weren't compared with other clients.
+compilers. Rattle's build hashes eight tree nodes at a time, with its vectors, which stable
+`rustc` doesn't have. Cargo's build checks for integer overflows while it runs. The numbers
+say nothing about a full node, and weren't compared with other clients.
 
 ## Design
 

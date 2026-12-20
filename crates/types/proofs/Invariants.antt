@@ -6,6 +6,7 @@ from Rattle.types.crate.given use
     codec-impl-Ssz-for-u64-place-given, codec-impl-Ssz-for-u64-read-given, codec-impl-Ssz-for-u64-write-given,
     codec-impl-Ssz-for-u8-N-root-given, codec-impl-Ssz-for-u8-place-given, codec-impl-Ssz-for-u8-read-given,
     codec-impl-Ssz-for-u8-write-given, compare-compare_items-given, lists-chunk-given, lists-impl-Tracked-T-C-changes-given,
+    codec-impl-Leaves-tree_into-given, lists-roots_of-given, lists-tops_of_trees-given,
     lists-items_root-given, lists-read_bodies-given, lists-read_fixed-given, lists-write_items-given,
     lists-zero_items-given, spec-impl-Fork-from_name-given, spec-impl-Spec-fork_at-given, spec-latest-given,
     spec-versions-given
@@ -54,8 +55,29 @@ abbrev pub lists-impl-Tracked-T-C-changes {𝓁} : ⦃the-string-String-read : s
 lists-impl-Tracked-T-C-changes _ = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. now.count - now.i;
+  loop-chunk = λ now. ⊤;
+  loop-chunk-measure = λ now. length now.chunk-iterator;
   loop-i-2 = λ now. ⊤;
   loop-i-2-measure = λ now. length now.self.stale - now.i;
+}
+
+abbrev pub lists-roots_of {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → lists-roots_of-given {𝓁, _} g
+lists-roots_of _ = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub lists-tops_of_trees {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → lists-tops_of_trees-given {𝓁, _} g
+lists-tops_of_trees _ = record {
+  loop-item = λ now. ⊤;
+  loop-height = λ now. ⊤;
+  loop-height-measure = λ now. now.depth - now.height;
+}
+
+abbrev pub codec-impl-Leaves-tree_into {𝓁} : codec-impl-Leaves-tree_into-given {𝓁, _}
+codec-impl-Leaves-tree_into = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.width - now.i;
 }
 
 abbrev pub compare-compare_items {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → compare-compare_items-given {𝓁, _} g

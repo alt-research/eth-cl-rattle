@@ -1,7 +1,7 @@
 // The swap-or-not shuffle, which picks proposers and committees.
 
 use crate::math::remainder;
-use hashes::{Hasher, low_word, sha256};
+use hashes::{Hasher, low_word, sha256, sha256_blocks};
 use types::Root;
 
 /// The order that a seed gives to some number of things.
@@ -72,20 +72,53 @@ impl Shuffle {
     pub fn apply(&self, items: &mut [u64]) {
         let pivots = &self.pivots[..];
         let last = (self.count as usize).saturating_sub(1);
+        let mut sources = Vec::new();
         let mut round = pivots.len();
         while round > 0 {
             round -= 1;
+            self.round_hashes(round, last / 256 + 1, &mut sources);
             let pivot = pivots[round] as usize;
             // Places that add up to the pivot.
-            self.swap_pairs(items, round, 0, pivot);
+            self.swap_pairs(items, &sources, round, 0, pivot);
             // Places that add up to the pivot and the count.
-            self.swap_pairs(items, round, pivot.saturating_add(1), last);
+            self.swap_pairs(items, &sources, round, pivot.saturating_add(1), last);
+        }
+    }
+
+    /// Puts the hashes of a round with each of the first buckets in a list, in order.
+    /// They are hashed eight at a time, so there can be a few more.
+    fn round_hashes(&self, round: usize, buckets: usize, hashes: &mut Vec<Root>) {
+        hashes.clear();
+        // The message of `round_hash` takes 37 bytes. With its padding it fills a block.
+        let mut block = [0u8; 64];
+        block[..32].copy_from_slice(&self.seed);
+        block[32] = round as u8;
+        block[37] = 0x80;
+        block[56..].copy_from_slice(&(37u64 * 8).to_be_bytes());
+        let mut blocks = [block; 8];
+        let mut bucket = 0usize;
+        while bucket < buckets {
+            let mut lane = 0;
+            while lane < 8 {
+                let number = bucket.wrapping_add(lane) as u32;
+                blocks[lane][33..37].copy_from_slice(&number.to_le_bytes());
+                lane += 1;
+            }
+            hashes.extend_from_slice(&sha256_blocks(&blocks));
+            bucket = bucket.saturating_add(8);
         }
     }
 
     /// Goes from both ends to the middle, and swaps where the higher place's
     /// bit says so.
-    fn swap_pairs(&self, items: &mut [u64], round: usize, first: usize, last: usize) {
+    fn swap_pairs(
+        &self,
+        items: &mut [u64],
+        sources: &[Root],
+        round: usize,
+        first: usize,
+        last: usize,
+    ) {
         if last >= items.len() {
             return;
         }
@@ -96,7 +129,10 @@ impl Shuffle {
         while low < high {
             if high / 256 != bucket {
                 bucket = high / 256;
-                source = round_hash(&self.seed, round, Some(bucket as u32));
+                source = match sources.get(bucket) {
+                    Some(source) => *source,
+                    None => round_hash(&self.seed, round, Some(bucket as u32)),
+                };
             }
             if bit_of(&source, high as u64) {
                 items.swap(low, high);
