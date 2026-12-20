@@ -65,7 +65,7 @@ grep -L 'root = "src/never_panics.rt"' bin/beacon/BUILD.bazel
 So the checks on a message from the network, the state transition, fork choice, light clients
 and the cryptography can't be stopped by an overflow, a bad index, a division by zero or an
 endless loop. If you break one of the checks behind that, the build names the line and stops:
-`tools/break_proofs.py` does it [71 times](docs/TESTS.md#broken-code).
+`tools/break_proofs.py` does it [75 times](docs/TESTS.md#broken-code).
 
 `proofs/` has what Rattle doesn't find by itself: the invariants of loops, the sizes by which
 recursion ends, and a few lemmas.
@@ -107,6 +107,10 @@ recursion ends, and a few lemmas.
   batch. Someone who can find a batch that cancels out, which takes about 2^128 tries,
   would get a wrong signature through.
 - If a batch is wrong, nothing says which signature it was.
+- When 512 or more public keys are decompressed at once, they are checked together to be in
+  the right group: 128 sums, each over a half of the keys that a hash of all of them picks.
+  Someone who can find keys that fit, which takes about 2^128 tries, would get a key from
+  outside the group through. A key that comes with a deposit is checked by itself.
 - `crates/table` finds keys by a hash that is no secret. Who could choose very many keys
   could make it slow, so only what costs something becomes a key: blocks, deposits and
   signed messages.

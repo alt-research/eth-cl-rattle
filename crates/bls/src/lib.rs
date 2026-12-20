@@ -1,5 +1,6 @@
 // BLS signatures over the curve BLS12-381.
 
+mod batch;
 mod constants;
 mod curve;
 mod field;

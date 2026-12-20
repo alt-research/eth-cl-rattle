@@ -72,3 +72,34 @@ fn keys_by_index() {
     assert_eq!(shared.key_at(5, &wrong), expected);
     assert_eq!(shared.key_at(5, &first).unwrap().to_bytes(), first);
 }
+
+#[test]
+fn many_keys_at_once() {
+    use crate::Shared;
+    use bls::{PublicKey, SecretKey};
+
+    let pubkey = |number: u16| {
+        let mut secret = [0; 32];
+        secret[30..].copy_from_slice(&number.to_be_bytes());
+        SecretKey::from_bytes(&secret)
+            .unwrap()
+            .public_key()
+            .to_bytes()
+    };
+    let mut pubkeys: Vec<_> = (1..=600).map(pubkey).collect();
+    // One twice, one that is no point of the curve, and one that was seen before.
+    pubkeys.push(pubkeys[3]);
+    pubkeys.push([0xff; 48]);
+    let mut shared = Shared::new();
+    assert!(shared.key(&pubkeys[7]).is_some());
+    shared.learn_keys(&pubkeys);
+    for (index, pubkey) in pubkeys.iter().enumerate() {
+        let expected = PublicKey::from_bytes(pubkey);
+        assert_eq!(expected.is_some(), index != 601);
+        assert_eq!(shared.key(pubkey), expected);
+        assert_eq!(shared.key_at(index, pubkey), expected);
+        assert_eq!(shared.known_key_at(index, pubkey), Some(expected));
+    }
+    assert_eq!(shared.known_key_at(0, &pubkeys[1]), None);
+    assert_eq!(shared.known_key_at(9999, &pubkeys[1]), None);
+}

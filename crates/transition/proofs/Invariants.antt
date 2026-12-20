@@ -23,7 +23,7 @@ from Rattle.transition.crate.given use
     rewards-impl-Step-a-brief-given, rewards-impl-Step-a-leak_deltas-given, rewards-impl-Step-a-participating_balance-given,
     rewards-impl-Step-a-update_inactivity-given,
     rewards-impl-Step-a-reward-given, shared-impl-Shared-find_committees-given,
-    shared-impl-Shared-place-given, shared-impl-Shared-places-given, shuffle-impl-Shuffle-apply-given,
+    shared-impl-Shared-learn_keys-given, shared-impl-Shared-place-given, shared-impl-Shared-places-given, shuffle-impl-Shuffle-apply-given,
     shuffle-impl-Shuffle-new-given, shuffle-impl-Shuffle-round_hashes-given, shuffle-impl-Shuffle-swap_pairs-given, signing-domain-given,
     signing-fork_digest-given, slashings-impl-Step-a-check_attester_slashing-given,
     slots-impl-Step-a-process_slots-given, step-impl-Step-a-active_indices-given,
@@ -408,4 +408,11 @@ abbrev pub signing-fork_digest {𝓁} : signing-fork_digest-given {𝓁, _}
 signing-fork_digest = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. 4 - now.i;
+}
+
+abbrev pub shared-impl-Shared-learn_keys {𝓁} : shared-impl-Shared-learn_keys-given {𝓁, _}
+shared-impl-Shared-learn_keys = record {
+  loop-pubkey = λ now. ⊤;
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.new - now.i;
 }

@@ -43,8 +43,15 @@ FAULTS = [
         ("        if let Some(kept) = self.key_sums.get_mut(place) {\n            *kept = Some(sum);\n        }",
          "        self.key_sums[place + 1] = Some(sum);")]),
     ("transition", "shared.rs", "an index past the end", [
-        ("            if let Some((known, key)) = self.keys.entries().get(place) {\n                if *known == *pubkey {\n                    return *key;\n                }\n            }",
-         "            let (known, key) = self.keys.entries()[place];\n            if known == *pubkey {\n                return key;\n            }")]),
+        ("        let (known, key) = self.keys.entries().get(place)?;", "        let (known, key) = &self.keys.entries()[place];")]),
+    ("transition", "shared.rs", "an index past the end", [
+        ("                self.keys.insert(new[i], *key);", "                self.keys.insert(new[i + 1], *key);")]),
+    ("bls", "batch.rs", "an index past the end", [
+        ("    while bucket < BUCKETS {\n        starts[bucket] = start;", "    while bucket <= BUCKETS {\n        starts[bucket] = start;")]),
+    ("bls", "batch.rs", "a loop without an end", [
+        ("            }\n        }\n        group += 1;\n", "            }\n        }\n")]),
+    ("bls", "batch.rs", "a slice past the end", [
+        ("blocks[lane][32..40].copy_from_slice(&number.to_be_bytes());", "blocks[lane][32..40 + round].copy_from_slice(&number.to_be_bytes());")]),
     ("transition", "attestations.rs", "a loop without an end", [
         ("                signed = signed.saturating_add(1);\n            }\n            i += 1;",
          "                signed = signed.saturating_add(1);\n            }")]),
