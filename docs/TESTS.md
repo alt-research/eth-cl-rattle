@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 6fc4095b3f45de231de881299e5f04d27049a3fbac459e9dca3fc8603e3521db
+# 3f06b18518b9a6ff994dd3b64dfe693e681dcbe055d56827b9925e04e2eb29cf
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# df837cfbc7b358c520cf164e42bb440fb28f4ad6cc9c55545ee993e4018be082
-# 3d6d3560bfd09cc08e36fd9f782178374a2a5669179b4f1f9a30041c30156483
-# 3c2d40445d6a8bb080f4aab3da95058d3583ca6c9a47e033cbf61e7cc536b4a3
+# dc766140f9511084e9c89206da4c07d149fdcb33f7e40dbd0f9a85a4e0975aa4
+# 9b6c8c835a8f9f4f04da8841a497c2d5258a146053c79ef6e217e5d49782e20a
+# 3e88cd6d2faa8d1d405d78815944735f2a9a11c2ac8031c6330600dc26a9fdb0
 ```
 
 ## The vectors
@@ -140,7 +140,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 62 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 67 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so has `beacon`. The build has to refuse
 each, and to name the place. Two more changes look alike but do no harm, since another check
@@ -148,12 +148,12 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 62 | 62 | 0 |
+| Faults | 67 | 67 | 0 |
 | Harmless | 2 | 0 | 2 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 64 changes: 62 refused, 2 accepted, 0 not as expected
+# 69 changes: 67 refused, 2 accepted, 0 not as expected
 ```
 
 The two harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -188,6 +188,39 @@ It was of more use before those proofs:
   has refused those since then, and the runner doesn't run them.
 - As a control, the check that an attestation's committee exists was taken out, and then
   the one that its slot isn't in the future. Fuzzing found both within seconds.
+
+## Against Lighthouse and Teku
+
+With a folder as its second argument, `tests/speed` writes its state, its block, and the
+states one slot before the end of the epoch and after it. Other clients' tools can run on
+these files, which shows whether they agree and how long they take:
+
+```sh
+mkdir compare && cd compare && ../bazel-bin/tests/speed/speed 1000000 .
+lcli="docker run --rm -v $PWD:/d sigp/lcli:v8.3.3 lcli"
+$lcli transition-blocks --pre-state-path /d/state.ssz --block-path /d/block.ssz \
+    --post-state-output-path /d/lh_post.ssz --runs 5 --exclude-cache-builds
+$lcli skip-slots --pre-state-path /d/before_epoch.ssz --slots 1 --runs 5 --output-path /d/lh_epoch.ssz
+$lcli state-root --state-path /d/state.ssz --runs 3
+docker run --rm -u 0 -v $PWD:/d consensys/teku:26.12.0 transition slots --network=mainnet \
+    --pre=/d/before_epoch.ssz --post=/d/teku_epoch.ssz 13168032
+../bazel-bin/bin/beacon/beacon diff after_epoch.ssz lh_epoch.ssz
+../bazel-bin/bin/beacon/beacon diff after_epoch.ssz teku_epoch.ssz
+../bazel-bin/bin/beacon/beacon state lh_post.ssz
+```
+
+For Lighthouse on one core, add `--cpuset-cpus 2 -e RAYON_NUM_THREADS=1` after `--rm`.
+
+**They agree.** With a million validators, Lighthouse 8.3.3 and Teku 26.12.0 both give the
+same state after the epoch as this program, byte for byte. Lighthouse accepts the block,
+and the root of its state after the block is the one that the block names, which this
+program worked out. Teku's command wants a state from before the block's slot, so the block
+wasn't run with it.
+
+**The times** are in [the README](../README.md#benchmarks). Lighthouse's tool times each
+step by itself. Teku's command doesn't, so its 9 seconds are mostly starting up and reading
+the state, and say nothing about the step. No other client's release has a tool like these,
+so only Lighthouse was measured.
 
 ## What the tests don't cover
 

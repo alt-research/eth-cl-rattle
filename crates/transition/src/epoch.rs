@@ -11,11 +11,14 @@ impl<'a> Step<'a> {
     /// All that happens at the end of the current epoch, in order.
     pub fn process_epoch(&mut self) -> Outcome {
         let s = self.s.clone();
-        self.process_justification_and_finalization()?;
+        // None of these three steps changes a validator.
+        let brief = self.brief();
+        self.justify(&brief)?;
         if s.has(Fork::Altair) {
-            self.process_inactivity_updates()?;
+            self.update_inactivity(&brief)?;
         }
-        self.process_rewards_and_penalties()?;
+        self.reward(&brief)?;
+        drop(brief);
         self.process_registry_updates()?;
         self.process_slashings()?;
         if !s.has(Fork::Heze) {

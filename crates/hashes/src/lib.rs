@@ -2,10 +2,15 @@
 // layer, which names its blocks.
 
 pub mod keccak;
+// Only Cargo builds this one: see the file.
+#[cfg(not(feature = "simd"))]
+mod lanes;
 pub mod sha256;
+pub mod wide;
 
 pub use keccak::keccak256;
 pub use sha256::{Hasher, low_word, sha256, sha256_pair};
+pub use wide::{sha256_blocks, sha256_level, sha256_pairs};
 
 #[cfg(test)]
 mod tests;

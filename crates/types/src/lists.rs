@@ -4,7 +4,7 @@
 use crate::codec::Ssz;
 use crate::compare::{Difference, compare_bytes, compare_items, compare_lengths};
 use crate::spec::Spec;
-use hashes::sha256_pair;
+use hashes::{sha256_level, sha256_pair};
 use ssz::Fault;
 use ssz::merkle::{
     Root, ZERO_ROOT, chunks_of, merkleize, merkleize_progressive, mix_in_length, number_chunk,
@@ -210,6 +210,57 @@ fn per_chunk<T: Ssz>() -> usize {
     if size == 0 || size > 32 { 1 } else { 32 / size }
 }
 
+/// Adds the roots of all items, in order.
+fn roots_of<T: Ssz>(s: &Spec, items: &[T], roots: &mut Vec<Root>) {
+    let mut rest = items;
+    // So few at a time that their chunks stay in the processor's cache.
+    while let Some((block, after)) = rest.split_first_chunk::<256>() {
+        block_roots(s, block, roots);
+        rest = after;
+    }
+    block_roots(s, rest, roots);
+}
+
+/// Adds the roots of a few items. If each is the top of a tree of the same depth, such
+/// as containers of one type, then the trees are hashed side by side.
+fn block_roots<T: Ssz>(s: &Spec, items: &[T], roots: &mut Vec<Root>) {
+    if let Some(tops) = tops_of_trees(s, items) {
+        roots.extend_from_slice(&tops);
+        return;
+    }
+    for item in items {
+        roots.push(item.root(s));
+    }
+}
+
+/// The roots of items whose trees all have the same depth, and `None` for others.
+fn tops_of_trees<T: Ssz>(s: &Spec, items: &[T]) -> Option<Vec<Root>> {
+    let mut level = Vec::new();
+    let mut depth = None;
+    let mut width = 0usize;
+    for item in items {
+        let found = item.tree_into(s, &mut level)?;
+        width = width.checked_add(1usize.checked_shl(found as u32)?)?;
+        if depth.is_some_and(|depth| depth != found) || level.len() != width {
+            return None;
+        }
+        depth = Some(found);
+    }
+    let depth = depth?;
+    let mut height = 0;
+    while height < depth {
+        let mut above = Vec::with_capacity(level.len() / 2);
+        sha256_level(&level, &ZERO_ROOT, &mut above);
+        level = above;
+        height += 1;
+    }
+    if level.len() == items.len() {
+        Some(level)
+    } else {
+        None
+    }
+}
+
 /// How many chunks a number of elements takes up.
 fn chunk_count<T: Ssz>(elements: u64) -> u64 {
     elements.div_ceil(per_chunk::<T>().max(1) as u64)
@@ -242,11 +293,16 @@ fn items_root<T: Ssz>(s: &Spec, items: &[T], shape: Shape) -> Root {
     let length = items.len() as u64;
     let count = chunk_count::<T>(length) as usize;
     let mut chunks = Vec::with_capacity(count);
-    let mut i = 0;
+    if T::PACKED == 0 {
+        roots_of(s, items, &mut chunks);
+    }
+    // Packed elements. Roots can only be missing here if their fast way gave up.
+    let mut i = chunks.len();
     while i < count {
         chunks.push(chunk(s, items, i));
         i += 1;
     }
+    chunks.truncate(count);
     match shape {
         Shape::Vector(n) => merkleize(&chunks, chunk_count::<T>(n)),
         Shape::List(n) => mix_in_length(&merkleize(&chunks, chunk_count::<T>(n)), length),
@@ -367,10 +423,18 @@ impl<T: Ssz, C: Capacity> Tracked<T, C> {
     fn changes(&mut self, s: &Spec, count: usize) -> Vec<(usize, Root)> {
         let mut changes = Vec::new();
         if self.is_all_stale {
-            let mut i = 0;
+            let mut chunks = Vec::with_capacity(count);
+            if T::PACKED == 0 {
+                roots_of(s, &self.items, &mut chunks);
+            }
+            let mut i = chunks.len();
             while i < count {
-                changes.push((i, chunk(s, &self.items, i)));
+                chunks.push(chunk(s, &self.items, i));
                 i += 1;
+            }
+            chunks.truncate(count);
+            for chunk in chunks {
+                changes.push((changes.len(), chunk));
             }
             return changes;
         }

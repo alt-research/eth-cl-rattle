@@ -2,7 +2,7 @@
 // from the changed chunk to the root.
 
 use crate::merkle::{Root, ZERO_ROOT, close_spine, depth_for, pad, zero_root};
-use hashes::sha256_pair;
+use hashes::{sha256_pair, sha256_pairs};
 
 /// What a tree looks like above its chunks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,20 +80,54 @@ fn join_changed(below: &[Root], above: &mut [Root], height: usize, changed: &mut
     while i < changed.len() {
         let parent = changed[i] / 2;
         if kept == 0 || changed[kept - 1] != parent {
-            if parent < above.len() && 2 * parent < below.len() {
-                let left = &below[2 * parent];
-                above[parent] = if 2 * parent + 1 < below.len() {
-                    sha256_pair(left, &below[2 * parent + 1])
-                } else {
-                    sha256_pair(left, &zero_root(height))
-                };
-            }
             changed[kept] = parent;
             kept += 1;
         }
         i += 1;
     }
     changed.truncate(kept);
+    let spare = zero_root(height);
+    // Eight parents at a time, as far as that goes.
+    let mut rest = changed.as_slice();
+    while let Some((parents, after)) = rest.split_first_chunk::<8>() {
+        let mut nodes = [ZERO_ROOT; 16];
+        let mut pair = 0;
+        while pair < 8 {
+            let (left, right) = children(below, parents[pair], &spare);
+            nodes[2 * pair] = left;
+            nodes[2 * pair + 1] = right;
+            pair += 1;
+        }
+        let hashes = sha256_pairs(&nodes);
+        pair = 0;
+        while pair < 8 {
+            put(below, above, parents[pair], hashes[pair]);
+            pair += 1;
+        }
+        rest = after;
+    }
+    for parent in rest {
+        let (left, right) = children(below, *parent, &spare);
+        put(below, above, *parent, sha256_pair(&left, &right));
+    }
+}
+
+/// The two nodes below a parent. `spare` stands in for one that isn't there.
+fn children(below: &[Root], parent: usize, spare: &Root) -> (Root, Root) {
+    let left = parent.saturating_mul(2);
+    (
+        *below.get(left).unwrap_or(spare),
+        *below.get(left.saturating_add(1)).unwrap_or(spare),
+    )
+}
+
+/// Sets a parent's hash, if it has a place and a node below it.
+fn put(below: &[Root], above: &mut [Root], parent: usize, hash: Root) {
+    if parent.saturating_mul(2) < below.len() {
+        if let Some(place) = above.get_mut(parent) {
+            *place = hash;
+        }
+    }
 }
 
 /// The tree over a list of chunks.

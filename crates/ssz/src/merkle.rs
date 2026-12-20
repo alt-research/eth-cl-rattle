@@ -1,6 +1,6 @@
 // Roots of lists of 32-byte chunks.
 
-use hashes::sha256_pair;
+use hashes::{sha256_level, sha256_pair};
 
 mod zeros;
 
@@ -46,34 +46,20 @@ pub fn root_at_depth(chunks: &[Root], depth: usize) -> Root {
     if chunks.len() == 1 {
         return pad(chunks[0], 0, depth);
     }
-    // The first level goes into a new list, and the others overwrite it.
     let mut level = Vec::with_capacity(chunks.len() / 2 + 1);
-    let mut i = 0;
-    while i + 1 < chunks.len() {
-        level.push(sha256_pair(&chunks[i], &chunks[i + 1]));
-        i += 2;
-    }
-    if i < chunks.len() {
-        level.push(sha256_pair(&chunks[i], &ZERO_ROOT));
-    }
+    sha256_level(chunks, &ZERO_ROOT, &mut level);
     let mut height = 1;
-    let mut width = level.len();
-    while width > 1 {
-        let mut to = 0;
-        i = 0;
-        while i + 1 < width {
-            level[to] = sha256_pair(&level[i], &level[i + 1]);
-            to += 1;
-            i += 2;
-        }
-        if i < width {
-            level[to] = sha256_pair(&level[i], &zero_root(height));
-            to += 1;
-        }
-        width = to;
+    // No list is long enough for the second condition to end this.
+    while level.len() > 1 && height < MAX_DEPTH {
+        let mut above = Vec::with_capacity(level.len() / 2 + 1);
+        sha256_level(&level, &zero_root(height), &mut above);
+        level = above;
         height += 1;
     }
-    pad(level[0], height, depth)
+    match level.first() {
+        Some(root) => pad(*root, height, depth),
+        None => zero_root(depth),
+    }
 }
 
 /// Puts a tree of height `from` into the left corner of one of height `to`.

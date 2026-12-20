@@ -173,7 +173,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 62 faults were put into the code, one at a time, and
+control, 67 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.
@@ -238,17 +238,42 @@ full as a block can be:
 
 | | Rattle, with proofs | Stable rustc 1.100 |
 |---|---|---|
-| A block, with all signatures and the state root | 229 ms | 136 ms |
-| The end of an epoch | 250 ms | 175 ms |
-| The state's root after that | 122 ms | 147 ms |
-| Once: the root of the whole state | 3.7 s | 4.5 s |
+| A block, with all signatures and the state root | 221 ms | 126 ms |
+| The end of an epoch | 151 ms | 123 ms |
+| The state's root after that | 42 ms | 72 ms |
+| Once: the root of the whole state | 1.5 s | 2.4 s |
 | Once: a block's 250,000 public keys | 21.4 s | 14.3 s |
 | Memory, at most | 0.9 GB | 1.1 GB |
 
 `tests/speed` measures this, and these are the best of three runs. The left column is from a
 2.25 GHz EPYC 7B12, and the right one from an Apple M1 Pro, so they don't compare the
-compilers. Cargo's build checks for integer overflows while it runs. The numbers say nothing
-about a full node, and weren't compared with other clients.
+compilers. Rattle's build hashes eight tree nodes at a time, with its vectors, which stable
+`rustc` doesn't have. Cargo's build checks for integer overflows while it runs.
+
+### Compared with Lighthouse
+
+The same state and block went through `lcli`, the tool in Lighthouse's release 8.3.3, on
+the same machine in the same hour. These are the best of four or five runs for it, and of
+four for this program:
+
+| | This program, one thread | Lighthouse, one core | Lighthouse, 32 cores |
+|---|---|---|---|
+| A block, with all signatures and the state root | 232 ms | 346 ms | 326 ms |
+| The end of an epoch | 171 ms | 727 ms | 684 ms |
+| Once: the root of the whole state | 1.55 s | 1.76 s | 0.09 s |
+
+- **Same results.** Lighthouse and Teku 26.12.0 give the same state after the epoch as this
+  program, byte for byte, and Lighthouse the same state root after the block.
+- **Threads.** This program has none. Lighthouse hashes a whole state on all cores, and
+  with 32 of them it is 18 times as fast there as this program.
+- **Not the same trade.** Lighthouse keeps its state as a tree, so that a node can hold many
+  states that share memory. That can cost time in steps like these and saves it elsewhere.
+  This program keeps plain lists.
+- **Only these steps.** The numbers say nothing about a full node, where the network, the
+  database and fork choice count too. No other client's release has a tool that times these
+  steps, so only Lighthouse was measured.
+
+[docs/TESTS.md](docs/TESTS.md#against-lighthouse-and-teku) has the commands.
 
 ## Design
 

@@ -24,14 +24,8 @@ merkle-depth_for = record {
 -- `level` gets one node for each pair, and from then on only its front is in use.
 abbrev pub merkle-root_at_depth {𝓁} : merkle-root_at_depth-given {𝓁, _}
 merkle-root_at_depth = record {
-  loop-i = λ now. (now.i ≤ length now.chunks.now) × (length now.level + length now.level ≡ now.i);
-  loop-i-measure = λ now. length now.chunks - now.i;
-  loop-width = λ now.
-    (1 ≤ now.width) × (now.width ≤ length now.level) × (now.height + now.width ≤ length now.level + 1);
-  loop-width-measure = λ now. now.width;
-  loop-i-2 = λ now.
-    (now.i ≤ now.width) × (now.to + now.to ≡ now.i) × (length now.level ≡ length now.level-initial);
-  loop-i-2-measure = λ now. now.width - now.i;
+  loop-level = λ now. 1 ≤ now.height;
+  loop-level-measure = λ now. 64 - now.height;
 }
 
 abbrev pub merkle-pad {𝓁} : merkle-pad-given {𝓁, _}
@@ -112,6 +106,14 @@ abbrev pub tree-join_changed {𝓁} : tree-join_changed-given {𝓁, _}
 tree-join_changed = record {
   loop-i = λ now. now.kept ≤ now.i;
   loop-i-measure = λ now. length now.changed - now.i;
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+  loop-pair = λ now. ⊤;
+  loop-pair-measure = λ now. 8 - now.pair;
+  loop-pair-in-Some = λ now. ⊤;
+  loop-pair-in-Some-measure = λ now. 8 - now.pair;
+  loop-parent = λ now. ⊤;
+  loop-parent-measure = λ now. length now.parent-iterator;
 }
 
 abbrev pub tree-impl-Tree-update_spine {𝓁} : tree-impl-Tree-update_spine-given {𝓁, _}
