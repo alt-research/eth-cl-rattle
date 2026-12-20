@@ -6,6 +6,7 @@
 BEACON is the program `beacon`, CONFIG the network's config.yaml, STATE the state before
 the first block, and FOLDER has the blocks as SLOT....ssz, as tools/check_network.py saves
 them. All blocks are applied in one run, and the time of each is the time until its line.
+That run has one thread, or as many as BEACON_THREADS says.
 
 With --lighthouse, twelve of the blocks also go through Lighthouse's `lcli` from the image
 sigp/lcli (set LCLI_IMAGE for another tag), which needs Docker. Give the network's name, or
@@ -21,6 +22,8 @@ import sys
 import time
 
 IMAGE = os.environ.get("LCLI_IMAGE", "sigp/lcli:v8.3.3")
+# The threads for the run of all blocks. A single block gets no threads anyway.
+THREADS = os.environ.get("BEACON_THREADS", "1")
 
 
 def run(command):
@@ -29,7 +32,7 @@ def run(command):
 
 def replay(beacon, config, state, paths):
     """Applies the blocks in one run, and gives the seconds until each line."""
-    command = [beacon, "blocks", "--config", config, state] + paths
+    command = [beacon, "blocks", "--threads", THREADS, "--config", config, state] + paths
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     times, last = [], time.monotonic()
     for line in process.stdout:

@@ -40,7 +40,7 @@ pub use genesis::{genesis_state, is_valid_genesis_state};
 pub use math::{Invalid, Outcome, ensure};
 pub use payload::{has_whole_transactions, requests_list, versioned_hash};
 pub use rewards::Deltas;
-pub use shared::Shared;
+pub use shared::{KeyBatch, Shared};
 pub use step::Step;
 pub use trust::check_state;
 pub use validators::{is_active, is_slashable_data};

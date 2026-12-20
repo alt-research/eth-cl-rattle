@@ -65,7 +65,7 @@ grep -L 'root = "src/never_panics.rt"' bin/beacon/BUILD.bazel
 So the checks on a message from the network, the state transition, fork choice, light clients
 and the cryptography can't be stopped by an overflow, a bad index, a division by zero or an
 endless loop. If you break one of the checks behind that, the build names the line and stops:
-`tools/break_proofs.py` does it [75 times](docs/TESTS.md#broken-code).
+`tools/break_proofs.py` does it [80 times](docs/TESTS.md#broken-code).
 
 `proofs/` has what Rattle doesn't find by itself: the invariants of loops, the sizes by which
 recursion ends, and a few lemmas.
@@ -80,7 +80,7 @@ recursion ends, and a few lemmas.
 | It has enough stack and memory | Recursion has a limit in all that reads input. Nothing else, so a program can still run out, which stops it. |
 | `tests/conformance` and `tests/speed` never panic | Nothing. Rattle proves only that they have no undefined behavior. |
 | It runs in constant time | Nothing, and it doesn't |
-| What Cargo builds | Nothing. Those programs rely on `rustc`, like any Rust program. They also hash without vectors, with `crates/hashes/src/lanes.rs` in place of Rattle's, so Cargo's tests say nothing about those. The official tests run on Rattle's build. |
+| What Cargo builds | Nothing. Those programs rely on `rustc`, like any Rust program. They also hash without vectors, with `crates/hashes/src/lanes.rs` in place of Rattle's, so Cargo's tests say nothing about those. And `beacon` starts its threads with `both` in `bin/beacon/src/main.rs`, in place of the `join` of Rattle's library. The official tests run on Rattle's build. |
 
 ### What is easy to read too much into
 
@@ -94,6 +94,10 @@ recursion ends, and a few lemmas.
   whose numbers are impossible, and `beacon` asks it. No other made-up state can stop the
   program, but what comes out for it means nothing. A state with the right root can't be
   made up.
+- **Threads are only in `beacon blocks`.** It decompresses public keys on several threads
+  before the first block. The proof that it never panics covers those threads. Nothing is
+  proved to end there, as for all of `beacon`, and Rattle's proofs of ending assume that no
+  thread is starved. The crates start no threads.
 - **Payloads.** Their hashes are checked. Whether their transactions are right is up to an
   execution client, and `beacon` asks none.
 - **Passing on isn't believing.** The gossip checks accept a message if a node should pass

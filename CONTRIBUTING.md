@@ -31,8 +31,11 @@ pull request which ones you ran and how many passed.
   invariant in `proofs/Invariants.antt`, and a `for` mostly doesn't. Don't take `#![total]`
   out of `src/total.rt`.
 - A module that is new in `src/lib.rs` goes into `src/total.rt` too. Neither has code of its
-  own. The one exception is `crates/hashes/src/lanes.rs`, which only Cargo builds: it stands
-  in for Rattle's vectors, which stable `rustc` doesn't have.
+  own. The exceptions are what only Cargo builds: `crates/hashes/src/lanes.rs`
+  stands in for Rattle's vectors, which stable `rustc` doesn't have, and `threads` in
+  `bin/beacon/src/main.rs` for the `join` of Rattle's library.
+- Keep threads out of the crates. Their functions are proved to end without any, and
+  `beacon` starts its own around them.
 - Write plain loops and short comments. People and the prover both have to follow
   the code. The sources have to compile with stable `rustc` too.
 - Don't copy code from other clients. Ideas are fine, with credit in

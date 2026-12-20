@@ -46,6 +46,11 @@ FAULTS = [
         ("        let (known, key) = self.keys.entries().get(place)?;", "        let (known, key) = &self.keys.entries()[place];")]),
     ("transition", "shared.rs", "an index past the end", [
         ("                self.keys.insert(new[i], *key);", "                self.keys.insert(new[i + 1], *key);")]),
+    ("transition", "shared.rs", "a loop without an end", [
+        ("                pairs.push((*pubkey, *key));\n            }\n            i += 1;", "                pairs.push((*pubkey, *key));\n            }")]),
+    ("transition", "shared.rs", "an index past the end", [
+        ("            if let (Some(pubkey), Some(key)) = (pubkeys.get(i), keys.get(i)) {\n                pairs.push((*pubkey, *key));\n            }",
+         "            pairs.push((pubkeys[i], keys[i]));")]),
     ("bls", "batch.rs", "an index past the end", [
         ("    while bucket < BUCKETS {\n        starts[bucket] = start;", "    while bucket <= BUCKETS {\n        starts[bucket] = start;")]),
     ("bls", "batch.rs", "a loop without an end", [
@@ -146,6 +151,13 @@ FAULTS = [
         ("number.checked_add((digit - b'0') as u64)", "Some(number + (digit - b'0') as u64)")]),
     ("beacon", "files.rs", "a division by zero", [
         ("slot.checked_div(spec.slots_per_epoch).unwrap_or(0)", "slot / spec.slots_per_epoch")]),
+    ("beacon", "commands.rs", "a slice past the end, on two threads", [
+        ("    let (Some(left), Some(right)) = (pubkeys.get(..half), pubkeys.get(half..)) else {\n        return vec![KeyBatch::of(pubkeys)];\n    };",
+         "    let (left, right) = (&pubkeys[..half + 1], &pubkeys[half..]);")]),
+    ("beacon", "commands.rs", "a thread that may panic", [
+        ("        || decompress(left, threads / 2),", "        || decompress(&left[1..], threads / 2),")]),
+    ("beacon", "commands.rs", "a subtraction below zero", [
+        ("        || decompress(right, threads - threads / 2),", "        || decompress(right, threads / 2 - threads),")]),
     ("beacon", "commands.rs", "a panic if nobody reads the output", [
         ("        print(&describe(&s, &mut state))?;", "        println!(\"{}\", describe(&s, &mut state));")]),
     ("beacon", "commands.rs", "an index into an empty list", [

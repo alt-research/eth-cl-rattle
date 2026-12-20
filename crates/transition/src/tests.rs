@@ -103,3 +103,52 @@ fn many_keys_at_once() {
     assert_eq!(shared.known_key_at(0, &pubkeys[1]), None);
     assert_eq!(shared.known_key_at(9999, &pubkeys[1]), None);
 }
+
+/// Keys that were decompressed in batches, as other threads do it, are the same
+/// as those that are decompressed one by one.
+#[test]
+fn keys_in_batches() {
+    use crate::{KeyBatch, Shared};
+    use bls::{PublicKey, SecretKey};
+    use types::Validator;
+
+    let mut validators = Vec::new();
+    for number in 1..=40u8 {
+        let mut secret = [0; 32];
+        secret[31] = number;
+        // One in four has left, and one is yet to come.
+        validators.push(Validator {
+            pubkey: SecretKey::from_bytes(&secret)
+                .unwrap()
+                .public_key()
+                .to_bytes(),
+            withdrawal_credentials: [0; 32],
+            effective_balance: 32_000_000_000,
+            slashed: false,
+            activation_eligibility_epoch: 0,
+            activation_epoch: if number == 9 { 11 } else { 0 },
+            exit_epoch: if number % 4 == 0 { 5 } else { u64::MAX },
+            withdrawable_epoch: u64::MAX,
+        });
+    }
+    validators[2].pubkey = [0xff; 48];
+    let mut shared = Shared::new();
+    assert!(shared.key(&validators[0].pubkey).is_some());
+    let new = shared.new_keys(&validators, 10);
+    // 40, but for the 10 that left, the one to come, and the one that is known.
+    assert_eq!(new.len(), 28);
+    assert!(!new.contains(&validators[0].pubkey) && !new.contains(&validators[3].pubkey));
+    assert!(!new.contains(&validators[8].pubkey));
+    let (left, right) = new.split_at(11);
+    for batch in [KeyBatch::of(right), KeyBatch::of(left), KeyBatch::of(&[])] {
+        shared.take_keys(&batch);
+    }
+    assert!(shared.new_keys(&validators, 10).is_empty());
+    for validator in &validators {
+        assert_eq!(
+            shared.key(&validator.pubkey),
+            PublicKey::from_bytes(&validator.pubkey)
+        );
+    }
+    assert_eq!(shared.key(&[0xff; 48]), None);
+}

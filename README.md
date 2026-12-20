@@ -180,7 +180,7 @@ None of these has code yet. [CONTRIBUTING.md](CONTRIBUTING.md) says how to help.
 |---|---|---|---|
 | `beacon`, `conformance` and `speed`, with all crates and library code in them | No undefined behavior, for any input | Rattle, at commit [`3237c1496`][commit] | Trust, Resources, Build |
 | All of `crates/`: the rules, the cryptography, and reading and writing | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
-| `beacon` | It never panics, whatever its arguments and files are | The same | Trust, Resources, Build |
+| `beacon` | It never panics, whatever its arguments and files are, on any of its threads | The same | Trust, Resources, Build |
 
 Caveats:
 
@@ -190,11 +190,14 @@ Caveats:
 - **Time**: each function ends, but the proofs don't say how soon.
 - **Build**: this is about executables that Bazel built with proofs. One that Cargo
   built has none.
+- **Threads**: the crates start none. `beacon blocks` does, to decompress public keys
+  before the first block, through the fork and join of Rattle's library. So its proof covers
+  them, and safe code has no data races. `--threads 1` leaves them out.
 
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 75 faults were put into the code, one at a time, and
+control, 80 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.
@@ -288,7 +291,8 @@ of one key by itself takes over a hundred doublings. It made a block's 250,000 k
 ### Real blocks
 
 Saved blocks of two test networks, which both run Gloas. All of a network's blocks are
-applied in one run, on one thread, from a state that was just read:
+applied in one run, from a state that was just read, and on one thread unless the row
+says otherwise:
 
 | | Sepolia | Hoodi |
 |---|---|---|
@@ -296,11 +300,18 @@ applied in one run, on one thread, from a state that was just read:
 | Blocks, all valid | 423 | 403 |
 | All of them | 4.5 s | 84 s |
 | The first 32, with every active validator's public key to decompress | 0.5 s | 44 s |
+| All of them, with 32 threads for the keys | The same | 53 s |
+| The first 32, with 32 threads for the keys | The same | 13 s |
 | After those, a block that begins an epoch | 92 ms | 910 ms |
 | After those, another block | 7 ms | 68 ms |
 
 The last two rows are medians. Before the keys were checked together, Hoodi's first 32
 blocks took 100 s.
+
+The threads do one thing. Before the first of four or more blocks, `beacon blocks` splits
+the public keys of the active validators among them, and each decompresses its part.
+Applying a block is still the work of one thread, so the last two rows stay as they are.
+The machine has 32 threads on 16 cores.
 
 Twelve blocks of each network also went through Lighthouse 8.3.3, with its caches built,
 and the states after each block are the same, byte for byte. These are medians:
@@ -345,8 +356,9 @@ of a run:
 - **From cold.** Decompressing a public key and checking it takes this program 34 µs on that
   machine when there are many, most of it for the square root. A node pays it once for each
   validator.
-- **Threads.** This program has none. Lighthouse hashes a whole state on all cores, and
-  with 32 of them it is 19 times as fast there as this program.
+- **Threads.** This program uses them only to decompress public keys ahead, as above, and
+  not in any step of these tables. Lighthouse hashes a whole state on all cores, and with
+  32 of them it is 19 times as fast there as this program.
 - **Not the same trade.** Lighthouse keeps its state as a tree, so that a node can hold many
   states that share memory. That can cost time in steps like these and saves it elsewhere.
   This program keeps plain lists.

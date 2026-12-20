@@ -1,22 +1,28 @@
 // The commands of `beacon`.
 
 use crate::files::{self, read_block, read_state};
+use crate::threads::both;
 use json::to_hex;
 use payload_hash::block_hash;
 use std::env;
 use std::io::{Write, stderr, stdout};
 use std::process::ExitCode;
-use transition::{Shared, Step};
-use types::{BeaconState, Fork, SignedBeaconBlock, Spec, Ssz, encode};
+use std::thread::available_parallelism;
+use transition::{KeyBatch, Shared, Step};
+use types::{BeaconState, Fork, Pubkey, SignedBeaconBlock, Spec, Ssz, encode};
 
 const USAGE: &str = "usage: beacon state [--config FILE] STATE
-       beacon blocks [--config FILE] [--out FILE] STATE BLOCK...
+       beacon blocks [--config FILE] [--out FILE] [--threads N] STATE BLOCK...
        beacon diff [--config FILE] STATE STATE
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
 before them, and checks each one, but not what its transactions do. It stops at
-the first that isn't valid. --out gets the state after the last one. `diff` says
-where two states differ.
+the first that isn't valid. --out gets the state after the last one. Before the
+first of four or more blocks, the public keys of the active validators are
+decompressed on N threads, or on as many as the machine has cores. With
+--threads 1 there are no threads, and each key is decompressed when it is
+first used. `diff` says where
+two states differ.
 
 States and blocks are SSZ files, as the Beacon API gives them. Files that end in
 .ssz_snappy are compressed. Without --config, they are of mainnet.";
@@ -28,6 +34,7 @@ struct Options {
     command: String,
     spec: Spec,
     out: Option<String>,
+    threads: usize,
     paths: Vec<String>,
 }
 
@@ -55,6 +62,7 @@ fn options() -> Result<Options, String> {
         command: String::new(),
         spec: Spec::mainnet(Fork::Phase0),
         out: None,
+        threads: cores(),
         paths: Vec::new(),
     };
     let mut arguments = arguments()?.into_iter();
@@ -69,6 +77,11 @@ fn options() -> Result<Options, String> {
                 let text = files::read(&path)?;
                 options.spec = config::read(&text).map_err(|error| format!("{path}: {error}"))?;
             }
+        } else if argument == "--threads" {
+            options.threads = match arguments.next().map(|text| text.parse()) {
+                Some(Ok(threads)) if threads > 0 => threads,
+                _ => return Err("--threads needs a number above zero".to_string()),
+            };
         } else if argument.starts_with("--") {
             return Err(format!("there is no option {argument}"));
         } else if options.command.is_empty() {
@@ -78,6 +91,55 @@ fn options() -> Result<Options, String> {
         }
     }
     Ok(options)
+}
+
+/// How many threads can run at once.
+fn cores() -> usize {
+    match available_parallelism() {
+        Ok(cores) => cores.get(),
+        Err(_) => 1,
+    }
+}
+
+/// With fewer keys than this for a thread, the keys aren't checked together,
+/// which is most of the gain.
+const FEWEST_KEYS: usize = 1024;
+
+/// A block needs the keys of about one validator in 32. So for fewer blocks than
+/// this, decompressing all keys ahead takes longer than it saves.
+const FEWEST_BLOCKS: usize = 4;
+
+/// Decompresses public keys on up to `threads` threads.
+fn decompress(pubkeys: &[Pubkey], threads: usize) -> Vec<KeyBatch> {
+    let half = pubkeys.len() / 2;
+    let (Some(left), Some(right)) = (pubkeys.get(..half), pubkeys.get(half..)) else {
+        return vec![KeyBatch::of(pubkeys)];
+    };
+    if threads < 2 || half < FEWEST_KEYS {
+        return vec![KeyBatch::of(pubkeys)];
+    }
+    let (mut batches, more) = both(
+        || decompress(left, threads / 2),
+        || decompress(right, threads - threads / 2),
+    );
+    for batch in more {
+        batches.push(batch);
+    }
+    batches
+}
+
+/// Decompresses the public keys of the active validators on several threads,
+/// so that the first blocks don't have to. Only the time changes: a key that
+/// is left out here is decompressed when it is first used.
+fn learn_keys(step: &mut Step, threads: usize, blocks: usize) {
+    if threads < 2 || blocks < FEWEST_BLOCKS {
+        return;
+    }
+    let epoch = step.current_epoch();
+    let pubkeys = step.shared.new_keys(&step.state.validators[..], epoch);
+    for batch in &decompress(&pubkeys, threads) {
+        step.shared.take_keys(batch);
+    }
 }
 
 fn run() -> Result<bool, String> {
@@ -177,6 +239,7 @@ fn blocks(options: &Options) -> Result<bool, String> {
     let (s, mut state) = read_state(&options.spec, first)?;
     let mut shared = Shared::new();
     let mut step = Step::new(&s, &mut state, &mut shared);
+    learn_keys(&mut step, options.threads, paths.len());
     let mut is_valid = true;
     for path in paths {
         let (at, signed) = read_block(&options.spec, path)?;
