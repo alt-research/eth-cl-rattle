@@ -4,10 +4,15 @@ use crate::constants::{DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER, DOMAIN_PT
 use crate::math::{Invalid, Outcome, add, at, divide, ensure, multiply, remainder};
 use crate::shuffle::{Randomness, Shuffle};
 use crate::step::Step;
+use bls::KeySum;
 use types::{Fork, Ptc, Root, Spec};
 
 /// How often to try for each place that `select` has to fill.
 const TRIES: u64 = 1 << 20;
+
+/// For how many committees of an epoch the sum of the keys is kept. Mainnet has
+/// up to 64 in each of 32 slots.
+const SUMS_KEPT: usize = 1 << 12;
 
 /// The committees of one epoch.
 pub struct Committees {
@@ -18,6 +23,9 @@ pub struct Committees {
     pub per_slot: u64,
     /// All active validators, in their shuffled order.
     members: Vec<u64>,
+    /// The sum of each committee's public keys, once someone added them up.
+    /// The decision's block commits to the validators, and so to their keys.
+    key_sums: Vec<Option<KeySum>>,
 }
 
 impl Committees {
@@ -25,9 +33,7 @@ impl Committees {
     /// `per_slot`.
     pub fn get(&self, s: &Spec, slot: u64, index: u64) -> &[u64] {
         let count = self.per_slot.saturating_mul(s.slots_per_epoch);
-        let place = remainder(slot, s.slots_per_epoch)
-            .saturating_mul(self.per_slot)
-            .saturating_add(index);
+        let place = self.place(s, slot, index);
         let length = self.members.len() as u64;
         let first = divide(length.saturating_mul(place), count);
         let end = divide(length.saturating_mul(place.saturating_add(1)), count);
@@ -36,11 +42,48 @@ impl Committees {
             None => &[],
         }
     }
+
+    /// Which of the epoch's committees one is.
+    fn place(&self, s: &Spec, slot: u64, index: u64) -> u64 {
+        remainder(slot, s.slots_per_epoch)
+            .saturating_mul(self.per_slot)
+            .saturating_add(index)
+    }
+
+    /// The sum of a committee's public keys, if it was kept.
+    pub(crate) fn key_sum(&self, s: &Spec, slot: u64, index: u64) -> Option<KeySum> {
+        if index >= self.per_slot {
+            return None;
+        }
+        let place = self.place(s, slot, index);
+        match self.key_sums.get(place as usize) {
+            Some(kept) => *kept,
+            None => None,
+        }
+    }
+
+    pub(crate) fn keep_key_sum(&mut self, s: &Spec, slot: u64, index: u64, sum: KeySum) {
+        let place = self.place(s, slot, index);
+        if index >= self.per_slot || place >= SUMS_KEPT as u64 {
+            return;
+        }
+        let place = place as usize;
+        if self.key_sums.len() <= place {
+            self.key_sums.resize(place.saturating_add(1), None);
+        }
+        if let Some(kept) = self.key_sums.get_mut(place) {
+            *kept = Some(sum);
+        }
+    }
+
+    pub(crate) fn forget_key_sums(&mut self) {
+        self.key_sums.clear();
+    }
 }
 
 impl<'a> Step<'a> {
     /// The root of the last block before the epoch's randomness was fixed.
-    fn decision_root(&self, epoch: u64) -> Option<Root> {
+    pub(crate) fn decision_root(&self, epoch: u64) -> Option<Root> {
         let first = self
             .start_of(epoch.saturating_sub(self.s.min_seed_lookahead))
             .ok()?;
@@ -69,6 +112,7 @@ impl<'a> Step<'a> {
             decision,
             per_slot: per_slot.min(self.s.max_committees_per_slot).max(1),
             members,
+            key_sums: Vec::new(),
         })
     }
 

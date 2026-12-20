@@ -54,8 +54,8 @@ fn sign(signers: &[u64], message: &Root) -> Result<Signature, String> {
     Ok(key.sign(message).to_bytes())
 }
 
-/// The state some slots into an epoch, right after the last slot without a
-/// block. Everyone did their duty before.
+/// The state some slots into an epoch, at the last slot without a block. Everyone
+/// did their duty before.
 pub fn state(s: &Spec, count: u64, shared: &mut Shared) -> Result<BeaconState, String> {
     let mut state = BeaconState::zero(s);
     state.genesis_time = 1_606_824_023;
@@ -127,15 +127,28 @@ pub fn state(s: &Spec, count: u64, shared: &mut Shared) -> Result<BeaconState, S
         step.process_proposer_lookahead().map_err(fault)?;
     }
     step.state.slot = slot;
-    step.process_slots(slot + 1).map_err(fault)?;
     Ok(state)
 }
 
-/// A block for the state's slot, with the votes of everyone in eight slots.
+/// The state one slot later, which is the slot of the block.
+pub fn next_slot(
+    s: &Spec,
+    before: &BeaconState,
+    shared: &mut Shared,
+) -> Result<BeaconState, String> {
+    let mut state = before.clone();
+    let mut step = Step::new(s, &mut state, shared);
+    step.process_slots(before.slot + 1).map_err(fault)?;
+    Ok(state)
+}
+
+/// A block for the state's slot, with the votes of everyone in eight slots. With
+/// `absent` above zero, one in so many of them didn't vote.
 pub fn block(
     s: &Spec,
     state: &BeaconState,
     shared: &mut Shared,
+    absent: usize,
 ) -> Result<SignedBeaconBlock, String> {
     let mut state = state.clone();
     let mut step = Step::new(s, &mut state, shared);
@@ -166,15 +179,19 @@ pub fn block(
         let mut attestation = Attestation::zero(s);
         attestation.data = data;
         attestation.aggregation_bits = Bits::zeros(attesters.len());
-        for k in 0..attesters.len() {
-            attestation.aggregation_bits.set(k, true);
+        let mut signers = Vec::new();
+        for (k, attester) in attesters.iter().enumerate() {
+            if absent == 0 || k % absent != absent - 1 {
+                attestation.aggregation_bits.set(k, true);
+                signers.push(*attester);
+            }
         }
         let per_slot = step.committees(epoch).map_err(fault)?.per_slot;
         for k in 0..per_slot {
             attestation.committee_bits.set(k as usize, true);
         }
         let message = step.message(&data, DOMAIN_BEACON_ATTESTER, epoch);
-        attestation.signature = sign(&attesters, &message)?;
+        attestation.signature = sign(&signers, &message)?;
         body.attestations.push(attestation);
     }
 

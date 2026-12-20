@@ -11,8 +11,16 @@ use types::{Pubkey, Root, Signature, Validator};
 /// How many epochs' committees are kept.
 const COMMITTEES_KEPT: usize = 8;
 
+/// For how many validators it is kept where their key is. That is as many as
+/// the registry can hold in the first place.
+const PLACES_KEPT: usize = 1 << 40;
+
 pub struct Shared {
     keys: Table<Pubkey, Option<PublicKey>>,
+    /// Where the key of the validator with each index is among the entries of
+    /// `keys`, plus one, or zero. It is checked against the public key whenever
+    /// it is used, so it may be out of date.
+    key_places: Vec<u32>,
     places: Table<Pubkey, usize>,
     pub(crate) committees: Vec<Committees>,
 }
@@ -21,6 +29,7 @@ impl Shared {
     pub fn new() -> Shared {
         Shared {
             keys: Table::new(),
+            key_places: Vec::new(),
             places: Table::new(),
             committees: Vec::new(),
         }
@@ -34,6 +43,31 @@ impl Shared {
         }
         let key = PublicKey::from_bytes(pubkey);
         self.keys.insert(*pubkey, key);
+        key
+    }
+
+    /// The same for the public key of the validator with an index. It finds a
+    /// key that it has seen for that index without hashing the public key.
+    pub fn key_at(&mut self, index: usize, pubkey: &Pubkey) -> Option<PublicKey> {
+        if let Some(place) = self.key_places.get(index) {
+            let place = (*place as usize).wrapping_sub(1);
+            if let Some((known, key)) = self.keys.entries().get(place) {
+                if *known == *pubkey {
+                    return *key;
+                }
+            }
+        }
+        let key = self.key(pubkey);
+        if let Some(place) = self.keys.place_of(pubkey) {
+            if index < PLACES_KEPT && place < u32::MAX as usize {
+                if self.key_places.len() <= index {
+                    self.key_places.resize(index.saturating_add(1), 0);
+                }
+                if let Some(kept) = self.key_places.get_mut(index) {
+                    *kept = (place as u32).saturating_add(1);
+                }
+            }
+        }
         key
     }
 
@@ -158,6 +192,14 @@ impl Shared {
         let place = self.committees.len();
         self.committees.push(committees);
         place
+    }
+
+    /// Forgets the sums of the committees' public keys, which doesn't change
+    /// any result. It is for measuring a block whose committees are new.
+    pub fn forget_key_sums(&mut self) {
+        for committees in &mut self.committees {
+            committees.forget_key_sums();
+        }
     }
 }
 

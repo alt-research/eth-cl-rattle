@@ -2,9 +2,10 @@
 //
 //     speed [VALIDATORS [FOLDER]]
 //
-// With a folder, it also writes there the state, the block, and the states one
-// slot before the end of the epoch and after it, as SSZ files, so that other
-// programs can be measured on the same input and their results compared.
+// With a folder, it also writes these there as SSZ files, so that other programs
+// can be measured on the same input and their results compared: the state, the
+// state one slot before it, the two blocks, and the states one slot before the
+// end of the epoch and after it.
 //
 // The validator with index i has the secret key i + 1, so that everyone's
 // signatures can be made quickly. The block is as full as a block can be.
@@ -39,13 +40,22 @@ fn run(count: u64, folder: Option<&str>) -> Result<(), String> {
     let fault = |invalid: transition::Invalid| invalid.0.to_string();
     let s = chain::spec();
     let mut shared = Shared::new();
-    let start = time("(making a state)", || chain::state(&s, count, &mut shared))?;
-    let signed = time("(making a block)", || chain::block(&s, &start, &mut shared))?;
+    let before = time("(making a state)", || chain::state(&s, count, &mut shared))?;
+    write(folder, "state_before.ssz", &encode(&s, &before))?;
+    let start = chain::next_slot(&s, &before, &mut shared)?;
+    drop(before);
+    let signed = time("(making a block)", || {
+        chain::block(&s, &start, &mut shared, 0)
+    })?;
+    let partial = time("(making a block that some didn't sign)", || {
+        chain::block(&s, &start, &mut shared, 100)
+    })?;
 
     let bytes = time("writing the state", || encode(&s, &start));
     println!("{:<52} {:>9} MB", "  its size", bytes.len() / 1_000_000);
     write(folder, "state.ssz", &bytes)?;
     write(folder, "block.ssz", &encode(&s, &signed))?;
+    write(folder, "block_partial.ssz", &encode(&s, &partial))?;
     let state = time("reading the state", || BeaconState::read(&s, &bytes))
         .map_err(|fault| fault.name().to_string())?;
     drop(bytes);
@@ -56,13 +66,19 @@ fn run(count: u64, folder: Option<&str>) -> Result<(), String> {
     time("the root of the whole state", || {
         Step::new(&s, &mut state, &mut shared).state_root()
     });
-    for name in [
-        "the first block, with all keys to decompress",
-        "another block",
-    ] {
+    let blocks = [
+        ("the first block, with all keys to decompress", &signed),
+        ("a block with committees that are new", &signed),
+        ("a block with committees seen before", &signed),
+        ("the same, where one in a hundred didn't sign", &partial),
+    ];
+    for (i, (name, block)) in blocks.into_iter().enumerate() {
+        if i == 1 {
+            shared.forget_key_sums();
+        }
         let mut after = state.clone();
         let mut step = Step::new(&s, &mut after, &mut shared);
-        time(name, || step.apply(&signed)).map_err(fault)?;
+        time(name, || step.apply(block)).map_err(fault)?;
     }
     let mut step = Step::new(&s, &mut state, &mut shared);
     let slot = step.state.slot;

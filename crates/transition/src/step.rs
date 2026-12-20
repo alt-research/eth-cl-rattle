@@ -79,6 +79,11 @@ impl<'a> Step<'a> {
         Ok(())
     }
 
+    /// Notes a signature whose keys are added up already.
+    pub(crate) fn expect_set(&mut self, set: SignatureSet) {
+        self.signatures.push(set);
+    }
+
     /// The same, but nobody has to sign if the signature says so.
     pub fn expect_signature_of_any(
         &mut self,

@@ -52,7 +52,7 @@ fn add_with<F: Field>(p: &Affine<F>, q: &Affine<F>, inverse: &F) -> Affine<F> {
 ///
 /// Every round adds the points of all buckets in pairs, after one inversion. So it
 /// halves the counts, and there can't be more rounds than a count has bits.
-fn add_up<F: Field>(points: &mut [Affine<F>], starts: &[usize], counts: &mut [usize]) {
+pub(crate) fn add_up<F: Field>(points: &mut [Affine<F>], starts: &[usize], counts: &mut [usize]) {
     let mut divisors = Vec::with_capacity(points.len() / 2);
     let mut rounds = usize::BITS;
     while rounds > 0 {
