@@ -1,0 +1,18 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod client;
+mod collector;
+mod places;
+
+pub use client::{Client, is_better};
+pub use collector::Collector;
+pub use places::{
+    CURRENT_COMMITTEE, FINALIZED_CHECKPOINT, NEXT_COMMITTEE, bootstrap_to, branch_of_field,
+    branch_of_finalized_root, execution_root, finalized_index, header_of, header_to,
+    index_of_field, update_to,
+};

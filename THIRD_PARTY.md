@@ -1,0 +1,24 @@
+# Third-party sources
+
+The code and documents here are under the GNU General Public License, version 3 (see
+[LICENSE](LICENSE)). No code comes from another client. This page lists what else went
+into them.
+
+| What | From | License |
+|---|---|---|
+| The rules, in all crates | [Consensus specs](https://github.com/ethereum/consensus-specs/tree/v1.7.0) v1.7.0 and [EIPs](https://github.com/ethereum/EIPs) | CC0 |
+| The rules of cells and KZG proofs, in `crates/kzg` | The same, and the [cryptography specs](https://github.com/ethereum/cryptography-specs) | CC0 |
+| The trusted setup, `crates/kzg/trusted_setup_4096.json`, unchanged | The [KZG ceremony](https://github.com/ethereum/kzg-ceremony), as in the consensus specs | CC0 |
+| The map to the curve's second group and its isogeny, in `crates/bls` | [RFC 9380](https://www.rfc-editor.org/rfc/rfc9380), sections 8.8 and E.3 | The [IETF Trust's terms](https://trustee.ietf.org/license-info/) |
+
+`crates/bls/tools/constants.py` derives the other constants of the curve from its
+parameter, and checks them.
+
+## Not in this repository
+
+- **Test vectors.** [docs/TESTS.md](docs/TESTS.md) says where each set is from. You
+  download them yourself, and they keep their own licenses.
+- **Other clients.** [docs/CLIENTS.md](docs/CLIENTS.md) says what was learned from them.
+- **Rattle**, with its standard library, which ends up in the programs that you build.
+  It is under the
+  [Apache License 2.0](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/LICENSE).

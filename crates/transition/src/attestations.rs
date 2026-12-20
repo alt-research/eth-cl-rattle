@@ -1,0 +1,372 @@
+// Attestations: votes of committees for blocks and checkpoints.
+
+use crate::constants::{
+    DOMAIN_BEACON_ATTESTER, DOMAIN_PTC_ATTESTER, FLAG_WEIGHTS, PROPOSER_WEIGHT, TIMELY_HEAD,
+    TIMELY_SOURCE, TIMELY_TARGET, WEIGHT_DENOMINATOR,
+};
+use crate::edit::Edit;
+use crate::math::{Invalid, Outcome, add, at, divide, ensure, multiply, remainder, square_root};
+use crate::step::Step;
+use types::{
+    Attestation, AttestationData, Fork, IndexedAttestation, PayloadAttestation,
+    PayloadAttestationData, PendingAttestation, Ptc, Seq, Signature,
+};
+
+/// Puts indices in order, and says whether none comes twice.
+fn sort_unique(indices: &mut [u64]) -> bool {
+    indices.sort();
+    let mut i = 1;
+    while i < indices.len() {
+        if indices[i - 1] == indices[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+impl<'a> Step<'a> {
+    /// A committee of a slot in the current epoch or the one before.
+    pub fn committee(&mut self, slot: u64, index: u64) -> Outcome<Vec<u64>> {
+        let s = self.s.clone();
+        let committees = self.committees(divide(slot, s.slots_per_epoch))?;
+        ensure(index < committees.per_slot, "there is no such committee")?;
+        Ok(committees.get(&s, slot, index).to_vec())
+    }
+
+    /// Everyone who attests in a slot.
+    pub fn slot_committee(&mut self, slot: u64) -> Outcome<Vec<u64>> {
+        let s = self.s.clone();
+        let epoch = divide(slot, s.slots_per_epoch);
+        // The duties of other chains and epochs are found, but not kept.
+        let found;
+        let committees = if self.knows_committees(epoch) {
+            self.committees(epoch)?
+        } else {
+            found = self.shuffle_committees(epoch, [0; 32])?;
+            &found
+        };
+        let mut members = Vec::new();
+        let mut index = 0;
+        while index < committees.per_slot {
+            members.extend_from_slice(committees.get(&s, slot, index));
+            index += 1;
+        }
+        Ok(members)
+    }
+
+    /// The validators who signed an attestation, in order. Checks that it has
+    /// one bit for every member of its committees.
+    pub fn attesters(&mut self, attestation: &Attestation) -> Outcome<Vec<u64>> {
+        let data = &attestation.data;
+        let bits = &attestation.aggregation_bits;
+        let mut attesters = Vec::new();
+        let mut offset = 0usize;
+        if self.s.has(Fork::Electra) {
+            // EIP-7549 puts the votes of several committees together.
+            let limit = if self.s.has(Fork::Gloas) { 2 } else { 1 };
+            ensure(data.index < limit, "an attestation's index is too large")?;
+            let count = attestation.committee_bits.len();
+            let mut index = 0;
+            while index < count {
+                if attestation.committee_bits.get(index) {
+                    let committee = self.committee(data.slot, index as u64)?;
+                    let before = attesters.len();
+                    for member in &committee {
+                        if bits.get(offset) {
+                            attesters.push(*member);
+                        }
+                        offset = offset.saturating_add(1);
+                    }
+                    ensure(attesters.len() > before, "nobody in a committee attested")?;
+                }
+                index += 1;
+            }
+        } else {
+            let committee = self.committee(data.slot, data.index)?;
+            while offset < committee.len() {
+                if bits.get(offset) {
+                    attesters.push(committee[offset]);
+                }
+                offset += 1;
+            }
+        }
+        ensure(
+            bits.len() == offset,
+            "an attestation's bits don't fit its committees",
+        )?;
+        sort_unique(&mut attesters);
+        Ok(attesters)
+    }
+
+    /// Notes that some validators have to have signed attestation data.
+    pub(crate) fn expect_attesters(
+        &mut self,
+        indices: &[u64],
+        data: &AttestationData,
+        signature: &Signature,
+    ) -> Outcome {
+        let pubkeys = self.pubkeys(indices)?;
+        let message = self.message(data, DOMAIN_BEACON_ATTESTER, data.target.epoch);
+        self.expect_signature(&pubkeys, &message, signature)
+    }
+
+    /// Checks an attestation that names its attesters.
+    pub fn check_indexed_attestation(&mut self, attestation: &IndexedAttestation) -> Outcome {
+        let indices = &attestation.attesting_indices[..];
+        let mut i = 1;
+        while i < indices.len() {
+            ensure(
+                indices[i - 1] < indices[i],
+                "an attestation's indices aren't in order",
+            )?;
+            i += 1;
+        }
+        ensure(!indices.is_empty(), "an attestation has no attesters")?;
+        self.expect_attesters(indices, &attestation.data, &attestation.signature)
+    }
+
+    /// Whether the attestation votes for a block in the block's own slot.
+    fn is_for_same_slot(&self, data: &AttestationData) -> Outcome<bool> {
+        if data.slot == 0 {
+            return Ok(true);
+        }
+        let root = data.beacon_block_root;
+        Ok(root == self.block_root_at(data.slot)? && root != self.block_root_at(data.slot - 1)?)
+    }
+
+    /// Which of the three flags an attestation earns. `parent_slot` is that of
+    /// the last block, for Gloas.
+    pub(crate) fn earned_flags(
+        &self,
+        data: &AttestationData,
+        delay: u64,
+        parent_slot: u64,
+    ) -> Outcome<[bool; 3]> {
+        let justified = if data.target.epoch == self.current_epoch() {
+            &self.state.current_justified_checkpoint
+        } else {
+            &self.state.previous_justified_checkpoint
+        };
+        ensure(
+            data.source == *justified,
+            "an attestation's source isn't the justified checkpoint",
+        )?;
+        let has_target = data.target.root == self.block_root(data.target.epoch)?;
+        let mut has_head = has_target && data.beacon_block_root == self.block_root_at(data.slot)?;
+        if self.s.has(Fork::Gloas) {
+            // It also has to be right about the block's payload (EIP-7732).
+            if self.is_for_same_slot(data)? {
+                ensure(
+                    data.index == 0,
+                    "an attestation to a new block can't know its payload",
+                )?;
+            } else {
+                let place = remainder(parent_slot, self.s.slots_per_historical_root) as usize;
+                let was_there = self.state.execution_payload_availability.get(place);
+                has_head = has_head && (data.index == 1) == was_there;
+            }
+        }
+        let mut flags = [false; 3];
+        flags[TIMELY_SOURCE] = delay <= square_root(self.s.slots_per_epoch);
+        // EIP-7045 accepts late votes for the target.
+        flags[TIMELY_TARGET] =
+            has_target && (self.s.has(Fork::Deneb) || delay <= self.s.slots_per_epoch);
+        flags[TIMELY_HEAD] = has_head && delay == self.s.min_attestation_inclusion_delay;
+        Ok(flags)
+    }
+
+    pub fn process_attestation(&mut self, attestation: &Attestation, parent_slot: u64) -> Outcome {
+        let data = attestation.data;
+        let is_current = data.target.epoch == self.current_epoch();
+        ensure(
+            is_current || data.target.epoch == self.previous_epoch(),
+            "an attestation is for another epoch",
+        )?;
+        ensure(
+            data.target.epoch == self.epoch_of(data.slot),
+            "an attestation's slot isn't in its epoch",
+        )?;
+        ensure(
+            add(data.slot, self.s.min_attestation_inclusion_delay)? <= self.state.slot,
+            "an attestation is included too soon",
+        )?;
+        let delay = self.state.slot.saturating_sub(data.slot);
+        ensure(
+            self.s.has(Fork::Deneb) || delay <= self.s.slots_per_epoch,
+            "an attestation is included too late",
+        )?;
+        let attesters = self.attesters(attestation)?;
+        ensure(!attesters.is_empty(), "an attestation has no attesters")?;
+        if self.s.has(Fork::Altair) {
+            let flags = self.earned_flags(&data, delay, parent_slot)?;
+            self.expect_attesters(&attesters, &data, &attestation.signature)?;
+            return self.count_attestation(&data, &attesters, &flags, is_current);
+        }
+        self.expect_attesters(&attesters, &data, &attestation.signature)?;
+        let pending = PendingAttestation {
+            aggregation_bits: attestation.aggregation_bits.clone(),
+            data,
+            inclusion_delay: delay,
+            proposer_index: self.proposer()?,
+        };
+        const WRONG_SOURCE: &str = "an attestation's source isn't the justified checkpoint";
+        if is_current {
+            ensure(
+                data.source == self.state.current_justified_checkpoint,
+                WRONG_SOURCE,
+            )?;
+            self.state.current_epoch_attestations.push(pending);
+        } else {
+            ensure(
+                data.source == self.state.previous_justified_checkpoint,
+                WRONG_SOURCE,
+            )?;
+            self.state.previous_epoch_attestations.push(pending);
+        }
+        Ok(())
+    }
+
+    /// Sets the flags of the attesters, and rewards the proposer for new ones.
+    fn count_attestation(
+        &mut self,
+        data: &AttestationData,
+        attesters: &[u64],
+        flags: &[bool; 3],
+        is_current: bool,
+    ) -> Outcome {
+        let slots = self.s.slots_per_epoch;
+        // Votes for a block in its own slot decide whether its builder pays.
+        let mut payment_place = remainder(data.slot, slots);
+        if is_current {
+            payment_place = payment_place.saturating_add(slots);
+        }
+        let payment_place = payment_place as usize;
+        let counts_for_builder = self.s.has(Fork::Gloas)
+            && at(&self.state.builder_pending_payments, payment_place)?
+                .withdrawal
+                .amount
+                > 0
+            && self.is_for_same_slot(data)?;
+        let mut builder_weight = 0;
+        let mut numerator = 0;
+        for attester in attesters {
+            let place = *attester as usize;
+            let old = if is_current {
+                *at(&self.state.current_epoch_participation, place)?
+            } else {
+                *at(&self.state.previous_epoch_participation, place)?
+            };
+            let mut new = old;
+            let mut weight = 0u64;
+            let mut flag = 0;
+            while flag < 3 {
+                if flags[flag] && old >> flag & 1 == 0 {
+                    new |= 1 << flag;
+                    weight = weight.saturating_add(FLAG_WEIGHTS[flag]);
+                }
+                flag += 1;
+            }
+            if new == old {
+                continue;
+            }
+            let balance = at(&self.state.validators, place)?.effective_balance;
+            let reward = multiply(self.base_reward(balance)?, weight)?;
+            numerator = add(numerator, reward)?;
+            if old == 0 {
+                builder_weight = add(builder_weight, balance)?;
+            }
+            if is_current {
+                self.state.current_epoch_participation.set(place, new)?;
+            } else {
+                self.state.previous_epoch_participation.set(place, new)?;
+            }
+        }
+        let denominator =
+            (WEIGHT_DENOMINATOR - PROPOSER_WEIGHT) * WEIGHT_DENOMINATOR / PROPOSER_WEIGHT;
+        let proposer = self.proposer()? as usize;
+        self.increase_balance(proposer, numerator / denominator)?;
+        if counts_for_builder && builder_weight > 0 {
+            let payment = self.state.builder_pending_payments.edit(payment_place)?;
+            payment.weight = add(payment.weight, builder_weight)?;
+        }
+        Ok(())
+    }
+
+    /// The payload timeliness committee of a slot in the previous, current or
+    /// next epoch.
+    pub fn ptc(&self, slot: u64) -> Outcome<&Ptc> {
+        let epoch = self.epoch_of(slot);
+        let current = self.current_epoch();
+        ensure(
+            self.s.has(Fork::Gloas)
+                && epoch >= self.s.start_of(Fork::Gloas)
+                && epoch.saturating_add(1) >= current
+                && epoch <= current.saturating_add(self.s.min_seed_lookahead),
+            "the payload committee isn't known",
+        )?;
+        let slots = self.s.slots_per_epoch;
+        let first = multiply(epoch.saturating_add(1).saturating_sub(current), slots)?;
+        let place = add(first, remainder(slot, slots))?;
+        at(&self.state.ptc_window, place as usize)
+    }
+
+    /// Notes that members of a payload committee have to have signed. Someone
+    /// can be in it more than once.
+    pub fn expect_payload_attesters(
+        &mut self,
+        indices: &[u64],
+        data: &PayloadAttestationData,
+        signature: &Signature,
+    ) -> Outcome {
+        ensure(
+            !indices.is_empty(),
+            "a payload attestation has no attesters",
+        )?;
+        let pubkeys = self.pubkeys(indices)?;
+        let message = self.message(data, DOMAIN_PTC_ATTESTER, self.epoch_of(data.slot));
+        self.expect_signature(&pubkeys, &message, signature)
+    }
+
+    pub fn process_payload_attestation(&mut self, attestation: &PayloadAttestation) -> Outcome {
+        let data = &attestation.data;
+        ensure(
+            data.beacon_block_root == self.state.latest_block_header.parent_root,
+            "a payload attestation isn't for the parent block",
+        )?;
+        ensure(
+            add(data.slot, 1)? == self.state.slot,
+            "a payload attestation isn't for the last slot",
+        )?;
+        let indices = self.payload_attesters(attestation)?;
+        self.expect_payload_attesters(&indices, data, &attestation.signature)
+    }
+
+    /// The members of the payload committee who signed, in order.
+    pub fn payload_attesters(&self, attestation: &PayloadAttestation) -> Outcome<Vec<u64>> {
+        let ptc = &self.ptc(attestation.data.slot)?[..];
+        let mut indices = Vec::new();
+        let mut i = 0;
+        while i < ptc.len() {
+            if attestation.aggregation_bits.get(i) {
+                indices.push(ptc[i]);
+            }
+            i += 1;
+        }
+        indices.sort();
+        Ok(indices)
+    }
+
+    /// The attestation with its attesters' names.
+    pub fn index_attestation(&mut self, attestation: &Attestation) -> Outcome<IndexedAttestation> {
+        let attesters = self.attesters(attestation)?;
+        if attesters.is_empty() {
+            return Err(Invalid("an attestation has no attesters"));
+        }
+        Ok(IndexedAttestation {
+            attesting_indices: Seq::new(attesters),
+            data: attestation.data,
+            signature: attestation.signature,
+        })
+    }
+}

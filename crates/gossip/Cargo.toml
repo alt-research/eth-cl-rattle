@@ -1,0 +1,19 @@
+[package]
+name = "gossip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fork_choice = { path = "../fork_choice" }
+hashes = { path = "../hashes" }
+kzg = { path = "../kzg" }
+payload_hash = { path = "../payload_hash" }
+sidecars = { path = "../sidecars" }
+table = { path = "../table" }
+transition = { path = "../transition" }
+types = { path = "../types" }

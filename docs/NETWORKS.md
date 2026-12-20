@@ -1,0 +1,174 @@
+# Networks
+
+The official tests are made by one program, the specs. Blocks of networks are made by
+others: clients of many teams, with real signatures, deposits, builders and mistakes. This
+page says how to check them with `beacon`, how to run a private network that does unusual
+things, and how to find a mistake. It builds on the tools of
+[ethPandaOps](https://ethpandaops.io).
+
+| For | Use |
+|---|---|
+| Each rule and corner case | The [official tests](TESTS.md) |
+| Real blocks and large states | [Public networks](#public-networks) |
+| Slashings, exits, consolidations, builders and reorgs, when you want them | [Private networks](#private-networks) |
+| The next fork before it's live | The devnets of ethPandaOps, or a private network with their images |
+| Input that stops the program | [Fuzzing](TESTS.md#fuzzing) |
+
+## Checking a network
+
+`tools/check_network.py` needs only Python and a node's Beacon API. It asks the node for its
+settings, a state and blocks, and checks each block with `beacon`: all rules of the state
+transition, all signatures, and the state root.
+
+```sh
+B=bazel-bin/bin/beacon/beacon
+tools/check_network.py replay $B URL FOLDER                  # from the finalized state to the head
+tools/check_network.py replay $B URL FOLDER genesis          # everything, if the node kept it
+tools/check_network.py replay $B URL FOLDER state.ssz 3000   # from a state up to slot 3000
+tools/check_network.py follow $B URL FOLDER 180              # what comes in the next 3 hours
+```
+
+`follow` takes the blocks from the node's fork choice. So it also gets those that lose, and
+applies each to the state of its own parent.
+
+It doesn't check the transactions, which needs an execution client, and neither whether
+blobs are available. It doesn't compare the head of the chain either.
+
+## Public networks
+
+| Network | Beacon API | Why |
+|---|---|---|
+| Hoodi | `https://beacon.hoodi.ethpandaops.io` | 1.7 million validators, and Gloas since December 15, 2026 |
+| Sepolia | `https://beacon.sepolia.ethpandaops.io` | Small states, and Gloas since October 6, 2026 |
+| A devnet | `https://beacon.NAME.ethpandaops.io` | The next fork, and often only for weeks |
+
+These are open to all, so go easy on them. Use `replay`, which asks for each block once, and
+not `follow`, which asks for the whole fork choice four times per slot. Their nodes keep old
+blocks but mostly no old states, so keep a state if you want to go on from it later. For
+mainnet, use a node of your own.
+
+A devnet follows a draft of the specs, and its page on `notes.ethereum.org/@ethpandaops`
+says which. If that isn't v1.7.0, check what has changed since. `hegota-devnet-0` runs
+v1.7.0-beta.6, in which the registrations of post-quantum keys were shorter. A patch takes
+this code back to that draft:
+
+```sh
+git apply devnet/heze-beta6.patch     # and afterwards: git apply -R devnet/heze-beta6.patch
+R=https://raw.githubusercontent.com/ethpandaops/hegota-devnets/master/network-configs/devnet-0
+curl -O $R/metadata/genesis.ssz
+tools/check_network.py replay $B https://beacon.hegota-devnet-0.ethpandaops.io FOLDER genesis.ssz 3000
+```
+
+## Private networks
+
+[`ethereum-package`](https://github.com/ethpandaops/ethereum-package) starts a network of
+real clients in Docker, with [Kurtosis](https://docs.kurtosis.com/install).
+[Assertoor](https://github.com/ethpandaops/assertoor) then makes it do unusual things,
+which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
+
+| File | What it is |
+|---|---|
+| [`devnet/gloas.yaml`](../devnet/gloas.yaml) | Released versions of six clients, which go from Fulu to Gloas. Builders come and go, and validators are slashed, exit and withdraw. |
+| [`devnet/minimal.yaml`](../devnet/minimal.yaml) | The same with the minimal preset and the clients' development versions, where validators can consolidate too. Their nodes sometimes lose each other, and then many blocks lose too. |
+| [`devnet/splits.yaml`](../devnet/splits.yaml) | Four clients in a network that is split in halves three times, for 12, 24 and 40 slots |
+| [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
+
+```sh
+kurtosis run --enclave gloas github.com/ethpandaops/ethereum-package --args-file devnet/gloas.yaml
+tools/check_network.py follow $B $(kurtosis port print gloas cl-1-lighthouse-geth http) FOLDER 180
+kurtosis port print gloas dora http          # an explorer for the browser
+kurtosis port print gloas assertoor http     # how the playbooks are doing
+kurtosis enclave rm -f gloas
+```
+
+`splits.yaml` also needs `--privileged`, since it changes Docker's networks. Run it on a
+machine that has nothing else of value. `gloas.yaml` names fixed versions of the clients. The
+other two name images that change every day, so they may need a fix before they start again.
+
+The playbooks of `gloas.yaml` wait for each other, and at 12 seconds a slot they take hours.
+A script starts others beside them, from a file or an address:
+
+```sh
+tools/start_playbook.py $(kurtosis port print gloas assertoor http) devnet/requests.yaml
+```
+
+It also gives the requests of a playbook more gas, as by default they run out of it since
+Gloas. That goes for Assertoor's own
+[`eip7002-all`](https://github.com/ethpandaops/assertoor/blob/master/playbooks/pectra-dev/eip7002-all.yaml)
+and `eip7251-all` too. Those are thorough, but wait more than an hour for new validators.
+
+To see validators consolidate, use `minimal.yaml`. With the mainnet preset, the limit of
+EIP-8061 is zero below 2.1 million staked ETH, and these networks have 24,576. So there a
+validator can only ask to compound, which needs no room under that limit.
+
+## Finding a mistake
+
+If `beacon` refuses a block that the network has, or takes one that the node calls invalid,
+the script stores all that shows it in `FOLDER/disagreements/SLOT`: the state before it,
+the block, our state after it, the node's state, and where these differ. Here one reward
+was made too large by one gwei, as a test:
+
+```text
+11833921 0xa7e68903…fc881f isn't valid: a block has the wrong state root
+
+Ours, and theirs:
+balances[576]
+    1000089044739859
+    1000089044739380
+```
+
+1. Repeat it with `beacon blocks before.ssz block.ssz`, and compare any two states with
+   `beacon diff`. Both need `--config FOLDER/config.yaml`.
+2. Look the field up in the specs, and find the rule that changes it.
+3. See what the other clients say. [Tracoor](https://github.com/ethpandaops/tracoor) keeps
+   states and blocks of all nodes in a network, at `https://tracoor.NAME.ethpandaops.io`. If
+   they don't agree, then the mistake may be theirs.
+4. Check that all follow the same version of the specs. In an early run of `gloas.yaml`,
+   Lighthouse v8.3.3 took a path of its own at the switch to Gloas, and its state differed
+   from ours in one bit of `execution_payload_availability`. The specs had changed that bit
+   [three days after](https://github.com/ethereum/consensus-specs/pull/5808) its release. With
+   v8.4.0-rc.2, which is made for Gloas, all six clients agree.
+5. Add a test that fails before the fix.
+
+## What was checked
+
+On December 20, 2026, with the program that [TESTS.md](TESTS.md) names:
+
+| Network | Validators | Blocks | Lost to a fork | Forks | Valid |
+|---|---|---|---|---|---|
+| Hoodi | 1,737,025 | 403 | – | Gloas | All |
+| Sepolia | 2,089 | 423 | – | Gloas | All |
+| `hegota-devnet-0`, from genesis | 4,200 | 2,992 | – | Gloas, and Heze as in beta.6 from slot 640 on | All |
+| `hegota-devnet-0`, later | 4,212 | 94 | – | Heze as in beta.6 | All |
+| `devnet/gloas.yaml` | 768 | 498 | 1 | Fulu, and Gloas from slot 32 on | All |
+| The same, an earlier run with other playbooks | 768 | 1,361 | 0 | Fulu, and Gloas from slot 32 on | All |
+| `devnet/minimal.yaml` | 768 | 415 | 7 | Fulu, and Gloas from slot 32 on | All |
+| The same, an earlier run with other playbooks | 768 | 566 | 225 | Fulu, and Gloas from slot 32 on | All |
+| `devnet/splits.yaml` | 512 | 268 | 48 | Fulu, and Gloas from slot 16 on | All |
+
+The two lines of `hegota-devnet-0` are from a build by Cargo, with the patch above.
+
+A block is lost if the last block that was seen doesn't build on it. Two or three nodes of
+each private network were followed, and afterwards all their blocks were applied once more,
+from genesis.
+
+Beside attestations, the blocks of the first three private runs in the table held 33 attester
+and 30 proposer slashings, 61 voluntary exits, 39 changes of withdrawal credentials and 2,008
+payload attestations. From the execution layer came 115 deposits, 58 requests for withdrawals
+and 36 for consolidations, and 20 deposits and 30 exits of builders. In `minimal.yaml`, six
+validators were consolidated into one, which then had 224 ETH.
+
+On `minimal.yaml`, a transaction of a playbook sometimes gets lost. Then start it again.
+
+## Joining a network
+
+This is a core and not a node, so it can only look on. To take part in a private network as
+a client of its own, it would need:
+
+- the peer-to-peer network: discovery, libp2p with gossipsub, and the requests for blocks
+- the Engine API, to have an execution client run the payloads
+- the Beacon API, for a validator client and for the tools above
+- a database, and a loop that brings these together with the clock
+
+In `ethereum-package`, a client is one file, `src/cl/NAME/NAME_launcher.star`, which says how
+to start its image. The one of `consensoor` is short and a good model.

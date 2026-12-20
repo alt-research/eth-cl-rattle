@@ -1,0 +1,230 @@
+// Votes of validators for blocks, alone and put together.
+
+use crate::gate::{Gate, Refusal, Verdict, must, or_ignore, or_reject, should};
+use crate::seen::{Votes, chosen, has_all, note};
+use hashes::{low_word, sha256};
+use transition::Step;
+use transition::constants::{
+    DOMAIN_AGGREGATE_AND_PROOF, DOMAIN_BEACON_ATTESTER, DOMAIN_SELECTION_PROOF,
+    TARGET_AGGREGATORS_PER_COMMITTEE,
+};
+use transition::math::{divide, remainder};
+use types::network::{SignedAggregateAndProof, SingleAttestation};
+use types::{Attestation, AttestationData, Fork, Pubkey, Root, Signature, Spec, Ssz};
+
+/// Whether a signature, which nobody can predict, picks a validator as one of
+/// those who put votes together.
+pub(crate) fn is_picked(proof: &Signature, candidates: u64, target: u64) -> bool {
+    remainder(low_word(&sha256(proof)), divide(candidates, target).max(1)) == 0
+}
+
+/// The committee with a number in a slot, and how many there are.
+fn committee(step: &mut Step, slot: u64, index: u64) -> Verdict<(Vec<u64>, u64)> {
+    let s = step.s.clone();
+    let committees = should(step.committees(divide(slot, s.slots_per_epoch)))?;
+    or_reject(index < committees.per_slot, "there is no such committee")?;
+    Ok((
+        committees.get(&s, slot, index).to_vec(),
+        committees.per_slot,
+    ))
+}
+
+impl<'a> Gate<'a> {
+    fn rules_at(&self, slot: u64) -> Spec {
+        let s = &self.store.s;
+        s.at(s.fork_at(self.store.epoch_of(slot)))
+    }
+
+    /// Checks what a vote is for.
+    fn check_vote(&mut self, s: &Spec, data: &AttestationData) -> Verdict {
+        or_reject(
+            !s.has(Fork::Electra) || data.index <= s.has(Fork::Gloas) as u64,
+            "an attestation's index is too large",
+        )?;
+        or_ignore(
+            self.is_time_for_attestation(s, data.slot),
+            "an attestation comes at the wrong time",
+        )?;
+        or_reject(
+            data.target.epoch == self.store.epoch_of(data.slot),
+            "an attestation's slot isn't in its epoch",
+        )?;
+        let place = self.known(&data.beacon_block_root)?;
+        or_reject(
+            self.store.has_checkpoint(place, &data.target),
+            "an attestation's target isn't in its chain",
+        )?;
+        or_ignore(
+            self.is_after_finalized(place),
+            "an attestation is for another chain than the final one",
+        )?;
+        if s.has(Fork::Gloas) {
+            or_reject(
+                data.index == 0 || self.entry(place)?.slot != data.slot,
+                "an attestation to a new block can't know its payload",
+            )?;
+            if data.index == 1 {
+                return match self.store.payload_verdict(place) {
+                    Some(fork_choice::Verdict::Valid) => Ok(()),
+                    Some(fork_choice::Verdict::Invalid(_)) => {
+                        Err(Refusal::Reject("an attestation is for an invalid payload"))
+                    }
+                    _ => Err(Refusal::Ignore("an attestation's payload isn't known")),
+                };
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the subnet of a vote. Gives the committee.
+    fn check_subnet(
+        &mut self,
+        data: &AttestationData,
+        index: u64,
+        subnet: u64,
+    ) -> Verdict<Vec<u64>> {
+        let (slots, subnets) = (
+            self.store.s.slots_per_epoch,
+            self.store.s.attestation_subnet_count,
+        );
+        self.at_duties(data.target.epoch, |step| {
+            let (members, per_slot) = committee(step, data.slot, index)?;
+            let before = per_slot.saturating_mul(remainder(data.slot, slots));
+            or_reject(
+                remainder(before.saturating_add(index), subnets) == subnet,
+                "an attestation is on the wrong subnet",
+            )?;
+            Ok(members)
+        })
+    }
+
+    /// Notes the vote of a validator.
+    fn accept_vote(
+        &mut self,
+        data: &AttestationData,
+        attester: u64,
+        signature: &Signature,
+    ) -> Verdict {
+        let key = (data.target.epoch, attester);
+        or_ignore(
+            !self.seen.attesters.contains(&key),
+            "a validator has attested already",
+        )?;
+        let message = self.message(data, DOMAIN_BEACON_ATTESTER, data.target.epoch);
+        self.check_signer(attester, &[(message, *signature)])?;
+        self.seen.attesters.insert(key, ());
+        Ok(())
+    }
+
+    /// `beacon_attestation_{subnet}` until Deneb
+    pub fn attestation(&mut self, attestation: &Attestation, subnet: u64) -> Verdict {
+        let data = &attestation.data;
+        let s = self.rules_at(data.slot);
+        self.check_vote(&s, data)?;
+        let members = self.check_subnet(data, data.index, subnet)?;
+        let bits = &attestation.aggregation_bits;
+        or_reject(
+            bits.len() == members.len(),
+            "an attestation's bits don't fit its committee",
+        )?;
+        let attesters = chosen(&members, bits);
+        or_reject(
+            attesters.len() == 1,
+            "an attestation isn't from one validator",
+        )?;
+        for attester in attesters {
+            self.accept_vote(data, attester, &attestation.signature)?;
+        }
+        Ok(())
+    }
+
+    /// `beacon_attestation_{subnet}` from Electra on
+    pub fn single_attestation(&mut self, attestation: &SingleAttestation, subnet: u64) -> Verdict {
+        let data = &attestation.data;
+        let s = self.rules_at(data.slot);
+        self.check_vote(&s, data)?;
+        let members = self.check_subnet(data, attestation.committee_index, subnet)?;
+        or_reject(
+            members.contains(&attestation.attester_index),
+            "an attester isn't in the committee",
+        )?;
+        self.accept_vote(data, attestation.attester_index, &attestation.signature)
+    }
+
+    /// `beacon_aggregate_and_proof`
+    pub fn aggregate(&mut self, signed: &SignedAggregateAndProof) -> Verdict {
+        let proof = &signed.message;
+        let aggregate = &proof.aggregate;
+        let data = &aggregate.data;
+        let s = self.rules_at(data.slot);
+        or_ignore(
+            self.is_time_for_attestation(&s, data.slot),
+            "an aggregate comes at the wrong time",
+        )?;
+        let mut index = data.index;
+        if s.has(Fork::Electra) {
+            let bits = &aggregate.committee_bits;
+            or_reject(bits.count() == 1, "an aggregate isn't from one committee")?;
+            let count = bits.len();
+            let mut i = 0;
+            while i < count && !bits.get(i) {
+                i += 1;
+            }
+            index = i as u64;
+        }
+        let bits = &aggregate.aggregation_bits;
+        let votes = Votes {
+            bits: bits.as_bytes().to_vec(),
+            length: bits.len(),
+        };
+        let key = (data.slot, data.root(&s), index);
+        or_ignore(
+            !has_all(self.seen.aggregates.get(&key), &votes),
+            "an aggregate's votes are known already",
+        )?;
+        let aggregator = (data.target.epoch, proof.aggregator_index);
+        or_ignore(
+            !self.seen.aggregators.contains(&aggregator),
+            "an aggregator has sent another aggregate",
+        )?;
+        self.check_vote(&s, data)?;
+
+        let epoch = data.target.epoch;
+        let messages: [Root; 3] = [
+            self.message(&data.slot, DOMAIN_SELECTION_PROOF, epoch),
+            self.message(proof, DOMAIN_AGGREGATE_AND_PROOF, epoch),
+            self.message(data, DOMAIN_BEACON_ATTESTER, epoch),
+        ];
+        self.at_duties(epoch, |step| {
+            let (members, _) = committee(step, data.slot, index)?;
+            or_reject(
+                bits.len() == members.len(),
+                "an aggregate's bits don't fit its committee",
+            )?;
+            or_reject(
+                members.contains(&proof.aggregator_index),
+                "an aggregator isn't in the committee",
+            )?;
+            let length = members.len() as u64;
+            or_reject(
+                is_picked(
+                    &proof.selection_proof,
+                    length,
+                    TARGET_AGGREGATORS_PER_COMMITTEE,
+                ),
+                "a validator isn't an aggregator",
+            )?;
+            let attesters = chosen(&members, bits);
+            or_reject(!attesters.is_empty(), "an aggregate has no votes")?;
+            let key: [Pubkey; 1] = [must(step.validator(proof.aggregator_index))?.pubkey];
+            let pubkeys = must(step.pubkeys(&attesters))?;
+            must(step.expect_signature(&key, &messages[0], &proof.selection_proof))?;
+            must(step.expect_signature(&key, &messages[1], &signed.signature))?;
+            must(step.expect_signature(&pubkeys, &messages[2], &aggregate.signature))?;
+            must(step.settle())
+        })?;
+        self.seen.aggregators.insert(aggregator, ());
+        note(&mut self.seen.aggregates, key, votes);
+        Ok(())
+    }
+}

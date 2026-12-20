@@ -1,0 +1,318 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.bls.crate.given use
+    curve-impl-Affine-F-mul_by_minus_x-given, curve-impl-Jacobian-F-mul-given,
+    curve-impl-Jacobian-F-mul_by_minus_x-given, curve-to_affine_all-given, field-Ring-pow-given,
+    field-invert_all-given, fp-impl-Fp-from_bytes-given, fp-impl-Fp-from_wide_bytes-given,
+    fp-impl-Fp-sum_of_products-given, fp-impl-Fp-to_bytes-given, fr-impl-Fr-to_bytes-given,
+    fr-impl-Ring-for-Fr-mul-given, g1-impl-Jacobian-Fp-mul_split-given, g1-sparse_digits-given,
+    g2-impl-Affine-Fp2-from_bytes_unchecked-given, g2-impl-Affine-Fp2-to_bytes-given, hash_to_g2-expand-given,
+    hash_to_g2-hash_to_g2-given, invert-approximate-given, invert-combine-given, invert-invert-given,
+    invert-steps-given, limbs-is_at_least-given, limbs-write_limb-given, msm-add_up-given,
+    msm-choose_windows-given, msm-fill_buckets-given, msm-join_windows-given, msm-shift_digits-given,
+    msm-sums_of_multiples-given, msm-weigh-given, pairing-impl-PreparedG2-new-given, pairing-miller_loop-given,
+    pairing-multiply_lines-given, pairing-power_of_x-given, signatures-aggregate_verify-given,
+    signatures-check-given, signatures-multipliers-given, signatures-verify_batch-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub curve-to_affine_all {𝓁} : (generics : _) → curve-to_affine_all-given {𝓁, _} generics
+curve-to_affine_all generics = record {
+  loop-point = λ now. ⊤;
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.points - now.i;
+}
+
+abbrev pub msm-sums_of_multiples {𝓁} : (generics : _) → msm-sums_of_multiples-given {𝓁, _} generics
+msm-sums_of_multiples generics = record {
+  loop-scalar = λ now. ⊤;
+  loop-scalar-2 = λ now. ⊤;
+  loop-start = λ now. 1 ≤ now.size;
+  loop-start-measure = λ now. now.length - now.start;
+  loop-window = λ now. (1 ≤ now.size) × (now.start < now.length);
+  loop-window-measure = λ now. now.windows.count - now.window;
+  loop-some = λ now. ⊤;
+  loop-own = λ now. ⊤;
+}
+
+abbrev pub msm-add_up {𝓁} : (generics : _) → msm-add_up-given {𝓁, _} generics
+msm-add_up generics = record {
+  loop-rounds = λ now. ⊤;
+  loop-rounds-measure = λ now. now.rounds;
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.counts - now.i;
+  loop-at = λ now. (now.end ≤ length now.points.old) × (now.i < length now.counts.old);
+  loop-at-measure = λ now. now.end - now.at;
+  loop-i-2 = λ now. ⊤;
+  loop-i-2-measure = λ now. length now.counts - now.i;
+  loop-from = λ now. (now.end ≤ length now.points.old) × (now.start ≤ now.to) × (now.to ≤ now.from) × (now.i < length now.counts.old);
+  loop-from-measure = λ now. now.end - now.from;
+}
+
+abbrev pub msm-join_windows {𝓁} : (generics : _) → msm-join_windows-given {𝓁, _} generics
+msm-join_windows generics = record {
+  loop-window = λ now. now.window ≤ length now.totals.now;
+  loop-window-measure = λ now. now.window;
+  loop-i = λ now. now.window < length now.totals.now;
+  loop-i-measure = λ now. now.windows.width - now.i;
+}
+
+abbrev pub curve-impl-Jacobian-F-mul {𝓁} : (generics : _) → curve-impl-Jacobian-F-mul-given {𝓁, _} generics
+curve-impl-Jacobian-F-mul generics = record {
+  loop-i = λ now. 1 ≤ now.i;
+  loop-i-measure = λ now. 16 - now.i;
+  loop-limb = λ now. now.limb ≤ length now.scalar.now;
+  loop-limb-measure = λ now. now.limb;
+  loop-left = λ now. (now.limb < length now.scalar.now) × (now.left ≤ 16);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub field-Ring-pow {𝓁} : (generics : _) → field-Ring-pow-given {𝓁, _} generics
+field-Ring-pow generics = record {
+  loop-i = λ now. 1 ≤ now.i;
+  loop-i-measure = λ now. 16 - now.i;
+  loop-limb = λ now. now.limb ≤ length now.exponent.now;
+  loop-limb-measure = λ now. now.limb;
+  loop-left = λ now. (now.limb < length now.exponent.now) × (now.left ≤ 16);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub field-invert_all {𝓁} : (generics : _) → field-invert_all-given {𝓁, _} generics
+field-invert_all generics = record {
+  loop-i = λ now. (now.i ≡ length now.products) × (now.i ≤ length now.elements.old);
+  loop-i-measure = λ now. length now.elements - now.i;
+  loop-i-2 = λ now. (now.i ≤ length now.products) × (now.i ≤ length now.elements.old);
+  loop-i-2-measure = λ now. now.i;
+}
+
+abbrev pub msm-fill_buckets {𝓁} : (generics : _) → msm-fill_buckets-given {𝓁, _} generics
+msm-fill_buckets generics = record {
+  loop-start = λ now. ⊤;
+  loop-i = λ now. (now.end ≤ length now.points.now) × (now.end ≤ length now.scalars.now);
+  loop-i-measure = λ now. now.end - now.i;
+  loop-count = λ now. ⊤;
+  loop-start-2 = λ now. ⊤;
+  loop-i-2 = λ now. (now.end ≤ length now.points.now) × (now.end ≤ length now.scalars.now);
+  loop-i-2-measure = λ now. now.end - now.i;
+  loop-b = λ now. ⊤;
+  loop-b-measure = λ now. length now.counts - now.b;
+}
+
+abbrev pub msm-weigh {𝓁} : (generics : _) → msm-weigh-given {𝓁, _} generics
+msm-weigh generics = record {
+  loop-b = λ now. ⊤;
+  loop-b-measure = λ now. now.b;
+  loop-lane = λ now. ⊤;
+  loop-lane-measure = λ now. length now.totals - now.lane;
+  loop-lane-2 = λ now. ⊤;
+  loop-lane-2-measure = λ now. length now.totals - now.lane;
+  loop-lane-3 = λ now. ⊤;
+  loop-lane-3-measure = λ now. length now.totals - now.lane;
+  loop-lane-4 = λ now. ⊤;
+  loop-lane-4-measure = λ now. length now.totals - now.lane;
+}
+
+abbrev pub fp-impl-Fp-sum_of_products {𝓁} : (generics : _) → fp-impl-Fp-sum_of_products-given {𝓁, _} generics
+fp-impl-Fp-sum_of_products generics = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 6 - now.i;
+  loop-k = λ now. now.i < 6;
+  loop-k-measure = λ now. generics.N - now.k;
+}
+
+abbrev pub curve-impl-Affine-F-mul_by_minus_x {𝓁} : (generics : _) → curve-impl-Affine-F-mul_by_minus_x-given {𝓁, _} generics
+curve-impl-Affine-F-mul_by_minus_x generics = record {
+  loop-i = λ now. now.i ≤ 63;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub curve-impl-Jacobian-F-mul_by_minus_x {𝓁} : (generics : _) → curve-impl-Jacobian-F-mul_by_minus_x-given {𝓁, _} generics
+curve-impl-Jacobian-F-mul_by_minus_x generics = record {
+  loop-i = λ now. now.i ≤ 63;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub fp-impl-Fp-from_bytes {𝓁} : fp-impl-Fp-from_bytes-given {𝓁, _}
+fp-impl-Fp-from_bytes = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 6 - now.i;
+}
+
+abbrev pub fp-impl-Fp-to_bytes {𝓁} : fp-impl-Fp-to_bytes-given {𝓁, _}
+fp-impl-Fp-to_bytes = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 6 - now.i;
+}
+
+abbrev pub fp-impl-Fp-from_wide_bytes {𝓁} : fp-impl-Fp-from_wide_bytes-given {𝓁, _}
+fp-impl-Fp-from_wide_bytes = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 6 - now.i;
+}
+
+abbrev pub fr-impl-Fr-to_bytes {𝓁} : fr-impl-Fr-to_bytes-given {𝓁, _}
+fr-impl-Fr-to_bytes = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 4 - now.i;
+}
+
+abbrev pub fr-impl-Ring-for-Fr-mul {𝓁} : fr-impl-Ring-for-Fr-mul-given {𝓁, _}
+fr-impl-Ring-for-Fr-mul = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 4 - now.i;
+}
+
+abbrev pub g2-impl-Affine-Fp2-from_bytes_unchecked {𝓁} : g2-impl-Affine-Fp2-from_bytes_unchecked-given {𝓁, _}
+g2-impl-Affine-Fp2-from_bytes_unchecked = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 48 - now.i;
+}
+
+abbrev pub g2-impl-Affine-Fp2-to_bytes {𝓁} : g2-impl-Affine-Fp2-to_bytes-given {𝓁, _}
+g2-impl-Affine-Fp2-to_bytes = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 48 - now.i;
+}
+
+abbrev pub hash_to_g2-hash_to_g2 {𝓁} : hash_to_g2-hash_to_g2-given {𝓁, _}
+hash_to_g2-hash_to_g2 = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 2 - now.i;
+}
+
+abbrev pub g1-sparse_digits {𝓁} : g1-sparse_digits-given {𝓁, _}
+g1-sparse_digits = record {
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. 129 - now.i;
+}
+
+abbrev pub pairing-multiply_lines {𝓁} : pairing-multiply_lines-given {𝓁, _}
+pairing-multiply_lines = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.pairs - now.i;
+}
+
+abbrev pub limbs-write_limb {𝓁} : limbs-write_limb-given {𝓁, _}
+limbs-write_limb = record {
+  loop-at = λ now. now.at ≤ length now.bytes.old;
+  loop-at-measure = λ now. now.at;
+}
+
+abbrev pub limbs-is_at_least {𝓁} : limbs-is_at_least-given {𝓁, _}
+limbs-is_at_least = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now);
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub invert-steps {𝓁} : invert-steps-given {𝓁, _}
+invert-steps = record {
+  loop-left = λ now. now.left ≤ 31;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub invert-approximate {𝓁} : invert-approximate-given {𝓁, _}
+invert-approximate = record {
+  loop-top = λ now. now.top ≤ 5;
+  loop-top-measure = λ now. now.top;
+}
+
+abbrev pub invert-invert {𝓁} : invert-invert-given {𝓁, _}
+invert-invert = record {
+  loop-round = λ now. ⊤;
+  loop-round-measure = λ now. 25 - now.round;
+}
+
+abbrev pub invert-combine {𝓁} : invert-combine-given {𝓁, _}
+invert-combine = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 7 - now.i;
+  loop-i-else-f-g = λ now. ⊤;
+  loop-i-else-f-g-measure = λ now. 7 - now.i;
+  loop-i-then-carry = λ now. ⊤;
+  loop-i-then-carry-measure = λ now. 7 - now.i;
+  loop-i-2 = λ now. ⊤;
+  loop-i-2-measure = λ now. 6 - now.i;
+}
+
+abbrev pub signatures-check {𝓁} : signatures-check-given {𝓁, _}
+signatures-check = record {
+  loop-hash = λ now. ⊤;
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.keys - now.i;
+}
+
+abbrev pub signatures-multipliers {𝓁} : signatures-multipliers-given {𝓁, _}
+signatures-multipliers = record {
+  loop-set = λ now. ⊤;
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.sets - now.i;
+}
+
+abbrev pub signatures-verify_batch {𝓁} : signatures-verify_batch-given {𝓁, _}
+signatures-verify_batch = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.sets - now.i;
+  loop-at = λ now. now.i < length now.sets.now;
+  loop-at-measure = λ now. length now.messages - now.at;
+  loop-message = λ now. ⊤;
+}
+
+abbrev pub signatures-aggregate_verify {𝓁} : signatures-aggregate_verify-given {𝓁, _}
+signatures-aggregate_verify = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.keys - now.i;
+}
+
+abbrev pub msm-shift_digits {𝓁} : msm-shift_digits-given {𝓁, _}
+msm-shift_digits = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.windows.count - now.i;
+  loop-limb = λ now. ⊤;
+  loop-limb-measure = λ now. 3 - now.limb;
+}
+
+abbrev pub msm-choose_windows {𝓁} : msm-choose_windows-given {𝓁, _}
+msm-choose_windows = record {
+  loop-width = λ now. 2 ≤ now.width;
+  loop-width-measure = λ now. 14 - now.width;
+}
+
+abbrev pub pairing-power_of_x {𝓁} : pairing-power_of_x-given {𝓁, _}
+pairing-power_of_x = record {
+  loop-i = λ now. now.i ≤ 63;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub pairing-impl-PreparedG2-new {𝓁} : pairing-impl-PreparedG2-new-given {𝓁, _}
+pairing-impl-PreparedG2-new = record {
+  loop-i = λ now. now.i ≤ 63;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub pairing-miller_loop {𝓁} : pairing-miller_loop-given {𝓁, _}
+pairing-miller_loop = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.pairs - now.i;
+  loop-i-2 = λ now. (now.i ≤ 63) × (now.at + 2 * now.i ≤ 126);
+  loop-i-2-measure = λ now. now.i;
+}
+
+abbrev pub g1-impl-Jacobian-Fp-mul_split {𝓁} : g1-impl-Jacobian-Fp-mul_split-given {𝓁, _}
+g1-impl-Jacobian-Fp-mul_split = record {
+  loop-i = λ now. 1 ≤ now.i;
+  loop-i-measure = λ now. 8 - now.i;
+  loop-i-2 = λ now. ⊤;
+  loop-i-2-measure = λ now. 8 - now.i;
+  loop-i-3 = λ now. now.i ≤ 129;
+  loop-i-3-measure = λ now. now.i;
+}
+
+abbrev pub hash_to_g2-expand {𝓁} : hash_to_g2-expand-given {𝓁, _}
+hash_to_g2-expand = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 8 - now.i;
+  loop-j = λ now. now.i < 8;
+  loop-j-measure = λ now. 32 - now.j;
+  loop-j-2 = λ now. now.i < 8;
+  loop-j-2-measure = λ now. 32 - now.j;
+}

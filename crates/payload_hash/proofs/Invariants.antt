@@ -1,0 +1,39 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.payload_hash.crate.given as given
+from Rattle.payload_hash.crate.given use
+    rlp-put_wide_number-given, trie-node-given, trie-ordered_root-given, trie-pack-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub trie-node-size {𝓁} : given.trie-node-size-type {𝓁}
+trie-node-size items depth = 19 - depth
+
+abbrev pub trie-pack {𝓁} : trie-pack-given {𝓁, _}
+trie-pack = record {
+  loop-i = λ now. now.i ≤ length now.digits.now;
+  loop-i-measure = λ now. length now.digits - now.i;
+}
+
+abbrev pub rlp-put_wide_number {𝓁} : rlp-put_wide_number-given {𝓁, _}
+rlp-put_wide_number = record {
+  loop-i = λ now. now.i ≤ 32;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub trie-ordered_root {𝓁} : trie-ordered_root-given {𝓁, _}
+trie-ordered_root = record {
+  loop-i = λ now. length now.items ≡ now.i;
+  loop-i-measure = λ now. length now.values - now.i;
+  loop-byte = λ now. ⊤;
+}
+
+abbrev pub trie-node {𝓁} : trie-node-given {𝓁, _}
+trie-node = record {
+  loop-shared = λ now. now.depth ≤ now.shared;
+  loop-shared-measure = λ now. length now.first - now.shared;
+  loop-digit = λ now. now.start ≤ length now.items.now;
+  loop-digit-measure = λ now. 16 - now.digit;
+  loop-end = λ now. (now.start ≤ now.end) × (now.end ≤ length now.items.now);
+  loop-end-measure = λ now. length now.items - now.end;
+}

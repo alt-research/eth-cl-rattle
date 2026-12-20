@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "sidecars",
+    root = "src/total.rt",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//crates/hashes",
+        "//crates/kzg",
+        "//crates/ssz",
+        "//crates/types",
+    ],
+)

@@ -1,0 +1,12 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+pub mod keccak;
+pub mod sha256;
+
+pub use keccak::keccak256;
+pub use sha256::{Hasher, low_word, sha256, sha256_pair};

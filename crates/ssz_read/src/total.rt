@@ -1,0 +1,14 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod bits;
+mod fault;
+mod offsets;
+
+pub use bits::{check_bit_vector, read_bit_list};
+pub use fault::Fault;
+pub use offsets::{OFFSET, Offsets, list_count, list_offsets, split_offset, vector_offsets};

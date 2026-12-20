@@ -1,0 +1,223 @@
+// Who has which duty: proposers, and committees of attesters.
+
+use crate::constants::{DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER, DOMAIN_PTC_ATTESTER};
+use crate::math::{Invalid, Outcome, add, at, divide, ensure, multiply, remainder};
+use crate::shuffle::{Randomness, Shuffle};
+use crate::step::Step;
+use types::{Fork, Ptc, Root, Spec};
+
+/// How often to try for each place that `select` has to fill.
+const TRIES: u64 = 1 << 20;
+
+/// The committees of one epoch.
+pub struct Committees {
+    pub epoch: u64,
+    /// The last block that had a say in them.
+    pub(crate) decision: Root,
+    /// How many there are in each slot.
+    pub per_slot: u64,
+    /// All active validators, in their shuffled order.
+    members: Vec<u64>,
+}
+
+impl Committees {
+    /// Who is in committee `index` of a slot of the epoch. `index` is less than
+    /// `per_slot`.
+    pub fn get(&self, s: &Spec, slot: u64, index: u64) -> &[u64] {
+        let count = self.per_slot.saturating_mul(s.slots_per_epoch);
+        let place = remainder(slot, s.slots_per_epoch)
+            .saturating_mul(self.per_slot)
+            .saturating_add(index);
+        let length = self.members.len() as u64;
+        let first = divide(length.saturating_mul(place), count);
+        let end = divide(length.saturating_mul(place.saturating_add(1)), count);
+        match self.members.get(first as usize..end as usize) {
+            Some(members) => members,
+            None => &[],
+        }
+    }
+}
+
+impl<'a> Step<'a> {
+    /// The root of the last block before the epoch's randomness was fixed.
+    fn decision_root(&self, epoch: u64) -> Option<Root> {
+        let first = self
+            .start_of(epoch.saturating_sub(self.s.min_seed_lookahead))
+            .ok()?;
+        if first == 0 {
+            return Some(self.state.genesis_validators_root);
+        }
+        self.block_root_at(first - 1).ok()
+    }
+
+    /// Whether the randomness of an epoch is fixed in this state.
+    pub fn knows_committees(&self, epoch: u64) -> bool {
+        self.decision_root(epoch).is_some()
+    }
+
+    pub(crate) fn shuffle_committees(&self, epoch: u64, decision: Root) -> Outcome<Committees> {
+        let mut members = self.active_indices(epoch);
+        let count = members.len() as u64;
+        if count > 0 {
+            let seed = self.seed(epoch, DOMAIN_BEACON_ATTESTER)?;
+            Shuffle::new(seed, count, self.s.shuffle_round_count).apply(&mut members);
+        }
+        let of_slot = divide(count, self.s.slots_per_epoch);
+        let per_slot = divide(of_slot, self.s.target_committee_size);
+        Ok(Committees {
+            epoch,
+            decision,
+            per_slot: per_slot.min(self.s.max_committees_per_slot).max(1),
+            members,
+        })
+    }
+
+    /// The committees of the current epoch or one next to it.
+    pub fn committees(&mut self, epoch: u64) -> Outcome<&Committees> {
+        let Some(decision) = self.decision_root(epoch) else {
+            return Err(Invalid("the committees aren't known"));
+        };
+        let place = match self.shared.find_committees(epoch, &decision) {
+            Some(place) => place,
+            None => {
+                let committees = self.shuffle_committees(epoch, decision)?;
+                self.shared.keep_committees(committees)
+            }
+        };
+        match self.shared.committees.get(place) {
+            Some(committees) => Ok(committees),
+            None => Err(Invalid("the committees aren't known")),
+        }
+    }
+
+    /// Picks validators at random, those with more balance more often.
+    ///
+    /// The specifications have no limit on how often it tries, so they don't end if all
+    /// candidates have an effective balance of zero. `TRIES` for each place are so many
+    /// that they only run out in such a state. With a single increment of balance, the
+    /// chance of that is less than one in e^500.
+    pub(crate) fn select(
+        &self,
+        candidates: &[u64],
+        seed: &Root,
+        size: u64,
+        shuffles: bool,
+    ) -> Outcome<Vec<u64>> {
+        let total = candidates.len() as u64;
+        ensure(total > 0, "there are no active validators")?;
+        let rounds = if shuffles {
+            self.s.shuffle_round_count
+        } else {
+            0
+        };
+        let order = Shuffle::new(*seed, total, rounds);
+        let mut randomness = Randomness::new(*seed);
+        let is_fine = self.s.has(Fork::Electra);
+        let mut selected = Vec::new();
+        let most = multiply(size, TRIES)?;
+        let mut i = 0;
+        while i < most {
+            if selected.len() as u64 >= size {
+                return Ok(selected);
+            }
+            let candidate = *at(candidates, order.at(remainder(i, total)) as usize)?;
+            let balance = self.validator(candidate)?.effective_balance;
+            let is_selected = if is_fine {
+                let most = self.s.max_effective_balance_electra;
+                multiply(balance, 0xffff)? >= multiply(most, randomness.pair(i))?
+            } else {
+                let most = self.s.max_effective_balance;
+                multiply(balance, 0xff)? >= multiply(most, randomness.byte(i))?
+            };
+            if is_selected {
+                selected.push(candidate);
+            }
+            i += 1;
+        }
+        ensure(
+            selected.len() as u64 >= size,
+            "the active validators have too little balance",
+        )?;
+        Ok(selected)
+    }
+
+    /// The same for one place.
+    fn select_one(&self, candidates: &[u64], seed: &Root) -> Outcome<u64> {
+        Ok(*at(&self.select(candidates, seed, 1, true)?, 0)?)
+    }
+
+    pub(crate) fn find_proposer(&self) -> Outcome<u64> {
+        self.proposer_at(self.state.slot)
+    }
+
+    /// The proposer of a slot in the current epoch, or from Fulu on also in the
+    /// next one.
+    pub fn proposer_at(&self, slot: u64) -> Outcome<u64> {
+        let epoch = self.current_epoch();
+        if self.s.has(Fork::Fulu) {
+            let start = self.start_of(epoch)?;
+            let length = self.state.proposer_lookahead.len() as u64;
+            ensure(
+                slot >= start && slot - start < length,
+                "the proposers aren't known",
+            )?;
+            let place = slot.saturating_sub(start) as usize;
+            return Ok(*at(&self.state.proposer_lookahead, place)?);
+        }
+        ensure(
+            self.epoch_of(slot) == epoch,
+            "the proposers aren't known yet",
+        )?;
+        let seed = self.seed(epoch, DOMAIN_BEACON_PROPOSER)?;
+        let seed = self.slot_seed(&seed, slot);
+        self.select_one(&self.active_indices(epoch), &seed)
+    }
+
+    /// The proposers of an epoch whose randomness is fixed.
+    pub(crate) fn find_proposers(&self, epoch: u64) -> Outcome<Vec<u64>> {
+        let mut candidates = self.active_indices(epoch);
+        if self.s.has(Fork::Gloas) {
+            let mut kept = Vec::with_capacity(candidates.len());
+            for candidate in &candidates {
+                if !self.validator(*candidate)?.slashed {
+                    kept.push(*candidate);
+                }
+            }
+            candidates = kept;
+        }
+        let seed = self.seed(epoch, DOMAIN_BEACON_PROPOSER)?;
+        let start = self.start_of(epoch)?;
+        let mut proposers = Vec::new();
+        let mut i = 0;
+        while i < self.s.slots_per_epoch {
+            let seed = self.slot_seed(&seed, add(start, i)?);
+            proposers.push(self.select_one(&candidates, &seed)?);
+            i += 1;
+        }
+        Ok(proposers)
+    }
+
+    /// The payload timeliness committees of an epoch's slots (EIP-7732), which
+    /// are parts of their attesters.
+    pub(crate) fn find_ptcs(&self, epoch: u64) -> Outcome<Vec<Ptc>> {
+        let committees = self.shuffle_committees(epoch, [0; 32])?;
+        let seed = self.seed(epoch, DOMAIN_PTC_ATTESTER)?;
+        let start = self.start_of(epoch)?;
+        let mut ptcs = Vec::new();
+        let mut i = 0;
+        while i < self.s.slots_per_epoch {
+            let slot = add(start, i)?;
+            let mut candidates = Vec::new();
+            let mut index = 0;
+            while index < committees.per_slot {
+                candidates.extend_from_slice(committees.get(&self.s, slot, index));
+                index += 1;
+            }
+            let seed = self.slot_seed(&seed, slot);
+            let members = self.select(&candidates, &seed, self.s.ptc_size, false)?;
+            ptcs.push(Ptc::new(members));
+            i += 1;
+        }
+        Ok(ptcs)
+    }
+}

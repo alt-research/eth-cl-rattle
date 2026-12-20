@@ -1,0 +1,47 @@
+// The state transition: what a slot, an epoch, and a block do to the state.
+//
+// The rules are those of the consensus specifications. Where a fork changed
+// one, the function branches on the fork, so each rule is in one place.
+
+pub mod constants;
+pub mod edit;
+pub mod math;
+pub mod shared;
+pub mod shuffle;
+pub mod signing;
+
+mod attestations;
+mod block;
+mod builders;
+mod committees;
+mod deposits;
+mod epoch;
+mod exits;
+mod genesis;
+mod justification;
+mod payload;
+mod registrations;
+mod registry;
+mod requests;
+mod rewards;
+mod slashings;
+mod slots;
+mod step;
+mod sync_committee;
+mod trust;
+mod upgrade;
+mod validators;
+mod withdrawals;
+
+pub use committees::Committees;
+pub use genesis::{genesis_state, is_valid_genesis_state};
+pub use math::{Invalid, Outcome, ensure};
+pub use payload::{has_whole_transactions, requests_list, versioned_hash};
+pub use rewards::Deltas;
+pub use shared::Shared;
+pub use step::Step;
+pub use trust::check_state;
+pub use validators::{is_active, is_slashable_data};
+
+#[cfg(test)]
+mod tests;

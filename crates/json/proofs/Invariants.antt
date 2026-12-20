@@ -1,0 +1,52 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.json.types use
+    value-Json, value-Json-Object-pair, value-Json-Object-pair-list, value-Json-Object-pair-list-back,
+    value-Json-Object-pair-list-cons, value-Json-Object-pair-list-nil, value-Json-Object-pair-make,
+    value-Json-list, value-Json-list-back, value-Json-list-cons, value-Json-list-nil, List, Object
+use Rattle.json.crate.given as given
+from Rattle.json.crate.given use write-put-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleOwnership.References use RefValue
+
+-- How many values there are in one, with itself.
+abbrev mutual
+  pub size : value-Json → ℕ
+  size (List items) = 1 + size_of_items items
+  size (Object members) = 1 + size_of_members members
+  size _ = 1
+
+  pub size_of_items : value-Json-list → ℕ
+  size_of_items value-Json-list-nil = 0
+  size_of_items (value-Json-list-cons item rest) = size item + size_of_items rest
+
+  pub size_of_members : value-Json-Object-pair-list → ℕ
+  size_of_members value-Json-Object-pair-list-nil = 0
+  size_of_members (value-Json-Object-pair-list-cons member rest) = size_of_member member + size_of_members rest
+
+  pub size_of_member : value-Json-Object-pair → ℕ
+  size_of_member (value-Json-Object-pair-make _ member) = size member
+
+abbrev pub value-Json-impl-Drop-drop-size {𝓁} : given.value-Json-impl-Drop-drop-size-type {𝓁}
+value-Json-impl-Drop-drop-size = size
+
+abbrev pub write-put-size {𝓁} : given.write-put-size-type {𝓁}
+write-put-size _ value = size value.now
+
+-- Each call gets fewer levels than the one before it.
+abbrev pub read-impl-Parser-a-value-size {𝓁} : given.read-impl-Parser-a-value-size-type {𝓁}
+read-impl-Parser-a-value-size self levels = 2 * levels
+
+abbrev pub read-impl-Parser-a-object-size {𝓁} : given.read-impl-Parser-a-object-size-type {𝓁}
+read-impl-Parser-a-object-size self levels = 2 * levels + 1
+
+abbrev pub read-impl-Parser-a-list-size {𝓁} : given.read-impl-Parser-a-list-size-type {𝓁}
+read-impl-Parser-a-list-size self levels = 2 * levels + 1
+
+-- What is left to write is smaller than the whole.
+abbrev pub write-put {𝓁} : write-put-given {𝓁, _}
+write-put = record {
+  loop-item = λ now. size_of_items (value-Json-list-back now.item-iterator) < size now.value.now;
+  loop-name = λ now. size_of_members (value-Json-Object-pair-list-back now.name-iterator) < size now.value.now;
+}

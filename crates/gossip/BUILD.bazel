@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "gossip",
+    root = "src/total.rt",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//crates/fork_choice",
+        "//crates/hashes",
+        "//crates/kzg",
+        "//crates/payload_hash",
+        "//crates/sidecars",
+        "//crates/table",
+        "//crates/transition",
+        "//crates/types",
+    ],
+)

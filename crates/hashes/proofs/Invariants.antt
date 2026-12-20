@@ -1,0 +1,84 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.hashes.crate.given use
+    keccak-absorb-given, keccak-keccak256-given, keccak-permute-given, sha256-compress-given, sha256-compress_all-given,
+    sha256-digest-given, sha256-impl-Hasher-finish-given, sha256-rounds-given, sha256-schedule-given,
+    sha256-sha256_pair-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌%◌, ◌-◌, ◌≡◌, ◌≤◌
+
+abbrev pub keccak-permute {𝓁} : keccak-permute-given {𝓁, _}
+keccak-permute = record {
+  loop-round = λ now. ⊤;
+  loop-round-measure = λ now. 24 - now.round;
+  loop-x = λ now. ⊤;
+  loop-x-measure = λ now. 5 - now.x;
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 25 - now.i;
+  loop-i-2 = λ now. ⊤;
+  loop-i-2-measure = λ now. 25 - now.i;
+  loop-i-3 = λ now. ⊤;
+  loop-i-3-measure = λ now. 25 - now.i;
+}
+
+abbrev pub keccak-absorb {𝓁} : keccak-absorb-given {𝓁, _}
+keccak-absorb = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.block - now.i;
+}
+
+abbrev pub keccak-keccak256 {𝓁} : keccak-keccak256-given {𝓁, _}
+keccak-keccak256 = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub sha256-schedule {𝓁} : sha256-schedule-given {𝓁, _}
+sha256-schedule = record {
+  loop-i = λ now. now.i ≤ 16;
+  loop-i-measure = λ now. 16 - now.i;
+  loop-i-2 = λ now. 16 ≤ now.i;
+  loop-i-2-measure = λ now. 64 - now.i;
+  loop-i-3 = λ now. ⊤;
+  loop-i-3-measure = λ now. 64 - now.i;
+}
+
+abbrev pub sha256-rounds {𝓁} : sha256-rounds-given {𝓁, _}
+sha256-rounds = record {
+  loop-i = λ now. now.i % 8 ≡ 0;
+  loop-i-measure = λ now. 64 - now.i;
+  loop-i-2 = λ now. ⊤;
+  loop-i-2-measure = λ now. 8 - now.i;
+}
+
+abbrev pub sha256-compress {𝓁} : sha256-compress-given {𝓁, _}
+sha256-compress = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 16 - now.i;
+}
+
+abbrev pub sha256-digest {𝓁} : sha256-digest-given {𝓁, _}
+sha256-digest = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub sha256-sha256_pair {𝓁} : sha256-sha256_pair-given {𝓁, _}
+sha256-sha256_pair = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub sha256-compress_all {𝓁} : sha256-compress_all-given {𝓁, _}
+sha256-compress_all = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub sha256-impl-Hasher-finish {𝓁} : sha256-impl-Hasher-finish-given {𝓁, _}
+sha256-impl-Hasher-finish = record {
+  loop-tail = λ now. ⊤;
+  loop-tail-measure = λ now. (120 - length now.tail % 64) % 64;
+}

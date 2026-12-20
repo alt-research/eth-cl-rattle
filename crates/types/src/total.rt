@@ -1,0 +1,30 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+pub mod codec;
+pub mod compare;
+pub mod lists;
+pub mod spec;
+
+pub mod beacon;
+pub mod light;
+pub mod network;
+pub mod shape;
+
+pub use beacon::*;
+pub use codec::{Fault, Ssz, encode};
+pub use compare::Difference;
+pub use lists::{Bits, Capacity, Memo, Seq, Shape, Tracked};
+pub use spec::{FORKS, Fork, Presence, Spec};
+
+pub type Root = [u8; 32];
+pub type Pubkey = [u8; 48];
+pub type Signature = [u8; 96];
+pub type Address = [u8; 20];
+
+/// An epoch that never comes.
+pub const FAR_FUTURE: u64 = u64::MAX;

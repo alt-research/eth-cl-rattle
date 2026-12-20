@@ -1,0 +1,176 @@
+// The end of an epoch.
+
+use crate::constants::BUILDER_PAYMENT_THRESHOLD;
+use crate::edit::Edit;
+use crate::math::{Outcome, at, divide, remainder, rest, scale};
+use crate::step::Step;
+use hashes::sha256_pair;
+use types::{BuilderPendingPayment, Fork, HistoricalSummary, Memo, Seq, Ssz};
+
+impl<'a> Step<'a> {
+    /// All that happens at the end of the current epoch, in order.
+    pub fn process_epoch(&mut self) -> Outcome {
+        let s = self.s.clone();
+        self.process_justification_and_finalization()?;
+        if s.has(Fork::Altair) {
+            self.process_inactivity_updates()?;
+        }
+        self.process_rewards_and_penalties()?;
+        self.process_registry_updates()?;
+        self.process_slashings()?;
+        if !s.has(Fork::Heze) {
+            self.process_eth1_data_reset();
+        }
+        if s.has(Fork::Electra) {
+            self.process_pending_deposits()?;
+            self.process_pending_consolidations()?;
+        }
+        if s.has(Fork::Gloas) {
+            self.process_builder_pending_payments()?;
+        }
+        self.process_effective_balance_updates()?;
+        self.process_slashings_reset()?;
+        self.process_randao_mixes_reset()?;
+        self.process_historical_update();
+        if s.has(Fork::Altair) {
+            self.process_participation_flag_updates();
+            self.process_sync_committee_updates()?;
+        } else {
+            self.process_participation_record_updates();
+        }
+        if s.has(Fork::Fulu) {
+            self.process_proposer_lookahead()?;
+        }
+        if s.has(Fork::Gloas) {
+            self.process_ptc_window()?;
+        }
+        Ok(())
+    }
+
+    /// Whether a period of some number of epochs ends with the current one.
+    fn ends(&self, period: u64) -> bool {
+        remainder(self.current_epoch().saturating_add(1), period) == 0
+    }
+
+    /// Starts a new vote on the deposit contract's state.
+    pub fn process_eth1_data_reset(&mut self) {
+        if self.ends(self.s.epochs_per_eth1_voting_period) {
+            self.state.eth1_data_votes.replace(Vec::new());
+        }
+    }
+
+    pub fn process_slashings_reset(&mut self) -> Outcome {
+        let next = self.current_epoch().saturating_add(1);
+        let place = remainder(next, self.s.epochs_per_slashings_vector);
+        self.state.slashings.set(place as usize, 0)
+    }
+
+    pub fn process_randao_mixes_reset(&mut self) -> Outcome {
+        let epoch = self.current_epoch();
+        let next = epoch.saturating_add(1);
+        let place = remainder(next, self.s.epochs_per_historical_vector);
+        let mix = self.randao_mix(epoch)?;
+        self.state.randao_mixes.set(place as usize, mix)
+    }
+
+    /// Keeps the roots of the block and state roots that are soon overwritten.
+    pub fn process_historical_update(&mut self) {
+        let epochs = divide(self.s.slots_per_historical_root, self.s.slots_per_epoch);
+        if !self.ends(epochs) {
+            return;
+        }
+        self.state.block_roots.refresh(&self.s);
+        self.state.state_roots.refresh(&self.s);
+        let blocks = self.state.block_roots.root(&self.s);
+        let states = self.state.state_roots.root(&self.s);
+        if self.s.has(Fork::Capella) {
+            self.state.historical_summaries.push(HistoricalSummary {
+                block_summary_root: blocks,
+                state_summary_root: states,
+            });
+        } else {
+            self.state
+                .historical_roots
+                .push(sha256_pair(&blocks, &states));
+        }
+    }
+
+    /// Before Altair.
+    pub fn process_participation_record_updates(&mut self) {
+        let current = self.state.current_epoch_attestations.take();
+        self.state.previous_epoch_attestations.replace(current);
+    }
+
+    /// From Altair on.
+    pub fn process_participation_flag_updates(&mut self) {
+        let current = self.state.current_epoch_participation.take();
+        let count = current.len();
+        self.state.previous_epoch_participation.replace(current);
+        self.state
+            .current_epoch_participation
+            .replace(vec![0; count]);
+    }
+
+    pub fn process_sync_committee_updates(&mut self) -> Outcome {
+        if self.ends(self.s.epochs_per_sync_committee_period) {
+            let next = self.next_sync_committee()?;
+            self.state.current_sync_committee = self.state.next_sync_committee.clone();
+            self.state.next_sync_committee = Memo::new(next);
+        }
+        Ok(())
+    }
+
+    /// The first epoch whose duties aren't known yet.
+    fn epoch_to_fix(&self) -> u64 {
+        self.current_epoch()
+            .saturating_add(self.s.min_seed_lookahead)
+            .saturating_add(1)
+    }
+
+    /// Adds the proposers of one more epoch (EIP-7917).
+    pub fn process_proposer_lookahead(&mut self) -> Outcome {
+        let epoch = self.epoch_to_fix();
+        let slots = self.s.slots_per_epoch as usize;
+        let mut lookahead = rest(self.state.proposer_lookahead.to_vec(), slots);
+        lookahead.extend(self.find_proposers(epoch)?);
+        self.state.proposer_lookahead = Seq::new(lookahead);
+        Ok(())
+    }
+
+    /// Adds the payload timeliness committees of one more epoch.
+    pub fn process_ptc_window(&mut self) -> Outcome {
+        let epoch = self.epoch_to_fix();
+        let slots = self.s.slots_per_epoch as usize;
+        let mut window = rest(self.state.ptc_window.to_vec(), slots);
+        window.extend(self.find_ptcs(epoch)?);
+        self.state.ptc_window.replace(window);
+        Ok(())
+    }
+
+    /// Builders of the previous epoch have to pay if enough attesters saw
+    /// their blocks, even if their payloads didn't come.
+    pub fn process_builder_pending_payments(&mut self) -> Outcome {
+        let slots = self.s.slots_per_epoch as usize;
+        let (part, whole) = BUILDER_PAYMENT_THRESHOLD;
+        let per_slot = divide(self.active().balance, self.s.slots_per_epoch);
+        let quorum = scale(per_slot, part, whole)?;
+        let old = self.state.builder_pending_payments.take();
+        let mut payments = Vec::with_capacity(old.len());
+        let mut i = 0;
+        while i < slots {
+            let payment = at(&old, i)?;
+            if payment.weight >= quorum {
+                self.state
+                    .builder_pending_withdrawals
+                    .push(payment.withdrawal);
+            }
+            payments.push(*at(&old, slots.saturating_add(i))?);
+            i += 1;
+        }
+        for _ in 0..slots {
+            payments.push(BuilderPendingPayment::zero(&self.s));
+        }
+        self.state.builder_pending_payments.replace(payments);
+        Ok(())
+    }
+}

@@ -1,0 +1,16 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod hex;
+mod read;
+mod value;
+mod write;
+
+pub use hex::{hex, to_hex};
+pub use read::{JsonError, parse};
+pub use value::Json;
+pub use write::write;

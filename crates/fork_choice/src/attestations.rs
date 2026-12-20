@@ -1,0 +1,138 @@
+// Votes, from attestations.
+
+use crate::store::{Message, Store};
+use crate::tree::pending;
+use transition::{Invalid, Outcome, ensure, is_slashable_data};
+use types::{Attestation, AttestationData, AttesterSlashing, Fork};
+
+impl Store {
+    /// Whether a vote can count now. Those from blocks can be older.
+    fn check_vote(&self, data: &AttestationData, is_from_block: bool) -> Outcome<usize> {
+        let target = &data.target;
+        let current = self.current_epoch();
+        ensure(
+            is_from_block || target.epoch == current || target.epoch == current.saturating_sub(1),
+            "an attestation is for another epoch",
+        )?;
+        ensure(
+            target.epoch == self.epoch_of(data.slot),
+            "an attestation's slot isn't in its epoch",
+        )?;
+        ensure(
+            self.find(&target.root).is_some(),
+            "an attestation's target isn't known",
+        )?;
+        let Some(place) = self.find(&data.beacon_block_root) else {
+            return Err(Invalid("an attestation's block isn't known"));
+        };
+        let entry = self.entry(place)?;
+        let slot = entry.slot;
+        ensure(slot <= data.slot, "an attestation is older than its block")?;
+        if self.s.fork_at(target.epoch) >= Fork::Gloas {
+            ensure(
+                data.index == 0 || data.index == 1 && slot < data.slot,
+                "an attestation can't know the payload",
+            )?;
+            ensure(
+                data.index == 0 || !entry.has_late_payload() || self.has_payload(place),
+                "an attestation's payload isn't known",
+            )?;
+        }
+        ensure(
+            self.has_checkpoint(place, target),
+            "an attestation's target isn't in its block's chain",
+        )?;
+        ensure(
+            self.current_slot() > data.slot,
+            "an attestation can't count before the next slot",
+        )?;
+        Ok(place)
+    }
+
+    /// Counts the votes of an attestation, from a block or from the network.
+    pub fn on_attestation(&mut self, attestation: &Attestation, is_from_block: bool) -> Outcome {
+        let data = &attestation.data;
+        let place = self.check_vote(data, is_from_block)?;
+        let attesters = self.at_checkpoint(&data.target, |step| {
+            let attesters = step.index_attestation(attestation)?;
+            step.check_indexed_attestation(&attesters)?;
+            step.settle()?;
+            Ok(attesters.attesting_indices)
+        })??;
+        self.count_votes(data, place, &attesters);
+        Ok(())
+    }
+
+    fn count_votes(&mut self, data: &AttestationData, place: usize, attesters: &[u64]) {
+        let is_gloas = self.s.fork_at(data.target.epoch) >= Fork::Gloas;
+        for attester in attesters {
+            let validator = *attester as usize;
+            if self.messages.len() <= validator {
+                self.messages.resize(validator.saturating_add(1), None);
+            }
+            if self.is_equivocating(validator) {
+                continue;
+            }
+            let is_newer = match self.last_message(validator) {
+                None => true,
+                Some(old) if is_gloas => data.slot > old.slot,
+                Some(old) => data.target.epoch > self.epoch_of(old.slot),
+            };
+            if is_newer && let Some(message) = self.messages.get_mut(validator) {
+                *message = Some(Message {
+                    slot: data.slot,
+                    place: Some(place),
+                    payload_present: data.index == 1,
+                });
+            }
+        }
+    }
+
+    /// Stops counting validators who signed what excludes each other.
+    pub fn on_attester_slashing(&mut self, slashing: &AttesterSlashing) -> Outcome {
+        let first = &slashing.attestation_1;
+        let second = &slashing.attestation_2;
+        ensure(
+            is_slashable_data(&first.data, &second.data),
+            "two attestations don't exclude each other",
+        )?;
+        let Some(justified) = self.find(&self.justified.root) else {
+            return Err(Invalid("the justified block isn't known"));
+        };
+        self.at_block(justified, |step| {
+            step.check_indexed_attestation(first)?;
+            step.check_indexed_attestation(second)?;
+            step.settle()
+        })??;
+        // Both lists are in order.
+        let ones = &first.attesting_indices[..];
+        let others = &second.attesting_indices[..];
+        let mut i = 0;
+        let mut k = 0;
+        while i < ones.len() && k < others.len() {
+            if ones[i] < others[k] {
+                i += 1;
+            } else if ones[i] > others[k] {
+                k += 1;
+            } else {
+                let validator = ones[i] as usize;
+                if self.equivocating.len() <= validator {
+                    self.equivocating.resize(validator.saturating_add(1), false);
+                }
+                if let Some(is_equivocating) = self.equivocating.get_mut(validator) {
+                    *is_equivocating = true;
+                }
+                i += 1;
+                k += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// The block that decided the duties of an epoch, in a block's chain.
+    pub fn dependent_block(&self, place: usize, epoch: u64) -> Option<usize> {
+        let first = epoch.saturating_sub(self.s.min_seed_lookahead);
+        let slot = first.checked_mul(self.s.slots_per_epoch)?.saturating_sub(1);
+        Some(self.ancestor(pending(place), slot)?.place)
+    }
+}

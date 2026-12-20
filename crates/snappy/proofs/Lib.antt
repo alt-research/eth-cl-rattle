@@ -1,0 +1,63 @@
+-- Nothing in this crate panics or runs forever. `Invariants.antt` has what holds in its
+-- loops, and the rest is automatic, but for the two lemmas on the compressor's table.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set
+from Rattle.snappy.crate.invariants use UpTo
+from Rattle.snappy.crate.needs use
+    compress-compress_block-loop-word-init-goal, compress-compress_block-loop-word-preserved-2-goal,
+    compress-compress_block-loop-word-preserved-goal
+from RattleGenerated.Prelude use List, Some, inl, inr, length, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?, lengths, replicate, set
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- An empty table holds no later place.
+pub zeros-up_to : (count at : ℕ) → UpTo at (replicate count 0)
+unfolding replicate
+zeros-up_to zero _ _ _ found = absurd (grind only found)
+zeros-up_to (suc _) _ zero _ found = grind only found
+zeros-up_to (suc count) at (suc place) before found = zeros-up_to count at place before found
+
+-- Nor does one into which the current place was written.
+pub written-up_to :
+    (seen : List ℕ) (at next place : ℕ) → UpTo at seen → at < next → UpTo next (set seen place (at + 1))
+written-up_to seen at next place up_to later k before found = elim (at_set seen place k (at + 1) found) [
+    inl same ↦ omega only (same.1, later)
+  | inr other ↦ let old : before ≤ at = up_to k before other.1 in omega only (old, later)
+]
+
+pub ruleset default_tactic = (with_elements, zeros-up_to, written-up_to)
+
+pub compress-compress_block-loop-word-init {𝓁} : compress-compress_block-loop-word-init-goal {𝓁}
+compress-compress_block-loop-word-init known =
+  let zeros = known.vec!from_zero-seen.ensures in
+  let table : UpTo 0 known.vec!from_zero-seen.result = subst (UpTo 0) (sym zeros.elements) (zeros-up_to _ 0) in
+  (omega, omega, grind, table)
+
+pub next-table :
+    {old new read changed : List ℕ} {place at next : ℕ}
+    → read ≡ old → changed ≡ new → changed ≡ set read place (at + 1)
+    → length old ≡ 2 ^ 14 → UpTo at old → at < next
+    → (length new ≡ 2 ^ 14) × UpTo next new
+next-table {old} {new} {read} {changed} {place} {at} {next} before after write size up_to later =
+  let moved : new ≡ set old place (at + 1) = sym after ∙ write ∙ ap (λ list. set list place (at + 1)) before in
+  let same : length new ≡ length old = grind only (moved, lengths) in
+  (same ∙ size, subst (UpTo next) (sym moved) (written-up_to old at next place up_to later))
+
+pub compress-compress_block-loop-word-preserved {𝓁} : compress-compress_block-loop-word-preserved-goal {𝓁}
+compress-compress_block-loop-word-preserved known =
+  let now = known.loop-word.invariant in
+  let table = next-table known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value now.2 now.3 omega in
+  let room : known.loop-word.at + 4 ≤ length known.args.block.now =
+    grind only (known.in-Some, known.split_first_chunk.ensures, known.checked_subslice.ensures, now.0, lengths) in
+  (omega only (room, known.at.is), omega, table.0, table.1)
+
+pub compress-compress_block-loop-word-preserved-2 {𝓁} : compress-compress_block-loop-word-preserved-2-goal {𝓁}
+compress-compress_block-loop-word-preserved-2 known =
+  let now = known.loop-word.invariant in
+  let table = next-table known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value now.2 now.3 omega in
+  (omega only (known.loop-at.invariant, known.at.is), omega, table.0, table.1)

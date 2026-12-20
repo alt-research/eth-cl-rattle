@@ -1,0 +1,209 @@
+# Tests
+
+What the program was run on, how to do that again, and what came out. These are tests and
+not proofs: see [the README](../README.md#formal-verification) for what is proved.
+
+The program is `tests/conformance`, built with proofs by Rattle 3237c14 on x86-64 Linux,
+from the sources with these SHA-256 hashes:
+
+```sh
+find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
+# 6fc4095b3f45de231de881299e5f04d27049a3fbac459e9dca3fc8603e3521db
+sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
+    bazel-bin/tests/speed/speed
+# df837cfbc7b358c520cf164e42bb440fb28f4ad6cc9c55545ee993e4018be082
+# 3d6d3560bfd09cc08e36fd9f782178374a2a5669179b4f1f9a30041c30156483
+# 3c2d40445d6a8bb080f4aab3da95058d3583ca6c9a47e033cbf61e7cc536b4a3
+```
+
+## The vectors
+
+None of them are in this repository. Each archive goes into a folder of its own:
+
+| Folder | Archive | SHA-256 |
+|---|---|---|
+| `consensus` | `general.tar.gz` of the [consensus specs, v1.7.0](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.0) | `3bb36a4b261a117ef69367dce45b5f143125e5491b98317d8ce45ca364026f02` |
+| `consensus` | `minimal.tar.gz` | `54a3df7b4cb2849a2d978d1ce2dda02ba9677d6ea6b1ec0ec0df45b0f3394d21` |
+| `consensus` | `mainnet.tar.gz` | `cfeef216c5e7a6cf65ceb4bfb8149f8344e02e70bbcd5031a21b74a4c922e3e7` |
+| `compliance` | `comptests.tar.gz` | `8153a2e4fb9bc87753ba26b6d6197d56d6cb44e2a7c55a7bd9338aed52445fd7` |
+| `crypto` | `tests.zip` of the [cryptography specs, v0.1.0](https://github.com/ethereum/cryptography-specs/releases/tag/v0.1.0) | `eeb4893eb544f770810d9499007ebb0b9319431ea412bd54736e1c274da3d037` |
+| `ssz` | The fixtures of the [SSZ specs, v0.2.0](https://github.com/ethereum/ssz-specs/releases/tag/v0.2.0) | `a4431f19f99b6f153517cc53c96a0aba6e0713255e7283f795452b13ca91a776` |
+| `bls` | The YAML files of [bls12-381-tests, v0.1.2](https://github.com/ethereum/bls12-381-tests/releases/tag/v0.1.2) | `a4ef909b6248395094949a3bcdeb4e1b5b999733d4436f2c5006edba99d29279` |
+| `slashing` | The [slashing protection tests, v5.3.0](https://github.com/eth-clients/slashing-protection-interchange-tests/releases/tag/v5.3.0) | `516d551cfb3e50e4ac2f42db0992f4ceb573a7cb1616d727a725c8161485329f` |
+| `deposits` | `test_cases.yaml` of [EIP-4881](https://eips.ethereum.org/EIPS/eip-4881) | `0317dfca9bcc2ba709a6f082c40b9e126e4d7670b5b8743f2078d706953dd302` |
+
+The three archives of the first folder all unpack to `tests`. Unpacked, everything takes
+about 11 GB.
+
+## Running them
+
+```sh
+tools/run_suites.sh bazel-bin/tests/conformance/conformance VECTORS LOGS
+# 284 suites: 88511 passed, 0 failed, 0 not run
+```
+
+That takes about four minutes on 32 vCPUs. One suite by itself, or one case:
+
+```sh
+C=bazel-bin/tests/conformance/conformance
+$C consensus VECTORS/consensus/tests minimal/gloas/fork_choice
+$C consensus VECTORS/consensus/tests '*/*/operations/voluntary_exit'
+$C consensus VECTORS/compliance/tests
+$C bls VECTORS/bls
+$C bls VECTORS/crypto/tests/bls
+$C bls VECTORS/consensus/tests/general/altair/bls
+$C kzg VECTORS/crypto/tests/kzg
+$C ssz VECTORS/ssz/fixtures
+$C slashing VECTORS/slashing
+$C deposits VECTORS/deposits/test_cases.yaml
+```
+
+Each ends with a line such as `all: 92 passed, 0 failed`, after one for each group and the
+first failures. It exits with 1 if a test fails, and also if none ran. Cases that have no
+suite here are counted as `not run`, and there are none.
+
+## Results
+
+Every case of every archive runs, and passes:
+
+### By suite
+
+| Suite | Minimal | Mainnet | What it compares |
+|---|---|---|---|
+| `ssz_static` | 56,879 | 2,481 | Encoding and root of each container |
+| `operations` | 2,812 | 2,652 | The state after one operation |
+| `epoch_processing` | 1,086 | 969 | The state after one step of an epoch |
+| `sanity`, `finality`, `random` | 963 | 882 | The state after slots and blocks |
+| `rewards` | 417 | 417 | Each validator's rewards |
+| `fork`, `transition` | 413 | 355 | The step from one fork to the next |
+| `genesis`, `shuffling` | 310 | 300 | |
+| `fork_choice`, `sync` | 524 | 274 | The head, checkpoints and more after each step |
+| `fast_confirmation` | 1,490 | – | |
+| `networking` | 1,608 | 1,605 | Accept, ignore or reject for each message, and the custody of columns |
+| `light_client`, `merkle_proof` | 123 | 39 | |
+| `fork_choice_compliance` | 10,304 | – | As `fork_choice`, for chains that were made at random |
+
+A dash means that the archive has none. Beside these, 575 cases are for SSZ, 344 for KZG,
+139 for BLS, 38 for slashing protection and 512 for the deposit tree.
+
+### By fork
+
+Of `minimal`, `mainnet` and the compliance tests:
+
+| Fork | Passed |
+|---|---|
+| Phase 0 | 4,855 |
+| Altair | 7,646 |
+| Bellatrix | 8,257 |
+| Capella | 8,806 |
+| Deneb | 9,205 |
+| Electra | 10,662 |
+| Fulu | 11,335 |
+| Gloas | 13,698 |
+| Heze | 12,439 |
+
+## How some suites are run
+
+- **Fork choice** runs each case twice: as it is, and with forgetting what is final after
+  each block. Both have to give every expected answer. Some compliance tests send an old
+  block again that has been forgotten by then, and the second run skips those.
+- **Blocks bring their slashings to fork choice.** The description of the format only says
+  so for attestations, but the compliance tests don't pass without it. That was a mistake
+  in this runner, which the compliance tests found.
+- **Slashing protection** keeps only the newest messages. The tests say for each message
+  whether that strategy may sign it, and whether a client that keeps everything may. This
+  one also signs the same message once more, as the second kind does. So a test passes if
+  nothing is signed that the second kind refuses, and nothing is refused that the first
+  kind signs.
+- **BLS and KZG** check each valid proof or signature once more with other data, which has
+  to fail.
+- **Signatures** are checked except where a case turns them off with `bls_setting: 2`, as
+  most do where they don't matter.
+
+## Altered tests
+
+A runner that accepts everything would pass too. As a control, `tools/alter_vectors.py`
+takes every 20th case and changes one thing in what it expects, such as a bit of the state
+or a message's verdict. None of these may pass. With `--same` it makes the same copies
+without the change, and all of those have to pass.
+
+| | Cases | Passed | Failed |
+|---|---|---|---|
+| Altered | 6,541 | 0 | 6,541 |
+| The same, not altered | 6,541 | 6,541 | 0 |
+
+```sh
+tools/alter_vectors.py VECTORS/consensus/tests ALTERED/consensus/tests 20
+tools/alter_vectors.py VECTORS/compliance/tests ALTERED/compliance/tests 20
+tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(consensus|compliance)'
+```
+
+## Broken code
+
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 62 changes to the
+code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
+starts a loop one too far. Each crate has some, and so has `beacon`. The build has to refuse
+each, and to name the place. Two more changes look alike but do no harm, since another check
+makes up for them, and those have to be accepted.
+
+| | Changes | Refused | Accepted |
+|---|---|---|---|
+| Faults | 62 | 62 | 0 |
+| Harmless | 2 | 0 | 2 |
+
+```sh
+tools/break_proofs.py ../eth-cl-rattle-broken
+# 64 changes: 62 refused, 2 accepted, 0 not as expected
+```
+
+The two harmless ones were on the list of faults at first, until the proofs accepted them.
+
+## Fuzzing
+
+`conformance fuzz` runs the cases again and again with changes to their files: other bits,
+numbers that are very large or a little off, pieces that moved, and files that are cut
+short. Most runs don't check signatures, as hardly a change would get past them. In fork
+choice, blocks that were changed get the right state root, so that they can still be
+accepted, and those after them get the new parent. Nothing may stop the program, or take it
+much longer than the case without changes.
+
+```sh
+tools/fuzz.sh bazel-bin/tests/conformance/conformance VECTORS/consensus/tests LOGS ROUNDS SEED
+```
+
+| Changes to | Runs | Crashes | Slow runs |
+|---|---|---|---|
+| Blocks, operations and messages | 471,200 | 0 | 0 |
+| States (an odd `SEED`) | 282,720 | 0 | 0 |
+
+It is proved that none of the crates can panic, as [SOUNDNESS.md](../SOUNDNESS.md#what-is-covered)
+says. So fuzzing is a check on those proofs, and on the test program around them, for which
+nothing like that is proved. It also looks for slow runs, which no proof here excludes.
+
+It was of more use before those proofs:
+
+- An earlier version with the same rules ran about 18 million times on changed messages,
+  types and blocks, at night and without a crash.
+- Changed *states* did make it crash, as validators had impossible balances. `check_state`
+  has refused those since then, and the runner doesn't run them.
+- As a control, the check that an attestation's committee exists was taken out, and then
+  the one that its slot isn't in the future. Fuzzing found both within seconds.
+
+## What the tests don't cover
+
+- **Mainnet itself.** Blocks of test networks were run, as [NETWORKS.md](NETWORKS.md) says,
+  but none of mainnet's.
+- **The files that a user gives**, such as a network's settings. They weren't fuzzed. That
+  they can't stop the program is proved, but not that odd settings are read as meant.
+- **The next forks' final rules.** Heze is a draft, and Gloas isn't live on mainnet yet.
+
+## Other tests
+
+`cargo test --release` runs the small tests in the crates. Those of `crates/bls` and
+`crates/kzg` also read the vectors, if `VECTORS` names the folder above. The one of
+`crates/config` compares the settings that are built in for mainnet with the files of the
+consensus specs, if `SPECS` names a checkout of them:
+
+```sh
+SPECS=../consensus-specs cargo test --release -p config --test settings -- --nocapture
+```

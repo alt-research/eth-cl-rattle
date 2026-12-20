@@ -1,0 +1,224 @@
+// Blocks, and the headers of blocks that sidecars have with them.
+
+use crate::gate::{Gate, Refusal, Verdict, must, or_ignore, or_reject, should};
+use crate::seen::Advanced;
+use fork_choice::PayloadStatus;
+use transition::Step;
+use transition::constants::DOMAIN_BEACON_PROPOSER;
+use types::{
+    BeaconBlock, BeaconBlockHeader, Fork, SignedBeaconBlock, SignedBeaconBlockHeader, Ssz,
+};
+
+impl<'a> Gate<'a> {
+    /// Looks at the state after a block, moved on to a later slot. Keeps the
+    /// last such state, since more messages about the slot will come.
+    pub(crate) fn at_later_slot<T>(
+        &mut self,
+        place: usize,
+        slot: u64,
+        look: impl FnOnce(&mut Step) -> Verdict<T>,
+    ) -> Verdict<T> {
+        let entry = should(self.store.entry(place))?;
+        let root = entry.root;
+        let advanced = match self.seen.advanced.take() {
+            Some(advanced) if advanced.root == root && advanced.state.slot <= slot => advanced,
+            _ => Advanced {
+                root,
+                fork: entry.fork,
+                state: entry.state().clone(),
+            },
+        };
+        let mut state = advanced.state;
+        let s = self.store.s.at(advanced.fork);
+        let mut step = Step::new(&s, &mut state, &mut self.store.shared);
+        if step.state.slot < slot {
+            should(step.process_slots(slot))?;
+        }
+        let answer = look(&mut step);
+        let fork = step.s.fork;
+        self.seen.advanced = Some(Advanced { root, fork, state });
+        answer
+    }
+
+    /// Looks at a state that knows the committees of an epoch that is now or was
+    /// not long ago. The head's does, unless blocks have been missing.
+    pub(crate) fn at_duties<T>(
+        &mut self,
+        epoch: u64,
+        look: impl FnOnce(&mut Step) -> Verdict<T>,
+    ) -> Verdict<T> {
+        let head = self.head()?.place;
+        if should(
+            self.store
+                .at_block(head, |step| step.knows_committees(epoch)),
+        )? {
+            return should(self.store.at_block(head, look))?;
+        }
+        let now = self.start_of(self.store.epoch_of(self.slot()));
+        self.at_later_slot(head, now, look)
+    }
+
+    /// Who should propose the block of a slot that builds on this one.
+    fn proposer_after(&mut self, parent: usize, slot: u64) -> Verdict<u64> {
+        let known = self.store.at_block(parent, |step| step.proposer_at(slot));
+        if let Ok(Ok(proposer)) = known {
+            return Ok(proposer);
+        }
+        self.at_later_slot(parent, slot, |step| must(step.proposer_at(slot)))
+    }
+
+    /// Whether a block of a slot can be of use.
+    fn check_age(&self, slot: u64) -> Verdict {
+        or_ignore(!self.is_future(slot), "a block is from the future")?;
+        or_ignore(
+            slot > self.finalized_slot(),
+            "a block is older than what is final",
+        )
+    }
+
+    /// Checks what a header alone says about its block. Gives the place of the
+    /// block's parent.
+    pub(crate) fn check_header(&mut self, signed: &SignedBeaconBlockHeader) -> Verdict<usize> {
+        let header = &signed.message;
+        self.check_age(header.slot)?;
+        let parent = self.known(&header.parent_root)?;
+        or_reject(
+            header.slot > self.entry(parent)?.slot,
+            "a block isn't newer than its parent",
+        )?;
+        or_reject(
+            self.is_after_finalized(parent),
+            "a block doesn't build on what is final",
+        )?;
+        // Many sidecars have the same header.
+        let root = header.root(&self.store.s);
+        if let Some((_, signature)) = self.seen.headers.get(&root)
+            && *signature == signed.signature
+        {
+            return Ok(parent);
+        }
+        let epoch = self.store.epoch_of(header.slot);
+        let message = self.message(header, DOMAIN_BEACON_PROPOSER, epoch);
+        self.check_signer(header.proposer_index, &[(message, signed.signature)])?;
+        or_reject(
+            self.proposer_after(parent, header.slot)? == header.proposer_index,
+            "a block is from the wrong proposer",
+        )?;
+        self.seen
+            .headers
+            .insert(root, (header.slot, signed.signature));
+        Ok(parent)
+    }
+
+    /// What follows from the parent's payload, until Fulu.
+    fn check_parent_payload(&mut self, block: &BeaconBlock, fork: Fork) -> Verdict {
+        if fork < Fork::Bellatrix {
+            return Ok(());
+        }
+        if let Some((_, has_checked_payload)) = self.seen.failed.get(&block.parent_root) {
+            // Whoever sent it may not have known that the payload is wrong.
+            let is_excused = *has_checked_payload
+                && (fork > Fork::Bellatrix || {
+                    let justified = self.store.find(&self.store.justified.root);
+                    self.is_execution_enabled(justified, block)?
+                });
+            return if is_excused {
+                Err(Refusal::Ignore("a block builds on an invalid payload"))
+            } else {
+                Err(Refusal::Reject("a block builds on an invalid one"))
+            };
+        }
+        let Some(parent) = self.store.find(&block.parent_root) else {
+            return Ok(());
+        };
+        or_ignore(
+            !matches!(
+                self.store.payload_verdict(parent),
+                Some(fork_choice::Verdict::Invalid(_))
+            ),
+            "a block builds on an invalid payload",
+        )
+    }
+
+    fn is_execution_enabled(&mut self, place: Option<usize>, block: &BeaconBlock) -> Verdict<bool> {
+        match place {
+            Some(place) => should(
+                self.store
+                    .at_block(place, |step| step.is_execution_enabled(&block.body)),
+            ),
+            None => Ok(true),
+        }
+    }
+
+    /// `beacon_block`
+    pub fn block(&mut self, signed: &SignedBeaconBlock) -> Verdict {
+        let block = &signed.message;
+        let key = (block.slot, block.proposer_index);
+        or_ignore(
+            !self.seen.blocks.contains(&key),
+            "a proposer has made another block",
+        )?;
+        self.check_age(block.slot)?;
+        let epoch = self.store.epoch_of(block.slot);
+        let fork = self.store.s.fork_at(epoch);
+        let s = self.store.s.at(fork);
+        let bid = &block.body.signed_execution_payload_bid.message;
+        if fork < Fork::Gloas {
+            self.check_parent_payload(block, fork)?;
+            let count = block.body.blob_kzg_commitments.len() as u64;
+            or_reject(
+                fork < Fork::Deneb || count <= s.max_blobs(epoch),
+                "a block has too many blobs",
+            )?;
+        } else {
+            or_reject(
+                bid.blob_kzg_commitments.len() as u64 <= s.max_blobs(epoch),
+                "a block has too many blobs",
+            )?;
+            if let Some(parent) = self.store.find(&block.parent_root) {
+                or_reject(
+                    bid.parent_block_root == block.parent_root,
+                    "a block's bid has another parent",
+                )?;
+                let status = self.store.status_of_parent(parent, &bid.parent_block_hash);
+                or_ignore(
+                    status != PayloadStatus::Full || self.store.has_payload(parent),
+                    "the payload before a block isn't known",
+                )?;
+                let entry = self.entry(parent)?;
+                let state = entry.state();
+                let last_hash = if entry.fork < Fork::Gloas {
+                    state.latest_execution_payload_header.block_hash
+                } else {
+                    state.latest_block_hash
+                };
+                or_reject(
+                    status == PayloadStatus::Full || bid.parent_block_hash == last_hash,
+                    "a block's bid builds on another payload",
+                )?;
+            }
+        }
+        let header = SignedBeaconBlockHeader {
+            message: BeaconBlockHeader {
+                slot: block.slot,
+                proposer_index: block.proposer_index,
+                parent_root: block.parent_root,
+                state_root: block.state_root,
+                body_root: block.body.root(&s),
+            },
+            signature: signed.signature,
+        };
+        self.check_header(&header)?;
+        if fork >= Fork::Bellatrix && fork < Fork::Gloas {
+            let head = Some(self.head()?.place);
+            let has_payload = fork > Fork::Bellatrix || self.is_execution_enabled(head, block)?;
+            let time = should(self.store.at_block(0, |step| step.time_at(block.slot)))?;
+            or_reject(
+                !has_payload || time == Ok(block.body.execution_payload.timestamp),
+                "a payload has the wrong time",
+            )?;
+        }
+        self.seen.blocks.insert(key, ());
+        Ok(())
+    }
+}

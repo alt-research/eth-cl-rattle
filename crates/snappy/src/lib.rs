@@ -1,0 +1,59 @@
+// Snappy's raw format, in which gossip messages and the official vectors are
+// compressed, after google/snappy's `format_description.txt`.
+
+mod compress;
+mod decompress;
+
+pub use compress::compress;
+pub use decompress::{SnappyError, decompress, decompressed_length};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn there_and_back() {
+        let mut inputs: Vec<Vec<u8>> = vec![Vec::new(), vec![7], vec![0; 200_000]];
+        let mut state = 1u64;
+        for size in [3, 59, 60, 61, 62, 255, 256, 257, 258, 70_000] {
+            let mut noise = Vec::new();
+            let mut text = Vec::new();
+            for i in 0..size {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                noise.push((state >> 56) as u8);
+                text.push((i / 7 % 11) as u8 ^ (state >> 63) as u8);
+            }
+            inputs.push(noise);
+            inputs.push(text);
+        }
+        for input in &inputs {
+            let packed = compress(input);
+            assert!(decompress(&packed, input.len()).as_ref() == Ok(input));
+        }
+        assert!(compress(&inputs[2]).len() < 10_000);
+    }
+
+    #[test]
+    fn copies_that_overlap() {
+        let packed = [7, 1 << 2, b'a', b'b', 1 | 1 << 2, 2];
+        assert_eq!(decompress(&packed, 7), Ok(b"abababa".to_vec()));
+    }
+
+    #[test]
+    fn what_cannot_be_decompressed() {
+        use SnappyError::*;
+        assert_eq!(decompress(&[], 9), Err(Truncated));
+        assert_eq!(decompress(&[0xff; 6], 9), Err(BadLength));
+        assert_eq!(
+            decompress(&[0xff, 0xff, 0xff, 0xff, 0x7f], 9),
+            Err(BadLength)
+        );
+        assert_eq!(decompress(&[10], 9), Err(TooLong));
+        assert_eq!(decompress(&[1], 9), Err(WrongLength));
+        assert_eq!(decompress(&[2, 1 << 2, 1], 9), Err(Truncated));
+        assert_eq!(decompress(&[1, 1 << 2, 1, 2], 9), Err(WrongLength));
+        assert_eq!(decompress(&[9, 0, 1, 2, 2, 0], 9), Err(BadOffset));
+        assert_eq!(decompress(&[9, 0, 1, 2, 0, 0], 9), Err(BadOffset));
+        assert_eq!(decompress(&[9, 252, 255, 255, 255, 255], 9), Err(Truncated));
+    }
+}

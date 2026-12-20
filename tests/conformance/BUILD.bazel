@@ -1,0 +1,27 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "conformance",
+    o3 = True,
+    whole_program = True,
+    deps = [
+        "//crates/bls",
+        "//crates/config",
+        "//crates/deposits",
+        "//crates/fork_choice",
+        "//crates/gossip",
+        "//crates/hashes",
+        "//crates/json",
+        "//crates/kzg",
+        "//crates/light",
+        "//crates/sidecars",
+        "//crates/slashing_protection",
+        "//crates/snappy",
+        "//crates/ssz",
+        "//crates/ssz_read",
+        "//crates/transition",
+        "//crates/types",
+        "//crates/yaml",
+        "@rattle//library/std",
+    ],
+)

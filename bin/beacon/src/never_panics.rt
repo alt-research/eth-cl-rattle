@@ -1,0 +1,15 @@
+// The program's root in the builds with proofs, where `main.rs` can't say this: none of
+// its functions panics.
+
+#![dialect(Rust)]
+#![never_panics]
+#![targets("x86_64-linux")]
+
+mod commands;
+mod files;
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    commands::main()
+}

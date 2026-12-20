@@ -1,0 +1,14 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod checks;
+
+pub use checks::{
+    are_blobs_proved, are_columns_available, columns_of_group, custody_groups, is_blob_included,
+    is_blob_proved, is_column_included, is_column_proved, is_column_whole, is_header_included,
+    is_partial_column_proved,
+};

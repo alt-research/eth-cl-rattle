@@ -1,0 +1,12 @@
+{
+  "name": "eth-cl-rattle",
+  "owner": { "name": "the eth-cl-rattle authors" },
+  "metadata": { "description": "Skills for eth-cl-rattle, an Ethereum consensus core in Rattle" },
+  "plugins": [
+    {
+      "name": "eth-cl-rattle",
+      "source": "./",
+      "description": "Apply beacon blocks with a second, independent consensus core, check its proofs, run the official tests, and add EIPs"
+    }
+  ]
+}

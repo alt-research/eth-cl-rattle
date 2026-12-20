@@ -1,0 +1,194 @@
+// New blocks.
+
+use crate::execution::{Execution, Payload, Verdict};
+use crate::store::{Entry, Store};
+use crate::tree::PayloadStatus;
+use transition::{Invalid, Outcome, Step, ensure, has_whole_transactions};
+use types::{BeaconBlock, ExecutionPayload, ExecutionPayloadHeader, Fork, SignedBeaconBlock, Ssz};
+
+/// Whether a number is at least as large as a limit. Both are little-endian.
+fn has_reached(number: &[u8; 32], limit: &[u8; 32]) -> bool {
+    let mut i = 32;
+    while i > 0 {
+        i -= 1;
+        if number[i] != limit[i] {
+            return number[i] > limit[i];
+        }
+    }
+    true
+}
+
+impl Store {
+    /// Checks that the first payload builds on the last block of the old chain
+    /// (EIP-3675).
+    fn check_merge<E: Execution>(&self, block: &BeaconBlock, execution: &E) -> Outcome {
+        let parent_hash = &block.body.execution_payload.parent_hash;
+        if self.s.terminal_block_hash != [0; 32] {
+            ensure(
+                self.epoch_of(block.slot) >= self.s.terminal_block_hash_activation_epoch,
+                "the merge is too early",
+            )?;
+            return ensure(
+                *parent_hash == self.s.terminal_block_hash,
+                "the merge has another parent",
+            );
+        }
+        let Some(last) = execution.pow_block(parent_hash) else {
+            return Err(Invalid("the merge's parent isn't known"));
+        };
+        let Some(before) = execution.pow_block(&last.parent_hash) else {
+            return Err(Invalid("the merge's grandparent isn't known"));
+        };
+        let limit = &self.s.terminal_total_difficulty;
+        ensure(
+            has_reached(&last.total_difficulty, limit)
+                && !has_reached(&before.total_difficulty, limit),
+            "the merge's parent isn't the last block of its chain",
+        )
+    }
+
+    /// Whether a block can be looked at now. Gives its parent.
+    fn check_place(&self, block: &BeaconBlock) -> Outcome<usize> {
+        let Some(parent) = self.find(&block.parent_root) else {
+            return Err(Invalid("a block's parent isn't known"));
+        };
+        ensure(
+            !self.entry(parent)?.is_invalid,
+            "a block builds on an invalid one",
+        )?;
+        ensure(
+            self.current_slot() >= block.slot,
+            "a block is from the future",
+        )?;
+        let epoch = self.finalized.epoch;
+        ensure(
+            self.epoch_of(block.slot) >= epoch
+                && block.slot > epoch.saturating_mul(self.s.slots_per_epoch),
+            "a block is older than what is final",
+        )?;
+        ensure(
+            self.has_checkpoint(parent, &self.finalized),
+            "a block doesn't build on what is final",
+        )?;
+        let parent_hash = &block
+            .body
+            .signed_execution_payload_bid
+            .message
+            .parent_block_hash;
+        ensure(
+            self.status_of_parent(parent, parent_hash) != PayloadStatus::Full
+                || self.has_payload(parent),
+            "a block builds on an unknown payload",
+        )?;
+        Ok(parent)
+    }
+
+    /// Adds a block and the state that it leads to. `is_data_available` says
+    /// whether its blobs are there, which matters from Deneb until Gloas.
+    pub fn on_block<E: Execution>(
+        &mut self,
+        signed: &SignedBeaconBlock,
+        is_data_available: bool,
+        execution: &mut E,
+    ) -> Outcome {
+        let block = &signed.message;
+        let fork = self.s.fork_at(self.epoch_of(block.slot));
+        let s = self.s.at(fork);
+        let root = block.root(&s);
+        if self.find(&root).is_some() {
+            return Ok(());
+        }
+        let parent = self.check_place(block)?;
+        ensure(
+            is_data_available || fork < Fork::Deneb || fork >= Fork::Gloas,
+            "a block's blobs aren't available",
+        )?;
+        let before = self.entry(parent)?;
+        let is_merge = fork == Fork::Bellatrix
+            && before.state.latest_execution_payload_header == ExecutionPayloadHeader::zero(&s)
+            && block.body.execution_payload != ExecutionPayload::zero(&s);
+
+        let mut state = before.state.clone();
+        let mut step = Step::new(&self.s.at(before.fork), &mut state, &mut self.shared);
+        step.apply(signed)?;
+        let request = step.payload_request.take();
+        if is_merge {
+            self.check_merge(block, execution)?;
+        }
+        // From Gloas on, the payload comes later. Before the merge there is
+        // none, which can't be wrong.
+        let mut payload = if fork >= Fork::Gloas {
+            Payload::Missing
+        } else {
+            Payload::Valid
+        };
+        if let Some(request) = request {
+            ensure(
+                has_whole_transactions(&request.execution_payload),
+                "a payload has an empty transaction",
+            )?;
+            payload = match execution.new_payload(&s, &request) {
+                Verdict::Valid => Payload::Valid,
+                Verdict::Unknown => Payload::Optimistic,
+                Verdict::Invalid(last_valid) => {
+                    self.blame_parents(parent, last_valid);
+                    return Err(Invalid("a block's payload is invalid"));
+                }
+            };
+        }
+
+        let head = self.head()?.place;
+        let (justified, finalized) = (
+            state.current_justified_checkpoint,
+            state.finalized_checkpoint,
+        );
+        let mut entry = self.new_entry(root, block, state, Some(parent));
+        entry.payload = payload;
+        self.note_time(&mut entry);
+        let is_timely = entry.is_timely;
+        let place = self.insert(entry);
+        if payload == Payload::Valid && self.has_payload(parent) {
+            self.mark_valid(parent);
+        }
+        self.count_payload_attestations(place, block);
+
+        // The first block that comes in time counts for more, if it has the
+        // same proposers as the head.
+        let epoch = self.current_epoch();
+        if is_timely
+            && self.boosted.is_none()
+            && self.dependent_block(head, epoch) == self.dependent_block(place, epoch)
+        {
+            self.boosted = Some(place);
+        }
+        self.update_checkpoints(justified, finalized);
+        self.pull_up(place)
+    }
+
+    /// The execution layer says where a chain of payloads went wrong, which can
+    /// be before the block that it was asked about.
+    fn blame_parents(&mut self, parent: usize, last_valid: Option<[u8; 32]>) {
+        let Some(last_valid) = last_valid else {
+            return;
+        };
+        if let Some(entry) = self.entries.get(parent)
+            && entry.block_hash != last_valid
+        {
+            self.mark_invalid(parent, Some(last_valid));
+        }
+    }
+
+    /// Notes whether a block came in time.
+    fn note_time(&self, entry: &mut Entry) {
+        let is_now = self.current_slot() == entry.slot;
+        let time = self.time_into_slot_ms();
+        let attestation_due = if entry.fork >= Fork::Gloas {
+            self.s.attestation_due_bps_gloas
+        } else {
+            self.s.attestation_due_bps
+        };
+        entry.is_timely = is_now && time < self.moment_ms(attestation_due);
+        let payload_due = self.moment_ms(self.s.payload_attestation_due_bps);
+        entry.is_timely_for_ptc = is_now && time < payload_due;
+    }
+}

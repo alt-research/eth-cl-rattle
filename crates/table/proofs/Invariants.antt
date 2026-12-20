@@ -1,0 +1,22 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.table.crate.given use map-impl-Key-for-u8-N-mix-given, map-impl-Table-K-V-grow-given, map-impl-Table-K-V-slot_of-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌≡◌, ◌≤◌
+
+abbrev pub map-impl-Table-K-V-slot_of {𝓁} : (generics : _) → map-impl-Table-K-V-slot_of-given {𝓁, _} generics
+map-impl-Table-K-V-slot_of generics = record {
+  loop-left = λ now. now.count ≡ length now.slots.now;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub map-impl-Table-K-V-grow {𝓁} : (generics : _) → map-impl-Table-K-V-grow-given {𝓁, _} generics
+map-impl-Table-K-V-grow generics = record {
+  loop-place = λ now. ⊤;
+  loop-place-measure = λ now. length now.self.entries - now.place;
+}
+
+abbrev pub map-impl-Key-for-u8-N-mix {𝓁} : (generics : _) → map-impl-Key-for-u8-N-mix-given {𝓁, _} generics
+map-impl-Key-for-u8-N-mix generics = record {
+  loop-byte = λ now. ⊤;
+}

@@ -1,0 +1,28 @@
+[package]
+name = "conformance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bls = { path = "../../crates/bls" }
+config = { path = "../../crates/config" }
+deposits = { path = "../../crates/deposits" }
+fork_choice = { path = "../../crates/fork_choice" }
+gossip = { path = "../../crates/gossip" }
+hashes = { path = "../../crates/hashes" }
+json = { path = "../../crates/json" }
+kzg = { path = "../../crates/kzg" }
+light = { path = "../../crates/light" }
+sidecars = { path = "../../crates/sidecars" }
+slashing_protection = { path = "../../crates/slashing_protection" }
+ssz = { path = "../../crates/ssz" }
+snappy = { path = "../../crates/snappy" }
+ssz_read = { path = "../../crates/ssz_read" }
+transition = { path = "../../crates/transition" }
+types = { path = "../../crates/types" }
+yaml = { path = "../../crates/yaml" }

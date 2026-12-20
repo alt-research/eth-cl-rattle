@@ -1,0 +1,57 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.snappy.crate.given use
+    compress-compress-given, compress-compress_block-given, compress-put_copy-given, decompress-decompress-given,
+    decompress-number-given, decompress-read_length-given
+from RattleGenerated.Prelude use List, Some, length, ℕ, ⊤, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌, ◌<◌
+from native.List use get_elem?
+
+abbrev pub decompress-read_length {𝓁} : decompress-read_length-given {𝓁, _}
+decompress-read_length = record {
+  loop-i = λ now. now.i ≤ 5;
+  loop-i-measure = λ now. 5 - now.i;
+}
+
+abbrev pub decompress-number {𝓁} : decompress-number-given {𝓁, _}
+decompress-number = record {
+  loop-i = λ now. now.i ≤ length now.bytes.now;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub decompress-decompress {𝓁} : decompress-decompress-given {𝓁, _}
+decompress-decompress = record {
+  loop-rest = λ now. length now.out ≤ now.length;
+  loop-rest-measure = λ now. length now.rest;
+  loop-i = λ now.
+    (length now.out ≡ now.start + now.offset + now.i) × (now.i ≤ now.size)
+    × (now.start + now.offset + now.size ≤ now.length);
+  loop-i-measure = λ now. now.size - now.i;
+}
+
+abbrev pub compress-put_copy {𝓁} : compress-put_copy-given {𝓁, _}
+compress-put_copy = record {
+  loop-left = λ now. ⊤;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub compress-compress {𝓁} : compress-compress-given {𝓁, _}
+compress-compress = record {
+  loop-length = λ now. ⊤;
+  loop-length-measure = λ now. now.length;
+  loop-start = λ now. now.start ≤ length now.input.now;
+  loop-start-measure = λ now. length now.input - now.start;
+}
+
+-- The table holds only places up to the current one, plus one.
+abbrev pub UpTo : ℕ → List ℕ → Type 0
+UpTo at seen = (place before : ℕ) → get_elem? seen place ≡ Some before → before ≤ at
+
+abbrev pub compress-compress_block {𝓁} : compress-compress_block-given {𝓁, _}
+compress-compress_block = record {
+  loop-word = λ now.
+    (now.at ≤ length now.block.now) × (now.written ≤ now.at) × (length now.seen ≡ 2 ^ 14) × UpTo now.at now.seen;
+  loop-word-measure = λ now. length now.block - now.at;
+  loop-at = λ now. (now.at + now.size ≤ length now.block.now) × (4 ≤ now.size);
+  loop-at-measure = λ now. length now.block - now.at - now.size;
+}

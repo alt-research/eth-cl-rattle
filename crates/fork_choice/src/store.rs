@@ -1,0 +1,326 @@
+// What a node knows about the chain.
+
+use crate::execution::Payload;
+use crate::tree::PayloadStatus;
+use table::Table;
+use transition::math::{divide, remainder};
+use transition::{Invalid, Outcome, Shared, Step, ensure};
+use types::{BeaconBlock, BeaconState, Checkpoint, ExecutionRequests, Fork, Root, Spec, Ssz};
+
+/// For a place that no block has.
+pub(crate) const UNKNOWN: Invalid = Invalid("a block isn't in the store");
+
+/// What no block has as its root.
+pub(crate) const NO_ROOT: Root = [0; 32];
+
+/// The last vote of a validator.
+#[derive(Clone, Copy)]
+pub(crate) struct Message {
+    pub slot: u64,
+    /// `None` if the block is no longer in the store.
+    pub place: Option<usize>,
+    pub payload_present: bool,
+}
+
+/// A vote of a member of the payload timeliness committee.
+#[derive(Clone, Copy)]
+pub(crate) struct PayloadVote {
+    pub is_present: bool,
+    pub is_available: bool,
+}
+
+/// A block, and what came of it.
+pub struct Entry {
+    pub root: Root,
+    pub parent: Option<usize>,
+    pub parent_root: Root,
+    /// Which node of the parent it builds on.
+    pub(crate) parent_status: PayloadStatus,
+    pub slot: u64,
+    pub proposer_index: u64,
+    /// The hash of the block's payload, whether it came or not.
+    pub block_hash: Root,
+    /// The hash of the payload that this one builds on.
+    pub parent_hash: Root,
+    /// What is justified in the block's state, and what would be if its epoch
+    /// ended with it.
+    pub justified: Checkpoint,
+    pub unrealized_justified: Checkpoint,
+    /// Whether it came in time for attesters, and for the payload committee.
+    pub(crate) is_timely: bool,
+    pub(crate) is_timely_for_ptc: bool,
+    /// The fork of the state.
+    pub fork: Fork,
+    pub(crate) state: BeaconState,
+    pub(crate) payload: Payload,
+    /// What the next block has to do for the execution layer, if the payload
+    /// comes apart from the block.
+    pub requests: Option<ExecutionRequests>,
+    /// Whether it builds on an invalid payload.
+    pub(crate) is_invalid: bool,
+    /// By the place in the payload committee.
+    pub(crate) payload_votes: Vec<Option<PayloadVote>>,
+}
+
+/// The state at the start of an epoch, if a block is the last one before.
+pub(crate) struct CheckpointState {
+    pub checkpoint: Checkpoint,
+    pub fork: Fork,
+    pub state: BeaconState,
+}
+
+/// How much validators count, as of the justified checkpoint.
+pub(crate) struct Balances {
+    pub checkpoint: Checkpoint,
+    /// The effective balance, or 0 if the validator is slashed or not active.
+    pub each: Vec<u64>,
+    /// What a hundredth of a slot's committees has, times a hundred.
+    pub per_slot: u64,
+}
+
+pub struct Store {
+    pub s: Spec,
+    pub shared: Shared,
+    pub time_ms: u64,
+    pub genesis_time_ms: u64,
+    /// All signatures of the chain depend on it.
+    pub genesis_validators_root: Root,
+    pub justified: Checkpoint,
+    pub finalized: Checkpoint,
+    pub unrealized_justified: Checkpoint,
+    pub unrealized_finalized: Checkpoint,
+    /// The block that counts for more because it came in time.
+    pub(crate) boosted: Option<usize>,
+    /// Validators who signed what excludes each other. Their votes don't count.
+    pub(crate) equivocating: Vec<bool>,
+    /// All blocks, after those that they build on.
+    pub entries: Vec<Entry>,
+    pub(crate) places: Table<Root, usize>,
+    pub(crate) checkpoint_states: Vec<CheckpointState>,
+    pub(crate) balances: Option<Balances>,
+    pub(crate) messages: Vec<Option<Message>>,
+}
+
+impl Store {
+    /// Starts with a block that is trusted, and the state after it.
+    pub fn new(s: &Spec, state: BeaconState, block: &BeaconBlock) -> Outcome<Store> {
+        let epoch = divide(state.slot, s.slots_per_epoch);
+        let s = s.at(s.fork_at(epoch));
+        ensure(
+            block.state_root == state.root(&s),
+            "the first block has another state",
+        )?;
+        let checkpoint = Checkpoint {
+            epoch,
+            root: block.root(&s),
+        };
+        let genesis_time_ms = state.genesis_time.saturating_mul(1000);
+        let since_genesis = state.slot.saturating_mul(s.slot_duration_ms);
+        let mut store = Store {
+            shared: Shared::new(),
+            time_ms: genesis_time_ms.saturating_add(since_genesis),
+            genesis_time_ms,
+            genesis_validators_root: state.genesis_validators_root,
+            justified: checkpoint,
+            finalized: checkpoint,
+            unrealized_justified: checkpoint,
+            unrealized_finalized: checkpoint,
+            boosted: None,
+            equivocating: Vec::new(),
+            entries: Vec::new(),
+            places: Table::new(),
+            checkpoint_states: Vec::new(),
+            balances: None,
+            messages: Vec::new(),
+            s,
+        };
+        let mut entry = store.new_entry(checkpoint.root, block, state, None);
+        entry.justified = checkpoint;
+        entry.unrealized_justified = checkpoint;
+        entry.is_timely = true;
+        entry.is_timely_for_ptc = true;
+        if !entry.has_late_payload() {
+            entry.payload = Payload::Valid;
+        }
+        store.insert(entry);
+        Ok(store)
+    }
+
+    pub(crate) fn new_entry(
+        &self,
+        root: Root,
+        block: &BeaconBlock,
+        state: BeaconState,
+        parent: Option<usize>,
+    ) -> Entry {
+        let fork = self.s.fork_at(self.epoch_of(block.slot));
+        let body = &block.body;
+        let bid = &body.signed_execution_payload_bid.message;
+        let (block_hash, parent_hash) = if fork >= Fork::Gloas {
+            (bid.block_hash, bid.parent_block_hash)
+        } else {
+            let payload = &body.execution_payload;
+            (payload.block_hash, payload.parent_hash)
+        };
+        let votes = if fork >= Fork::Gloas {
+            vec![None; self.s.ptc_size as usize]
+        } else {
+            Vec::new()
+        };
+        Entry {
+            root,
+            parent,
+            parent_root: block.parent_root,
+            parent_status: match parent {
+                Some(parent) => self.status_of_parent(parent, &parent_hash),
+                None => PayloadStatus::Pending,
+            },
+            slot: block.slot,
+            proposer_index: block.proposer_index,
+            block_hash,
+            parent_hash,
+            justified: state.current_justified_checkpoint,
+            unrealized_justified: state.current_justified_checkpoint,
+            is_timely: false,
+            is_timely_for_ptc: false,
+            fork,
+            state,
+            payload: Payload::Missing,
+            requests: None,
+            is_invalid: false,
+            payload_votes: votes,
+        }
+    }
+
+    /// Which node of a block is built on by one that follows the payload
+    /// `parent_hash`.
+    pub fn status_of_parent(&self, parent: usize, parent_hash: &Root) -> PayloadStatus {
+        match self.entries.get(parent) {
+            Some(parent) if parent.has_late_payload() => {
+                if parent.block_hash == *parent_hash {
+                    PayloadStatus::Full
+                } else {
+                    PayloadStatus::Empty
+                }
+            }
+            _ => PayloadStatus::Pending,
+        }
+    }
+
+    pub(crate) fn insert(&mut self, entry: Entry) -> usize {
+        let place = self.entries.len();
+        self.places.insert(entry.root, place);
+        self.entries.push(entry);
+        place
+    }
+
+    pub fn epoch_of(&self, slot: u64) -> u64 {
+        divide(slot, self.s.slots_per_epoch)
+    }
+
+    /// The slot at some time, in milliseconds.
+    pub(crate) fn slot_at(&self, time_ms: u64) -> u64 {
+        let since_genesis = time_ms.saturating_sub(self.genesis_time_ms);
+        divide(since_genesis, self.s.slot_duration_ms)
+    }
+
+    pub fn current_slot(&self) -> u64 {
+        self.slot_at(self.time_ms)
+    }
+
+    pub fn current_epoch(&self) -> u64 {
+        self.epoch_of(self.current_slot())
+    }
+
+    pub(crate) fn time_into_slot_ms(&self) -> u64 {
+        let since_genesis = self.time_ms.saturating_sub(self.genesis_time_ms);
+        remainder(since_genesis, self.s.slot_duration_ms)
+    }
+
+    pub(crate) fn is_epoch_start(&self, slot: u64) -> bool {
+        slot.is_multiple_of(self.s.slots_per_epoch)
+    }
+
+    /// The moment in a slot that is some ten thousandths into it.
+    pub fn moment_ms(&self, basis_points: u64) -> u64 {
+        let parts = basis_points.saturating_mul(self.s.slot_duration_ms);
+        parts.saturating_add(5000) / 10_000
+    }
+
+    /// The root of the block that counts for more, or zeros.
+    pub fn proposer_boost_root(&self) -> Root {
+        match self.boosted {
+            Some(place) => self.root_of(place).unwrap_or(NO_ROOT),
+            None => NO_ROOT,
+        }
+    }
+
+    /// What is known about a block.
+    pub fn entry(&self, place: usize) -> Outcome<&Entry> {
+        self.entries.get(place).ok_or(UNKNOWN)
+    }
+
+    pub(crate) fn root_of(&self, place: usize) -> Option<Root> {
+        Some(self.entries.get(place)?.root)
+    }
+
+    /// The state after a block.
+    pub fn state(&self, place: usize) -> Outcome<&BeaconState> {
+        Ok(&self.entry(place)?.state)
+    }
+
+    /// Looks at the state after a block with the rules of its fork.
+    pub fn at_block<T>(&mut self, place: usize, look: impl FnOnce(&mut Step) -> T) -> Outcome<T> {
+        let Some(entry) = self.entries.get_mut(place) else {
+            return Err(UNKNOWN);
+        };
+        let s = self.s.at(entry.fork);
+        Ok(look(&mut Step::new(&s, &mut entry.state, &mut self.shared)))
+    }
+
+    /// Where the state of a checkpoint is. Makes it if it isn't there yet.
+    pub(crate) fn checkpoint_state(&mut self, checkpoint: &Checkpoint) -> Outcome<usize> {
+        let mut i = 0;
+        while i < self.checkpoint_states.len() {
+            if self.checkpoint_states[i].checkpoint == *checkpoint {
+                return Ok(i);
+            }
+            i += 1;
+        }
+        let Some(place) = self.find(&checkpoint.root) else {
+            return Err(Invalid("a checkpoint's block isn't known"));
+        };
+        let entry = self.entry(place)?;
+        let mut fork = entry.fork;
+        let mut state = entry.state.clone();
+        let start = checkpoint.epoch.checked_mul(self.s.slots_per_epoch);
+        let Some(start) = start else {
+            return Err(Invalid("a checkpoint is too far away"));
+        };
+        if state.slot < start {
+            let mut step = Step::new(&self.s.at(fork), &mut state, &mut self.shared);
+            step.process_slots(start)?;
+            fork = step.s.fork;
+        }
+        let place = self.checkpoint_states.len();
+        self.checkpoint_states.push(CheckpointState {
+            checkpoint: *checkpoint,
+            fork,
+            state,
+        });
+        Ok(place)
+    }
+
+    pub(crate) fn at_checkpoint<T>(
+        &mut self,
+        checkpoint: &Checkpoint,
+        look: impl FnOnce(&mut Step) -> T,
+    ) -> Outcome<T> {
+        let place = self.checkpoint_state(checkpoint)?;
+        let Some(found) = self.checkpoint_states.get_mut(place) else {
+            return Err(UNKNOWN);
+        };
+        let s = self.s.at(found.fork);
+        Ok(look(&mut Step::new(&s, &mut found.state, &mut self.shared)))
+    }
+}

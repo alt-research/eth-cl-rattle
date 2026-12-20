@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "speed",
+    o3 = True,
+    whole_program = True,
+    deps = [
+        "//crates/bls",
+        "//crates/transition",
+        "//crates/types",
+        "@rattle//library/std",
+    ],
+)

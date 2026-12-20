@@ -1,0 +1,13 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod header;
+mod rlp;
+mod trie;
+
+pub use header::block_hash;
+pub use trie::ordered_root;

@@ -1,0 +1,16 @@
+[package]
+name = "transition"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bls = { path = "../bls" }
+hashes = { path = "../hashes" }
+ssz = { path = "../ssz" }
+table = { path = "../table" }
+types = { path = "../types" }

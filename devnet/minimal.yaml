@@ -1,0 +1,63 @@
+# As gloas.yaml, but with the minimal preset, whose epochs take 48 seconds. Only the
+# clients' development builds know that preset, and they sometimes lose each other. That
+# makes forks, but some playbooks fail. See docs/NETWORKS.md.
+
+participants:
+  - el_type: geth
+    el_image: ethpandaops/geth:master
+    cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:unstable
+    supernode: true
+  - el_type: nethermind
+    el_image: ethpandaops/nethermind:master
+    cl_type: teku
+    cl_image: ethpandaops/teku:master
+  - el_type: reth
+    el_image: ethpandaops/reth:main
+    cl_type: lodestar
+    cl_image: ethpandaops/lodestar:unstable
+  - el_type: geth
+    el_image: ethpandaops/geth:master
+    cl_type: prysm
+    cl_image: ethpandaops/prysm-beacon-chain:develop-minimal
+  - el_type: nethermind
+    el_image: ethpandaops/nethermind:master
+    cl_type: nimbus
+    cl_image: ethpandaops/nimbus-eth2:unstable-minimal
+  - el_type: reth
+    el_image: ethpandaops/reth:main
+    cl_type: grandine
+    cl_image: ethpandaops/grandine:develop-minimal
+
+network_params:
+  preset: minimal
+  fulu_fork_epoch: 0
+  gloas_fork_epoch: 4
+  withdrawal_type: "0x01"
+  # Assertoor's account, so that requests from it count
+  withdrawal_address: "0x65d08a056c17ae13370565b04cf77d2afa1cb9fa"
+  min_validator_withdrawability_delay: 1
+  shard_committee_period: 1
+  churn_limit_quotient: 16
+  genesis_delay: 60
+
+additional_services:
+  - assertoor
+  - dora
+  - spamoor
+
+assertoor_params:
+  run_stability_check: false
+  run_block_proposal_check: false
+  tests:
+    - file: https://raw.githubusercontent.com/ethpandaops/assertoor/refs/heads/master/playbooks/gloas-dev/builder-lifecycle.yaml
+    - file: https://raw.githubusercontent.com/ethpandaops/assertoor/refs/heads/master/playbooks/gloas-dev/slash-validators.yaml
+      config:
+        validatorMnemonic: "giant issue aisle success illegal bike spike question tent bar rely arctic volcano long crawl hungry vocal artwork sniff fantasy very lucky have athlete"
+        validatorStartIndex: 40
+    - file: https://raw.githubusercontent.com/ethpandaops/assertoor/refs/heads/master/playbooks/gloas-dev/slashing-exit-conflict.yaml
+    - file: https://raw.githubusercontent.com/ethpandaops/assertoor/refs/heads/master/playbooks/pectra-dev/kurtosis/voluntary-exits.yaml
+      config:
+        validatorStartIndex: 110
+        validatorCount: 8
+    # Withdrawals and consolidations need more gas: see tools/start_playbook.py

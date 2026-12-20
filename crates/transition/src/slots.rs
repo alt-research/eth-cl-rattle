@@ -1,0 +1,84 @@
+// Time: slots, the epochs that they end, and the forks that start with one.
+
+use crate::edit::Edit;
+use crate::math::{Outcome, ensure, remainder};
+use crate::step::Step;
+use types::{FORKS, Root, SignedBeaconBlock, Ssz};
+
+impl<'a> Step<'a> {
+    /// The root of the state. Remembers all parts that don't change.
+    pub fn state_root(&mut self) -> Root {
+        self.state.refresh(&self.s);
+        self.state.root(&self.s)
+    }
+
+    /// Notes the roots of the state and of the last block for this slot.
+    pub fn process_slot(&mut self) -> Outcome {
+        let length = self.s.slots_per_historical_root;
+        let place = remainder(self.state.slot, length) as usize;
+        let root = self.state_root();
+        self.state.state_roots.set(place, root)?;
+        if self.state.latest_block_header.state_root == [0; 32] {
+            self.state.latest_block_header.state_root = root;
+        }
+        let block = self.state.latest_block_header.root(&self.s);
+        self.state.block_roots.set(place, block)?;
+        if self.s.has(types::Fork::Gloas) {
+            let next = remainder(self.state.slot.saturating_add(1), length) as usize;
+            self.state.execution_payload_availability.set(next, false);
+        }
+        Ok(())
+    }
+
+    /// Moves the state on to a later slot, without blocks.
+    pub fn process_slots(&mut self, slot: u64) -> Outcome {
+        ensure(self.state.slot < slot, "a state can't go back in time")?;
+        let mut now = self.state.slot;
+        while now < slot {
+            let next = now + 1;
+            let is_last = remainder(next, self.s.slots_per_epoch) == 0;
+            self.process_slot()?;
+            if is_last {
+                self.process_epoch()?;
+            }
+            self.state.slot = next;
+            self.forget();
+            if is_last {
+                self.upgrade_if_due()?;
+            }
+            now = next;
+        }
+        Ok(())
+    }
+
+    /// Changes to the rules of all forks that start with the current epoch.
+    fn upgrade_if_due(&mut self) -> Outcome {
+        let epoch = self.current_epoch();
+        let now = self.s.fork;
+        for fork in FORKS {
+            if fork > now {
+                if self.s.start_of(fork) != epoch {
+                    break;
+                }
+                self.upgrade(fork)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies a block with all checks but that of its payload, which is left
+    /// in `payload_request`.
+    pub fn apply(&mut self, signed: &SignedBeaconBlock) -> Outcome {
+        let block = &signed.message;
+        if self.state.slot < block.slot {
+            self.process_slots(block.slot)?;
+        }
+        self.expect_block_signature(signed)?;
+        self.process_block(block)?;
+        self.settle()?;
+        ensure(
+            block.state_root == self.state_root(),
+            "a block has the wrong state root",
+        )
+    }
+}

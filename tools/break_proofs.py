@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Breaks the code one way at a time, and shows that the proofs refuse each fault.
+
+    tools/break_proofs.py FOLDER [PACKAGE...]
+
+copies the repository to FOLDER, which has to be beside this one, where the copy finds
+Rattle. There it makes each change below, asks Rattle for the goals that are left open, and
+takes the change back. Each fault could make the program panic or run forever, so each has
+to leave a goal open. That the build just fails isn't enough. The harmless changes at the
+end look alike, but another check makes up for them, so they have to be accepted.
+
+PACKAGE is one such as `kzg` or `beacon`. Without any, all are tried, in about fifteen
+minutes. `BAZEL` can name another program than `bazel`.
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+# The package, the file, what goes wrong, and what is replaced by what.
+FAULTS = [
+    ("snappy", "decompress.rs", "a slice past the end", [("if last >= rest.len() {", "if last > rest.len() {")]),
+    ("snappy", "decompress.rs", "an underflow", [("if offset == 0 || offset > out.len() {", "if offset == 0 {")]),
+    ("ssz_read", "bits.rs", "a shift by too much", [
+        ("while top < 7 && last >> (top + 1) != 0 {", "while top < 8 && last >> (top + 1) != 0 {")]),
+    ("ssz_read", "bits.rs", "an overflow", [("before.len().checked_mul(8)", "Some(before.len() * 8)")]),
+    ("hashes", "keccak.rs", "an index past the end", [("while i < block.len() && i < RATE {", "while i < block.len() {")]),
+    ("hashes", "keccak.rs", "a loop without an end", [("        rest = &rest[RATE..];\n", "")]),
+    ("ssz", "proof.rs", "an index past the end", [("if index == 0 || branch.len() != depth_of(index) {", "if index == 0 {"),
+        ("    while i < branch.len() {\n        node =", "    while i < depth_of(index) {\n        node =")]),
+    ("ssz", "proof.rs", "an underflow", [("branch.len().checked_sub(depth_of(index))?", "branch.len() - depth_of(index)")]),
+    ("ssz", "proof.rs", "a shift by too much", [("if depth > 63 || branch.len() != depth {", "if branch.len() != depth {")]),
+    ("types", "lists.rs", "a division by zero", [
+        ("    if size == 0 || size > 32 { 1 }", "    if size > 32 { 1 }")]),
+    ("types", "lists.rs", "an overflow", [
+        ("Some(T::fixed_size(s)?.saturating_mul(length as usize))", "Some(T::fixed_size(s)? * length as usize)")]),
+    ("types", "codec.rs", "an index past the end", [
+        ("if at > 32 - $size {", "if at > 33 - $size {")]),
+    ("types", "codec.rs", "an index past the end", [
+        ("if at < 32 {\n            chunk[at]", "if at <= 32 {\n            chunk[at]")]),
+    ("types", "spec.rs", "an index past the end", [
+        ("        while i < FORKS.len() {\n            if FORKS[i].name()", "        while i <= FORKS.len() {\n            if FORKS[i].name()")]),
+    ("bls", "limbs.rs", "a slice past the end", [
+        ("    if let Some(part) = bytes.get(start..end) {\n        for byte in part {\n            limb = limb << 8 | *byte as u64;\n        }\n    }",
+         "    for byte in &bytes[start..end] {\n        limb = limb << 8 | *byte as u64;\n    }")]),
+    ("bls", "msm.rs", "an index past the end", [("while at < end && end - at > 1 {", "while at < end {")]),
+    ("bls", "msm.rs", "an underflow", [("if half == 0 {\n        return Vec::new();\n    }\n", "")]),
+    ("bls", "invert.rs", "a loop without an end", [
+        ("x.trailing_zeros().max(1).min(left)", "x.trailing_zeros().min(left)")]),
+    ("bls", "invert.rs", "an underflow", [
+        ("while top > 0 && (a[top] | b[top]) == 0 {", "while top < 6 && (a[top] | b[top]) == 0 {")]),
+    ("bls", "field.rs", "an index past the end", [("let mut left = 16u32;", "let mut left = 17u32;")]),
+    ("bls", "g1.rs", "an underflow", [("k.wrapping_sub(low as u128)", "(k - low as u128 - 1)")]),
+    ("bls", "signatures.rs", "an index past the end", [
+        ("if keys.is_empty() || keys.len() != messages.len() {", "if keys.is_empty() {"),
+        ("while i < keys.len() && i < messages.len() {", "while i < keys.len() {")]),
+    ("transition", "math.rs", "a division by zero", [("    a.checked_rem(b).unwrap_or(0)", "    a % b")]),
+    ("transition", "math.rs", "a loop without an end", [("        bit >>= 1;", "        bit = bit >> 1 | 1;")]),
+    ("transition", "withdrawals.rs", "an underflow", [
+        ("balance = builder.balance.saturating_sub(expected.withdrawn(name)?)", "balance = builder.balance - expected.withdrawn(name)?")]),
+    ("transition", "rewards.rs", "a division by zero", [
+        ("saturating_sub(proposer_part) / delay.max(1)", "saturating_sub(proposer_part) / delay")]),
+    ("table", "map.rs", "a division by zero", [(".checked_rem(count).unwrap_or(0)", " % count")]),
+    ("table", "map.rs", "a loop without an end", [
+        ("            place += 1;\n            let slot = self.slot_of(&key);", "            let slot = self.slot_of(&key);")]),
+    ("payload_hash", "trie.rs", "a recursion without a visible end", [
+        ("if items.is_empty() || depth > MOST_DIGITS {", "if items.is_empty() {")]),
+    ("payload_hash", "trie.rs", "an index into an empty list", [
+        ("if items.is_empty() || depth > MOST_DIGITS {", "if depth > MOST_DIGITS {")]),
+    ("payload_hash", "trie.rs", "an index past the end", [("while i + 1 < digits.len() {", "while i < digits.len() {")]),
+    ("kzg", "fft.rs", "an index past the end", [("while k < low.len() && k < high.len() {", "while k < low.len() {")]),
+    ("kzg", "setup.rs", "an index into an empty list", [("if text.len() < 2 || text[0]", "if text[0]")]),
+    ("kzg", "cells.rs", "an index past the end", [
+        ("if proofs.len() != cell_indices.len() || proofs.len() != powers.len() {", "if proofs.len() != powers.len() {")]),
+    ("sidecars", "checks.rs", "a division by zero", [
+        ("slot.checked_div(s.slots_per_epoch).unwrap_or(0)", "slot / s.slots_per_epoch")]),
+    ("sidecars", "checks.rs", "a loop without an end", [("        tries -= 1;\n", "")]),
+    ("deposits", "tree.rs", "an underflow", [
+        ("index.checked_sub(first_kept(self.finalized_count, height))?", "index - first_kept(self.finalized_count, height)")]),
+    ("deposits", "tree.rs", "a loop without an end", [
+        ("        while height > 0 {\n            height -= 1;", "        while height > 0 {\n            height = height.max(2) - 1;")]),
+    ("fork_choice", "blocks.rs", "an index past the end", [("    let mut i = 32;", "    let mut i = 33;")]),
+    ("fork_choice", "attestations.rs", "an index past the end", [
+        ("while i < ones.len() && k < others.len() {", "while i < ones.len() {")]),
+    ("fork_choice", "head.rs", "a loop without an end", [
+        ("        let mut place = count;\n        while place > 0 {\n            place -= 1;",
+         "        let mut place = count;\n        while place > 0 {\n            place = place.max(2) - 1;")]),
+    ("gossip", "payloads.rs", "an underflow", [("(limit / 1024).saturating_sub(1)", "limit / 1024 - 1")]),
+    ("gossip", "operations.rs", "an underflow", [("    let mut i = 1;", "    let mut i = 0;")]),
+    ("gossip", "seen.rs", "an index past the end", [
+        ("if self.length != others.length || self.bits.len() != others.bits.len() {", "if self.length != others.length {"),
+        ("while i < self.bits.len() && i < others.bits.len() {", "while i < self.bits.len() {")]),
+    ("light", "client.rs", "a division by zero", [
+        ("    divide(epoch_of(s, slot), s.epochs_per_sync_committee_period)", "    epoch_of(s, slot) / s.epochs_per_sync_committee_period")]),
+    ("light", "collector.rs", "an index past the end", [
+        ("let mut i = self.entries.len();", "let mut i = self.entries.len().saturating_add(1);")]),
+    ("light", "places.rs", "an underflow", [("depth_of(index).saturating_sub(branch.len())", "depth_of(index) - branch.len()")]),
+    ("json", "read.rs", "a recursion without a visible end", [
+        ("            Some(inner) => inner,\n", "            Some(_) => levels,\n")]),
+    ("json", "read.rs", "an index past the end", [
+        ("        match self.text.get(self.at) {\n            Some(byte) => *byte,\n            None => 0,\n        }", "        self.text[self.at]")]),
+    ("json", "read.rs", "an underflow", [
+        ("let both = (code & 0x3ff) << 10 | (low & 0x3ff);", "let both = (code - 0xd801) << 10 | (low & 0x3ff);")]),
+    ("json", "write.rs", "a recursion without an end", [("                put(out, item);", "                put(out, value);")]),
+    ("json", "hex.rs", "an index past the end", [("DIGITS[(byte >> 4) as usize]", "DIGITS[(byte >> 3) as usize]")]),
+    ("yaml", "read.rs", "a recursion without a visible end", [
+        ("return self.list(column, inner);", "return self.list(column, levels);")]),
+    ("yaml", "read.rs", "an underflow", [("                _ => start -= 1,", "                _ => start -= 2,")]),
+    ("yaml", "read.rs", "a loop without an end", [
+        ("            Some(byte) if is_space(*byte) => end -= 1,", "            Some(byte) if is_space(*byte) => {}")]),
+    ("config", "file.rs", "an overflow", [("carry.saturating_add(*byte as u32 * 10)", "carry + *byte as u32 * 10")]),
+    ("config", "file.rs", "an index that nothing bounds", [
+        ("if let Some(planned) = spec.epochs.get_mut(fork.index()) {\n                *planned = epoch;\n            }",
+         "spec.epochs[fork.index()] = epoch;")]),
+    ("slashing_protection", "file.rs", "an overflow", [("number.checked_mul(10)", "Some(number * 10)")]),
+    ("slashing_protection", "file.rs", "an overflow", [
+        ("number.checked_add((digit - b'0') as u64)", "Some(number + (digit - b'0') as u64)")]),
+    ("beacon", "files.rs", "a division by zero", [
+        ("slot.checked_div(spec.slots_per_epoch).unwrap_or(0)", "slot / spec.slots_per_epoch")]),
+    ("beacon", "commands.rs", "a panic if nobody reads the output", [
+        ("        print(&describe(&s, &mut state))?;", "        println!(\"{}\", describe(&s, &mut state));")]),
+    ("beacon", "commands.rs", "an index into an empty list", [
+        ("    let [first, paths @ ..] = options.paths.as_slice() else {\n        return Err(\"no state is given\".to_string());\n    };",
+         "    let (first, paths) = (&options.paths[0], &options.paths[1..]);")]),
+]
+
+HARMLESS = [
+    ("bls", "signatures.rs", "both lists were checked to be as long", [
+        ("while i < keys.len() && i < messages.len() {", "while i < keys.len() {")]),
+    ("gossip", "seen.rs", "both lists were checked to be as long", [
+        ("while i < self.bits.len() && i < others.bits.len() {", "while i < self.bits.len() {")]),
+]
+
+
+def folder_of(package):
+    return ("bin/" if package == "beacon" else "crates/") + package
+
+
+def open_goals(package):
+    """Whether Rattle refuses the package, and the goals that it leaves open."""
+    target = "//%s:%s.dev" % (folder_of(package), package)
+    command = [os.environ.get("BAZEL", "bazel"), "run", "--color=no", "--curses=no"]
+    result = subprocess.run(command + [target], capture_output=True, text=True, check=False)
+    text = result.stdout + result.stderr
+    return result.returncode != 0, re.findall(r"^    goal (\S+?)(?:, line (\d+))? :", text, re.M)
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    copy = os.path.abspath(sys.argv[1])
+    if os.path.dirname(copy) != os.path.dirname(here) or copy == here:
+        sys.exit("FOLDER has to be another one in " + os.path.dirname(here))
+    excluded = ["--exclude=.git", "--exclude=target", "--exclude=bazel-*"]
+    subprocess.run(["rsync", "-a", "--delete", *excluded, here + "/", copy + "/"], check=True)
+    os.chdir(copy)
+
+    wanted = sys.argv[2:]
+    changes = [(True, *fault) for fault in FAULTS] + [(False, *change) for change in HARMLESS]
+    changes = [change for change in changes if not wanted or change[1] in wanted]
+    surprises = 0
+    for package in sorted({change[1] for change in changes}):
+        if open_goals(package)[0]:
+            surprises += 1
+            print("%s has no proof even without a change" % package, flush=True)
+
+    refused = accepted = 0
+    for is_fault, package, source, what, replacements in changes:
+        path = "%s/src/%s" % (folder_of(package), source)
+        with open(path, encoding="utf-8") as file:
+            before = file.read()
+        after = before
+        for old, new in replacements:
+            if old not in after:
+                sys.exit("%s has changed: there is no %r" % (path, old))
+            after = after.replace(old, new, 1)
+        with open(path, "w", encoding="utf-8") as file:
+            file.write(after)
+        fails, goals = open_goals(package)
+        with open(path, "w", encoding="utf-8") as file:
+            file.write(before)
+        is_refused = fails and bool(goals)
+        refused += is_refused
+        accepted += not fails
+        # A change that doesn't compile fails as well, but leaves no goal open.
+        is_expected = is_refused if is_fault else not fails
+        surprises += not is_expected
+        places = ", ".join(name + (line and " in line " + line) for name, line in goals[:2])
+        verdict = "refused " if is_refused else "broken  " if fails else "accepted"
+        note = "" if is_expected else " - NOT EXPECTED"
+        print("%s %s: %s%s%s" % (verdict, path, what, ": " + places if places else "", note), flush=True)
+    print("%d changes: %d refused, %d accepted, %d not as expected" % (len(changes), refused, accepted, surprises))
+    sys.exit(1 if surprises else 0)
+
+
+if __name__ == "__main__":
+    main()

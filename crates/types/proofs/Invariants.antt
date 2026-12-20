@@ -1,0 +1,151 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.types.crate.given use
+    codec-impl-Ssz-for-u16-place-given, codec-impl-Ssz-for-u16-read-given, codec-impl-Ssz-for-u16-write-given,
+    codec-impl-Ssz-for-u64-place-given, codec-impl-Ssz-for-u64-read-given, codec-impl-Ssz-for-u64-write-given,
+    codec-impl-Ssz-for-u8-N-root-given, codec-impl-Ssz-for-u8-place-given, codec-impl-Ssz-for-u8-read-given,
+    codec-impl-Ssz-for-u8-write-given, compare-compare_items-given, lists-chunk-given, lists-impl-Tracked-T-C-changes-given,
+    lists-items_root-given, lists-read_bodies-given, lists-read_fixed-given, lists-write_items-given,
+    lists-zero_items-given, spec-impl-Fork-from_name-given, spec-impl-Spec-fork_at-given, spec-latest-given,
+    spec-versions-given
+from Rattle.std.contracts use string-String-read-Hidden
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌≤◌
+
+abbrev pub lists-zero_items {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → lists-zero_items-given {𝓁, _} g
+lists-zero_items _ = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.length - now.i;
+}
+
+abbrev pub lists-write_items {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → lists-write_items-given {𝓁, _} g
+lists-write_items _ = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.items - now.i;
+  loop-i-2 = λ now. ⊤;
+  loop-i-2-measure = λ now. length now.items - now.i;
+}
+
+abbrev pub lists-read_fixed {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → lists-read_fixed-given {𝓁, _} g
+lists-read_fixed _ = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub lists-read_bodies {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → lists-read_bodies-given {𝓁, _} g
+lists-read_bodies _ = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub lists-chunk {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → lists-chunk-given {𝓁, _} g
+lists-chunk _ = record {
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. length now.items - now.k;
+}
+
+abbrev pub lists-items_root {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → lists-items_root-given {𝓁, _} g
+lists-items_root _ = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub lists-impl-Tracked-T-C-changes {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → lists-impl-Tracked-T-C-changes-given {𝓁, _} g
+lists-impl-Tracked-T-C-changes _ = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.count - now.i;
+  loop-i-2 = λ now. ⊤;
+  loop-i-2-measure = λ now. length now.self.stale - now.i;
+}
+
+abbrev pub compare-compare_items {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → compare-compare_items-given {𝓁, _} g
+compare-compare_items _ = record {
+  loop-i = λ now. now.count ≤ now.i;
+  loop-i-measure = λ now. length now.left - now.i;
+}
+
+abbrev pub codec-impl-Ssz-for-u8-N-root {𝓁} : (g : _) → codec-impl-Ssz-for-u8-N-root-given {𝓁, _} g
+codec-impl-Ssz-for-u8-N-root _ = record {
+  loop-i = λ now. now.i ≤ 32;
+  loop-i-measure = λ now. 32 - now.i;
+  loop-i-2 = λ now. 32 ≤ now.i;
+  loop-i-2-measure = λ now. 64 - now.i;
+}
+
+abbrev pub spec-impl-Fork-from_name {𝓁} : spec-impl-Fork-from_name-given {𝓁, _}
+spec-impl-Fork-from_name = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 9 - now.i;
+}
+
+abbrev pub spec-impl-Spec-fork_at {𝓁} : spec-impl-Spec-fork_at-given {𝓁, _}
+spec-impl-Spec-fork_at = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 9 - now.i;
+}
+
+abbrev pub spec-latest {𝓁} : spec-latest-given {𝓁, _}
+spec-latest = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.schedule - now.i;
+}
+
+abbrev pub spec-versions {𝓁} : spec-versions-given {𝓁, _}
+spec-versions = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 9 - now.i;
+}
+
+abbrev pub codec-impl-Ssz-for-u8-place {𝓁} : codec-impl-Ssz-for-u8-place-given {𝓁, _}
+codec-impl-Ssz-for-u8-place = record {
+  loop-i! = λ now. ⊤;
+  loop-i!-measure = λ now. 1 - now.i!;
+}
+
+abbrev pub codec-impl-Ssz-for-u8-read {𝓁} : codec-impl-Ssz-for-u8-read-given {𝓁, _}
+codec-impl-Ssz-for-u8-read = record {
+  loop-i! = λ now. ⊤;
+  loop-i!-measure = λ now. 1 - now.i!;
+}
+
+abbrev pub codec-impl-Ssz-for-u8-write {𝓁} : codec-impl-Ssz-for-u8-write-given {𝓁, _}
+codec-impl-Ssz-for-u8-write = record {
+  loop-i! = λ now. ⊤;
+  loop-i!-measure = λ now. 1 - now.i!;
+}
+
+abbrev pub codec-impl-Ssz-for-u16-place {𝓁} : codec-impl-Ssz-for-u16-place-given {𝓁, _}
+codec-impl-Ssz-for-u16-place = record {
+  loop-i! = λ now. ⊤;
+  loop-i!-measure = λ now. 2 - now.i!;
+}
+
+abbrev pub codec-impl-Ssz-for-u16-read {𝓁} : codec-impl-Ssz-for-u16-read-given {𝓁, _}
+codec-impl-Ssz-for-u16-read = record {
+  loop-i! = λ now. ⊤;
+  loop-i!-measure = λ now. 2 - now.i!;
+}
+
+abbrev pub codec-impl-Ssz-for-u16-write {𝓁} : codec-impl-Ssz-for-u16-write-given {𝓁, _}
+codec-impl-Ssz-for-u16-write = record {
+  loop-i! = λ now. ⊤;
+  loop-i!-measure = λ now. 2 - now.i!;
+}
+
+abbrev pub codec-impl-Ssz-for-u64-place {𝓁} : codec-impl-Ssz-for-u64-place-given {𝓁, _}
+codec-impl-Ssz-for-u64-place = record {
+  loop-i! = λ now. ⊤;
+  loop-i!-measure = λ now. 8 - now.i!;
+}
+
+abbrev pub codec-impl-Ssz-for-u64-read {𝓁} : codec-impl-Ssz-for-u64-read-given {𝓁, _}
+codec-impl-Ssz-for-u64-read = record {
+  loop-i! = λ now. ⊤;
+  loop-i!-measure = λ now. 8 - now.i!;
+}
+
+abbrev pub codec-impl-Ssz-for-u64-write {𝓁} : codec-impl-Ssz-for-u64-write-given {𝓁, _}
+codec-impl-Ssz-for-u64-write = record {
+  loop-i! = λ now. ⊤;
+  loop-i!-measure = λ now. 8 - now.i!;
+}

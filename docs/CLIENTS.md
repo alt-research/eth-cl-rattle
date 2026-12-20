@@ -1,0 +1,59 @@
+# What other clients taught this one
+
+eth-cl-rattle learns from all consensus clients. Its code is written anew from the
+[consensus specs](https://github.com/ethereum/consensus-specs), and none of it comes from
+another client. This page says what was looked at, and what was learned.
+
+## The clients
+
+Looked at on December 19, 2026. The lines are those of the state transition alone, without
+tests, unless the table says otherwise. Count them in another way and you get other numbers.
+
+| Client | Language | Commit | Lines | Official tests that it uses |
+|---|---|---|---|---|
+| [Lighthouse](https://github.com/sigp/lighthouse) | Rust | 57c2abc | 13,557 | v1.7.0-beta.4 |
+| [Prysm](https://github.com/OffchainLabs/prysm) | Go | b469a26 | 53,516, with fork choice and more | v1.7.0-beta.5 |
+| [Teku](https://github.com/Consensys/teku) | Java | eb69e9a | 84,719, the whole specification | v1.7.0 |
+| [Nimbus](https://github.com/status-im/nimbus-eth2) | Nim | 51b25eb | 51,915, the whole specification | |
+| [Lodestar](https://github.com/ChainSafe/lodestar) | TypeScript | 02a513b | 32,247 | |
+| [Grandine](https://github.com/grandinetech/grandine) | Rust | 3e3cf5f | 22,082 | v1.7.0-beta.6 |
+| [ream](https://github.com/ReamLabs/ream) | Rust | 56ce009 | 11,600, from Electra on | v1.7.0-alpha.11 |
+| [lambda_ethereum_consensus](https://github.com/lambdaclass/lambda_ethereum_consensus) | Elixir | 18cd542 | 20,828 | |
+
+[ethlambda](https://github.com/lambdaclass/ethlambda) (a1a6bd3), a client for the lean
+chain, was looked at too.
+
+## Why the design is closest to Lighthouse's
+
+The question was which client's shape is the easiest to write in Rattle, whose prover works
+best on plain functions and loops.
+
+- **Lighthouse** has one type for the state and one set of functions, which branch on the
+  fork. That gives the least code, and each rule is in one place. It is written in Rust,
+  so its ideas fit the language.
+- **ream** is smaller still, but begins at Electra, so it can't run the tests of the six
+  forks before that.
+- **Grandine** is fast, with a type and a module for each fork. That is more code to
+  prove, and much of its speed comes from libraries that Rattle can't use.
+- The others are in languages with a garbage collector, and lean on it.
+
+## What was learned
+
+| Idea | Where it is known from | Here |
+|---|---|---|
+| One state type and one code path for all forks | Lighthouse | `BeaconState` in [types](../crates/types/src/beacon.rs), and all of [transition](../crates/transition/src) |
+| All signatures of a block checked in one batch | All clients | `Step::settle` in [step.rs](../crates/transition/src/step.rs) |
+| Hash trees that remember the parts that didn't change | All clients, each in its own way | [tree.rs](../crates/ssz/src/tree.rs) |
+| Shuffling a whole list at once, and not each index alone | Lighthouse, and most others | [shuffle.rs](../crates/transition/src/shuffle.rs) |
+| Blocks of fork choice in one list, each after its parent | The proto-array, by protolambda, which most clients use | [tree.rs](../crates/fork_choice/src/tree.rs) |
+| Keeping only the newest messages for slashing protection | EIP-3076's minimal strategy | [slashing_protection](../crates/slashing_protection/src) |
+| Running the official vectors as the main test | All clients | [tests/conformance](../tests/conformance) |
+
+## The EIPs and tests that they use
+
+The sources of the clients name these EIPs most often: 7732, 7251, 3076, 7688, 2335, 6110,
+8025, 4844, 7594, 8282, 7549, 7685, 4881, 8061, 2333, 7916, 7044, 7002. [EIPS.md](EIPS.md)
+has those that are done here, and those that aren't.
+
+They run the official tests of the consensus specs, and most also those for BLS, KZG and
+slashing protection. All of these [are run here too](TESTS.md).

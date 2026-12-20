@@ -1,0 +1,97 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.fork_choice.crate.given use
+    attestations-impl-Store-on_attester_slashing-given, blocks-has_reached-given,
+    confirmation-impl-View-a-committee_place-given, confirmation-impl-View-a-honest_target_support-given,
+    head-impl-Store-leaves-given, head-impl-Store-viable_nodes-given,
+    payloads-impl-Store-count_payload_vote-given, payloads-impl-Store-count_payload_votes-given,
+    payloads-impl-Store-should_boost-given, proposer-impl-Store-is_equivocation-given,
+    prune-impl-Store-prune-given, store-impl-Store-checkpoint_state-given,
+    tree-impl-Store-attestation_scores-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub head-impl-Store-leaves {𝓁} : head-impl-Store-leaves-given {𝓁, _}
+head-impl-Store-leaves = record {
+  loop-place = λ now. ⊤;
+  loop-place-measure = λ now. now.place;
+  loop-status = λ now. ⊤;
+}
+
+abbrev pub payloads-impl-Store-count_payload_vote {𝓁} : payloads-impl-Store-count_payload_vote-given {𝓁, _}
+payloads-impl-Store-count_payload_vote = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.ptc - now.i;
+}
+
+abbrev pub payloads-impl-Store-should_boost {𝓁} : payloads-impl-Store-should_boost-given {𝓁, _}
+payloads-impl-Store-should_boost = record {
+  loop-place = λ now. ⊤;
+  loop-place-measure = λ now. length now.self.entries - now.place;
+}
+
+abbrev pub confirmation-impl-View-a-honest_target_support {𝓁} : confirmation-impl-View-a-honest_target_support-given {𝓁, _}
+confirmation-impl-View-a-honest_target_support = record {
+  loop-validator = λ now. ⊤;
+  loop-validator-measure = λ now. length now.source.voting - now.validator;
+}
+
+abbrev pub head-impl-Store-viable_nodes {𝓁} : head-impl-Store-viable_nodes-given {𝓁, _}
+head-impl-Store-viable_nodes = record {
+  loop-place = λ now. ⊤;
+  loop-place-measure = λ now. now.place;
+}
+
+abbrev pub confirmation-impl-View-a-committee_place {𝓁} : confirmation-impl-View-a-committee_place-given {𝓁, _}
+confirmation-impl-View-a-committee_place = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.self.committees - now.i;
+}
+
+abbrev pub attestations-impl-Store-on_attester_slashing {𝓁} : attestations-impl-Store-on_attester_slashing-given {𝓁, _}
+attestations-impl-Store-on_attester_slashing = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. (length now.ones - now.i) + (length now.others - now.k);
+}
+
+abbrev pub store-impl-Store-checkpoint_state {𝓁} : store-impl-Store-checkpoint_state-given {𝓁, _}
+store-impl-Store-checkpoint_state = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.self.checkpoint_states - now.i;
+}
+
+abbrev pub blocks-has_reached {𝓁} : blocks-has_reached-given {𝓁, _}
+blocks-has_reached = record {
+  loop-i = λ now. now.i ≤ 32;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub prune-impl-Store-prune {𝓁} : prune-impl-Store-prune-given {𝓁, _}
+prune-impl-Store-prune = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.self.entries - now.i;
+  loop-entry = λ now. ⊤;
+  loop-i-2 = λ now. ⊤;
+  loop-i-2-measure = λ now. length now.self.messages - now.i;
+  loop-state = λ now. ⊤;
+}
+
+abbrev pub proposer-impl-Store-is_equivocation {𝓁} : proposer-impl-Store-is_equivocation-given {𝓁, _}
+proposer-impl-Store-is_equivocation = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.self.entries - now.i;
+}
+
+abbrev pub payloads-impl-Store-count_payload_votes {𝓁} : (generics : _) → payloads-impl-Store-count_payload_votes-given {𝓁, _} generics
+payloads-impl-Store-count_payload_votes generics = record {
+  loop-i = λ now. now.count ≤ now.i;
+  loop-i-measure = λ now. length now.votes - now.i;
+}
+
+abbrev pub tree-impl-Store-attestation_scores {𝓁} : tree-impl-Store-attestation_scores-given {𝓁, _}
+tree-impl-Store-attestation_scores = record {
+  loop-validator = λ now. ⊤;
+  loop-validator-measure = λ now. length now.balances - now.validator;
+  loop-place = λ now. ⊤;
+  loop-place-measure = λ now. now.place;
+}

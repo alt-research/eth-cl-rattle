@@ -1,0 +1,38 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.gossip.crate.given use
+    attestations-impl-Gate-a-aggregate-given, operations-impl-Gate-a-attester_slashing-given,
+    operations-is_increasing-given, seen-chosen-given, seen-impl-Votes-include-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub seen-chosen {𝓁} : (generics : _) → seen-chosen-given {𝓁, _} generics
+seen-chosen generics = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.members - now.i;
+}
+
+abbrev pub attestations-impl-Gate-a-aggregate {𝓁} : attestations-impl-Gate-a-aggregate-given {𝓁, _}
+attestations-impl-Gate-a-aggregate = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub operations-impl-Gate-a-attester_slashing {𝓁} : operations-impl-Gate-a-attester_slashing-given {𝓁, _}
+operations-impl-Gate-a-attester_slashing = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. (length now.ones - now.i) + (length now.others - now.k);
+  loop-index = λ now. ⊤;
+}
+
+abbrev pub operations-is_increasing {𝓁} : operations-is_increasing-given {𝓁, _}
+operations-is_increasing = record {
+  loop-i = λ now. 1 ≤ now.i;
+  loop-i-measure = λ now. length now.list - now.i;
+}
+
+abbrev pub seen-impl-Votes-include {𝓁} : seen-impl-Votes-include-given {𝓁, _}
+seen-impl-Votes-include = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.self.bits - now.i;
+}

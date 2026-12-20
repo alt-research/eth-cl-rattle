@@ -1,0 +1,124 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ssz.crate.given use
+    merkle-chunks_of-given, merkle-close_spine-given, merkle-depth_for-given, merkle-merkleize_progressive-given,
+    merkle-next_power_of_two-given, merkle-number_chunk-given, merkle-pad-given, merkle-root_at_depth-given,
+    proof-branch_in_progressive-given, proof-branch_of-given, proof-progressive_from-given,
+    proof-progressive_index-given, proof-root_from_branch-given, proof-root_from_padded_branch-given,
+    tree-impl-Levels-lift-given, tree-impl-Tree-update_spine-given, tree-join_changed-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌+◌, ◌-◌, ◌^◌, ◌≡◌, ◌≤◌
+
+abbrev pub merkle-next_power_of_two {𝓁} : merkle-next_power_of_two-given {𝓁, _}
+merkle-next_power_of_two = record {
+  loop-power = λ now. 1 ≤ now.power;
+  loop-power-measure = λ now. 2 ^ 64 - now.power;
+}
+
+abbrev pub merkle-depth_for {𝓁} : merkle-depth_for-given {𝓁, _}
+merkle-depth_for = record {
+  loop-depth = λ now. now.depth ≤ 63;
+  loop-depth-measure = λ now. 63 - now.depth;
+}
+
+-- `level` gets one node for each pair, and from then on only its front is in use.
+abbrev pub merkle-root_at_depth {𝓁} : merkle-root_at_depth-given {𝓁, _}
+merkle-root_at_depth = record {
+  loop-i = λ now. (now.i ≤ length now.chunks.now) × (length now.level + length now.level ≡ now.i);
+  loop-i-measure = λ now. length now.chunks - now.i;
+  loop-width = λ now.
+    (1 ≤ now.width) × (now.width ≤ length now.level) × (now.height + now.width ≤ length now.level + 1);
+  loop-width-measure = λ now. now.width;
+  loop-i-2 = λ now.
+    (now.i ≤ now.width) × (now.to + now.to ≡ now.i) × (length now.level ≡ length now.level-initial);
+  loop-i-2-measure = λ now. now.width - now.i;
+}
+
+abbrev pub merkle-pad {𝓁} : merkle-pad-given {𝓁, _}
+merkle-pad = record {
+  loop-height = λ now. ⊤;
+  loop-height-measure = λ now. now.to - now.height;
+}
+
+abbrev pub merkle-merkleize_progressive {𝓁} : merkle-merkleize_progressive-given {𝓁, _}
+merkle-merkleize_progressive = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. 64 - now.depth;
+}
+
+abbrev pub merkle-close_spine {𝓁} : merkle-close_spine-given {𝓁, _}
+merkle-close_spine = record {
+  loop-i = λ now. now.i ≤ length now.roots.now;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub merkle-number_chunk {𝓁} : merkle-number_chunk-given {𝓁, _}
+merkle-number_chunk = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub merkle-chunks_of {𝓁} : merkle-chunks_of-given {𝓁, _}
+merkle-chunks_of = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub proof-root_from_branch {𝓁} : proof-root_from_branch-given {𝓁, _}
+proof-root_from_branch = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.branch - now.i;
+}
+
+abbrev pub proof-root_from_padded_branch {𝓁} : proof-root_from_padded_branch-given {𝓁, _}
+proof-root_from_padded_branch = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.extra - now.i;
+}
+
+abbrev pub proof-branch_of {𝓁} : proof-branch_of-given {𝓁, _}
+proof-branch_of = record {
+  loop-height = λ now. ⊤;
+  loop-height-measure = λ now. 63 - now.height;
+}
+
+abbrev pub proof-branch_in_progressive {𝓁} : proof-branch_in_progressive-given {𝓁, _}
+proof-branch_in_progressive = record {
+  loop-depth = λ now. (now.start ≤ now.position) × (now.depth ≤ 63);
+  loop-depth-measure = λ now. 64 - now.depth;
+  loop-before = λ now. ⊤;
+  loop-before-measure = λ now. length now.before;
+}
+
+abbrev pub proof-progressive_from {𝓁} : proof-progressive_from-given {𝓁, _}
+proof-progressive_from = record {
+  loop-start = λ now. ⊤;
+  loop-start-measure = λ now. 64 - now.depth;
+}
+
+abbrev pub proof-progressive_index {𝓁} : proof-progressive_index-given {𝓁, _}
+proof-progressive_index = record {
+  loop-depth = λ now. now.depth ≤ 63;
+  loop-depth-measure = λ now. 64 - now.depth;
+}
+
+abbrev pub tree-impl-Levels-lift {𝓁} : tree-impl-Levels-lift-given {𝓁, _}
+tree-impl-Levels-lift = record {
+  loop-height = λ now. now.height ≤ 64;
+  loop-height-measure = λ now. 64 - now.height;
+}
+
+abbrev pub tree-join_changed {𝓁} : tree-join_changed-given {𝓁, _}
+tree-join_changed = record {
+  loop-i = λ now. now.kept ≤ now.i;
+  loop-i-measure = λ now. length now.changed - now.i;
+}
+
+abbrev pub tree-impl-Tree-update_spine {𝓁} : tree-impl-Tree-update_spine-given {𝓁, _}
+tree-impl-Tree-update_spine = record {
+  loop-start = λ now.
+    (now.start ≤ now.count) × (now.depth ≤ 63) × (now.part ≤ now.depth) × (now.part ≤ length now.self.old.parts);
+  loop-start-measure = λ now. 64 - now.depth;
+  loop-end = λ now. now.end ≤ length now.rest.now;
+  loop-end-measure = λ now. length now.rest - now.end;
+}

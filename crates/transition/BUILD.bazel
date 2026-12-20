@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "transition",
+    root = "src/total.rt",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//crates/bls",
+        "//crates/hashes",
+        "//crates/ssz",
+        "//crates/table",
+        "//crates/types",
+    ],
+)

@@ -1,0 +1,287 @@
+// A state on its way to the next one.
+
+use crate::constants::INFINITY_SIGNATURE;
+use crate::edit::Edit;
+use crate::math::{Invalid, Outcome, add, at, divide, ensure, remainder, square_root};
+use crate::shared::Shared;
+use crate::signing;
+use bls::SignatureSet;
+use hashes::{Hasher, sha256};
+use types::{BeaconState, NewPayloadRequest, Pubkey, Root, Signature, Spec, Ssz, Validator};
+
+/// The balance and number of the active validators.
+#[derive(Clone, Copy)]
+pub(crate) struct Active {
+    pub balance: u64,
+    /// The square root of the balance, by which rewards get smaller.
+    pub root: u64,
+    pub count: u64,
+}
+
+/// Changes a state. If a method gives an error, the state is worthless.
+///
+/// Signatures are only collected, since it's much faster to check many at once.
+/// `settle` checks them.
+pub struct Step<'a> {
+    pub s: Spec,
+    pub state: &'a mut BeaconState,
+    pub shared: &'a mut Shared,
+    pub(crate) active: Option<Active>,
+    pub(crate) proposer: Option<u64>,
+    /// The last epoch in which validators leave, and how many do, before
+    /// Electra.
+    pub(crate) exit_queue: Option<(u64, u64)>,
+    signatures: Vec<SignatureSet>,
+    /// The payload that the execution layer still has to check, before Gloas.
+    pub payload_request: Option<NewPayloadRequest>,
+}
+
+impl<'a> Step<'a> {
+    /// `s` has the rules of the state's fork.
+    pub fn new(s: &Spec, state: &'a mut BeaconState, shared: &'a mut Shared) -> Step<'a> {
+        Step {
+            s: s.clone(),
+            state,
+            shared,
+            active: None,
+            proposer: None,
+            exit_queue: None,
+            signatures: Vec::new(),
+            payload_request: None,
+        }
+    }
+
+    /// Forgets what was true in the last slot.
+    pub(crate) fn forget(&mut self) {
+        self.active = None;
+        self.proposer = None;
+        self.exit_queue = None;
+    }
+
+    /// Checks all signatures since the last time.
+    pub fn settle(&mut self) -> Outcome {
+        let is_valid = self.signatures.is_empty() || bls::verify_batch(&self.signatures);
+        self.signatures.clear();
+        ensure(is_valid, "a signature is wrong")
+    }
+
+    /// Notes that a message has to be signed by all of these validators.
+    pub fn expect_signature(
+        &mut self,
+        pubkeys: &[Pubkey],
+        message: &Root,
+        signature: &Signature,
+    ) -> Outcome {
+        if self.s.checks_signatures {
+            let set = self.shared.signature_set(pubkeys, message, signature)?;
+            self.signatures.push(set);
+        }
+        Ok(())
+    }
+
+    /// The same, but nobody has to sign if the signature says so.
+    pub fn expect_signature_of_any(
+        &mut self,
+        pubkeys: &[Pubkey],
+        message: &Root,
+        signature: &Signature,
+    ) -> Outcome {
+        if pubkeys.is_empty() {
+            return ensure(
+                !self.s.checks_signatures || *signature == INFINITY_SIGNATURE,
+                "a signature without signers isn't empty",
+            );
+        }
+        self.expect_signature(pubkeys, message, signature)
+    }
+
+    pub fn epoch_of(&self, slot: u64) -> u64 {
+        divide(slot, self.s.slots_per_epoch)
+    }
+
+    /// The first slot of an epoch.
+    pub fn start_of(&self, epoch: u64) -> Outcome<u64> {
+        crate::math::multiply(epoch, self.s.slots_per_epoch)
+    }
+
+    pub fn current_epoch(&self) -> u64 {
+        self.epoch_of(self.state.slot)
+    }
+
+    pub fn previous_epoch(&self) -> u64 {
+        self.current_epoch().saturating_sub(1)
+    }
+
+    /// When what happens in an epoch takes effect.
+    pub(crate) fn effective_epoch(&self, epoch: u64) -> Outcome<u64> {
+        add(epoch, self.s.max_seed_lookahead.saturating_add(1))
+    }
+
+    /// The root of the block at a recent slot, or of the one before.
+    pub fn block_root_at(&self, slot: u64) -> Outcome<Root> {
+        let length = self.s.slots_per_historical_root;
+        ensure(
+            slot < self.state.slot && self.state.slot <= add(slot, length)?,
+            "a slot's block root isn't known",
+        )?;
+        Ok(*at(
+            &self.state.block_roots,
+            remainder(slot, length) as usize,
+        )?)
+    }
+
+    /// The root of the block at the start of an epoch.
+    pub fn block_root(&self, epoch: u64) -> Outcome<Root> {
+        self.block_root_at(self.start_of(epoch)?)
+    }
+
+    pub fn randao_mix(&self, epoch: u64) -> Outcome<Root> {
+        let place = remainder(epoch, self.s.epochs_per_historical_vector);
+        Ok(*at(&self.state.randao_mixes, place as usize)?)
+    }
+
+    /// What decides about the duties of an epoch.
+    pub fn seed(&self, epoch: u64, purpose: [u8; 4]) -> Outcome<Root> {
+        // The mix of an earlier epoch, which is found in the same place as one later on.
+        let earlier = self.s.min_seed_lookahead.saturating_add(1);
+        let distance = self.s.epochs_per_historical_vector.saturating_sub(earlier);
+        let mix = self.randao_mix(add(epoch, distance)?)?;
+        let mut hasher = Hasher::new();
+        hasher.update(&purpose);
+        hasher.update(&epoch.to_le_bytes());
+        hasher.update(&mix);
+        Ok(hasher.finish())
+    }
+
+    /// The seed of a slot, from that of its epoch.
+    pub(crate) fn slot_seed(&self, seed: &Root, slot: u64) -> Root {
+        let mut message = [0; 40];
+        message[..32].copy_from_slice(seed);
+        message[32..].copy_from_slice(&slot.to_le_bytes());
+        sha256(&message)
+    }
+
+    pub fn domain(&self, purpose: [u8; 4], epoch: u64) -> Root {
+        let version = if epoch < self.state.fork.epoch {
+            self.state.fork.previous_version
+        } else {
+            self.state.fork.current_version
+        };
+        self.domain_of(purpose, version)
+    }
+
+    pub(crate) fn domain_of(&self, purpose: [u8; 4], version: [u8; 4]) -> Root {
+        signing::domain(
+            &self.s,
+            purpose,
+            version,
+            self.state.genesis_validators_root,
+        )
+    }
+
+    /// The message that is signed for an object in some epoch.
+    pub fn message<T: Ssz>(&self, object: &T, purpose: [u8; 4], epoch: u64) -> Root {
+        signing::signing_root(&self.s, object, &self.domain(purpose, epoch))
+    }
+
+    /// The place of a validator in the registry.
+    pub(crate) fn place(&self, index: u64) -> Outcome<usize> {
+        ensure(
+            index < self.state.validators.len() as u64,
+            "there is no such validator",
+        )?;
+        Ok(index as usize)
+    }
+
+    pub fn validator(&self, index: u64) -> Outcome<&Validator> {
+        let place = self.place(index)?;
+        at(&self.state.validators, place)
+    }
+
+    pub fn pubkeys(&self, indices: &[u64]) -> Outcome<Vec<Pubkey>> {
+        let mut pubkeys = Vec::with_capacity(indices.len());
+        for index in indices {
+            pubkeys.push(self.validator(*index)?.pubkey);
+        }
+        Ok(pubkeys)
+    }
+
+    /// The place of the validator with a public key.
+    pub fn find(&mut self, pubkey: &Pubkey) -> Option<usize> {
+        self.shared.place(&self.state.validators, pubkey)
+    }
+
+    pub(crate) fn increase_balance(&mut self, place: usize, amount: u64) -> Outcome {
+        let balance = add(*at(&self.state.balances, place)?, amount)?;
+        self.state.balances.set(place, balance)
+    }
+
+    /// A balance can't get negative.
+    pub(crate) fn decrease_balance(&mut self, place: usize, amount: u64) -> Outcome {
+        let balance = at(&self.state.balances, place)?.saturating_sub(amount);
+        self.state.balances.set(place, balance)
+    }
+
+    /// The active validators of the current epoch. Their balance counts as one
+    /// increment at least.
+    pub(crate) fn active(&mut self) -> Active {
+        if let Some(active) = self.active {
+            return active;
+        }
+        let epoch = self.current_epoch();
+        let mut balance: u64 = 0;
+        let mut count: u64 = 0;
+        for validator in self.state.validators.iter() {
+            if crate::validators::is_active(validator, epoch) {
+                balance = balance.saturating_add(validator.effective_balance);
+                count = count.saturating_add(1);
+            }
+        }
+        let balance = self.at_least_one_increment(balance);
+        let active = Active {
+            balance,
+            root: square_root(balance),
+            count,
+        };
+        self.active = Some(active);
+        active
+    }
+
+    pub fn total_active_balance(&mut self) -> u64 {
+        self.active().balance
+    }
+
+    /// The balance of validators, which counts as one increment at least.
+    pub(crate) fn at_least_one_increment(&self, balance: u64) -> u64 {
+        balance.max(self.s.effective_balance_increment)
+    }
+
+    /// Which validators are active in an epoch.
+    pub fn active_indices(&self, epoch: u64) -> Vec<u64> {
+        let mut indices = Vec::new();
+        let validators = &self.state.validators[..];
+        let mut i = 0;
+        while i < validators.len() {
+            if crate::validators::is_active(&validators[i], epoch) {
+                indices.push(i as u64);
+            }
+            i += 1;
+        }
+        indices
+    }
+
+    /// The proposer of the state's slot.
+    pub fn proposer(&mut self) -> Outcome<u64> {
+        if let Some(proposer) = self.proposer {
+            return Ok(proposer);
+        }
+        let proposer = self.find_proposer()?;
+        self.place(proposer)?;
+        self.proposer = Some(proposer);
+        Ok(proposer)
+    }
+
+    pub(crate) fn no_builder() -> Invalid {
+        Invalid("there is no such builder")
+    }
+}

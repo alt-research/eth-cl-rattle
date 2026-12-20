@@ -1,0 +1,18 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.light.crate.given use
+    client-impl-Client-check_signature-given, collector-impl-Collector-find-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub client-impl-Client-check_signature {𝓁} : client-impl-Client-check_signature-given {𝓁, _}
+client-impl-Client-check_signature = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.pubkeys - now.i;
+}
+
+abbrev pub collector-impl-Collector-find {𝓁} : collector-impl-Collector-find-given {𝓁, _}
+collector-impl-Collector-find = record {
+  loop-i = λ now. now.i ≤ length now.self.now.entries;
+  loop-i-measure = λ now. now.i;
+}

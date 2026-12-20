@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "beacon",
+    root = "src/never_panics.rt",
+    o3 = True,
+    whole_program = True,
+    deps = [
+        "//crates/config",
+        "//crates/json",
+        "//crates/payload_hash",
+        "//crates/snappy",
+        "//crates/transition",
+        "//crates/types",
+        "@rattle//library/std",
+    ],
+)

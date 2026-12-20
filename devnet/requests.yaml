@@ -1,0 +1,99 @@
+# A playbook for Assertoor that sends all kinds of requests from the execution layer, for
+# validators that a network of ethereum-package has from its start. Consolidations into
+# another validator need the minimal preset. See docs/NETWORKS.md.
+
+id: requests
+name: "Withdrawals, exits and consolidations, some of which are to be ignored"
+timeout: 3h
+config:
+  first: 300
+tasks:
+  - name: check_clients_are_healthy
+    title: "Wait for a client"
+    timeout: 5m
+    config:
+      minClientCount: 1
+
+  - name: generate_consolidations
+    title: "Let the first validator compound"
+    config:
+      limitTotal: 1
+      sourceIndexCount: 1
+      awaitReceipt: true
+      failOnReject: true
+    configVars:
+      sourceStartValidatorIndex: "first"
+      targetValidatorIndex: "first"
+      walletPrivkey: "walletPrivkey"
+  - name: generate_withdrawal_requests
+    title: "Let eight others exit"
+    config:
+      limitTotal: 8
+      sourceIndexCount: 8
+      withdrawAmount: 0
+      awaitReceipt: true
+      failOnReject: true
+    configVars:
+      sourceStartValidatorIndex: "first + 10"
+      walletPrivkey: "walletPrivkey"
+  - name: sleep
+    title: "Wait for rewards that can be withdrawn"
+    config:
+      duration: 8m
+
+  - name: generate_withdrawal_requests
+    title: "Withdraw a little from the first one"
+    config:
+      limitTotal: 1
+      sourceIndexCount: 1
+      withdrawAmount: 100000
+      awaitReceipt: true
+      failOnReject: true
+    configVars:
+      sourceStartValidatorIndex: "first"
+      walletPrivkey: "walletPrivkey"
+  - name: generate_consolidations
+    title: "Consolidate six others into it"
+    config:
+      limitTotal: 6
+      sourceIndexCount: 6
+      awaitReceipt: true
+      failOnReject: true
+    configVars:
+      sourceStartValidatorIndex: "first + 20"
+      targetValidatorIndex: "first"
+      walletPrivkey: "walletPrivkey"
+
+  - name: generate_withdrawal_requests
+    title: "To ignore: withdraw from one that doesn't compound"
+    config:
+      limitTotal: 1
+      sourceIndexCount: 1
+      withdrawAmount: 100000
+      awaitReceipt: true
+      failOnReject: true
+    configVars:
+      sourceStartValidatorIndex: "first + 30"
+      walletPrivkey: "walletPrivkey"
+  - name: generate_withdrawal_requests
+    title: "To ignore: let one exit that does so already"
+    config:
+      limitTotal: 1
+      sourceIndexCount: 1
+      withdrawAmount: 0
+      awaitReceipt: true
+      failOnReject: true
+    configVars:
+      sourceStartValidatorIndex: "first + 10"
+      walletPrivkey: "walletPrivkey"
+  - name: generate_consolidations
+    title: "To ignore: consolidate into one that doesn't compound"
+    config:
+      limitTotal: 1
+      sourceIndexCount: 1
+      awaitReceipt: true
+      failOnReject: true
+    configVars:
+      sourceStartValidatorIndex: "first + 31"
+      targetValidatorIndex: "first + 32"
+      walletPrivkey: "walletPrivkey"

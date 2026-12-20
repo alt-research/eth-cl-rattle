@@ -1,0 +1,50 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.deposits.crate.given use
+    tree-impl-DepositTree-branch-given, tree-impl-DepositTree-finalize-given,
+    tree-impl-DepositTree-from_snapshot-given, tree-impl-DepositTree-last_root-given,
+    tree-impl-DepositTree-new-given, tree-impl-DepositTree-push-given, tree-impl-DepositTree-snapshot-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub tree-impl-DepositTree-last_root {𝓁} : tree-impl-DepositTree-last_root-given {𝓁, _}
+tree-impl-DepositTree-last_root = record {
+  loop-below = λ now. ⊤;
+  loop-below-measure = λ now. now.height - now.below;
+}
+
+abbrev pub tree-impl-DepositTree-snapshot {𝓁} : tree-impl-DepositTree-snapshot-given {𝓁, _}
+tree-impl-DepositTree-snapshot = record {
+  loop-height = λ now. ⊤;
+  loop-height-measure = λ now. 33 - now.height;
+}
+
+abbrev pub tree-impl-DepositTree-finalize {𝓁} : tree-impl-DepositTree-finalize-given {𝓁, _}
+tree-impl-DepositTree-finalize = record {
+  loop-height = λ now. ⊤;
+  loop-height-measure = λ now. 33 - now.height;
+}
+
+abbrev pub tree-impl-DepositTree-push {𝓁} : tree-impl-DepositTree-push-given {𝓁, _}
+tree-impl-DepositTree-push = record {
+  loop-height = λ now. ⊤;
+  loop-height-measure = λ now. 33 - now.height;
+}
+
+abbrev pub tree-impl-DepositTree-new {𝓁} : tree-impl-DepositTree-new-given {𝓁, _}
+tree-impl-DepositTree-new = record {
+  loop-levels = λ now. ⊤;
+  loop-levels-measure = λ now. 33 - length now.levels;
+}
+
+abbrev pub tree-impl-DepositTree-from_snapshot {𝓁} : tree-impl-DepositTree-from_snapshot-given {𝓁, _}
+tree-impl-DepositTree-from_snapshot = record {
+  loop-height = λ now. ⊤;
+  loop-height-measure = λ now. now.height;
+}
+
+abbrev pub tree-impl-DepositTree-branch {𝓁} : tree-impl-DepositTree-branch-given {𝓁, _}
+tree-impl-DepositTree-branch = record {
+  loop-height = λ now. ⊤;
+  loop-height-measure = λ now. 32 - now.height;
+}

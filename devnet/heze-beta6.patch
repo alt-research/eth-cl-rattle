@@ -1,0 +1,128 @@
+diff --git a/crates/transition/src/registrations.rs b/crates/transition/src/registrations.rs
+index ec450d0..81d3983 100644
+--- a/crates/transition/src/registrations.rs
++++ b/crates/transition/src/registrations.rs
+@@ -2,7 +2,7 @@
+ 
+ use crate::edit::Edit;
+ use crate::step::Step;
+-use crate::validators::{address_of, has_execution_credentials, is_active};
++use crate::validators::{address_of, has_execution_credentials};
+ use types::{
+     BuilderPqRegistration, BuilderPqRegistrationRequest, FAR_FUTURE, Pubkey,
+     ValidatorPqRegistration, ValidatorPqRegistrationRequest,
+@@ -56,7 +56,7 @@ impl<'a> Step<'a> {
+         while i < self.state.validator_pq_registrations.len() {
+             let registration = &self.state.validator_pq_registrations[i];
+             if registration.validator_index != index
+-                && registration.pq_data[..40] == request.pq_data[..40]
++                && registration.pq_data[..36] == request.pq_data[..36]
+             {
+                 return true;
+             }
+@@ -65,14 +65,6 @@ impl<'a> Step<'a> {
+         false
+     }
+ 
+-    /// Whether a validator registered a key of its own.
+-    fn has_own_key(&self, index: u64) -> bool {
+-        match self.validator_registration(index) {
+-            Some(i) => self.state.validator_pq_registrations[i].target_index == index,
+-            None => false,
+-        }
+-    }
+-
+     pub fn process_validator_pq_registration(&mut self, request: &ValidatorPqRegistrationRequest) {
+         let Some(place) = self.find(&request.validator_pubkey) else {
+             return;
+@@ -85,35 +77,12 @@ impl<'a> Step<'a> {
+         {
+             return;
+         }
+-        let mut pq_data = request.pq_data;
+-        let mut target_index = index;
+-        if request.pq_data[..32] != [0; 32] {
+-            if self.is_key_taken(request, index) {
+-                return;
+-            }
+-        } else {
+-            // Instead of a key, it names another validator.
+-            let mut pubkey = [0; 48];
+-            pubkey.copy_from_slice(&request.pq_data[32..]);
+-            let Some(target) = self.find(&pubkey) else {
+-                return;
+-            };
+-            if target == place
+-                || request.sweep_threshold != 0
+-                || !is_active(&self.state.validators[target], self.current_epoch())
+-                || !self.has_own_key(target as u64)
+-            {
+-                return;
+-            }
+-            target_index = target as u64;
+-            pq_data = [0; 80];
++        if self.is_key_taken(request, index) {
++            return;
+         }
+         let registration = ValidatorPqRegistration {
+             validator_index: index,
+-            pq_data,
+-            target_index,
+-            sweep_threshold: request.sweep_threshold,
+-            slot: self.state.slot,
++            pq_data: request.pq_data,
+         };
+         match self.validator_registration(index) {
+             Some(i) => self.state.validator_pq_registrations.set(i, registration),
+@@ -141,7 +110,6 @@ impl<'a> Step<'a> {
+         let registration = BuilderPqRegistration {
+             builder_pubkey: request.builder_pubkey,
+             pq_data: request.pq_data,
+-            slot: self.state.slot,
+         };
+         match self.builder_registration(&request.builder_pubkey) {
+             Some(i) => self.state.builder_pq_registrations.set(i, registration),
+diff --git a/crates/types/src/beacon.rs b/crates/types/src/beacon.rs
+index 7fc7813..a638407 100644
+--- a/crates/types/src/beacon.rs
++++ b/crates/types/src/beacon.rs
+@@ -315,8 +315,7 @@ container! {
+     ValidatorPqRegistrationRequest {
+         source_address: Address;
+         validator_pubkey: Pubkey;
+-        pq_data: [u8; 80];
+-        sweep_threshold: u16;
++        pq_data: [u8; 72];
+     }
+ }
+ 
+@@ -324,7 +323,7 @@ container! {
+     BuilderPqRegistrationRequest {
+         source_address: Address;
+         builder_pubkey: Pubkey;
+-        pq_data: [u8; 40];
++        pq_data: [u8; 36];
+     }
+ }
+ 
+@@ -516,18 +515,14 @@ container! {
+ container! {
+     ValidatorPqRegistration {
+         validator_index: u64;
+-        pq_data: [u8; 80];
+-        target_index: u64;
+-        sweep_threshold: u16;
+-        slot: u64;
++        pq_data: [u8; 72];
+     }
+ }
+ 
+ container! {
+     BuilderPqRegistration {
+         builder_pubkey: Pubkey;
+-        pq_data: [u8; 40];
+-        slot: u64;
++        pq_data: [u8; 36];
+     }
+ }
+ 

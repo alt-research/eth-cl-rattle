@@ -1,0 +1,32 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.yaml.crate.given as given
+from Rattle.yaml.crate.given use read-impl-Parser-a-column-given, read-without_end_marker-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+-- Each call gets at most as many levels as its caller, and none calls another with the
+-- same number that could call it back.
+abbrev pub read-impl-Parser-a-node-size {𝓁} : given.read-impl-Parser-a-node-size-type {𝓁}
+read-impl-Parser-a-node-size self indent levels = 3 * levels + 1
+
+abbrev pub read-impl-Parser-a-list-size {𝓁} : given.read-impl-Parser-a-list-size-type {𝓁}
+read-impl-Parser-a-list-size self column levels = 3 * levels + 2
+
+abbrev pub read-impl-Parser-a-map-size {𝓁} : given.read-impl-Parser-a-map-size-type {𝓁}
+read-impl-Parser-a-map-size self column levels = 3 * levels + 2
+
+abbrev pub read-impl-Parser-a-flow-size {𝓁} : given.read-impl-Parser-a-flow-size-type {𝓁}
+read-impl-Parser-a-flow-size self levels = 3 * levels
+
+abbrev pub read-impl-Parser-a-column {𝓁} : read-impl-Parser-a-column-given {𝓁, _}
+read-impl-Parser-a-column = record {
+  loop-start = λ now. ⊤;
+  loop-start-measure = λ now. now.start;
+}
+
+abbrev pub read-without_end_marker {𝓁} : read-without_end_marker-given {𝓁, _}
+read-without_end_marker = record {
+  loop-end = λ now. ⊤;
+  loop-end-measure = λ now. now.end;
+}

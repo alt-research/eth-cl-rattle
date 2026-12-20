@@ -1,0 +1,24 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ssz_read.crate.given use
+    bits-read_bit_list-given, offsets-impl-Offsets-a-check-given, offsets-vector_offsets-given
+from RattleGenerated.Prelude use ℕ, ⊤, ◌-◌, ◌≤◌
+
+abbrev pub bits-read_bit_list {𝓁} : bits-read_bit_list-given {𝓁, _}
+bits-read_bit_list = record {
+  loop-byte = λ now. ⊤;
+  loop-top = λ now. now.top ≤ 7;
+  loop-top-measure = λ now. 7 - now.top;
+}
+
+abbrev pub offsets-impl-Offsets-a-check {𝓁} : offsets-impl-Offsets-a-check-given {𝓁, _}
+offsets-impl-Offsets-a-check = record {
+  loop-start = λ now. ⊤;
+}
+
+abbrev pub offsets-vector_offsets {𝓁} : offsets-vector_offsets-given {𝓁, _}
+offsets-vector_offsets = record {
+  loop-i = λ now. now.i ≤ now.count;
+  loop-i-measure = λ now. now.count - now.i;
+}

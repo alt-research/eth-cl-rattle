@@ -1,0 +1,14 @@
+[package]
+name = "payload_hash"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hashes = { path = "../hashes" }
+transition = { path = "../transition" }
+types = { path = "../types" }

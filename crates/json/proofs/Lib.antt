@@ -1,0 +1,47 @@
+-- Nothing in this crate panics or runs forever. `Invariants.antt` has the sizes of values,
+-- by which recursion ends. Here is why dropping a value ends, and the rest is automatic.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.json.crate.invariants use size, size_of_items, size_of_members
+use Rattle.json.crate.needs as needs
+from Rattle.json.types use value-Json, value-Json-Object-pair-list-back, value-Json-list-back
+from RattleGenerated.Prelude use List, [], ℕ, ◌+◌, ◌<◌, ◌∷◌
+from Prim.Native.Nat use suc, zero
+from std.Path use subst, sym
+
+-- Each value is smaller than the list or the object that it is in.
+item_is_smaller : (items : List value-Json) (index : ℕ) (item : value-Json)
+    → HasAt items index item
+    → size item < 1 + size_of_items (value-Json-list-back items)
+item_is_smaller [] _ _ at = absurd (grind only at)
+item_is_smaller (_ ∷ _) zero _ at = grind only at
+item_is_smaller (_ ∷ rest) (suc index) item at = grind only (item_is_smaller rest index item at)
+
+member_is_smaller : (members : List (List ℕ × value-Json)) (index : ℕ) (member : List ℕ × value-Json)
+    → HasAt members index member
+    → size member.1 < 1 + size_of_members (value-Json-Object-pair-list-back members)
+member_is_smaller [] _ _ at = absurd (grind only at)
+member_is_smaller (_ ∷ _) zero _ at = grind only at
+member_is_smaller (_ ∷ rest) (suc index) member at = grind only (member_is_smaller rest index member at)
+
+pub value-Json-impl-Drop-drop-drop-value-field-0-ends {𝓁} : needs.value-Json-impl-Drop-drop-drop-value-field-0-ends-goal {𝓁}
+value-Json-impl-Drop-drop-drop-value-field-0-ends known _ limit within =
+    ( (λ index item at.
+        let smaller = item_is_smaller known.in-List.field-0 index item at in
+        let in_whole = subst (λ whole. size item < size whole) (sym known.in-List.is) smaller in
+        (record {}, omega only (in_whole, within)))
+    , (λ _ _ _. record {} , (λ _ _ _ _. record {} , (λ _ _ _. record {} , (λ _ _ _ _ _. record {} , record {}))))
+    , λ _. record {} )
+
+pub value-Json-impl-Drop-drop-drop-value-field-0-ends-2 {𝓁} : needs.value-Json-impl-Drop-drop-drop-value-field-0-ends-2-goal {𝓁}
+value-Json-impl-Drop-drop-drop-value-field-0-ends-2 known _ limit within =
+    ( (λ index member at.
+        let smaller = member_is_smaller known.in-Object.field-0 index member at in
+        let in_whole = subst (λ whole. size member.1 < size whole) (sym known.in-Object.is) smaller in
+        record { lower = (record {}, (record {}, omega only (in_whole, within))); })
+    , (λ _ _ _. record {} , (λ _ _ _ _. record {} , (λ _ _ _. record {} , (λ _ _ _ _ _. record {} , record {}))))
+    , λ _. record {} )

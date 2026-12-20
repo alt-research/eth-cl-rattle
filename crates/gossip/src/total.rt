@@ -1,0 +1,19 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod attestations;
+mod blocks;
+mod clock;
+mod gate;
+mod operations;
+mod payloads;
+mod seen;
+mod sidecars;
+mod sync;
+
+pub use gate::{Gate, Refusal, Verdict};
+pub use seen::Seen;

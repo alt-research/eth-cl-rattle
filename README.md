@@ -1,0 +1,365 @@
+<p align="center">
+  <img src="docs/images/logo.svg" width="120" alt="">
+</p>
+
+<h1 align="center">eth-cl-rattle</h1>
+
+<p align="center">
+  <strong>An Ethereum consensus core, proved never to panic or have undefined behavior, down to its executable</strong>
+</p>
+
+<p align="center">
+  <a href="#formal-verification"><img src="https://img.shields.io/badge/no_undefined_behavior-proved-brightgreen.svg" alt="No undefined behavior: proved"></a>
+  <a href="#formal-verification"><img src="https://img.shields.io/badge/never_panics-proved-brightgreen.svg" alt="Never panics: proved"></a>
+  <a href="#security"><img src="https://img.shields.io/badge/status-research%2C_unaudited-orange.svg" alt="Status: research, unaudited"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
+  <br>
+  <a href="docs/EIPS.md"><img src="https://img.shields.io/badge/forks-Phase_0_to_Heze-627eea.svg?logo=ethereum&logoColor=white" alt="Forks: Phase 0 to Heze"></a>
+  <a href="docs/TESTS.md"><img src="https://img.shields.io/badge/official_tests-88%2C511_passed-brightgreen.svg?logo=ethereum&logoColor=white" alt="Official tests: 88,511 passed"></a>
+  <a href="#quickstart"><img src="https://img.shields.io/badge/builds_with-stable_Rust-b7410e.svg?logo=rust&logoColor=white" alt="Builds with stable Rust"></a>
+  <a href="#checking-the-proofs"><img src="https://img.shields.io/badge/proofs-x86--64_Linux-333333.svg?logo=linux&logoColor=white" alt="Proofs: x86-64 Linux"></a>
+  <a href="#design"><img src="https://img.shields.io/badge/dependencies-none-lightgrey.svg" alt="Dependencies: none"></a>
+</p>
+
+<p align="center">
+  <a href="#quickstart">Quickstart</a> &middot;
+  <a href="#how-it-works">How it works</a> &middot;
+  <a href="#formal-verification">Formal verification</a> &middot;
+  <a href="#tests">Tests</a> &middot;
+  <a href="#benchmarks">Benchmarks</a> &middot;
+  <a href="#design">Design</a> &middot;
+  <a href="#questions">Questions</a> &middot;
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+---
+
+eth-cl-rattle has the rules of Ethereum's consensus layer: what a block does to the beacon
+chain's state, which block is the head, what light clients can trust, and which messages a
+node passes on. It covers every fork from Phase 0 to Fulu, which mainnet runs today, and
+the next two: Gloas, which the specs plan for January 26, 2027, and Heze. It is written in
+the Rust dialect of [Rattle][Rattle], a language whose compiler can prove the programs that
+it builds.
+
+> [!WARNING]
+> This is a research project that nobody has audited, and Rattle is a research preview
+> with known holes. It is a core and not yet a node: it can't connect to the network.
+> Never run a validator with it.
+
+| Claim | Basis |
+|---|---|
+| No run has undefined behavior, whatever its input | **Proved** by Rattle, for whole programs |
+| No message, block or file makes it panic or run forever | **Proved**, for [all 19 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
+| It follows Ethereum's rules | **Tested** with all 88,511 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
+
+## Features
+
+- ⛓️ **The state transition** of nine forks: blocks, epochs, rewards, deposits,
+  withdrawals, slashings, sync committees, builders, and the step from each fork to the next.
+- 🌿 **Fork choice**, with proposer boost, late blocks, payloads that come apart from their
+  blocks (EIP-7732), and the fast confirmation rule.
+- 📡 **Checks of gossip**: accept, ignore or reject, for all topics but the two for light
+  clients.
+- 💡 **Light clients**: making and checking bootstraps and updates.
+- 🧊 **Blobs and data columns** (EIP-4844 and EIP-7594), with which columns a node keeps.
+- 🔐 **Its own cryptography**: BLS signatures in batches, KZG proofs, cells and their
+  recovery, SHA-256 and Keccak-256.
+- 🛡️ **For validators**: protection against signing twice (EIP-3076).
+- 📦 **No dependencies, `unsafe`, axioms or foreign code**: the proofs rest on Rattle alone.
+
+## Quickstart
+
+With [stable Rust](https://rustup.rs), on x86-64 Linux or macOS arm64:
+
+```sh
+git clone https://github.com/jiayaoqijia/eth-cl-rattle.git
+cd eth-cl-rattle
+cargo build --release
+```
+
+`beacon` reads states and blocks as files, in the format of the
+[Beacon API](https://ethereum.github.io/beacon-APIs/). Any case of the
+[official tests](docs/TESTS.md#the-vectors) has some:
+
+```sh
+CASE=consensus/tests/mainnet/fulu/sanity/blocks/pyspec_tests/full_withdrawal_in_epoch_transition
+target/release/beacon state --config $CASE/config.yaml $CASE/pre.ssz_snappy
+target/release/beacon blocks --config $CASE/config.yaml $CASE/pre.ssz_snappy $CASE/blocks_0.ssz_snappy
+```
+
+```text
+root        0xb4bbcc098adfa37ee0987a504d2d82e89c6ddd3c4d605b7b4c1f26be8241a03b
+slot        0 (epoch 0, fulu)
+validators  256 (255 active, with 8160 ETH)
+justified   epoch 0, 0x0000000000000000000000000000000000000000000000000000000000000000
+finalized   epoch 0, 0x0000000000000000000000000000000000000000000000000000000000000000
+32 0x3e7f7167949ac8dff28c51dcbd0bbc469d39eeed4f5f513e58a061884e2ef559 is valid
+```
+
+What Cargo builds has no proof. For that, see [Checking the proofs](#checking-the-proofs).
+
+### With an AI agent
+
+The repository has [skills](skills) for coding agents. In Claude Code, install them with:
+
+```text
+/plugin install eth-cl-rattle --marketplace jiayaoqijia/eth-cl-rattle
+```
+
+In a checkout of this repository they load without that.
+
+| Skill | Ask for, as an example |
+|---|---|
+| 🛡️ [`check-proofs`](skills/check-proofs/SKILL.md) | "Build eth-cl-rattle and check its proofs" |
+| ✅ [`run-tests`](skills/run-tests/SKILL.md) | "Run the official fork choice tests for Gloas" |
+| ⛓️ [`apply-blocks`](skills/apply-blocks/SKILL.md) | "Check this block against its parent's state" |
+| 🧩 [`add-eip`](skills/add-eip/SKILL.md) | "Add EIP-7805 to eth-cl-rattle" |
+
+## How it works
+
+```mermaid
+flowchart LR
+    message["Message from<br/>the network"] --> gossip{"Gossip checks"}
+    gossip -- "ignore or reject" --> drop(["dropped"])
+    gossip -- "accept" --> choice["Fork choice"]
+    choice <--> transition["State transition<br/>block + state = new state"]
+    transition --> signatures["All signatures<br/>in one batch"]
+    choice --> head(["Head, justified and<br/>final blocks"])
+    execution["Execution client"] -. "is the payload valid?" .-> choice
+    classDef good fill:#2ea44f,stroke:#1a7f37,color:#ffffff
+    classDef bad fill:#cf222e,stroke:#a40e26,color:#ffffff
+    class head good
+    class drop bad
+```
+
+All nine forks share one state type and one set of functions. Where a fork changed a rule,
+the function branches on the fork, so each rule is in one place.
+
+### What is in the core
+
+| | Part of a consensus client | Here |
+|---|---|---|
+| ✅ | State transition, genesis, changes of forks | Phase 0 to Heze |
+| ✅ | Fork choice | The same, with the fast confirmation rule |
+| ✅ | Validation of gossip | All topics but the two for light clients, with partial data columns |
+| ✅ | Light client protocol | Both sides |
+| ✅ | Blobs, data columns, custody | Checks, proofs and recovery |
+| ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
+| 🟡 | Hashes of payloads | Checked here. Whether the transactions are right is up to an execution client. |
+| ❌ | Networking: libp2p, discv5, sync | |
+| ❌ | Beacon API, Engine API, database | |
+| ❌ | Validator client: keys, duties, making blocks | |
+
+So it can't follow mainnet by itself. It was run on blocks of the test networks Hoodi and
+Sepolia, but not yet on mainnet's own.
+
+## Formal verification
+
+| Code | Property | Tool | Caveats |
+|---|---|---|---|
+| `beacon`, `conformance` and `speed`, with all crates and library code in them | No undefined behavior, for any input | Rattle, at commit [`3237c1496`][commit] | Trust, Resources, Build |
+| All of `crates/`: the rules, the cryptography, and reading and writing | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
+| `beacon` | It never panics, whatever its arguments and files are | The same | Trust, Resources, Build |
+
+Caveats:
+
+- **Trust**: a proof is as good as what it takes on trust, such as the proof checker
+  and the model of the processor.
+- **Resources**: a program can still run out of stack or memory, which stops it.
+- **Time**: each function ends, but the proofs don't say how soon.
+- **Build**: this is about executables that Bazel built with proofs. One that Cargo
+  built has none.
+
+**What is not proved** is that any result is right. No contracts have been written for the
+state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
+The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
+control, 62 faults were put into the code, one at a time, and
+[the proofs refused each](docs/TESTS.md#broken-code).
+[SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
+Rattle's [threat model][threat] applies to all of this too.
+
+### Checking the proofs
+
+You need x86-64 Linux, [Bazelisk](https://github.com/bazelbuild/bazelisk), and Rattle beside
+this repository:
+
+```sh
+git clone https://github.com/anthropics/rattle.git ../rattle
+git -C ../rattle checkout 3237c1496bb7566637d2bacf51c67d8c984d4e56
+```
+
+Build its compiler as [its README][building] says, which takes several hours once. Then
+this builds everything and checks all proofs, with those of Rattle's library:
+
+```sh
+bazel build //...
+```
+
+On 32 vCPUs, Rattle's library takes about five minutes the first time, and the code here
+about one. The build fails unless every proof checks. Next to each program is the
+executable that its verdict is about, which has to be the same file:
+
+```sh
+cmp bazel-bin/bin/beacon/beacon bazel-bin/bin/beacon/beacon.verdict
+```
+
+## Tests
+
+All of these were run with the program built with proofs:
+
+| | Official tests | Forks | Passed |
+|---|---|---|---|
+| ✅ | [Consensus specs v1.7.0][specs], minimal preset | Phase 0 to Heze | 66,625 of 66,625 |
+| ✅ | The same, mainnet preset | Phase 0 to Heze | 9,974 of 9,974 |
+| ✅ | The same, for BLS signatures | Altair | 21 of 21 |
+| ✅ | Compliance of fork choice, from the same release | Altair to Gloas | 10,304 of 10,304 |
+| ✅ | [SSZ specs v0.2.0](https://github.com/ethereum/ssz-specs) | | 575 of 575 |
+| ✅ | [Cryptography specs v0.1.0](https://github.com/ethereum/cryptography-specs): KZG and BLS | | 364 of 364 |
+| ✅ | [BLS12-381 tests v0.1.2](https://github.com/ethereum/bls12-381-tests) | | 98 of 98 |
+| ✅ | [Slashing protection v5.3.0](https://github.com/eth-clients/slashing-protection-interchange-tests) (EIP-3076) | | 38 of 38 |
+| ✅ | [Deposit snapshots](https://eips.ethereum.org/EIPS/eip-4881) (EIP-4881) | | 512 of 512 |
+
+```sh
+tools/run_suites.sh bazel-bin/tests/conformance/conformance VECTORS LOGS
+# 284 suites: 88511 passed, 0 failed, 0 not run
+```
+
+- [docs/NETWORKS.md](docs/NETWORKS.md): the same program on real blocks, from Hoodi with its
+  1.7 million validators to private networks of six clients, and how to find a mistake.
+- [docs/TESTS.md](docs/TESTS.md): where the vectors are from, all commands, what they
+  don't cover, the controls with altered tests, and fuzzing.
+- [docs/EIPS.md](docs/EIPS.md): each EIP with its code.
+
+## Benchmarks
+
+A made-up state with a million validators, about as many as mainnet has, on one thread. The
+block has the signatures of a quarter of them and of a whole sync committee, which is as
+full as a block can be:
+
+| | Rattle, with proofs | Stable rustc 1.100 |
+|---|---|---|
+| A block, with all signatures and the state root | 229 ms | 136 ms |
+| The end of an epoch | 250 ms | 175 ms |
+| The state's root after that | 122 ms | 147 ms |
+| Once: the root of the whole state | 3.7 s | 4.5 s |
+| Once: a block's 250,000 public keys | 21.4 s | 14.3 s |
+| Memory, at most | 0.9 GB | 1.1 GB |
+
+`tests/speed` measures this, and these are the best of three runs. The left column is from a
+2.25 GHz EPYC 7B12, and the right one from an Apple M1 Pro, so they don't compare the
+compilers. Cargo's build checks for integer overflows while it runs. The numbers say nothing
+about a full node, and weren't compared with other clients.
+
+## Design
+
+```mermaid
+flowchart TD
+    beacon["bin/beacon"] --> transition
+    conformance["tests/conformance"] --> gossip["gossip<br/>checks of messages"]
+    conformance --> light["light<br/>light clients"] --> transition
+    gossip --> choice["fork_choice"] --> transition["transition<br/>slots, epochs, blocks"]
+    gossip --> sidecars["sidecars<br/>blobs, columns, custody"] --> kzg["kzg"] --> bls["bls"]
+    gossip --> payload["payload_hash"] --> hashes
+    choice --> table["table<br/>maps"]
+    transition --> bls --> hashes["hashes"]
+    transition --> types["types<br/>containers, presets"] --> ssz["ssz<br/>hash trees"] --> hashes
+    types --> reading["ssz_read<br/>checks of an encoding"]
+    beacon --> snappy["snappy<br/>unpacks messages"]
+    conformance --> snappy
+```
+
+The arrows show the main dependencies. Outside this repository there is only Rattle's
+standard library.
+
+| Path | Contents |
+|---|---|
+| [`crates/transition`](crates/transition) | The state transition, with one function for each rule |
+| [`crates/fork_choice`](crates/fork_choice) | Blocks, votes, payloads, the head, pruning, and fast confirmation |
+| [`crates/gossip`](crates/gossip) | Whether to accept, ignore or reject each kind of message |
+| [`crates/light`](crates/light) | Light clients, and the data that full nodes make for them |
+| [`crates/sidecars`](crates/sidecars) | Blobs, data columns, and who keeps which |
+| [`crates/types`](crates/types) | All containers with their presets, how they are read and written, and how two of them differ |
+| [`crates/ssz_read`](crates/ssz_read), [`crates/ssz`](crates/ssz) | The checks of an encoding, hash trees that remember their parts, and Merkle proofs |
+| [`crates/bls`](crates/bls), [`crates/kzg`](crates/kzg), [`crates/hashes`](crates/hashes) | BLS12-381 with signatures, KZG proofs and cells, SHA-256 and Keccak-256 |
+| [`crates/payload_hash`](crates/payload_hash) | The hash of an execution payload's block |
+| [`crates/slashing_protection`](crates/slashing_protection), [`crates/deposits`](crates/deposits) | EIP-3076 and EIP-4881 |
+| [`crates/config`](crates/config), [`crates/yaml`](crates/yaml), [`crates/json`](crates/json) | Files of networks and tests |
+| [`crates/snappy`](crates/snappy), [`crates/table`](crates/table) | Unpacks messages and files, and a hash map |
+| [`bin/beacon`](bin/beacon) | Looks at states and applies blocks |
+| [`tests/conformance`](tests/conformance) | Runs the official tests, and fuzzes with them |
+| [`tests/speed`](tests/speed) | Measures the state transition with a million validators |
+| [`tools/`](tools) | Scripts that run all suites, alter tests and break code as controls, fuzz, check a network, and build without proofs |
+| [`devnet/`](devnet) | Private networks to check, for Kurtosis |
+| [`skills/`](skills) | Instructions for coding agents |
+
+## Security
+
+**Bugs that remain possible.** It could accept a wrong block, refuse a right one, or choose
+the wrong head. It could take too long, or run out of memory. The proofs rule out none of
+these, so the tests and the fuzzing look for them.
+
+**Side channels.** Nothing here runs in constant time, signing included. Never use it with
+a key that matters.
+
+**Reporting.** Please report security problems in private, as
+[SECURITY.md](SECURITY.md) says.
+
+## Questions
+
+### Is it production-ready?
+
+No. It is no node, nobody has audited it, and its results are tested and not proved. If you
+need a consensus client, use one of the
+[established ones](https://ethereum.org/en/developers/docs/nodes-and-clients/).
+
+### How does it relate to the other clients?
+
+It learns from all of them, and its code is written anew from the
+[consensus specs][specs]. [docs/CLIENTS.md](docs/CLIENTS.md) says what was learned from
+Lighthouse, Prysm, Teku, Nimbus, Lodestar, Grandine and others, and why the design is
+closest to Lighthouse's.
+
+### What does "no undefined behavior" give me that safe Rust doesn't?
+
+Safe Rust rests on rustc, LLVM and the `unsafe` code in its standard library. Here, the
+standard library and the compiler's backend are proved too, so the claim is about the
+executable: a made-up block or message can't corrupt its memory.
+
+Safe Rust also allows a panic, such as at a bad index or an overflow. In a validator, a
+message that does that is an attack on the network. Here, it is proved that none can.
+
+In return, you trust Rattle's front end, its proof checker and its models, which are much
+younger.
+
+### Do I need Rattle to use it?
+
+No. With Cargo it builds and runs like any other Rust program, but without the proofs.
+
+### Is there an execution client like this?
+
+[eth-rattle](https://github.com/jiayaoqijia/eth-rattle) does the same for the execution
+layer. The two don't work together yet, since the networking and the Engine API are missing
+here.
+
+## Contributing
+
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the checks to
+run and the rules that keep the claims above true.
+
+## License and credits
+
+Copyright (C) 2026 the eth-cl-rattle authors. This is free software under the
+[GNU General Public License, version 3](LICENSE), and comes with no warranty.
+
+[THIRD_PARTY.md](THIRD_PARTY.md) lists what comes from elsewhere, with its license.
+
+- The rules are from the [consensus specs][specs], which are in the public domain (CC0).
+- The ideas in [docs/CLIENTS.md](docs/CLIENTS.md) are from the teams of the other clients.
+- The layout of this page owes much to
+  [mlkem-native](https://github.com/pq-code-package/mlkem-native).
+
+[Rattle]: https://github.com/anthropics/rattle
+[commit]: https://github.com/anthropics/rattle/commit/3237c1496bb7566637d2bacf51c67d8c984d4e56
+[threat]: https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md
+[building]: https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source
+[specs]: https://github.com/ethereum/consensus-specs/releases/tag/v1.7.0

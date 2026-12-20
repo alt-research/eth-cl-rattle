@@ -1,0 +1,533 @@
+// How values of the client's types are encoded and hashed.
+
+use crate::compare::{Difference, compare_bytes};
+use crate::spec::{Presence, Spec};
+use hashes::sha256_pair;
+use ssz::merkle::{
+    Root, ZERO_ROOT, chunks_of, depth_for, merkleize, merkleize_progressive, number_chunk,
+};
+use ssz::parts::{patch_offset, reserve_offset};
+use ssz::proof::{branch_in_progressive, branch_of};
+use ssz_read::{OFFSET, Offsets, split_offset};
+
+pub use ssz::Fault;
+
+/// A type of the consensus layer. What it looks like may depend on the network
+/// and on the fork.
+pub trait Ssz: Sized {
+    /// How many bytes a value takes in a chunk that it shares with others, or
+    /// zero if it has a tree of its own.
+    const PACKED: usize = 0;
+
+    /// The value with zeros everywhere and with empty lists.
+    fn zero(s: &Spec) -> Self;
+
+    /// The size of every value, if they all have the same.
+    fn fixed_size(s: &Spec) -> Option<usize>;
+
+    fn write(&self, s: &Spec, out: &mut Vec<u8>);
+
+    /// Reads a value that takes up all of `bytes`.
+    fn read(s: &Spec, bytes: &[u8]) -> Result<Self, Fault>;
+
+    /// The root of the value's hash tree.
+    fn root(&self, s: &Spec) -> Root;
+
+    /// Brings remembered roots up to date, which makes `root` cheap.
+    fn refresh(&mut self, _s: &Spec) {}
+
+    /// Puts a value that shares chunks into one.
+    fn place(&self, _chunk: &mut Root, _at: usize) {}
+
+    /// Adds where this value and another differ. `place` is the way to them.
+    fn compare(&self, other: &Self, s: &Spec, place: &str, found: &mut Vec<Difference>);
+}
+
+/// The encoding of a value.
+pub fn encode<T: Ssz>(s: &Spec, value: &T) -> Vec<u8> {
+    let mut out = Vec::new();
+    value.write(s, &mut out);
+    out
+}
+
+macro_rules! whole_number {
+    ($kind:ty, $size:expr) => {
+        impl Ssz for $kind {
+            const PACKED: usize = $size;
+
+            fn zero(_s: &Spec) -> $kind {
+                0
+            }
+
+            fn fixed_size(_s: &Spec) -> Option<usize> {
+                Some($size)
+            }
+
+            fn write(&self, _s: &Spec, out: &mut Vec<u8>) {
+                let bytes = self.to_le_bytes();
+                let mut i = 0;
+                while i < $size {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+
+            fn read(_s: &Spec, bytes: &[u8]) -> Result<$kind, Fault> {
+                if bytes.len() != $size {
+                    return Err(Fault::Scope);
+                }
+                let mut own = [0u8; $size];
+                let mut i = 0;
+                while i < $size {
+                    own[i] = bytes[i];
+                    i += 1;
+                }
+                Ok(<$kind>::from_le_bytes(own))
+            }
+
+            fn root(&self, _s: &Spec) -> Root {
+                number_chunk(*self as u64)
+            }
+
+            fn place(&self, chunk: &mut Root, at: usize) {
+                if at > 32 - $size {
+                    return;
+                }
+                let bytes = self.to_le_bytes();
+                let mut i = 0;
+                while i < $size {
+                    chunk[at + i] = bytes[i];
+                    i += 1;
+                }
+            }
+
+            fn compare(&self, other: &$kind, _s: &Spec, place: &str, found: &mut Vec<Difference>) {
+                let (left, right) = (self.to_le_bytes(), other.to_le_bytes());
+                compare_bytes(&left, &right, true, place, found);
+            }
+        }
+    };
+}
+
+whole_number!(u8, 1);
+whole_number!(u16, 2);
+whole_number!(u64, 8);
+
+impl Ssz for bool {
+    const PACKED: usize = 1;
+
+    fn zero(_s: &Spec) -> bool {
+        false
+    }
+
+    fn fixed_size(_s: &Spec) -> Option<usize> {
+        Some(1)
+    }
+
+    fn write(&self, _s: &Spec, out: &mut Vec<u8>) {
+        out.push(*self as u8);
+    }
+
+    fn read(_s: &Spec, bytes: &[u8]) -> Result<bool, Fault> {
+        if bytes.len() != 1 {
+            return Err(Fault::Scope);
+        }
+        if bytes[0] > 1 {
+            return Err(Fault::NotABit);
+        }
+        Ok(bytes[0] == 1)
+    }
+
+    fn root(&self, _s: &Spec) -> Root {
+        number_chunk(*self as u64)
+    }
+
+    fn place(&self, chunk: &mut Root, at: usize) {
+        if at < 32 {
+            chunk[at] = *self as u8;
+        }
+    }
+
+    fn compare(&self, other: &bool, _s: &Spec, place: &str, found: &mut Vec<Difference>) {
+        compare_bytes(&[*self as u8], &[*other as u8], true, place, found);
+    }
+}
+
+/// Byte vectors. Numbers of 256 bits are kept as such, too, little-endian.
+impl<const N: usize> Ssz for [u8; N] {
+    fn zero(_s: &Spec) -> [u8; N] {
+        [0; N]
+    }
+
+    fn fixed_size(_s: &Spec) -> Option<usize> {
+        Some(N)
+    }
+
+    fn write(&self, _s: &Spec, out: &mut Vec<u8>) {
+        out.extend_from_slice(self);
+    }
+
+    fn read(_s: &Spec, bytes: &[u8]) -> Result<[u8; N], Fault> {
+        if bytes.len() != N {
+            return Err(Fault::Scope);
+        }
+        let mut own = [0; N];
+        own.copy_from_slice(bytes);
+        Ok(own)
+    }
+
+    fn root(&self, _s: &Spec) -> Root {
+        let mut chunk = ZERO_ROOT;
+        let mut i = 0;
+        while i < 32 && i < N {
+            chunk[i] = self[i];
+            i += 1;
+        }
+        if N <= 32 {
+            return chunk;
+        }
+        if N > 64 {
+            return merkleize(&chunks_of(self), N.div_ceil(32) as u64);
+        }
+        let mut second = ZERO_ROOT;
+        while i < N && i < 64 {
+            second[i - 32] = self[i];
+            i += 1;
+        }
+        sha256_pair(&chunk, &second)
+    }
+
+    fn compare(&self, other: &[u8; N], _s: &Spec, place: &str, found: &mut Vec<Difference>) {
+        compare_bytes(self, other, false, place, found);
+    }
+}
+
+/// Adds up the size of a container.
+pub struct Sizes {
+    total: usize,
+    is_fixed: bool,
+}
+
+impl Sizes {
+    pub fn new() -> Sizes {
+        Sizes {
+            total: 0,
+            is_fixed: true,
+        }
+    }
+
+    pub fn add<T: Ssz>(&mut self, s: &Spec, presence: Presence) {
+        if presence == Presence::Here {
+            match T::fixed_size(s) {
+                Some(size) => self.total = self.total.saturating_add(size),
+                None => {
+                    self.total = self.total.saturating_add(OFFSET);
+                    self.is_fixed = false;
+                }
+            }
+        }
+    }
+
+    pub fn fixed(&self) -> Option<usize> {
+        if self.is_fixed {
+            Some(self.total)
+        } else {
+            None
+        }
+    }
+}
+
+impl Default for Sizes {
+    fn default() -> Sizes {
+        Sizes::new()
+    }
+}
+
+/// Writes a container: first each field's head, which is an offset for fields
+/// without a fixed size, and then their bodies.
+pub struct Writer {
+    start: usize,
+    holes: Vec<usize>,
+    next: usize,
+}
+
+impl Writer {
+    pub fn new(start: usize) -> Writer {
+        Writer {
+            start,
+            holes: Vec::new(),
+            next: 0,
+        }
+    }
+
+    pub fn head<T: Ssz>(&mut self, s: &Spec, presence: Presence, value: &T, out: &mut Vec<u8>) {
+        if presence == Presence::Here {
+            if T::fixed_size(s).is_some() {
+                value.write(s, out);
+            } else {
+                self.holes.push(out.len());
+                reserve_offset(out);
+            }
+        }
+    }
+
+    pub fn body<T: Ssz>(&mut self, s: &Spec, presence: Presence, value: &T, out: &mut Vec<u8>) {
+        if presence == Presence::Here && T::fixed_size(s).is_none() {
+            if let Some(&hole) = self.holes.get(self.next) {
+                let offset = out.len().saturating_sub(self.start);
+                patch_offset(out, hole, offset);
+                self.next += 1;
+            }
+            value.write(s, out);
+        }
+    }
+}
+
+/// Reads a container in the same two passes.
+pub struct Reader<'a> {
+    bytes: &'a [u8],
+    /// What comes after the heads that were read.
+    rest: &'a [u8],
+    offsets: Offsets<'a>,
+    next: usize,
+}
+
+impl<'a> Reader<'a> {
+    /// Checks the size of the input against that of the container's heads.
+    pub fn new(bytes: &'a [u8], sizes: &Sizes) -> Result<Reader<'a>, Fault> {
+        if sizes.is_fixed && bytes.len() != sizes.total {
+            return Err(Fault::Scope);
+        }
+        if bytes.len() < sizes.total {
+            return Err(Fault::ScopeTooSmall);
+        }
+        Ok(Reader {
+            bytes,
+            rest: bytes,
+            offsets: Offsets::new(bytes),
+            next: 0,
+        })
+    }
+
+    pub fn head<T: Ssz>(
+        &mut self,
+        s: &Spec,
+        presence: Presence,
+        value: &mut T,
+    ) -> Result<(), Fault> {
+        if presence == Presence::Here {
+            match T::fixed_size(s) {
+                Some(size) => {
+                    let Some((head, after)) = self.rest.split_at_checked(size) else {
+                        return Err(Fault::ScopeTooSmall);
+                    };
+                    *value = T::read(s, head)?;
+                    self.rest = after;
+                }
+                None => {
+                    let (start, after) = split_offset(self.rest)?;
+                    self.offsets.push(start);
+                    self.rest = after;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Has to come between the heads and the bodies.
+    pub fn check_offsets(&self) -> Result<(), Fault> {
+        let heads = self.bytes.len().saturating_sub(self.rest.len());
+        self.offsets.check(heads)
+    }
+
+    pub fn body<T: Ssz>(
+        &mut self,
+        s: &Spec,
+        presence: Presence,
+        value: &mut T,
+    ) -> Result<(), Fault> {
+        if presence == Presence::Here && T::fixed_size(s).is_none() {
+            *value = T::read(s, self.offsets.body(self.next)?)?;
+            self.next = self.next.saturating_add(1);
+        }
+        Ok(())
+    }
+}
+
+/// Collects the roots of a container's fields.
+pub struct Leaves {
+    roots: Vec<Root>,
+    /// One bit for each place of a progressive container that is in use.
+    active: Root,
+    is_progressive: bool,
+}
+
+impl Leaves {
+    pub fn new(is_progressive: bool) -> Leaves {
+        Leaves {
+            roots: Vec::new(),
+            active: ZERO_ROOT,
+            is_progressive,
+        }
+    }
+
+    pub fn add<T: Ssz>(&mut self, s: &Spec, presence: Presence, value: &T) {
+        match presence {
+            Presence::Never => {}
+            Presence::Gone => {
+                if self.is_progressive {
+                    self.roots.push(ZERO_ROOT);
+                }
+            }
+            Presence::Here => {
+                let place = self.roots.len();
+                if place < 256 {
+                    self.active[place / 8] |= 1 << (place % 8);
+                }
+                self.roots.push(value.root(s));
+            }
+        }
+    }
+
+    pub fn root(&self) -> Root {
+        if self.is_progressive {
+            sha256_pair(&merkleize_progressive(&self.roots), &self.active)
+        } else {
+            merkleize(&self.roots, self.roots.len() as u64)
+        }
+    }
+
+    /// The siblings on the way up from the field at a place.
+    pub fn branch(&self, place: usize) -> Vec<Root> {
+        if self.is_progressive {
+            let mut branch = branch_in_progressive(&self.roots, place);
+            branch.push(self.active);
+            branch
+        } else {
+            branch_of(&self.roots, depth_for(self.roots.len() as u64), place)
+        }
+    }
+
+    /// The roots themselves.
+    pub fn into_roots(self) -> Vec<Root> {
+        self.roots
+    }
+
+    pub fn active(&self) -> Root {
+        self.active
+    }
+}
+
+/// When a field is there: always, or from one fork on, or until another.
+#[macro_export]
+macro_rules! presence {
+    ($s:expr) => {
+        $crate::spec::Presence::Here
+    };
+    ($s:expr, from $from:ident) => {
+        $s.presence($crate::spec::Fork::$from, None)
+    };
+    ($s:expr, until $until:ident) => {
+        $s.presence($crate::spec::Fork::Phase0, Some($crate::spec::Fork::$until))
+    };
+    ($s:expr, from $from:ident until $until:ident) => {
+        $s.presence($crate::spec::Fork::$from, Some($crate::spec::Fork::$until))
+    };
+}
+
+/// Whether a container is a progressive one under the rules of a fork.
+#[macro_export]
+macro_rules! is_progressive {
+    ($s:expr) => {
+        false
+    };
+    ($s:expr, $from:ident) => {
+        $s.has($crate::spec::Fork::$from)
+    };
+}
+
+/// Declares a container with all the fields that it has had in any fork, and
+/// for each field the forks that have it.
+#[macro_export]
+macro_rules! container {
+    (
+        $(#[$about:meta])*
+        $name:ident $(progressive from $since:ident)? {
+            $($(#[$note:meta])* $field:ident: $kind:ty $([$($when:tt)*])?;)*
+        }
+    ) => {
+        $(#[$about])*
+        #[derive(Clone, PartialEq)]
+        pub struct $name {
+            $($(#[$note])* pub $field: $kind,)*
+        }
+
+        impl $name {
+            fn sizes(s: &$crate::spec::Spec) -> $crate::codec::Sizes {
+                let mut sizes = $crate::codec::Sizes::new();
+                $(sizes.add::<$kind>(s, $crate::presence!(s $(, $($when)*)?));)*
+                sizes
+            }
+
+            /// The roots of the fields, and which of them are there.
+            pub fn leaves(&self, s: &$crate::spec::Spec) -> $crate::codec::Leaves {
+                let mut leaves =
+                    $crate::codec::Leaves::new($crate::is_progressive!(s $(, $since)?));
+                $(leaves.add(s, $crate::presence!(s $(, $($when)*)?), &self.$field);)*
+                leaves
+            }
+        }
+
+        impl $crate::codec::Ssz for $name {
+            fn zero(s: &$crate::spec::Spec) -> $name {
+                $name {
+                    $($field: <$kind as $crate::codec::Ssz>::zero(s),)*
+                }
+            }
+
+            fn fixed_size(s: &$crate::spec::Spec) -> Option<usize> {
+                $name::sizes(s).fixed()
+            }
+
+            fn write(&self, s: &$crate::spec::Spec, out: &mut Vec<u8>) {
+                let mut writer = $crate::codec::Writer::new(out.len());
+                $(writer.head(s, $crate::presence!(s $(, $($when)*)?), &self.$field, out);)*
+                $(writer.body(s, $crate::presence!(s $(, $($when)*)?), &self.$field, out);)*
+            }
+
+            fn read(
+                s: &$crate::spec::Spec,
+                bytes: &[u8],
+            ) -> Result<$name, $crate::codec::Fault> {
+                let mut reader = $crate::codec::Reader::new(bytes, &$name::sizes(s))?;
+                let mut value = <$name as $crate::codec::Ssz>::zero(s);
+                $(reader.head(s, $crate::presence!(s $(, $($when)*)?), &mut value.$field)?;)*
+                reader.check_offsets()?;
+                $(reader.body(s, $crate::presence!(s $(, $($when)*)?), &mut value.$field)?;)*
+                Ok(value)
+            }
+
+            fn root(&self, s: &$crate::spec::Spec) -> [u8; 32] {
+                self.leaves(s).root()
+            }
+
+            fn refresh(&mut self, s: &$crate::spec::Spec) {
+                $(self.$field.refresh(s);)*
+            }
+
+            fn compare(
+                &self,
+                other: &$name,
+                s: &$crate::spec::Spec,
+                place: &str,
+                found: &mut Vec<$crate::compare::Difference>,
+            ) {
+                let start = if place.is_empty() { String::new() } else { format!("{place}.") };
+                $(if $crate::presence!(s $(, $($when)*)?) == $crate::spec::Presence::Here {
+                    let place = format!("{start}{}", stringify!($field));
+                    self.$field.compare(&other.$field, s, &place, found);
+                })*
+            }
+        }
+    };
+}

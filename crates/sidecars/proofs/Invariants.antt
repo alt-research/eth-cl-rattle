@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.sidecars.crate.given use
+    checks-custody_groups-given, checks-is_partial_column_proved-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub checks-custody_groups {𝓁} : checks-custody_groups-given {𝓁, _}
+checks-custody_groups = record {
+  loop-group = λ now. ⊤;
+  loop-groups = λ now. ⊤;
+  loop-groups-measure = λ now. now.tries;
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub checks-is_partial_column_proved {𝓁} : checks-is_partial_column_proved-given {𝓁, _}
+checks-is_partial_column_proved = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.commitments - now.i;
+}

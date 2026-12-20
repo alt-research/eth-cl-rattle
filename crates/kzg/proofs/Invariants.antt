@@ -1,0 +1,204 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.kzg.crate.given use
+    blob-impl-Setup-evaluate-given, blob-impl-Setup-inverse_distances-given, blob-impl-Setup-prove-given,
+    blob-impl-Setup-verify_blob_kzg_proof_batch-given, blob-read_elements-given,
+    cells-compute_verify_cell_kzg_proof_batch_challenge-given, cells-find_distinct-given,
+    cells-impl-Setup-add_cells-given, cells-impl-Setup-check_cells-given,
+    cells-impl-Setup-verify_cell_kzg_proof_batch-given, cells-write_cells-given, fft-impl-Roots-evaluate-given,
+    fft-impl-Roots-interpolate-given, fft-impl-Roots-new-given, fft-scale_by_powers-given,
+    proofs-impl-CellProver-new-given, proofs-impl-CellProver-prove-given, recovery-impl-Setup-read_known-given,
+    recovery-impl-Setup-recover-given, recovery-scale_cells-given, setup-impl-Reader-peek-given,
+    setup-impl-Reader-string-given, setup-impl-Setup-from_json_text-given, setup-read_hex-given,
+    setup-read_list-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub blob-impl-Setup-inverse_distances {𝓁} : blob-impl-Setup-inverse_distances-given {𝓁, _}
+blob-impl-Setup-inverse_distances = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 4096 - now.i;
+}
+
+abbrev pub blob-impl-Setup-evaluate {𝓁} : blob-impl-Setup-evaluate-given {𝓁, _}
+blob-impl-Setup-evaluate = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.polynomial - now.i;
+  loop-i-2 = λ now. 1 ≤ now.i;
+  loop-i-2-measure = λ now. length now.polynomial - now.i;
+}
+
+abbrev pub blob-impl-Setup-prove {𝓁} : blob-impl-Setup-prove-given {𝓁, _}
+blob-impl-Setup-prove = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.polynomial - now.i;
+  loop-i-then-at_z-len = λ now. ⊤;
+  loop-i-then-at_z-len-measure = λ now. length now.quotient - now.i;
+}
+
+abbrev pub blob-impl-Setup-verify_blob_kzg_proof_batch {𝓁} : blob-impl-Setup-verify_blob_kzg_proof_batch-given {𝓁, _}
+blob-impl-Setup-verify_blob_kzg_proof_batch = record {
+  loop-i = λ now. (length now.blobs.now ≡ length now.commitments.now) × (length now.blobs.now ≡ length now.proofs.now);
+  loop-i-measure = λ now. length now.blobs - now.i;
+}
+
+abbrev pub blob-read_elements {𝓁} : blob-read_elements-given {𝓁, _}
+blob-read_elements = record {
+  loop-at = λ now. now.at ≤ length now.bytes.now;
+  loop-at-measure = λ now. length now.bytes - now.at;
+}
+
+abbrev pub cells-compute_verify_cell_kzg_proof_batch_challenge {𝓁} : cells-compute_verify_cell_kzg_proof_batch_challenge-given {𝓁, _}
+cells-compute_verify_cell_kzg_proof_batch_challenge = record {
+  loop-commitment = λ now. ⊤;
+  loop-i = λ now. (now.count ≡ length now.cells.now) × (now.count ≡ length now.commitment_indices.now) × (now.count ≡ length now.cell_indices.now) × (now.count ≡ length now.proofs.now);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub cells-impl-Setup-check_cells {𝓁} : cells-impl-Setup-check_cells-given {𝓁, _}
+cells-impl-Setup-check_cells = record {
+  loop-i = λ now. (length now.proofs.now ≡ length now.cell_indices.now) × (length now.proofs.now ≡ length now.powers.now);
+  loop-i-measure = λ now. length now.proofs - now.i;
+}
+
+abbrev pub cells-impl-Setup-verify_cell_kzg_proof_batch {𝓁} : cells-impl-Setup-verify_cell_kzg_proof_batch-given {𝓁, _}
+cells-impl-Setup-verify_cell_kzg_proof_batch = record {
+  loop-i = λ now. (now.count ≡ length now.cells.now) × (now.count ≡ length now.cell_indices.now);
+  loop-i-measure = λ now. now.count - now.i;
+  loop-commitment = λ now. ⊤;
+  loop-proof = λ now. ⊤;
+}
+
+abbrev pub cells-find_distinct {𝓁} : cells-find_distinct-given {𝓁, _}
+cells-find_distinct = record {
+  loop-i = λ now. now.last ≤ length now.distinct;
+  loop-i-measure = λ now. length now.commitments - now.i;
+  loop-tries = λ now. now.last ≤ length now.distinct;
+  loop-tries-measure = λ now. length now.distinct - now.tries;
+}
+
+abbrev pub cells-write_cells {𝓁} : cells-write_cells-given {𝓁, _}
+cells-write_cells = record {
+  loop-part = λ now. ⊤;
+  loop-value = λ now. ⊤;
+}
+
+abbrev pub cells-impl-Setup-add_cells {𝓁} : cells-impl-Setup-add_cells-given {𝓁, _}
+cells-impl-Setup-add_cells = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 128 - now.i;
+  loop-i-2 = λ now. ⊤;
+  loop-i-2-measure = λ now. length now.cells - now.i;
+  loop-j = λ now. ⊤;
+  loop-j-measure = λ now. length now.column - now.j;
+  loop-i-3 = λ now. ⊤;
+  loop-i-3-measure = λ now. length now.columns - now.i;
+  loop-j-then-not-is_empty = λ now. ⊤;
+  loop-j-then-not-is_empty-measure = λ now. length now.interpolation - now.j;
+}
+
+abbrev pub recovery-impl-Setup-recover {𝓁} : recovery-impl-Setup-recover-given {𝓁, _}
+recovery-impl-Setup-recover = record {
+  loop-cell = λ now. ⊤;
+  loop-cell-measure = λ now. 128 - now.cell;
+  loop-cell-2 = λ now. ⊤;
+  loop-cell-2-measure = λ now. 128 - now.cell;
+}
+
+abbrev pub recovery-scale_cells {𝓁} : recovery-scale_cells-given {𝓁, _}
+recovery-scale_cells = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.values - now.i;
+}
+
+abbrev pub recovery-impl-Setup-read_known {𝓁} : recovery-impl-Setup-read_known-given {𝓁, _}
+recovery-impl-Setup-read_known = record {
+  loop-i = λ now. length now.cells.now ≡ length now.cell_indices.now;
+  loop-i-measure = λ now. length now.cells - now.i;
+  loop-element = λ now. ⊤;
+}
+
+abbrev pub setup-read_list {𝓁} : (generics : _) → setup-read_list-given {𝓁, _} generics
+setup-read_list generics = record {
+  loop-out = λ now. ⊤;
+  loop-out-measure = λ now. now.count - length now.out;
+}
+
+abbrev pub setup-read_hex {𝓁} : (generics : _) → setup-read_hex-given {𝓁, _} generics
+setup-read_hex generics = record {
+  loop-i = λ now. 2 * generics.N ≤ length now.digits.now;
+  loop-i-measure = λ now. generics.N - now.i;
+}
+
+abbrev pub setup-impl-Reader-peek {𝓁} : setup-impl-Reader-peek-given {𝓁, _}
+setup-impl-Reader-peek = record {
+  loop-self = λ now. ⊤;
+  loop-self-measure = λ now. length now.self.text.now - now.self.at;
+}
+
+abbrev pub setup-impl-Reader-string {𝓁} : setup-impl-Reader-string-given {𝓁, _}
+setup-impl-Reader-string = record {
+  loop-self = λ now. ⊤;
+  loop-self-measure = λ now. length now.self.text.now - now.self.at;
+}
+
+abbrev pub setup-impl-Setup-from_json_text {𝓁} : setup-impl-Setup-from_json_text-given {𝓁, _}
+setup-impl-Setup-from_json_text = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.natural - now.i;
+}
+
+abbrev pub fft-impl-Roots-evaluate {𝓁} : (generics : _) → fft-impl-Roots-evaluate-given {𝓁, _} generics
+fft-impl-Roots-evaluate generics = record {
+  loop-half = λ now. ⊤;
+  loop-half-measure = λ now. now.half;
+  loop-part = λ now. ⊤;
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. length now.low - now.k;
+}
+
+abbrev pub fft-impl-Roots-interpolate {𝓁} : (generics : _) → fft-impl-Roots-interpolate-given {𝓁, _} generics
+fft-impl-Roots-interpolate generics = record {
+  loop-half = λ now. 1 ≤ now.half;
+  loop-half-measure = λ now. now.length - now.half;
+  loop-part = λ now. ⊤;
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. length now.low - now.k;
+}
+
+abbrev pub fft-impl-Roots-new {𝓁} : fft-impl-Roots-new-given {𝓁, _}
+fft-impl-Roots-new = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 4 - now.i;
+  loop-powers = λ now. ⊤;
+}
+
+abbrev pub fft-scale_by_powers {𝓁} : fft-scale_by_powers-given {𝓁, _}
+fft-scale_by_powers = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.values - now.i;
+}
+
+abbrev pub proofs-impl-CellProver-prove {𝓁} : proofs-impl-CellProver-prove-given {𝓁, _}
+proofs-impl-CellProver-prove = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 64 - now.i;
+  loop-row = λ now. now.i < 64;
+  loop-row-measure = λ now. 64 - now.row;
+  loop-root = λ now. now.i < 64;
+  loop-root-measure = λ now. 128 - now.root;
+  loop-i-2 = λ now. 1 ≤ now.i;
+  loop-i-2-measure = λ now. 64 - now.i;
+  loop-proof = λ now. ⊤;
+}
+
+abbrev pub proofs-impl-CellProver-new {𝓁} : proofs-impl-CellProver-new-given {𝓁, _}
+proofs-impl-CellProver-new = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 64 - now.i;
+  loop-row = λ now. now.i < 64;
+  loop-row-measure = λ now. 64 - now.row;
+  loop-root = λ now. ⊤;
+  loop-root-measure = λ now. 128 - now.root;
+  loop-column = λ now. ⊤;
+}
