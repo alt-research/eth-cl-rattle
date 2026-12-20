@@ -46,16 +46,18 @@ impl Shared {
         key
     }
 
-    /// The same for the public key of the validator with an index. It finds a
-    /// key that it has seen for that index without hashing the public key.
+    /// The same for the public key of the validator with an index, if it was
+    /// seen for that index. That needs no hash of the public key.
+    pub fn known_key_at(&self, index: usize, pubkey: &Pubkey) -> Option<Option<PublicKey>> {
+        let place = (*self.key_places.get(index)? as usize).wrapping_sub(1);
+        let (known, key) = self.keys.entries().get(place)?;
+        if *known == *pubkey { Some(*key) } else { None }
+    }
+
+    /// The same, whether it was seen or not.
     pub fn key_at(&mut self, index: usize, pubkey: &Pubkey) -> Option<PublicKey> {
-        if let Some(place) = self.key_places.get(index) {
-            let place = (*place as usize).wrapping_sub(1);
-            if let Some((known, key)) = self.keys.entries().get(place) {
-                if *known == *pubkey {
-                    return *key;
-                }
-            }
+        if let Some(key) = self.known_key_at(index, pubkey) {
+            return key;
         }
         let key = self.key(pubkey);
         if let Some(place) = self.keys.place_of(pubkey) {
@@ -69,6 +71,25 @@ impl Shared {
             }
         }
         key
+    }
+
+    /// Decompresses those of the public keys that are new, all at once. With
+    /// many of them, each takes less than half as long as by itself.
+    pub fn learn_keys(&mut self, pubkeys: &[Pubkey]) {
+        let mut new = Vec::new();
+        for pubkey in pubkeys {
+            if self.keys.get(pubkey).is_none() {
+                new.push(*pubkey);
+            }
+        }
+        let keys = PublicKey::from_bytes_all(&new);
+        let mut i = 0;
+        while i < new.len() {
+            if let Some(key) = keys.get(i) {
+                self.keys.insert(new[i], *key);
+            }
+            i += 1;
+        }
     }
 
     fn key_list(&mut self, pubkeys: &[Pubkey]) -> Outcome<Vec<PublicKey>> {

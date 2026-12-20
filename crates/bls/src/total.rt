@@ -5,6 +5,7 @@
 #![total]
 #![targets("x86_64-linux")]
 
+mod batch;
 mod constants;
 mod curve;
 mod field;

@@ -3,6 +3,7 @@
 //
 // Nothing here runs in constant time, which only matters for secret keys.
 
+use crate::batch::{WORTH_TOGETHER, are_in_subgroup};
 use crate::curve::{Affine, Jacobian, to_affine_all};
 use crate::field::Ring;
 use crate::fp::Fp;
@@ -28,6 +29,36 @@ impl PublicKey {
     /// Decompresses a key and checks it, like the draft's `KeyValidate`.
     pub fn from_bytes(bytes: &[u8; 48]) -> Option<PublicKey> {
         PublicKey::from_point(Affine::<Fp>::from_bytes(bytes)?)
+    }
+
+    /// Decompresses many keys. It gives the same as `from_bytes` for each,
+    /// except that it takes a key outside G1 for a valid one less than once in
+    /// 2^128 times. With many keys, each takes less than half as long.
+    pub fn from_bytes_all(keys: &[[u8; 48]]) -> Vec<Option<PublicKey>> {
+        let mut decoded = Vec::with_capacity(keys.len());
+        let mut points = Vec::with_capacity(keys.len());
+        for bytes in keys {
+            let mut found = None;
+            if let Some(point) = Affine::<Fp>::from_bytes_unchecked(bytes) {
+                if !point.is_infinity() {
+                    points.push(point);
+                    found = Some(PublicKey { point });
+                }
+            }
+            decoded.push(found);
+        }
+        if points.len() >= WORTH_TOGETHER && are_in_subgroup(&points) {
+            return decoded;
+        }
+        // Few points, or some that aren't in G1.
+        for key in &mut decoded {
+            if let Some(found) = key {
+                if !found.point.is_in_subgroup() {
+                    *key = None;
+                }
+            }
+        }
+        decoded
     }
 
     /// A key from a point that is known to be in G1.

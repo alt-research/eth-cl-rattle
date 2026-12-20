@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 408ca3db988068a4eb57c9b3c5818f42c51357282145d285b59cde83811be31a
+# 3a01a497e1032a5dffc5890ff24e06b83304aa94495093d09b8cf7504fc4e6c0
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# 7828a67727c4157a867af3f71bffe4ea607cc944cd7014a1fb90588aa84182c2
-# b3e56ae1144d619f721101e1d516f78528f548373888f65488d1a87d294ba4e0
-# a57ccda9bea91f6786a2836229de9d8db962da4bfa4315fccda1577e37e21884
+# f8387e8b09568c962692db9b7277d378a6fa5f011f1b64642f82c30065228042
+# 7ebd8c9ebb7eb90301479671c4b79a4ac9f8da89d42a4f41b49b8f8026f4deb7
+# 2f6d2f9ea4ee3c36569e7d6289ff4450ed804574d82fc9ac97930bb6f2a8aee4
 ```
 
 ## The vectors
@@ -140,7 +140,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 71 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 75 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so has `beacon`. The build has to refuse
 each, and to name the place. Two more changes look alike but do no harm, since another check
@@ -148,12 +148,12 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 71 | 71 | 0 |
+| Faults | 75 | 75 | 0 |
 | Harmless | 2 | 0 | 2 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 73 changes: 71 refused, 2 accepted, 0 not as expected
+# 77 changes: 75 refused, 2 accepted, 0 not as expected
 ```
 
 The two harmless ones were on the list of faults at first, until the proofs accepted them.

@@ -159,6 +159,25 @@ impl<'a> Step<'a> {
     /// The public keys of validators. `None` if one of them is no valid point.
     fn keys_of(&mut self, members: &[u64]) -> Option<Vec<PublicKey>> {
         let mut keys = Vec::with_capacity(members.len());
+        let mut new = Vec::new();
+        for member in members {
+            let place = self.place(*member).ok()?;
+            let pubkey = self.state.validators.get(place)?.pubkey;
+            match self.shared.known_key_at(place, &pubkey) {
+                Some(key) => keys.push(key?),
+                None => new.push(pubkey),
+            }
+        }
+        if new.is_empty() {
+            return Some(keys);
+        }
+        self.shared.learn_keys(&new);
+        self.keys_one_by_one(members)
+    }
+
+    /// The same, for keys that may not have been seen for their validators.
+    fn keys_one_by_one(&mut self, members: &[u64]) -> Option<Vec<PublicKey>> {
+        let mut keys = Vec::with_capacity(members.len());
         for member in members {
             let place = self.place(*member).ok()?;
             let pubkey = self.state.validators.get(place)?.pubkey;

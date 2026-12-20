@@ -42,6 +42,17 @@ fn speed() {
     time("decode a key, unchecked", 1000, || {
         Affine::<Fp>::from_bytes_unchecked(&key)
     });
+    let many: Vec<[u8; 48]> = (0..16384u64)
+        .map(|i| secret(i).public_key().to_bytes())
+        .collect();
+    for count in [512, 4096, 16384] {
+        let name = format!("decode {count} keys at once, for each");
+        let start = Instant::now();
+        let decoded = black_box(PublicKey::from_bytes_all(&many[..count]));
+        let each = start.elapsed().as_secs_f64() / count as f64;
+        assert!(decoded.iter().all(Option::is_some));
+        println!("{name}: {:.1} us", each * 1e6);
+    }
     time("decode a signature", 1000, || Signature::from_bytes(&one));
     time("hash to G2", 1000, || hash_to_g2_affine(&message, b"tag"));
     time("verify", 200, || verify(&keys[0], &message, &one));

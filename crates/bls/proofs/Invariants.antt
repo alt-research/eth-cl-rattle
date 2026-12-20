@@ -2,6 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.bls.crate.given use
+    batch-are_in_subgroup-given, batch-pass_is_in_subgroup-given, batch-random_bytes-given,
     curve-impl-Affine-F-mul_by_minus_x-given, curve-impl-Jacobian-F-mul-given,
     curve-impl-Jacobian-F-mul_by_minus_x-given, curve-to_affine_all-given, field-Ring-pow-given,
     field-invert_all-given, fp-impl-Fp-from_bytes-given, fp-impl-Fp-from_wide_bytes-given,
@@ -324,4 +325,34 @@ hash_to_g2-expand = record {
   loop-j-measure = λ now. 32 - now.j;
   loop-j-2 = λ now. now.i < 8;
   loop-j-2-measure = λ now. 32 - now.j;
+}
+
+abbrev pub batch-random_bytes {𝓁} : batch-random_bytes-given {𝓁, _}
+batch-random_bytes = record {
+  loop-round = λ now. ⊤;
+  loop-round-measure = λ now. now.rounds - now.round;
+  loop-lane = λ now. ⊤;
+  loop-lane-measure = λ now. 8 - now.lane;
+}
+
+abbrev pub batch-pass_is_in_subgroup {𝓁} : batch-pass_is_in_subgroup-given {𝓁, _}
+batch-pass_is_in_subgroup = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.points - now.i;
+  loop-bucket = λ now. ⊤;
+  loop-bucket-measure = λ now. 256 - now.bucket;
+  loop-j = λ now. ⊤;
+  loop-j-measure = λ now. length now.points - now.j;
+  loop-bit = λ now. ⊤;
+  loop-bit-measure = λ now. 8 - now.bit;
+  loop-b = λ now. ⊤;
+  loop-b-measure = λ now. 256 - now.b;
+  loop-group = λ now. ⊤;
+  loop-group-measure = λ now. 8 - now.group;
+}
+
+abbrev pub batch-are_in_subgroup {𝓁} : batch-are_in_subgroup-given {𝓁, _}
+batch-are_in_subgroup = record {
+  loop-pass = λ now. ⊤;
+  loop-pass-measure = λ now. 16 - now.pass;
 }

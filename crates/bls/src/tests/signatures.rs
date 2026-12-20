@@ -101,3 +101,79 @@ fn sums_of_groups() {
         PublicKey::aggregate(&keys[..20])
     );
 }
+
+/// Bytes of some point of the curve that isn't in G1, and isn't infinity.
+fn outside(random: &mut Random) -> [u8; 48] {
+    loop {
+        let mut bytes = random.fp().to_bytes();
+        bytes[0] |= 0x80;
+        if let Some(point) = Affine::<Fp>::from_bytes_unchecked(&bytes) {
+            if !point.is_in_subgroup() {
+                return bytes;
+            }
+        }
+    }
+}
+
+#[test]
+fn many_keys_at_once() {
+    let mut random = Random::new(23);
+    let key = secret(&mut random).public_key();
+    let mut keys: Vec<[u8; 48]> = (0..700)
+        .map(|_| secret(&mut random).public_key().to_bytes())
+        .collect();
+    // The same key and its negative many times, so that buckets double and cancel.
+    for _ in 0..150 {
+        keys.push(key.to_bytes());
+        keys.push(key.point().neg().to_bytes());
+    }
+    let one_by_one = |keys: &[[u8; 48]]| -> Vec<Option<PublicKey>> {
+        keys.iter().map(PublicKey::from_bytes).collect()
+    };
+    for count in [0, 1, 2, 511, 512, 513, keys.len()] {
+        let all = PublicKey::from_bytes_all(&keys[..count]);
+        assert!(all.iter().all(Option::is_some));
+        assert_eq!(all, one_by_one(&keys[..count]));
+    }
+
+    // Infinity, bytes that are no point, and points outside G1, alone and together.
+    let infinity = Affine::<Fp>::infinity().to_bytes();
+    let nothing = [0xff; 48];
+    let wrong = outside(&mut random);
+    for (places, bad) in [
+        (vec![0], wrong),
+        (vec![999], wrong),
+        (vec![3, 400, 401, 998], wrong),
+        (vec![17], infinity),
+        (vec![18], nothing),
+    ] {
+        let mut changed = keys.clone();
+        for place in &places {
+            changed[*place] = bad;
+        }
+        for count in [20, changed.len()] {
+            let all = PublicKey::from_bytes_all(&changed[..count]);
+            assert_eq!(all, one_by_one(&changed[..count]));
+            for place in &places {
+                if *place < count {
+                    assert_eq!(all[*place], None);
+                }
+            }
+        }
+    }
+
+    // Many different points outside G1, among them some whose sum is in G1.
+    let mut changed = keys.clone();
+    for place in 0..200 {
+        changed[place * 3] = outside(&mut random);
+    }
+    let minus = Affine::<Fp>::from_bytes_unchecked(&wrong)
+        .unwrap()
+        .neg()
+        .to_bytes();
+    changed[1] = wrong;
+    changed[2] = minus;
+    let all = PublicKey::from_bytes_all(&changed);
+    assert_eq!(all, one_by_one(&changed));
+    assert_eq!(all.iter().filter(|key| key.is_none()).count(), 202);
+}
