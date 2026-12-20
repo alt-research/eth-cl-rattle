@@ -37,6 +37,17 @@ FAULTS = [
         ("width.checked_add(1usize.checked_shl(found as u32)?)?", "width.checked_add(1usize << found)?")]),
     ("transition", "shuffle.rs", "a loop without an end", [
         ("            bucket = bucket.saturating_add(8);\n", "")]),
+    ("bls", "signatures.rs", "an index past the end", [
+        ("    while group < counts.len() {\n        let mut point", "    while group <= counts.len() {\n        let mut point")]),
+    ("transition", "committees.rs", "an index past the end", [
+        ("        if let Some(kept) = self.key_sums.get_mut(place) {\n            *kept = Some(sum);\n        }",
+         "        self.key_sums[place + 1] = Some(sum);")]),
+    ("transition", "shared.rs", "an index past the end", [
+        ("            if let Some((known, key)) = self.keys.entries().get(place) {\n                if *known == *pubkey {\n                    return *key;\n                }\n            }",
+         "            let (known, key) = self.keys.entries()[place];\n            if known == *pubkey {\n                return key;\n            }")]),
+    ("transition", "attestations.rs", "a loop without an end", [
+        ("                signed = signed.saturating_add(1);\n            }\n            i += 1;",
+         "                signed = signed.saturating_add(1);\n            }")]),
     ("ssz", "proof.rs", "an index past the end", [("if index == 0 || branch.len() != depth_of(index) {", "if index == 0 {"),
         ("    while i < branch.len() {\n        node =", "    while i < depth_of(index) {\n        node =")]),
     ("ssz", "proof.rs", "an underflow", [("branch.len().checked_sub(depth_of(index))?", "branch.len() - depth_of(index)")]),

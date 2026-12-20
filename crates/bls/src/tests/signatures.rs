@@ -63,3 +63,41 @@ fn batches() {
     }
     assert!(verify_batch(&[]));
 }
+
+#[test]
+fn sums_of_groups() {
+    let mut random = Random::new(23);
+    let mut keys = Vec::new();
+    for _ in 0..40 {
+        keys.push(secret(&mut random).public_key());
+    }
+    // Twice the same key, and a key with its opposite.
+    keys[21] = keys[20];
+    keys[31] = PublicKey::from_bytes(&keys[30].point().neg().to_bytes()).unwrap();
+    let counts = [0, 1, 7, 12, 0, 2, 8, 2, 8];
+    let sums = key_sums(&keys, &counts);
+    assert_eq!(sums.len(), counts.len());
+    let mut start = 0;
+    for (sum, count) in sums.iter().zip(counts) {
+        let group = &keys[start..start + count];
+        assert_eq!(KeySum::key(&[*sum], &[]), PublicKey::aggregate(group));
+        start += count;
+    }
+    assert_eq!(start, keys.len());
+    assert_eq!(KeySum::key(&[sums[7]], &[]), None);
+
+    // A whole group without some of its keys.
+    let whole = key_sums(&keys[..20], &[20])[0];
+    let parts = key_sums(&keys[..20], &[13, 7]);
+    assert_eq!(parts[0].plus(&parts[1]), whole);
+    let rest = PublicKey::aggregate(&keys[..13]);
+    assert_eq!(KeySum::key(&[whole], &[parts[1]]), rest);
+    assert_eq!(KeySum::key(&[whole, parts[0]], &[parts[0], parts[1]]), rest);
+    assert_eq!(KeySum::key(&[whole], &[whole]), None);
+    assert_eq!(KeySum::key(&[], &[]), None);
+    let empty = key_sums(&[], &[0])[0];
+    assert_eq!(
+        KeySum::key(&[whole, empty], &[empty]),
+        PublicKey::aggregate(&keys[..20])
+    );
+}

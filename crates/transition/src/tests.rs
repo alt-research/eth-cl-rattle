@@ -42,3 +42,33 @@ fn both_ways_agree() {
         }
     }
 }
+
+#[test]
+fn keys_by_index() {
+    use crate::Shared;
+    use bls::SecretKey;
+
+    let pubkey = |number: u8| {
+        let mut secret = [0; 32];
+        secret[31] = number;
+        SecretKey::from_bytes(&secret)
+            .unwrap()
+            .public_key()
+            .to_bytes()
+    };
+    let mut shared = Shared::new();
+    let (first, second) = (pubkey(1), pubkey(2));
+    // Not in order, twice, and with another validator at an index that was seen.
+    for (index, pubkey) in [(5, first), (0, second), (5, first), (5, second), (0, first)] {
+        let key = shared.key_at(index, &pubkey).unwrap();
+        assert_eq!(key.to_bytes(), pubkey);
+        assert_eq!(Some(key), shared.key(&pubkey));
+    }
+    // Bytes that may be no key at all: both ways say the same.
+    let mut wrong = first;
+    wrong[47] ^= 1;
+    let expected = shared.key(&wrong);
+    assert_eq!(shared.key_at(5, &wrong), expected);
+    assert_eq!(shared.key_at(5, &wrong), expected);
+    assert_eq!(shared.key_at(5, &first).unwrap().to_bytes(), first);
+}

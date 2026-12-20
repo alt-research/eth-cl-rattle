@@ -173,7 +173,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 67 faults were put into the code, one at a time, and
+control, 71 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.
@@ -238,42 +238,68 @@ full as a block can be:
 
 | | Rattle, with proofs | Stable rustc 1.100 |
 |---|---|---|
-| A block, with all signatures and the state root | 221 ms | 126 ms |
-| The end of an epoch | 151 ms | 123 ms |
+| A block whose committees are new, with all signatures and the state root | 183 ms | 110 ms |
+| A block whose committees were seen before | 59 ms | 34 ms |
+| The same, where one in a hundred didn't sign | 57 ms | 35 ms |
+| The end of an epoch | 163 ms | 123 ms |
 | The state's root after that | 42 ms | 72 ms |
-| Once: the root of the whole state | 1.5 s | 2.4 s |
-| Once: a block's 250,000 public keys | 21.4 s | 14.3 s |
+| Once: the root of the whole state | 1.6 s | 2.4 s |
+| Once: a block's 250,000 public keys | 21.6 s | 14.0 s |
 | Memory, at most | 0.9 GB | 1.1 GB |
 
-`tests/speed` measures this, and these are the best of three runs. The left column is from a
-2.25 GHz EPYC 7B12, and the right one from an Apple M1 Pro, so they don't compare the
-compilers. Rattle's build hashes eight tree nodes at a time, with its vectors, which stable
-`rustc` doesn't have. Cargo's build checks for integer overflows while it runs.
+`tests/speed` measures this, and these are the best of five runs on the left and of three on
+the right. The left column is from a 2.25 GHz EPYC 7B12, and the right one from an Apple M1
+Pro, so they don't compare the compilers. Rattle's build hashes eight tree nodes at a time,
+with its vectors, which stable `rustc` doesn't have. Cargo's build checks for integer
+overflows while it runs.
 
-### Compared with Lighthouse
+The sum of a committee's public keys is kept the first time that most of the committee
+signed. After that, the keys of those who didn't sign are taken off the sum, which is much
+less work than adding up the keys of those who did. On a chain, votes of the same committee
+often come in more than one block, and the later ones then cost little.
 
-The same state and block went through `lcli`, the tool in Lighthouse's release 8.3.3, on
-the same machine in the same hour. These are the best of four or five runs for it, and of
-four for this program:
+### Compared with other clients
+
+The same state and blocks went through the tools of four clients, on the same machine in
+the same hour. All four accept both blocks, and their states after each block and after the
+epoch are the same as this program's, byte for byte, or have the same root.
+
+Only Lighthouse's `lcli`, of release 8.3.3, measures a step by itself with everything
+decompressed and shuffled before, as a running node has it. These are the best of five runs:
 
 | | This program, one thread | Lighthouse, one core | Lighthouse, 32 cores |
 |---|---|---|---|
-| A block, with all signatures and the state root | 232 ms | 346 ms | 326 ms |
-| The end of an epoch | 171 ms | 727 ms | 684 ms |
-| Once: the root of the whole state | 1.55 s | 1.76 s | 0.09 s |
+| A block whose committees are new | 183 ms | 333 ms | 329 ms |
+| A block whose committees were seen before | 59 ms | 333 ms | 329 ms |
+| The same, where one in a hundred didn't sign | 57 ms | 371 ms | 331 ms |
+| The end of an epoch | 163 ms | 729 ms | 700 ms |
+| Once: the root of the whole state | 1.56 s | 1.75 s | 0.09 s |
 
-- **Same results.** Lighthouse and Teku 26.12.0 give the same state after the epoch as this
-  program, byte for byte, and Lighthouse the same state root after the block.
+The tools of Nimbus and Prysm apply one block to a state that they just read, so they
+decompress the keys of everyone who signed first. For this program, that is the first block
+of a run:
+
+| A block, with 250,000 public keys to decompress | |
+|---|---|
+| Nimbus 26.12.0, `ncli` | 18.1 s |
+| Prysm 7.4.0, `pcli` | 19.8 s |
+| This program | 21.6 s |
+
+- **Slower from cold.** Decompressing a public key and checking it takes this program 86 µs
+  on that machine. That is where it is behind, and a node pays it once for each validator.
 - **Threads.** This program has none. Lighthouse hashes a whole state on all cores, and
-  with 32 of them it is 18 times as fast there as this program.
+  with 32 of them it is 16 times as fast there as this program.
 - **Not the same trade.** Lighthouse keeps its state as a tree, so that a node can hold many
   states that share memory. That can cost time in steps like these and saves it elsewhere.
   This program keeps plain lists.
+- **One more number.** Nimbus takes 441 ms for the end of the epoch, in one run right after
+  reading the state.
+- **Teku** 26.12.0 gives the same states, but its command only has the time of the whole
+  run, which is mostly starting up.
 - **Only these steps.** The numbers say nothing about a full node, where the network, the
-  database and fork choice count too. No other client's release has a tool that times these
-  steps, so only Lighthouse was measured.
+  database and fork choice count too.
 
-[docs/TESTS.md](docs/TESTS.md#against-lighthouse-and-teku) has the commands.
+[docs/TESTS.md](docs/TESTS.md#against-other-clients) has the commands.
 
 ## Design
 

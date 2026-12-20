@@ -7,10 +7,60 @@ use crate::constants::{
 use crate::edit::Edit;
 use crate::math::{Invalid, Outcome, add, at, divide, ensure, multiply, remainder, square_root};
 use crate::step::Step;
+use bls::{KeySum, PublicKey, SignatureSet};
 use types::{
-    Attestation, AttestationData, Fork, IndexedAttestation, PayloadAttestation,
-    PayloadAttestationData, PendingAttestation, Ptc, Seq, Signature,
+    Attestation, AttestationData, Bits, Fork, IndexedAttestation, PayloadAttestation,
+    PayloadAttestationData, PendingAttestation, Ptc, Seq, Signature, shape,
 };
+
+/// How the keys of one committee's signers get added up.
+struct Part {
+    /// The committee's number in its slot.
+    index: u64,
+    /// The sum of the whole committee's keys, if it is known and of use.
+    whole: Option<KeySum>,
+    /// The group of those who signed, unless `whole` makes it needless.
+    signed: Option<usize>,
+    /// The group of the others, if most signed.
+    others: Option<usize>,
+}
+
+/// Groups of validators whose keys get added up, one group after the other.
+struct Groups {
+    members: Vec<u64>,
+    counts: Vec<usize>,
+}
+
+impl Groups {
+    /// Makes a group of the members from `first` on, and gives its number.
+    fn close(&mut self, first: usize) -> usize {
+        let group = self.counts.len();
+        self.counts.push(self.members.len().saturating_sub(first));
+        group
+    }
+
+    /// Adds the members whose bit is as `wanted` says. The bit of the first
+    /// member is the one at `offset`.
+    fn push(
+        &mut self,
+        members: &[u64],
+        bits: &Bits<shape::AggregationBits>,
+        offset: usize,
+        wanted: bool,
+    ) {
+        let mut i = 0usize;
+        for member in members {
+            if bits.get(offset.saturating_add(i)) == wanted {
+                self.members.push(*member);
+            }
+            i = i.saturating_add(1);
+        }
+    }
+}
+
+fn sum_of(sums: &[KeySum], group: Option<usize>) -> Option<KeySum> {
+    sums.get(group?).copied()
+}
 
 /// Puts indices in order, and says whether none comes twice.
 fn sort_unique(indices: &mut [u64]) -> bool {
@@ -97,6 +147,156 @@ impl<'a> Step<'a> {
         )?;
         sort_unique(&mut attesters);
         Ok(attesters)
+    }
+
+    /// The committees that are kept for a slot's epoch.
+    fn kept_committees(&self, slot: u64) -> Option<usize> {
+        let epoch = divide(slot, self.s.slots_per_epoch);
+        let decision = self.decision_root(epoch)?;
+        self.shared.find_committees(epoch, &decision)
+    }
+
+    /// The public keys of validators. `None` if one of them is no valid point.
+    fn keys_of(&mut self, members: &[u64]) -> Option<Vec<PublicKey>> {
+        let mut keys = Vec::with_capacity(members.len());
+        for member in members {
+            let place = self.place(*member).ok()?;
+            let pubkey = self.state.validators.get(place)?.pubkey;
+            keys.push(self.shared.key_at(place, &pubkey)?);
+        }
+        Some(keys)
+    }
+
+    /// Plans how to add up the keys of one committee's signers, and gives the
+    /// offset of the next committee's bits.
+    fn plan_committee(
+        &mut self,
+        slot: u64,
+        index: u64,
+        bits: &Bits<shape::AggregationBits>,
+        offset: usize,
+        groups: &mut Groups,
+        parts: &mut Vec<Part>,
+    ) -> Outcome<usize> {
+        let members = self.committee(slot, index)?;
+        let mut signed = 0usize;
+        let mut i = 0usize;
+        while i < members.len() {
+            if bits.get(offset.saturating_add(i)) {
+                signed = signed.saturating_add(1);
+            }
+            i += 1;
+        }
+        let mut part = Part {
+            index,
+            whole: None,
+            signed: None,
+            others: None,
+        };
+        if signed.saturating_mul(2) > members.len() {
+            let first = groups.members.len();
+            groups.push(&members, bits, offset, false);
+            part.others = Some(groups.close(first));
+            let s = self.s.clone();
+            if let Some(place) = self.kept_committees(slot) {
+                if let Some(committees) = self.shared.committees.get(place) {
+                    part.whole = committees.key_sum(&s, slot, index);
+                }
+            }
+        }
+        if part.whole.is_none() {
+            let first = groups.members.len();
+            groups.push(&members, bits, offset, true);
+            part.signed = Some(groups.close(first));
+        }
+        parts.push(part);
+        Ok(offset.saturating_add(members.len()))
+    }
+
+    /// Notes that everyone with a bit in an attestation has to have signed it.
+    /// They are the `attesters`, and finding them has checked the bits.
+    ///
+    /// The sum of a committee's keys is kept the first time that most of it
+    /// signed. From then on, the keys of those who didn't sign are taken off
+    /// that sum, which is less work than adding up the keys of those who did.
+    pub(crate) fn expect_attestation(
+        &mut self,
+        attestation: &Attestation,
+        attesters: &[u64],
+    ) -> Outcome {
+        if !self.s.checks_signatures {
+            return Ok(());
+        }
+        let data = &attestation.data;
+        let bits = &attestation.aggregation_bits;
+        let mut groups = Groups {
+            members: Vec::new(),
+            counts: Vec::new(),
+        };
+        let mut parts = Vec::new();
+        if self.s.has(Fork::Electra) {
+            let count = attestation.committee_bits.len();
+            let mut offset = 0usize;
+            let mut index = 0;
+            while index < count {
+                if attestation.committee_bits.get(index) {
+                    let committee = index as u64;
+                    offset = self.plan_committee(
+                        data.slot,
+                        committee,
+                        bits,
+                        offset,
+                        &mut groups,
+                        &mut parts,
+                    )?;
+                }
+                index += 1;
+            }
+        } else {
+            self.plan_committee(data.slot, data.index, bits, 0, &mut groups, &mut parts)?;
+        }
+        let keys = match self.keys_of(&groups.members) {
+            Some(keys) => keys,
+            // Someone's key is no point. That only matters if they signed.
+            None => return self.expect_attesters(attesters, data, &attestation.signature),
+        };
+        let sums = bls::key_sums(&keys, &groups.counts);
+        let s = self.s.clone();
+        let kept = self.kept_committees(data.slot);
+        let mut with = Vec::with_capacity(parts.len());
+        let mut without = Vec::with_capacity(parts.len());
+        for part in &parts {
+            let others = sum_of(&sums, part.others);
+            let signed = match part.whole {
+                Some(whole) => whole,
+                None => match sum_of(&sums, part.signed) {
+                    Some(signed) => signed,
+                    None => return Err(Invalid("a committee's keys weren't added up")),
+                },
+            };
+            with.push(signed);
+            if let Some(others) = others {
+                if part.whole.is_some() {
+                    without.push(others);
+                } else if let Some(place) = kept {
+                    if let Some(committees) = self.shared.committees.get_mut(place) {
+                        committees.keep_key_sum(&s, data.slot, part.index, signed.plus(&others));
+                    }
+                }
+            }
+        }
+        let message = self.message(data, DOMAIN_BEACON_ATTESTER, data.target.epoch);
+        let set = match KeySum::key(&with, &without) {
+            Some(key) => SignatureSet::with_key(key, &message, &attestation.signature),
+            None => None,
+        };
+        match set {
+            Some(set) => {
+                self.expect_set(set);
+                Ok(())
+            }
+            None => Err(Invalid("a signature is no valid point")),
+        }
     }
 
     /// Notes that some validators have to have signed attestation data.
@@ -200,10 +400,10 @@ impl<'a> Step<'a> {
         ensure(!attesters.is_empty(), "an attestation has no attesters")?;
         if self.s.has(Fork::Altair) {
             let flags = self.earned_flags(&data, delay, parent_slot)?;
-            self.expect_attesters(&attesters, &data, &attestation.signature)?;
+            self.expect_attestation(attestation, &attesters)?;
             return self.count_attestation(&data, &attesters, &flags, is_current);
         }
-        self.expect_attesters(&attesters, &data, &attestation.signature)?;
+        self.expect_attestation(attestation, &attesters)?;
         let pending = PendingAttestation {
             aggregation_bits: attestation.aggregation_bits.clone(),
             data,

@@ -3,6 +3,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.transition.crate.given use
     attestations-impl-Step-a-attesters-given, attestations-impl-Step-a-check_indexed_attestation-given,
+    attestations-impl-Step-a-expect_attestation-given, attestations-impl-Step-a-plan_committee-given,
     attestations-impl-Step-a-count_attestation-given, attestations-impl-Step-a-payload_attesters-given,
     attestations-impl-Step-a-slot_committee-given, attestations-sort_unique-given,
     block-impl-Step-a-process_randao-given, builders-impl-Step-a-add_builder-given,
@@ -166,6 +167,19 @@ attestations-impl-Step-a-attesters = record {
   loop-member = λ now. ⊤;
   loop-offset = λ now. ⊤;
   loop-offset-measure = λ now. length now.committee - now.offset;
+}
+
+abbrev pub attestations-impl-Step-a-plan_committee {𝓁} : attestations-impl-Step-a-plan_committee-given {𝓁, _}
+attestations-impl-Step-a-plan_committee = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.members - now.i;
+}
+
+abbrev pub attestations-impl-Step-a-expect_attestation {𝓁} : attestations-impl-Step-a-expect_attestation-given {𝓁, _}
+attestations-impl-Step-a-expect_attestation = record {
+  loop-index = λ now. ⊤;
+  loop-index-measure = λ now. now.count - now.index;
+  loop-part = λ now. ⊤;
 }
 
 abbrev pub attestations-impl-Step-a-payload_attesters {𝓁} : attestations-impl-Step-a-payload_attesters-given {𝓁, _}

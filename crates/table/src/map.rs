@@ -115,6 +115,12 @@ impl<K: Key, V: Clone> Table<K, V> {
         }
     }
 
+    /// Where a key is among the entries. It stays there until `retain` or
+    /// `clear` takes something out.
+    pub fn place_of(&self, key: &K) -> Option<usize> {
+        self.find(key)
+    }
+
     pub fn get(&self, key: &K) -> Option<&V> {
         let place = self.find(key)?;
         match self.entries.get(place) {

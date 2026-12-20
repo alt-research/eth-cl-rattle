@@ -29,9 +29,9 @@ pub use hash_to_g2::{hash_to_g2, hash_to_g2_affine};
 pub use msm::{halves, msm, sum, sum_of_multiples, sums_of_multiples, with_images};
 pub use pairing::{PreparedG2, pairing_check, pairing_product};
 pub use signatures::{
-    PublicKey, SecretKey, Signature, SignatureSet, aggregate, aggregate_verify,
-    eth_aggregate_pubkeys, eth_fast_aggregate_verify, fast_aggregate_verify, verify, verify_batch,
-    verify_decoded,
+    KeySum, PublicKey, SecretKey, Signature, SignatureSet, aggregate, aggregate_verify,
+    eth_aggregate_pubkeys, eth_fast_aggregate_verify, fast_aggregate_verify, key_sums, verify,
+    verify_batch, verify_decoded,
 };
 
 #[cfg(test)]

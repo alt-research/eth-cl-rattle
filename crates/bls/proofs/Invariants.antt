@@ -13,7 +13,8 @@ from Rattle.bls.crate.given use
     msm-choose_windows-given, msm-fill_buckets-given, msm-join_windows-given, msm-shift_digits-given,
     msm-sums_of_multiples-given, msm-weigh-given, pairing-impl-PreparedG2-new-given, pairing-miller_loop-given,
     pairing-multiply_lines-given, pairing-power_of_x-given, signatures-aggregate_verify-given,
-    signatures-check-given, signatures-multipliers-given, signatures-verify_batch-given
+    signatures-check-given, signatures-key_sums-given, signatures-multipliers-given,
+    signatures-verify_batch-given
 from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
 
 abbrev pub curve-to_affine_all {𝓁} : (generics : _) → curve-to_affine_all-given {𝓁, _} generics
@@ -239,6 +240,14 @@ signatures-check = record {
   loop-hash = λ now. ⊤;
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. length now.keys - now.i;
+}
+
+abbrev pub signatures-key_sums {𝓁} : signatures-key_sums-given {𝓁, _}
+signatures-key_sums = record {
+  loop-key = λ now. ⊤;
+  loop-count = λ now. ⊤;
+  loop-group = λ now. ⊤;
+  loop-group-measure = λ now. length now.counts - now.group;
 }
 
 abbrev pub signatures-multipliers {𝓁} : signatures-multipliers-given {𝓁, _}

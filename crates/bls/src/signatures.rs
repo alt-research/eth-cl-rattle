@@ -12,7 +12,7 @@ use crate::g1::{G1, G1Affine};
 use crate::g2::{G2, G2Affine};
 use crate::hash_to_g2::{hash_to_g2, hash_to_g2_affine};
 use crate::limbs::read_limb;
-use crate::msm::{sum, sum_of_multiples};
+use crate::msm::{add_up, sum, sum_of_multiples};
 use crate::pairing::{PreparedG2, pairing_check};
 use hashes::Hasher;
 
@@ -60,6 +60,67 @@ fn add_keys(keys: &[PublicKey]) -> G1Affine {
         points.push(key.point);
     }
     sum(&points)
+}
+
+/// A sum of public keys, which may be infinity. Whoever keeps one doesn't have
+/// to add the same keys up again.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct KeySum {
+    point: G1Affine,
+}
+
+impl KeySum {
+    /// The sum of two sums.
+    pub fn plus(&self, other: &KeySum) -> KeySum {
+        KeySum {
+            point: sum(&[self.point, other.point]),
+        }
+    }
+
+    /// The key for all of `with` together, less all of `without`. `None` if
+    /// that is infinity, which no signature is valid for.
+    pub fn key(with: &[KeySum], without: &[KeySum]) -> Option<PublicKey> {
+        let mut points = Vec::with_capacity(with.len().saturating_add(without.len()));
+        for part in with {
+            points.push(part.point);
+        }
+        for part in without {
+            points.push(part.point.neg());
+        }
+        PublicKey::from_point(sum(&points))
+    }
+}
+
+/// The sum of each group of keys. The groups follow each other in `keys`, and
+/// group `i` has `counts[i]` of them. All groups share their inversions.
+pub fn key_sums(keys: &[PublicKey], counts: &[usize]) -> Vec<KeySum> {
+    let mut points = Vec::with_capacity(keys.len());
+    for key in keys {
+        points.push(key.point);
+    }
+    let mut starts = Vec::with_capacity(counts.len());
+    let mut start = 0usize;
+    for count in counts {
+        starts.push(start);
+        start = start.saturating_add(*count);
+    }
+    let mut left = counts.to_vec();
+    add_up(&mut points, &starts, &mut left);
+    let mut sums = Vec::with_capacity(counts.len());
+    let mut group = 0;
+    while group < counts.len() {
+        let mut point = Affine::infinity();
+        if counts[group] > 0 {
+            if let Some(start) = starts.get(group) {
+                if let Some(found) = points.get(*start) {
+                    point = *found;
+                }
+            }
+        }
+        sums.push(KeySum { point });
+        group += 1;
+    }
+    sums
 }
 
 /// A point of G2, which may be infinity.
@@ -252,6 +313,19 @@ impl SignatureSet {
     ) -> Option<SignatureSet> {
         Some(SignatureSet {
             key: PublicKey::aggregate(keys)?,
+            message: *message,
+            signature: Signature::from_bytes(signature)?,
+        })
+    }
+
+    /// The same for keys that are added up already.
+    pub fn with_key(
+        key: PublicKey,
+        message: &[u8; 32],
+        signature: &[u8; 96],
+    ) -> Option<SignatureSet> {
+        Some(SignatureSet {
+            key,
             message: *message,
             signature: Signature::from_bytes(signature)?,
         })
