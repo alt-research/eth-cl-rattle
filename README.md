@@ -146,12 +146,33 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Blobs, data columns, custody | Checks, proofs and recovery |
 | ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
 | 🟡 | Hashes of payloads | Checked here. Whether the transactions are right is up to an execution client. |
-| ❌ | Networking: libp2p, discv5, sync | |
-| ❌ | Beacon API, Engine API, database | |
-| ❌ | Validator client: keys, duties, making blocks | |
+| ❌ | Networking: libp2p, discv5, sync | To do |
+| ❌ | Beacon API, Engine API, database | To do |
+| ❌ | Validator client: keys, duties, making blocks | To do |
 
 So it can't follow mainnet by itself. It was run on blocks of the test networks Hoodi and
 Sepolia, but not yet on mainnet's own.
+
+### To do
+
+What a node needs and the core doesn't have yet, in the order that each builds on the one
+before:
+
+- [ ] **Engine API.** Hand each payload to an execution client and take its verdict, so that
+  a block's transactions are checked too.
+- [ ] **Database.** Keep blocks and states on disk, with the decompressed public keys, so
+  that a restart doesn't start over.
+- [ ] **Beacon API.** Serve blocks, states and the head to other programs, and start from
+  another node's finalized state.
+- [ ] **Sync.** Follow a chain through another node's Beacon API first, then by requests to
+  peers.
+- [ ] **Networking.** libp2p with gossipsub, the request and response protocols, and discv5
+  to find peers. The checks of gossip are there already.
+- [ ] **Validator client.** Keys, duties, making blocks and attestations. Slashing
+  protection is there already.
+- [ ] **Mainnet.** Run all of it on mainnet's own blocks.
+
+None of these has code yet. [CONTRIBUTING.md](CONTRIBUTING.md) says how to help.
 
 ## Formal verification
 
