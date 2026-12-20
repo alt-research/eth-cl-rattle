@@ -264,9 +264,39 @@ root, but whether they are all in the right group is checked for all of them tog
 of one key by itself takes over a hundred doublings. It made a block's 250,000 keys take
 8.6 s, where they took 21.6 s.
 
+### Real blocks
+
+Saved blocks of two test networks, which both run Gloas. All of a network's blocks are
+applied in one run, on one thread, from a state that was just read:
+
+| | Sepolia | Hoodi |
+|---|---|---|
+| Validators | 2,089 | 1,737,025 |
+| Blocks, all valid | 423 | 403 |
+| All of them | 4.5 s | 84 s |
+| The first 32, with every active validator's public key to decompress | 0.5 s | 44 s |
+| After those, a block that begins an epoch | 92 ms | 910 ms |
+| After those, another block | 7 ms | 68 ms |
+
+The last two rows are medians. Before the keys were checked together, Hoodi's first 32
+blocks took 100 s.
+
+Twelve blocks of each network also went through Lighthouse 8.3.3, with its caches built,
+and the states after each block are the same, byte for byte. These are medians:
+
+| | This program, one thread | Lighthouse, one core | Lighthouse, 32 cores |
+|---|---|---|---|
+| Hoodi, 3 blocks that begin an epoch | 910 ms | 3,691 ms | 3,762 ms |
+| Hoodi, 9 other blocks | 65 ms | 111 ms | 123 ms |
+| Sepolia, 3 blocks that begin an epoch | 85 ms | 303 ms | 314 ms |
+| Sepolia, 9 other blocks | 7 ms | 7 ms | 9 ms |
+
+Teku 26.12.0 and Nimbus 26.12.0 got two blocks of each network, and reach the same states
+too. [docs/TESTS.md](docs/TESTS.md#real-blocks-timed) has the commands.
+
 ### Compared with other clients
 
-The same state and blocks went through the tools of four clients, on the same machine in
+The made-up state and its blocks went through the tools of four clients, on the same machine in
 the same hour. All four accept both blocks, and their states after each block and after the
 epoch are the same as this program's, byte for byte, or have the same root.
 

@@ -248,6 +248,28 @@ ran, and for Prysm's it is the time between its two log lines. Teku's command ha
 and most of its 30 seconds are starting up and reading the state. Lodestar and Grandine have
 no such tool in their releases, so they weren't measured.
 
+## Real blocks, timed
+
+`tools/time_blocks.py` applies the saved blocks of a network in one run, and says how long
+each took. `tools/check_network.py` saves such blocks, as
+[NETWORKS.md](NETWORKS.md) says. With `--lighthouse`, twelve of the blocks also go through
+Lighthouse's `lcli`, which has to reach the same state after each:
+
+```sh
+tools/time_blocks.py bazel-bin/bin/beacon/beacon sepolia/config.yaml sepolia/state.ssz sepolia/blocks \
+    --lighthouse sepolia
+tools/time_blocks.py bazel-bin/bin/beacon/beacon hoodi/config.yaml hoodi/state.ssz hoodi/blocks \
+    --lighthouse hoodi-settings
+```
+
+Release 8.3.3 of Lighthouse doesn't know that Hoodi runs Gloas. So `hoodi-settings` is a
+folder with Hoodi's `config.yaml` and a file `deposit_contract_block.txt` that holds `0`.
+
+The results are in [the README](../README.md#real-blocks). This program's time is that of
+the block within the run of all blocks. Lighthouse's is the fastest of three runs of that
+one block, with its caches built before. Teku and Nimbus got two blocks of each network
+with their `transition` commands, as above, and reach the same states.
+
 ## What the tests don't cover
 
 - **Mainnet itself.** Blocks of test networks were run, as [NETWORKS.md](NETWORKS.md) says,
