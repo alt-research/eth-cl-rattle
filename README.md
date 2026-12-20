@@ -248,8 +248,32 @@ full as a block can be:
 `tests/speed` measures this, and these are the best of three runs. The left column is from a
 2.25 GHz EPYC 7B12, and the right one from an Apple M1 Pro, so they don't compare the
 compilers. Rattle's build hashes eight tree nodes at a time, with its vectors, which stable
-`rustc` doesn't have. Cargo's build checks for integer overflows while it runs. The numbers
-say nothing about a full node, and weren't compared with other clients.
+`rustc` doesn't have. Cargo's build checks for integer overflows while it runs.
+
+### Compared with Lighthouse
+
+The same state and block went through `lcli`, the tool in Lighthouse's release 8.3.3, on
+the same machine in the same hour. These are the best of four or five runs for it, and of
+four for this program:
+
+| | This program, one thread | Lighthouse, one core | Lighthouse, 32 cores |
+|---|---|---|---|
+| A block, with all signatures and the state root | 232 ms | 346 ms | 326 ms |
+| The end of an epoch | 171 ms | 727 ms | 684 ms |
+| Once: the root of the whole state | 1.55 s | 1.76 s | 0.09 s |
+
+- **Same results.** Lighthouse and Teku 26.12.0 give the same state after the epoch as this
+  program, byte for byte, and Lighthouse the same state root after the block.
+- **Threads.** This program has none. Lighthouse hashes a whole state on all cores, and
+  with 32 of them it is 18 times as fast there as this program.
+- **Not the same trade.** Lighthouse keeps its state as a tree, so that a node can hold many
+  states that share memory. That can cost time in steps like these and saves it elsewhere.
+  This program keeps plain lists.
+- **Only these steps.** The numbers say nothing about a full node, where the network, the
+  database and fork choice count too. No other client's release has a tool that times these
+  steps, so only Lighthouse was measured.
+
+[docs/TESTS.md](docs/TESTS.md#against-lighthouse-and-teku) has the commands.
 
 ## Design
 
