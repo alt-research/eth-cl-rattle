@@ -45,10 +45,11 @@ pub struct Beacon {
 impl Beacon {
     pub fn new(clock: &Chain, epoch: u64) -> Beacon {
         let mut digests = vec![clock.digest(epoch)];
-        for other in [clock.last_change(epoch), clock.next_change(epoch)] {
-            if let Some(other) = other {
-                digests.push(clock.digest(other));
-            }
+        if let Some(before) = clock.last_change(epoch) {
+            digests.push(clock.digest(before));
+        }
+        if let Some(next) = clock.next_change(epoch) {
+            digests.push(clock.digest(next));
         }
         Beacon {
             digests,
