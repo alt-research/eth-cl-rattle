@@ -399,6 +399,7 @@ impl Network {
                     }
                 }
                 Order::Ask(ask) => self.ask(ask, now),
+                Order::Publish { .. } | Order::Subnets { .. } => {}
                 Order::Verdict(id, verdict) => {
                     self.pending = self.pending.saturating_sub(1);
                     self.gossip.report(&id, verdict, now);

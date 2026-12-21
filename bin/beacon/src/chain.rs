@@ -169,14 +169,16 @@ impl<'a> Chain<'a> {
         for event in front.told.news(&self.node) {
             front.server.publish(&event);
         }
-        let api = Api {
+        let mut api = Api {
             node: &self.node,
             config: &front.config,
             identity: &front.identity,
             peers: &front.peers,
             is_syncing: !self.follows || self.pool.is_far_behind(self.node.newest_slot()),
         };
-        front.server.round(&api, &|| api.metrics(), seconds());
+        front
+            .server
+            .round(&mut api, &|api: &Api| api.metrics(), seconds());
     }
 
     fn publish(&mut self, event: &beacon_api::Event) {
@@ -207,6 +209,11 @@ impl<'a> Chain<'a> {
             Event::Record(text) => {
                 if let Some(front) = &mut self.front {
                     front.identity.enr = text;
+                }
+            }
+            Event::MetaData(metadata) => {
+                if let Some(front) = &mut self.front {
+                    front.identity.metadata = metadata;
                 }
             }
             Event::Met(number, peer) => {
@@ -336,6 +343,7 @@ impl<'a> Chain<'a> {
                 let signed: SignedContributionAndProof = read(&s, &data)?;
                 self.gate().contribution(&signed)
             }
+            Topic::Vote(_) | Topic::SyncMessage(_) => Err(Refusal::Ignore("not used yet")),
         }
     }
 

@@ -68,6 +68,8 @@ fn small(fork: Fork) -> Small {
     }
 }
 
+impl crate::Validating for Small {}
+
 impl Node for Small {
     fn spec(&self) -> &Spec {
         &self.spec
@@ -166,7 +168,7 @@ impl Node for Small {
 }
 
 /// What the server sends for some bytes, and whether it closes the connection.
-fn exchange(node: &Small, bytes: &[u8]) -> (Vec<u8>, bool) {
+fn exchange(node: &mut Small, bytes: &[u8]) -> (Vec<u8>, bool) {
     let mut connection = Connection::new();
     connection.receive(bytes);
     let mut out = Vec::new();
@@ -191,12 +193,12 @@ fn split(bytes: &[u8]) -> (u16, String, Vec<u8>) {
     (head[9..12].parse().unwrap(), head, bytes[at + 4..].to_vec())
 }
 
-fn get_as(node: &Small, path: &str, accept: &str) -> (u16, String, Vec<u8>) {
+fn get_as(node: &mut Small, path: &str, accept: &str) -> (u16, String, Vec<u8>) {
     let request = format!("GET {path} HTTP/1.1\r\nHost: a\r\nAccept: {accept}\r\n\r\n");
     split(&exchange(node, request.as_bytes()).0)
 }
 
-fn get(node: &Small, path: &str) -> (u16, String) {
+fn get(node: &mut Small, path: &str) -> (u16, String) {
     let (status, _, body) = get_as(node, path, "application/json");
     (status, String::from_utf8(body).unwrap())
 }
@@ -234,8 +236,8 @@ fn settings_are_all_there() {
 
 #[test]
 fn settings_as_json() {
-    let node = small(Fork::Gloas);
-    let (status, body) = get(&node, "/eth/v1/config/spec");
+    let mut node = small(Fork::Gloas);
+    let (status, body) = get(&mut node, "/eth/v1/config/spec");
     let body = json::parse(body.as_bytes()).unwrap();
     let found = body.get("data").unwrap();
     assert_eq!(status, 200);
@@ -361,10 +363,10 @@ fn requests() {
 
 #[test]
 fn one_after_another() {
-    let node = small(Fork::Gloas);
+    let mut node = small(Fork::Gloas);
     let one = "GET /eth/v1/node/version HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\nab";
     let last = "GET /eth/v1/node/health HTTP/1.1\r\nHost: a\r\nConnection: Close\r\n\r\n";
-    let (out, is_over) = exchange(&node, format!("{one}{one}{last}{one}").as_bytes());
+    let (out, is_over) = exchange(&mut node, format!("{one}{one}{last}{one}").as_bytes());
     let out = String::from_utf8(out).unwrap();
     assert_eq!(out.matches("HTTP/1.1 200 OK").count(), 3);
     assert_eq!(
@@ -377,65 +379,66 @@ fn one_after_another() {
     let mut slow = Vec::new();
     for byte in format!("{one}{one}{last}").bytes() {
         connection.receive(&[byte]);
-        connection.serve(&node);
+        connection.serve(&mut node);
         while let Some(byte) = connection.to_send().first() {
             slow.push(*byte);
             connection.sent(1);
         }
     }
     assert_eq!(String::from_utf8(slow).unwrap(), out);
-    assert!(!exchange(&node, one.as_bytes()).1);
-    let (_, is_over) = exchange(&node, one.replace("1.1", "1.0").as_bytes());
+    assert!(!exchange(&mut node, one.as_bytes()).1);
+    let (_, is_over) = exchange(&mut node, one.replace("1.1", "1.0").as_bytes());
     assert!(is_over);
 }
 
 #[test]
 fn only_the_head() {
-    let node = small(Fork::Gloas);
+    let mut node = small(Fork::Gloas);
     let request = "HEAD /eth/v1/node/version HTTP/1.1\r\nHost: a\r\n\r\n";
-    let (status, head, body) = split(&exchange(&node, request.as_bytes()).0);
+    let (status, head, body) = split(&exchange(&mut node, request.as_bytes()).0);
     assert_eq!((status, body.len()), (200, 0));
-    let length = get(&node, "/eth/v1/node/version").1.len();
+    let length = get(&mut node, "/eth/v1/node/version").1.len();
     assert!(head.contains(&format!("Content-Length: {length}")));
     let request = "POST /eth/v1/node/version HTTP/1.1\r\nHost: a\r\n\r\n";
-    let (status, head, _) = split(&exchange(&node, request.as_bytes()).0);
+    let (status, head, _) = split(&exchange(&mut node, request.as_bytes()).0);
     assert!(status == 405 && head.contains("Allow: GET, HEAD"));
 }
 
 #[test]
 fn health() {
     let mut node = small(Fork::Gloas);
-    let health = |node: &Small, query: &str| get(node, &format!("/eth/v1/node/health{query}")).0;
-    assert_eq!(health(&node, ""), 200);
-    assert_eq!(health(&node, "?syncing_status=299"), 200);
-    assert_eq!(health(&node, "?syncing_status=99"), 400);
-    assert_eq!(health(&node, "?syncing_status=600"), 400);
-    assert_eq!(health(&node, "?syncing_status=a"), 400);
+    let health =
+        |node: &mut Small, query: &str| get(node, &format!("/eth/v1/node/health{query}")).0;
+    assert_eq!(health(&mut node, ""), 200);
+    assert_eq!(health(&mut node, "?syncing_status=299"), 200);
+    assert_eq!(health(&mut node, "?syncing_status=99"), 400);
+    assert_eq!(health(&mut node, "?syncing_status=600"), 400);
+    assert_eq!(health(&mut node, "?syncing_status=a"), 400);
     node.syncing.is_execution_offline = true;
-    assert_eq!(health(&node, ""), 206);
-    assert_eq!(health(&node, "?syncing_status=299"), 299);
+    assert_eq!(health(&mut node, ""), 206);
+    assert_eq!(health(&mut node, "?syncing_status=299"), 299);
     let request = "GET /eth/v1/node/health?syncing_status=204 HTTP/1.1\r\nHost: a\r\n\r\n";
-    let (out, is_over) = exchange(&node, request.as_bytes());
+    let (out, is_over) = exchange(&mut node, request.as_bytes());
     assert!(is_over && !split(&out).1.contains("Content-Length"));
     node.has_genesis = false;
-    assert_eq!(health(&node, ""), 503);
-    assert_eq!(get(&node, "/eth/v1/beacon/genesis").0, 404);
+    assert_eq!(health(&mut node, ""), 503);
+    assert_eq!(get(&mut node, "/eth/v1/beacon/genesis").0, 404);
 }
 
 #[test]
 fn small_answers() {
-    let node = small(Fork::Gloas);
+    let mut node = small(Fork::Gloas);
     assert_eq!(
-        get(&node, "/eth/v1/node/syncing").1,
+        get(&mut node, "/eth/v1/node/syncing").1,
         r#"{"data":{"head_slot":"8","sync_distance":"0","is_syncing":false,"is_optimistic":false,"el_offline":false}}"#
     );
     assert_eq!(
-        get(&node, "/eth/v1/node/identity").1,
+        get(&mut node, "/eth/v1/node/identity").1,
         r#"{"data":{"peer_id":"16Uiu2","enr":"enr:-abc","p2p_addresses":["/ip4/1.2.3.4/tcp/9000","/b"],"discovery_addresses":[],"metadata":{"seq_number":"3","attnets":"0x000c000000000000","syncnets":"0x0f","custody_group_count":"128"}}}"#
     );
     let nines = "09".repeat(32);
     assert_eq!(
-        get(&node, "/eth/v1/beacon/genesis").1,
+        get(&mut node, "/eth/v1/beacon/genesis").1,
         format!(
             r#"{{"data":{{"genesis_time":"1606824023","genesis_validators_root":"0x{nines}","genesis_fork_version":"0x00000001"}}}}"#
         )
@@ -445,7 +448,7 @@ fn small_answers() {
     let finalized = checkpoint.replace("\"0\"", "\"7\"");
     assert_eq!(
         get(
-            &node,
+            &mut node,
             "/eth/v1/beacon/states/justified/finality_checkpoints"
         )
         .1,
@@ -457,7 +460,7 @@ fn small_answers() {
 
 #[test]
 fn peers() {
-    let node = small(Fork::Fulu);
+    let mut node = small(Fork::Fulu);
     let first = r#"{"peer_id":"16UiuA","enr":"enr:-a","last_seen_p2p_address":"/ip4/1.2.3.4/tcp/9000","state":"connected","direction":"outbound"}"#;
     let second = r#"{"peer_id":"16UiuB","enr":null,"last_seen_p2p_address":"/ip4/1.2.3.5/tcp/40000","state":"connected","direction":"inbound"}"#;
     let both = format!("{first},{second}");
@@ -471,20 +474,20 @@ fn peers() {
         ("?direction=inbound,outbound", &both, 2),
     ] {
         assert_eq!(
-            get(&node, &format!("/eth/v1/node/peers{query}")).1,
+            get(&mut node, &format!("/eth/v1/node/peers{query}")).1,
             format!(r#"{{"data":[{list}],"meta":{{"count":{count}}}}}"#),
             "{query}"
         );
     }
-    assert_eq!(get(&node, "/eth/v1/node/peers?state=a").0, 400);
-    assert_eq!(get(&node, "/eth/v1/node/peers?direction=up").0, 400);
+    assert_eq!(get(&mut node, "/eth/v1/node/peers?state=a").0, 400);
+    assert_eq!(get(&mut node, "/eth/v1/node/peers?direction=up").0, 400);
     assert_eq!(
-        get(&node, "/eth/v1/node/peers/16UiuB").1,
+        get(&mut node, "/eth/v1/node/peers/16UiuB").1,
         format!(r#"{{"data":{second}}}"#)
     );
-    assert_eq!(get(&node, "/eth/v1/node/peers/16UiuC").0, 404);
+    assert_eq!(get(&mut node, "/eth/v1/node/peers/16UiuC").0, 404);
     assert_eq!(
-        get(&node, "/eth/v1/node/peer_count").1,
+        get(&mut node, "/eth/v1/node/peer_count").1,
         r#"{"data":{"disconnected":"0","connecting":"0","connected":"2","disconnecting":"0"}}"#
     );
 }
@@ -492,34 +495,37 @@ fn peers() {
 #[test]
 fn blocks_and_states() {
     for fork in FORKS {
-        let node = small(fork);
+        let mut node = small(fork);
         let ssz = "application/octet-stream";
         let version = format!("Eth-Consensus-Version: {}\r\n", fork.name());
         let block = "/eth/v2/beacon/blocks/head";
-        let (status, head, body) = get_as(&node, block, ssz);
+        let (status, head, body) = get_as(&mut node, block, ssz);
         assert!(status == 200 && head.contains(&version) && head.contains(ssz));
-        assert_eq!(body, encode(&node.spec, &node.block));
-        let (status, head, body) = get_as(&node, block, "*/*");
+        assert_eq!(body, encode(&mut node.spec, &node.block));
+        let (status, head, body) = get_as(&mut node, block, "*/*");
         assert!(status == 200 && head.contains(&version) && head.contains("application/json"));
         let text = json::parse(&body).unwrap();
         assert_eq!(text.get("version").unwrap().text(), Some(fork.name()));
         assert_eq!(text.members().len(), 4);
 
         let state = "/eth/v2/debug/beacon/states/8";
-        let (_, head, body) = get_as(&node, state, ssz);
+        let (_, head, body) = get_as(&mut node, state, ssz);
         assert!(head.contains(&version));
-        assert_eq!(body, encode(&node.spec, &node.state));
-        let body = json::parse(get(&node, state).1.as_bytes()).unwrap();
+        assert_eq!(body, encode(&mut node.spec, &node.state));
+        let body = json::parse(get(&mut node, state).1.as_bytes()).unwrap();
         assert_eq!(
             body.get("data").unwrap().get("slot").unwrap().text(),
             Some("8")
         );
 
         let envelope = "/eth/v1/beacon/execution_payload_envelopes/finalized";
-        let (status, _, body) = get_as(&node, envelope, ssz);
+        let (status, _, body) = get_as(&mut node, envelope, ssz);
         if fork >= Fork::Gloas {
-            assert_eq!((status, body), (200, encode(&node.spec, &node.envelope)));
-            let body = get(&node, envelope).1;
+            assert_eq!(
+                (status, body),
+                (200, encode(&mut node.spec, &node.envelope))
+            );
+            let body = get(&mut node, envelope).1;
             assert!(body.contains(r#""execution_optimistic":true,"finalized":true"#));
         } else {
             assert_eq!(status, 404);
@@ -529,17 +535,17 @@ fn blocks_and_states() {
 
 #[test]
 fn block_headers() {
-    let node = small(Fork::Gloas);
-    let (status, body) = get(&node, "/eth/v1/beacon/headers/head");
+    let mut node = small(Fork::Gloas);
+    let (status, body) = get(&mut node, "/eth/v1/beacon/headers/head");
     let body = json::parse(body.as_bytes()).unwrap();
     let data = body.get("data").unwrap();
     let message = data.get("header").unwrap().get("message").unwrap();
     assert_eq!(status, 200);
     assert_eq!(data.get("root").unwrap().bytes().unwrap(), BLOCK);
-    let root = node.block.message.body.root(&node.spec);
+    let root = node.block.message.body.root(&mut node.spec);
     assert_eq!(message.get("body_root").unwrap().bytes().unwrap(), root);
-    let count = |query: &str| {
-        let (status, body) = get(&node, &format!("/eth/v1/beacon/headers{query}"));
+    let mut count = |query: &str| {
+        let (status, body) = get(&mut node, &format!("/eth/v1/beacon/headers{query}"));
         assert_eq!(status, 200);
         json::parse(body.as_bytes())
             .unwrap()
@@ -554,16 +560,19 @@ fn block_headers() {
     assert_eq!(count("?slot=9"), 0);
     assert_eq!(count(&format!("?parent_root={parent}")), 2);
     assert_eq!(count(&format!("?slot=9&parent_root={parent}")), 0);
-    assert_eq!(get(&node, "/eth/v1/beacon/headers?slot=-1").0, 400);
-    assert_eq!(get(&node, "/eth/v1/beacon/headers?parent_root=0x03").0, 400);
+    assert_eq!(get(&mut node, "/eth/v1/beacon/headers?slot=-1").0, 400);
+    assert_eq!(
+        get(&mut node, "/eth/v1/beacon/headers?parent_root=0x03").0,
+        400
+    );
 }
 
 #[test]
 fn errors() {
     let mut node = small(Fork::Gloas);
-    let status = |node: &Small, path: &str| get(node, path).0;
+    let status = |node: &mut Small, path: &str| get(node, path).0;
     assert_eq!(
-        get(&node, "/eth/v2/beacon/blocks/current"),
+        get(&mut node, "/eth/v2/beacon/blocks/current"),
         (
             400,
             r#"{"code":400,"message":"Invalid block ID: current"}"#.to_string()
@@ -579,18 +588,18 @@ fn errors() {
         "%2e",
     ] {
         assert_eq!(
-            status(&node, &format!("/eth/v2/beacon/blocks/{id}x")),
+            status(&mut node, &format!("/eth/v2/beacon/blocks/{id}x")),
             400,
             "{id}"
         );
     }
-    assert_eq!(status(&node, "/eth/v2/beacon/blocks/justified"), 400);
-    assert_eq!(status(&node, "/eth/v2/beacon/blocks/9"), 404);
-    assert_eq!(status(&node, "/eth/v2/beacon/blocks/genesis"), 404);
-    assert_eq!(status(&node, "/eth/v2/debug/beacon/states/1"), 404);
-    assert_eq!(status(&node, "/eth/v2/debug/beacon/states/a"), 400);
+    assert_eq!(status(&mut node, "/eth/v2/beacon/blocks/justified"), 400);
+    assert_eq!(status(&mut node, "/eth/v2/beacon/blocks/9"), 404);
+    assert_eq!(status(&mut node, "/eth/v2/beacon/blocks/genesis"), 404);
+    assert_eq!(status(&mut node, "/eth/v2/debug/beacon/states/1"), 404);
+    assert_eq!(status(&mut node, "/eth/v2/debug/beacon/states/a"), 400);
     assert_eq!(
-        status(&node, "/eth/v1/beacon/states/a/finality_checkpoints"),
+        status(&mut node, "/eth/v1/beacon/states/a/finality_checkpoints"),
         400
     );
     for path in [
@@ -600,9 +609,9 @@ fn errors() {
         "/eth/v1/node/health/a",
         "//eth",
     ] {
-        assert_eq!(status(&node, path), 404, "{path}");
+        assert_eq!(status(&mut node, path), 404, "{path}");
     }
-    let refused = |path: &str, accept: &str| get_as(&node, path, accept).0;
+    let mut refused = |path: &str, accept: &str| get_as(&mut node, path, accept).0;
     assert_eq!(refused("/eth/v2/beacon/blocks/head", "text/html"), 406);
     assert_eq!(
         refused("/eth/v1/node/version", "application/octet-stream"),
@@ -611,17 +620,17 @@ fn errors() {
     // An answer without a body suits everyone.
     assert_eq!(refused("/eth/v1/node/health", "text/html"), 200);
     node.has_bad_data = true;
-    assert_eq!(status(&node, "/eth/v2/beacon/blocks/head"), 500);
+    assert_eq!(status(&mut node, "/eth/v2/beacon/blocks/head"), 500);
 }
 
 #[test]
 fn events() {
-    let node = small(Fork::Gloas);
+    let mut node = small(Fork::Gloas);
     let mut connection = Connection::new();
     let path = "/eth/v1/events?topics=head,block&topics=head";
     let request = format!("GET {path} HTTP/1.1\r\nHost: a\r\n\r\n");
     connection.receive(request.as_bytes());
-    connection.serve(&node);
+    connection.serve(&mut node);
     // The headers and the body come one after the other.
     let take = |connection: &mut Connection| {
         let mut bytes = Vec::new();
@@ -653,7 +662,7 @@ fn events() {
     );
     // Whatever the client says now doesn't matter.
     connection.receive(request.as_bytes());
-    connection.serve(&node);
+    connection.serve(&mut node);
     assert_eq!(take(&mut connection), "");
     connection.keep_alive();
     assert_eq!(take(&mut connection), ":\n\n");
@@ -664,18 +673,24 @@ fn events() {
     }
     assert!(connection.is_over() && !connection.has_events());
 
-    assert_eq!(get_as(&node, path, "application/json").0, 406);
-    assert_eq!(get_as(&node, "/eth/v1/events", "*/*").0, 400);
-    assert_eq!(get_as(&node, "/eth/v1/events?topics=head,", "*/*").0, 400);
-    assert_eq!(get_as(&node, "/eth/v1/events?topics=blocks", "*/*").0, 400);
+    assert_eq!(get_as(&mut node, path, "application/json").0, 406);
+    assert_eq!(get_as(&mut node, "/eth/v1/events", "*/*").0, 400);
+    assert_eq!(
+        get_as(&mut node, "/eth/v1/events?topics=head,", "*/*").0,
+        400
+    );
+    assert_eq!(
+        get_as(&mut node, "/eth/v1/events?topics=blocks", "*/*").0,
+        400
+    );
 }
 
 #[test]
 fn part_of_an_event_is_sent() {
-    let node = small(Fork::Gloas);
+    let mut node = small(Fork::Gloas);
     let mut connection = Connection::new();
     connection.receive(b"GET /eth/v1/events?topics=block HTTP/1.1\r\nHost: a\r\n\r\n");
-    connection.serve(&node);
+    connection.serve(&mut node);
     let mut found = Vec::new();
     let mut wanted = connection.to_send().to_vec();
     wanted.extend_from_slice(b":\n\n");

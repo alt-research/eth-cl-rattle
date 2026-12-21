@@ -5,6 +5,7 @@ use crate::events::{Event, Topics};
 use crate::node::Node;
 use crate::request::{MOST_REQUEST, Parsed, head_end, parse_from, parse_request};
 use crate::response::Response;
+use crate::validating::Validating;
 
 /// How many bytes of events may wait for a client that reads slowly. Then it is
 /// cut off, since others must not wait for it, nor may memory fill up.
@@ -53,7 +54,7 @@ impl Connection {
     }
 
     /// Answers the next request, if all of it is there and the one before is done.
-    pub fn serve<N: Node>(&mut self, node: &N) {
+    pub fn serve<N: Node + Validating>(&mut self, node: &mut N) {
         if !self.wants_input() || self.topics.is_some() {
             return;
         }

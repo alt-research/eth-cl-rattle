@@ -9,6 +9,7 @@ use crate::response::{Kind, Response};
 use crate::settings::put_settings;
 use crate::text::{Object, put_text};
 use crate::uri::Target;
+use crate::validating::Validating;
 use crate::values::ToJson;
 use types::{Fork, Spec, Ssz};
 
@@ -31,7 +32,7 @@ const JSON: &[Kind] = &[Kind::Json];
 const JSON_OR_SSZ: &[Kind] = &[Kind::Json, Kind::Ssz];
 
 /// Answers a request.
-pub(crate) fn answer<N: Node>(node: &N, request: &Request) -> Answer {
+pub(crate) fn answer<N: Node + Validating>(node: &mut N, request: &Request) -> Answer {
     let Some(target) = Target::parse(&request.target) else {
         return Response::error(400, "the address can't be read").into();
     };

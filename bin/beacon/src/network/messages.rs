@@ -1,7 +1,7 @@
 // What the thread with the network and the thread with the chain tell each other. The
 // network never waits for the chain, which may wait for the execution client.
 
-use beacon_api::Peer;
+use beacon_api::{MetaData, Peer};
 use gossip::Topic;
 use gossipsub::{MessageId, Verdict};
 use peers::{Ask, Fault};
@@ -13,6 +13,8 @@ use types::Fork;
 pub enum Event {
     /// This node's record, whenever it changes.
     Record(String),
+    /// What this node says of itself, whenever that changes.
+    MetaData(MetaData),
     /// A node that is on the same chain, before its first status.
     Met(u64, Peer),
     /// What a node on the same chain has, and which columns it keeps.
@@ -55,6 +57,19 @@ pub enum Order {
     Ask(Ask),
     Verdict(MessageId, Verdict),
     Blame(u64, Fault),
+    /// Sends a message of this node's own to the others. `data` is its SSZ, and the epoch
+    /// decides about the topic's fork.
+    Publish {
+        topic: Topic,
+        epoch: u64,
+        data: Vec<u8>,
+    },
+    /// The subnets that validators here need now, with one bit for each. Those that every
+    /// node keeps come on top.
+    Subnets {
+        votes: u64,
+        sync: u8,
+    },
     /// A whole answer, as chunks.
     Answer {
         peer: u64,

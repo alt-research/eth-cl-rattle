@@ -13,9 +13,13 @@ pub enum Topic {
     Contribution,
     /// The columns of one subnet.
     Column(u64),
+    /// The single votes of one subnet.
+    Vote(u64),
+    /// The signatures of a part of the sync committee.
+    SyncMessage(u64),
 }
 
-/// All topics but those of columns.
+/// All topics that have no subnets.
 const SINGLE: [Topic; 7] = [
     Topic::Block,
     Topic::Aggregate,
@@ -27,6 +31,8 @@ const SINGLE: [Topic; 7] = [
 ];
 
 const COLUMN: &str = "data_column_sidecar_";
+const VOTE: &str = "beacon_attestation_";
+const SYNC_MESSAGE: &str = "sync_committee_";
 const DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 impl Topic {
@@ -40,6 +46,8 @@ impl Topic {
             Topic::CredentialsChange => "bls_to_execution_change",
             Topic::Contribution => "sync_committee_contribution_and_proof",
             Topic::Column(_) => COLUMN,
+            Topic::Vote(_) => VOTE,
+            Topic::SyncMessage(_) => SYNC_MESSAGE,
         }
     }
 
@@ -55,8 +63,11 @@ impl Topic {
         }
         out.push(b'/');
         out.extend_from_slice(self.word().as_bytes());
-        if let Topic::Column(subnet) = self {
-            put_number(&mut out, subnet);
+        match self {
+            Topic::Column(subnet) | Topic::Vote(subnet) | Topic::SyncMessage(subnet) => {
+                put_number(&mut out, subnet)
+            }
+            _ => {}
         }
         out.extend_from_slice(b"/ssz_snappy");
         out
@@ -81,8 +92,14 @@ impl Topic {
                 return Some((digest, topic));
             }
         }
-        let subnet = read_number(word.strip_prefix(COLUMN.as_bytes())?)?;
-        Some((digest, Topic::Column(subnet)))
+        let topic = if let Some(digits) = word.strip_prefix(COLUMN.as_bytes()) {
+            Topic::Column(read_number(digits)?)
+        } else if let Some(digits) = word.strip_prefix(VOTE.as_bytes()) {
+            Topic::Vote(read_number(digits)?)
+        } else {
+            Topic::SyncMessage(read_number(word.strip_prefix(SYNC_MESSAGE.as_bytes())?)?)
+        };
+        Some((digest, topic))
     }
 }
 

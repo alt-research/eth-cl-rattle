@@ -1,6 +1,6 @@
 // The sockets of the Beacon API and of the metrics. Nothing here waits for a client.
 
-use beacon_api::{Connection, Event, Node};
+use beacon_api::{Connection, Event, Node, Validating};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 
@@ -89,7 +89,12 @@ impl Server {
     }
 
     /// Does what can be done without waiting. `metrics` makes the text of the metrics.
-    pub fn round<N: Node>(&mut self, node: &N, metrics: &impl Fn() -> String, now: u64) {
+    pub fn round<N: Node + Validating>(
+        &mut self,
+        node: &mut N,
+        metrics: &impl Fn(&N) -> String,
+        now: u64,
+    ) {
         if self.clients.len() < MOST_CLIENTS {
             if let Some(stream) = accept(self.api.as_ref()) {
                 self.add(stream, Talk::Api(Connection::new()), now);
@@ -145,12 +150,12 @@ impl Talk {
         }
     }
 
-    fn serve<N: Node>(&mut self, node: &N, metrics: &impl Fn() -> String) {
+    fn serve<N: Node + Validating>(&mut self, node: &mut N, metrics: &impl Fn(&N) -> String) {
         match self {
             Talk::Api(connection) => connection.serve(node),
             Talk::Metrics(input, output, _) => {
                 if output.is_empty()
-                    && let Some(answer) = answer(input, metrics)
+                    && let Some(answer) = answer(input, &|| metrics(node))
                 {
                     *output = answer;
                 }
@@ -188,10 +193,10 @@ impl Talk {
 }
 
 impl Client {
-    fn round<N: Node>(
+    fn round<N: Node + Validating>(
         &mut self,
-        node: &N,
-        metrics: &impl Fn() -> String,
+        node: &mut N,
+        metrics: &impl Fn(&N) -> String,
         now: u64,
         buffer: &mut [u8],
     ) {

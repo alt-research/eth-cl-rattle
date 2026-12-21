@@ -189,6 +189,8 @@ impl Api<'_, '_> {
     }
 }
 
+impl beacon_api::Validating for Api<'_, '_> {}
+
 impl beacon_api::Node for Api<'_, '_> {
     fn spec(&self) -> &Spec {
         self.node.settings.spec

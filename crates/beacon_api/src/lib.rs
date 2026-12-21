@@ -17,6 +17,7 @@ mod response;
 mod settings;
 mod text;
 mod uri;
+mod validating;
 
 pub use connection::Connection;
 pub use events::{Event, HeadChange, Reorg, Topic, Topics};
@@ -24,6 +25,10 @@ pub use ids::Id;
 pub use node::{BlockPlace, Genesis, Identity, MetaData, Node, Peer, StatePlace, Stored, Syncing};
 pub use request::{Parsed, Request, parse_request};
 pub use response::{Kind, Response};
+pub use validating::{
+    BlockDuty, CommitteeWish, Duties, Handed, NewBlock, Refusal, SignedContents, SyncDuty,
+    SyncWish, Validating, VoteDuty,
+};
 pub use values::{ToJson, to_json};
 
 #[cfg(test)]
