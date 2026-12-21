@@ -23,7 +23,7 @@ fn quantity(value: &Json) -> Option<u64> {
 
 /// The bytes of a number of any size, with the highest first and none of
 /// them zero in front.
-fn big_quantity(value: &Json) -> Option<Vec<u8>> {
+pub(crate) fn big_quantity(value: &Json) -> Option<Vec<u8>> {
     let digits = value.text()?.strip_prefix("0x")?;
     if digits.is_empty() || digits.len() > 64 || (digits.len() > 1 && digits.starts_with('0')) {
         return None;
@@ -43,11 +43,11 @@ fn big_quantity(value: &Json) -> Option<Vec<u8>> {
     Some(kept)
 }
 
-fn data(value: &Json) -> Option<Vec<u8>> {
+pub(crate) fn data(value: &Json) -> Option<Vec<u8>> {
     hex(value.text()?)
 }
 
-fn fixed<const N: usize>(value: &Json) -> Option<[u8; N]> {
+pub(crate) fn fixed<const N: usize>(value: &Json) -> Option<[u8; N]> {
     <[u8; N]>::try_from(data(value)?.as_slice()).ok()
 }
 
@@ -64,10 +64,31 @@ fn withdrawal(value: &Json) -> Option<Withdrawal> {
     })
 }
 
+/// How many members a payload has in its version of the Engine API.
+fn member_count(s: &Spec) -> usize {
+    if s.has(Fork::Gloas) {
+        19
+    } else if s.has(Fork::Deneb) {
+        17
+    } else if s.has(Fork::Capella) {
+        15
+    } else {
+        14
+    }
+}
+
 /// A payload of the fork of `s`, with the members that its version of the
 /// Engine API has and no others. Lists longer than the fork allows are refused.
 pub fn read_payload(s: &Spec, value: &Json) -> Option<ExecutionPayload> {
-    let mut count: usize = 14;
+    if value.members().len() != member_count(s) {
+        return None;
+    }
+    read_open_payload(s, value)
+}
+
+/// The same, but other members are left out. Some execution clients give those
+/// of later forks as `null`.
+pub(crate) fn read_open_payload(s: &Spec, value: &Json) -> Option<ExecutionPayload> {
     let mut payload = ExecutionPayload::zero(s);
     payload.parent_hash = fixed::<32>(field(value, "parentHash")?)?;
     payload.fee_recipient = fixed::<20>(field(value, "feeRecipient")?)?;
@@ -95,7 +116,6 @@ pub fn read_payload(s: &Spec, value: &Json) -> Option<ExecutionPayload> {
             .push(Transaction::new(data(transaction)?));
     }
     if s.has(Fork::Capella) {
-        count = count.saturating_add(1);
         let Json::List(withdrawals) = field(value, "withdrawals")? else {
             return None;
         };
@@ -104,17 +124,12 @@ pub fn read_payload(s: &Spec, value: &Json) -> Option<ExecutionPayload> {
         }
     }
     if s.has(Fork::Deneb) {
-        count = count.saturating_add(2);
         payload.blob_gas_used = quantity(field(value, "blobGasUsed")?)?;
         payload.excess_blob_gas = quantity(field(value, "excessBlobGas")?)?;
     }
     if s.has(Fork::Gloas) {
-        count = count.saturating_add(2);
         payload.block_access_list = Seq::new(data(field(value, "blockAccessList")?)?);
         payload.slot_number = quantity(field(value, "slotNumber")?)?;
-    }
-    if value.members().len() != count {
-        return None;
     }
     // Reading its bytes again checks every limit on a list.
     ExecutionPayload::read(s, &encode(s, &payload)).ok()

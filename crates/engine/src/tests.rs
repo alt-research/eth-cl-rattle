@@ -365,3 +365,175 @@ fn bad_payloads() {
     assert!(!requests(&["0x07"]));
     assert!(!requests(&[&format!("0x01{}", "11".repeat(75))]));
 }
+
+fn attributes() -> PayloadAttributes {
+    PayloadAttributes {
+        timestamp: 0x1234,
+        prev_randao: [5; 32],
+        suggested_fee_recipient: [6; 20],
+        withdrawals: vec![Withdrawal {
+            index: 1,
+            validator_index: 2,
+            address: [3; 20],
+            amount: 4,
+        }],
+        parent_beacon_block_root: [7; 32],
+    }
+}
+
+#[test]
+fn asking_for_payloads() {
+    // The version of each call, and how many members the attributes have.
+    let cases = [
+        (Fork::Bellatrix, 1, 1, 3),
+        (Fork::Capella, 2, 2, 4),
+        (Fork::Deneb, 3, 3, 5),
+        (Fork::Electra, 3, 4, 5),
+        (Fork::Fulu, 3, 5, 5),
+    ];
+    for (fork, updated, get, count) in cases {
+        let s = Spec::mainnet(fork);
+        let call = forkchoice_updated_with(&s, &[1; 32], &[2; 32], &[3; 32], &attributes(), 9);
+        let (method, parameters) = parameters(&call.unwrap());
+        assert_eq!(method, format!("engine_forkchoiceUpdatedV{updated}"));
+        let hash = parameters[0].get("finalizedBlockHash").unwrap();
+        assert_eq!(hash.bytes(), Some(vec![3; 32]));
+        let members = &parameters[1];
+        assert_eq!(members.members().len(), count);
+        assert_eq!(members.get("timestamp").unwrap().text(), Some("0x1234"));
+        assert_eq!(
+            members.get("suggestedFeeRecipient").unwrap().bytes(),
+            Some(vec![6; 20])
+        );
+        if let Some(withdrawals) = members.get("withdrawals") {
+            let amount = withdrawals.items()[0].get("amount").unwrap();
+            assert_eq!(amount.text(), Some("0x4"));
+        }
+        if let Some(root) = members.get("parentBeaconBlockRoot") {
+            assert_eq!(root.bytes(), Some(vec![7; 32]));
+        }
+        let (method, parameters) = self::parameters(&get_payload(&s, &[8; 8], 1).unwrap());
+        assert_eq!(method, format!("engine_getPayloadV{get}"));
+        assert_eq!(parameters[0].text(), Some("0x0808080808080808"));
+        assert!(exchange_capabilities(1).contains(&method));
+    }
+    for fork in [Fork::Altair, Fork::Gloas] {
+        let s = Spec::mainnet(fork);
+        assert!(get_payload(&s, &[8; 8], 1).is_none());
+        let zero = [0; 32];
+        assert!(forkchoice_updated_with(&s, &zero, &zero, &zero, &attributes(), 1).is_none());
+    }
+}
+
+#[test]
+fn payload_ids() {
+    let answer = |id: &str| {
+        let status = r#"{"status":"VALID","latestValidHash":null,"validationError":null}"#;
+        read_forkchoice_answer(
+            format!(r#"{{"id":1,"result":{{"payloadStatus":{status}{id}}}}}"#).as_bytes(),
+        )
+    };
+    let id = |text: &str| answer(text).unwrap().payload_id;
+    assert_eq!(
+        id(r#","payloadId":"0x0300000000000001""#),
+        Some([3, 0, 0, 0, 0, 0, 0, 1])
+    );
+    assert_eq!(id(r#","payloadId":null"#), None);
+    assert_eq!(id(""), None);
+    assert!(answer(r#","payloadId":"0x03""#).is_err());
+    assert!(answer(r#","payloadId":7"#).is_err());
+}
+
+/// The answer to `engine_getPayload` with the payload of a call in the fixtures.
+fn built_answer(fork: Fork, change: impl Fn(&str) -> String) -> (Spec, String) {
+    let line = include_str!("fixtures.jsonl")
+        .lines()
+        .find(|line| {
+            let test = parse(line.as_bytes()).unwrap();
+            fork_of(test.get("network").unwrap().text().unwrap()) == Some(fork)
+        })
+        .unwrap();
+    let test = parse(line.as_bytes()).unwrap();
+    let payload = json::write(&test.get("params").unwrap().items()[0]);
+    let mut s = Spec::mainnet(fork);
+    // Blobs of 32 bytes, so that the test stays small.
+    s.field_elements_per_blob = 1;
+    if fork == Fork::Bellatrix {
+        // geth adds what later forks have.
+        let more = format!(r#"{},"withdrawals":null}}"#, &payload[..payload.len() - 1]);
+        return (s, change(&format!(r#"{{"id":1,"result":{more}}}"#)));
+    }
+    let point = format!(r#""0x{}""#, "ab".repeat(48));
+    let proofs = vec![point.as_str(); if fork >= Fork::Fulu { 128 } else { 1 }].join(",");
+    let blob = format!(r#""0x{}""#, "cd".repeat(32));
+    let mut text = format!(r#"{{"id":1,"result":{{"executionPayload":{payload}"#);
+    text.push_str(r#","blockValue":"0x1234""#);
+    if fork >= Fork::Deneb {
+        text.push_str(&format!(
+            r#","blobsBundle":{{"commitments":[{point}],"proofs":[{proofs}],"blobs":[{blob}]}}"#
+        ));
+        text.push_str(r#","shouldOverrideBuilder":true"#);
+    }
+    if fork >= Fork::Electra {
+        let request = format!(r#""0x01{}""#, "11".repeat(76));
+        text.push_str(&format!(r#","executionRequests":[{request}]"#));
+    }
+    text.push_str("}}");
+    (s, change(&text))
+}
+
+#[test]
+fn built_payloads() {
+    let as_is = |text: &str| text.to_string();
+    for fork in [
+        Fork::Bellatrix,
+        Fork::Capella,
+        Fork::Deneb,
+        Fork::Electra,
+        Fork::Fulu,
+    ] {
+        let (s, text) = built_answer(fork, as_is);
+        let built = read_built_payload(&s, text.as_bytes()).ok().unwrap();
+        assert!(built.payload.block_hash != [0; 32]);
+        let has_value = fork >= Fork::Capella;
+        assert_eq!(
+            built.value[30..],
+            if has_value { [0x12, 0x34] } else { [0, 0] }
+        );
+        assert_eq!(built.blobs.blobs.len(), (fork >= Fork::Deneb) as usize);
+        assert_eq!(built.should_override_builder, fork >= Fork::Deneb);
+        let count = built.requests.withdrawals.len();
+        assert_eq!(count, (fork >= Fork::Electra) as usize);
+    }
+    let refused = |fork: Fork, from: &str, to: &str| {
+        let (s, text) = built_answer(fork, |text| {
+            assert!(text.contains(from));
+            text.replacen(from, to, 1)
+        });
+        read_built_payload(&s, text.as_bytes()).is_err()
+    };
+    let blob = "cd".repeat(32);
+    assert!(refused(Fork::Fulu, &blob, "cd"));
+    assert!(refused(Fork::Fulu, r#""proofs":["#, r#""proofs":["0x00","#));
+    assert!(refused(
+        Fork::Deneb,
+        r#""commitments":["#,
+        r#""commitments":[],"other":["#
+    ));
+    assert!(refused(
+        Fork::Fulu,
+        r#""blockValue":"0x"#,
+        r#""blockValue":"0x0"#
+    ));
+    assert!(refused(Fork::Electra, "executionRequests", "requests"));
+    assert!(refused(Fork::Capella, "stateRoot", "root"));
+    let unknown = br#"{"id":1,"error":{"code":-38001,"message":"Unknown payload"}}"#;
+    let error = read_built_payload(&Spec::mainnet(Fork::Fulu), unknown).err();
+    assert_eq!(
+        error,
+        Some(EngineError::Call(
+            "-38001".to_string(),
+            "Unknown payload".to_string()
+        ))
+    );
+}

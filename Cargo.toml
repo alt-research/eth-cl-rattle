@@ -2,7 +2,7 @@
 # The Rattle builds use the BUILD.bazel files instead.
 [workspace]
 resolver = "3"
-members = ["bin/*", "crates/*", "crates/store/check", "crates/store/database", "tests/*"]
+members = ["bin/*", "crates/*", "crates/produce/check", "crates/store/check", "crates/store/database", "tests/*"]
 
 [workspace.package]
 version = "0.1.0"

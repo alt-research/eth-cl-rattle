@@ -1,5 +1,6 @@
 // The answers of an execution client.
 
+use crate::calls::PayloadId;
 use json::{Json, parse};
 use types::Root;
 
@@ -21,6 +22,14 @@ pub struct PayloadStatus {
     /// The last valid payload in the chain of one that isn't valid.
     pub latest_valid_hash: Option<Root>,
     pub error: Option<String>,
+}
+
+/// The answer to `engine_forkchoiceUpdated`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ForkchoiceAnswer {
+    pub status: PayloadStatus,
+    /// The payload that it now builds, if it was asked for one and can.
+    pub payload_id: Option<PayloadId>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -45,7 +54,7 @@ fn root(value: &Json) -> Result<Option<Root>, EngineError> {
 }
 
 /// The result of a call, or its error.
-fn result(text: &[u8]) -> Result<Json, EngineError> {
+pub(crate) fn result(text: &[u8]) -> Result<Json, EngineError> {
     let Ok(answer) = parse(text) else {
         return Err(EngineError::Answer("it isn't JSON"));
     };
@@ -62,7 +71,6 @@ fn result(text: &[u8]) -> Result<Json, EngineError> {
         };
         return Err(EngineError::Call(code, message));
     }
-    // Only the result is needed, and it is the last member.
     let Json::Object(members) = answer else {
         return Err(EngineError::Answer("it isn't an object"));
     };
@@ -104,9 +112,26 @@ pub fn read_payload_status(text: &[u8]) -> Result<PayloadStatus, EngineError> {
 }
 
 /// Reads the answer to `engine_forkchoiceUpdated`.
+pub fn read_forkchoice_answer(text: &[u8]) -> Result<ForkchoiceAnswer, EngineError> {
+    let result = result(text)?;
+    let status = match result.get("payloadStatus") {
+        Some(value) => payload_status(value)?,
+        None => return Err(EngineError::Answer("it has no payloadStatus")),
+    };
+    let payload_id = match result.get("payloadId") {
+        None | Some(Json::Null) => None,
+        Some(value) => match value.bytes() {
+            Some(bytes) => match PayloadId::try_from(bytes.as_slice()) {
+                Ok(id) => Some(id),
+                Err(_) => return Err(EngineError::Answer("a payloadId doesn't have 8 bytes")),
+            },
+            None => return Err(EngineError::Answer("a payloadId isn't hexadecimal")),
+        },
+    };
+    Ok(ForkchoiceAnswer { status, payload_id })
+}
+
+/// Reads the same answer, where no payload was asked for.
 pub fn read_forkchoice_status(text: &[u8]) -> Result<PayloadStatus, EngineError> {
-    match result(text)?.get("payloadStatus") {
-        Some(value) => payload_status(value),
-        None => Err(EngineError::Answer("it has no payloadStatus")),
-    }
+    Ok(read_forkchoice_answer(text)?.status)
 }
