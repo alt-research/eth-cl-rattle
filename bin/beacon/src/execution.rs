@@ -1,7 +1,7 @@
 // Calls to an execution client through the Engine API.
 
 use crate::connection::Connection;
-use engine::{PayloadStatus, Status};
+use engine::{BuiltPayload, ForkchoiceAnswer, PayloadAttributes, PayloadId, PayloadStatus, Status};
 use http::{Address, post};
 use types::{NewPayloadRequest, Root, Spec};
 
@@ -89,6 +89,31 @@ impl Engine {
         let body = engine::forkchoice_updated(s, head, safe, finalized, id);
         let answer = self.call(&body)?;
         engine::read_forkchoice_status(&answer).map_err(|error| format!("{error:?}"))
+    }
+
+    /// The same, and has it build a payload on that head. `s` has the rules of the new
+    /// payload.
+    pub fn order_payload(
+        &mut self,
+        s: &Spec,
+        heads: &[Root; 3],
+        attributes: &PayloadAttributes,
+    ) -> Result<ForkchoiceAnswer, String> {
+        let id = self.id();
+        let [head, safe, finalized] = heads;
+        let body = engine::forkchoice_updated_with(s, head, safe, finalized, attributes, id)
+            .ok_or_else(|| "the fork has no such call".to_string())?;
+        let answer = self.call(&body)?;
+        engine::read_forkchoice_answer(&answer).map_err(|error| format!("{error:?}"))
+    }
+
+    /// Gets a payload that was ordered.
+    pub fn fetch_payload(&mut self, s: &Spec, payload: &PayloadId) -> Result<BuiltPayload, String> {
+        let id = self.id();
+        let body = engine::get_payload(s, payload, id)
+            .ok_or_else(|| "the fork has no such call".to_string())?;
+        let answer = self.call(&body)?;
+        engine::read_built_payload(s, &answer).map_err(|error| format!("{error:?}"))
     }
 }
 

@@ -63,6 +63,16 @@ fn arguments() -> Result<Vec<String>, String> {
     Ok(texts)
 }
 
+/// Takes `--name=value` apart, as an option can be written both ways.
+pub fn parted(argument: String) -> (String, Option<String>) {
+    if argument.starts_with("--")
+        && let Some((name, value)) = argument.split_once('=')
+    {
+        return (name.to_string(), Some(value.to_string()));
+    }
+    (argument, None)
+}
+
 /// How many threads can run at once.
 fn cores() -> usize {
     match available_parallelism() {
@@ -88,6 +98,13 @@ fn options() -> Result<Options, String> {
     };
     let mut arguments = arguments()?.into_iter();
     while let Some(argument) = arguments.next() {
+        let (argument, joined) = parted(argument);
+        if joined.is_some()
+            && let "--enable-doppelganger-protection" | "--init-slashing-protection" =
+                argument.as_str()
+        {
+            return Err(format!("{argument} takes no value"));
+        }
         let place = match argument.as_str() {
             "--beacon-nodes" => &mut options.nodes,
             "--data-dir" => &mut options.folder,
@@ -105,7 +122,8 @@ fn options() -> Result<Options, String> {
                 continue;
             }
             "--threads" => {
-                options.threads = match arguments.next().map(|text| text.parse()) {
+                let value = joined.or_else(|| arguments.next());
+                options.threads = match value.map(|text| text.parse()) {
                     Some(Ok(threads)) if threads > 0 => threads,
                     _ => return Err("--threads needs a number above zero".to_string()),
                 };
@@ -123,7 +141,7 @@ fn options() -> Result<Options, String> {
                 continue;
             }
         };
-        let Some(value) = arguments.next() else {
+        let Some(value) = joined.or_else(|| arguments.next()) else {
             return Err(format!("{argument} needs a value"));
         };
         *place = Some(value);

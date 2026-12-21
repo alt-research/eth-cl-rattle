@@ -146,7 +146,7 @@ pub fn run(case: &Case, resources: &mut Resources) -> Result<(), String> {
         };
         let (ours, reason) = match answer {
             Ok(()) => ("valid", ""),
-            Err(Refusal::Ignore(reason)) => ("ignore", reason),
+            Err(Refusal::Ignore(reason) | Refusal::Known(reason)) => ("ignore", reason),
             Err(Refusal::Reject(reason)) => ("reject", reason),
         };
         let theirs = text(member(message, "expected")?)?;

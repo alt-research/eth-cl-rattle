@@ -33,7 +33,7 @@ pub struct Planner<'a> {
     epoch: Option<u64>,
     /// Which epoch's lookout has been done.
     looked: Option<u64>,
-    /// The nodes don't know of some committees yet.
+    /// A node may have just started, or doesn't know of some committees yet.
     has_news: bool,
 }
 
@@ -92,7 +92,12 @@ impl Planner<'_> {
         if indices.is_empty() {
             return;
         }
-        // First what is due soonest.
+        // First what is due soonest. But a node that has just started makes no block before it
+        // knows who gets the fees, and one can be due at once.
+        let is_told = self.has_news;
+        if is_told {
+            self.tell_fees(slot, &indices);
+        }
         self.find_blocks(slot, epoch);
         for epoch in [epoch, epoch.saturating_add(1)] {
             if let Err(reason) = self.find_votes(slot, epoch, &indices) {
@@ -102,11 +107,9 @@ impl Planner<'_> {
             }
         }
         self.find_sync_duties(slot, is_new, &indices);
-        let preparations = bodies::preparations(&indices, &board.fee_recipient);
-        let sent = self
-            .nodes
-            .tell_all(bodies::PREPARATIONS, &preparations, LONG_MS);
-        told(slot, "a node doesn't know who gets the fees", sent);
+        if !is_told {
+            self.tell_fees(slot, &indices);
+        }
         if is_new || self.has_news {
             self.has_news = !self.subscribe(slot, epoch);
         }
@@ -114,6 +117,15 @@ impl Planner<'_> {
         self.epoch = Some(epoch);
         let period = self.period(epoch);
         board.facts.lock().duties.forget_before(epoch, period);
+    }
+
+    /// Tells the nodes who gets the fees.
+    fn tell_fees(&mut self, slot: u64, indices: &[u64]) {
+        let preparations = bodies::preparations(indices, &self.board.fee_recipient);
+        let sent = self
+            .nodes
+            .tell_all(bodies::PREPARATIONS, &preparations, LONG_MS);
+        told(slot, "a node doesn't know who gets the fees", sent);
     }
 
     /// How long to wait for an answer that begins now. If there is none by then, the next slot

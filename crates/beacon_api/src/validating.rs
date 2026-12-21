@@ -1,0 +1,192 @@
+// What validators ask of a node, and what they hand in.
+
+use types::network::{SignedAggregateAndProof, SignedContributionAndProof, SingleAttestation};
+use types::network::{SyncCommitteeContribution, SyncCommitteeMessage};
+use types::{
+    Address, Attestation, AttestationData, BeaconBlock, Fork, Pubkey, Root, Signature,
+    SignedBeaconBlock, SignedVoluntaryExit,
+};
+
+/// Why a node doesn't do what it's asked for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Refusal {
+    /// What was asked makes no sense (400).
+    Bad(String),
+    /// The node doesn't have it (404).
+    Unknown(String),
+    /// Something went wrong here (500).
+    Failed(String),
+    /// This node doesn't do that at all (501).
+    Missing,
+    /// The node is behind the chain, so that its answer would be wrong (503).
+    Behind,
+}
+
+/// Duties, and the block that they depend on.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Duties<T> {
+    /// They change if this block isn't in the chain any more.
+    pub dependent_root: Root,
+    pub is_optimistic: bool,
+    pub list: Vec<T>,
+}
+
+/// One vote that someone has to give.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct VoteDuty {
+    pub pubkey: Pubkey,
+    pub validator_index: u64,
+    pub committee_index: u64,
+    pub committee_length: u64,
+    pub committees_at_slot: u64,
+    /// The validator's place in the committee.
+    pub position: u64,
+    pub slot: u64,
+}
+
+/// One block that someone has to make.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BlockDuty {
+    pub pubkey: Pubkey,
+    pub validator_index: u64,
+    pub slot: u64,
+}
+
+/// A place, or some, in a sync committee.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SyncDuty {
+    pub pubkey: Pubkey,
+    pub validator_index: u64,
+    pub positions: Vec<u64>,
+}
+
+/// A committee that a validator will vote in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CommitteeWish {
+    pub validator_index: u64,
+    pub committee_index: u64,
+    pub committees_at_slot: u64,
+    pub slot: u64,
+    /// Whether the validator puts the committee's votes together, so that the node has to
+    /// hear them all.
+    pub is_aggregator: bool,
+}
+
+/// The places of a validator in a sync committee.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SyncWish {
+    pub validator_index: u64,
+    pub positions: Vec<u64>,
+    /// The first epoch in which it doesn't matter any more.
+    pub until_epoch: u64,
+}
+
+/// A block that isn't signed yet, and its blobs.
+#[derive(Clone, PartialEq)]
+pub struct NewBlock {
+    pub fork: Fork,
+    pub block: BeaconBlock,
+    pub proofs: Vec<Pubkey>,
+    pub blobs: Vec<Vec<u8>>,
+    /// What the fee recipient gets, in wei, with the highest byte first.
+    pub payload_value: [u8; 32],
+}
+
+/// A signed block and its blobs.
+#[derive(Clone, PartialEq)]
+pub struct SignedContents {
+    pub fork: Fork,
+    pub signed: SignedBeaconBlock,
+    pub proofs: Vec<Pubkey>,
+    pub blobs: Vec<Vec<u8>>,
+}
+
+/// What a validator has signed besides blocks.
+#[derive(Clone, PartialEq)]
+pub enum Handed {
+    Vote(SingleAttestation),
+    Aggregate(SignedAggregateAndProof),
+    SyncMessage(SyncCommitteeMessage),
+    Contribution(SignedContributionAndProof),
+    Exit(SignedVoluntaryExit),
+}
+
+/// What a node does for validators. A node that serves none leaves all of this out.
+pub trait Validating {
+    fn vote_duties(&mut self, _epoch: u64, _indices: &[u64]) -> Result<Duties<VoteDuty>, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// Those of all validators. The root in version 2 is the one that the votes' duties of
+    /// the epoch depend on. In version 1, it is a later one before Fulu.
+    fn block_duties(&mut self, _epoch: u64, _version: u8) -> Result<Duties<BlockDuty>, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// They depend on no block that matters.
+    fn sync_duties(&mut self, _epoch: u64, _indices: &[u64]) -> Result<Duties<SyncDuty>, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// What a committee should vote for.
+    fn vote_data(&mut self, _slot: u64, _committee: u64) -> Result<AttestationData, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// The most votes for some data that are known, put together.
+    fn aggregate(
+        &mut self,
+        _data_root: &Root,
+        _slot: u64,
+        _committee: u64,
+    ) -> Result<(Fork, Attestation), Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    fn contribution(
+        &mut self,
+        _slot: u64,
+        _subcommittee: u64,
+        _block_root: &Root,
+    ) -> Result<SyncCommitteeContribution, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    fn new_block(
+        &mut self,
+        _slot: u64,
+        _randao: &Signature,
+        _graffiti: &Root,
+    ) -> Result<NewBlock, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// Publishes a block. `false` says that it went out, but that this node can't use it
+    /// (202).
+    fn take_block(&mut self, _contents: SignedContents) -> Result<bool, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// Checks something, publishes it and uses it.
+    fn take(&mut self, _handed: Handed) -> Result<(), Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    fn join_committees(&mut self, _wishes: &[CommitteeWish]) -> Result<(), Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    fn join_sync_committees(&mut self, _wishes: &[SyncWish]) -> Result<(), Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// Who gets the fees of the blocks of some validators.
+    fn prepare(&mut self, _recipients: &[(u64, Address)]) -> Result<(), Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// Whether validators were seen at work in an epoch, in the order of `indices`.
+    fn liveness(&mut self, _epoch: u64, _indices: &[u64]) -> Result<Vec<bool>, Refusal> {
+        Err(Refusal::Missing)
+    }
+}

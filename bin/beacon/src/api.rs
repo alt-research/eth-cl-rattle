@@ -1,22 +1,35 @@
 // What the Beacon API and the metrics get to know from the chain.
 
+use crate::desk::Desk;
+use crate::network::Order;
 use crate::node::{NO_ROOT, Node};
+use crate::queue::Queue;
 use beacon_api::{
     BlockPlace, Event, Genesis, HeadChange, Id, Identity, Peer, Reorg, StatePlace, Stored, Syncing,
 };
 use fork_choice::Entry;
+use gossip::Seen;
 use json::Json;
+use kzg::Setup;
 use transition::{Shared, Step};
 use types::{
-    BeaconState, Checkpoint, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz,
-    encode,
+    Attestation, BeaconState, Checkpoint, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope,
+    Spec, Ssz, encode,
 };
 
 pub const VERSION: &str = "eth-cl-rattle/v0.1.0/x86_64-linux";
 
 /// The chain, for one round of requests.
 pub struct Api<'n, 'a> {
-    pub node: &'n Node<'a>,
+    pub node: &'n mut Node<'a>,
+    pub seen: &'n mut Seen,
+    pub desk: &'n mut Desk,
+    /// Votes for the fork choice.
+    pub votes: &'n mut Vec<Attestation>,
+    pub orders: &'n Queue<Order>,
+    pub setup: &'n Setup,
+    /// The columns that this node keeps.
+    pub columns: &'n [u64],
     /// The network's configuration file.
     pub config: &'n Json,
     pub identity: &'n Identity,
@@ -113,7 +126,7 @@ impl Api<'_, '_> {
     }
 
     /// The last block up to a slot in the head's chain, if fork choice has it.
-    fn last_until(&self, slot: u64) -> Option<Root> {
+    pub fn last_until(&self, slot: u64) -> Option<Root> {
         let store = &self.node.store;
         let mut next = store.find(&self.node.head);
         for _ in 0..store.entries.len() {

@@ -1,7 +1,7 @@
 // What blocks can include once for each validator: exits, proofs that someone
 // broke the rules, and withdrawal addresses.
 
-use crate::gate::{Gate, Verdict, must, or_ignore, or_reject};
+use crate::gate::{Gate, Verdict, must, or_ignore, or_known, or_reject};
 use types::{
     AttesterSlashing, FAR_FUTURE, Fork, ProposerSlashing, SignedBlsToExecutionChange,
     SignedVoluntaryExit,
@@ -22,7 +22,7 @@ impl<'a> Gate<'a> {
     /// `voluntary_exit`
     pub fn voluntary_exit(&mut self, signed: &SignedVoluntaryExit) -> Verdict {
         let index = signed.message.validator_index;
-        or_ignore(
+        or_known(
             !self.seen.exits.contains(&index),
             "a validator's exit is known already",
         )?;
@@ -49,7 +49,7 @@ impl<'a> Gate<'a> {
     /// `proposer_slashing`
     pub fn proposer_slashing(&mut self, slashing: &ProposerSlashing) -> Verdict {
         let index = slashing.signed_header_1.message.proposer_index;
-        or_ignore(
+        or_known(
             !self.seen.proposer_slashings.contains(&index),
             "a proposer's slashing is known already",
         )?;
@@ -84,7 +84,7 @@ impl<'a> Gate<'a> {
                 i += 1;
             }
         }
-        or_ignore(is_new, "the attesters' slashings are known already")?;
+        or_known(is_new, "the attesters' slashings are known already")?;
         self.at_head(|step| {
             let slashable = must(step.check_attester_slashing(slashing))?;
             or_reject(!slashable.is_empty(), "nobody can be slashed")?;
@@ -99,7 +99,7 @@ impl<'a> Gate<'a> {
     /// `bls_to_execution_change`
     pub fn credentials_change(&mut self, signed: &SignedBlsToExecutionChange) -> Verdict {
         let index = signed.message.validator_index;
-        or_ignore(
+        or_known(
             !self.seen.credentials_changes.contains(&index),
             "a validator's withdrawal address is known already",
         )?;

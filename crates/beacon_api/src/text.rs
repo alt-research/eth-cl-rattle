@@ -79,6 +79,13 @@ pub(crate) fn put_number(out: &mut Vec<u8>, value: u64) {
 
 /// A number of 256 bits, which is stored little-endian.
 pub(crate) fn put_wide_number(out: &mut Vec<u8>, value: &[u8; 32]) {
+    out.push(b'"');
+    put_wide_digits(out, value);
+    out.push(b'"');
+}
+
+/// The same without quotation marks.
+pub(crate) fn put_wide_digits(out: &mut Vec<u8>, value: &[u8; 32]) {
     let mut rest = *value;
     let mut digits = Vec::new();
     // 2 to the 256 has 78 digits.
@@ -99,9 +106,7 @@ pub(crate) fn put_wide_number(out: &mut Vec<u8>, value: &[u8; 32]) {
         }
     }
     digits.reverse();
-    out.push(b'"');
     out.extend_from_slice(&digits);
-    out.push(b'"');
 }
 
 pub(crate) fn put_bool(out: &mut Vec<u8>, value: bool) {

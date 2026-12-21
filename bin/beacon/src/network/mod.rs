@@ -5,9 +5,11 @@
 mod call;
 mod clock;
 mod dialers;
-mod discover;
+pub mod discover;
 mod messages;
-mod rules;
+pub mod place;
+pub mod rules;
+pub mod subnets;
 
 pub use clock::Clock;
 pub use dialers::{Dialer, run_with};
@@ -18,25 +20,27 @@ use crate::node::log;
 use crate::queue::Queue;
 use beacon_api::Peer;
 use call::{Call, Purpose};
-use discover::{Card, Finder, contact};
+use discover::{Finder, LATER, SOME_TIME, SOON, contact};
 use discv5_secp256k1::expand;
 use enr::{Record, node_id};
 use gossip::Topic;
-use gossipsub::{Gossipsub, TopicConfig, Verdict};
+use gossipsub::{Gossipsub, Verdict};
 use link::{News, Reason, Side};
 use noise::Entropy;
 use p2p_address::{PeerId, SecretKey};
 use peers::{Ask, Book, Contact, Fault, judge};
+use place::Place;
 use reqresp::{
-    Answer, Chunk, Code, MetaDataV2, MetaDataV3, Protocol, Request, StatusV1, StatusV2, goodbye,
-    write_answer, write_error,
+    Answer, Chunk, Code, MetaDataV2, Protocol, Request, StatusV1, StatusV2, goodbye, write_answer,
+    write_error,
 };
-use rules::{Beacon, topics, unpack};
+use rules::{Beacon, pack, rating, topics, unpack};
 use sidecars::{columns_of_group, custody_groups};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
-use types::{Bits, Fork, Root, Spec};
+use subnets::{FEW, Subnets, long_lived};
+use types::{Fork, Root, Spec};
 
 const SECOND: u64 = 1000;
 const MINUTE: u64 = 60 * SECOND;
@@ -65,15 +69,15 @@ const MOST_PENDING: usize = 2048;
 const EARLY: u64 = 1;
 const LATE: u64 = 2;
 
-/// How many subnets for votes there are, and how many for the sync committee.
-const ATTNETS: usize = 64;
-const SYNCNETS: usize = 4;
+/// How many more nodes than usual are taken in if they are in a subnet that lacks some.
+const EXTRA: usize = 8;
 
 const NO_ROOT: Root = [0; 32];
 
 pub struct Settings {
     pub clock: Clock,
-    /// The node's secret key, and the number of its first record in this run.
+    /// The node's secret key, and the number of its first record and of its first metadata
+    /// in this run.
     pub secret: [u8; 32],
     pub sequence: u64,
     pub tcp: u16,
@@ -187,36 +191,22 @@ fn new_status(status: &StatusV1) -> StatusV2 {
     }
 }
 
-/// What this node says of itself, but for the fork.
-struct Place {
-    groups: u64,
-    ip: Option<IpAddr>,
-    tcp: u16,
-    udp: u16,
-}
-
-impl Place {
-    fn card(&self, clock: &Clock, epoch: u64) -> Card {
-        let (fork, next_digest) = clock.fork_id(epoch);
-        Card {
-            fork,
-            next_digest,
-            groups: self.groups,
-            ip: self.ip,
-            tcp: self.tcp,
-            udp: self.udp,
-        }
-    }
-}
-
 struct Network {
     clock: Clock,
     /// The rules of now.
     s: Spec,
+    /// Those for gossip.
+    rules: Beacon,
     epoch: u64,
     key: SecretKey,
+    /// The node's name for discovery, which decides about its subnets.
+    name: Root,
     random: Random,
     place: Place,
+    /// The subnets that validators here need.
+    needed: Subnets,
+    /// The last epoch in which the log says that a message of this node had no takers.
+    warned: Option<u64>,
     target: usize,
     finder: Finder,
     book: Book,
@@ -228,6 +218,8 @@ struct Network {
     /// Whose turn it is to dial, and how many are dialing.
     turn: usize,
     dialing: usize,
+    /// How long to wait between two lookups.
+    lookup_time: u64,
     status: Option<StatusV2>,
     follows: bool,
     columns: Vec<u64>,
@@ -237,7 +229,7 @@ struct Network {
 }
 
 /// Runs the network until the chain's thread is gone.
-fn run(settings: Settings, queues: Queues) {
+pub fn run(settings: Settings, queues: Queues) {
     let events = queues.events.other_end();
     if let Err(reason) = start(settings, queues) {
         events.put(Event::Failed(reason));
@@ -256,11 +248,15 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         slot: s.slot_duration_ms,
         slots_per_epoch: s.slots_per_epoch,
     };
-    let columns = match custody_name(&key.public().peer_id()) {
-        Some(name) => custody_columns(&s, &name, settings.groups),
-        None => return Err("the node's key has no name".to_string()),
-    };
+    let name = custody_name(&key.public().peer_id())
+        .ok_or_else(|| "the node's key has no name".to_string())?;
+    let columns = custody_columns(&s, &name, settings.groups);
     let place = Place {
+        sequence: settings.sequence,
+        subnets: Subnets {
+            votes: long_lived(&s, &name, epoch),
+            sync: 0,
+        },
         groups: settings.groups,
         ip: settings.ip,
         tcp: settings.tcp,
@@ -287,14 +283,21 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     let fail = |error: std::io::Error| format!("TCP port {}: {error}", settings.tcp);
     let listener = TcpListener::bind(address).map_err(fail)?;
     listener.set_nonblocking(true).map_err(fail)?;
-    let gossip = Gossipsub::new(gossipsub::Config::ethereum(&times), &random.take()?, now);
+    let mut config = gossipsub::Config::ethereum(&times);
+    // A block that comes late loses its votes, so this node's own messages take no detour.
+    config.flood_publish = true;
+    let gossip = Gossipsub::new(config, &random.take()?, now);
     let mut network = Network {
+        rules: Beacon::new(&clock, epoch),
         clock,
         s,
         epoch,
         key,
+        name,
         random,
         place,
+        needed: Subnets::NONE,
+        warned: None,
         target: settings.target,
         finder,
         book,
@@ -304,12 +307,14 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         queues,
         turn: 0,
         dialing: 0,
+        lookup_time: SOON,
         status: None,
         follows: false,
         columns,
         pending: 0,
         record: String::new(),
     };
+    network.tell(Event::MetaData(network.place.metadata()));
     network.run(&listener, now)
 }
 
@@ -330,8 +335,7 @@ impl Network {
             self.follow_clock(now);
             self.accept(listener, now)?;
             self.take_dialed(now)?;
-            let needs_more = self.calls.len() < self.target;
-            for record in self.finder.run(now, needs_more) {
+            for record in self.finder.run(now, self.lookup_time) {
                 if let Some(contact) = contact(&record, self.clock.digest(self.epoch))
                     && contact.name != self.key.public().peer_id()
                 {
@@ -354,7 +358,7 @@ impl Network {
             }
             if now >= next_second {
                 next_second = now.saturating_add(SECOND);
-                self.dial(now);
+                self.look_for_nodes(now);
                 let record = self.finder.text();
                 if record != self.record {
                     self.record = record.clone();
@@ -399,6 +403,16 @@ impl Network {
                     }
                 }
                 Order::Ask(ask) => self.ask(ask, now),
+                Order::Publish { topic, epoch, data } => self.publish(topic, epoch, &data, now),
+                Order::Subnets { votes, sync } => {
+                    let sync = sync & 0xf;
+                    let needed = Subnets { votes, sync };
+                    if needed != self.needed {
+                        self.needed = needed;
+                        self.change_subnets();
+                        self.join_topics(now);
+                    }
+                }
                 Order::Verdict(id, verdict) => {
                     self.pending = self.pending.saturating_sub(1);
                     self.gossip.report(&id, verdict, now);
@@ -468,22 +482,105 @@ impl Network {
         Ok(())
     }
 
-    fn dial(&mut self, now: u64) {
+    /// The subnets in which this node needs others and has too few.
+    fn lacking(&self) -> Subnets {
+        if !self.follows {
+            return Subnets::NONE;
+        }
+        let digest = self.clock.digest(self.epoch);
+        let mut others = Vec::new();
+        for call in &self.calls {
+            if call.status.is_some() && call.closes_at.is_none() {
+                others.push(call.joined.at(digest));
+            }
+        }
+        self.place.subnets.with(self.needed).lacking(&others)
+    }
+
+    /// How many nodes may be here, with those that have called by themselves.
+    fn most(&self) -> usize {
+        self.target.saturating_add(self.target / 5)
+    }
+
+    /// Dials nodes if some are missing, and sees to it that more are found.
+    fn look_for_nodes(&mut self, now: u64) {
+        let lacking = self.lacking();
+        let all = self.calls.len().saturating_add(self.dialing);
+        let most = if all < self.target {
+            self.target
+        } else if self.dialing == 0 {
+            // For these there is room if all other places are taken. A few come at a time,
+            // since only then it shows what is still lacking.
+            let most = self.most().saturating_add(EXTRA);
+            most.min(all.saturating_add(FEW))
+        } else {
+            0
+        };
+        if !lacking.is_empty() {
+            self.dial(now, most, &|contact| {
+                lacking.shares(contact.votes, contact.sync)
+            });
+        }
+        self.dial(now, self.target, &|_| true);
+        self.lookup_time = if self.calls.len() < self.target {
+            SOON
+        } else if !lacking.is_empty() {
+            SOME_TIME
+        } else {
+            LATER
+        };
+    }
+
+    /// Dials nodes that suit until there are `most`.
+    fn dial(&mut self, now: u64, most: usize, suits: &impl Fn(&Contact) -> bool) {
         let is_ready = self.status.is_some() && !self.queues.contacts.is_empty();
         let all = self.calls.len().saturating_add(self.dialing);
-        let most = self.queues.contacts.len().saturating_mul(2);
-        let free = most.saturating_sub(self.dialing);
-        let count = self.target.saturating_sub(all).min(free);
+        let free = self.queues.contacts.len().saturating_mul(2);
+        let count = most
+            .saturating_sub(all)
+            .min(free.saturating_sub(self.dialing));
         if !is_ready || count == 0 {
             return;
         }
-        for contact in self.book.to_dial(now, count) {
+        for contact in self.book.to_dial(now, count, suits) {
             self.turn = self.turn.wrapping_add(1);
             let turn = self.turn.checked_rem(self.queues.contacts.len());
             if let Some(dialer) = turn.and_then(|turn| self.queues.contacts.get(turn)) {
                 dialer.put(contact);
                 self.dialing = self.dialing.saturating_add(1);
             }
+        }
+    }
+
+    /// Tells others and the chain if this node's subnets are new.
+    fn change_subnets(&mut self) {
+        let subnets = Subnets {
+            votes: long_lived(&self.s, &self.name, self.epoch),
+            sync: self.needed.sync,
+        };
+        if self.place.change(subnets) {
+            let card = self.place.card(&self.clock, self.epoch);
+            self.finder.change(&card);
+            self.tell(Event::MetaData(self.place.metadata()));
+        }
+    }
+
+    /// Sends a message of this node's own. This also works for topics that it isn't in.
+    fn publish(&mut self, topic: Topic, epoch: u64, data: &[u8], now: u64) {
+        let digest = self.clock.digest(epoch);
+        let name = topic.name(digest);
+        let (packed, id) = pack(&name, data);
+        // A message that has come from elsewhere already is on its way without this.
+        self.gossip.publish(&name, &packed, &id, now);
+        let one = Subnets::of(topic);
+        let mut has_takers = one.is_empty();
+        for call in &self.calls {
+            let joined = call.joined.at(digest);
+            has_takers = has_takers || one.shares(joined.votes, joined.sync);
+        }
+        if !has_takers && self.warned != Some(self.epoch) {
+            self.warned = Some(self.epoch);
+            log("Some votes get lost, as no node here is in their subnet");
         }
     }
 
@@ -494,6 +591,7 @@ impl Network {
             let is_changed = self.clock.digest(epoch) != self.clock.digest(self.epoch);
             self.epoch = epoch;
             self.s = self.clock.rules(now);
+            self.rules = Beacon::new(&self.clock, epoch);
             if is_changed {
                 log(&format!("The rules of {} apply now", self.s.fork.name()));
                 let card = self.place.card(&self.clock, epoch);
@@ -508,6 +606,7 @@ impl Network {
                     }
                 }
             }
+            self.change_subnets();
             self.join_topics(now);
         }
     }
@@ -527,7 +626,11 @@ impl Network {
                 }
                 let subnets = self.s.data_column_sidecar_subnet_count;
                 let digest = self.clock.digest(epoch);
-                for topic in topics(fork >= Fork::Fulu, &self.columns, subnets) {
+                let mut all = topics(fork >= Fork::Fulu, &self.columns, subnets);
+                for topic in self.place.subnets.with(self.needed).topics() {
+                    all.push(topic);
+                }
+                for topic in all {
                     let name = topic.name(digest);
                     if !names.contains(&name) {
                         names.push(name);
@@ -545,13 +648,10 @@ impl Network {
             slots_per_epoch: self.s.slots_per_epoch,
         };
         for name in names {
-            if !self.gossip.is_subscribed(&name) {
-                let config = match Topic::read(&name) {
-                    Some((_, Topic::Block)) => TopicConfig::beacon_block(&clock),
-                    // These have little influence but for messages that break the rules.
-                    _ => TopicConfig::ethereum(&clock, 0.05, 1.0, 20.0),
-                };
-                self.gossip.subscribe(&name, config, now);
+            if !self.gossip.is_subscribed(&name)
+                && let Some((_, topic)) = Topic::read(&name)
+            {
+                self.gossip.subscribe(&name, rating(topic, &clock), now);
             }
         }
     }
@@ -652,14 +752,12 @@ impl Network {
                 }
             }
             News::Ready => {
+                let is_dialed = call.dialed.is_some();
                 let arrived = self.calls.iter().filter(|call| call.has_arrived).count();
-                if arrived > self.target.saturating_add(self.target / 5) {
+                let extra = if is_dialed { EXTRA } else { 0 };
+                if arrived > self.most().saturating_add(extra) {
                     self.say_goodbye(place, goodbye::TOO_MANY_PEERS, 0, now);
-                } else if self
-                    .calls
-                    .get(place)
-                    .is_some_and(|call| call.dialed.is_some())
-                {
+                } else if is_dialed {
                     self.ask_status(place, now);
                 }
             }
@@ -672,7 +770,7 @@ impl Network {
             }
             News::Rpc(rpc) => {
                 if let Some(name) = call.name
-                    && self.gossip.receive(&name, &rpc, &Beacon, now).is_err()
+                    && self.gossip.receive(&name, &rpc, &self.rules, now).is_err()
                 {
                     call.fail("its gossip can't be read");
                     self.blame(place, Fault::Wrong, now);
@@ -840,20 +938,16 @@ impl Network {
         let answer = match &request {
             Request::StatusV1(_) => Answer::StatusV1(old_status(&ours)),
             Request::StatusV2(_) => Answer::StatusV2(ours),
-            // The metadata never changes while the program runs, and after a restart it is
-            // the same.
-            Request::Ping(_) => Answer::Ping(0),
-            Request::MetaDataV2 => Answer::MetaDataV2(MetaDataV2 {
-                seq_number: 0,
-                attnets: Bits::zeros(ATTNETS),
-                syncnets: Bits::zeros(SYNCNETS),
-            }),
-            Request::MetaDataV3 => Answer::MetaDataV3(MetaDataV3 {
-                seq_number: 0,
-                attnets: Bits::zeros(ATTNETS),
-                syncnets: Bits::zeros(SYNCNETS),
-                custody_group_count: self.place.groups,
-            }),
+            Request::Ping(_) => Answer::Ping(self.place.sequence),
+            Request::MetaDataV2 => {
+                let metadata = self.place.answer();
+                Answer::MetaDataV2(MetaDataV2 {
+                    seq_number: metadata.seq_number,
+                    attnets: metadata.attnets,
+                    syncnets: metadata.syncnets,
+                })
+            }
+            Request::MetaDataV3 => Answer::MetaDataV3(self.place.answer()),
             Request::Goodbye(code) => {
                 if let Some(call) = self.calls.get_mut(place) {
                     if let (Some(name), Some(meaning)) = (&call.name, meaning(*code)) {
@@ -1006,7 +1100,11 @@ impl Network {
         if needs_ping {
             call.asked_ping = now;
             let until = now.saturating_add(PATIENCE);
-            call.ask(Purpose::Ping, vec![Request::Ping(0)], until);
+            call.ask(
+                Purpose::Ping,
+                vec![Request::Ping(self.place.sequence)],
+                until,
+            );
         }
         for event in due {
             self.tell(event);
@@ -1034,17 +1132,39 @@ impl Network {
         }
     }
 
+    /// Another node has joined a topic or has left it.
+    fn note_topic(&mut self, name: &PeerId, topic: &[u8], is_in: bool) {
+        let Some((digest, topic)) = Topic::read(topic) else {
+            return;
+        };
+        if Subnets::of(topic).is_empty() || self.clock.fork_of(digest).is_none() {
+            return;
+        }
+        for call in self.calls.iter_mut() {
+            if call.name == Some(*name) && call.has_arrived {
+                call.joined.note(digest, topic, is_in);
+            }
+        }
+    }
+
     /// Passes messages on, to the chain and to other nodes.
     fn pass_gossip(&mut self, now: u64) {
         for event in self.gossip.take_events() {
-            let gossipsub::Event::Message {
-                id,
-                topic,
-                data,
-                from,
-            } = event
-            else {
-                continue;
+            let (id, topic, data, from) = match event {
+                gossipsub::Event::Message {
+                    id,
+                    topic,
+                    data,
+                    from,
+                } => (id, topic, data, from),
+                gossipsub::Event::Subscribed(peer, topic) => {
+                    self.note_topic(&peer, &topic, true);
+                    continue;
+                }
+                gossipsub::Event::Unsubscribed(peer, topic) => {
+                    self.note_topic(&peer, &topic, false);
+                    continue;
+                }
             };
             let known = Topic::read(&topic)
                 .and_then(|(digest, topic)| Some((self.clock.fork_of(digest)?, topic)));

@@ -3,6 +3,7 @@
 
 use crate::api::{Api, Told};
 use crate::clock::{milliseconds, pause, seconds};
+use crate::desk::{Desk, Own};
 use crate::files::parse_block;
 use crate::network::{Event, Order};
 use crate::node::{NO_ROOT, Node, log};
@@ -18,7 +19,10 @@ use kzg::Setup;
 use peers::{Blame, Fault, Flaw, Pool, Ready};
 use reqresp::{Answer, StatusV2};
 use sidecars::{are_columns_proved, is_column_included, is_column_proved, is_column_whole};
-use types::network::{DataColumnSidecar, SignedAggregateAndProof, SignedContributionAndProof};
+use types::network::{
+    DataColumnSidecar, SignedAggregateAndProof, SignedContributionAndProof, SingleAttestation,
+    SyncCommitteeMessage,
+};
 use types::{
     Attestation, AttesterSlashing, Fork, ProposerSlashing, Root, SignedBeaconBlock,
     SignedBlsToExecutionChange, SignedVoluntaryExit, Spec, Ssz, encode,
@@ -63,6 +67,7 @@ pub struct Chain<'a> {
     front: Option<Front>,
     pool: Pool,
     seen: Seen,
+    desk: Desk,
     setup: Setup,
     /// The columns that this node keeps.
     columns: Vec<u64>,
@@ -83,7 +88,7 @@ pub struct Chain<'a> {
 fn verdict(result: &Result<(), Refusal>) -> Verdict {
     match result {
         Ok(()) => Verdict::Accept,
-        Err(Refusal::Ignore(_)) => Verdict::Ignore,
+        Err(Refusal::Ignore(_) | Refusal::Known(_)) => Verdict::Ignore,
         Err(Refusal::Reject(_)) => Verdict::Reject,
     }
 }
@@ -120,6 +125,7 @@ impl<'a> Chain<'a> {
             front,
             pool,
             seen: Seen::new(),
+            desk: Desk::new(),
             setup,
             columns,
             earliest,
@@ -144,6 +150,7 @@ impl<'a> Chain<'a> {
             self.add_ready()?;
             self.ask(now);
             self.show();
+            self.serve_validators();
             for (peer, blame) in self.pool.take_blames() {
                 let fault = match blame {
                     Blame::Withheld => Fault::Useless,
@@ -160,6 +167,7 @@ impl<'a> Chain<'a> {
 
     /// Answers the Beacon API's clients, and tells them what is new.
     fn show(&mut self) {
+        let is_syncing = !self.follows || self.pool.is_far_behind(self.node.newest_slot());
         let Some(front) = &mut self.front else {
             return;
         };
@@ -169,14 +177,44 @@ impl<'a> Chain<'a> {
         for event in front.told.news(&self.node) {
             front.server.publish(&event);
         }
-        let api = Api {
-            node: &self.node,
+        let mut api = Api {
+            node: &mut self.node,
+            seen: &mut self.seen,
+            desk: &mut self.desk,
+            votes: &mut self.votes,
+            orders: &self.orders,
+            setup: &self.setup,
+            columns: &self.columns,
             config: &front.config,
             identity: &front.identity,
             peers: &front.peers,
-            is_syncing: !self.follows || self.pool.is_far_behind(self.node.newest_slot()),
+            is_syncing,
         };
-        front.server.round(&api, &|| api.metrics(), seconds());
+        front
+            .server
+            .round(&mut api, &|api: &Api| api.metrics(), seconds());
+    }
+
+    /// Does what the validators here need besides answers.
+    fn serve_validators(&mut self) {
+        for own in std::mem::take(&mut self.desk.blocks) {
+            let Own { block, columns } = own;
+            let root = block.place.root;
+            let s = self.node.spec_at(block.place.slot);
+            let needs = self.needs(&s, &block.signed);
+            self.pool.take_block(None, 0, block, needs, milliseconds());
+            for (column, ssz) in columns {
+                self.pool.take_column(&root, column, ssz);
+            }
+        }
+        if self.follows {
+            self.desk.prepare(&mut self.node);
+        }
+        let store = &self.node.store;
+        let (slot, epoch) = (store.current_slot(), store.current_epoch());
+        if let Some((votes, sync)) = self.desk.new_subnets(slot, epoch) {
+            self.orders.put(Order::Subnets { votes, sync });
+        }
     }
 
     fn publish(&mut self, event: &beacon_api::Event) {
@@ -207,6 +245,11 @@ impl<'a> Chain<'a> {
             Event::Record(text) => {
                 if let Some(front) = &mut self.front {
                     front.identity.enr = text;
+                }
+            }
+            Event::MetaData(metadata) => {
+                if let Some(front) = &mut self.front {
+                    front.identity.metadata = metadata;
                 }
             }
             Event::Met(number, peer) => {
@@ -290,7 +333,7 @@ impl<'a> Chain<'a> {
                 let result = Gate::new(&mut self.node.store, &mut self.seen, now)
                     .column(&sidecar, subnet, setup);
                 let root = sidecar.signed_block_header.message.root(&s);
-                if matches!(result, Err(Refusal::Ignore(_)))
+                if matches!(result, Err(Refusal::Ignore(_) | Refusal::Known(_)))
                     && self.pool.needs_column(&root, sidecar.index)
                     && is_column_right(&s, &sidecar)
                     && is_column_proved(setup, &sidecar, &sidecar.kzg_commitments)
@@ -308,6 +351,9 @@ impl<'a> Chain<'a> {
             Topic::Aggregate => {
                 let signed: SignedAggregateAndProof = read(&s, &data)?;
                 self.gate().aggregate(&signed)?;
+                let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
+                self.desk
+                    .keep_aggregate(&mut gate, &signed.message.aggregate);
                 if self.votes.len() < MOST_VOTES {
                     self.votes.push(signed.message.aggregate);
                 }
@@ -318,25 +364,59 @@ impl<'a> Chain<'a> {
                 self.gate().attester_slashing(&slashing)?;
                 // What can't count here is still good for others.
                 let _ = self.node.store.on_attester_slashing(&slashing);
+                self.desk.pools.operations.add_attester_slashing(&slashing);
                 Ok(())
             }
             Topic::ProposerSlashing => {
                 let slashing: ProposerSlashing = read(&s, &data)?;
-                self.gate().proposer_slashing(&slashing)
+                self.gate().proposer_slashing(&slashing)?;
+                self.desk.pools.operations.add_proposer_slashing(&slashing);
+                Ok(())
             }
             Topic::Exit => {
                 let exit: SignedVoluntaryExit = read(&s, &data)?;
-                self.gate().voluntary_exit(&exit)
+                self.gate().voluntary_exit(&exit)?;
+                self.desk.pools.operations.add_exit(&exit);
+                Ok(())
             }
             Topic::CredentialsChange => {
                 let change: SignedBlsToExecutionChange = read(&s, &data)?;
-                self.gate().credentials_change(&change)
+                self.gate().credentials_change(&change)?;
+                self.desk.pools.operations.add_credentials_change(&change);
+                Ok(())
             }
             Topic::Contribution => {
                 let signed: SignedContributionAndProof = read(&s, &data)?;
-                self.gate().contribution(&signed)
+                self.gate().contribution(&signed)?;
+                self.desk
+                    .keep_contribution(&s, &signed.message.contribution);
+                Ok(())
+            }
+            Topic::Vote(subnet) => self.judge_vote(&s, subnet, &data),
+            Topic::SyncMessage(subnet) => {
+                let message: SyncCommitteeMessage = read(&s, &data)?;
+                self.gate().sync_message(&message, subnet)?;
+                let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
+                self.desk.keep_sync(&mut gate, &message, subnet);
+                Ok(())
             }
         }
+    }
+
+    /// The vote of one validator. Until Deneb, it looks like one of many.
+    fn judge_vote(&mut self, s: &Spec, subnet: u64, data: &[u8]) -> Result<(), Refusal> {
+        if s.has(Fork::Electra) {
+            let vote: SingleAttestation = read(s, data)?;
+            self.gate().single_attestation(&vote, subnet)?;
+            let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
+            self.desk.keep_vote(&mut gate, &vote);
+        } else {
+            let vote: Attestation = read(s, data)?;
+            self.gate().attestation(&vote, subnet)?;
+            let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
+            self.desk.keep_aggregate(&mut gate, &vote);
+        }
+        Ok(())
     }
 
     fn judge_block(&mut self, fork: Fork, from: u64, ssz: Vec<u8>) -> Result<(), Refusal> {
@@ -349,7 +429,7 @@ impl<'a> Chain<'a> {
         let result = self.gate().block(&signed);
         let is_of_use = match result {
             Ok(()) => true,
-            Err(Refusal::Reject(_)) => false,
+            Err(Refusal::Reject(_) | Refusal::Known(_)) => false,
             // Its parent may still come. The signature shows that a validator made it.
             Err(Refusal::Ignore(_)) => {
                 let store = &self.node.store;
@@ -496,6 +576,7 @@ impl<'a> Chain<'a> {
         if self.node.spec_at(slot).has(Fork::Gloas) {
             return Err("the fork Gloas has begun, which this node can't follow yet".to_string());
         }
+        self.desk.on_slot(&self.node.spec_at(slot), slot);
         let votes = std::mem::take(&mut self.votes);
         for vote in votes {
             if vote.data.slot >= slot {
@@ -511,6 +592,7 @@ impl<'a> Chain<'a> {
             let epoch = self.node.store.current_epoch().saturating_sub(1);
             let start = epoch.saturating_mul(per_epoch);
             self.seen.prune(start.min(self.final_slot()), per_epoch);
+            self.desk.on_finalized(&mut self.node);
             let lack = match self.pool.oldest() {
                 Some((oldest, count)) => format!(", that of slot {oldest} for {count} columns"),
                 None => String::new(),

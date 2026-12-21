@@ -3,17 +3,24 @@
 use crate::answers::answer;
 use crate::events::{Event, Topics};
 use crate::node::Node;
-use crate::request::{MOST_REQUEST, Parsed, head_end, parse_from, parse_request};
+use crate::request::{Head, Request, find_head, parse_head};
 use crate::response::Response;
+use crate::validating::Validating;
 
 /// How many bytes of events may wait for a client that reads slowly. Then it is
 /// cut off, since others must not wait for it, nor may memory fill up.
 const MOST_WAITING: usize = 4 << 20;
 
+/// What a client is told that waits before it sends a body.
+const GO_ON: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+
 /// The state of a connection. It answers one request after another, and reads
 /// the next one only after the answer is sent.
 pub struct Connection {
+    /// What came and isn't used yet. Once a head is read, this starts with its body.
     input: Vec<u8>,
+    /// The request whose body is still coming, so that its head is read only once.
+    started: Option<Head>,
     /// Where to go on looking for the end of the headers.
     searched: usize,
     head: Vec<u8>,
@@ -29,6 +36,7 @@ impl Connection {
     pub fn new() -> Connection {
         Connection {
             input: Vec::new(),
+            started: None,
             searched: 0,
             head: Vec::new(),
             body: Vec::new(),
@@ -53,48 +61,76 @@ impl Connection {
     }
 
     /// Answers the next request, if all of it is there and the one before is done.
-    pub fn serve<N: Node>(&mut self, node: &N) {
+    pub fn serve<N: Node + Validating>(&mut self, node: &mut N) {
         if !self.wants_input() || self.topics.is_some() {
             return;
         }
-        let parsed = match head_end(&self.input, self.searched) {
-            Some(end) => {
-                self.searched = end;
-                parse_from(&self.input, end)
-            }
-            None => {
-                // The end may have come in part.
-                self.searched = self.input.len().saturating_sub(3);
-                if self.input.len() > MOST_REQUEST {
-                    parse_request(&self.input)
-                } else {
-                    Parsed::More
-                }
-            }
-        };
-        match parsed {
-            Parsed::More => {}
-            Parsed::Bad(status, reason) => {
-                self.input = Vec::new();
-                self.reply(Response::error(status, reason), false, false);
-            }
-            Parsed::Done { request, used } => {
-                self.input = self.input.get(used..).unwrap_or(&[]).to_vec();
-                self.searched = 0;
-                let answer = answer(node, &request);
-                let is_only_head = request.method == "HEAD";
-                let has_events = answer.topics.is_some() && !is_only_head;
-                let keeps_alive = request.keeps_alive
-                    && answer.topics.is_none()
-                    && !answer.response.has_no_length();
-                self.reply(answer.response, keeps_alive, is_only_head);
-                if has_events {
-                    self.topics = answer.topics;
-                    self.is_closing = false;
-                    self.keep_alive();
-                }
+        if let Some(request) = self.next_request() {
+            let answer = answer(node, &request);
+            let is_only_head = request.method == "HEAD";
+            let has_events = answer.topics.is_some() && !is_only_head;
+            let keeps_alive =
+                request.keeps_alive && answer.topics.is_none() && !answer.response.has_no_length();
+            self.reply(answer.response, keeps_alive, is_only_head);
+            if has_events {
+                self.topics = answer.topics;
+                self.is_closing = false;
+                self.keep_alive();
             }
         }
+    }
+
+    /// Takes the next request out of the input, if all of it is there. If it can't be read,
+    /// this answers that, and nothing after it counts.
+    fn next_request(&mut self) -> Option<Request> {
+        if self.started.is_none() {
+            let end = match find_head(&self.input, self.searched) {
+                Ok(Some(end)) => end,
+                Ok(None) => {
+                    // The end may have come in part.
+                    self.searched = self.input.len().saturating_sub(3);
+                    return None;
+                }
+                Err((status, reason)) => {
+                    self.refuse(status, reason);
+                    return None;
+                }
+            };
+            let head = match parse_head(&self.input, end) {
+                Ok(head) => head,
+                Err((status, reason)) => {
+                    self.refuse(status, reason);
+                    return None;
+                }
+            };
+            // Only a little of the body can be here, so this copies little.
+            self.input = self
+                .input
+                .get(end.saturating_add(4)..)
+                .unwrap_or(&[])
+                .to_vec();
+            self.searched = 0;
+            if head.waits && self.input.is_empty() && head.length > 0 {
+                self.head = GO_ON.to_vec();
+                self.sent = 0;
+            }
+            self.started = Some(head);
+        }
+        let length = self.started.as_ref()?.length;
+        if self.input.len() < length {
+            return None;
+        }
+        let mut request = self.started.take()?.request;
+        // The body is as good as all of the input, so it isn't copied.
+        let rest = self.input.get(length..).unwrap_or(&[]).to_vec();
+        self.input.truncate(length);
+        request.body = std::mem::replace(&mut self.input, rest);
+        Some(request)
+    }
+
+    fn refuse(&mut self, status: u16, reason: &str) {
+        self.input = Vec::new();
+        self.reply(Response::error(status, reason), false, false);
     }
 
     fn reply(&mut self, response: Response, keeps_alive: bool, is_only_head: bool) {

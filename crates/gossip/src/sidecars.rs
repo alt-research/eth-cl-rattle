@@ -1,6 +1,6 @@
 // Blobs, columns of cells, and parts of columns.
 
-use crate::gate::{Gate, Refusal, Verdict, or_ignore, or_reject};
+use crate::gate::{Gate, Refusal, Verdict, or_ignore, or_known, or_reject};
 use kzg::Setup;
 use sidecars::{
     is_blob_included, is_blob_proved, is_column_included, is_column_proved, is_column_whole,
@@ -18,7 +18,7 @@ impl<'a> Gate<'a> {
     pub fn blob(&mut self, sidecar: &BlobSidecar, subnet: u64, setup: &Setup) -> Verdict {
         let header = &sidecar.signed_block_header.message;
         let key = (header.slot, header.proposer_index, sidecar.index);
-        or_ignore(!self.seen.blobs.contains(&key), "a blob is known already")?;
+        or_known(!self.seen.blobs.contains(&key), "a blob is known already")?;
         let epoch = self.store.epoch_of(header.slot);
         let s = self.store.s.at(self.store.s.fork_at(epoch));
         or_reject(
@@ -70,7 +70,7 @@ impl<'a> Gate<'a> {
             .at(self.store.s.fork_at(self.store.epoch_of(slot)));
         if s.has(Fork::Gloas) {
             let key = (sidecar.slot, sidecar.beacon_block_root, sidecar.index);
-            or_ignore(
+            or_known(
                 !self.seen.block_columns.contains(&key),
                 "a column is known already",
             )?;
@@ -89,7 +89,7 @@ impl<'a> Gate<'a> {
         }
         let proposer = sidecar.signed_block_header.message.proposer_index;
         let key = (slot, proposer, sidecar.index);
-        or_ignore(
+        or_known(
             !self.seen.columns.contains(&key),
             "a column is known already",
         )?;

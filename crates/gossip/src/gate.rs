@@ -8,8 +8,10 @@ use types::{Root, Signature, Ssz};
 /// Why a message isn't passed on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Refusal {
-    /// It can be right, but it's too early, too late or known already.
+    /// It can be right, but it's too early or too late.
     Ignore(&'static str),
+    /// The same or as much has come before. It's ignored, too, but nothing is wrong with it.
+    Known(&'static str),
     /// No honest node sends it.
     Reject(&'static str),
 }
@@ -21,6 +23,14 @@ pub(crate) fn or_ignore(holds: bool, reason: &'static str) -> Verdict {
         Ok(())
     } else {
         Err(Refusal::Ignore(reason))
+    }
+}
+
+pub(crate) fn or_known(is_new: bool, reason: &'static str) -> Verdict {
+    if is_new {
+        Ok(())
+    } else {
+        Err(Refusal::Known(reason))
     }
 }
 
@@ -78,7 +88,7 @@ impl<'a> Gate<'a> {
     }
 
     /// Looks at the state after the head.
-    pub(crate) fn at_head<T>(&mut self, look: impl FnOnce(&mut Step) -> Verdict<T>) -> Verdict<T> {
+    pub fn at_head<T>(&mut self, look: impl FnOnce(&mut Step) -> Verdict<T>) -> Verdict<T> {
         let head = self.head()?;
         should(self.store.at_block(head.place, look))?
     }

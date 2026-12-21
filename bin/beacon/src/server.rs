@@ -1,6 +1,6 @@
 // The sockets of the Beacon API and of the metrics. Nothing here waits for a client.
 
-use beacon_api::{Connection, Event, Node};
+use beacon_api::{Connection, Event, Node, Validating};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 
@@ -9,6 +9,9 @@ const MOST_CLIENTS: usize = 64;
 /// How many seconds a client may take for a request, or to read the next part of an
 /// answer.
 const MOST_SECONDS: u64 = 30;
+/// How many full buffers are read from a client at once, so that a large block doesn't wait
+/// for the chain between its parts, and other clients still get their turn.
+const MOST_READS: usize = 64;
 /// How long a client may take to close, too, once all is said.
 const LAST_SECONDS: u64 = 2;
 /// Clients that get events get at least a comment after so many seconds.
@@ -89,7 +92,12 @@ impl Server {
     }
 
     /// Does what can be done without waiting. `metrics` makes the text of the metrics.
-    pub fn round<N: Node>(&mut self, node: &N, metrics: &impl Fn() -> String, now: u64) {
+    pub fn round<N: Node + Validating>(
+        &mut self,
+        node: &mut N,
+        metrics: &impl Fn(&N) -> String,
+        now: u64,
+    ) {
         if self.clients.len() < MOST_CLIENTS {
             if let Some(stream) = accept(self.api.as_ref()) {
                 self.add(stream, Talk::Api(Connection::new()), now);
@@ -145,12 +153,12 @@ impl Talk {
         }
     }
 
-    fn serve<N: Node>(&mut self, node: &N, metrics: &impl Fn() -> String) {
+    fn serve<N: Node + Validating>(&mut self, node: &mut N, metrics: &impl Fn(&N) -> String) {
         match self {
             Talk::Api(connection) => connection.serve(node),
             Talk::Metrics(input, output, _) => {
                 if output.is_empty()
-                    && let Some(answer) = answer(input, metrics)
+                    && let Some(answer) = answer(input, &|| metrics(node))
                 {
                     *output = answer;
                 }
@@ -188,22 +196,33 @@ impl Talk {
 }
 
 impl Client {
-    fn round<N: Node>(
+    fn round<N: Node + Validating>(
         &mut self,
-        node: &N,
-        metrics: &impl Fn() -> String,
+        node: &mut N,
+        metrics: &impl Fn(&N) -> String,
         now: u64,
         buffer: &mut [u8],
     ) {
-        if self.is_shut || self.talk.wants_input() {
+        for _ in 0..MOST_READS {
+            if !self.is_shut && !self.talk.wants_input() {
+                break;
+            }
             match self.stream.read(buffer) {
                 Ok(0) => {
                     self.is_gone = true;
                     return;
                 }
                 // After the last answer, this drops what still comes.
-                Ok(count) => self.talk.receive(buffer.get(..count).unwrap_or(&[])),
-                Err(error) => self.is_gone |= !is_only_early(error.kind()),
+                Ok(count) => {
+                    self.talk.receive(buffer.get(..count).unwrap_or(&[]));
+                    if count < buffer.len() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    self.is_gone |= !is_only_early(error.kind());
+                    break;
+                }
             }
         }
         self.talk.serve(node, metrics);

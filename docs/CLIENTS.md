@@ -82,6 +82,10 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Answering `status/2` and `metadata/3` before Fulu as well, since Nimbus asks for no others | Lighthouse |
 | Asking for the number of custody groups as soon as Fulu is scheduled | Lighthouse |
 | Moving to the new topics before a fork, and leaving the old ones two epochs after | All clients |
+| Two subnets of votes that the node's name decides, and others every 256 epochs | The consensus specs, Prysm, Lodestar. Lighthouse always keeps the same two |
+| At least three nodes in each subnet that is needed, and room for a few more if some lack them | Lighthouse, Prysm |
+| All subnets of votes together with the weight 1 for the scores of nodes, and those of the sync committee with 0.4 | Lighthouse, Teku and Prysm, and Prysm for the second |
+| Sending its own messages to all nodes in a topic, not just to some | Nimbus, Lodestar, and Teku for small ones |
 | A code of its own for blocks from before what a node has | The consensus specs, Teku |
 
 The parts of a node have such tables of their own:

@@ -257,3 +257,20 @@ fn killed_at_any_time() {
     assert!(rounds >= 50 && last > rounds);
     fs::remove_dir_all(&path).unwrap();
 }
+
+#[test]
+fn an_option_can_be_joined_with_its_value() {
+    let parted = |text: &str| crate::commands::parted(text.to_string());
+    let name = "--beacon-nodes".to_string();
+    let value = "http://a:1/?b=c".to_string();
+    assert_eq!(
+        parted("--beacon-nodes=http://a:1/?b=c"),
+        (name.clone(), Some(value))
+    );
+    assert_eq!(
+        parted("--beacon-nodes="),
+        (name.clone(), Some(String::new()))
+    );
+    assert_eq!(parted("--beacon-nodes"), (name, None));
+    assert_eq!(parted("a=b.json"), ("a=b.json".to_string(), None));
+}

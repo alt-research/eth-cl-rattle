@@ -4,6 +4,7 @@ mod api;
 mod chain;
 mod commands;
 mod connection;
+mod desk;
 mod execution;
 mod files;
 mod follow;
@@ -14,6 +15,10 @@ mod queue;
 mod serve;
 mod server;
 mod source;
+mod validating;
+
+#[cfg(test)]
+mod tests;
 
 /// The time. `never_panics.rt` has this with calls that Rust's library doesn't
 /// have.

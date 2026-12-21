@@ -9,7 +9,7 @@ use crate::execution::{Engine, word};
 use crate::files::{parse_block, parse_state, read};
 use crate::source::Source;
 use database::Database;
-use engine::{PayloadStatus, Status};
+use engine::{BuiltPayload, PayloadAttributes, PayloadId, PayloadStatus, Status};
 use follow::{Block, Genesis, check_checkpoint, genesis_block, last_block};
 use fork_choice::{Execution, Store, Verdict};
 use json::to_hex;
@@ -491,6 +491,30 @@ impl Node<'_> {
         match place.and_then(|place| self.store.entries.get(place)) {
             Some(entry) => entry.block_hash,
             None => NO_ROOT,
+        }
+    }
+
+    /// Has the execution client build a payload on one that is the head's. `None` if it
+    /// doesn't.
+    pub fn order_payload(
+        &mut self,
+        s: &Spec,
+        parent: &Root,
+        attributes: &PayloadAttributes,
+    ) -> Result<Option<PayloadId>, String> {
+        let safe = self.payload_of(&self.store.justified.root);
+        let finalized = self.payload_of(&self.store.finalized.root);
+        let Some(engine) = &mut self.payloads.engine else {
+            return Err("there is no execution client".to_string());
+        };
+        let answer = engine.order_payload(s, &[*parent, safe, finalized], attributes)?;
+        Ok(answer.payload_id)
+    }
+
+    pub fn fetch_payload(&mut self, s: &Spec, id: &PayloadId) -> Result<BuiltPayload, String> {
+        match &mut self.payloads.engine {
+            Some(engine) => engine.fetch_payload(s, id),
+            None => Err("there is no execution client".to_string()),
         }
     }
 

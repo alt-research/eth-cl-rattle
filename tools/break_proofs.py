@@ -303,6 +303,33 @@ FAULTS = [
         ("for _ in 0..doublings {\n            pause = pause.saturating_mul(2);\n        }",
          "while pause < 25 << doublings {\n            pause = pause.saturating_mul(1);\n        }")]),
     ("engine", "built.rs", "an overflow", [("count.checked_mul(per_blob)", "Some(count * per_blob)")]),
+    ("beacon_api", "request.rs", "an overflow", [
+        ("let used = start.saturating_add(length);", "let used = start + length;")]),
+    ("beacon_api", "contents.rs", "a slice past the end", [
+        ("        12 => bytes.get(12..)?,", "        12 => &bytes[12..],")]),
+    ("beacon_api", "reading.rs", "an overflow", [
+        ("let part = *byte as u32 * 10 + (carry & 255);", "let part = *byte as u32 * 10 + carry;")]),
+    ("beacon_api", "registry.rs", "a loop without an end", [
+        ("    for _ in 0..=64 {", "    while !rest.is_empty() {"),
+        ("rest = if key < middle { low } else { high };", "rest = if key < middle { rest } else { high };")]),
+    ("beacon_api", "registry.rs", "a division by zero", [
+        ("state.slot.checked_div(s.slots_per_epoch).unwrap_or(0)", "state.slot / s.slots_per_epoch")]),
+    ("beacon", "desk.rs", "a division by zero", [
+        ("position.checked_div(size).unwrap_or(0) as usize", "(position / size) as usize")]),
+    ("beacon", "desk.rs", "a shift by too much", [
+        ("1u64.wrapping_shl(*subnet as u32)", "1u64 << (*subnet + 1)")]),
+    ("beacon", "desk.rs", "an overflow", [
+        ("slot.saturating_mul(node.settings.spec.slot_duration_ms)", "(slot * node.settings.spec.slot_duration_ms)")]),
+    ("beacon", "validating.rs", "an overflow", [
+        ("remainder(before.saturating_add(committee), subnets)", "remainder(before + committee, subnets)")]),
+    ("beacon", "validating.rs", "an index past the end", [
+        ("flags.get(*index as usize).is_some_and(|flags| *flags != 0)", "*flags.get(*index as usize).unwrap() != 0")]),
+    ("beacon", "network/subnets.rs", "a shift by too much", [
+        ("Topic::Vote(subnet) if subnet < 64 =>", "Topic::Vote(subnet) if subnet <= 64 =>")]),
+    ("beacon", "network/subnets.rs", "an index past the end", [
+        ("name.get((place / 8) as usize).copied().unwrap_or(0)", "name[place as usize]")]),
+    ("beacon", "network/place.rs", "an overflow", [
+        ("self.sequence.saturating_add(1)", "self.sequence + 1")]),
 ]
 
 HARMLESS = [

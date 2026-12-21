@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# adbbc6aa5e14d02b8c866fddddf2fa5f1e1d29d85949c795d9b5b537ea00ee8d
+# 110d00dc12b8fa28195941c3b5f672166cd31908df8f9f17758c09c5a6a05c9d
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# 93cad4675d5e7f7834c0aa94ae55dda9265cfedf9b81962c5106ccb159943586
-# 370538d2b442e76464fca8f5461295923b7d67b11db50cb0ca9542cfa15a8626
+# e9a1a4e02bd3f3b127fba814c04aca1c4b921560874998307b2ac6a8072199df
+# cc235a5c9997bf5e5bdd6f62a9ada623e124c7ce64b8dd1d64bd478843a705ef
 # 3f16e3259d06a6ef5b46a7f3ef5a85fdd81df7b4526db7e86d9ce1a2e9c9219c
 ```
 
@@ -140,7 +140,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 150 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 163 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Five more changes look alike but do no harm, since another check
@@ -148,12 +148,12 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 150 | 150 | 0 |
+| Faults | 163 | 163 | 0 |
 | Harmless | 5 | 0 | 5 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 155 changes: 150 refused, 5 accepted, 0 not as expected
+# 168 changes: 163 refused, 5 accepted, 0 not as expected
 ```
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -510,7 +510,7 @@ passed. The node and Lodestar, on opposite sides, had left each other for unansw
 weren't connected again when the test ended. A node left like that is now dialed again after 10
 minutes and not after two hours. That change came after the run.
 
-What wasn't tried: validators on this node, since it can't serve them.
+These runs had no validators on this node. [Others](#on-our-own-node) did.
 
 ## Validators
 
@@ -520,10 +520,53 @@ their votes, sync messages and blocks came into the chain. It was killed 74 time
 `kill -9`, and lost its nodes for a while. Nothing slashable was signed.
 [Its README](../bin/validator/README.md#what-is-tested) has the numbers, and what went wrong.
 
+### On our own node
+
+On December 21, 2026, three of `beacon node` served 32 validators each, beside nightly builds of
+five other clients with as many, as [NETWORKS.md](NETWORKS.md#with-validators) describes. The
+validator clients were our own, Lighthouse's and Teku's. The network used the minimal preset, and
+Fulu from the start. In percent of the due votes (right source and target) and sync messages, and
+in blocks:
+
+| Validators | Epochs 2 to 6 | 7 and 8, the first node killed | 9 | 10, the second without its execution client | 11 to 13 |
+|---|---|---|---|---|---|
+| Ours, on our node | 100, 100; 5 of 5 | **25, 30; 0 of 4** | 100, 100; 1 of 1 | 100, 100; 3 of 3 | 100, 100; 2 of 2 |
+| Lighthouse's, on our node | 100, 100; 2 of 2 | 100, 100; 1 of 1 | 100, 100; 2 of 2 | **34, 25; 0 of 0** | 100, 100; 0 of 0 |
+| Teku's, on our node | 100, 100; 2 of 2 | 100, 100; 2 of 2 | 100, 100; 1 of 1 | 100, 100; 1 of 1 | 100, 100; 6 of 6 |
+| The five other clients | 100, 100; 31 of 31 | 100, 100; 9 of 9 | 100, 100; 4 of 4 | 100, 100; 4 of 4 | 100, 100; 16 of 16 |
+
+- **Votes for the right head** were at 100 percent too, except in the epochs with a loss. In epochs
+  7 and 8, they were at 70 to 81 percent for all nodes that ran.
+- **Killed:** the node was off for a minute, which is ten slots. Three of the four blocks were due
+  in that time. The fourth was due as the node came back, and nobody had told it yet who gets the
+  fees. Our validator client now says that before it asks for a block.
+- **Without an execution client** for 30 seconds, the node answered nothing at all, as its one
+  thread waited.
+- **Slashings:** a [script](../tools/check_validators.py) that listened to the nodes heard nothing
+  slashable. No validator was slashed, and the chain went on
+  becoming final.
+
+**Forks:** the same nodes also went from Electra to Fulu at epoch 1, and allowed more blobs at epochs 3
+and 5. From epoch 1 to 7, the validators on this node had 100 percent of all votes and sync
+messages in the chain and missed no block, as had those of the other clients.
+
+The first run of that network found two mistakes, which are fixed and have tests now. Both
+mattered only until a new chain had its first block:
+
+- Votes named the genesis block as justified, where the rules want zeros. No block could take them.
+- The execution client was asked to build on a payload with the hash zero, and built none.
+
+After that, only votes of slot 0 were missing through this node: six that Teku's validator client
+never sent, and two of Lighthouse's. Lighthouse's own node lacked three of that slot. Nimbus's
+validators only began in epoch 1.
+
+The machine was shared. Not tried: a public network, the mainnet preset with validators on this
+node, and more than 32 validators for each node.
+
 ## The parts of a node
 
-`beacon` uses the database, the requests and the Beacon API, as [above](#as-a-node-of-a-network),
-and `validator` uses the keystores. No program uses `crates/pools` and `crates/produce` yet. Each
+`beacon` uses the database, the requests, the Beacon API, as [above](#as-a-node-of-a-network),
+`crates/pools` and `crates/produce`, and `validator` uses the keystores. Each
 has a README with the commands and the details.
 
 - **[`crates/store`](../crates/store/README.md), the database.** Its tests have a disk that

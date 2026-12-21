@@ -12,7 +12,7 @@ use types::{
 impl<'a> Gate<'a> {
     /// Looks at the state after a block, moved on to a later slot. Keeps the
     /// last such state, since more messages about the slot will come.
-    pub(crate) fn at_later_slot<T>(
+    pub fn at_later_slot<T>(
         &mut self,
         place: usize,
         slot: u64,
@@ -42,7 +42,7 @@ impl<'a> Gate<'a> {
 
     /// Looks at a state that knows the committees of an epoch that is now or was
     /// not long ago. The head's does, unless blocks have been missing.
-    pub(crate) fn at_duties<T>(
+    pub fn at_duties<T>(
         &mut self,
         epoch: u64,
         look: impl FnOnce(&mut Step) -> Verdict<T>,
