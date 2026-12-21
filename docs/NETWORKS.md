@@ -140,13 +140,14 @@ On December 20, 2026, with the program that [TESTS.md](TESTS.md) names:
 | Sepolia | 2,089 | 423 | – | Gloas | All |
 | `hegota-devnet-0`, from genesis | 4,200 | 2,992 | – | Gloas, and Heze as in beta.6 from slot 640 on | All |
 | `hegota-devnet-0`, later | 4,212 | 94 | – | Heze as in beta.6 | All |
+| `hegota-devnet-0`, December 21, from slot 48,096 | 4,212 | 75 | – | Heze as in beta.6 | All |
 | `devnet/gloas.yaml` | 768 | 498 | 1 | Fulu, and Gloas from slot 32 on | All |
 | The same, an earlier run with other playbooks | 768 | 1,361 | 0 | Fulu, and Gloas from slot 32 on | All |
 | `devnet/minimal.yaml` | 768 | 415 | 7 | Fulu, and Gloas from slot 32 on | All |
 | The same, an earlier run with other playbooks | 768 | 566 | 225 | Fulu, and Gloas from slot 32 on | All |
 | `devnet/splits.yaml` | 512 | 268 | 48 | Fulu, and Gloas from slot 16 on | All |
 
-The two lines of `hegota-devnet-0` are from a build by Cargo, with the patch above.
+The three lines of `hegota-devnet-0` are from a build by Cargo, with the patch above.
 
 A block is lost if the last block that was seen doesn't build on it. Two or three nodes of
 each private network were followed, and afterwards all their blocks were applied once more,
