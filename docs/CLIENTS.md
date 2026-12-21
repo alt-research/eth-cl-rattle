@@ -49,6 +49,12 @@ best on plain functions and loops.
 | Keeping only the newest messages for slashing protection | EIP-3076's minimal strategy | [slashing_protection](../crates/slashing_protection/src) |
 | Running the official vectors as the main test | All clients | [tests/conformance](../tests/conformance) |
 
+The parts of a node have such tables of their own:
+[the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),
+[requests between nodes](../crates/reqresp/README.md) and
+[keys and duties](../crates/keystore/README.md). The options for an execution client have
+the names that [ethlambda](https://github.com/lambdaclass/ethlambda) gives them.
+
 ## The EIPs and tests that they use
 
 The sources of the clients name these EIPs most often: 7732, 7251, 3076, 7688, 2335, 6110,

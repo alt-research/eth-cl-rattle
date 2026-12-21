@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 24fd639cedecdecc735fb06c14ecd6cc67759d092a0110a343139893e0c94b4d
+# 5c88af3904b994962cc3dc3fea95c5c1a25415ac7471838e09964d2909e19641
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# f8387e8b09568c962692db9b7277d378a6fa5f011f1b64642f82c30065228042
-# 91e194a78cbc215010092b485d37a09c74a21d1fb770a415c0046fbc2f982142
+# 07828a5f7065f387d5926b350e7662ebbbc67130a34e19902cfe54020903e619
+# f510cbf5d6dcdfcb1c10289b90c4c3bb02c78f5430578d4db904597435a99e2a
 # 2f6d2f9ea4ee3c36569e7d6289ff4450ed804574d82fc9ac97930bb6f2a8aee4
 ```
 
@@ -140,23 +140,23 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 85 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 105 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so has `beacon`. The build has to refuse
-each, and to name the place. Two more changes look alike but do no harm, since another check
+each, and to name the place. Three more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 85 | 85 | 0 |
-| Harmless | 2 | 0 | 2 |
+| Faults | 105 | 105 | 0 |
+| Harmless | 3 | 0 | 3 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 87 changes: 85 refused, 2 accepted, 0 not as expected
+# 108 changes: 105 refused, 3 accepted, 0 not as expected
 ```
 
-The two harmless ones were on the list of faults at first, until the proofs accepted them.
+Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
 ## Fuzzing
 
@@ -310,6 +310,30 @@ and 46 of them are kept with the code:
 tools/engine_fixtures.py fixtures/blockchain_tests_engine > payloads.jsonl
 ENGINE_FIXTURES=$PWD/payloads.jsonl cargo test --release -p engine all_calls -- --nocapture
 ```
+
+## The parts of a node
+
+No program in `bin/` uses these crates yet. Each has a README with the commands and the
+details.
+
+- **[`crates/store`](../crates/store/README.md), the database.** Its tests have a disk that
+  loses power before, during and after each step, and loses, zeroes or cuts what wasn't
+  synced. After each of 38,302 such crashes, and 1,995 more in runs that go on after each,
+  the last pointers were there with all that they need. `store_check`, built with proofs,
+  also wrote the saved chains of four networks and was killed 322 times at random moments,
+  with nothing lost. These kills stop the program, and not the machine.
+- **[`crates/beacon_api`](../crates/beacon_api/README.md).** The JSON of 43,392 official
+  `ssz_static` values, of all forks and both presets, is as it should be. On a Kurtosis
+  network, 1,167 answers matched those of Lighthouse v8.4.0-rc.2, apart from the differences
+  that its README lists. 262 answers fit the schemas of beacon-APIs v5.0.0.
+- **[`crates/reqresp`](../crates/reqresp/README.md), requests between nodes**, with the
+  frames in `crates/snappy`. They read Google's test files and messages from Lighthouse and
+  Lodestar, and streams cut at every byte. 4,000,000 damaged messages gave no panic. It
+  hasn't talked to another client yet.
+- **[`crates/keystore`](../crates/keystore/README.md), keys and duties.** The examples in the
+  EIPs, RFCs and NIST standards pass. 128 keystores of ethereum-package and 6 of Lighthouse
+  open, and Lighthouse imports 4 of its own. For 69 states from Electra to Gloas, every duty
+  that both gave was the same as Lighthouse's.
 
 ## What the tests don't cover
 

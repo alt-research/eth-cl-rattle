@@ -49,7 +49,7 @@ it builds.
 | Claim | Basis |
 |---|---|
 | No run has undefined behavior, whatever its input | **Proved** by Rattle, for whole programs |
-| No message, block or file makes it panic or run forever | **Proved**, for [all 20 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
+| No message, block or file makes it panic or run forever | **Proved**, for [all 24 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
 | It follows Ethereum's rules | **Tested** with all 88,511 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
 
 ## Features
@@ -64,7 +64,10 @@ it builds.
 - 🧊 **Blobs and data columns** (EIP-4844 and EIP-7594), with which columns a node keeps.
 - 🔐 **Its own cryptography**: BLS signatures in batches, KZG proofs, cells and their
   recovery, SHA-256 and Keccak-256.
-- 🛡️ **For validators**: protection against signing twice (EIP-3076).
+- 🛡️ **For validators**: protection against signing twice (EIP-3076), keystores and keys
+  from a seed (EIP-2333 to EIP-2335), and the duties of an epoch.
+- 🧱 **Parts of a node**, not yet put together: a database, the server side of the Beacon
+  API, and the messages that nodes request from each other.
 - 📦 **No dependencies, `unsafe`, axioms or foreign code**: the proofs rest on Rattle alone.
 
 ## Quickstart
@@ -146,10 +149,12 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Blobs, data columns, custody | Checks, proofs and recovery |
 | ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
 | ✅ | Hashes of payloads | Checked here. What the transactions do is up to an execution client. |
+| 🟡 | Requests between nodes | Their messages, limits and rates. Nothing carries them yet. |
 | ❌ | Networking: libp2p, discv5, sync | To do |
 | 🟡 | Engine API | `beacon blocks --execution-endpoint` hands payloads up to Fulu to an execution client. Gloas's come in envelopes, which it doesn't read yet. |
-| ❌ | Beacon API, database | To do |
-| ❌ | Validator client: keys, duties, making blocks | To do |
+| 🟡 | Beacon API | Node, config, headers, blocks, states and events. `beacon` doesn't serve it yet. |
+| 🟡 | Database | Blocks and states on disk, found again after a crash. `beacon` doesn't use it yet. |
+| 🟡 | Validator client | Keystores, keys from a seed, and duties. It can't sign or make blocks yet. |
 
 So it can't follow mainnet by itself. It was run on blocks of the test networks Hoodi and
 Sepolia, but not yet on mainnet's own.
@@ -162,19 +167,21 @@ before:
 - [ ] **Engine API.** Payloads up to Fulu go to an execution client, whose verdict counts,
   so that a block's transactions are checked too. Left to do: the envelopes of Gloas,
   the head as fork choice sees it, and asking for new payloads.
-- [ ] **Database.** Keep blocks and states on disk, with the decompressed public keys, so
-  that a restart doesn't start over.
-- [ ] **Beacon API.** Serve blocks, states and the head to other programs, and start from
-  another node's finalized state.
+- [ ] **Database.** `crates/store` keeps blocks and states. Left to do: using it in `beacon`,
+  and starting with the decompressed public keys that it saved.
+- [ ] **Beacon API.** `crates/beacon_api` answers for blocks, states and the head. Left to
+  do: serving it from `beacon`, the other endpoints, and starting from another node's
+  finalized state.
 - [ ] **Sync.** Follow a chain through another node's Beacon API first, then by requests to
   peers.
-- [ ] **Networking.** libp2p with gossipsub, the request and response protocols, and discv5
-  to find peers. The checks of gossip are there already.
-- [ ] **Validator client.** Keys, duties, making blocks and attestations. Slashing
-  protection is there already.
+- [ ] **Networking.** libp2p with gossipsub, and discv5 to find peers. The checks of gossip
+  and the messages of requests are there already.
+- [ ] **Validator client.** Making blocks and attestations, and signing them without giving
+  the key away through time or caches. Keys, duties and slashing protection are there
+  already.
 - [ ] **Mainnet.** Run all of it on mainnet's own blocks.
 
-Only the first has code yet. [CONTRIBUTING.md](CONTRIBUTING.md) says how to help.
+`beacon` uses only the first yet. [CONTRIBUTING.md](CONTRIBUTING.md) says how to help.
 
 ## Formal verification
 
@@ -183,6 +190,7 @@ Only the first has code yet. [CONTRIBUTING.md](CONTRIBUTING.md) says how to help
 | `beacon`, `conformance` and `speed`, with all crates and library code in them | No undefined behavior, for any input | Rattle, at commit [`3237c1496`][commit] | Trust, Resources, Build |
 | All of `crates/`: the rules, the cryptography, and reading and writing | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
 | `beacon` | It never panics, whatever its arguments and files are, on any of its threads | The same | Trust, Resources, Build |
+| `crates/store/database`, which reads and writes the files | It never panics, whatever is in them | The same | Trust, Resources, Time, Build |
 
 Caveats:
 
@@ -199,7 +207,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 85 faults were put into the code, one at a time, and
+control, 105 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.
@@ -389,6 +397,11 @@ flowchart TD
     transition --> types["types<br/>containers, presets"] --> ssz["ssz<br/>hash trees"] --> hashes
     types --> reading["ssz_read<br/>checks of an encoding"]
     beacon --> snappy["snappy<br/>unpacks messages"]
+    api["beacon_api<br/>Beacon API"] --> choice
+    store["store<br/>database"] --> transition
+    requests["reqresp<br/>requests between nodes"] --> transition
+    requests --> snappy
+    keystore["keystore<br/>keys and duties"] --> transition
     conformance --> snappy
 ```
 
@@ -407,9 +420,13 @@ standard library.
 | [`crates/bls`](crates/bls), [`crates/kzg`](crates/kzg), [`crates/hashes`](crates/hashes) | BLS12-381 with signatures, KZG proofs and cells, SHA-256 and Keccak-256 |
 | [`crates/payload_hash`](crates/payload_hash) | The hash of an execution payload's block |
 | [`crates/engine`](crates/engine) | The Engine API's calls and answers, its tokens, and HTTP as a client needs it |
+| [`crates/beacon_api`](crates/beacon_api) | The server side of the Beacon API, in JSON and SSZ |
+| [`crates/reqresp`](crates/reqresp) | Requests to other nodes and their answers, as bytes, and how long they have to wait |
+| [`crates/store`](crates/store) | The database: its files, the order of writing, recovery after a crash, pruning, and era files |
+| [`crates/keystore`](crates/keystore) | Validators' keystores, keys from a seed, and duties |
 | [`crates/slashing_protection`](crates/slashing_protection), [`crates/deposits`](crates/deposits) | EIP-3076 and EIP-4881 |
 | [`crates/config`](crates/config), [`crates/yaml`](crates/yaml), [`crates/json`](crates/json) | Files of networks and tests |
-| [`crates/snappy`](crates/snappy), [`crates/table`](crates/table) | Unpacks messages and files, and a hash map |
+| [`crates/snappy`](crates/snappy), [`crates/table`](crates/table) | Unpacks messages and files, also in Snappy's frames, and a hash map |
 | [`bin/beacon`](bin/beacon) | Looks at states and applies blocks |
 | [`tests/conformance`](tests/conformance) | Runs the official tests, and fuzzes with them |
 | [`tests/speed`](tests/speed) | Measures the state transition with a million validators |

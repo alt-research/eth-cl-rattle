@@ -34,14 +34,14 @@ grep -rnE "proved|axioms|cc_deps" --include=BUILD.bazel bin crates tests
 grep -rnE "unsafe|extern" --include='*.rs' bin crates tests
 grep -L '^#!\[total\]' crates/*/src/total.rt
 grep -L 'root = "src/total.rt"' crates/*/BUILD.bazel
-grep -L '^#!\[never_panics\]' bin/beacon/src/never_panics.rt
-grep -L 'root = "src/never_panics.rt"' bin/beacon/BUILD.bazel
+grep -L '^#!\[never_panics\]' bin/beacon/src/never_panics.rt crates/store/database/src/never_panics.rt
+grep -L 'root = "src/never_panics.rt"' bin/beacon/BUILD.bazel crates/store/database/BUILD.bazel
 ```
 
 The build fails unless every proof checks, and ends with `Build completed successfully`.
 The last six commands have to print nothing. A hit of the first two may be an unproved
-module, an axiom or foreign code. The other four name a crate, or `beacon`, that no longer
-claims never to panic.
+module, an axiom or foreign code. The other four name a crate or a program that no
+longer claims never to panic.
 
 To see that the proofs refuse faulty code, run `tools/break_proofs.py ../FOLDER`, with a
 new folder beside the repository. It takes about fifteen minutes, and its last line has to

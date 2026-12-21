@@ -49,8 +49,9 @@ More is proved of the code that matters most:
 
 | Code | Claim | Where it is made |
 |---|---|---|
-| All 20 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
+| All 24 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
 | The program `bin/beacon` | It never panics, whatever its arguments and files are | `#![never_panics]` in `src/never_panics.rt` |
+| `crates/store/database`, which reads and writes the files of `crates/store` | It never panics. That it ends isn't proved, since a disk may never answer. | The same |
 
 These files are the roots that Bazel builds from. They only list the modules, which are the
 same ones that Cargo builds. You can check that nothing is left out, which prints nothing:
@@ -58,14 +59,14 @@ same ones that Cargo builds. You can check that nothing is left out, which print
 ```bash
 grep -L '^#!\[total\]' crates/*/src/total.rt
 grep -L 'root = "src/total.rt"' crates/*/BUILD.bazel
-grep -L '^#!\[never_panics\]' bin/beacon/src/never_panics.rt
-grep -L 'root = "src/never_panics.rt"' bin/beacon/BUILD.bazel
+grep -L '^#!\[never_panics\]' bin/beacon/src/never_panics.rt crates/store/database/src/never_panics.rt
+grep -L 'root = "src/never_panics.rt"' bin/beacon/BUILD.bazel crates/store/database/BUILD.bazel
 ```
 
 So the checks on a message from the network, the state transition, fork choice, light clients
 and the cryptography can't be stopped by an overflow, a bad index, a division by zero or an
 endless loop. If you break one of the checks behind that, the build names the line and stops:
-`tools/break_proofs.py` does it [85 times](docs/TESTS.md#broken-code).
+`tools/break_proofs.py` does it [105 times](docs/TESTS.md#broken-code).
 
 `proofs/` has what Rattle doesn't find by itself: the invariants of loops, the sizes by which
 recursion ends, and a few lemmas.
@@ -106,6 +107,7 @@ recursion ends, and a few lemmas.
   tokens and talks to the client over TCP. The proof that it never panics covers both, but a
   client may answer slowly or not at all. Each read and write gives up after 30 seconds.
   Cargo's builds read the clock through a stand-in in `main.rs`, which isn't proved.
+- **After a crash.** That `crates/store` finds the right data again is tested and not proved.
 - **Passing on isn't believing.** The gossip checks accept a message if a node should pass
   it on. Fork choice then checks it once more.
 - **Gloas and Heze** are as in v1.7.0 of the specs. Gloas runs on Hoodi and Sepolia, but not
@@ -125,6 +127,8 @@ recursion ends, and a few lemmas.
   could make it slow, so only what costs something becomes a key: blocks, deposits and
   signed messages.
 - `bls::SecretKey` signs in variable time. It is there for the official tests.
+- `crates/keystore` works out public keys with it, so opening a keystore takes a time that
+  depends on the key. Secrets aren't wiped from memory either.
 - Recovering a blob from its cells doesn't check that the cells belong together. Check
   their proofs first, as the gossip checks do.
 - The trusted setup of KZG is read from a file in the sources, and isn't checked to be the
