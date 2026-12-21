@@ -185,14 +185,14 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Networking: discv5 and libp2p over TCP | `beacon node`, with yamux and mplex. Not QUIC, which is optional. |
 | ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks and columns by range and by root |
 | 🟡 | Sync | `beacon node` gets blocks and columns up to Fulu from other nodes, and `beacon follow` from one node's Beacon API. Neither gets blocks from before its first state. |
-| 🟡 | Gossip | Blocks, columns, aggregates, slashings, exits and more are checked, used and passed on. It isn't in the subnets of single attestations. |
+| ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits and more are checked, used and passed on, up to Fulu |
 | 🟡 | Engine API | Payloads up to Fulu, and the head, safe and final blocks go to an execution client. Gloas's payloads come in envelopes, which `beacon` doesn't read yet. |
-| 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states and events. Nothing for validators yet. |
+| 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, and what validators need up to Fulu. The validator clients of Lighthouse and Teku work with it, too. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. |
-| 🟡 | Making blocks | Pools for votes and operations, payloads from an execution client, and the columns that go with a block, up to Fulu. `beacon node` doesn't use this yet. |
-| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks for Electra and Fulu, through other nodes' Beacon API |
+| 🟡 | Making blocks | `beacon node` makes blocks for validators, with votes and operations from its pools, payloads from its execution client, and the columns that go with a block. Only up to Fulu, and blobs only from Fulu on. |
+| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks for Electra and Fulu, through the Beacon API of `beacon node` or of other clients |
 
-So it can follow a small network by itself up to Fulu. It was run on blocks of the test
+So it can follow a small network by itself up to Fulu, with validators of its own. It was run on blocks of the test
 networks Hoodi and Sepolia, but not yet on mainnet's own.
 
 ### To do
@@ -203,16 +203,16 @@ before:
 - [ ] **Gloas.** `beacon node`, `beacon follow` and `beacon blocks --execution-endpoint` stop there. The fork
   choice takes its envelopes already. Left to do: getting them and handing over their
   payloads.
-- [ ] **Beacon API.** `beacon node` answers for blocks, states, peers and the head. Left to do:
-  the endpoints for validators and the others, and serving it from `beacon follow`.
+- [ ] **Beacon API.** Left to do: rewards, the pools, what builders and Gloas need, and serving
+  it from `beacon follow`. It also has to go on answering while the execution client is gone.
 - [ ] **Database.** Left to do: starting with the decompressed public keys that it saved.
 - [ ] **Sync.** Left to do: the blocks from before the first state, which other nodes may ask
   for, blobs from before Fulu, and proving columns on several threads. A node that keeps all
   128 groups now adds about three blocks a second.
-- [ ] **Networking.** Left to do: the subnets of attestations and sync committees, which
-  validators need, QUIC, and a try on a public network.
-- [ ] **Making blocks.** `beacon node` has to fill the pools from its gossip, and to make
-  blocks for validators. The parts for it are there.
+- [ ] **Networking.** Left to do: looking for nodes in a certain subnet, QUIC, and a try on a
+  public network.
+- [ ] **Serving validators.** Left to do: keeping more columns for more validators, as the specs
+  want, building on the parent of a block that came late, and builders.
 - [ ] **Validator client.** Left to do: Gloas, builders, remote signers and HTTPS.
 - [ ] **Mainnet.** Run all of it on mainnet's own blocks.
 
@@ -242,7 +242,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 150 faults were put into the code, one at a time, and
+control, 163 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.

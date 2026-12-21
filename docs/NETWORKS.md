@@ -272,7 +272,8 @@ program. That is why the package calls the node `ethlambda`.
 
 ```sh
 mkdir image && cp devnet/image/* crates/kzg/trusted_setup_4096.json image
-cp bazel-bin/bin/beacon/beacon image && docker build -t eth-cl-rattle:local image
+cp bazel-bin/bin/beacon/beacon bazel-bin/bin/validator/validator image
+docker build -t eth-cl-rattle:local image
 kurtosis run --enclave panda --args-file devnet/package.yaml \
     github.com/ethpandaops/ethereum-package@676b35b7ba2948121387b3793fb0464d76c5b5c1
 kurtosis port print panda dora http
@@ -283,14 +284,37 @@ kurtosis port print panda assertoor http
 two of this node. One keeps all 128 custody groups. The network begins at Electra, changes to
 Fulu, and allows more blobs twice.
 
+### With validators
+
+[`devnet/serving.yaml`](../devnet/serving.yaml) has three of this node beside five other clients,
+with 32 validators each. One serves our own validator client, one Lighthouse's and one Teku's:
+
+```sh
+kurtosis run --enclave serving --args-file devnet/serving.yaml \
+    github.com/ethpandaops/ethereum-package@676b35b7ba2948121387b3793fb0464d76c5b5c1
+tools/check_validators.py rates $(kurtosis port print serving cl-2-teku-nethermind http) 2 6 32 \
+    lighthouse teku lodestar nimbus prysm ours+ours ours+lighthouse ours+teku
+```
+
+The second command says what part of the due votes, sync messages and blocks came into the
+chain in epochs 2 to 6. It asks Teku, since Lighthouse and Lodestar soon forget old states. An
+epoch's numbers are there two epochs later. `check_validators.py watch` listens to the nodes for
+anything slashable.
+
+By default, geth fetches only some of the blobs as a whole. A node that has to publish them
+needs all, so its geth gets `--blobpool.fetchprobability=100`.
+
+### What the node can't do
+
 `--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`
 and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both listen on
 127.0.0.1, unless `--http-address` says otherwise, and have no password. What the API can't do:
 
-- It has nothing for validators, so `validator_count` has to be 0.
+- Nothing for validators from Gloas on, and no blocks with blobs from before Fulu.
 - Only states since the last final one are there, and those of empty slots only by their
   number.
 - Nothing is answered while the node waits for its execution client.
 - One thread does all that the chain and the API need. A large state holds up both.
 
-[TESTS.md](TESTS.md#in-ethereum-package) has the results.
+TESTS.md has the results [without validators](TESTS.md#in-ethereum-package) and
+[with them](TESTS.md#on-our-own-node).

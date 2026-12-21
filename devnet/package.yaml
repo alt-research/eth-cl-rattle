@@ -1,6 +1,6 @@
 # `beacon node` as a participant of ethereum-package, among nightly builds of the other
 # clients. The package starts it, waits for its Beacon API, and shows it to Dora and
-# Assertoor. It has no validators, since it can't serve those yet. The image comes from
+# Assertoor. It has no validators here, but in devnet/serving.yaml. The image comes from
 # devnet/image. See docs/NETWORKS.md.
 
 participants:

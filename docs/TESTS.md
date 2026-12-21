@@ -140,7 +140,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 150 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 163 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Five more changes look alike but do no harm, since another check
@@ -148,12 +148,12 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 150 | 150 | 0 |
+| Faults | 163 | 163 | 0 |
 | Harmless | 5 | 0 | 5 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 155 changes: 150 refused, 5 accepted, 0 not as expected
+# 168 changes: 163 refused, 5 accepted, 0 not as expected
 ```
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -510,7 +510,7 @@ passed. The node and Lodestar, on opposite sides, had left each other for unansw
 weren't connected again when the test ended. A node left like that is now dialed again after 10
 minutes and not after two hours. That change came after the run.
 
-What wasn't tried: validators on this node, since it can't serve them.
+These runs had no validators on this node. [Others](#on-our-own-node) did.
 
 ## Validators
 
@@ -520,10 +520,38 @@ their votes, sync messages and blocks came into the chain. It was killed 74 time
 `kill -9`, and lost its nodes for a while. Nothing slashable was signed.
 [Its README](../bin/validator/README.md#what-is-tested) has the numbers, and what went wrong.
 
+### On our own node
+
+On December 21, 2026, three of `beacon node` served 32 validators each, beside nightly builds of
+five other clients with as many, as [NETWORKS.md](NETWORKS.md#with-validators) describes. The
+validator clients were our own, Lighthouse's and Teku's. The network used the minimal preset, and
+Fulu from the start. In percent of the due votes (right source and target) and sync messages, and
+in blocks:
+
+| Validators | Epochs 2 to 6 | 7 and 8, the first node killed | 9 | 10, the second without its execution client | 11 to 13 |
+|---|---|---|---|---|---|
+| Ours, on our node | 100, 100; 5 of 5 | **25, 30; 0 of 4** | 100, 100; 1 of 1 | 100, 100; 3 of 3 | 100, 100; 2 of 2 |
+| Lighthouse's, on our node | 100, 100; 2 of 2 | 100, 100; 1 of 1 | 100, 100; 2 of 2 | **34, 25; 0 of 0** | 100, 100; 0 of 0 |
+| Teku's, on our node | 100, 100; 2 of 2 | 100, 100; 2 of 2 | 100, 100; 1 of 1 | 100, 100; 1 of 1 | 100, 100; 6 of 6 |
+| The five other clients | 100, 100; 31 of 31 | 100, 100; 9 of 9 | 100, 100; 4 of 4 | 100, 100; 4 of 4 | 100, 100; 16 of 16 |
+
+- **Votes for the right head** were at 100 percent too, except in the epochs with a loss. In epochs
+  7 and 8, they were at 70 to 81 percent for all nodes that ran.
+- **Killed:** the node was off for a minute, which is ten slots. Three of the four blocks were due
+  in that time. The fourth was due as the node came back, and nobody had told it yet who gets the
+  fees. Our validator client now says that before it asks for a block.
+- **Without an execution client** for 30 seconds, the node answered nothing at all, as its one
+  thread waited. Other clients go on answering.
+- **Slashings:** a [script](../tools/check_validators.py) that listened to the nodes heard nothing
+  slashable. No validator was slashed, and the chain stayed final.
+
+The machine was shared. Not tried: a public network, the mainnet preset with validators on this
+node, and more than 32 validators for each node.
+
 ## The parts of a node
 
-`beacon` uses the database, the requests and the Beacon API, as [above](#as-a-node-of-a-network),
-and `validator` uses the keystores. No program uses `crates/pools` and `crates/produce` yet. Each
+`beacon` uses the database, the requests, the Beacon API, as [above](#as-a-node-of-a-network),
+`crates/pools` and `crates/produce`, and `validator` uses the keystores. Each
 has a README with the commands and the details.
 
 - **[`crates/store`](../crates/store/README.md), the database.** Its tests have a disk that
