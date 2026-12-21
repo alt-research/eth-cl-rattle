@@ -1,0 +1,20 @@
+// What came over the network and can go into a block, and the best choice of it
+// for one block.
+//
+// The pools take messages that `gossip` has accepted, so they don't check
+// signatures. They have no clock: the caller says when to prune.
+
+mod attestations;
+mod contents;
+mod operations;
+mod sync;
+mod votes;
+
+pub use attestations::Attestations;
+pub use contents::{Contents, Pools};
+pub use operations::Operations;
+pub use sync::SyncSignatures;
+pub use votes::{Choice, Group};
+
+#[cfg(test)]
+mod tests;

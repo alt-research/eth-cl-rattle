@@ -1,0 +1,18 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod attestations;
+mod contents;
+mod operations;
+mod sync;
+mod votes;
+
+pub use attestations::Attestations;
+pub use contents::{Contents, Pools};
+pub use operations::Operations;
+pub use sync::SyncSignatures;
+pub use votes::{Choice, Group};

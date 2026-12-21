@@ -1,0 +1,22 @@
+[package]
+name = "produce"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+engine = { path = "../engine" }
+kzg = { path = "../kzg" }
+pools = { path = "../pools" }
+ssz = { path = "../ssz" }
+transition = { path = "../transition" }
+types = { path = "../types" }
+
+[dev-dependencies]
+bls = { path = "../bls" }
+hashes = { path = "../hashes" }
+sidecars = { path = "../sidecars" }

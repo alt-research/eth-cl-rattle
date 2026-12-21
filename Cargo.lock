@@ -391,6 +391,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "pools"
+version = "0.1.0"
+dependencies = [
+ "bls",
+ "hashes",
+ "table",
+ "transition",
+ "types",
+]
+
+[[package]]
+name = "produce"
+version = "0.1.0"
+dependencies = [
+ "bls",
+ "engine",
+ "hashes",
+ "kzg",
+ "pools",
+ "sidecars",
+ "ssz",
+ "transition",
+ "types",
+]
+
+[[package]]
+name = "produce_check"
+version = "0.1.0"
+dependencies = [
+ "bls",
+ "config",
+ "engine",
+ "hashes",
+ "http",
+ "json",
+ "keystore",
+ "kzg",
+ "pools",
+ "produce",
+ "snappy",
+ "transition",
+ "types",
+ "yaml",
+]
+
+[[package]]
 name = "reqresp"
 version = "0.1.0"
 dependencies = [

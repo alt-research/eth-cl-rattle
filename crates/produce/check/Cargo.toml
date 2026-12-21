@@ -1,0 +1,25 @@
+[package]
+name = "produce_check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bls = { path = "../../bls" }
+config = { path = "../../config" }
+engine = { path = "../../engine" }
+hashes = { path = "../../hashes" }
+http = { path = "../../http" }
+json = { path = "../../json" }
+keystore = { path = "../../keystore" }
+kzg = { path = "../../kzg" }
+pools = { path = "../../pools" }
+produce = { path = ".." }
+snappy = { path = "../../snappy" }
+transition = { path = "../../transition" }
+types = { path = "../../types" }
+yaml = { path = "../../yaml" }
