@@ -1,0 +1,147 @@
+// What a node calls.
+
+use crate::folder::Folder;
+use store::{
+    Found, Index, Keep, KeyPair, Name, Place, Pointers, Record, Recovery, Root, removals, writes,
+};
+
+/// With more files of keys than this, they become one.
+const KEY_FILES: usize = 16;
+
+pub struct Database {
+    folder: Folder,
+    index: Index,
+}
+
+/// What was found at the start.
+pub struct Restart {
+    pub database: Database,
+    /// Where to go on from. `None` in a new folder, or if no state in it can be read.
+    pub found: Option<Found>,
+    /// The blocks from the anchor on, in the order of their slots.
+    pub blocks: Vec<Place>,
+    /// Files that couldn't be read, for the log.
+    pub broken: Vec<Name>,
+}
+
+impl Database {
+    /// Opens a folder for a network, which goes by the root of its genesis validators. It
+    /// finds the newest pointers that have all they need.
+    pub fn open(path: &str, network: Root) -> Result<Restart, String> {
+        let folder = Folder::open(path)?;
+        let mut recovery = Recovery::new(network, &folder.list()?);
+        while let Some(name) = recovery.next() {
+            // A file that the disk can't give is as good as missing.
+            recovery.take(folder.read(&name).unwrap_or(None));
+        }
+        let recovered = recovery.finish();
+        if recovered.is_foreign {
+            return Err(format!("{path} is of another network"));
+        }
+        Ok(Restart {
+            database: Database {
+                folder,
+                index: recovered.index,
+            },
+            found: recovered.found,
+            blocks: recovered.blocks,
+            broken: recovered.broken,
+        })
+    }
+
+    /// Writes records. When this returns, they outlast a crash. If it fails, then none of
+    /// them counts as written.
+    pub fn save(&mut self, records: &[Record]) -> Result<(), String> {
+        self.folder.perform_all(&writes(records))?;
+        for record in records {
+            self.index.add_record(record);
+        }
+        Ok(())
+    }
+
+    /// Writes the pointers, once all that they point to is there.
+    pub fn point(&mut self, pointers: Pointers) -> Result<(), String> {
+        match self.index.point(pointers) {
+            Ok(record) => self.save(&[record]),
+            Err(missing) => Err(format!("the pointers lack something: {missing:?}")),
+        }
+    }
+
+    /// Removes what nothing needs any more. It's for when a new checkpoint is final.
+    pub fn prune(&mut self, keep: &Keep) -> Result<usize, String> {
+        let names = self.index.prunable(keep);
+        self.remove(&names)?;
+        Ok(names.len())
+    }
+
+    fn remove(&mut self, names: &[Name]) -> Result<(), String> {
+        self.folder.perform_all(&removals(names))?;
+        self.index.remove_all(names);
+        Ok(())
+    }
+
+    /// The content of a record. `None` if it isn't there, or not whole.
+    fn content(&self, name: Option<Name>) -> Result<Option<Vec<u8>>, String> {
+        let Some(name) = name else {
+            return Ok(None);
+        };
+        Ok(match self.folder.read(&name)? {
+            Some(bytes) => match Record::read(&name, bytes) {
+                Ok(record) => Some(record.content),
+                Err(_) => None,
+            },
+            None => None,
+        })
+    }
+
+    /// A signed block in SSZ, by the block's root.
+    pub fn block(&self, root: &Root) -> Result<Option<Vec<u8>>, String> {
+        self.content(self.index.block(root))
+    }
+
+    /// The signed payload envelope of a block, in SSZ.
+    pub fn envelope(&self, block: &Root) -> Result<Option<Vec<u8>>, String> {
+        self.content(self.index.envelope(block))
+    }
+
+    /// A data column of a block, in SSZ.
+    pub fn column(&self, block: &Root, column: u64) -> Result<Option<Vec<u8>>, String> {
+        self.content(self.index.column(block, column))
+    }
+
+    /// What is on the disk.
+    pub fn index(&self) -> &Index {
+        &self.index
+    }
+
+    /// Adds public keys that were decompressed since the last time.
+    pub fn save_keys(&mut self, pairs: &[KeyPair]) -> Result<(), String> {
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        self.save(&[Record::keys(self.index.next_number(), pairs)])
+    }
+
+    /// All public keys that were saved. Files with keys that can't be read are left out,
+    /// since keys can be decompressed again. Many small files become one.
+    pub fn keys(&mut self) -> Result<Vec<KeyPair>, String> {
+        let names = self.index.keys();
+        let mut pairs = Vec::new();
+        let mut is_whole = true;
+        for name in &names {
+            // The checksum says that the coordinates are those that were saved.
+            match self.folder.read(name)? {
+                Some(bytes) => match Record::read(name, bytes) {
+                    Ok(record) => pairs.extend_from_slice(&record.pairs()),
+                    Err(_) => is_whole = false,
+                },
+                None => is_whole = false,
+            }
+        }
+        if names.len() > KEY_FILES || !is_whole {
+            self.save_keys(&pairs)?;
+            self.remove(&names)?;
+        }
+        Ok(pairs)
+    }
+}

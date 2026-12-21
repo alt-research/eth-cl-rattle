@@ -1,11 +1,16 @@
 // Snappy's raw format, in which gossip messages and the official vectors are
-// compressed, after google/snappy's `format_description.txt`.
+// compressed, after google/snappy's `format_description.txt`. And its framing format,
+// for requests and their answers.
 
 mod compress;
+mod crc;
 mod decompress;
+mod frames;
 
 pub use compress::compress;
+pub use crc::{crc32c, masked_crc32c};
 pub use decompress::{SnappyError, decompress, decompressed_length};
+pub use frames::{FrameError, STREAM_IDENTIFIER, Unframer, frame, max_compressed_len, unframe};
 
 #[cfg(test)]
 mod tests {

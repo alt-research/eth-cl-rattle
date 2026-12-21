@@ -7,6 +7,7 @@ rattle_binary(
     whole_program = True,
     deps = [
         "//crates/config",
+        "//crates/engine",
         "//crates/json",
         "//crates/payload_hash",
         "//crates/snappy",

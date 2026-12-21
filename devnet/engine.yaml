@@ -1,0 +1,46 @@
+# A private network that stays at Fulu, for a test of the Engine API: its blocks are
+# handed to fresh execution clients through `beacon blocks --execution-endpoint`. Spamoor fills the
+# payloads with transactions and blobs. See docs/NETWORKS.md.
+
+participants:
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lighthouse
+    cl_image: sigp/lighthouse:v8.4.0-rc.2
+    supernode: true
+  - el_type: reth
+    el_image: ghcr.io/paradigmxyz/reth:v2.12.1
+    cl_type: teku
+    cl_image: consensys/teku:26.12.0
+  - el_type: nethermind
+    el_image: nethermind/nethermind:2.3.0
+    cl_type: prysm
+    cl_image: offchainlabs/prysm-beacon-chain:v7.4.0
+
+network_params:
+  preset: mainnet
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 0
+  withdrawal_type: "0x01"
+  # Assertoor's account, so that requests from it count
+  withdrawal_address: "0x65d08a056c17ae13370565b04cf77d2afa1cb9fa"
+  min_validator_withdrawability_delay: 1
+  shard_committee_period: 1
+  genesis_delay: 60
+
+additional_services:
+  - assertoor
+  - spamoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 20
+    - scenario: blob-combined
+      config:
+        throughput: 2
+
+assertoor_params:
+  run_stability_check: false
+  run_block_proposal_check: false

@@ -1,0 +1,122 @@
+// What can be asked for, and what it's called on the network.
+
+use types::Fork;
+
+/// A method and its version.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Protocol {
+    StatusV1,
+    StatusV2,
+    Goodbye,
+    Ping,
+    MetaDataV2,
+    MetaDataV3,
+    BlocksByRange,
+    BlocksByRoot,
+    BlocksByHead,
+    BlobsByRange,
+    BlobsByRoot,
+    ColumnsByRange,
+    ColumnsByRoot,
+    PayloadsByRange,
+    PayloadsByRoot,
+}
+
+pub const PROTOCOLS: [Protocol; 15] = [
+    Protocol::StatusV1,
+    Protocol::StatusV2,
+    Protocol::Goodbye,
+    Protocol::Ping,
+    Protocol::MetaDataV2,
+    Protocol::MetaDataV3,
+    Protocol::BlocksByRange,
+    Protocol::BlocksByRoot,
+    Protocol::BlocksByHead,
+    Protocol::BlobsByRange,
+    Protocol::BlobsByRoot,
+    Protocol::ColumnsByRange,
+    Protocol::ColumnsByRoot,
+    Protocol::PayloadsByRange,
+    Protocol::PayloadsByRoot,
+];
+
+impl Protocol {
+    /// Its place in `PROTOCOLS`.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The name that nodes agree on when they open a stream.
+    pub fn id(self) -> &'static str {
+        match self {
+            Protocol::StatusV1 => "/eth2/beacon_chain/req/status/1/ssz_snappy",
+            Protocol::StatusV2 => "/eth2/beacon_chain/req/status/2/ssz_snappy",
+            Protocol::Goodbye => "/eth2/beacon_chain/req/goodbye/1/ssz_snappy",
+            Protocol::Ping => "/eth2/beacon_chain/req/ping/1/ssz_snappy",
+            Protocol::MetaDataV2 => "/eth2/beacon_chain/req/metadata/2/ssz_snappy",
+            Protocol::MetaDataV3 => "/eth2/beacon_chain/req/metadata/3/ssz_snappy",
+            Protocol::BlocksByRange => "/eth2/beacon_chain/req/beacon_blocks_by_range/2/ssz_snappy",
+            Protocol::BlocksByRoot => "/eth2/beacon_chain/req/beacon_blocks_by_root/2/ssz_snappy",
+            Protocol::BlocksByHead => "/eth2/beacon_chain/req/beacon_blocks_by_head/1/ssz_snappy",
+            Protocol::BlobsByRange => "/eth2/beacon_chain/req/blob_sidecars_by_range/1/ssz_snappy",
+            Protocol::BlobsByRoot => "/eth2/beacon_chain/req/blob_sidecars_by_root/1/ssz_snappy",
+            Protocol::ColumnsByRange => {
+                "/eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy"
+            }
+            Protocol::ColumnsByRoot => {
+                "/eth2/beacon_chain/req/data_column_sidecars_by_root/1/ssz_snappy"
+            }
+            Protocol::PayloadsByRange => {
+                "/eth2/beacon_chain/req/execution_payload_envelopes_by_range/1/ssz_snappy"
+            }
+            Protocol::PayloadsByRoot => {
+                "/eth2/beacon_chain/req/execution_payload_envelopes_by_root/1/ssz_snappy"
+            }
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Protocol> {
+        let mut i = 0;
+        while i < PROTOCOLS.len() {
+            if PROTOCOLS[i].id() == id {
+                return Some(PROTOCOLS[i]);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Whether a node offers this method while a fork's rules apply.
+    pub fn is_served(self, fork: Fork) -> bool {
+        match self {
+            Protocol::Goodbye
+            | Protocol::Ping
+            | Protocol::BlocksByRange
+            | Protocol::BlocksByRoot => true,
+            Protocol::StatusV1 => fork < Fork::Gloas,
+            Protocol::MetaDataV2 => fork >= Fork::Altair && fork < Fork::Gloas,
+            Protocol::BlobsByRange | Protocol::BlobsByRoot => {
+                fork >= Fork::Deneb && fork < Fork::Gloas
+            }
+            Protocol::StatusV2
+            | Protocol::MetaDataV3
+            | Protocol::BlocksByHead
+            | Protocol::ColumnsByRange
+            | Protocol::ColumnsByRoot => fork >= Fork::Fulu,
+            Protocol::PayloadsByRange | Protocol::PayloadsByRoot => fork >= Fork::Gloas,
+        }
+    }
+
+    /// Whether each answer says which fork it is from.
+    pub fn has_context(self) -> bool {
+        !matches!(
+            self,
+            Protocol::StatusV1
+                | Protocol::StatusV2
+                | Protocol::Goodbye
+                | Protocol::Ping
+                | Protocol::MetaDataV2
+                | Protocol::MetaDataV3
+        )
+    }
+}

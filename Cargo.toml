@@ -2,7 +2,7 @@
 # The Rattle builds use the BUILD.bazel files instead.
 [workspace]
 resolver = "3"
-members = ["bin/*", "crates/*", "tests/*"]
+members = ["bin/*", "crates/*", "crates/store/check", "crates/store/database", "tests/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,9 +19,12 @@ overflow-checks = true
 collapsible_if = "allow"
 large_enum_variant = "allow"
 manual_abs_diff = "allow"
+manual_find = "allow"
 manual_is_multiple_of = "allow"
 manual_memcpy = "allow"
 manual_range_contains = "allow"
 map_entry = "allow"
+# A radix that is a constant is easier to prove than `parse`.
+from_str_radix_10 = "allow"
 needless_range_loop = "allow"
 too_many_arguments = "allow"

@@ -1,0 +1,36 @@
+// The program's root in the builds with proofs, where `main.rs` can't say this: none of
+// its functions panics.
+
+#![dialect(Rust)]
+#![never_panics]
+#![targets("x86_64-linux")]
+
+mod chain;
+mod samples;
+mod server;
+
+/// The time. `main.rs` has a stand-in for Cargo's builds, whose library has
+/// neither `try_elapsed` nor `try_sleep`.
+mod clock {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    /// Waits a moment for something to do.
+    pub fn pause() {
+        let _ = std::thread::try_sleep(Duration::from_millis(5));
+    }
+
+    /// Seconds since 1970, or zero if Linux doesn't say. `elapsed` would panic
+    /// then.
+    pub fn seconds() -> u64 {
+        match UNIX_EPOCH.try_elapsed() {
+            Ok(time) => time.as_secs(),
+            Err(_) => 0,
+        }
+    }
+}
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    server::main()
+}

@@ -1,0 +1,27 @@
+[package]
+name = "beacon_api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+json = { path = "../json" }
+types = { path = "../types" }
+
+# For the examples: a small node to try the API with, and the official tests.
+[dev-dependencies]
+config = { path = "../config" }
+snappy = { path = "../snappy" }
+yaml = { path = "../yaml" }
+
+[[example]]
+name = "folder"
+path = "examples/folder/src/main.rs"
+
+[[example]]
+name = "vectors"
+path = "examples/vectors/src/main.rs"
