@@ -124,6 +124,18 @@ name = "json"
 version = "0.1.0"
 
 [[package]]
+name = "keystore"
+version = "0.1.0"
+dependencies = [
+ "bls",
+ "config",
+ "hashes",
+ "json",
+ "transition",
+ "types",
+]
+
+[[package]]
 name = "kzg"
 version = "0.1.0"
 dependencies = [

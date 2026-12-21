@@ -1,0 +1,21 @@
+# The images were ethpandaops/lighthouse@sha256:8108a3665777dd3fad24ac2441c0289d3784e13c904348d2b1272a29cd840293
+# and ethpandaops/geth@sha256:f0e1eca973c5ca2c639b6799280fe03ce989b81463a6dfc8e00b633d257d87f5.
+participants:
+  - el_type: geth
+    el_image: ethpandaops/geth:master
+    cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:unstable
+    supernode: true
+    count: 2
+network_params:
+  preset: minimal
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 3
+  gloas_fork_epoch: 6
+  genesis_delay: 40
+  bpo_1_epoch: 18446744073709551615
+  bpo_2_epoch: 18446744073709551615
+  bpo_3_epoch: 18446744073709551615
+  bpo_4_epoch: 18446744073709551615
+  bpo_5_epoch: 18446744073709551615
+additional_services: []
