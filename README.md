@@ -66,12 +66,12 @@ it builds.
   recovery, SHA-256 and Keccak-256.
 - 🛡️ **For validators**: protection against signing twice (EIP-3076), keystores and keys
   from a seed (EIP-2333 to EIP-2335), and the duties of an epoch.
-- 🔄 **Following a chain** up to Fulu through another node's Beacon API: `beacon follow`
+- 🔄 **Following a chain** through another node's Beacon API: `beacon follow`
   checks each block, hands its payload to an execution client, finds the head, and keeps
   all that in a database.
-- 🌐 **Joining a network** up to Fulu: `beacon node` finds other nodes with discv5, talks to
+- 🌐 **Joining a network**, up to Gloas: `beacon node` finds other nodes with discv5, talks to
   them over libp2p, takes part in the gossip, proves the data columns that it has to keep,
-  and gives blocks and columns to others.
+  and gives blocks, payloads and columns to others.
 - 🔎 **A Beacon API** for blocks, states, peers and events, and metrics for Prometheus:
   `beacon node` serves them, so that ethpandaops' `ethereum-package` can start it like any
   other client.
@@ -129,8 +129,8 @@ target/release/beacon node --config config.yaml --data-dir data \
     --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret jwt.hex
 ```
 
-Both work up to Fulu, and not yet with Gloas. [docs/NETWORKS.md](docs/NETWORKS.md#following-a-chain)
-shows them on a private network.
+Both work up to Gloas. [docs/NETWORKS.md](docs/NETWORKS.md#following-a-chain) shows them on a
+private network.
 
 What Cargo builds has no proof. For that, see [Checking the proofs](#checking-the-proofs).
 
@@ -183,10 +183,10 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
 | ✅ | Hashes of payloads | Checked here. What the transactions do is up to an execution client. |
 | ✅ | Networking: discv5 and libp2p over TCP | `beacon node`, with yamux and mplex. Not QUIC, which is optional. |
-| ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks and columns by range and by root |
-| 🟡 | Sync | `beacon node` gets blocks and columns up to Fulu from other nodes, and `beacon follow` from one node's Beacon API. Neither gets blocks from before its first state. |
-| ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits and more are checked, used and passed on, up to Fulu |
-| 🟡 | Engine API | Payloads up to Fulu, and the head, safe and final blocks go to an execution client. Gloas's payloads come in envelopes, which `beacon` doesn't read yet. |
+| ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads and columns by range and by root |
+| 🟡 | Sync | `beacon node` gets blocks, payloads and columns from other nodes, and `beacon follow` from one node's Beacon API. Neither gets blocks from before its first state. |
+| ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits, Gloas's payloads and more are checked, used and passed on |
+| ✅ | Engine API | Payloads up to Gloas, and the head, safe and final blocks go to an execution client, which can also be away for a while. `beacon blocks` does that only up to Fulu. |
 | 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, and what validators need up to Fulu. The validator clients of Lighthouse and Teku work with it, too. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. |
 | 🟡 | Making blocks | `beacon node` makes blocks for validators, with votes and operations from its pools, payloads from its execution client, and the columns that go with a block. Blobs only from Fulu on. From Gloas on, only tested with made-up execution clients, and without the bids of builders. |
