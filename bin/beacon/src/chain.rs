@@ -1,16 +1,19 @@
 // The thread with the chain. It decides about everything that the network brings, puts the
 // blocks in order, and adds them. It may wait for the execution client.
 
-use crate::clock::{milliseconds, pause};
+use crate::api::{Api, Told};
+use crate::clock::{milliseconds, pause, seconds};
 use crate::files::parse_block;
 use crate::network::{Event, Order};
 use crate::node::{NO_ROOT, Node, log};
 use crate::queue::Queue;
 use crate::serve::Library;
+use crate::server::Server;
+use beacon_api::{Identity, Peer};
 use follow::{Block, Place};
 use gossip::{Gate, Refusal, Seen, Topic};
 use gossipsub::Verdict;
-use json::to_hex;
+use json::{Json, to_hex};
 use kzg::Setup;
 use peers::{Blame, Fault, Flaw, Pool, Ready};
 use reqresp::{Answer, StatusV2};
@@ -42,8 +45,22 @@ struct Unproved {
     sidecars: Vec<DataColumnSidecar>,
 }
 
+/// What this node shows to its user and to other programs.
+pub struct Front {
+    pub server: Server,
+    /// The network's configuration file.
+    pub config: Json,
+    /// It has no record before the network has begun.
+    pub identity: Identity,
+    /// Nodes on the same chain, and their numbers.
+    pub numbers: Vec<u64>,
+    pub peers: Vec<Peer>,
+    pub told: Told,
+}
+
 pub struct Chain<'a> {
     node: Node<'a>,
+    front: Option<Front>,
     pool: Pool,
     seen: Seen,
     setup: Setup,
@@ -90,6 +107,7 @@ fn read<T: Ssz>(s: &Spec, data: &[u8]) -> Result<T, Refusal> {
 impl<'a> Chain<'a> {
     pub fn new(
         node: Node<'a>,
+        front: Option<Front>,
         setup: Setup,
         columns: Vec<u64>,
         earliest: u64,
@@ -99,6 +117,7 @@ impl<'a> Chain<'a> {
         let pool = Pool::new(node.newest_slot());
         Chain {
             node,
+            front,
             pool,
             seen: Seen::new(),
             setup,
@@ -124,6 +143,7 @@ impl<'a> Chain<'a> {
             self.start_slot()?;
             self.add_ready()?;
             self.ask(now);
+            self.show();
             for (peer, blame) in self.pool.take_blames() {
                 let fault = match blame {
                     Blame::Withheld => Fault::Useless,
@@ -135,6 +155,33 @@ impl<'a> Chain<'a> {
                 self.next_status = now.saturating_add(STATUS_TIME);
                 self.tell_status();
             }
+        }
+    }
+
+    /// Answers the Beacon API's clients, and tells them what is new.
+    fn show(&mut self) {
+        let Some(front) = &mut self.front else {
+            return;
+        };
+        if front.identity.enr.is_empty() {
+            return;
+        }
+        for event in front.told.news(&self.node) {
+            front.server.publish(&event);
+        }
+        let api = Api {
+            node: &self.node,
+            config: &front.config,
+            identity: &front.identity,
+            peers: &front.peers,
+            is_syncing: !self.follows || self.pool.is_far_behind(self.node.newest_slot()),
+        };
+        front.server.round(&api, &|| api.metrics(), seconds());
+    }
+
+    fn publish(&mut self, event: &beacon_api::Event) {
+        if let Some(front) = &mut self.front {
+            front.server.publish(event);
         }
     }
 
@@ -157,6 +204,17 @@ impl<'a> Chain<'a> {
     fn take(&mut self, event: Event) -> Result<(), String> {
         let now = milliseconds();
         match event {
+            Event::Record(text) => {
+                if let Some(front) = &mut self.front {
+                    front.identity.enr = text;
+                }
+            }
+            Event::Met(number, peer) => {
+                if let Some(front) = &mut self.front {
+                    front.numbers.push(number);
+                    front.peers.push(peer);
+                }
+            }
             Event::Status(peer, status, columns) => self.pool.update(peer, status, columns),
             Event::Gone(peer) => {
                 let all = std::mem::take(&mut self.unproved);
@@ -166,6 +224,13 @@ impl<'a> Chain<'a> {
                     }
                 }
                 self.pool.remove(peer, now);
+                if let Some(front) = &mut self.front
+                    && let Some(place) = front.numbers.iter().position(|number| *number == peer)
+                    && place < front.peers.len()
+                {
+                    front.numbers.remove(place);
+                    front.peers.remove(place);
+                }
             }
             Event::Message {
                 id,
@@ -446,8 +511,12 @@ impl<'a> Chain<'a> {
             let epoch = self.node.store.current_epoch().saturating_sub(1);
             let start = epoch.saturating_mul(per_epoch);
             self.seen.prune(start.min(self.final_slot()), per_epoch);
+            let lack = match self.pool.oldest() {
+                Some((oldest, count)) => format!(", that of slot {oldest} for {count} columns"),
+                None => String::new(),
+            };
             log(&format!(
-                "Slot {slot}: connected with {} nodes of this chain, {} blocks wait",
+                "Slot {slot}: connected with {} nodes of this chain, {} blocks wait{lack}",
                 self.pool.helper_count(),
                 self.pool.len()
             ));
@@ -486,6 +555,14 @@ impl<'a> Chain<'a> {
         } = ready;
         let Place { slot, root } = block.place;
         let Err(reason) = self.node.add(&block.signed) else {
+            let place = self.node.store.find(&root);
+            let is_optimistic = place.is_some_and(|place| self.node.store.is_optimistic(place));
+            self.publish(&beacon_api::Event::block(slot, &root, None, is_optimistic));
+            for (column, _) in &columns {
+                self.publish(&beacon_api::Event::data_column_sidecar(
+                    slot, &root, *column,
+                ));
+            }
             return self.node.save(block, columns);
         };
         let flaw = if !self.node.payloads.complaint.is_empty() {

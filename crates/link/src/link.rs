@@ -7,7 +7,7 @@ use p2p_address::{Multiaddr, PeerId, SecretKey};
 use p2p_connection::{Connection, ConnectionError, Event};
 use p2p_wire::{Framed, put_framed, read_framed};
 use reqresp::{AnswerReader, Chunk, Code, Protocol, Request, RequestReader, write_error};
-use types::{Root, Spec};
+use types::{FORKS, Root, Spec};
 use yamux::Config;
 
 const CONFIG: Config = Config {
@@ -100,14 +100,19 @@ pub struct Link {
     error: Option<&'static str>,
 }
 
-/// The protocols that this side answers under the rules of a fork.
+/// The protocols that this side answers under the rules of a fork or of a later one, since
+/// a connection can go on when a fork begins.
 fn accepted(s: &Spec) -> Vec<Vec<u8>> {
     let mut names = vec![IDENTIFY.to_vec()];
     for name in PROTOCOLS {
         names.push(name.to_vec());
     }
     for protocol in reqresp::PROTOCOLS {
-        if protocol.is_served(s.fork) {
+        let mut is_served = false;
+        for fork in FORKS {
+            is_served = is_served || fork >= s.fork && protocol.is_served(fork);
+        }
+        if is_served {
             names.push(protocol.id().as_bytes().to_vec());
         }
     }
@@ -318,7 +323,9 @@ impl Link {
             self.connection.finish(id);
         } else if version(name).is_some() {
             self.add(id, Role::GossipIn(Vec::new()));
-        } else if let Some(protocol) = protocol(name) {
+        } else if let Some(protocol) = protocol(name)
+            && protocol.is_served(s.fork)
+        {
             let reader = RequestReader::new(s, protocol);
             self.take_request(s, id, protocol, reader, news);
         } else {

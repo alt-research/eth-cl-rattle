@@ -16,6 +16,7 @@ pub use messages::{Event, Order};
 use crate::clock::{milliseconds, pause};
 use crate::node::log;
 use crate::queue::Queue;
+use beacon_api::Peer;
 use call::{Call, Purpose};
 use discover::{Card, Finder, contact};
 use discv5_secp256k1::expand;
@@ -140,6 +141,18 @@ pub fn custody_columns(s: &Spec, name: &Root, groups: u64) -> Vec<u64> {
     columns
 }
 
+/// What a goodbye means, if it isn't an everyday one.
+fn meaning(code: u64) -> Option<&'static str> {
+    match code {
+        goodbye::SHUTDOWN | goodbye::TOO_MANY_PEERS => None,
+        goodbye::OTHER_NETWORK | goodbye::CANT_VERIFY_NETWORK => Some("another network"),
+        goodbye::FAULT => Some("a fault"),
+        goodbye::BAD_SCORE => Some("a bad score"),
+        goodbye::BANNED | goodbye::BANNED_ADDRESS => Some("a ban"),
+        _ => Some("an unknown reason"),
+    }
+}
+
 /// For how long to leave a node alone that says goodbye.
 fn rest_after(code: u64) -> u64 {
     match code {
@@ -218,6 +231,8 @@ struct Network {
     follows: bool,
     columns: Vec<u64>,
     pending: usize,
+    /// The last record that the chain was told.
+    record: String,
 }
 
 /// Runs the network until the chain's thread is gone.
@@ -292,6 +307,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         follows: false,
         columns,
         pending: 0,
+        record: String::new(),
     };
     network.run(&listener, now)
 }
@@ -309,6 +325,8 @@ impl Network {
                 return Ok(());
             };
             let mut is_idle = count == 0;
+            // At once, since others leave a node whose status still has the old fork.
+            self.follow_clock(now);
             self.accept(listener, now)?;
             self.take_dialed(now)?;
             let needs_more = self.calls.len() < self.target;
@@ -335,8 +353,12 @@ impl Network {
             }
             if now >= next_second {
                 next_second = now.saturating_add(SECOND);
-                self.follow_clock(now);
                 self.dial(now);
+                let record = self.finder.text();
+                if record != self.record {
+                    self.record = record.clone();
+                    self.tell(Event::Record(record));
+                }
             }
             for place in 0..self.calls.len() {
                 self.look_after(place, now);
@@ -475,6 +497,15 @@ impl Network {
                 log(&format!("The rules of {} apply now", self.s.fork.name()));
                 let card = self.place.card(&self.clock, epoch);
                 self.finder.change(&card);
+                for place in 0..self.calls.len() {
+                    if self
+                        .calls
+                        .get(place)
+                        .is_some_and(|call| call.status.is_some() && !call.knows_groups)
+                    {
+                        self.ask_metadata(place, now);
+                    }
+                }
             }
             self.join_topics(now);
         }
@@ -557,6 +588,9 @@ impl Network {
         if call.closes_at.is_some() {
             return;
         }
+        if let (Some(name), Some(meaning)) = (&call.name, meaning(code)) {
+            log(&format!("Leaves {}: {meaning}", name.text()));
+        }
         call.rest = rest;
         call.closes_at = Some(now.saturating_add(FAREWELL));
         let until = now.saturating_add(PATIENCE);
@@ -576,11 +610,10 @@ impl Network {
 
     fn ask_status(&mut self, place: usize, now: u64) {
         let ours = self.our_status();
-        let mut versions = Vec::new();
-        if self.s.has(Fork::Fulu) {
-            versions.push(Request::StatusV2(ours));
-        }
-        versions.push(Request::StatusV1(old_status(&ours)));
+        let versions = vec![
+            Request::StatusV2(ours),
+            Request::StatusV1(old_status(&ours)),
+        ];
         if let Some(call) = self.calls.get_mut(place) {
             call.asked_status = now;
             call.ask(Purpose::Status, versions, now.saturating_add(PATIENCE));
@@ -589,7 +622,8 @@ impl Network {
 
     fn ask_metadata(&mut self, place: usize, now: u64) {
         let mut versions = Vec::new();
-        if self.s.has(Fork::Fulu) {
+        // A node may know already how many columns it will keep.
+        if self.clock.spec.fork_at(u64::MAX - 1) >= Fork::Fulu {
             versions.push(Request::MetaDataV3);
         }
         versions.push(Request::MetaDataV2);
@@ -701,6 +735,7 @@ impl Network {
                 Answer::MetaDataV2(data) => call.metadata = Some(data.seq_number),
                 Answer::MetaDataV3(data) => {
                     call.metadata = Some(data.seq_number);
+                    call.knows_groups = true;
                     let most = self.s.number_of_custody_groups;
                     call.groups = data
                         .custody_group_count
@@ -735,7 +770,11 @@ impl Network {
     fn meet(&mut self, place: usize, theirs: StatusV2, now: u64) {
         let ours = self.our_status();
         let slot = self.clock.slot(now);
-        if let Err(code) = judge(&ours, &theirs, slot, self.s.slots_per_epoch) {
+        let mut judged = theirs;
+        if self.clock.is_near(theirs.fork_digest, now) {
+            judged.fork_digest = ours.fork_digest;
+        }
+        if let Err(code) = judge(&ours, &judged, slot, self.s.slots_per_epoch) {
             self.say_goodbye(place, code, 2 * HOUR, now);
             return;
         }
@@ -746,9 +785,30 @@ impl Network {
         call.status = Some(theirs);
         if is_new {
             call.asked_status = now;
+            if let Some(name) = &call.name {
+                self.book.stay(name);
+            }
             self.ask_metadata(place, now);
+            self.introduce(place);
         }
         self.tell_status(place);
+    }
+
+    /// Tells the chain who a node is.
+    fn introduce(&self, place: usize) {
+        if let Some(call) = self.calls.get(place)
+            && let Some(name) = &call.name
+        {
+            self.tell(Event::Met(
+                call.number,
+                Peer {
+                    peer_id: name.text(),
+                    enr: None,
+                    address: call.address.text(),
+                    is_inbound: call.dialed.is_none(),
+                },
+            ));
+        }
     }
 
     /// Tells the chain what a node has.
@@ -795,6 +855,9 @@ impl Network {
             }),
             Request::Goodbye(code) => {
                 if let Some(call) = self.calls.get_mut(place) {
+                    if let (Some(name), Some(meaning)) = (&call.name, meaning(*code)) {
+                        log(&format!("{} has left: {meaning}", name.text()));
+                    }
                     call.rest = rest_after(*code);
                     call.closes_at = Some(now);
                 }
@@ -1034,7 +1097,11 @@ impl Network {
                 && call.has_arrived
             {
                 self.gossip.disconnect(&name, now);
-                self.book.leave(&name, now, call.rest);
+                if call.status.is_some() {
+                    self.book.leave(&name, now, call.rest);
+                } else {
+                    self.book.lose(&name, now, call.rest);
+                }
             } else if let Some(name) = call.dialed {
                 self.book.miss(&name, now);
             }

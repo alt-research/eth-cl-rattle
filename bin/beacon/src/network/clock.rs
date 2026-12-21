@@ -4,6 +4,9 @@ use enr::ForkId;
 use transition::signing::{fork_digest, fork_of_digest};
 use types::{FAR_FUTURE, Fork, Root, Spec};
 
+/// In milliseconds.
+const NEAR: u64 = 10_000;
+
 pub struct Clock {
     pub spec: Spec,
     /// In seconds since 1970.
@@ -31,6 +34,14 @@ impl Clock {
 
     pub fn digest(&self, epoch: u64) -> [u8; 4] {
         fork_digest(&self.spec, epoch, self.genesis_validators_root)
+    }
+
+    /// Whether a digest is that of now, of a moment ago or of soon. At a fork, a message can
+    /// be on its way, and clocks differ.
+    pub fn is_near(&self, digest: [u8; 4], now: u64) -> bool {
+        digest == self.digest(self.epoch(now))
+            || digest == self.digest(self.epoch(now.saturating_sub(NEAR)))
+            || digest == self.digest(self.epoch(now.saturating_add(NEAR)))
     }
 
     /// The fork that a digest stands for.

@@ -72,6 +72,19 @@ pub struct MetaData {
     pub custody_group_count: u64,
 }
 
+/// Another node that this one is connected with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Peer {
+    /// In base 58.
+    pub peer_id: String,
+    /// `enr:` and base 64, if it is known.
+    pub enr: Option<String>,
+    /// Such as `/ip4/1.2.3.4/tcp/9000`.
+    pub address: String,
+    /// Whether the other node has dialed this one.
+    pub is_inbound: bool,
+}
+
 /// The node behind the API. Whatever it says is taken as it is.
 pub trait Node {
     /// The network's settings. Its fork doesn't matter.
@@ -86,6 +99,9 @@ pub trait Node {
     fn identity(&self) -> Identity;
 
     fn syncing(&self) -> Syncing;
+
+    /// The nodes that this one is connected with.
+    fn peers(&self) -> &[Peer];
 
     /// `None` as long as the chain's start isn't known.
     fn genesis(&self) -> Option<Genesis>;
@@ -106,5 +122,6 @@ pub trait Node {
     /// `Finalized` and `Justified` are the states at the start of these epochs.
     fn find_state(&self, id: &Id) -> Option<StatePlace>;
 
-    fn state(&self, root: &Root) -> Option<Stored<'_, BeaconState>>;
+    /// The state at a place that `find_state` gave.
+    fn state(&self, place: &StatePlace) -> Option<Stored<'_, BeaconState>>;
 }

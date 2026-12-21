@@ -1,0 +1,84 @@
+# `beacon node` as a participant of ethereum-package, among nightly builds of the other
+# clients. The package starts it, waits for its Beacon API, and shows it to Dora and
+# Assertoor. It has no validators, since it can't serve those yet. The image comes from
+# devnet/image. See docs/NETWORKS.md.
+
+participants:
+  - el_type: geth
+    el_image: ethpandaops/geth:master
+    cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:unstable
+  - el_type: nethermind
+    el_image: ethpandaops/nethermind:master
+    cl_type: teku
+    cl_image: ethpandaops/teku:master
+  - el_type: reth
+    el_image: ethpandaops/reth:main
+    cl_type: lodestar
+    cl_image: ethpandaops/lodestar:unstable
+  - el_type: geth
+    el_image: ethpandaops/geth:master
+    cl_type: prysm
+    cl_image: ethpandaops/prysm-beacon-chain:develop-minimal
+  - el_type: nethermind
+    el_image: ethpandaops/nethermind:master
+    cl_type: nimbus
+    cl_image: ethpandaops/nimbus-eth2:unstable-minimal
+  - el_type: reth
+    el_image: ethpandaops/reth:main
+    cl_type: grandine
+    cl_image: ethpandaops/grandine:develop-minimal
+  - el_type: geth
+    el_image: ethpandaops/geth:master
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:local
+    validator_count: 0
+  - el_type: reth
+    el_image: ethpandaops/reth:main
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:local
+    supernode: true
+    validator_count: 0
+
+network_params:
+  preset: minimal
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 2
+  bpo_1_epoch: 4
+  bpo_1_max_blobs: 12
+  bpo_1_target_blobs: 8
+  bpo_2_epoch: 6
+  bpo_2_max_blobs: 15
+  bpo_2_target_blobs: 10
+  genesis_delay: 60
+
+additional_services:
+  - dora
+  - spamoor
+  - assertoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 20
+    - scenario: blob-combined
+      config:
+        throughput: 2
+
+assertoor_params:
+  run_stability_check: true
+  run_block_proposal_check: false
+  tests:
+    - file: https://raw.githubusercontent.com/ethpandaops/assertoor/refs/heads/master/playbooks/dev/synchronized-check.yaml
+      config:
+        # Without names it would check nothing.
+        clientPairNames:
+          - 1-geth-lighthouse
+          - 2-nethermind-teku
+          - 3-reth-lodestar
+          - 4-geth-prysm
+          - 5-nethermind-nimbus
+          - 6-reth-grandine
+          - 7-geth-ethlambda
+          - 8-reth-ethlambda

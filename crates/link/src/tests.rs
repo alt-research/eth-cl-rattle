@@ -6,10 +6,10 @@ use noise::Entropy;
 use p2p_address::{Multiaddr, SecretKey};
 use p2p_connection::{Connection, Event};
 use reqresp::{
-    Answer, BlocksByRange, Chunk, Code, Protocol, Request, StatusV1, StatusV2, goodbye,
-    write_answer, write_error,
+    Answer, BlocksByRange, Chunk, Code, ColumnsByRange, Protocol, Request, StatusV1, StatusV2,
+    goodbye, write_answer, write_error,
 };
-use types::{Fork, SignedBeaconBlock, Spec, Ssz};
+use types::{Fork, Seq, SignedBeaconBlock, Spec, Ssz};
 
 const ROOT: [u8; 32] = [7; 32];
 
@@ -195,20 +195,45 @@ fn requests_get_answers() {
 }
 
 #[test]
-fn an_older_node_gets_the_older_version() {
-    let (new, old) = (spec(Fork::Fulu), spec(Fork::Electra));
-    let (mut first, mut second) = both(&new, &old);
-    carry(&mut first, &mut second, &new, 1000);
-    let (best, other) = status(8);
-    let versions = vec![Request::StatusV2(best), Request::StatusV1(other)];
+fn a_node_without_a_version_gets_another() {
+    let s = spec(Fork::Gloas);
+    let (mut first, mut second) = both(&s, &s);
+    carry(&mut first, &mut second, &s, 1000);
+    let (new, old) = status(8);
+    let versions = vec![Request::StatusV1(old), Request::StatusV2(new)];
     first.ask(versions).unwrap();
-    let (_, at_second) = carry(&mut first, &mut second, &new, 1000);
-    assert!(*asked(&at_second).1 == Request::StatusV1(other));
-    let number = first.ask(vec![Request::MetaDataV3]).unwrap();
-    let (at_first, _) = carry(&mut first, &mut second, &new, 1000);
+    let (_, at_second) = carry(&mut first, &mut second, &s, 1000);
+    assert!(*asked(&at_second).1 == Request::StatusV2(new));
+    let number = first.ask(vec![Request::MetaDataV2]).unwrap();
+    let (at_first, _) = carry(&mut first, &mut second, &s, 1000);
     let is_unknown = |item: &News| matches!(item, News::Failed(n, Reason::Unknown) if *n == number);
     assert!(at_first.iter().any(is_unknown));
     assert!(first.is_ready());
+}
+
+/// A connection that goes on when a fork begins has the methods of that fork from then on.
+#[test]
+fn a_fork_begins() {
+    let (old, new) = (spec(Fork::Electra), spec(Fork::Fulu));
+    let (mut first, mut second) = both(&old, &old);
+    carry(&mut first, &mut second, &old, 1000);
+    let (status, _) = status(8);
+    first.ask(vec![Request::StatusV2(status)]).unwrap();
+    let (_, at_second) = carry(&mut first, &mut second, &old, 1000);
+    assert!(*asked(&at_second).1 == Request::StatusV2(status));
+    let columns = Request::ColumnsByRange(ColumnsByRange {
+        start_slot: 1,
+        count: 2,
+        columns: Seq::new(vec![3]),
+    });
+    let number = first.ask(vec![columns.clone()]).unwrap();
+    let (at_first, at_second) = carry(&mut first, &mut second, &old, 1000);
+    assert!(!at_second.iter().any(|item| matches!(item, News::Asked(..))));
+    let has_failed = |item: &News| matches!(item, News::Failed(n, _) if *n == number);
+    assert!(at_first.iter().any(has_failed));
+    first.ask(vec![columns.clone()]).unwrap();
+    let (_, at_second) = carry(&mut first, &mut second, &new, 1000);
+    assert!(*asked(&at_second).1 == columns);
 }
 
 #[test]

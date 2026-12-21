@@ -1,0 +1,448 @@
+// What the Beacon API and the metrics get to know from the chain.
+
+use crate::node::{NO_ROOT, Node};
+use beacon_api::{
+    BlockPlace, Event, Genesis, HeadChange, Id, Identity, Peer, Reorg, StatePlace, Stored, Syncing,
+};
+use fork_choice::Entry;
+use json::Json;
+use transition::{Shared, Step};
+use types::{
+    BeaconState, Checkpoint, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz,
+    encode,
+};
+
+pub const VERSION: &str = "eth-cl-rattle/v0.1.0/x86_64-linux";
+
+/// The chain, for one round of requests.
+pub struct Api<'n, 'a> {
+    pub node: &'n Node<'a>,
+    /// The network's configuration file.
+    pub config: &'n Json,
+    pub identity: &'n Identity,
+    pub peers: &'n [Peer],
+    pub is_syncing: bool,
+}
+
+impl Api<'_, '_> {
+    fn head(&self) -> Option<&Entry> {
+        let store = &self.node.store;
+        store.entries.get(store.find(&self.node.head)?)
+    }
+
+    /// The last slot of what is final.
+    fn final_slot(&self) -> u64 {
+        let per_epoch = self.node.settings.spec.slots_per_epoch;
+        self.node.store.finalized.epoch.saturating_mul(per_epoch)
+    }
+
+    fn place_of(&self, place: usize) -> Option<BlockPlace> {
+        let store = &self.node.store;
+        let entry = store.entries.get(place)?;
+        let is_canonical = self.node.is_in_chain(&entry.root);
+        Some(BlockPlace {
+            root: entry.root,
+            slot: entry.slot,
+            is_canonical,
+            is_finalized: is_canonical && entry.slot <= self.final_slot(),
+            is_optimistic: store.is_optimistic(place),
+        })
+    }
+
+    /// A block that the fork choice has forgotten, so it is final.
+    fn old_place(root: Root, slot: u64) -> BlockPlace {
+        BlockPlace {
+            root,
+            slot,
+            is_canonical: true,
+            is_finalized: true,
+            is_optimistic: false,
+        }
+    }
+
+    fn of_root(&self, root: &Root) -> Option<BlockPlace> {
+        if let Some(place) = self.node.store.find(root) {
+            return self.place_of(place);
+        }
+        if let Some(first) = &self.node.first_block
+            && first.root == *root
+        {
+            return Some(Self::old_place(*root, 0));
+        }
+        let ssz = self.node.database.block(root).ok()??;
+        // Its slot comes after an offset and a signature.
+        let slot = ssz.get(100..108)?.first_chunk::<8>()?;
+        Some(Self::old_place(*root, u64::from_le_bytes(*slot)))
+    }
+
+    fn all_at(&self, slot: u64) -> Vec<BlockPlace> {
+        let store = &self.node.store;
+        let mut found = Vec::new();
+        for place in 0..store.entries.len() {
+            if let Some(block) = self.place_of(place)
+                && block.slot == slot
+            {
+                found.push(block);
+            }
+        }
+        for place in self.node.database.index().blocks_between(slot, slot) {
+            if store.find(&place.root).is_none() {
+                found.push(Self::old_place(place.root, slot));
+            }
+        }
+        if slot == 0
+            && found.is_empty()
+            && let Some(first) = &self.node.first_block
+        {
+            found.push(Self::old_place(first.root, 0));
+        }
+        found
+    }
+
+    fn checkpoint(&self, is_final: bool) -> Checkpoint {
+        if is_final {
+            self.node.store.finalized
+        } else {
+            self.node.store.justified
+        }
+    }
+
+    fn start_of(&self, checkpoint: &Checkpoint) -> u64 {
+        let per_epoch = self.node.settings.spec.slots_per_epoch;
+        checkpoint.epoch.saturating_mul(per_epoch)
+    }
+
+    /// The last block up to a slot in the head's chain, if fork choice has it.
+    fn last_until(&self, slot: u64) -> Option<Root> {
+        let store = &self.node.store;
+        let mut next = store.find(&self.node.head);
+        for _ in 0..store.entries.len() {
+            let entry = store.entries.get(next?)?;
+            if entry.slot <= slot {
+                return Some(entry.root);
+            }
+            next = entry.parent;
+        }
+        None
+    }
+
+    /// A block's state, moved on to a later slot. `None` if the slot isn't later.
+    fn advanced(&self, block: &Root, slot: u64) -> Option<(Spec, BeaconState)> {
+        let store = &self.node.store;
+        let entry = store.entries.get(store.find(block)?)?;
+        if entry.state().slot >= slot {
+            return None;
+        }
+        let mut state = entry.state().clone();
+        let mut shared = Shared::new();
+        let s = self.node.settings.spec.at(entry.fork);
+        let mut step = Step::new(&s, &mut state, &mut shared);
+        step.process_slots(slot).ok()?;
+        let s = step.s.clone();
+        Some((s, state))
+    }
+
+    /// The state right after a block.
+    fn state_of(&self, root: &Root) -> Option<StatePlace> {
+        let block = self.of_root(root)?;
+        let state = self.node.store.find(root)?;
+        let state = self.node.store.entries.get(state)?.state();
+        Some(StatePlace {
+            root: self.node.state_root_of(root)?,
+            slot: state.slot,
+            is_finalized: block.is_finalized,
+            is_optimistic: block.is_optimistic,
+        })
+    }
+
+    /// The state at a slot after a block, with no other block in between.
+    fn state_at(&self, block: &Root, slot: u64) -> Option<StatePlace> {
+        let mut place = self.state_of(block)?;
+        if let Some((s, state)) = self.advanced(block, slot) {
+            place.root = state.root(&s);
+            place.slot = state.slot;
+        }
+        place.is_finalized = place.slot <= self.final_slot();
+        Some(place)
+    }
+
+    fn state_at_checkpoint(&self, is_final: bool) -> Option<StatePlace> {
+        let checkpoint = self.checkpoint(is_final);
+        self.state_at(&checkpoint.root, self.start_of(&checkpoint))
+    }
+
+    /// Text for Prometheus, with the names that all clients have agreed on.
+    pub fn metrics(&self) -> String {
+        let store = &self.node.store;
+        let mut text = String::new();
+        for (name, value) in [
+            ("beacon_slot", store.current_slot()),
+            ("beacon_head_slot", self.head().map_or(0, |head| head.slot)),
+            ("beacon_finalized_epoch", store.finalized.epoch),
+            ("beacon_current_justified_epoch", store.justified.epoch),
+            ("beacon_fork_choice_blocks", store.entries.len() as u64),
+            ("libp2p_peers", self.peers.len() as u64),
+        ] {
+            text += &format!("# TYPE {name} gauge\n{name} {value}\n");
+        }
+        text
+    }
+}
+
+impl beacon_api::Node for Api<'_, '_> {
+    fn spec(&self) -> &Spec {
+        self.node.settings.spec
+    }
+
+    fn config(&self) -> &Json {
+        self.config
+    }
+
+    fn version(&self) -> &str {
+        VERSION
+    }
+
+    fn identity(&self) -> Identity {
+        self.identity.clone()
+    }
+
+    fn peers(&self) -> &[Peer] {
+        self.peers
+    }
+
+    fn syncing(&self) -> Syncing {
+        let store = &self.node.store;
+        let head_slot = self.head().map_or(0, |head| head.slot);
+        let is_optimistic = match store.find(&self.node.head) {
+            Some(place) => self.node.has_engine() && store.is_optimistic(place),
+            None => false,
+        };
+        Syncing {
+            head_slot,
+            distance: store.current_slot().saturating_sub(head_slot),
+            is_syncing: self.is_syncing,
+            is_optimistic,
+            // While it is, the whole chain waits, and nothing is answered.
+            is_execution_offline: false,
+        }
+    }
+
+    fn genesis(&self) -> Option<Genesis> {
+        Some(Genesis {
+            time: self.node.genesis.time,
+            validators_root: self.node.genesis.validators_root,
+        })
+    }
+
+    fn find_block(&self, id: &Id) -> Option<BlockPlace> {
+        match id {
+            Id::Head => self.of_root(&self.node.head),
+            Id::Finalized => self.of_root(&self.checkpoint(true).root),
+            Id::Justified => self.of_root(&self.checkpoint(false).root),
+            Id::Root(root) => self.of_root(root),
+            Id::Genesis => self.find_block(&Id::Slot(0)),
+            Id::Slot(slot) => self
+                .all_at(*slot)
+                .into_iter()
+                .find(|block| block.is_canonical),
+        }
+    }
+
+    fn find_blocks(&self, slot: Option<u64>, parent: Option<&Root>) -> Vec<BlockPlace> {
+        let store = &self.node.store;
+        let mut found = Vec::new();
+        if let Some(slot) = slot {
+            for block in self.all_at(slot) {
+                let entry = store
+                    .find(&block.root)
+                    .and_then(|place| store.entries.get(place));
+                let is_child =
+                    |parent: &Root| entry.is_some_and(|entry| entry.parent_root == *parent);
+                if parent.is_none_or(is_child) {
+                    found.push(block);
+                }
+            }
+            return found;
+        }
+        for (place, entry) in store.entries.iter().enumerate() {
+            if parent.is_none_or(|parent| entry.parent_root == *parent)
+                && let Some(block) = self.place_of(place)
+            {
+                found.push(block);
+            }
+        }
+        found
+    }
+
+    fn block(&self, root: &Root) -> Option<Stored<'_, SignedBeaconBlock>> {
+        if let Some(first) = &self.node.first_block
+            && first.root == *root
+        {
+            return Some(Stored::Value(&first.signed));
+        }
+        Some(Stored::Encoded(self.node.database.block(root).ok()??))
+    }
+
+    /// There are none before Gloas, where this node stops.
+    fn envelope(&self, _root: &Root) -> Option<(Stored<'_, SignedExecutionPayloadEnvelope>, bool)> {
+        None
+    }
+
+    /// Only states that aren't final. That of an empty slot is found by its slot, not by its
+    /// root.
+    fn find_state(&self, id: &Id) -> Option<StatePlace> {
+        match id {
+            Id::Head => self.state_of(&self.node.head),
+            Id::Finalized => self.state_at_checkpoint(true),
+            Id::Justified => self.state_at_checkpoint(false),
+            Id::Root(root) => match self.node.block_of_state(root) {
+                Some(block) => self.state_of(&block),
+                None => {
+                    for is_final in [true, false] {
+                        let place = self.state_at_checkpoint(is_final)?;
+                        if place.root == *root {
+                            return Some(place);
+                        }
+                    }
+                    None
+                }
+            },
+            Id::Genesis => self.state_of(&self.find_block(id)?.root),
+            Id::Slot(slot) if *slot > self.node.store.current_slot() => None,
+            Id::Slot(slot) => self.state_at(&self.last_until(*slot)?, *slot),
+        }
+    }
+
+    fn state(&self, place: &StatePlace) -> Option<Stored<'_, BeaconState>> {
+        let store = &self.node.store;
+        if let Some(block) = self.node.block_of_state(&place.root) {
+            let entry = store.entries.get(store.find(&block)?)?;
+            return Some(Stored::Value(entry.state()));
+        }
+        // A justified block may be outside of the head's chain.
+        let mut blocks = Vec::new();
+        for is_final in [true, false] {
+            let checkpoint = self.checkpoint(is_final);
+            if self.start_of(&checkpoint) == place.slot {
+                blocks.push(checkpoint.root);
+            }
+        }
+        if let Some(block) = self.last_until(place.slot)
+            && !blocks.contains(&block)
+        {
+            blocks.push(block);
+        }
+        for block in &blocks {
+            if let Some((s, state)) = self.advanced(block, place.slot)
+                && state.root(&s) == place.root
+            {
+                return Some(Stored::Encoded(encode(&s, &state)));
+            }
+        }
+        None
+    }
+}
+
+/// What clients were last told of.
+#[derive(Default)]
+pub struct Told {
+    head: Root,
+    slot: u64,
+    state: Root,
+    epoch: u64,
+}
+
+impl Told {
+    /// What has changed since the last call.
+    pub fn news(&mut self, node: &Node) -> Vec<Event> {
+        let mut events = Vec::new();
+        let store = &node.store;
+        let Some(place) = store.find(&node.head) else {
+            return events;
+        };
+        let Some(entry) = store.entries.get(place) else {
+            return events;
+        };
+        let is_optimistic = store.is_optimistic(place);
+        let state = node.state_root_of(&entry.root).unwrap_or(NO_ROOT);
+        if entry.root != self.head {
+            let per_epoch = node.settings.spec.slots_per_epoch;
+            let epoch = entry.slot.checked_div(per_epoch).unwrap_or(0);
+            let old_epoch = self.slot.checked_div(per_epoch).unwrap_or(0);
+            if self.head != NO_ROOT && !node.is_in_chain(&self.head) {
+                let depth = self.slot.saturating_sub(self.common_slot(node));
+                events.push(Event::chain_reorg(&Reorg {
+                    slot: entry.slot,
+                    depth,
+                    old_block: self.head,
+                    new_block: entry.root,
+                    old_state: self.state,
+                    new_state: state,
+                    epoch,
+                    is_optimistic,
+                }));
+            }
+            let head = HeadChange {
+                slot: entry.slot,
+                block: entry.root,
+                state,
+                is_epoch_transition: epoch > old_epoch,
+                previous_dependent_root: last_before(node, entry, epoch.saturating_sub(1)),
+                current_dependent_root: last_before(node, entry, epoch),
+                is_optimistic,
+                is_full: true,
+            };
+            events.push(Event::head(&head));
+            events.push(Event::head_v2(entry.fork, &head));
+            self.head = entry.root;
+            self.slot = entry.slot;
+            self.state = state;
+        }
+        if store.finalized.epoch > self.epoch {
+            self.epoch = store.finalized.epoch;
+            let state = node.state_root_of(&store.finalized.root).unwrap_or(NO_ROOT);
+            events.push(Event::finalized_checkpoint(
+                &store.finalized,
+                &state,
+                is_optimistic,
+            ));
+        }
+        events
+    }
+
+    /// The slot of the last block that the old head's chain and the new one share.
+    fn common_slot(&self, node: &Node) -> u64 {
+        let store = &node.store;
+        let mut next = store.find(&self.head);
+        for _ in 0..store.entries.len() {
+            let Some(entry) = next.and_then(|place| store.entries.get(place)) else {
+                break;
+            };
+            if node.is_in_chain(&entry.root) {
+                return entry.slot;
+            }
+            next = entry.parent;
+        }
+        store
+            .finalized
+            .epoch
+            .saturating_mul(node.settings.spec.slots_per_epoch)
+    }
+}
+
+/// The last block before an epoch in the chain of a block, or the genesis. The duties of
+/// the epoch after it depend on that.
+fn last_before(node: &Node, entry: &Entry, epoch: u64) -> Root {
+    let s = node.settings.spec;
+    let start = epoch.saturating_mul(s.slots_per_epoch);
+    let slot = start.saturating_sub(1);
+    let state = entry.state();
+    if slot >= state.slot {
+        return entry.root;
+    }
+    let place = slot.checked_rem(s.slots_per_historical_root).unwrap_or(0);
+    match state.block_roots.get(place as usize) {
+        Some(root) => *root,
+        None => NO_ROOT,
+    }
+}

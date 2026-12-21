@@ -72,7 +72,9 @@ it builds.
 - 🌐 **Joining a network** up to Fulu: `beacon node` finds other nodes with discv5, talks to
   them over libp2p, takes part in the gossip, proves the data columns that it has to keep,
   and gives blocks and columns to others.
-- 🧱 **A part that isn't used yet**: the server side of the Beacon API.
+- 🔎 **A Beacon API** for blocks, states, peers and events, and metrics for Prometheus:
+  `beacon node` serves them, so that ethpandaops' `ethereum-package` can start it like any
+  other client.
 - 📦 **No `unsafe`, axioms or foreign code**: the proofs rest on Rattle alone. The networking is
   from [discv5-rattle](https://github.com/jiayaoqijia/discv5-rattle) and
   [libp2p-rattle](https://github.com/jiayaoqijia/libp2p-rattle), which have the same proofs.
@@ -185,7 +187,7 @@ the function branches on the fork, so each rule is in one place.
 | 🟡 | Sync | `beacon node` gets blocks and columns up to Fulu from other nodes, and `beacon follow` from one node's Beacon API. Neither gets blocks from before its first state. |
 | 🟡 | Gossip | Blocks, columns, aggregates, slashings, exits and more are checked, used and passed on. It isn't in the subnets of single attestations. |
 | 🟡 | Engine API | Payloads up to Fulu, and the head, safe and final blocks go to an execution client. Gloas's payloads come in envelopes, which `beacon` doesn't read yet. |
-| 🟡 | Beacon API | Node, config, headers, blocks, states and events. `beacon` doesn't serve it yet. |
+| 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states and events. Nothing for validators yet. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. |
 | 🟡 | Validator client | Keystores, keys from a seed, and duties. It can't sign or make blocks yet. |
 
@@ -201,8 +203,8 @@ before:
 - [ ] **Gloas.** `beacon node`, `beacon follow` and `beacon blocks --execution-endpoint` stop there. The fork
   choice takes its envelopes already. Left to do: getting them and handing over their
   payloads.
-- [ ] **Beacon API.** `crates/beacon_api` answers for blocks, states and the head. Left to
-  do: serving it from `beacon`, and the other endpoints.
+- [ ] **Beacon API.** `beacon node` answers for blocks, states, peers and the head. Left to do:
+  the endpoints for validators and the others, and serving it from `beacon follow`.
 - [ ] **Database.** Left to do: starting with the decompressed public keys that it saved.
 - [ ] **Sync.** Left to do: the blocks from before the first state, which other nodes may ask
   for, blobs from before Fulu, and proving columns on several threads. A node that keeps all
@@ -243,7 +245,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 121 faults were put into the code, one at a time, and
+control, 127 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.

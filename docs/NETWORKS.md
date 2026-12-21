@@ -239,14 +239,36 @@ validators were consolidated into one, which then had 224 ETH.
 
 On `minimal.yaml`, a transaction of a playbook sometimes gets lost. Then start it again.
 
-## Joining a network
+## As a participant of ethereum-package
 
-`beacon node` can join a private network that is there already. For `ethereum-package` to start
-it as a client of its own, with validators, it would need:
+`ethereum-package` can start `beacon node` itself, wait for its Beacon API, and show it to
+[Dora](https://github.com/ethpandaops/dora) and
+[Assertoor](https://github.com/ethpandaops/assertoor) like any other client. The package has no
+launcher for this node. But its one for `ethlambda` gives options with the same names, so
+[`devnet/image`](../devnet/image) makes an image with a script where that launcher looks for its
+program. That is why the package calls the node `ethlambda`.
 
-- more of the Engine API: the payloads of Gloas, and new payloads for its own blocks
-- the Beacon API, for a validator client and for the tools above
-- the subnets of attestations and sync committees
+```sh
+mkdir image && cp devnet/image/* crates/kzg/trusted_setup_4096.json image
+cp bazel-bin/bin/beacon/beacon image && docker build -t eth-cl-rattle:local image
+kurtosis run --enclave panda --args-file devnet/package.yaml \
+    github.com/ethpandaops/ethereum-package@676b35b7ba2948121387b3793fb0464d76c5b5c1
+kurtosis port print panda dora http
+kurtosis port print panda assertoor http
+```
 
-In `ethereum-package`, a client is one file, `src/cl/NAME/NAME_launcher.star`, which says how
-to start its image. The one of `consensoor` is short and a good model.
+[`devnet/package.yaml`](../devnet/package.yaml) has nightly builds of the six other clients, and
+two of this node. One keeps all 128 custody groups. The network begins at Electra, changes to
+Fulu, and allows more blobs twice.
+
+`--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`
+and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both listen on
+127.0.0.1, unless `--http-address` says otherwise, and have no password. What the API can't do:
+
+- It has nothing for validators, so `validator_count` has to be 0.
+- Only states since the last final one are there, and those of empty slots only by their
+  number.
+- Nothing is answered while the node waits for its execution client.
+- One thread does all that the chain and the API need. A large state holds up both.
+
+[TESTS.md](TESTS.md#in-ethereum-package) has the results.

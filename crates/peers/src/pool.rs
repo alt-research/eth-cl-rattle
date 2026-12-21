@@ -181,6 +181,18 @@ impl Pool {
         self.held.len()
     }
 
+    /// The slot of the oldest block that waits, and how many columns it lacks.
+    pub fn oldest(&self) -> Option<(u64, usize)> {
+        let mut oldest: Option<(u64, usize)> = None;
+        for held in &self.held {
+            let slot = held.block.place.slot;
+            if oldest.is_none_or(|(other, _)| slot < other) {
+                oldest = Some((slot, held.missing.len()));
+            }
+        }
+        oldest
+    }
+
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
     }

@@ -52,7 +52,8 @@ fn methods_of_each_fork() {
     let count = |fork| PROTOCOLS.iter().filter(|p| p.is_served(fork)).count();
     let counts: Vec<usize> = FORKS.iter().map(|fork| count(*fork)).collect();
     // Heze only changes what the blocks and payloads hold.
-    assert_eq!(counts, [5, 6, 6, 6, 8, 8, 13, 11, 11]);
+    assert_eq!(counts, [7, 8, 8, 8, 10, 10, 13, 11, 11]);
+    assert!(Protocol::StatusV2.is_served(Fork::Electra));
     assert!(!Protocol::StatusV1.is_served(Fork::Gloas));
     assert!(!Protocol::BlobsByRoot.is_served(Fork::Gloas));
     assert!(!Protocol::PayloadsByRoot.is_served(Fork::Fulu));

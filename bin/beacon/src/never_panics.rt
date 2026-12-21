@@ -5,6 +5,7 @@
 #![never_panics]
 #![targets("x86_64-linux")]
 
+mod api;
 mod chain;
 mod commands;
 mod connection;
@@ -16,6 +17,7 @@ mod network;
 mod node;
 mod queue;
 mod serve;
+mod server;
 mod source;
 
 /// The time. `main.rs` has a stand-in for Cargo's builds, whose library has

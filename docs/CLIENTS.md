@@ -78,6 +78,8 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Waiting a little for columns by gossip before asking for them | Teku |
 | Proving all columns of a block together | Lighthouse |
 | A block counts once the columns that this node keeps are here and proved | All clients |
+| Answering `status/2` and `metadata/3` before Fulu as well, since Nimbus asks for no others | Lighthouse |
+| Asking for the number of custody groups as soon as Fulu is scheduled | Lighthouse |
 | Moving to the new topics before a fork, and leaving the old ones two epochs after | All clients |
 | A code of its own for blocks from before what a node has | The consensus specs, Teku |
 
