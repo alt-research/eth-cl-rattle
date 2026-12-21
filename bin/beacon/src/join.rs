@@ -4,18 +4,21 @@
 // that the network goes on while the chain waits for the execution client. A few more open
 // connections.
 
-use crate::chain::Chain;
+use crate::api::Told;
+use crate::chain::{Chain, Front};
 use crate::files;
 use crate::network::{
     self, Clock, Dialer, Queues, Random, custody_columns, custody_name, run_with,
 };
-use crate::node::{Settings, insist, log, open};
+use crate::node::{Origin, Settings, insist, log, open};
 use crate::queue::Queue;
+use crate::server::Server;
 use crate::source::Source;
 use crate::threads::both;
+use beacon_api::{Identity, MetaData};
 use enr::Record;
 use follow::Genesis;
-use json::to_hex;
+use json::{Json, to_hex};
 use kzg::Setup;
 use p2p_address::SecretKey;
 use std::fs::OpenOptions;
@@ -39,6 +42,18 @@ pub struct Place<'a> {
     pub target: usize,
     /// How many custody groups to keep, if that is more than what every node has to check.
     pub groups: u64,
+    /// The file with the state of the genesis.
+    pub genesis: Option<String>,
+    pub shows: Option<Shows>,
+}
+
+/// Where this node shows itself.
+pub struct Shows {
+    pub ip: String,
+    pub api: Option<u16>,
+    pub metrics: Option<u16>,
+    /// The network's configuration file.
+    pub config: Json,
 }
 
 /// 32 bytes in hexadecimal.
@@ -117,6 +132,29 @@ fn write_beginning(path: &str, beginning: &Beginning) -> Result<(), String> {
     files::write(path, text.as_bytes())
 }
 
+/// How others know this node, but for its record.
+fn identity(peer: &str, ip: Option<IpAddr>, tcp: u16, udp: u16, groups: u64) -> Identity {
+    let mut p2p_addresses = Vec::new();
+    let mut discovery_addresses = Vec::new();
+    if let Some(ip) = ip {
+        p2p_addresses.push(format!("/ip4/{ip}/tcp/{tcp}/p2p/{peer}"));
+        discovery_addresses.push(format!("/ip4/{ip}/udp/{udp}/p2p/{peer}"));
+    }
+    Identity {
+        peer_id: peer.to_string(),
+        enr: String::new(),
+        p2p_addresses,
+        discovery_addresses,
+        // The same as `network` tells other nodes.
+        metadata: MetaData {
+            sequence_number: 0,
+            attestation_subnets: [0; 8],
+            sync_subnets: 0,
+            custody_group_count: groups,
+        },
+    }
+}
+
 /// Follows the chain until something is wrong with this node.
 pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool, String> {
     let text = read_text(place.setup).ok_or_else(|| format!("{} can't be read", place.setup))?;
@@ -127,33 +165,44 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
     let beginning = read_beginning(&beginning_path);
     let mut source = match (&beginning, url) {
         (None, Some(url)) => Some(Source::new(url)?),
-        (None, None) => {
+        _ => None,
+    };
+    let (genesis, origin) = match (&beginning, &mut source, &place.genesis) {
+        (Some(beginning), _, _) => (
+            Genesis {
+                time: beginning.genesis.time,
+                validators_root: beginning.genesis.validators_root,
+            },
+            Origin::Folder,
+        ),
+        (None, Some(source), _) => (insist(|| source.genesis()), Origin::Source(source)),
+        (None, None, Some(path)) => {
+            let (_, state) = files::read_state(settings.spec, path)?;
+            let genesis = Genesis {
+                time: state.genesis_time,
+                validators_root: state.genesis_validators_root,
+            };
+            (genesis, Origin::File(path))
+        }
+        (None, None, None) => {
             return Err(format!(
-                "{} is new, so --checkpoint-sync-url is needed",
+                "{} is new, so --checkpoint-sync-url or --network is needed",
                 settings.folder
             ));
         }
-        _ => None,
-    };
-    let genesis = match (&beginning, &mut source) {
-        (Some(beginning), _) => Genesis {
-            time: beginning.genesis.time,
-            validators_root: beginning.genesis.validators_root,
-        },
-        (None, Some(source)) => insist(|| source.genesis()),
-        (None, None) => return Err("there is no genesis".to_string()),
     };
     let clock = Clock {
         spec: settings.spec.clone(),
         genesis_time: genesis.time,
         genesis_validators_root: genesis.validators_root,
     };
-    let node = open(settings, genesis, source.as_mut())?;
+    let node = open(settings, genesis, origin)?;
     let own_key = format!("{}/node.key", settings.folder);
     let secret = node_key(place.key.unwrap_or(&own_key), &mut random)?;
-    let name = SecretKey::new(&secret, &random.take()?)
-        .and_then(|key| custody_name(&key.public().peer_id()))
+    let peer = SecretKey::new(&secret, &random.take()?)
+        .map(|key| key.public().peer_id())
         .ok_or_else(|| "the node's key isn't in the range for keys".to_string())?;
+    let name = custody_name(&peer).ok_or_else(|| "the node's key has no name".to_string())?;
     let spec = settings.spec;
     let groups = place
         .groups
@@ -179,6 +228,18 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
             columns: columns.clone(),
         },
     )?;
+
+    let front = match place.shows {
+        Some(shows) => Some(Front {
+            server: Server::new(&shows.ip, shows.api, shows.metrics)?,
+            config: shows.config,
+            numbers: Vec::new(),
+            peers: Vec::new(),
+            identity: identity(&peer.text(), place.ip, place.tcp, place.udp, groups),
+            told: Told::default(),
+        }),
+        None => None,
+    };
 
     let (events, orders, dialed) = (Queue::new(), Queue::new(), Queue::new());
     let mut dialers = Vec::new();
@@ -209,7 +270,7 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         contacts: to_dialers,
         dialed,
     };
-    let chain = Chain::new(node, setup, columns, earliest, events, orders);
+    let chain = Chain::new(node, front, setup, columns, earliest, events, orders);
     let (_, outcome) = both(
         move || run_with(dialers, network, queues),
         move || {

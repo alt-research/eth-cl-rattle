@@ -21,7 +21,7 @@ mod uri;
 pub use connection::Connection;
 pub use events::{Event, HeadChange, Reorg, Topic, Topics};
 pub use ids::Id;
-pub use node::{BlockPlace, Genesis, Identity, MetaData, Node, StatePlace, Stored, Syncing};
+pub use node::{BlockPlace, Genesis, Identity, MetaData, Node, Peer, StatePlace, Stored, Syncing};
 pub use request::{Parsed, Request, parse_request};
 pub use response::{Kind, Response};
 pub use values::{ToJson, to_json};

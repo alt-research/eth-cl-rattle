@@ -93,16 +93,17 @@ impl Protocol {
             | Protocol::Ping
             | Protocol::BlocksByRange
             | Protocol::BlocksByRoot => true,
+            // Both are new in Fulu. But Nimbus asks for no others in the forks before, and
+            // leaves a node that doesn't have them.
+            Protocol::StatusV2 | Protocol::MetaDataV3 => true,
             Protocol::StatusV1 => fork < Fork::Gloas,
             Protocol::MetaDataV2 => fork >= Fork::Altair && fork < Fork::Gloas,
             Protocol::BlobsByRange | Protocol::BlobsByRoot => {
                 fork >= Fork::Deneb && fork < Fork::Gloas
             }
-            Protocol::StatusV2
-            | Protocol::MetaDataV3
-            | Protocol::BlocksByHead
-            | Protocol::ColumnsByRange
-            | Protocol::ColumnsByRoot => fork >= Fork::Fulu,
+            Protocol::BlocksByHead | Protocol::ColumnsByRange | Protocol::ColumnsByRoot => {
+                fork >= Fork::Fulu
+            }
             Protocol::PayloadsByRange | Protocol::PayloadsByRoot => fork >= Fork::Gloas,
         }
     }

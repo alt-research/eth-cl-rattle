@@ -18,6 +18,7 @@ struct Small {
     syncing: Syncing,
     has_genesis: bool,
     has_bad_data: bool,
+    peers: Vec<Peer>,
 }
 
 const BLOCK: Root = [1; 32];
@@ -48,6 +49,20 @@ fn small(fork: Fork) -> Small {
             is_optimistic: false,
             is_execution_offline: false,
         },
+        peers: vec![
+            Peer {
+                peer_id: "16UiuA".to_string(),
+                enr: Some("enr:-a".to_string()),
+                address: "/ip4/1.2.3.4/tcp/9000".to_string(),
+                is_inbound: false,
+            },
+            Peer {
+                peer_id: "16UiuB".to_string(),
+                enr: None,
+                address: "/ip4/1.2.3.5/tcp/40000".to_string(),
+                is_inbound: true,
+            },
+        ],
         has_genesis: true,
         has_bad_data: false,
     }
@@ -83,6 +98,10 @@ impl Node for Small {
 
     fn syncing(&self) -> Syncing {
         self.syncing
+    }
+
+    fn peers(&self) -> &[Peer] {
+        &self.peers
     }
 
     fn genesis(&self) -> Option<Genesis> {
@@ -141,7 +160,7 @@ impl Node for Small {
         }
     }
 
-    fn state(&self, _root: &Root) -> Option<Stored<'_, BeaconState>> {
+    fn state(&self, _place: &StatePlace) -> Option<Stored<'_, BeaconState>> {
         Some(Stored::Value(&self.state))
     }
 }
@@ -433,6 +452,40 @@ fn small_answers() {
         format!(
             r#"{{"execution_optimistic":true,"finalized":false,"data":{{"previous_justified":{checkpoint},"current_justified":{checkpoint},"finalized":{finalized}}}}}"#
         )
+    );
+}
+
+#[test]
+fn peers() {
+    let node = small(Fork::Fulu);
+    let first = r#"{"peer_id":"16UiuA","enr":"enr:-a","last_seen_p2p_address":"/ip4/1.2.3.4/tcp/9000","state":"connected","direction":"outbound"}"#;
+    let second = r#"{"peer_id":"16UiuB","enr":null,"last_seen_p2p_address":"/ip4/1.2.3.5/tcp/40000","state":"connected","direction":"inbound"}"#;
+    let both = format!("{first},{second}");
+    for (query, list, count) in [
+        ("", both.as_str(), 2),
+        ("?state=connected", &both, 2),
+        ("?state=connecting&state=connected", &both, 2),
+        ("?state=disconnected", "", 0),
+        ("?direction=inbound", second, 1),
+        ("?state=connected&direction=outbound", first, 1),
+        ("?direction=inbound,outbound", &both, 2),
+    ] {
+        assert_eq!(
+            get(&node, &format!("/eth/v1/node/peers{query}")).1,
+            format!(r#"{{"data":[{list}],"meta":{{"count":{count}}}}}"#),
+            "{query}"
+        );
+    }
+    assert_eq!(get(&node, "/eth/v1/node/peers?state=a").0, 400);
+    assert_eq!(get(&node, "/eth/v1/node/peers?direction=up").0, 400);
+    assert_eq!(
+        get(&node, "/eth/v1/node/peers/16UiuB").1,
+        format!(r#"{{"data":{second}}}"#)
+    );
+    assert_eq!(get(&node, "/eth/v1/node/peers/16UiuC").0, 404);
+    assert_eq!(
+        get(&node, "/eth/v1/node/peer_count").1,
+        r#"{"data":{"disconnected":"0","connecting":"0","connected":"2","disconnecting":"0"}}"#
     );
 }
 

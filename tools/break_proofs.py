@@ -249,6 +249,18 @@ FAULTS = [
          "        .clamp(spec.samples_per_slot, spec.number_of_custody_groups);")]),
     ("beacon", "network/discover.rs", "a slice past the end", [
         ("self.buffer.get(..length).unwrap_or(&[]).to_vec()", "self.buffer[..length].to_vec()")]),
+    ("beacon", "api.rs", "a slice past the end", [
+        ("let slot = ssz.get(100..108)?.first_chunk::<8>()?;", "let slot = ssz[100..108].first_chunk::<8>()?;")]),
+    ("beacon", "api.rs", "an overflow", [
+        ("        checkpoint.epoch.saturating_mul(per_epoch)\n", "        checkpoint.epoch * per_epoch\n")]),
+    ("beacon", "api.rs", "a division by zero", [
+        ("entry.slot.checked_div(per_epoch).unwrap_or(0)", "entry.slot / per_epoch")]),
+    ("beacon", "chain.rs", "a removal past the end", [
+        ("\n                    && place < front.peers.len()\n", "\n")]),
+    ("beacon", "server.rs", "a slice past the end", [
+        ("output.get(*sent..).unwrap_or(&[])", "&output[*sent..]")]),
+    ("beacon", "server.rs", "an underflow", [
+        ("now.saturating_sub(self.written)", "now - self.written")]),
 ]
 
 HARMLESS = [

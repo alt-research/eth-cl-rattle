@@ -1,6 +1,7 @@
 // What the thread with the network and the thread with the chain tell each other. The
 // network never waits for the chain, which may wait for the execution client.
 
+use beacon_api::Peer;
 use gossip::Topic;
 use gossipsub::{MessageId, Verdict};
 use peers::{Ask, Fault};
@@ -10,6 +11,10 @@ use types::Fork;
 /// What has happened on the network. Nodes go by numbers, and each connection has a new
 /// one.
 pub enum Event {
+    /// This node's record, whenever it changes.
+    Record(String),
+    /// A node that is on the same chain, before its first status.
+    Met(u64, Peer),
     /// What a node on the same chain has, and which columns it keeps.
     Status(u64, StatusV2, Vec<u64>),
     Gone(u64),

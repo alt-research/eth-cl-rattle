@@ -6,7 +6,7 @@
 use crate::clock::{milliseconds, pause};
 use crate::commands::{check_payload_hash, learn_keys, print};
 use crate::execution::{Engine, word};
-use crate::files::{parse_block, parse_state};
+use crate::files::{parse_block, parse_state, read};
 use crate::source::Source;
 use database::Database;
 use engine::{PayloadStatus, Status};
@@ -16,7 +16,7 @@ use json::to_hex;
 use std::io::{Write, stderr};
 use store::{Keep, Pointers, Record};
 use types::network::PowBlock;
-use types::{BeaconState, Fork, NewPayloadRequest, Root, SignedBeaconBlock, Spec, encode};
+use types::{BeaconState, Fork, NewPayloadRequest, Root, SignedBeaconBlock, Spec, Ssz, encode};
 
 /// The first wait after an error, and the longest one.
 const FIRST_WAIT_MS: u64 = 250;
@@ -140,6 +140,22 @@ impl Execution for Payloads {
     }
 }
 
+/// The block that a chain begins with. It isn't in the database, since nobody has signed it.
+pub struct FirstBlock {
+    pub root: Root,
+    pub signed: SignedBeaconBlock,
+}
+
+/// Where the first state of an empty folder comes from.
+pub enum Origin<'s> {
+    /// There is none, so the folder must have one.
+    Folder,
+    /// Another node.
+    Source(&'s mut Source),
+    /// A file with the state of the genesis.
+    File(&'s str),
+}
+
 pub struct Node<'a> {
     pub settings: &'a Settings<'a>,
     pub genesis: Genesis,
@@ -153,14 +169,18 @@ pub struct Node<'a> {
     /// The slot in which the execution client was last told the head.
     told: u64,
     final_epoch: u64,
+    /// The genesis block, if the chain started from it.
+    pub first_block: Option<FirstBlock>,
+    /// The roots of blocks and of the states after them, for all in the fork choice.
+    state_roots: Vec<(Root, Root)>,
 }
 
 /// Opens the folder, and goes on from what is in it. If that is nothing, the first state
-/// comes from another node.
+/// comes from another node or a file.
 pub fn open<'a>(
     settings: &'a Settings<'a>,
     genesis: Genesis,
-    source: Option<&mut Source>,
+    origin: Origin,
 ) -> Result<Node<'a>, String> {
     let engine = settings
         .engine
@@ -179,7 +199,7 @@ pub fn open<'a>(
     let mut database = restart.database;
     let mut again = Vec::new();
     let mut old_head = None;
-    let (state, block, anchor) = match (restart.found, source) {
+    let (state, block, anchor) = match (restart.found, origin) {
         (Some(found), _) => {
             let (s, state) = parse_state(settings.spec, &found.state, "the saved state")?;
             let anchor = found.pointers.anchor;
@@ -192,8 +212,9 @@ pub fn open<'a>(
             }
             (state, block, anchor)
         }
-        (None, Some(source)) => first_anchor(settings, &genesis, source, &mut database)?,
-        (None, None) => {
+        (None, Origin::Source(source)) => first_anchor(settings, &genesis, source, &mut database)?,
+        (None, Origin::File(path)) => genesis_anchor(settings, path, &mut database)?,
+        (None, Origin::Folder) => {
             return Err(format!(
                 "{} has no state, so --checkpoint-sync-url is needed",
                 settings.folder
@@ -205,6 +226,18 @@ pub fn open<'a>(
         "starts from slot {slot}, block {}\n",
         to_hex(&anchor.root)
     ))?;
+    let state_root = state.root(
+        &settings.spec.at(settings.spec.fork_at(
+            state
+                .slot
+                .checked_div(settings.spec.slots_per_epoch)
+                .unwrap_or(0),
+        )),
+    );
+    let first_block = (slot == 0).then(|| FirstBlock {
+        root: anchor.root,
+        signed: block.clone(),
+    });
     let store = Store::new(settings.spec, state, &block.message)
         .map_err(|invalid| format!("can't start: {}", invalid.0))?;
     let mut node = Node {
@@ -217,6 +250,8 @@ pub fn open<'a>(
         head: NO_ROOT,
         told: 0,
         final_epoch: 0,
+        first_block,
+        state_roots: vec![(anchor.root, state_root)],
     };
     let _ = node
         .store
@@ -246,6 +281,27 @@ fn saved_anchor(
     };
     let (_, signed) = parse_block(s, &ssz, "the saved block")?;
     Ok(signed)
+}
+
+/// Reads the state of the genesis from a file, and saves it.
+fn genesis_anchor(
+    settings: &Settings,
+    path: &str,
+    database: &mut Database,
+) -> Result<(BeaconState, SignedBeaconBlock, store::Place), String> {
+    let bytes = read(path)?;
+    let (s, state) = parse_state(settings.spec, &bytes, path)?;
+    refuse_gloas(&s)?;
+    let block = genesis_block(&s, &state).map_err(|invalid| format!("{path}: {}", invalid.0))?;
+    let anchor = store::Place {
+        slot: 0,
+        root: last_block(&s, &state),
+    };
+    let Some(record) = Record::state(anchor.root, bytes) else {
+        return Err(format!("{path} is too short"));
+    };
+    database.save(&[record])?;
+    Ok((state, block, anchor))
 }
 
 /// Gets a state and its block from the other node, and saves them.
@@ -324,6 +380,8 @@ impl Node<'_> {
                 }
             })?;
         self.store.take_votes(&signed.message);
+        let root = signed.message.root(&s);
+        self.state_roots.push((root, signed.message.state_root));
         Ok(())
     }
 
@@ -365,6 +423,30 @@ impl Node<'_> {
         }
         records.push(record);
         self.database.save(&records)
+    }
+
+    pub fn has_engine(&self) -> bool {
+        self.payloads.engine.is_some()
+    }
+
+    /// The root of the state after a block.
+    pub fn state_root_of(&self, block: &Root) -> Option<Root> {
+        for (root, state) in &self.state_roots {
+            if root == block {
+                return Some(*state);
+            }
+        }
+        None
+    }
+
+    /// The block after which a state is.
+    pub fn block_of_state(&self, state: &Root) -> Option<Root> {
+        for (block, root) in &self.state_roots {
+            if root == state {
+                return Some(*block);
+            }
+        }
+        None
     }
 
     pub fn newest_slot(&self) -> u64 {
@@ -498,6 +580,12 @@ impl Node<'_> {
         if is_new {
             self.final_epoch = finalized.epoch;
             self.store.prune();
+            let roots = std::mem::take(&mut self.state_roots);
+            for (block, state) in roots {
+                if self.store.find(&block).is_some() {
+                    self.state_roots.push((block, state));
+                }
+            }
             let spec = self.settings.spec;
             let epoch = self.store.current_epoch();
             let start_of = |kept| {

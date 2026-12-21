@@ -1,5 +1,6 @@
 // Looks at states of the beacon chain, and applies blocks to them.
 
+mod api;
 mod chain;
 mod commands;
 mod connection;
@@ -11,6 +12,7 @@ mod network;
 mod node;
 mod queue;
 mod serve;
+mod server;
 mod source;
 
 /// The time. `never_panics.rt` has this with calls that Rust's library doesn't

@@ -6,6 +6,7 @@ version = 4
 name = "beacon"
 version = "0.1.0"
 dependencies = [
+ "beacon_api",
  "config",
  "database",
  "discv5",
@@ -31,6 +32,7 @@ dependencies = [
  "store",
  "transition",
  "types",
+ "yaml",
 ]
 
 [[package]]

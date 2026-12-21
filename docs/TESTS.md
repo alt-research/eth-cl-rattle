@@ -140,7 +140,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 121 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 127 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so has `beacon`. The build has to refuse
 each, and to name the place. Three more changes look alike but do no harm, since another check
@@ -148,12 +148,12 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 121 | 121 | 0 |
+| Faults | 127 | 127 | 0 |
 | Harmless | 3 | 0 | 3 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 124 changes: 121 refused, 3 accepted, 0 not as expected
+# 130 changes: 127 refused, 3 accepted, 0 not as expected
 ```
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -402,10 +402,52 @@ columns proved each by itself, which took too long.
 What wasn't tried: a public network, more than a few nodes, nodes that lie in clever ways, and
 a network that is split.
 
+### In ethereum-package
+
+On December 21, 2026, ethpandaops' `ethereum-package` started two of this node beside nightly
+builds of the six other clients, as [NETWORKS.md](NETWORKS.md#as-a-participant-of-ethereum-package)
+describes. The network went from Electra to Fulu at epoch 2, and allowed more blobs at epochs 4
+and 6. One node keeps 8 of the 128 custody groups, and one keeps all.
+
+- **Assertoor:** its two checks passed with all eight nodes: that all are in sync and stay so, and
+  that the chain gets final with enough votes and without forks.
+- **Dora** showed all eight as online and at the same head.
+- **Heads:** `tools/check_follow.py` found no difference to any of the six clients:
+
+| This node | Heads in the chain of all six | Final checkpoints the same |
+|---|---|---|
+| With geth, killed at slot 45 and started again | 73 of 73 | 6 of 6 |
+| With Reth and all custody groups | 75 of 75 | 6 of 6 |
+| Without an execution client, from a final block at slot 24 | 36 of 36 | 5 of 5 |
+
+- **Killed:** 20 seconds after `kill -9` the node was started again, and had the others' head 5
+  seconds later.
+- **In time:** after the change to Fulu, half of the heads were there within 0.7 seconds of the
+  start of the slot, and within 1.9 with all columns. For five other clients that was 1.0 to 1.9
+  seconds, and Teku wasn't measured.
+- **The same answers:** the Beacon API was asked for blocks, headers, states and more, and gave
+  what Lighthouse, Teku and Lodestar give. What differs is known: Lodestar writes the addresses of
+  fee recipients with capital letters, the state of genesis isn't kept, and seven settings that
+  Lighthouse shows aren't in the network's configuration.
+
+Earlier runs of this network found four mistakes, which are fixed:
+
+- Nimbus asks for `status/2` even before Fulu, and leaves a node that doesn't know it. This node
+  answered it only from Fulu on.
+- A connection from before a fork never got the requests that are new in that fork, so nobody
+  could ask it for columns.
+- For up to a second after a fork, the node's status had the old fork's digest, and it left nodes
+  alone for two hours whose status did. Both nodes lost Grandine at the fork.
+- It learned how many columns another node keeps only if they met after the fork, so it asked too
+  few nodes for them.
+
+What wasn't tried: validators on this node, since it can't serve them, and a split network, for
+which the package needs rights over the machine.
+
 ## The parts of a node
 
-`beacon` uses the database and the requests, as [above](#as-a-node-of-a-network). No program
-in `bin/` uses the other two yet. Each has a README with the commands and the details.
+`beacon` uses the database, the requests and the Beacon API, as [above](#as-a-node-of-a-network).
+No program in `bin/` uses the keystore yet. Each has a README with the commands and the details.
 
 - **[`crates/store`](../crates/store/README.md), the database.** Its tests have a disk that
   loses power before, during and after each step, and loses, zeroes or cuts what wasn't

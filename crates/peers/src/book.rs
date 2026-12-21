@@ -217,10 +217,26 @@ impl Book {
                     return false;
                 }
                 entry.is_here = true;
-                entry.failures = 0;
                 true
             }
             None => false,
+        }
+    }
+
+    /// A node that had arrived has said that it is on the same chain.
+    pub fn stay(&mut self, name: &PeerId) {
+        if let Some(entry) = self.find(name) {
+            entry.failures = 0;
+        }
+    }
+
+    /// A node that had arrived is gone before it said what it has. Each time, it is left
+    /// alone for longer, but for `wait` at least.
+    pub fn lose(&mut self, name: &PeerId, now: u64, wait: u64) {
+        self.leave(name, now, wait);
+        self.miss(name, now);
+        if let Some(entry) = self.find(name) {
+            entry.wait_until = entry.wait_until.max(now.saturating_add(wait));
         }
     }
 

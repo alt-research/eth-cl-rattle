@@ -42,6 +42,7 @@ pub struct Call {
     pub number: u64,
     pub link: Link,
     pub ip: Vec<u8>,
+    pub address: Multiaddr,
     pub since: u64,
     /// Whom this node has dialed.
     pub dialed: Option<PeerId>,
@@ -57,6 +58,8 @@ pub struct Call {
     /// The number of its metadata, and how many custody groups it has.
     pub metadata: Option<u64>,
     pub groups: u64,
+    /// Whether it has said how many. Nodes may not do that before Fulu.
+    pub knows_groups: bool,
     pub open: Vec<Open>,
     /// Requests of this node that have to wait, and until when.
     pub waiting: Vec<(u64, Ask)>,
@@ -111,7 +114,8 @@ impl Call {
 
         Some(Call {
             number,
-            link: Link::new(s, side, key, entropy, address, AGENT)?,
+            link: Link::new(s, side, key, entropy, address.clone(), AGENT)?,
+            address,
             ip: ip_bytes(other.ip()),
             since: now,
             dialed: match side {
@@ -125,6 +129,7 @@ impl Call {
             asked_ping: now,
             metadata: None,
             groups: s.custody_requirement,
+            knows_groups: false,
             open: Vec::new(),
             waiting: Vec::new(),
             protocols: Vec::new(),

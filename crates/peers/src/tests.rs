@@ -48,6 +48,18 @@ fn whom_to_dial() {
     book.leave(&name(1), 50_000, 5 * MINUTE);
     assert!(book.to_dial(5 * MINUTE, 5) == [contact(3)]);
     assert!(book.to_dial(6 * MINUTE, 5).contains(&contact(1)));
+    // Whoever hangs up at once is waited for longer each time, until it stays.
+    for wait in [20_000, 40_000, 80_000] {
+        let now = 20 * MINUTE + wait * 10;
+        assert!(book.arrive(&name(3), now));
+        book.lose(&name(3), now, 0);
+        assert!(!book.to_dial(now + wait - 1, 5).contains(&contact(3)));
+        assert!(book.to_dial(now + wait, 5).contains(&contact(3)));
+    }
+    assert!(book.arrive(&name(3), 60 * MINUTE));
+    book.stay(&name(3));
+    book.leave(&name(3), 60 * MINUTE, 0);
+    assert!(book.to_dial(60 * MINUTE + 10_000, 5).contains(&contact(3)));
     // Whoever only called can't be dialed.
     assert!(book.arrive(&name(9), 0));
     book.leave(&name(9), 0, 0);
@@ -377,6 +389,7 @@ fn gifts() {
     assert!(!pool.take_block(None, 1, block(11, 0, root(10, 0)), vec![1, 2], 0));
     assert!(pool.take_ready(&known).is_none());
     assert!(pool.needs_column(&root(11, 0), 1) && !pool.needs_column(&root(11, 0), 2));
+    assert_eq!(pool.oldest(), Some((11, 1)));
     // Nobody is asked for a column that may still come by itself. After that, the node is
     // asked, though its last status is from before the block.
     assert!(pool.next(&s, 1000, 10, 0, &known).is_empty());

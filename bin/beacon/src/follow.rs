@@ -4,7 +4,7 @@
 // there, and for not leaving out blocks.
 
 use crate::clock::pause;
-use crate::node::{Node, Patience, Settings, insist, open};
+use crate::node::{Node, Origin, Patience, Settings, insist, open};
 use crate::source::Source;
 use follow::{Ask, Block, Planner};
 use json::to_hex;
@@ -23,7 +23,7 @@ const BATCH: u64 = 32;
 pub fn follow(settings: &Settings, url: &str) -> Result<bool, String> {
     let mut source = Source::new(url)?;
     let genesis = insist(|| source.genesis());
-    let mut node = open(settings, genesis, Some(&mut source))?;
+    let mut node = open(settings, genesis, Origin::Source(&mut source))?;
     run(&mut node, &mut source)
 }
 

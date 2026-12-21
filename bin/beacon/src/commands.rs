@@ -3,12 +3,12 @@
 use crate::execution::{Engine, word};
 use crate::files::{self, read_block, read_state};
 use crate::follow::follow;
-use crate::join::{Place, join};
+use crate::join::{Place, Shows, join};
 use crate::node::Settings;
 use crate::threads::both;
 use engine::Status;
 use enr::Record;
-use json::to_hex;
+use json::{Json, to_hex};
 use payload_hash::block_hash;
 use std::env;
 use std::io::{Write, stderr, stdout};
@@ -26,12 +26,14 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
        beacon follow [--config FILE] --checkpoint-sync-url URL --data-dir FOLDER
                      [--start finalized|genesis] [--threads N]
                      [--execution-endpoint URL --execution-jwt-secret FILE]
-       beacon node [--config FILE] --data-dir FOLDER --trusted-setup FILE
+       beacon node [--network FOLDER | --config FILE]
+                   --data-dir FOLDER --trusted-setup FILE
                    [--checkpoint-sync-url URL] [--start finalized|genesis]
                    [--bootnodes ENR,...] [--node-key FILE] [--gossipsub-port PORT]
                    [--discovery.port PORT] [--discovery.advertise-ip IP]
                    [--discovery.target-peers N] [--custody-group-count N]
                    [--threads N]
+                   [--http-address IP] [--api-port PORT] [--metrics-port PORT]
                    [--execution-endpoint URL --execution-jwt-secret FILE]
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
@@ -54,11 +56,16 @@ FOLDER. It has to trust the node for the first state, and for whether the blobs 
 a block can be had.
 `node` does the same without that trust: it joins the network, up to Fulu, and gets
 the blocks and their data columns from many nodes. Only for the first state it needs
-a node with a Beacon API. --trusted-setup names the file trusted_setup_4096.json of
+a node with a Beacon API, or the state of the genesis: --network names a folder with
+the network's config.yaml and genesis.ssz. --trusted-setup names the file trusted_setup_4096.json of
 the consensus specs. It listens on TCP port 9001 and UDP port 9000, unless other
 ports are given, and wants to be connected with 64 nodes. It keeps the columns of 8
 custody groups, or of up to 128 with --custody-group-count. Its key is in FOLDER,
-unless --node-key names another file.
+unless --node-key names another file. With --api-port it serves a part of the Beacon
+API, and with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless
+--http-address says otherwise. Whoever can reach the API can ask for whole states.
+
+An option's value can also come after an equals sign, as in --threads=4.
 
 States and blocks are SSZ files, as the Beacon API gives them. Files that end in
 .ssz_snappy are compressed. Without --config, they are of mainnet.";
@@ -84,6 +91,12 @@ struct Options {
     bootnodes: Vec<Record>,
     target: usize,
     groups: u64,
+    /// The configuration file, and the state of the genesis beside it.
+    config: Option<Json>,
+    genesis: Option<String>,
+    http: String,
+    api: Option<u16>,
+    metrics: Option<u16>,
     paths: Vec<String>,
 }
 
@@ -118,13 +131,27 @@ fn number<T: std::str::FromStr + PartialOrd + From<u8>>(
 }
 
 impl Options {
+    fn set_config(&mut self, path: &str) -> Result<(), String> {
+        let text = files::read(path)?;
+        self.spec = config::read(&text).map_err(|error| format!("{path}: {error}"))?;
+        self.config = Some(yaml::parse(&text).map_err(|_| format!("{path} isn't YAML"))?);
+        Ok(())
+    }
+
     /// Takes an option. Gives whether there is one with this name.
     fn set(&mut self, name: &str, value: String) -> Result<bool, String> {
         match name {
-            "config" => {
-                let text = files::read(&value)?;
-                self.spec = config::read(&text).map_err(|error| format!("{value}: {error}"))?;
+            "config" => self.set_config(&value)?,
+            "network" => {
+                self.set_config(&format!("{value}/config.yaml"))?;
+                self.genesis = Some(format!("{value}/genesis.ssz"));
             }
+            "http-address" => match value.parse::<Ipv4Addr>() {
+                Ok(_) => self.http = value,
+                Err(_) => return Err(format!("{value} isn't an IPv4 address")),
+            },
+            "api-port" => self.api = Some(number(name, &value)?),
+            "metrics-port" => self.metrics = Some(number(name, &value)?),
             "out" => self.out = Some(value),
             "execution-endpoint" => self.engine = Some(value),
             "execution-jwt-secret" => self.jwt = Some(value),
@@ -175,16 +202,25 @@ fn options() -> Result<Options, String> {
         bootnodes: Vec::new(),
         target: 64,
         groups: 0,
+        config: None,
+        genesis: None,
+        http: "127.0.0.1".to_string(),
+        api: None,
+        metrics: None,
         paths: Vec::new(),
     };
     let mut arguments = arguments()?.into_iter();
     while let Some(argument) = arguments.next() {
         if let Some(name) = argument.strip_prefix("--") {
-            let Some(value) = arguments.next() else {
-                return Err(format!("{argument} needs a value"));
+            let (name, value) = match name.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_string())),
+                None => (name, arguments.next()),
+            };
+            let Some(value) = value else {
+                return Err(format!("--{name} needs a value"));
             };
             if !options.set(name, value)? {
-                return Err(format!("there is no option {argument}"));
+                return Err(format!("there is no option --{name}"));
             }
         } else if options.command.is_empty() {
             options.command = argument;
@@ -367,6 +403,19 @@ fn follow_node(options: &Options) -> Result<bool, String> {
 
 fn join_network(mut options: Options) -> Result<bool, String> {
     let bootnodes = std::mem::take(&mut options.bootnodes);
+    let shows = if options.api.is_some() || options.metrics.is_some() {
+        let Some(config) = options.config.take() else {
+            return Err("--api-port and --metrics-port need --config or --network".to_string());
+        };
+        Some(Shows {
+            ip: options.http.clone(),
+            api: options.api,
+            metrics: options.metrics,
+            config,
+        })
+    } else {
+        None
+    };
     let (Some(folder), Some(setup)) = (&options.folder, &options.setup) else {
         return Err("node needs --data-dir and --trusted-setup".to_string());
     };
@@ -386,6 +435,8 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         bootnodes,
         target: options.target,
         groups: options.groups,
+        genesis: options.genesis.clone(),
+        shows,
     };
     join(&settings, options.source.as_deref(), place)
 }

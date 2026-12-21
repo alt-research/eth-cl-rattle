@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+beacon_api = { path = "../../crates/beacon_api" }
 config = { path = "../../crates/config" }
 database = { path = "../../crates/store/database" }
 discv5 = { workspace = true }
@@ -34,3 +35,4 @@ snappy = { path = "../../crates/snappy" }
 store = { path = "../../crates/store" }
 transition = { path = "../../crates/transition" }
 types = { path = "../../crates/types" }
+yaml = { path = "../../crates/yaml" }

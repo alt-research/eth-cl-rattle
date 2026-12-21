@@ -38,7 +38,8 @@ pub fn depth_for(n: u64) -> usize {
 }
 
 /// The root of a tree of the given depth, whose first leaves are `chunks` and
-/// the rest of it zero. Chunks past its width don't count.
+/// the rest of it zero. If there are more chunks than that, it is the root of a tree
+/// deep enough for them.
 pub fn root_at_depth(chunks: &[Root], depth: usize) -> Root {
     if chunks.is_empty() {
         return zero_root(depth);
