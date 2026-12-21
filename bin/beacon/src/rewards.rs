@@ -8,7 +8,7 @@ use beacon_api::{
     AttestationReward, AttestationRewards, BlockPlace, BlockRewards, IdealReward, Refusal,
 };
 use transition::{Deltas, Outcome, Step};
-use types::{SignedBeaconBlock, Ssz};
+use types::{Fork, SignedBeaconBlock, Ssz};
 
 fn no_state() -> Refusal {
     Refusal::Unknown("the state for these rewards isn't kept any more".to_string())
@@ -53,6 +53,12 @@ fn reward_of(rewards: &transition::AttestationRewards, index: usize) -> Attestat
 impl Api<'_, '_> {
     /// A block that isn't final, or is the last final one, and its place in the fork choice.
     fn block_with_state(&self, block: &BlockPlace) -> Result<(usize, SignedBeaconBlock), Refusal> {
+        let s = self.node.spec_at(block.slot);
+        if !s.has(Fork::Altair) {
+            // A proposer gets them at the end of the epoch, and there is no sync committee.
+            let reason = "blocks before altair have no rewards of their own";
+            return Err(Refusal::Bad(reason.to_string()));
+        }
         let place = self.node.store.find(&block.root).ok_or_else(no_state)?;
         let ssz = match self.node.database.block(&block.root) {
             Ok(Some(ssz)) => ssz,
@@ -60,7 +66,6 @@ impl Api<'_, '_> {
             Ok(None) => return Err(no_state()),
             Err(reason) => return Err(Refusal::Failed(reason)),
         };
-        let s = self.node.spec_at(block.slot);
         let signed = SignedBeaconBlock::read(&s, &ssz)
             .map_err(|_| Refusal::Failed("the stored block can't be read".to_string()))?;
         Ok((place, signed))

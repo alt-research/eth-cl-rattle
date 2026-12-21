@@ -6,7 +6,9 @@ use crate::desk::Desk;
 use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
-use beacon_api::{BlockPlace, Exploring, Id, Identity, MetaData, Operation, Refusal, Stored};
+use beacon_api::{
+    AttestationReward, BlockPlace, Exploring, Id, Identity, MetaData, Operation, Refusal, Stored,
+};
 use follow::{Block, Genesis, Place};
 use gossip::{Seen, Topic};
 use json::Json;
@@ -352,6 +354,16 @@ fn rewards_of_an_epoch_are_what_its_end_pays() {
                 signs[(sum > 0) as usize] = true;
             }
             assert_eq!(signs, [true; 2]);
+            // Each part has its own name. Who stayed away loses nothing for the head.
+            let best = shown.ideal[31];
+            assert!(best.source > 0 && best.source < best.target);
+            let parts = |reward: &AttestationReward| [reward.source, reward.target, reward.head];
+            let ideal = [best.source, best.target, best.head].map(|part| part as i64);
+            assert!(shown.each.iter().any(|reward| parts(reward) == ideal));
+            assert!(shown.each.iter().any(|reward| {
+                let [source, target, head] = parts(reward);
+                target < source && source < 0 && head == 0
+            }));
             let some = api.attestation_rewards(epoch, Some(&[3, 9, 64, u64::MAX]));
             let some = some.unwrap().each;
             assert!(some == [shown.each[3], shown.each[9]]);
@@ -375,6 +387,18 @@ fn rewards_of_an_epoch_are_what_its_end_pays() {
         let block = beacon_api::Node::find_block(api, &Id::Root(roots[16])).unwrap();
         assert!(is_unknown(api.block_rewards(&block)));
         assert_eq!(api.sync_rewards(&block).unwrap().len(), 24);
+    });
+}
+
+#[test]
+fn blocks_of_phase_0_have_no_rewards_of_their_own() {
+    let s = spec(Fork::Phase0);
+    with_genesis("phase0", &s, &genesis(&s, 1), |node| {
+        let mut rest = Rest::new();
+        let api = &mut rest.api(node);
+        let block = beacon_api::Node::find_block(api, &Id::Head).unwrap();
+        assert!(matches!(api.block_rewards(&block), Err(Refusal::Bad(_))));
+        assert!(matches!(api.sync_rewards(&block), Err(Refusal::Bad(_))));
     });
 }
 

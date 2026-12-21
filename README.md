@@ -203,7 +203,7 @@ before:
 - [ ] **Gloas.** `beacon node`, `beacon follow` and `beacon blocks --execution-endpoint` stop there. The fork
   choice takes its envelopes already. Left to do: getting them and handing over their
   payloads.
-- [ ] **Beacon API.** Left to do: rewards, the pools, what builders and Gloas need, and serving
+- [ ] **Beacon API.** Left to do: what builders and Gloas need, and serving
   it from `beacon follow`. It also has to go on answering while the execution client is gone.
 - [ ] **Database.** Left to do: starting with the decompressed public keys that it saved.
 - [ ] **Sync.** Left to do: the blocks from before the first state, which other nodes may ask
