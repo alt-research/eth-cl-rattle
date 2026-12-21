@@ -1,5 +1,5 @@
 # A private network that stays at Fulu, for a test of the Engine API: its blocks are
-# handed to fresh execution clients through `beacon blocks --engine`. Spamoor fills the
+# handed to fresh execution clients through `beacon blocks --execution-endpoint`. Spamoor fills the
 # payloads with transactions and blobs. See docs/NETWORKS.md.
 
 participants:

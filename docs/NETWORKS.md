@@ -117,7 +117,8 @@ tools/check_network.py replay $B $(kurtosis port print engine cl-1-lighthouse-ge
 openssl rand -hex 32 > jwt.hex
 geth init --datadir data genesis/genesis.json
 geth --datadir data --networkid 3151908 --authrpc.jwtsecret jwt.hex --nodiscover --maxpeers 0 --syncmode full &
-$B blocks --config FOLDER/config.yaml --engine http://127.0.0.1:8551 --jwt jwt.hex \
+$B blocks --config FOLDER/config.yaml \
+    --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret jwt.hex \
     FOLDER/states/start.ssz FOLDER/blocks/*.ssz
 ```
 

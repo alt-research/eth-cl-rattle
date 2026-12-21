@@ -14,18 +14,22 @@ use transition::{KeyBatch, Shared, Step};
 use types::{BeaconState, Fork, NewPayloadRequest, Pubkey, SignedBeaconBlock, Spec, Ssz, encode};
 
 const USAGE: &str = "usage: beacon state [--config FILE] STATE
-       beacon blocks [--config FILE] [--out FILE] [--threads N] [--engine URL --jwt FILE] STATE BLOCK...
+       beacon blocks [--config FILE] [--out FILE] [--threads N]
+                     [--execution-endpoint URL --execution-jwt-secret FILE]
+                     STATE BLOCK...
        beacon diff [--config FILE] STATE STATE
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
 before them, and checks each one, but not what its transactions do unless
---engine is given. It stops at the first that isn't valid. --out gets the state after the last one. Before the
-first of four or more blocks, the public keys of the active validators are
-decompressed on N threads, or on as many as the machine has cores. With
---threads 1 there are no threads, and each key is decompressed when it is
-first used. With --engine, each payload up to Fulu goes to an execution
-client through the Engine API and becomes its head, and a block is valid only
-if the execution client says so. --jwt has its secret, in hexadecimal.
+--execution-endpoint is given. It stops at the first that isn't valid. --out
+gets the state after the last one. Before the first of four or more blocks, the
+public keys of the active validators are decompressed on N threads, or on as
+many as the machine has cores. With --threads 1 there are no threads, and each
+key is decompressed when it is first used.
+With --execution-endpoint, each payload up to Fulu goes to an execution client
+through the Engine API and becomes its head, and a block is valid only if the
+execution client says so. --execution-jwt-secret names the file with the secret
+that both share, in hexadecimal.
 `diff` says where two states differ.
 
 States and blocks are SSZ files, as the Beacon API gives them. Files that end in
@@ -77,17 +81,17 @@ fn options() -> Result<Options, String> {
     while let Some(argument) = arguments.next() {
         if argument == "--config"
             || argument == "--out"
-            || argument == "--engine"
-            || argument == "--jwt"
+            || argument == "--execution-endpoint"
+            || argument == "--execution-jwt-secret"
         {
             let Some(path) = arguments.next() else {
                 return Err(format!("{argument} needs a value"));
             };
             if argument == "--out" {
                 options.out = Some(path);
-            } else if argument == "--engine" {
+            } else if argument == "--execution-endpoint" {
                 options.engine = Some(path);
-            } else if argument == "--jwt" {
+            } else if argument == "--execution-jwt-secret" {
                 options.jwt = Some(path);
             } else {
                 let text = files::read(&path)?;
@@ -255,7 +259,7 @@ fn blocks(options: &Options) -> Result<bool, String> {
     let mut engine = match (&options.engine, &options.jwt) {
         (Some(url), Some(jwt)) => Some(Engine::connect(url, jwt)?),
         (None, None) => None,
-        _ => return Err("--engine and --jwt go together".to_string()),
+        _ => return Err("--execution-endpoint and --execution-jwt-secret go together".to_string()),
     };
     let (s, mut state) = read_state(&options.spec, first)?;
     let mut shared = Shared::new();
@@ -268,7 +272,7 @@ fn blocks(options: &Options) -> Result<bool, String> {
         // `blocks` doesn't read yet.
         if engine.is_some() && at.has(Fork::Gloas) {
             return Err(format!(
-                "{path}: --engine can't hand over payloads of Gloas yet"
+                "{path}: --execution-endpoint can't hand over payloads of Gloas yet"
             ));
         }
         let root = to_hex(&signed.message.root(&at));

@@ -273,11 +273,12 @@ with their `transition` commands, as above, and reach the same states.
 
 ## With execution clients
 
-`beacon blocks --engine URL --jwt FILE` hands each payload to an execution client with
-`engine_newPayload`, and makes it the head with `engine_forkchoiceUpdated`. On December 21,
-2026, the 212 blocks of a run of [`devnet/engine.yaml`](../devnet/engine.yaml) went to four
-clients that started from the network's genesis and had no peers, so all they had came from
-`beacon`:
+`beacon blocks --execution-endpoint URL --execution-jwt-secret FILE` hands each payload to an
+execution client with `engine_newPayload`, and makes it the head with
+`engine_forkchoiceUpdated`. The two options have the names that ethlambda gives them. On
+December 21, 2026, the 212 blocks of a run of [`devnet/engine.yaml`](../devnet/engine.yaml)
+went to four clients that started from the network's genesis and had no peers, so all they
+had came from `beacon`:
 
 | Execution client | Payloads | Valid |
 |---|---|---|

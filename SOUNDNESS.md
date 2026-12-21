@@ -99,12 +99,13 @@ recursion ends, and a few lemmas.
   proved to end there, as for all of `beacon`, and Rattle's proofs of ending assume that no
   thread is starved. The crates start no threads.
 - **Payloads.** Their hashes are checked. Whether their transactions are right is up to an
-  execution client. `beacon blocks` asks one only with `--engine`, and then takes its word:
-  nothing is proved or checked about the answer, except that reading it can't panic.
-- **The clock and the socket.** With `--engine`, `beacon` reads the time for its tokens and
-  talks to the client over TCP. The proof that it never panics covers both, but a client may
-  answer slowly or not at all. Each read and write gives up after 30 seconds. Cargo's builds
-  read the clock through a stand-in in `main.rs`, which isn't proved.
+  execution client. `beacon blocks` asks one only with `--execution-endpoint`, and then takes
+  its word: nothing is proved or checked about the answer, except that reading it can't
+  panic.
+- **The clock and the socket.** With `--execution-endpoint`, `beacon` reads the time for its
+  tokens and talks to the client over TCP. The proof that it never panics covers both, but a
+  client may answer slowly or not at all. Each read and write gives up after 30 seconds.
+  Cargo's builds read the clock through a stand-in in `main.rs`, which isn't proved.
 - **Passing on isn't believing.** The gossip checks accept a message if a node should pass
   it on. Fork choice then checks it once more.
 - **Gloas and Heze** are as in v1.7.0 of the specs. Gloas runs on Hoodi and Sepolia, but not

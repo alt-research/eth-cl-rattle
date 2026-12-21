@@ -147,7 +147,7 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
 | ✅ | Hashes of payloads | Checked here. What the transactions do is up to an execution client. |
 | ❌ | Networking: libp2p, discv5, sync | To do |
-| 🟡 | Engine API | `beacon blocks --engine` hands payloads up to Fulu to an execution client. Gloas's come in envelopes, which it doesn't read yet. |
+| 🟡 | Engine API | `beacon blocks --execution-endpoint` hands payloads up to Fulu to an execution client. Gloas's come in envelopes, which it doesn't read yet. |
 | ❌ | Beacon API, database | To do |
 | ❌ | Validator client: keys, duties, making blocks | To do |
 
@@ -463,7 +463,7 @@ No. With Cargo it builds and runs like any other Rust program, but without the p
 ### Is there an execution client like this?
 
 [eth-rattle](https://github.com/jiayaoqijia/eth-rattle) does the same for the execution
-layer. `beacon blocks --engine` can hand payloads to it, and it agreed on
+layer. `beacon blocks --execution-endpoint` can hand payloads to it, and it agreed on
 [all 212 blocks of a private network](docs/TESTS.md#with-execution-clients). A node of the
 two still needs the networking.
 
