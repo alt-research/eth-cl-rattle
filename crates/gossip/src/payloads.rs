@@ -1,7 +1,7 @@
 // Payloads that come apart from their blocks, what builders bid to make them,
 // what proposers want from builders, and who saw them in time (EIP-7732).
 
-use crate::gate::{Gate, Verdict, must, or_ignore, or_reject, should};
+use crate::gate::{Gate, Verdict, must, or_ignore, or_known, or_reject, should};
 use payload_hash::block_hash;
 use transition::constants::{
     DOMAIN_PROPOSER_PREFERENCES, DOMAIN_PTC_ATTESTER, PAYLOAD_BUILDER_VERSION,
@@ -38,7 +38,7 @@ impl<'a> Gate<'a> {
             envelope.beacon_block_root,
             envelope.builder_index,
         );
-        or_ignore(
+        or_known(
             !self.seen.envelopes.contains(&key),
             "a block's payload is known already",
         )?;
@@ -121,7 +121,7 @@ impl<'a> Gate<'a> {
             "a payload attestation is from before Gloas",
         )?;
         let key = (data.slot, index);
-        or_ignore(
+        or_known(
             !self.seen.payload_attesters.contains(&key),
             "a validator has attested to the payload already",
         )?;
@@ -152,7 +152,7 @@ impl<'a> Gate<'a> {
         let slot = preferences.proposal_slot;
         let root = preferences.dependent_root;
         let key = (slot, root);
-        or_ignore(
+        or_known(
             !self.seen.preferences.contains(&key),
             "a proposer's preferences are known already",
         )?;

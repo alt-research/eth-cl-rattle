@@ -1,6 +1,6 @@
 // Votes of validators for blocks, alone and put together.
 
-use crate::gate::{Gate, Refusal, Verdict, must, or_ignore, or_reject, should};
+use crate::gate::{Gate, Refusal, Verdict, must, or_ignore, or_known, or_reject, should};
 use crate::seen::{Votes, chosen, has_all, note};
 use hashes::{low_word, sha256};
 use transition::Step;
@@ -106,7 +106,7 @@ impl<'a> Gate<'a> {
         signature: &Signature,
     ) -> Verdict {
         let key = (data.target.epoch, attester);
-        or_ignore(
+        or_known(
             !self.seen.attesters.contains(&key),
             "a validator has attested already",
         )?;
@@ -178,12 +178,12 @@ impl<'a> Gate<'a> {
             length: bits.len(),
         };
         let key = (data.slot, data.root(&s), index);
-        or_ignore(
+        or_known(
             !has_all(self.seen.aggregates.get(&key), &votes),
             "an aggregate's votes are known already",
         )?;
         let aggregator = (data.target.epoch, proof.aggregator_index);
-        or_ignore(
+        or_known(
             !self.seen.aggregators.contains(&aggregator),
             "an aggregator has sent another aggregate",
         )?;

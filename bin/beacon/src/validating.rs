@@ -40,15 +40,30 @@ fn known<T>(outcome: Outcome<T>) -> Verdict<T> {
 /// For questions.
 fn answered<T>(verdict: Verdict<T>) -> Result<T, Refusal> {
     verdict.map_err(|refusal| match refusal {
-        gossip::Refusal::Ignore(reason) | gossip::Refusal::Reject(reason) => failed(reason),
+        gossip::Refusal::Ignore(reason)
+        | gossip::Refusal::Known(reason)
+        | gossip::Refusal::Reject(reason) => failed(reason),
     })
 }
 
 /// For what validators hand in.
 fn accepted<T>(verdict: Verdict<T>) -> Result<T, Refusal> {
     verdict.map_err(|refusal| match refusal {
-        gossip::Refusal::Ignore(reason) | gossip::Refusal::Reject(reason) => bad(reason),
+        gossip::Refusal::Ignore(reason)
+        | gossip::Refusal::Known(reason)
+        | gossip::Refusal::Reject(reason) => bad(reason),
     })
+}
+
+/// Whether what a validator hands in is new. Two aggregators often have the same votes, and
+/// a client can ask again if it got no answer, so it's no fault if it isn't. But then it
+/// isn't published again.
+fn is_new(verdict: Verdict) -> Result<bool, Refusal> {
+    if matches!(verdict, Err(gossip::Refusal::Known(_))) {
+        return Ok(false);
+    }
+    accepted(verdict)?;
+    Ok(true)
 }
 
 /// The subnet for the votes of a committee.
@@ -149,12 +164,16 @@ impl Validating for Api<'_, '_> {
         Ok(self.duties(dependent, list))
     }
 
-    fn block_duties(&mut self, epoch: u64) -> Result<Duties<BlockDuty>, Refusal> {
+    fn block_duties(&mut self, epoch: u64, version: u8) -> Result<Duties<BlockDuty>, Refusal> {
         self.expect_near(epoch)?;
         self.desk.open();
         let look = |step: &mut Step| {
             let found = known(proposer_duties(step, epoch))?;
-            Ok((known(proposer_dependent_root(step, epoch))?, found))
+            let dependent = match version {
+                1 => proposer_dependent_root(step, epoch),
+                _ => dependent_root(step, epoch),
+            };
+            Ok((known(dependent)?, found))
         };
         let mut answer = self.gate().at_duties(epoch, look);
         if answer.is_err() {
@@ -310,8 +329,9 @@ impl Validating for Api<'_, '_> {
         if self.desk.made != Some(root) && !is_bundle_proved(&s, self.setup, &bundle) {
             return Err(bad("the proofs of the blobs are wrong"));
         }
-        if self.node.store.find(&root).is_some() {
-            return Ok(false);
+        if self.desk.published == Some(root) || self.node.store.find(&root).is_some() {
+            // A client can ask again if it got no answer.
+            return Ok(true);
         }
         accepted(self.gate().block(&signed))?;
         let epoch = self.epoch_of(slot);
@@ -336,6 +356,7 @@ impl Validating for Api<'_, '_> {
                 self.publish(Topic::Column(subnet), epoch, ssz);
             }
         }
+        self.desk.published = Some(root);
         self.desk.blocks.push(Own {
             block: Block {
                 place: Place { slot, root },
@@ -357,13 +378,17 @@ impl Validating for Api<'_, '_> {
                 let subnet = accepted(self.gate().at_duties(epoch, |step| {
                     vote_subnet(step, data.slot, vote.committee_index)
                 }))?;
-                accepted(self.gate().single_attestation(&vote, subnet))?;
+                if !is_new(self.gate().single_attestation(&vote, subnet))? {
+                    return Ok(());
+                }
                 self.publish(Topic::Vote(subnet), epoch, encode(&s, &vote));
                 let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
                 self.desk.keep_vote(&mut gate, &vote);
             }
             Handed::Aggregate(signed) => {
-                accepted(self.gate().aggregate(&signed))?;
+                if !is_new(self.gate().aggregate(&signed))? {
+                    return Ok(());
+                }
                 let aggregate = &signed.message.aggregate;
                 let s = self.node.spec_at(aggregate.data.slot);
                 let epoch = aggregate.data.target.epoch;
@@ -380,14 +405,18 @@ impl Validating for Api<'_, '_> {
                 let s = self.node.spec_at(message.slot);
                 let epoch = self.epoch_of(message.slot);
                 for subnet in subnets {
-                    accepted(self.gate().sync_message(&message, subnet))?;
+                    if !is_new(self.gate().sync_message(&message, subnet))? {
+                        continue;
+                    }
                     self.publish(Topic::SyncMessage(subnet), epoch, encode(&s, &message));
                     let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
                     self.desk.keep_sync(&mut gate, &message, subnet);
                 }
             }
             Handed::Contribution(signed) => {
-                accepted(self.gate().contribution(&signed))?;
+                if !is_new(self.gate().contribution(&signed))? {
+                    return Ok(());
+                }
                 let contribution = &signed.message.contribution;
                 let s = self.node.spec_at(contribution.slot);
                 let epoch = self.epoch_of(contribution.slot);
@@ -395,7 +424,9 @@ impl Validating for Api<'_, '_> {
                 self.desk.keep_contribution(&s, contribution);
             }
             Handed::Exit(signed) => {
-                accepted(self.gate().voluntary_exit(&signed))?;
+                if !is_new(self.gate().voluntary_exit(&signed))? {
+                    return Ok(());
+                }
                 let epoch = self.node.store.current_epoch();
                 let s = self.node.settings.spec;
                 self.publish(Topic::Exit, epoch, encode(s, &signed));

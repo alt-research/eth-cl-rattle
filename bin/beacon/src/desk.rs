@@ -59,6 +59,8 @@ pub struct Desk {
     failed: Option<(u64, Root)>,
     /// The last block that was made here, whose blobs need no check.
     pub made: Option<Root>,
+    /// The last block that a validator here has signed.
+    pub published: Option<Root>,
     /// Blocks that are signed and published.
     pub blocks: Vec<Own>,
 }
@@ -75,6 +77,7 @@ impl Desk {
             ready: None,
             failed: None,
             made: None,
+            published: None,
             blocks: Vec::new(),
         }
     }

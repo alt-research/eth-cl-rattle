@@ -88,7 +88,7 @@ pub struct Chain<'a> {
 fn verdict(result: &Result<(), Refusal>) -> Verdict {
     match result {
         Ok(()) => Verdict::Accept,
-        Err(Refusal::Ignore(_)) => Verdict::Ignore,
+        Err(Refusal::Ignore(_) | Refusal::Known(_)) => Verdict::Ignore,
         Err(Refusal::Reject(_)) => Verdict::Reject,
     }
 }
@@ -333,7 +333,7 @@ impl<'a> Chain<'a> {
                 let result = Gate::new(&mut self.node.store, &mut self.seen, now)
                     .column(&sidecar, subnet, setup);
                 let root = sidecar.signed_block_header.message.root(&s);
-                if matches!(result, Err(Refusal::Ignore(_)))
+                if matches!(result, Err(Refusal::Ignore(_) | Refusal::Known(_)))
                     && self.pool.needs_column(&root, sidecar.index)
                     && is_column_right(&s, &sidecar)
                     && is_column_proved(setup, &sidecar, &sidecar.kzg_commitments)
@@ -429,7 +429,7 @@ impl<'a> Chain<'a> {
         let result = self.gate().block(&signed);
         let is_of_use = match result {
             Ok(()) => true,
-            Err(Refusal::Reject(_)) => false,
+            Err(Refusal::Reject(_) | Refusal::Known(_)) => false,
             // Its parent may still come. The signature shows that a validator made it.
             Err(Refusal::Ignore(_)) => {
                 let store = &self.node.store;

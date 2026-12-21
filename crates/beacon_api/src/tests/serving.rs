@@ -64,8 +64,8 @@ impl Validating for Small {
         Ok(self.duties(list))
     }
 
-    fn block_duties(&mut self, epoch: u64) -> Result<Duties<BlockDuty>, Refusal> {
-        self.hears(format!("blocks {epoch}"))?;
+    fn block_duties(&mut self, epoch: u64, version: u8) -> Result<Duties<BlockDuty>, Refusal> {
+        self.hears(format!("blocks {epoch} v{version}"))?;
         let duty = BlockDuty {
             pubkey: [0xa; 48],
             validator_index: 6,
@@ -505,6 +505,10 @@ fn duties() {
         (200, format!("{start}{duty},{duty}]}}"))
     );
     assert_eq!(
+        get(&mut node, "/eth/v2/validator/duties/proposer/4"),
+        (200, format!("{start}{duty},{duty}]}}"))
+    );
+    assert_eq!(
         post(&mut node, "/eth/v1/validator/duties/sync/5", r#"["6"]"#),
         (
             200,
@@ -515,7 +519,13 @@ fn duties() {
     );
     assert_eq!(
         node.serving.asked,
-        ["votes 3 [9, 8]", "votes 3 []", "blocks 4", "sync 5 [6]"]
+        [
+            "votes 3 [9, 8]",
+            "votes 3 []",
+            "blocks 4 v1",
+            "blocks 4 v2",
+            "sync 5 [6]"
+        ]
     );
     assert_eq!(
         post(&mut node, "/eth/v1/validator/liveness/6", r#"["6","7"]"#),

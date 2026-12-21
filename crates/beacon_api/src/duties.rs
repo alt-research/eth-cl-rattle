@@ -124,8 +124,8 @@ pub(crate) fn votes<N: Validating>(node: &mut N, epoch: u64, indices: &[u64]) ->
     }))
 }
 
-pub(crate) fn blocks<N: Validating>(node: &mut N, text: &str) -> Answered {
-    let found = node.block_duties(epoch(text)?).map_err(refused)?;
+pub(crate) fn blocks<N: Validating>(node: &mut N, text: &str, version: u8) -> Answered {
+    let found = node.block_duties(epoch(text)?, version).map_err(refused)?;
     Ok(duties(&found, true, |duty, out| {
         let mut object = open_duty(out, &duty.pubkey, duty.validator_index);
         object.number(out, "slot", duty.slot);

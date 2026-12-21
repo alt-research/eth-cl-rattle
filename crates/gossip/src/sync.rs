@@ -1,7 +1,7 @@
 // Signatures of the sync committee, alone and put together.
 
 use crate::attestations::is_picked;
-use crate::gate::{Gate, Verdict, must, or_ignore, or_reject};
+use crate::gate::{Gate, Verdict, must, or_ignore, or_known, or_reject};
 use crate::seen::{Votes, chosen, has_all, note};
 use transition::constants::{
     DOMAIN_CONTRIBUTION_AND_PROOF, DOMAIN_SYNC_COMMITTEE, DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
@@ -32,7 +32,7 @@ impl<'a> Gate<'a> {
     pub fn sync_message(&mut self, signed: &SyncCommitteeMessage, subnet: u64) -> Verdict {
         let index = signed.validator_index;
         let key = (signed.slot, index, subnet);
-        or_ignore(
+        or_known(
             !self.seen.sync_messages.contains(&key),
             "a validator has signed the block already",
         )?;
@@ -64,12 +64,12 @@ impl<'a> Gate<'a> {
             length: bits.len(),
         };
         let key = (slot, contribution.beacon_block_root, subnet);
-        or_ignore(
+        or_known(
             !has_all(self.seen.contributions.get(&key), &votes),
             "a contribution's signers are known already",
         )?;
         let contributor = (slot, proof.aggregator_index, subnet);
-        or_ignore(
+        or_known(
             !self.seen.contributors.contains(&contributor),
             "an aggregator has sent another contribution",
         )?;

@@ -117,8 +117,9 @@ pub trait Validating {
         Err(Refusal::Missing)
     }
 
-    /// Those of all validators.
-    fn block_duties(&mut self, _epoch: u64) -> Result<Duties<BlockDuty>, Refusal> {
+    /// Those of all validators. The root in version 2 is the one that the votes' duties of
+    /// the epoch depend on. In version 1, it is a later one before Fulu.
+    fn block_duties(&mut self, _epoch: u64, _version: u8) -> Result<Duties<BlockDuty>, Refusal> {
         Err(Refusal::Missing)
     }
 

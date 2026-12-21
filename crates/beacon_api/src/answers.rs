@@ -90,7 +90,10 @@ pub(crate) fn answer<N: Node + Validating>(node: &mut N, request: &Request) -> A
         ["eth", "v1", "beacon", "states", id, "validators", who] => validator(node, id, who),
         ["eth", "v2", "debug", "beacon", "states", id] => state(node, id, kind),
         ["eth", "v1", "validator", "duties", "proposer", epoch] => {
-            either(duties::blocks(node, epoch))
+            either(duties::blocks(node, epoch, 1))
+        }
+        ["eth", "v2", "validator", "duties", "proposer", epoch] => {
+            either(duties::blocks(node, epoch, 2))
         }
         ["eth", "v1", "validator", "attestation_data"] => {
             let s = node.spec().clone();
@@ -136,7 +139,7 @@ fn is_path(parts: &[&str]) -> bool {
             "finality_checkpoints" | "fork" | "validators",
         ] => true,
         ["eth", "v1", "beacon", "states", _, "validators", _] => true,
-        ["eth", "v1", "validator", "duties", "proposer", _] => true,
+        ["eth", "v1" | "v2", "validator", "duties", "proposer", _] => true,
         ["eth", "v1", "validator", "sync_committee_contribution"] => true,
         _ => has_ssz(parts),
     }

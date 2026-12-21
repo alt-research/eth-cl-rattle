@@ -58,7 +58,7 @@ with 503:
 
 | Path after `/eth` | Answer |
 |---|---|
-| `/v1/validator/duties/proposer/{epoch}` | JSON |
+| `/v1/validator/duties/proposer/{epoch}`, `/v2/validator/duties/proposer/{epoch}` | JSON |
 | `/v1/validator/attestation_data` | JSON or SSZ |
 | `/v2/validator/aggregate_attestation` | JSON or SSZ |
 | `/v1/validator/sync_committee_contribution` | JSON |
@@ -158,7 +158,6 @@ unusual requests, such as 404 instead of 400 for the ID `0x12`.
 
 - Endpoints for builders and blinded blocks, and those that validators need from Gloas on,
   such as `/v4/validator/blocks/{slot}`.
-- `/v2/validator/duties/proposer/{epoch}`, whose dependent root is another one.
 - Other endpoints of the pools, and rewards.
 - `broadcast_validation` has to have one of its three values, but the node isn't told it. It
   decides what it checks before it publishes a block. `skip_randao_verification` isn't
