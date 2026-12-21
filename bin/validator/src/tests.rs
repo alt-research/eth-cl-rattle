@@ -1,0 +1,259 @@
+// Only keys and networks that these tests make up themselves.
+
+mod hostile;
+
+use crate::keeper::{Keeper, Start};
+use slashing_protection::Root;
+use std::fs;
+use std::io::{BufRead, BufReader, Write, stdout};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use validator_core::signing::{Promise, Saying};
+
+const NETWORK: Root = [7; 32];
+
+/// An empty folder of its own for each test.
+fn folder(name: &str) -> String {
+    let path = std::env::temp_dir().join(format!("validator-test-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    path.to_str().unwrap().to_string()
+}
+
+fn vote(key: u8, source: u64, target: u64, root: u8) -> Promise {
+    Promise {
+        pubkey: [key; 48],
+        saying: Saying::Vote { source, target },
+        signing_root: [root; 32],
+    }
+}
+
+fn block(key: u8, slot: u64, root: u8) -> Promise {
+    Promise {
+        pubkey: [key; 48],
+        saying: Saying::Block { slot },
+        signing_root: [root; 32],
+    }
+}
+
+/// Opens a folder. Another test may be starting a program right now, which has all open
+/// files for a moment, so a lock can outlast its keeper by a little.
+fn open_for(path: &str, network: &Root, start: Start) -> Result<(Keeper, bool), String> {
+    let begin = Instant::now();
+    loop {
+        let opened = Keeper::open(path, Some(network), start);
+        let is_locked = opened.as_ref().is_err_and(|error| error.contains("in use"));
+        if !is_locked || begin.elapsed() > Duration::from_millis(500) {
+            return opened;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn open(path: &str, start: Start) -> Result<(Keeper, bool), String> {
+    open_for(path, &NETWORK, start)
+}
+
+/// Whether one message may be signed.
+fn approves(keeper: &mut Keeper, promise: Promise) -> bool {
+    keeper.approve(&[promise]).unwrap().pop().unwrap().is_ok()
+}
+
+fn error_of(path: &str, start: Start) -> String {
+    match open(path, start) {
+        Ok(_) => panic!("{path} opens"),
+        Err(error) => error,
+    }
+}
+
+#[test]
+fn what_was_signed_is_known_after_a_restart() {
+    let path = folder("restart");
+    assert!(error_of(&path, Start::Old).contains("No such file"));
+    let (mut keeper, was_cut) = open(&path, Start::OldOrNew).unwrap();
+    assert!(!was_cut);
+    let answers = keeper
+        .approve(&[
+            vote(1, 2, 3, 1),
+            vote(2, 2, 3, 1),
+            vote(1, 2, 3, 2),
+            block(1, 9, 1),
+        ])
+        .unwrap();
+    let is_ok: Vec<bool> = answers.iter().map(|answer| answer.is_ok()).collect();
+    assert_eq!(is_ok, [true, true, false, true]);
+    drop(keeper);
+
+    let (mut keeper, _) = open(&path, Start::Old).unwrap();
+    assert!(!approves(&mut keeper, vote(1, 2, 3, 2)));
+    assert!(!approves(&mut keeper, vote(2, 1, 4, 1)));
+    assert!(!approves(&mut keeper, block(1, 9, 2)));
+    assert!(approves(&mut keeper, vote(1, 3, 4, 1)));
+    assert!(approves(&mut keeper, block(1, 10, 1)));
+    fs::remove_dir_all(&path).unwrap();
+}
+
+#[test]
+fn a_folder_has_one_program_and_one_network() {
+    let path = folder("lock");
+    let (keeper, _) = open(&path, Start::OldOrNew).unwrap();
+    assert!(error_of(&path, Start::Old).contains("in use"));
+    assert!(error_of(&path, Start::OldOrNew).contains("in use"));
+    drop(keeper);
+    let other = open_for(&path, &[8; 32], Start::OldOrNew);
+    assert!(other.is_err_and(|error| error.contains("another network")));
+    // A folder without a journal isn't an old one, whatever else is in it.
+    fs::remove_file(format!("{path}/signed.journal")).unwrap();
+    assert!(error_of(&path, Start::Old).contains("has no signed.journal"));
+    fs::remove_dir_all(&path).unwrap();
+}
+
+#[test]
+fn a_bad_journal_stops_everything() {
+    let path = folder("bad");
+    let journal = format!("{path}/signed.journal");
+    let (mut keeper, _) = open(&path, Start::OldOrNew).unwrap();
+    for epoch in 1..5 {
+        assert!(approves(&mut keeper, vote(1, epoch, epoch + 1, 1)));
+    }
+    drop(keeper);
+    let bytes = fs::read(&journal).unwrap();
+
+    // Cut anywhere in its last words, all that was before is known.
+    let mut was_cut = false;
+    for cut in 1..40 {
+        fs::write(&journal, &bytes[..bytes.len() - cut]).unwrap();
+        let (mut keeper, cut_now) = open(&path, Start::Old).unwrap();
+        was_cut |= cut_now;
+        assert!(!approves(&mut keeper, vote(1, 3, 4, 2)));
+    }
+    assert!(was_cut);
+
+    // Changed before its last words, or empty, it isn't used at all.
+    let mut changed = bytes.clone();
+    changed[60] ^= 1;
+    for bad in [&changed[..], &[]] {
+        fs::write(&journal, bad).unwrap();
+        assert!(error_of(&path, Start::OldOrNew).contains("nothing may be signed"));
+    }
+    fs::remove_dir_all(&path).unwrap();
+}
+
+#[test]
+fn a_long_journal_gets_shorter() {
+    let path = folder("long");
+    let journal = format!("{path}/signed.journal");
+    let (mut keeper, _) = open(&path, Start::OldOrNew).unwrap();
+    let mut longest = 0;
+    let mut has_shrunk = false;
+    for epoch in 1..40 {
+        let mut votes = Vec::new();
+        for key in 0..1500u64 {
+            let mut one = vote(0, epoch, epoch + 1, 1);
+            one.pubkey[..8].copy_from_slice(&key.to_le_bytes());
+            votes.push(one);
+        }
+        assert!(keeper.approve(&votes).unwrap().iter().all(|a| a.is_ok()));
+        let length = fs::metadata(&journal).unwrap().len();
+        has_shrunk |= length < longest;
+        longest = longest.max(length);
+    }
+    assert!(has_shrunk);
+    drop(keeper);
+    let (mut keeper, _) = open(&path, Start::Old).unwrap();
+    assert!(!approves(&mut keeper, vote(0, 39, 40, 2)));
+    fs::remove_dir_all(&path).unwrap();
+}
+
+#[test]
+fn protection_moves_from_folder_to_folder() {
+    let (from, to) = (folder("from"), folder("to"));
+    let (mut keeper, _) = open(&from, Start::OldOrNew).unwrap();
+    assert!(approves(&mut keeper, vote(1, 5, 6, 1)));
+    assert!(approves(&mut keeper, block(1, 200, 1)));
+    let text = keeper.export();
+    let (mut other, _) = open(&to, Start::OldOrNew).unwrap();
+    other.import(text.as_bytes()).unwrap();
+    drop(other);
+    let (mut other, _) = open(&to, Start::Old).unwrap();
+    let answers = other
+        .approve(&[vote(1, 5, 6, 2), block(1, 200, 2)])
+        .unwrap();
+    assert!(answers.iter().all(|answer| answer.is_err()));
+    assert!(approves(&mut other, vote(1, 6, 7, 1)));
+    // Another network's file changes nothing.
+    let foreign = text.replace(&json::to_hex(&NETWORK), &json::to_hex(&[8; 32]));
+    assert_ne!(foreign, text);
+    assert!(other.import(foreign.as_bytes()).is_err());
+    fs::remove_dir_all(&from).unwrap();
+    fs::remove_dir_all(&to).unwrap();
+}
+
+/// Not a test of its own: what `killed_at_any_time` starts and kills. It says what it would
+/// sign, but only once it may.
+#[test]
+fn child_that_is_killed() {
+    let Ok(path) = std::env::var("VALIDATOR_TEST_CHILD") else {
+        return;
+    };
+    let (mut keeper, _) = open(&path, Start::OldOrNew).unwrap();
+    let text = keeper.export();
+    // From where the last one stopped.
+    let mut epoch = 1;
+    for part in text.split("\"target_epoch\":\"").skip(1) {
+        let digits = part.split('"').next().unwrap();
+        epoch = epoch.max(digits.parse::<u64>().unwrap());
+    }
+    loop {
+        epoch += 1;
+        let promises = [vote(1, epoch - 1, epoch, 1), block(1, epoch, 1)];
+        let answers = keeper.approve(&promises).unwrap();
+        assert!(answers.iter().all(|answer| answer.is_ok()));
+        let line = format!("signed {epoch}\n");
+        stdout().write_all(line.as_bytes()).unwrap();
+        stdout().flush().unwrap();
+    }
+}
+
+/// Kills a program that signs again and again, at times that differ, and looks each time
+/// whether the next start knows of all that has left it.
+#[test]
+fn killed_at_any_time() {
+    let path = folder("killed");
+    let mut rounds = 0;
+    let mut last = 0;
+    let begin = Instant::now();
+    while rounds < 200 && begin.elapsed() < Duration::from_secs(40) {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::child_that_is_killed", "--nocapture"])
+            .env("VALIDATOR_TEST_CHILD", &path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // It is killed (with SIGKILL) while it writes, since the pipe is read afterwards.
+        std::thread::sleep(Duration::from_millis(20 + rounds % 37));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+            let line = line.unwrap();
+            if let Some(at) = line.find("signed ") {
+                last = line[at + 7..].parse::<u64>().unwrap_or(last);
+            }
+        }
+        if last > 0 {
+            let (mut keeper, _) = open(&path, Start::Old).unwrap();
+            let answers = keeper
+                .approve(&[vote(1, last - 1, last, 2), block(1, last, 2)])
+                .unwrap();
+            assert_eq!(
+                answers.iter().filter(|a| a.is_err()).count(),
+                2,
+                "epoch {last} was forgotten"
+            );
+        }
+        rounds += 1;
+    }
+    println!("{rounds} kills, up to epoch {last}");
+    assert!(rounds >= 50 && last > rounds);
+    fs::remove_dir_all(&path).unwrap();
+}

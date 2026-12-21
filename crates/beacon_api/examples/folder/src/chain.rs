@@ -2,7 +2,7 @@
 
 use crate::samples::Samples;
 use beacon_api::{
-    BlockPlace, Event, Genesis, Id, Identity, MetaData, Node, StatePlace, Stored, Syncing,
+    BlockPlace, Event, Genesis, Id, Identity, MetaData, Node, Peer, StatePlace, Stored, Syncing,
 };
 use json::Json;
 use std::fs;
@@ -291,6 +291,10 @@ impl Node for Chain {
         self.identity.clone()
     }
 
+    fn peers(&self) -> &[Peer] {
+        &[]
+    }
+
     fn syncing(&self) -> Syncing {
         let head_slot = match self.blocks.last() {
             Some(block) => block.value.message.slot,
@@ -401,9 +405,9 @@ impl Node for Chain {
         None
     }
 
-    fn state(&self, root: &Root) -> Option<Stored<'_, BeaconState>> {
+    fn state(&self, place: &StatePlace) -> Option<Stored<'_, BeaconState>> {
         for state in &self.states {
-            if state.root == *root {
+            if state.root == place.root {
                 return Some(Stored::Value(&state.value));
             }
         }

@@ -245,6 +245,64 @@ FAULTS = [
         ("slot.checked_div(s.slots_per_epoch).unwrap_or(0)", "slot / s.slots_per_epoch")]),
     ("beacon_api", "request.rs", "a slice past the end", [
         ("bytes.get(..end).map(std::str::from_utf8)", "Some(std::str::from_utf8(&bytes[..end]))")]),
+    ("gossip", "topics.rs", "an overflow", [
+        ("                    .saturating_mul(10)\n                    .saturating_add((*digit - b'0') as u64)",
+         "                    * 10\n                    + (*digit - b'0') as u64")]),
+    ("peers", "pool.rs", "an underflow", [
+        ("if count == 0 || !is_old && waiting >= BUFFER {", "if !is_old && waiting >= BUFFER {")]),
+    ("peers", "pool.rs", "a loop without an end", [
+        ("        for _ in 0..BUFFER {\n", "        loop {\n")]),
+    ("peers", "book.rs", "an overflow", [
+        ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),
+    ("link", "link.rs", "a slice past the end", [
+        ("            input.get(used..).unwrap_or(&[]).to_vec()\n", "            input[used..].to_vec()\n")]),
+    ("beacon", "join.rs", "limits the wrong way around", [
+        ("""        .max(spec.samples_per_slot)
+        .min(spec.number_of_custody_groups);""",
+         "        .clamp(spec.samples_per_slot, spec.number_of_custody_groups);")]),
+    ("beacon", "network/discover.rs", "a slice past the end", [
+        ("self.buffer.get(..length).unwrap_or(&[]).to_vec()", "self.buffer[..length].to_vec()")]),
+    ("beacon", "api.rs", "a slice past the end", [
+        ("let slot = ssz.get(100..108)?.first_chunk::<8>()?;", "let slot = ssz[100..108].first_chunk::<8>()?;")]),
+    ("beacon", "api.rs", "an overflow", [
+        ("        checkpoint.epoch.saturating_mul(per_epoch)\n", "        checkpoint.epoch * per_epoch\n")]),
+    ("beacon", "api.rs", "a division by zero", [
+        ("entry.slot.checked_div(per_epoch).unwrap_or(0)", "entry.slot / per_epoch")]),
+    ("beacon", "chain.rs", "a removal past the end", [
+        ("\n                    && place < front.peers.len()\n", "\n")]),
+    ("beacon", "server.rs", "a slice past the end", [
+        ("output.get(*sent..).unwrap_or(&[])", "&output[*sent..]")]),
+    ("beacon", "server.rs", "an underflow", [
+        ("now.saturating_sub(self.written)", "now - self.written")]),
+    ("bls", "signing.rs", "an underflow", [("for i in 0..16u32 {", "for i in 0..17u32 {")]),
+    ("validator_core", "clock.rs", "an overflow", [
+        ("self.slot_length.saturating_mul(parts) / PARTS", "self.slot_length * parts / PARTS")]),
+    ("validator_core", "journal.rs", "a slice of another length", [
+        ("out.copy_from_slice(&hash[..8]);", "out.copy_from_slice(&hash[..9]);")]),
+    ("validator_core", "checks.rs", "an overflow", [
+        ("bytes.get(start..start.checked_add(OFFSET)?)?", "bytes.get(start..start + OFFSET)?")]),
+    ("validator", "commands.rs", "a slice past the end", [
+        ("    match graffiti.get_mut(..text.len()) {\n        Some(start) => start.copy_from_slice(text.as_bytes()),\n        None => return Err(\"--graffiti has more than 32 bytes\".to_string()),\n    }\n",
+         "    graffiti[..text.len()].copy_from_slice(text.as_bytes());\n")]),
+    ("validator", "keeper.rs", "an overflow", [
+        ("self.length.saturating_add(bytes.len() as u64)", "self.length + bytes.len() as u64")]),
+    ("pools", "votes.rs", "an index past the end", [
+        ("            if place >= kept.len() {\n                return false;\n            }\n", "")]),
+    ("pools", "votes.rs", "an overflow", [("i = i.saturating_add(1);", "i += 1 << 62;")]),
+    ("pools", "contents.rs", "an underflow", [("if s.has(Fork::Altair) && slot > 0 {", "if s.has(Fork::Altair) {")]),
+    ("pools", "attestations.rs", "an overflow", [
+        ("tries.saturating_mul(most as usize)", "tries * most as usize")]),
+    ("pools", "attestations.rs", "an index past the end", [
+        ("let Some(candidate) = candidates.get_mut(place) else {\n                break;\n            };",
+         "let candidate = &mut candidates[place];")]),
+    ("produce", "blobs.rs", "an index past the end", [
+        ("Seq::new(of_blob.get(index)?.clone())", "Seq::new(of_blob[index].clone())")]),
+    ("produce", "blobs.rs", "an overflow", [("cells.len().checked_mul(columns)", "Some(cells.len() * columns)")]),
+    ("produce", "errand.rs", "an overflow", [("start.saturating_add(duration / 6)", "start + duration / 6")]),
+    ("produce", "errand.rs", "a loop without an end", [
+        ("for _ in 0..doublings {\n            pause = pause.saturating_mul(2);\n        }",
+         "while pause < 25 << doublings {\n            pause = pause.saturating_mul(1);\n        }")]),
+    ("engine", "built.rs", "an overflow", [("count.checked_mul(per_blob)", "Some(count * per_blob)")]),
 ]
 
 HARMLESS = [
@@ -254,11 +312,14 @@ HARMLESS = [
         ("while i < self.bits.len() && i < others.bits.len() {", "while i < self.bits.len() {")]),
     ("beacon_api", "uri.rs", "it was checked to be above zero", [
         ("missing = missing.saturating_sub(1);", "missing -= 1;")]),
+    ("produce", "errand.rs", "it was checked to be later", [("from.saturating_sub(now)", "from - now")]),
+    ("pools", "contents.rs", "it was checked to be above zero", [
+        ("let root = step.block_root_at(slot - 1)?;", "let root = step.block_root_at(slot - 1)?;\n            let _ = 7 / slot;")]),
 ]
 
 
 def folder_of(package):
-    return ("bin/" if package == "beacon" else "crates/") + package
+    return ("bin/" if package in ("beacon", "validator") else "crates/") + package
 
 
 def open_goals(package):

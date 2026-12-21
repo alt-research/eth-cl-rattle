@@ -3,7 +3,7 @@
 use crate::accept::choose;
 use crate::events::Topics;
 use crate::ids::{Id, number, root};
-use crate::node::{BlockPlace, Identity, Node, Stored};
+use crate::node::{BlockPlace, Identity, Node, Peer, Stored};
 use crate::request::Request;
 use crate::response::{Kind, Response};
 use crate::settings::put_settings;
@@ -59,6 +59,9 @@ pub(crate) fn answer<N: Node>(node: &N, request: &Request) -> Answer {
         ["eth", "v1", "node", "version"] => version(node),
         ["eth", "v1", "node", "syncing"] => syncing(node),
         ["eth", "v1", "node", "identity"] => identity(&node.identity()),
+        ["eth", "v1", "node", "peers"] => peers(node, &target),
+        ["eth", "v1", "node", "peers", id] => peer(node, id),
+        ["eth", "v1", "node", "peer_count"] => peer_count(node),
         ["eth", "v1", "config", "spec"] => spec(node),
         ["eth", "v1", "beacon", "genesis"] => genesis(node),
         ["eth", "v1", "beacon", "headers"] => headers(node, &target),
@@ -78,8 +81,9 @@ fn is_path(parts: &[&str]) -> bool {
             "eth",
             "v1",
             "node",
-            "health" | "version" | "syncing" | "identity",
+            "health" | "version" | "syncing" | "identity" | "peers" | "peer_count",
         ] => true,
+        ["eth", "v1", "node", "peers", _] => true,
         ["eth", "v1", "config", "spec"] => true,
         ["eth", "v1", "events"] => true,
         ["eth", "v1", "beacon", "genesis" | "headers"] => true,
@@ -199,6 +203,96 @@ fn identity(identity: &Identity) -> Response {
         inner.hex(out, "syncnets", &[metadata.sync_subnets]);
         inner.number(out, "custody_group_count", metadata.custody_group_count);
         inner.close(out);
+        object.close(out);
+    })
+}
+
+fn put_peer(peer: &Peer, out: &mut Vec<u8>) {
+    let mut object = Object::open(out);
+    object.text(out, "peer_id", &peer.peer_id);
+    match &peer.enr {
+        Some(enr) => object.text(out, "enr", enr),
+        None => {
+            object.name(out, "enr");
+            out.extend_from_slice(b"null");
+        }
+    }
+    object.text(out, "last_seen_p2p_address", &peer.address);
+    object.text(out, "state", "connected");
+    object.text(out, "direction", direction(peer));
+    object.close(out);
+}
+
+fn direction(peer: &Peer) -> &'static str {
+    if peer.is_inbound {
+        "inbound"
+    } else {
+        "outbound"
+    }
+}
+
+/// The nodes in the states and with the directions that a request names, or all.
+fn peers<N: Node>(node: &N, target: &Target) -> Response {
+    let states = target.values("state");
+    for state in &states {
+        if !matches!(
+            *state,
+            "connected" | "connecting" | "disconnected" | "disconnecting"
+        ) {
+            return Response::error(400, &format!("Invalid peer state: {state}"));
+        }
+    }
+    let directions = target.values("direction");
+    for name in &directions {
+        if !matches!(*name, "inbound" | "outbound") {
+            return Response::error(400, &format!("Invalid peer direction: {name}"));
+        }
+    }
+    let fits_state = states.is_empty() || states.contains(&"connected");
+    let mut body = Vec::new();
+    let mut object = Object::open(&mut body);
+    object.name(&mut body, "data");
+    body.push(b'[');
+    let mut count = 0_u64;
+    for peer in node.peers() {
+        if !fits_state || !(directions.is_empty() || directions.contains(&direction(peer))) {
+            continue;
+        }
+        if count > 0 {
+            body.push(b',');
+        }
+        count = count.saturating_add(1);
+        put_peer(peer, &mut body);
+    }
+    body.push(b']');
+    object.name(&mut body, "meta");
+    let mut meta = Object::open(&mut body);
+    // Unlike other numbers, this one has no quotes.
+    meta.name(&mut body, "count");
+    body.extend_from_slice(count.to_string().as_bytes());
+    meta.close(&mut body);
+    object.close(&mut body);
+    Response::json(body)
+}
+
+fn peer<N: Node>(node: &N, id: &str) -> Response {
+    for peer in node.peers() {
+        if peer.peer_id == id {
+            return data(|out| put_peer(peer, out));
+        }
+    }
+    Response::error(404, "Peer not found")
+}
+
+/// Only nodes that this one is connected with are known here.
+fn peer_count<N: Node>(node: &N) -> Response {
+    let count = node.peers().len() as u64;
+    data(|out| {
+        let mut object = Object::open(out);
+        object.number(out, "disconnected", 0);
+        object.number(out, "connecting", 0);
+        object.number(out, "connected", count);
+        object.number(out, "disconnecting", 0);
         object.close(out);
     })
 }
@@ -425,7 +519,7 @@ fn state<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
     let Some(place) = node.find_state(&id) else {
         return no_state();
     };
-    let Some(state) = node.state(&place.root) else {
+    let Some(state) = node.state(&place) else {
         return no_state();
     };
     let s = spec_at(node, place.slot);
@@ -440,7 +534,7 @@ fn checkpoints<N: Node>(node: &N, id: &str) -> Response {
         return no_state();
     };
     let s = spec_at(node, place.slot);
-    let Some(stored) = node.state(&place.root) else {
+    let Some(stored) = node.state(&place) else {
         return no_state();
     };
     let read;

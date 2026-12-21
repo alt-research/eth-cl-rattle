@@ -2,7 +2,23 @@
 
 use json::{Json, to_hex, write};
 use transition::requests_list;
-use types::{ExecutionPayload, Fork, NewPayloadRequest, Root, Spec};
+use types::{Address, ExecutionPayload, Fork, NewPayloadRequest, Root, Spec, Withdrawal};
+
+/// What an execution client needs to know to build a payload.
+#[derive(Clone, PartialEq)]
+pub struct PayloadAttributes {
+    /// When the slot of the payload starts, in seconds.
+    pub timestamp: u64,
+    pub prev_randao: Root,
+    pub suggested_fee_recipient: Address,
+    /// From Capella on.
+    pub withdrawals: Vec<Withdrawal>,
+    /// From Deneb on.
+    pub parent_beacon_block_root: Root,
+}
+
+/// How an execution client names a payload that it builds.
+pub type PayloadId = [u8; 8];
 
 const DIGITS: &[u8; 16] = b"0123456789abcdef";
 
@@ -50,6 +66,20 @@ pub fn new_payload_version(fork: Fork) -> Option<u64> {
     }
 }
 
+/// The version of `engine_getPayload` for a fork, or none before Bellatrix. From
+/// Gloas on a payload comes apart from its block, which isn't done here yet.
+pub fn get_payload_version(fork: Fork) -> Option<u64> {
+    match fork {
+        Fork::Phase0 | Fork::Altair => None,
+        Fork::Bellatrix => Some(1),
+        Fork::Capella => Some(2),
+        Fork::Deneb => Some(3),
+        Fork::Electra => Some(4),
+        Fork::Fulu => Some(5),
+        Fork::Gloas | Fork::Heze => None,
+    }
+}
+
 /// The version of `engine_forkchoiceUpdated` for a fork.
 fn forkchoice_version(fork: Fork) -> u64 {
     match fork {
@@ -58,6 +88,19 @@ fn forkchoice_version(fork: Fork) -> u64 {
         Fork::Deneb | Fork::Electra | Fork::Fulu => 3,
         Fork::Gloas | Fork::Heze => 4,
     }
+}
+
+fn withdrawals_json(withdrawals: &[Withdrawal]) -> Json {
+    let mut list = Vec::new();
+    for withdrawal in withdrawals {
+        list.push(Json::Object(vec![
+            member("index", quantity(withdrawal.index)),
+            member("validatorIndex", quantity(withdrawal.validator_index)),
+            member("address", data(&withdrawal.address)),
+            member("amount", quantity(withdrawal.amount)),
+        ]));
+    }
+    Json::List(list)
 }
 
 /// A payload as the version of `engine_newPayload` for its fork takes it.
@@ -86,16 +129,10 @@ fn payload_json(s: &Spec, payload: &ExecutionPayload) -> Json {
     }
     members.push(member("transactions", Json::List(transactions)));
     if s.has(Fork::Capella) {
-        let mut withdrawals = Vec::new();
-        for withdrawal in payload.withdrawals.iter() {
-            withdrawals.push(Json::Object(vec![
-                member("index", quantity(withdrawal.index)),
-                member("validatorIndex", quantity(withdrawal.validator_index)),
-                member("address", data(&withdrawal.address)),
-                member("amount", quantity(withdrawal.amount)),
-            ]));
-        }
-        members.push(member("withdrawals", Json::List(withdrawals)));
+        members.push(member(
+            "withdrawals",
+            withdrawals_json(&payload.withdrawals),
+        ));
     }
     if s.has(Fork::Deneb) {
         members.push(member("blobGasUsed", quantity(payload.blob_gas_used)));
@@ -140,9 +177,14 @@ pub fn new_payload(s: &Spec, request: &NewPayloadRequest, id: u64) -> Option<Str
     Some(call(id, format!("engine_newPayloadV{version}"), parameters))
 }
 
-/// The call that says which payloads are the head, safe and finalized, and
-/// asks for no new payload. A hash of zeros stands for none yet.
-pub fn forkchoice_updated(s: &Spec, head: &Root, safe: &Root, finalized: &Root, id: u64) -> String {
+fn forkchoice(
+    s: &Spec,
+    head: &Root,
+    safe: &Root,
+    finalized: &Root,
+    attributes: Json,
+    id: u64,
+) -> String {
     let state = Json::Object(vec![
         member("headBlockHash", data(head)),
         member("safeBlockHash", data(safe)),
@@ -152,8 +194,67 @@ pub fn forkchoice_updated(s: &Spec, head: &Root, safe: &Root, finalized: &Root, 
     call(
         id,
         format!("engine_forkchoiceUpdatedV{version}"),
-        vec![state, Json::Null],
+        vec![state, attributes],
     )
+}
+
+/// The call that says which payloads are the head, safe and finalized, and
+/// asks for no new payload. A hash of zeros stands for none yet.
+pub fn forkchoice_updated(s: &Spec, head: &Root, safe: &Root, finalized: &Root, id: u64) -> String {
+    forkchoice(s, head, safe, finalized, Json::Null, id)
+}
+
+/// The same, but it also asks for a payload that builds on the head. `s` has the
+/// rules of the new payload's slot, which may be of a later fork than the head.
+/// None from Gloas on, whose attributes have more members, and before Bellatrix.
+pub fn forkchoice_updated_with(
+    s: &Spec,
+    head: &Root,
+    safe: &Root,
+    finalized: &Root,
+    attributes: &PayloadAttributes,
+    id: u64,
+) -> Option<String> {
+    get_payload_version(s.fork)?;
+    let mut members = vec![
+        member("timestamp", quantity(attributes.timestamp)),
+        member("prevRandao", data(&attributes.prev_randao)),
+        member(
+            "suggestedFeeRecipient",
+            data(&attributes.suggested_fee_recipient),
+        ),
+    ];
+    if s.has(Fork::Capella) {
+        members.push(member(
+            "withdrawals",
+            withdrawals_json(&attributes.withdrawals),
+        ));
+    }
+    if s.has(Fork::Deneb) {
+        members.push(member(
+            "parentBeaconBlockRoot",
+            data(&attributes.parent_beacon_block_root),
+        ));
+    }
+    Some(forkchoice(
+        s,
+        head,
+        safe,
+        finalized,
+        Json::Object(members),
+        id,
+    ))
+}
+
+/// The call for a payload that was asked for before, or none if the fork has no
+/// version of it.
+pub fn get_payload(s: &Spec, payload: &PayloadId, id: u64) -> Option<String> {
+    let version = get_payload_version(s.fork)?;
+    Some(call(
+        id,
+        format!("engine_getPayloadV{version}"),
+        vec![data(payload)],
+    ))
 }
 
 /// The call that says which methods this side has, and asks which the other
@@ -165,6 +266,9 @@ pub fn exchange_capabilities(id: u64) -> String {
     }
     for version in 1..=4 {
         methods.push(Json::Text(format!("engine_forkchoiceUpdatedV{version}")));
+    }
+    for version in 1..=5 {
+        methods.push(Json::Text(format!("engine_getPayloadV{version}")));
     }
     call(
         id,

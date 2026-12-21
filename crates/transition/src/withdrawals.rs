@@ -63,6 +63,12 @@ impl<'a> Step<'a> {
         Ok(expected)
     }
 
+    /// What the payload of a block for the state's slot has to withdraw, from
+    /// Capella until Fulu.
+    pub fn withdrawals(&self) -> Outcome<Vec<Withdrawal>> {
+        Ok(self.expected_withdrawals()?.withdrawals)
+    }
+
     /// The sweep over the validators always gets a place.
     fn shared_places(&self) -> usize {
         (self.s.max_withdrawals_per_payload as usize).saturating_sub(1)

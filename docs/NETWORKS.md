@@ -73,6 +73,8 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/splits.yaml`](../devnet/splits.yaml) | Four clients in a network that is split in halves three times, for 12, 24 and 40 slots |
 | [`devnet/engine.yaml`](../devnet/engine.yaml) | Three clients that stay at Fulu, with many transactions and blobs, for [execution clients](#with-an-execution-client) |
 | [`devnet/follow.yaml`](../devnet/follow.yaml) | All six clients at Fulu, for [following a chain](#following-a-chain) |
+| [`devnet/node.yaml`](../devnet/node.yaml) | Three clients at Fulu with detailed logs, for [a node](#as-a-node) that joins them |
+| [`devnet/node-forks.yaml`](../devnet/node-forks.yaml) | Three clients with the minimal preset that go from Electra to Fulu, and then allow more blobs twice, for the same |
 | [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
 
 ```sh
@@ -158,6 +160,47 @@ tools/follow_faults.py $B FOLDER        # config.yaml, genesis.ssz, and blocks/*
 
 [TESTS.md](TESTS.md#following-a-chain) has the results.
 
+### As a node
+
+`beacon node` joins the same network by itself. It has to know where the others are, and to
+say where it can be reached. In Docker that is the address at which the containers see it, the
+gateway of their network:
+
+```sh
+curl -s http://$(kurtosis port print follow cl-1-lighthouse-geth http)/eth/v1/node/identity   # its enr
+$B node --config gen/config.yaml --start genesis --data-dir data \
+    --checkpoint-sync-url $(kurtosis port print follow cl-1-lighthouse-geth http) \
+    --trusted-setup crates/kzg/trusted_setup_4096.json \
+    --bootnodes ENR,ENR --discovery.advertise-ip GATEWAY \
+    --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret jwt.hex | tee heads.txt
+```
+
+With another address it still works, but nodes that it hasn't called don't find it.
+`tools/check_follow.py` compares its heads as well. [TESTS.md](TESTS.md#as-a-node-of-a-network)
+has the results.
+
+## Validators
+
+`bin/validator` can take the place of any validator client. Here it does that for the first
+three of six nodes, each with 128 keys. The keys of these networks are public:
+
+```sh
+kurtosis run --enclave validator github.com/ethpandaops/ethereum-package --args-file devnet/validator.yaml
+# at once, since the network starts four minutes after its genesis was made
+kurtosis service stop validator vc-1-geth-lighthouse
+kurtosis files download validator 1-lighthouse-geth-0-127 keys-1
+validator run --beacon-nodes $(kurtosis port print validator cl-1-lighthouse-geth http) \
+    --data-dir data-1 --validators-dir keys-1/keys --secrets-dir keys-1/secrets \
+    --suggested-fee-recipient 0x0000000000000000000000000000000000000001 --init-slashing-protection
+# the same for nodes 2 and 3, and then
+tools/check_validators.py watch heard.json URL1 URL2 URL3 &
+tools/check_validators.py rates URL6 1 3 128 ours-1 ours-2 ours-3 nimbus lodestar lighthouse
+```
+
+If the old validator client has already signed something, export its slashing protection and
+import that first. [The README of `bin/validator`](../bin/validator/README.md#what-is-tested)
+has the results.
+
 ## Finding a mistake
 
 If `beacon` refuses a block that the network has, or takes one that the node calls invalid,
@@ -218,15 +261,36 @@ validators were consolidated into one, which then had 224 ETH.
 
 On `minimal.yaml`, a transaction of a playbook sometimes gets lost. Then start it again.
 
-## Joining a network
+## As a participant of ethereum-package
 
-This is a core and not a node, so it can only look on. To take part in a private network as
-a client of its own, it would need:
+`ethereum-package` can start `beacon node` itself, wait for its Beacon API, and show it to
+[Dora](https://github.com/ethpandaops/dora) and
+[Assertoor](https://github.com/ethpandaops/assertoor) like any other client. The package has no
+launcher for this node. But its one for `ethlambda` gives options with the same names, so
+[`devnet/image`](../devnet/image) makes an image with a script where that launcher looks for its
+program. That is why the package calls the node `ethlambda`.
 
-- the peer-to-peer network: discovery, libp2p with gossipsub, and the requests for blocks
-- more of the Engine API: the payloads of Gloas, and new payloads for its own blocks
-- the Beacon API, for a validator client and for the tools above
-- a database, and a loop that brings these together with the clock
+```sh
+mkdir image && cp devnet/image/* crates/kzg/trusted_setup_4096.json image
+cp bazel-bin/bin/beacon/beacon image && docker build -t eth-cl-rattle:local image
+kurtosis run --enclave panda --args-file devnet/package.yaml \
+    github.com/ethpandaops/ethereum-package@676b35b7ba2948121387b3793fb0464d76c5b5c1
+kurtosis port print panda dora http
+kurtosis port print panda assertoor http
+```
 
-In `ethereum-package`, a client is one file, `src/cl/NAME/NAME_launcher.star`, which says how
-to start its image. The one of `consensoor` is short and a good model.
+[`devnet/package.yaml`](../devnet/package.yaml) has nightly builds of the six other clients, and
+two of this node. One keeps all 128 custody groups. The network begins at Electra, changes to
+Fulu, and allows more blobs twice.
+
+`--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`
+and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both listen on
+127.0.0.1, unless `--http-address` says otherwise, and have no password. What the API can't do:
+
+- It has nothing for validators, so `validator_count` has to be 0.
+- Only states since the last final one are there, and those of empty slots only by their
+  number.
+- Nothing is answered while the node waits for its execution client.
+- One thread does all that the chain and the API need. A large state holds up both.
+
+[TESTS.md](TESTS.md#in-ethereum-package) has the results.

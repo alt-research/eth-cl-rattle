@@ -13,3 +13,4 @@ mod msm;
 mod pairing;
 mod random;
 mod signatures;
+mod signing;

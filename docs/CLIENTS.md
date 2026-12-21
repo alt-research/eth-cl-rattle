@@ -63,10 +63,32 @@ For following a chain, in [follow](../crates/follow/src) and [node.rs](../bin/be
 | Counting a block's votes without checking their signatures twice | Lighthouse |
 | Telling the execution client the head again after it was away | Lighthouse, Nimbus |
 
+For joining a network, in [peers](../crates/peers/src), [link](../crates/link/src) and
+[`beacon node`](../bin/beacon/src/network):
+
+| Idea | Where it is known from |
+|---|---|
+| Both yamux and mplex, since some clients know only one of them over TCP | Prysm, and Lodestar and Nimbus, which have only mplex |
+| Scores that start at zero, halve with time, and have one limit for leaving and one for a ban | Lighthouse, Lodestar |
+| Waiting longer before dialing a node again whose goodbye said that it was full | Lighthouse, Lodestar |
+| Asking for a status at once, and answering first and judging afterwards | All clients |
+| At most two open requests of a kind for each node | The consensus specs |
+| Blocks in ranges of 32 slots, the final part of the chain first, and unknown parents by their roots | Lighthouse, Lodestar |
+| Taking an empty answer as a hint and not as a proof that slots are empty | Lighthouse, Teku |
+| Checking the proposer's signature before keeping a block whose parent isn't known, since the root doesn't say which signature is with it | Teku, Prysm |
+| Waiting a little for columns by gossip before asking for them | Teku |
+| Proving all columns of a block together | Lighthouse |
+| A block counts once the columns that this node keeps are here and proved | All clients |
+| Answering `status/2` and `metadata/3` before Fulu as well, since Nimbus asks for no others | Lighthouse |
+| Asking for the number of custody groups as soon as Fulu is scheduled | Lighthouse |
+| Moving to the new topics before a fork, and leaving the old ones two epochs after | All clients |
+| A code of its own for blocks from before what a node has | The consensus specs, Teku |
+
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),
 [requests between nodes](../crates/reqresp/README.md) and
-[keys and duties](../crates/keystore/README.md). The options for an execution client have
+[keys and duties](../crates/keystore/README.md). So has
+[the validator client](../bin/validator/README.md#what-was-learned-from-whom). The options for an execution client have
 the names that [ethlambda](https://github.com/lambdaclass/ethlambda) gives them.
 
 ## How many states fit in memory

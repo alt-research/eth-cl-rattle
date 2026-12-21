@@ -5,11 +5,19 @@
 #![never_panics]
 #![targets("x86_64-linux")]
 
+mod api;
+mod chain;
 mod commands;
 mod connection;
 mod execution;
 mod files;
+mod follow;
+mod join;
+mod network;
 mod node;
+mod queue;
+mod serve;
+mod server;
 mod source;
 
 /// The time. `main.rs` has a stand-in for Cargo's builds, whose library has
@@ -19,6 +27,14 @@ mod clock {
 
     pub fn pause(ms: u64) {
         let _ = std::thread::try_sleep(Duration::from_millis(ms));
+    }
+
+    /// Milliseconds since 1970, or zero if Linux doesn't say.
+    pub fn milliseconds() -> u64 {
+        match UNIX_EPOCH.try_elapsed() {
+            Ok(time) => time.as_millis() as u64,
+            Err(_) => 0,
+        }
     }
 
     /// Seconds since 1970, or zero if Linux doesn't say. `elapsed` would panic
@@ -35,6 +51,11 @@ mod clock {
 /// has a stand-in for Cargo's builds.
 mod threads {
     pub use std::lang::rust::native::thread::join as both;
+}
+
+/// The library's own lock, whose contract says that it never panics.
+mod locks {
+    pub use std::lang::rust::native::sync::Mutex;
 }
 
 use std::process::ExitCode;

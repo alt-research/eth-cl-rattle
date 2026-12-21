@@ -1,0 +1,245 @@
+// The sockets of the Beacon API and of the metrics. Nothing here waits for a client.
+
+use beacon_api::{Connection, Event, Node};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+
+/// More clients than this have to wait until others are done.
+const MOST_CLIENTS: usize = 64;
+/// How many seconds a client may take for a request, or to read the next part of an
+/// answer.
+const MOST_SECONDS: u64 = 30;
+/// How long a client may take to close, too, once all is said.
+const LAST_SECONDS: u64 = 2;
+/// Clients that get events get at least a comment after so many seconds.
+const COMMENT_SECONDS: u64 = 15;
+/// The longest request for the metrics.
+const MOST_REQUEST: usize = 16 * 1024;
+
+/// What is said to a client.
+enum Talk {
+    Api(Connection),
+    /// What came, the answer, and how much of it was sent.
+    Metrics(Vec<u8>, Vec<u8>, usize),
+}
+
+struct Client {
+    stream: TcpStream,
+    talk: Talk,
+    /// When something was last written, or the client came. What the client sends
+    /// doesn't count, or it could stay for ever with a byte now and then.
+    written: u64,
+    /// Whether the client was told that nothing more comes.
+    is_shut: bool,
+    is_gone: bool,
+}
+
+pub struct Server {
+    api: Option<TcpListener>,
+    metrics: Option<TcpListener>,
+    clients: Vec<Client>,
+    buffer: Vec<u8>,
+}
+
+fn listen(ip: &str, port: Option<u16>) -> Result<Option<TcpListener>, String> {
+    let Some(port) = port else {
+        return Ok(None);
+    };
+    let address = format!("{ip}:{port}");
+    let listener = TcpListener::bind(address.as_str()).map_err(|e| format!("{address}: {e}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("{address}: {e}"))?;
+    Ok(Some(listener))
+}
+
+fn accept(listener: Option<&TcpListener>) -> Option<TcpStream> {
+    let (stream, _) = listener?.accept().ok()?;
+    stream.set_nonblocking(true).ok()?;
+    let _ = stream.set_nodelay(true);
+    Some(stream)
+}
+
+impl Server {
+    pub fn new(ip: &str, api: Option<u16>, metrics: Option<u16>) -> Result<Server, String> {
+        Ok(Server {
+            api: listen(ip, api)?,
+            metrics: listen(ip, metrics)?,
+            clients: Vec::new(),
+            buffer: vec![0; 1 << 16],
+        })
+    }
+
+    pub fn publish(&mut self, event: &Event) {
+        for client in &mut self.clients {
+            if let Talk::Api(connection) = &mut client.talk {
+                connection.publish(event);
+            }
+        }
+    }
+
+    fn add(&mut self, stream: TcpStream, talk: Talk, now: u64) {
+        self.clients.push(Client {
+            stream,
+            talk,
+            written: now,
+            is_shut: false,
+            is_gone: false,
+        });
+    }
+
+    /// Does what can be done without waiting. `metrics` makes the text of the metrics.
+    pub fn round<N: Node>(&mut self, node: &N, metrics: &impl Fn() -> String, now: u64) {
+        if self.clients.len() < MOST_CLIENTS {
+            if let Some(stream) = accept(self.api.as_ref()) {
+                self.add(stream, Talk::Api(Connection::new()), now);
+            }
+            if let Some(stream) = accept(self.metrics.as_ref()) {
+                self.add(stream, Talk::Metrics(Vec::new(), Vec::new(), 0), now);
+            }
+        }
+        for client in &mut self.clients {
+            client.round(node, metrics, now, &mut self.buffer);
+        }
+        self.clients.retain(|client| !client.is_gone);
+    }
+}
+
+/// The answer to a request on the port of the metrics, once all of it is there.
+fn answer(input: &[u8], metrics: &impl Fn() -> String) -> Option<Vec<u8>> {
+    let has_end = input.windows(4).any(|end| end == b"\r\n\r\n");
+    let (status, body) = if !has_end {
+        if input.len() < MOST_REQUEST {
+            return None;
+        }
+        ("431 Request Header Fields Too Large", String::new())
+    } else if input.starts_with(b"GET /metrics ") || input.starts_with(b"GET /metrics?") {
+        ("200 OK", metrics())
+    } else {
+        ("404 Not Found", String::new())
+    };
+    let length = body.len();
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain; version=0.0.4\r\n\
+         Content-Length: {length}\r\nConnection: close\r\n\r\n"
+    );
+    Some((head + &body).into_bytes())
+}
+
+impl Talk {
+    fn wants_input(&self) -> bool {
+        match self {
+            Talk::Api(connection) => connection.wants_input(),
+            Talk::Metrics(_, output, _) => output.is_empty(),
+        }
+    }
+
+    fn receive(&mut self, bytes: &[u8]) {
+        match self {
+            Talk::Api(connection) => connection.receive(bytes),
+            Talk::Metrics(input, output, _) => {
+                if output.is_empty() {
+                    input.extend_from_slice(bytes);
+                }
+            }
+        }
+    }
+
+    fn serve<N: Node>(&mut self, node: &N, metrics: &impl Fn() -> String) {
+        match self {
+            Talk::Api(connection) => connection.serve(node),
+            Talk::Metrics(input, output, _) => {
+                if output.is_empty()
+                    && let Some(answer) = answer(input, metrics)
+                {
+                    *output = answer;
+                }
+            }
+        }
+    }
+
+    fn to_send(&self) -> &[u8] {
+        match self {
+            Talk::Api(connection) => connection.to_send(),
+            Talk::Metrics(_, output, sent) => output.get(*sent..).unwrap_or(&[]),
+        }
+    }
+
+    fn sent(&mut self, count: usize) {
+        match self {
+            Talk::Api(connection) => connection.sent(count),
+            Talk::Metrics(_, _, sent) => *sent = sent.saturating_add(count),
+        }
+    }
+
+    fn is_over(&self) -> bool {
+        match self {
+            Talk::Api(connection) => connection.is_over(),
+            Talk::Metrics(_, output, sent) => !output.is_empty() && *sent >= output.len(),
+        }
+    }
+
+    fn has_events(&self) -> bool {
+        match self {
+            Talk::Api(connection) => connection.has_events(),
+            Talk::Metrics(..) => false,
+        }
+    }
+}
+
+impl Client {
+    fn round<N: Node>(
+        &mut self,
+        node: &N,
+        metrics: &impl Fn() -> String,
+        now: u64,
+        buffer: &mut [u8],
+    ) {
+        if self.is_shut || self.talk.wants_input() {
+            match self.stream.read(buffer) {
+                Ok(0) => {
+                    self.is_gone = true;
+                    return;
+                }
+                // After the last answer, this drops what still comes.
+                Ok(count) => self.talk.receive(buffer.get(..count).unwrap_or(&[])),
+                Err(error) => self.is_gone |= !is_only_early(error.kind()),
+            }
+        }
+        self.talk.serve(node, metrics);
+        let waiting = self.talk.to_send();
+        if !waiting.is_empty() {
+            match self.stream.write(waiting) {
+                Ok(count) => {
+                    self.talk.sent(count);
+                    self.written = now;
+                }
+                Err(error) => self.is_gone |= !is_only_early(error.kind()),
+            }
+        }
+        if self.talk.is_over() && !self.is_shut {
+            // Closing at once could throw away what the client hasn't read yet.
+            self.is_shut = true;
+            self.written = now;
+            self.is_gone |= self.stream.shutdown(Shutdown::Write).is_err();
+            return;
+        }
+        let silence = now.saturating_sub(self.written);
+        if self.is_shut {
+            self.is_gone |= silence > LAST_SECONDS;
+        } else if self.talk.has_events() && self.talk.to_send().is_empty() {
+            if silence >= COMMENT_SECONDS
+                && let Talk::Api(connection) = &mut self.talk
+            {
+                connection.keep_alive();
+            }
+        } else {
+            self.is_gone |= silence > MOST_SECONDS;
+        }
+    }
+}
+
+/// Whether an error only says to come back later.
+fn is_only_early(kind: ErrorKind) -> bool {
+    kind == ErrorKind::WouldBlock || kind == ErrorKind::Interrupted
+}

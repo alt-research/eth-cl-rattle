@@ -32,6 +32,7 @@ socket:
 |---|---|
 | `/v1/node/health` | 200, 206 or 503, and `?syncing_status=` instead of 206 |
 | `/v1/node/identity`, `/v1/node/syncing`, `/v1/node/version` | JSON |
+| `/v1/node/peers`, with `?state=` and `?direction=`, `/v1/node/peers/{peer_id}`, `/v1/node/peer_count` | JSON. Only connected nodes are known. |
 | `/v1/config/spec` | JSON: configuration, preset and constants |
 | `/v1/beacon/genesis` | JSON |
 | `/v1/beacon/headers`, with `?slot=` and `?parent_root=` | JSON |

@@ -35,6 +35,8 @@ pub struct Response {
     is_chunked: bool,
     closes: bool,
     has_extra: bool,
+    /// The lines of the head after the first, as names and values.
+    fields: Vec<(String, String)>,
 }
 
 /// A number in decimal or, for the length of a chunk, in hexadecimal.
@@ -74,7 +76,18 @@ impl Response {
             is_chunked: false,
             closes: false,
             has_extra: false,
+            fields: Vec::new(),
         }
+    }
+
+    /// What a line of the head says, such as `Content-Type`.
+    pub fn field(&self, name: &str) -> Option<&str> {
+        for (known, value) in &self.fields {
+            if known.eq_ignore_ascii_case(name) {
+                return Some(value);
+            }
+        }
+        None
     }
 
     /// Takes the next bytes. Gives whether the answer is complete.
@@ -236,12 +249,14 @@ impl Response {
         } else if name.eq_ignore_ascii_case("connection") {
             self.closes = value.eq_ignore_ascii_case("close");
         }
+        self.fields.push((name.to_string(), value.to_string()));
         Ok(())
     }
 
     fn start_body(&mut self) -> Result<Stage, &'static str> {
         // An answer such as `100 Continue` comes before the real one.
         if self.status < 200 {
+            self.fields.clear();
             return Ok(Stage::FirstLine);
         }
         if self.status == 204 || self.status == 304 {

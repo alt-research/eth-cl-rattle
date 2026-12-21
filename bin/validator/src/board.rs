@@ -1,0 +1,151 @@
+// What the threads share. Each of them does one kind of work, so that a slow answer for one
+// thing holds up nothing else:
+//
+// - `planning` finds out what there is to do, and how the nodes are.
+// - `listening` hears of new heads.
+// - `voting`, `sync_committee` and `proposing` do it.
+
+use crate::clock::now;
+use crate::keeper::Keeper;
+use crate::keys::Keys;
+use crate::locks::Mutex;
+use http::Address;
+use std::io::{Write, stderr};
+use types::{Fork, Pubkey, Root};
+use validator_core::clock::Clock;
+use validator_core::doppelganger::Lookout;
+use validator_core::duties::Duties;
+use validator_core::events::NewHead;
+use validator_core::health::{Health, order};
+use validator_core::signing::Chain;
+
+/// What changes while the program runs.
+pub struct Facts {
+    pub duties: Duties,
+    /// Those of our validators that the chain knows.
+    pub indices: Vec<(Pubkey, u64)>,
+    /// How each node is.
+    pub health: Vec<Health>,
+    /// Whether each node has said that it is of our network. Until then it isn't asked.
+    pub is_ours: Vec<bool>,
+    pub head: Option<NewHead>,
+    /// A new head says that duties have changed.
+    pub is_stale: bool,
+    pub lookout: Lookout,
+    /// Why the program has to end.
+    reason: Option<String>,
+}
+
+pub struct Board {
+    pub chain: Chain,
+    pub clock: Clock,
+    pub nodes: Vec<Address>,
+    pub fee_recipient: types::Address,
+    pub graffiti: Root,
+    pub keys: Keys,
+    pub keeper: Mutex<Keeper>,
+    pub facts: Mutex<Facts>,
+    /// Nothing is signed before this slot.
+    pub first_slot: u64,
+}
+
+/// Writes a line for the user. If this fails, there is nobody to tell.
+pub fn log(text: &str) {
+    let _ = stderr().write_all(format!("{text}\n").as_bytes());
+}
+
+impl Facts {
+    pub fn new(nodes: usize, lookout: Lookout) -> Facts {
+        Facts {
+            duties: Duties::new(),
+            indices: Vec::new(),
+            health: vec![Health::Gone; nodes],
+            is_ours: vec![false; nodes],
+            head: None,
+            is_stale: false,
+            lookout,
+            reason: None,
+        }
+    }
+}
+
+impl Board {
+    /// The slot that it is now. `None` before the genesis.
+    pub fn slot(&self) -> Option<u64> {
+        self.clock.slot_at(now())
+    }
+
+    pub fn end_of(&self, slot: u64) -> u64 {
+        self.clock.start_of(slot.saturating_add(1))
+    }
+
+    /// Ends the program, for the first reason that is given.
+    pub fn stop(&self, reason: String) {
+        let mut facts = self.facts.lock();
+        if facts.reason.is_none() {
+            facts.reason = Some(reason);
+        }
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.facts.lock().reason.is_some()
+    }
+
+    pub fn reason(&self) -> Option<String> {
+        self.facts.lock().reason.clone()
+    }
+
+    /// Whether anything at all may be signed in a slot.
+    pub fn may_sign(&self, slot: u64) -> bool {
+        let fork = self.chain.spec_at(slot).fork;
+        slot >= self.first_slot
+            && fork >= Fork::Electra
+            && fork < Fork::Gloas
+            && self.facts.lock().lookout.may_sign()
+    }
+
+    /// The places of the nodes that are of our network, the best first.
+    pub fn order(&self) -> Vec<usize> {
+        let facts = self.facts.lock();
+        let mut places = Vec::with_capacity(facts.health.len());
+        for place in order(&facts.health) {
+            if facts.is_ours.get(place) == Some(&true) {
+                places.push(place);
+            }
+        }
+        places
+    }
+
+    /// The same without those that don't answer.
+    pub fn present(&self) -> Vec<usize> {
+        let mut places = self.order();
+        let facts = self.facts.lock();
+        places.retain(|place| facts.health.get(*place) != Some(&Health::Gone));
+        places
+    }
+
+    /// Whether some node follows the chain well enough to know its head.
+    pub fn has_good_node(&self) -> bool {
+        for health in &self.facts.lock().health {
+            if *health <= Health::Late {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// A node doesn't answer. It is asked last until it does.
+    pub fn is_gone(&self, node: usize) {
+        if let Some(health) = self.facts.lock().health.get_mut(node) {
+            *health = Health::Gone;
+        }
+    }
+
+    /// The block of this very slot, once a node has it as its head.
+    pub fn head_of(&self, slot: u64) -> Option<Root> {
+        match &self.facts.lock().head {
+            Some(head) if head.slot == slot && !head.is_optimistic => Some(head.root),
+            _ => None,
+        }
+    }
+}

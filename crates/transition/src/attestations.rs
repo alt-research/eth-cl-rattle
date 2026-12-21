@@ -356,7 +356,7 @@ impl<'a> Step<'a> {
 
     /// Which of the three flags an attestation earns. `parent_slot` is that of
     /// the last block, for Gloas.
-    pub(crate) fn earned_flags(
+    pub fn earned_flags(
         &self,
         data: &AttestationData,
         delay: u64,

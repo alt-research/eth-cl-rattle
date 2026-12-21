@@ -1,0 +1,20 @@
+[package]
+name = "validator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bls = { path = "../../crates/bls" }
+config = { path = "../../crates/config" }
+http = { path = "../../crates/http" }
+json = { path = "../../crates/json" }
+keystore = { path = "../../crates/keystore" }
+slashing_protection = { path = "../../crates/slashing_protection" }
+table = { path = "../../crates/table" }
+types = { path = "../../crates/types" }
+validator_core = { path = "../../crates/validator_core" }

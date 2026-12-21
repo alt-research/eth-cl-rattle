@@ -1,0 +1,581 @@
+// The crate's small tests. They are apart from the code, because all of that is proved
+// never to panic, and a test that fails has to.
+
+use crate::*;
+use bls::SecretKey;
+use engine::{BlobsBundle, BuiltPayload, PayloadAttributes};
+use hashes::sha256;
+use kzg::{CellProver, Setup};
+use pools::{Contents, Pools};
+use transition::constants::*;
+use transition::{Shared, Step, signing};
+use types::network::{SingleAttestation, SyncCommitteeMessage};
+use types::*;
+
+const COUNT: u64 = 64;
+const ETH: u64 = 1_000_000_000;
+const FEES_TO: Address = [0xfe; 20];
+
+fn key(number: u64) -> SecretKey {
+    let mut secret = [0; 32];
+    secret[24..].copy_from_slice(&(number + 1).to_be_bytes());
+    SecretKey::from_bytes(&secret).unwrap()
+}
+
+/// A private network of the minimal preset, which gets a new fork with each epoch.
+struct Network {
+    s: Spec,
+    state: BeaconState,
+    shared: Shared,
+    keys: Vec<SecretKey>,
+    pools: Pools,
+    /// How many blocks had something of each kind, by its name.
+    seen: Vec<&'static str>,
+    /// How many attestations hold all votes until now, and those for the last slot.
+    expected: usize,
+    last: usize,
+}
+
+fn network() -> Network {
+    let mut s = Spec::minimal(Fork::Phase0);
+    for fork in FORKS {
+        s.epochs[fork.index()] = if fork <= Fork::Fulu {
+            fork.index() as u64
+        } else {
+            FAR_FUTURE
+        };
+    }
+    s.shard_committee_period = 0;
+    let keys: Vec<SecretKey> = (0..COUNT).map(key).collect();
+    let mut state = BeaconState::zero(&s);
+    state.genesis_time = 1_800_000_000;
+    state.fork.current_version = s.version_of(s.fork);
+    state.fork.previous_version = s.version_of(s.fork);
+    state.latest_block_header.body_root = BeaconBlockBody::zero(&s).root(&s);
+    for key in &keys {
+        let pubkey = key.public_key().to_bytes();
+        let mut credentials = sha256(&pubkey);
+        credentials[0] = BLS_WITHDRAWAL;
+        state.validators.push(Validator {
+            pubkey,
+            withdrawal_credentials: credentials,
+            effective_balance: 32 * ETH,
+            slashed: false,
+            activation_eligibility_epoch: 0,
+            activation_epoch: 0,
+            exit_epoch: FAR_FUTURE,
+            withdrawable_epoch: FAR_FUTURE,
+        });
+        state.balances.push(32 * ETH);
+    }
+    state.genesis_validators_root = state.validators.root(&s);
+    Network {
+        s,
+        state,
+        shared: Shared::new(),
+        keys,
+        pools: Pools::new(),
+        seen: Vec::new(),
+        expected: 0,
+        last: 0,
+    }
+}
+
+/// What an execution client would build. Its hash is only made up.
+fn build(s: &Spec, state: &BeaconState, attributes: &PayloadAttributes) -> BuiltPayload {
+    let mut payload = ExecutionPayload::zero(s);
+    payload.parent_hash = state.latest_execution_payload_header.block_hash;
+    payload.fee_recipient = attributes.suggested_fee_recipient;
+    payload.prev_randao = attributes.prev_randao;
+    payload.timestamp = attributes.timestamp;
+    payload.withdrawals = Seq::new(attributes.withdrawals.clone());
+    payload.block_hash = sha256(&attributes.timestamp.to_le_bytes());
+    BuiltPayload {
+        payload,
+        value: [0; 32],
+        blobs: BlobsBundle::default(),
+        requests: ExecutionRequests::zero(s),
+        should_override_builder: false,
+    }
+}
+
+impl Network {
+    /// The state of the next block's parent in the block's slot, and what goes into the
+    /// block but for the pools.
+    fn start(&mut self) -> (Spec, BeaconState, Wish, Option<BuiltPayload>) {
+        let mut state = self.state.clone();
+        let mut step = Step::new(&self.s, &mut state, &mut self.shared);
+        step.process_slots(step.state.slot + 1).unwrap();
+        let epoch = step.current_epoch();
+        let message = step.message(&epoch, DOMAIN_RANDAO, epoch);
+        let proposer = step.proposer().unwrap() as usize;
+        let wish = Wish {
+            randao_reveal: self.keys[proposer].sign(&message).to_bytes(),
+            graffiti: *b"made by the pools of the network",
+            eth1_data: None,
+            deposits: Vec::new(),
+        };
+        let built = if step.s.has(Fork::Bellatrix) {
+            let attributes = payload_attributes(&step, &FEES_TO).unwrap();
+            Some(build(&step.s, step.state, &attributes))
+        } else {
+            None
+        };
+        let s = step.s.clone();
+        (s, state, wish, built)
+    }
+
+    fn sign(&mut self, s: &Spec, state: &mut BeaconState, block: BeaconBlock) -> SignedBeaconBlock {
+        let step = Step::new(s, state, &mut self.shared);
+        let epoch = step.current_epoch();
+        let message = step.message(&block, DOMAIN_BEACON_PROPOSER, epoch);
+        SignedBeaconBlock {
+            signature: self.keys[block.proposer_index as usize]
+                .sign(&message)
+                .to_bytes(),
+            message: block,
+        }
+    }
+
+    /// Makes the next block from the pools, and gives it to a node that knows nothing
+    /// but the state before it.
+    fn next(&mut self) -> Kept {
+        let (s, mut state, wish, built) = self.start();
+        let contents = {
+            let mut step = Step::new(&s, &mut state, &mut self.shared);
+            self.pools.choose(&mut step).unwrap()
+        };
+        let made = make_block(
+            &s,
+            &state,
+            &mut self.shared,
+            &wish,
+            contents,
+            built.as_ref(),
+        );
+        let made = made.unwrap();
+        let signed = self.sign(&s, &mut state, made.block);
+        let mut shared = Shared::new();
+        let mut step = Step::new(&self.s, &mut self.state, &mut shared);
+        step.apply(&signed).unwrap();
+        assert_eq!(step.s.fork, s.fork);
+        self.s = s;
+        let expected = encode(&self.s, &self.state);
+        assert!(encode(&self.s, &made.state) == expected);
+        let body = &signed.message.body;
+        for (name, count) in [
+            ("proposer slashing", body.proposer_slashings.len()),
+            ("attester slashing", body.attester_slashings.len()),
+            ("attestation", body.attestations.len()),
+            ("exit", body.voluntary_exits.len()),
+            ("change", body.bls_to_execution_changes.len()),
+            ("sync", body.sync_aggregate.sync_committee_bits.count()),
+        ] {
+            for _ in 0..count {
+                self.seen.push(name);
+            }
+        }
+        self.pools.on_slot(&self.s, self.state.slot + 1);
+        made.kept
+    }
+
+    /// All validators vote for the last block.
+    fn vote(&mut self) {
+        let mut state = self.state.clone();
+        let mut step = Step::new(&self.s, &mut state, &mut self.shared);
+        let slot = step.state.slot;
+        let mut header = step.state.latest_block_header;
+        header.state_root = step.state_root();
+        let head = header.root(&self.s);
+        let epoch = step.current_epoch();
+        let start = step.start_of(epoch).unwrap();
+        let mut data = AttestationData {
+            slot,
+            index: 0,
+            beacon_block_root: head,
+            source: step.state.current_justified_checkpoint,
+            target: Checkpoint {
+                epoch,
+                root: if start == slot {
+                    head
+                } else {
+                    step.block_root_at(start).unwrap()
+                },
+            },
+        };
+        // One attestation for each committee until Electra, and then one for all.
+        let mut committees = 0;
+        while let Ok(members) = step.committee(slot, committees) {
+            let index = committees;
+            committees += 1;
+            let has_electra = self.s.has(Fork::Electra);
+            data.index = if has_electra { 0 } else { index };
+            let message = step.message(&data, DOMAIN_BEACON_ATTESTER, epoch);
+            for (place, member) in members.iter().enumerate() {
+                let signature = self.keys[*member as usize].sign(&message).to_bytes();
+                let is_new = if has_electra {
+                    let vote = SingleAttestation {
+                        committee_index: index,
+                        attester_index: *member,
+                        data,
+                        signature,
+                    };
+                    self.pools.attestations.add_single(&mut step, &vote)
+                } else {
+                    let mut vote = Attestation::zero(&self.s);
+                    vote.aggregation_bits = Bits::zeros(members.len());
+                    vote.aggregation_bits.set(place, true);
+                    vote.data = data;
+                    vote.signature = signature;
+                    self.pools.attestations.add(&mut step, &vote)
+                };
+                assert_eq!(is_new, Ok(true));
+            }
+        }
+        self.last = if self.s.has(Fork::Electra) {
+            1
+        } else {
+            committees as usize
+        };
+        self.expected += self.last;
+        if !self.s.has(Fork::Altair) {
+            return;
+        }
+        let message = step.message(&head, DOMAIN_SYNC_COMMITTEE, epoch);
+        let committee = step.sync_committee_of(slot).pubkeys.to_vec();
+        let part = committee.len() / 4;
+        for index in 0..COUNT {
+            let pubkey = step.state.validators.get(index as usize).unwrap().pubkey;
+            for subnet in 0..4 {
+                if committee[subnet * part..][..part].contains(&pubkey) {
+                    let signed = SyncCommitteeMessage {
+                        slot,
+                        beacon_block_root: head,
+                        validator_index: index,
+                        signature: self.keys[index as usize].sign(&message).to_bytes(),
+                    };
+                    let sync = &mut self.pools.sync;
+                    assert_eq!(sync.add_message(&step, &signed, subnet as u64), Ok(true));
+                }
+            }
+        }
+    }
+
+    fn message<T: Ssz>(&mut self, object: &T, purpose: [u8; 4], fork: Fork) -> Root {
+        let version = self.s.version_of(fork);
+        let domain = signing::domain(
+            &self.s,
+            purpose,
+            version,
+            self.state.genesis_validators_root,
+        );
+        signing::signing_root(&self.s, object, &domain)
+    }
+
+    fn exit(&mut self, index: u64, fork: Fork) -> SignedVoluntaryExit {
+        let mut signed = SignedVoluntaryExit::zero(&self.s);
+        signed.message.epoch = self.s.start_of(fork);
+        signed.message.validator_index = index;
+        let message = self.message(&signed.message, DOMAIN_VOLUNTARY_EXIT, fork);
+        signed.signature = self.keys[index as usize].sign(&message).to_bytes();
+        signed
+    }
+
+    fn change(&mut self, index: u64) -> SignedBlsToExecutionChange {
+        let mut signed = SignedBlsToExecutionChange::zero(&self.s);
+        signed.message.validator_index = index;
+        signed.message.from_bls_pubkey = self.keys[index as usize].public_key().to_bytes();
+        signed.message.to_execution_address = [index as u8; 20];
+        let purpose = DOMAIN_BLS_TO_EXECUTION_CHANGE;
+        let message = self.message(&signed.message, purpose, Fork::Phase0);
+        signed.signature = self.keys[index as usize].sign(&message).to_bytes();
+        signed
+    }
+
+    fn proposer_slashing(&mut self, index: u64, fork: Fork) -> ProposerSlashing {
+        let mut slashing = ProposerSlashing::zero(&self.s);
+        slashing.signed_header_2.message.body_root = [1; 32];
+        for signed in [&mut slashing.signed_header_1, &mut slashing.signed_header_2] {
+            signed.message.slot = self.s.start_of(fork) * self.s.slots_per_epoch;
+            signed.message.proposer_index = index;
+            let message = self.message(&signed.message, DOMAIN_BEACON_PROPOSER, fork);
+            signed.signature = self.keys[index as usize].sign(&message).to_bytes();
+        }
+        slashing
+    }
+}
+
+#[test]
+fn a_chain_through_all_forks() {
+    let mut net = network();
+    // One epoch more than the forks need, and two for the last checkpoint.
+    while net.state.slot < 9 * net.s.slots_per_epoch {
+        let next = net.state.slot + 1;
+        let slots = net.s.slots_per_epoch;
+        if next == 3 * slots + 1 {
+            for index in 0..20 {
+                let change = net.change(index);
+                assert!(net.pools.operations.add_credentials_change(&change));
+            }
+            let exit = net.exit(30, Fork::Capella);
+            assert!(net.pools.operations.add_exit(&exit));
+        }
+        if next == 6 * slots + 1 {
+            // The proposers of some slots are fixed, and who is slashed can't propose.
+            let mut index = 40;
+            while net.state.proposer_lookahead.contains(&index) {
+                index += 1;
+            }
+            let slashing = net.proposer_slashing(index, Fork::Fulu);
+            assert!(net.pools.operations.add_proposer_slashing(&slashing));
+            let exit = net.exit(index, Fork::Capella);
+            assert!(net.pools.operations.add_exit(&exit));
+        }
+        assert_eq!(net.next(), Kept::All, "slot {next}");
+        net.vote();
+    }
+    assert_eq!(net.s.fork, Fork::Fulu);
+    let count = |name| net.seen.iter().filter(|seen| **seen == name).count();
+    assert_eq!(count("change"), 20);
+    // Who is slashed doesn't leave as well.
+    assert_eq!(count("exit"), 1);
+    assert_eq!(count("proposer slashing"), 1);
+    // All votes for a slot come with the next block. Only those of the second committee
+    // in the last slot before Electra are lost, whose rules only know the first one.
+    let slots = net.s.slots_per_epoch as usize;
+    assert_eq!(count("attestation"), net.expected - net.last - 1);
+    // The first block with a sync aggregate comes after a slot that had no such rule.
+    let size = net.s.sync_committee_size as usize;
+    assert_eq!(count("sync"), (8 * slots) * size);
+    assert_eq!(net.state.finalized_checkpoint.epoch, 7);
+    let flags = net.state.previous_epoch_participation.to_vec();
+    let full = flags.iter().filter(|flags| **flags == 7).count() as u64;
+    // One validator has left. The slashed one still votes until its turn comes.
+    assert_eq!(full, COUNT - 1);
+
+    // What is final has no place in the pools any more.
+    let mut state = net.state.clone();
+    let step = Step::new(&net.s, &mut state, &mut net.shared);
+    net.pools.on_finalized(&step);
+    let operations = &net.pools.operations;
+    assert!(operations.credentials_changes().is_empty());
+    assert!(operations.exits().is_empty());
+    assert!(operations.proposer_slashings().is_empty());
+}
+
+#[test]
+fn bad_contents_cost_no_block() {
+    let mut net = network();
+    // Straight to Fulu, with no blocks before it.
+    let slot = 6 * net.s.slots_per_epoch;
+    let mut step = Step::new(&net.s, &mut net.state, &mut net.shared);
+    step.process_slots(slot).unwrap();
+    net.s = step.s.clone();
+    net.next();
+    net.vote();
+    let good = net.change(3);
+    let mut bad = net.change(4);
+    bad.message.to_execution_address = [9; 20];
+    net.pools.operations.add_credentials_change(&good);
+    net.pools.operations.add_credentials_change(&bad);
+    let (s, mut state, wish, built) = net.start();
+    let mut step = Step::new(&s, &mut state, &mut net.shared);
+    let contents = net.pools.choose(&mut step).unwrap();
+    assert_eq!(contents.bls_to_execution_changes.len(), 2);
+
+    let mut make = |s: &Spec, wish: &Wish, contents: &Contents, built: Option<&BuiltPayload>| {
+        make_block(s, &state, &mut net.shared, wish, contents.clone(), built)
+    };
+    // One wrong signature: all else stays.
+    let made = make(&s, &wish, &contents, built.as_ref()).ok().unwrap();
+    assert_eq!(made.kept, Kept::Signed);
+    let body = &made.block.body;
+    assert_eq!(body.bls_to_execution_changes.len(), 1);
+    assert_eq!(body.attestations.len(), 1);
+    let bits = &body.sync_aggregate.sync_committee_bits;
+    assert_eq!(bits.count() as u64, s.sync_committee_size);
+    // The same twice breaks a rule, whoever signed it.
+    let mut twice = contents.clone();
+    twice.bls_to_execution_changes = vec![good.clone(), good.clone()];
+    let made = make(&s, &wish, &twice, built.as_ref()).ok().unwrap();
+    assert_eq!(made.kept, Kept::Nothing);
+    assert!(made.block.body.attestations.is_empty());
+    // A wrong sync aggregate goes alone.
+    let mut unsynced = contents.clone();
+    unsynced.bls_to_execution_changes.clear();
+    unsynced.sync_aggregate.sync_committee_bits.set(0, false);
+    let made = make(&s, &wish, &unsynced, built.as_ref()).ok().unwrap();
+    assert_eq!(made.kept, Kept::Signed);
+    let body = &made.block.body;
+    assert_eq!(body.sync_aggregate.sync_committee_bits.count(), 0);
+    assert_eq!(body.attestations.len(), 1);
+
+    // Without a good reveal or payload there is no block.
+    let mut other = wish.clone();
+    other.randao_reveal = good.signature;
+    let refused = |made: transition::Outcome<Produced>| made.err().unwrap().0;
+    let reason = refused(make(&s, &other, &contents, built.as_ref()));
+    assert_eq!(reason, "the RANDAO reveal is wrong");
+    let mut late = built.clone().unwrap();
+    late.payload.timestamp += 1;
+    let reason = refused(make(&s, &wish, &contents, Some(&late)));
+    assert_eq!(reason, "a payload has the wrong time");
+    assert!(make(&s, &wish, &contents, None).is_err());
+    let gloas = refused(make(&s.at(Fork::Gloas), &wish, &contents, built.as_ref()));
+    assert_eq!(gloas, "blocks from Gloas on aren't made here");
+}
+
+/// A blob of small numbers.
+fn blob(seed: u8) -> Vec<u8> {
+    let mut blob = vec![0; kzg::BYTES_PER_BLOB];
+    for i in 0..kzg::FIELD_ELEMENTS_PER_BLOB {
+        let hash = sha256(&[seed, i as u8, (i >> 8) as u8]);
+        blob[32 * i + 1..32 * i + 32].copy_from_slice(&hash[1..]);
+    }
+    blob
+}
+
+#[test]
+fn sidecars_fit_their_block() {
+    let text = include_str!("../../kzg/trusted_setup_4096.json");
+    let setup = Setup::from_json_text(text, true).unwrap();
+    let blobs = vec![blob(1), blob(2), blob(3)];
+    let mut commitments = Vec::new();
+    for blob in &blobs {
+        commitments.push(setup.blob_to_kzg_commitment(blob).unwrap());
+    }
+    let block = |s: &Spec, bundle: &BlobsBundle| {
+        let mut signed = SignedBeaconBlock::zero(s);
+        signed.message.slot = 5;
+        signed.message.body.blob_kzg_commitments = Seq::new(bundle.commitments.clone());
+        signed.signature = [7; 96];
+        signed
+    };
+
+    for fork in [Fork::Deneb, Fork::Electra] {
+        let s = Spec::mainnet(fork);
+        let mut bundle = BlobsBundle {
+            commitments: commitments.clone(),
+            proofs: Vec::new(),
+            blobs: blobs.clone(),
+        };
+        assert!(!is_bundle_proved(&s, &setup, &bundle));
+        for (blob, commitment) in blobs.iter().zip(&commitments) {
+            let proof = setup.compute_blob_kzg_proof(blob, commitment).unwrap();
+            bundle.proofs.push(proof);
+        }
+        assert!(is_bundle_proved(&s, &setup, &bundle));
+        let signed = block(&s, &bundle);
+        let sidecars = blob_sidecars(&s, &signed, &bundle).unwrap();
+        assert_eq!(sidecars.len(), 3);
+        for (i, sidecar) in sidecars.iter().enumerate() {
+            assert_eq!(sidecar.index, i as u64);
+            assert_eq!(sidecar.signed_block_header.signature, [7; 96]);
+            assert!(sidecars::is_blob_included(&s, sidecar));
+            assert!(sidecars::is_blob_proved(&setup, sidecar));
+        }
+        assert!(column_sidecars(&s, &signed, &[], &[]).is_none());
+        bundle.commitments.swap(0, 1);
+        assert!(blob_sidecars(&s, &signed, &bundle).is_none());
+        assert!(!is_bundle_proved(&s, &setup, &bundle));
+    }
+
+    let mut s = Spec::mainnet(Fork::Fulu);
+    for fork in FORKS {
+        s.epochs[fork.index()] = if fork <= Fork::Fulu { 0 } else { FAR_FUTURE };
+    }
+    let prover = CellProver::new(&setup);
+    let mut bundle = BlobsBundle {
+        commitments,
+        proofs: Vec::new(),
+        blobs,
+    };
+    let mut cells = Vec::new();
+    for blob in &bundle.blobs {
+        let (of_blob, proofs) = prover.compute_cells_and_kzg_proofs(&setup, blob).unwrap();
+        assert!(of_blob == setup.compute_cells(blob).unwrap());
+        cells.push(of_blob);
+        bundle.proofs.extend(proofs);
+    }
+    assert!(is_bundle_proved(&s, &setup, &bundle));
+    let signed = block(&s, &bundle);
+    let columns = column_sidecars(&s, &signed, &cells, &bundle.proofs).unwrap();
+    assert_eq!(columns.len(), 128);
+    let root = signed.message.root(&s);
+    assert!(sidecars::are_columns_available(&s, &setup, &root, &columns));
+    for column in &columns {
+        assert!(sidecars::is_column_whole(&s, column, &bundle.commitments));
+        assert!(sidecars::is_column_included(&s, column));
+    }
+    assert!(blob_sidecars(&s, &signed, &bundle).is_none());
+    assert!(column_sidecars(&s, &signed, &cells[1..], &bundle.proofs).is_none());
+    assert!(column_sidecars(&s, &signed, &cells, &bundle.proofs[1..]).is_none());
+    cells[2].pop();
+    assert!(column_sidecars(&s, &signed, &cells, &bundle.proofs).is_none());
+    bundle.proofs.swap(5, 6);
+    assert!(!is_bundle_proved(&s, &setup, &bundle));
+    let empty = block(&s, &BlobsBundle::default());
+    assert!(column_sidecars(&s, &empty, &[], &[]) == Some(Vec::new()));
+}
+
+#[test]
+fn errands() {
+    let attributes = PayloadAttributes {
+        timestamp: 1,
+        prev_randao: [1; 32],
+        suggested_fee_recipient: FEES_TO,
+        withdrawals: Vec::new(),
+        parent_beacon_block_root: [2; 32],
+    };
+    let start = 1_000_000;
+    let new = || Errand::new([3; 32], attributes.clone(), start, 12_000);
+    // In time: ordered four seconds before the slot, and fetched when it starts.
+    let mut errand = new();
+    assert_eq!(errand.next(start - 5000), Next::Wait(1000));
+    assert_eq!(errand.next(start - 4000), Next::Order);
+    errand.ordered(start - 3900, [1; 8]);
+    assert_eq!(errand.next(start - 3900), Next::Wait(3900));
+    assert_eq!(errand.next(start), Next::Fetch([1; 8]));
+    // It doesn't answer, so there is a second try, and then a new order.
+    errand.failed(start + 10, false);
+    assert_eq!(errand.next(start + 10), Next::Wait(25));
+    assert_eq!(errand.next(start + 35), Next::Fetch([1; 8]));
+    errand.failed(start + 40, false);
+    assert_eq!(errand.next(start + 40), Next::Wait(50));
+    assert_eq!(errand.next(start + 90), Next::Order);
+    errand.ordered(start + 100, [2; 8]);
+    assert_eq!(errand.next(start + 100), Next::Wait(500));
+    assert_eq!(errand.next(start + 600), Next::Fetch([2; 8]));
+    // It was started again, and doesn't know the payload any more.
+    errand.failed(start + 610, true);
+    assert_eq!(errand.next(start + 640), Next::Order);
+    // It's down, and the pauses get longer until it's too late.
+    let mut asked = 0;
+    let mut now = start + 640;
+    loop {
+        match errand.next(now) {
+            Next::Order => {
+                errand.failed(now, false);
+                asked += 1;
+            }
+            Next::Wait(time) => now += time,
+            Next::Fetch(_) => panic!("there is nothing to fetch"),
+            Next::GiveUp => break,
+        }
+    }
+    assert!((3..10).contains(&asked), "{asked}");
+    assert!(now >= start + 2000 && now < start + 2400, "{now}");
+    // An order that comes late gets some time, too.
+    let mut errand = new();
+    assert_eq!(errand.next(start + 700), Next::Order);
+    errand.ordered(start + 710, [4; 8]);
+    assert_eq!(errand.next(start + 710), Next::Wait(500));
+
+    assert!(errand.is_for(&[3; 32], &attributes));
+    assert!(!errand.is_for(&[4; 32], &attributes));
+    let mut other = attributes.clone();
+    other
+        .withdrawals
+        .push(Withdrawal::zero(&Spec::minimal(Fork::Fulu)));
+    assert!(!errand.is_for(&[3; 32], &other));
+}

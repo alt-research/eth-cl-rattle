@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 7c8a9b671d214313eac83d8b9e7085a64dca80e33b65e2960f6adabdc99b032f
+# 009538f2d29ad7d95c1cd81b25398584e3191979a917f32b92e53930cb8c983c
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# 46a043b5c288f8fde83837bb3fedbf9be3e1579614af312f2518ac7061f2dc35
-# 4a30dd6222b456a5f3489c31a1a891b34217f0a88fd32d5df10fa3bb5289d5b3
-# 18f200323e6d7845a7b3ab3ea87361fe0ef44be761d92bb98b0b04e20dd8c4c6
+# 6fe78bee1a0ade8d4fe56c98e978c0002b7c33c1873d7a96ba83d442c8511814
+# 47622fb182b74a356bb5a8674d0e0d880f133aab40f96814afde712e6ef1568b
+# d9f659772b95643a0dc31be9517573dd1a58d153f3c1f6938d0c09340321f06e
 ```
 
 ## The vectors
@@ -140,20 +140,20 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 121 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 150 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
-starts a loop one too far. Each crate has some, and so has `beacon`. The build has to refuse
-each, and to name the place. Three more changes look alike but do no harm, since another check
+starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
+each, and to name the place. Five more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 121 | 121 | 0 |
-| Harmless | 3 | 0 | 3 |
+| Faults | 150 | 150 | 0 |
+| Harmless | 5 | 0 | 5 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 124 changes: 121 refused, 3 accepted, 0 not as expected
+# 155 changes: 150 refused, 5 accepted, 0 not as expected
 ```
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -181,8 +181,8 @@ slow.
 
 Those runs were before states shared their memory. After that came 306,396 more, half of them
 with changed states, without a crash. Two were slow, on a machine that others used as well.
-Their cases ran again, with those next to them, more than 6,000 times, and none was slow. The last change to the
-end of an epoch had another 153,198 runs, without a crash and without a slow one.
+Their cases ran again, with those next to them, more than 6,000 times, and none was slow.
+The last change to the end of an epoch had another 153,198 runs, without a crash or a slow one.
 
 It is proved that none of the crates can panic, as [SOUNDNESS.md](../SOUNDNESS.md#what-is-covered)
 says. So fuzzing is a check on those proofs, and on the test program around them, for which
@@ -421,10 +421,109 @@ payloads invalid, some only after it called them valid. All 17 cases end as they
 
 [NETWORKS.md](NETWORKS.md#following-a-chain) says how to repeat this.
 
+## As a node of a network
+
+`beacon node` finds the other nodes and gets everything from them, but for the first state.
+On December 21, 2026, it joined three private networks. As above, `tools/check_follow.py` asked
+the other clients about each head and each final checkpoint that it had:
+
+| Network | Other clients | This node | Heads in the chain of all | Final checkpoints the same |
+|---|---|---|---|---|
+| [`node.yaml`](../devnet/node.yaml), Fulu | Lighthouse, Prysm, Teku | With eth-rattle | 130 of 130 | 1 of 1 |
+| | | With geth | 130 of 130 | 1 of 1 |
+| [`node-forks.yaml`](../devnet/node-forks.yaml), Electra to Fulu, and more blobs twice | Lighthouse, Prysm | With eth-rattle | 135 of 135 | 15 of 15 |
+| | | With geth | 179 of 179 | 17 of 17 |
+| | | With all 128 custody groups | 181 of 181 | 17 of 17 |
+| | | From slot 24 on, a final one | 138 of 138 | 16 of 16 |
+| [`follow.yaml`](../devnet/follow.yaml), Fulu | All six | With eth-rattle | 130 of 130 | 1 of 1 |
+| | | With geth, killed 20 times | 137 of 137 | 1 of 1 |
+
+In the last network, Nimbus, Lodestar and Teku offer only mplex over TCP. The node was connected
+with all six. Its execution clients called every payload valid.
+
+What else happened to them:
+
+- **Giving blocks to others:** a new Lighthouse that was connected with nothing but this node
+  got all 104 blocks from it, with their 128 columns each, in 12 seconds.
+- **Killed:** one node was stopped with `kill -9` 20 times, at random moments in its first
+  three seconds, and another 4 times later on. Each start went on with what was saved.
+- **Execution client frozen:** eth-rattle was stopped for 20 seconds. The node waited, and had
+  the others' head 5 seconds after it went on.
+- **Junk:** in 30 seconds, 6,667 connections with random bytes or nothing and 33,335 random
+  packets came from one address. The node went on with every block, and closed all 300
+  connections that had been left open.
+- **In time:** each new head was there within 0.6 seconds of the first client that said it had
+  it, as with the other clients. They were asked several times a second.
+
+These runs also found two mistakes, which are fixed: a node that had been held up didn't ask
+for columns of blocks newer than what others had last said of themselves, and one with all
+columns proved each by itself, which took too long.
+
+What wasn't tried: a public network, more than a few nodes, nodes that lie in clever ways, and
+a network that is split.
+
+### In ethereum-package
+
+On December 21, 2026, ethpandaops' `ethereum-package` started two of this node beside nightly
+builds of the six other clients, as [NETWORKS.md](NETWORKS.md#as-a-participant-of-ethereum-package)
+describes. The network went from Electra to Fulu at epoch 2, and allowed more blobs at epochs 4
+and 6. One node keeps 8 of the 128 custody groups, and one keeps all.
+
+- **Assertoor:** its two checks passed with all eight nodes: that all are in sync and stay so, and
+  that the chain gets final with enough votes and without forks.
+- **Dora** showed all eight as online and at the same head.
+- **Heads:** `tools/check_follow.py` found no difference to any of the six clients:
+
+| This node | Heads in the chain of all six | Final checkpoints the same |
+|---|---|---|
+| With geth, killed at slot 45 and started again | 73 of 73 | 6 of 6 |
+| With Reth and all custody groups | 75 of 75 | 6 of 6 |
+| Without an execution client, from a final block at slot 24 | 36 of 36 | 5 of 5 |
+
+- **Killed:** 20 seconds after `kill -9` the node was started again, and had the others' head 5
+  seconds later.
+- **In time:** after the change to Fulu, half of the heads were there within 0.7 seconds of the
+  start of the slot, and within 1.9 with all columns. For five other clients that was 1.0 to 1.9
+  seconds, and Teku wasn't measured.
+- **The same answers:** the Beacon API was asked for blocks, headers, states and more, and gave
+  what Lighthouse, Teku and Lodestar give. What differs is known: Lodestar writes the addresses of
+  fee recipients with capital letters, the state of genesis isn't kept, and seven settings that
+  Lighthouse shows aren't in the network's configuration.
+
+Earlier runs of this network found four mistakes, which are fixed:
+
+- Nimbus asks for `status/2` even before Fulu, and leaves a node that doesn't know it. This node
+  answered it only from Fulu on.
+- A connection from before a fork never got the requests that are new in that fork, so nobody
+  could ask it for columns.
+- For up to a second after a fork, the node's status had the old fork's digest, and it left nodes
+  alone for two hours whose status did. Both nodes lost Grandine at the fork.
+- It learned how many columns another node keeps only if they met after the fork, so it asked too
+  few nodes for them.
+
+**Split:** in another run, on a machine of its own, Assertoor cut the network into two halves of
+four for 24 slots, with one of this node in each. Both followed their own half. 18 seconds after
+the halves were joined again, the one on the losing side had changed to the other chain, and after
+28 seconds all eight nodes had the same head. The chain became final again, and Assertoor's test
+passed. The node and Lodestar, on opposite sides, had left each other for unanswered pings, and
+weren't connected again when the test ended. A node left like that is now dialed again after 10
+minutes and not after two hours. That change came after the run.
+
+What wasn't tried: validators on this node, since it can't serve them.
+
+## Validators
+
+For seven epochs, `bin/validator` stood in for the validator clients of Lighthouse, Teku and
+Prysm in a private network of six clients, with 384 of the 768 validators. In a quiet epoch, all
+their votes, sync messages and blocks came into the chain. It was killed 74 times with
+`kill -9`, and lost its nodes for a while. Nothing slashable was signed.
+[Its README](../bin/validator/README.md#what-is-tested) has the numbers, and what went wrong.
+
 ## The parts of a node
 
-`beacon follow` uses the database, as [above](#following-a-chain). No program in `bin/` uses
-the other three yet. Each has a README with the commands and the details.
+`beacon` uses the database, the requests and the Beacon API, as [above](#as-a-node-of-a-network),
+and `validator` uses the keystores. No program uses `crates/pools` and `crates/produce` yet. Each
+has a README with the commands and the details.
 
 - **[`crates/store`](../crates/store/README.md), the database.** Its tests have a disk that
   loses power before, during and after each step, and loses, zeroes or cuts what wasn't
@@ -436,10 +535,14 @@ the other three yet. Each has a README with the commands and the details.
   `ssz_static` values, of all forks and both presets, is as it should be. On a Kurtosis
   network, 1,167 answers matched those of Lighthouse v8.4.0-rc.2, apart from the differences
   that its README lists. 262 answers fit the schemas of beacon-APIs v5.0.0.
+- **[`crates/produce`](../crates/produce/README.md), making blocks.** 6,038 blocks of the official
+  tests and 212 of a private network come out the same, byte for byte, when they are made again
+  from their parts. In a private network, 19 blocks of ours, with payloads from eth-rattle and geth,
+  came into the chains of all six other clients. [Its README](../crates/produce/README.md#what-is-tested)
+  has the details, and [that of the pools](../crates/pools/README.md#what-is-tested) has theirs.
 - **[`crates/reqresp`](../crates/reqresp/README.md), requests between nodes**, with the
   frames in `crates/snappy`. They read Google's test files and messages from Lighthouse and
-  Lodestar, and streams cut at every byte. 4,000,000 damaged messages gave no panic. It
-  hasn't talked to another client yet.
+  Lodestar, and streams cut at every byte. 4,000,000 damaged messages gave no panic.
 - **[`crates/keystore`](../crates/keystore/README.md), keys and duties.** The examples in the
   EIPs, RFCs and NIST standards pass. 128 keystores of ethereum-package and 6 of Lighthouse
   open, and Lighthouse imports 4 of its own. For 69 states from Electra to Gloas, every duty

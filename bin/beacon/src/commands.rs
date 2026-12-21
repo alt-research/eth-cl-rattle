@@ -2,13 +2,17 @@
 
 use crate::execution::{Engine, word};
 use crate::files::{self, read_block, read_state};
-use crate::node::{Settings, follow};
+use crate::follow::follow;
+use crate::join::{Place, Shows, join};
+use crate::node::Settings;
 use crate::threads::both;
 use engine::Status;
-use json::to_hex;
+use enr::Record;
+use json::{Json, to_hex};
 use payload_hash::block_hash;
 use std::env;
 use std::io::{Write, stderr, stdout};
+use std::net::{IpAddr, Ipv4Addr};
 use std::process::ExitCode;
 use std::thread::available_parallelism;
 use transition::{KeyBatch, Shared, Step};
@@ -22,6 +26,15 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
        beacon follow [--config FILE] --checkpoint-sync-url URL --data-dir FOLDER
                      [--start finalized|genesis] [--threads N]
                      [--execution-endpoint URL --execution-jwt-secret FILE]
+       beacon node [--network FOLDER | --config FILE]
+                   --data-dir FOLDER --trusted-setup FILE
+                   [--checkpoint-sync-url URL] [--start finalized|genesis]
+                   [--bootnodes ENR,...] [--node-key FILE] [--gossipsub-port PORT]
+                   [--discovery.port PORT] [--discovery.advertise-ip IP]
+                   [--discovery.target-peers N] [--custody-group-count N]
+                   [--threads N]
+                   [--http-address IP] [--api-port PORT] [--metrics-port PORT]
+                   [--execution-endpoint URL --execution-jwt-secret FILE]
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
 before them, and checks each one, but not what its transactions do unless
@@ -41,6 +54,18 @@ and checks it, hands the payloads to the execution client, and says which block 
 the head and what is final. All that it needs to go on after a restart is in
 FOLDER. It has to trust the node for the first state, and for whether the blobs of
 a block can be had.
+`node` does the same without that trust: it joins the network, up to Fulu, and gets
+the blocks and their data columns from many nodes. Only for the first state it needs
+a node with a Beacon API, or the state of the genesis: --network names a folder with
+the network's config.yaml and genesis.ssz. --trusted-setup names the file trusted_setup_4096.json of
+the consensus specs. It listens on TCP port 9001 and UDP port 9000, unless other
+ports are given, and wants to be connected with 64 nodes. It keeps the columns of 8
+custody groups, or of up to 128 with --custody-group-count. Its key is in FOLDER,
+unless --node-key names another file. With --api-port it serves a part of the Beacon
+API, and with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless
+--http-address says otherwise. Whoever can reach the API can ask for whole states.
+
+An option's value can also come after an equals sign, as in --threads=4.
 
 States and blocks are SSZ files, as the Beacon API gives them. Files that end in
 .ssz_snappy are compressed. Without --config, they are of mainnet.";
@@ -58,6 +83,20 @@ struct Options {
     source: Option<String>,
     folder: Option<String>,
     start: Option<String>,
+    key: Option<String>,
+    setup: Option<String>,
+    tcp: u16,
+    udp: u16,
+    ip: Option<IpAddr>,
+    bootnodes: Vec<Record>,
+    target: usize,
+    groups: u64,
+    /// The configuration file, and the state of the genesis beside it.
+    config: Option<Json>,
+    genesis: Option<String>,
+    http: String,
+    api: Option<u16>,
+    metrics: Option<u16>,
     paths: Vec<String>,
 }
 
@@ -80,6 +119,70 @@ fn arguments() -> Result<Vec<String>, String> {
     Ok(texts)
 }
 
+/// A number above zero.
+fn number<T: std::str::FromStr + PartialOrd + From<u8>>(
+    name: &str,
+    value: &str,
+) -> Result<T, String> {
+    match value.parse() {
+        Ok(number) if number > T::from(0) => Ok(number),
+        _ => Err(format!("--{name} needs a number above zero")),
+    }
+}
+
+impl Options {
+    fn set_config(&mut self, path: &str) -> Result<(), String> {
+        let text = files::read(path)?;
+        self.spec = config::read(&text).map_err(|error| format!("{path}: {error}"))?;
+        self.config = Some(yaml::parse(&text).map_err(|_| format!("{path} isn't YAML"))?);
+        Ok(())
+    }
+
+    /// Takes an option. Gives whether there is one with this name.
+    fn set(&mut self, name: &str, value: String) -> Result<bool, String> {
+        match name {
+            "config" => self.set_config(&value)?,
+            "network" => {
+                self.set_config(&format!("{value}/config.yaml"))?;
+                self.genesis = Some(format!("{value}/genesis.ssz"));
+            }
+            "http-address" => match value.parse::<Ipv4Addr>() {
+                Ok(_) => self.http = value,
+                Err(_) => return Err(format!("{value} isn't an IPv4 address")),
+            },
+            "api-port" => self.api = Some(number(name, &value)?),
+            "metrics-port" => self.metrics = Some(number(name, &value)?),
+            "out" => self.out = Some(value),
+            "execution-endpoint" => self.engine = Some(value),
+            "execution-jwt-secret" => self.jwt = Some(value),
+            "checkpoint-sync-url" => self.source = Some(value),
+            "data-dir" => self.folder = Some(value),
+            "start" => self.start = Some(value),
+            "node-key" => self.key = Some(value),
+            "trusted-setup" => self.setup = Some(value),
+            "threads" => self.threads = number(name, &value)?,
+            "gossipsub-port" => self.tcp = number(name, &value)?,
+            "discovery.port" => self.udp = number(name, &value)?,
+            "discovery.target-peers" => self.target = number(name, &value)?,
+            "custody-group-count" => self.groups = number(name, &value)?,
+            "discovery.advertise-ip" => match value.parse::<Ipv4Addr>() {
+                Ok(ip) => self.ip = Some(IpAddr::V4(ip)),
+                Err(_) => return Err(format!("{value} isn't an IPv4 address")),
+            },
+            "bootnodes" => {
+                for text in value.split(',') {
+                    match Record::from_text(text.trim()) {
+                        Ok(record) => self.bootnodes.push(record),
+                        Err(_) => return Err(format!("{text} isn't a node's record")),
+                    }
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
 fn options() -> Result<Options, String> {
     let mut options = Options {
         command: String::new(),
@@ -91,44 +194,34 @@ fn options() -> Result<Options, String> {
         source: None,
         folder: None,
         start: None,
+        key: None,
+        setup: None,
+        tcp: 9001,
+        udp: 9000,
+        ip: None,
+        bootnodes: Vec::new(),
+        target: 64,
+        groups: 0,
+        config: None,
+        genesis: None,
+        http: "127.0.0.1".to_string(),
+        api: None,
+        metrics: None,
         paths: Vec::new(),
     };
     let mut arguments = arguments()?.into_iter();
     while let Some(argument) = arguments.next() {
-        if argument == "--config"
-            || argument == "--out"
-            || argument == "--execution-endpoint"
-            || argument == "--execution-jwt-secret"
-            || argument == "--checkpoint-sync-url"
-            || argument == "--data-dir"
-            || argument == "--start"
-        {
-            let Some(path) = arguments.next() else {
-                return Err(format!("{argument} needs a value"));
+        if let Some(name) = argument.strip_prefix("--") {
+            let (name, value) = match name.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_string())),
+                None => (name, arguments.next()),
             };
-            if argument == "--out" {
-                options.out = Some(path);
-            } else if argument == "--execution-endpoint" {
-                options.engine = Some(path);
-            } else if argument == "--execution-jwt-secret" {
-                options.jwt = Some(path);
-            } else if argument == "--checkpoint-sync-url" {
-                options.source = Some(path);
-            } else if argument == "--data-dir" {
-                options.folder = Some(path);
-            } else if argument == "--start" {
-                options.start = Some(path);
-            } else {
-                let text = files::read(&path)?;
-                options.spec = config::read(&text).map_err(|error| format!("{path}: {error}"))?;
+            let Some(value) = value else {
+                return Err(format!("--{name} needs a value"));
+            };
+            if !options.set(name, value)? {
+                return Err(format!("there is no option --{name}"));
             }
-        } else if argument == "--threads" {
-            options.threads = match arguments.next().map(|text| text.parse()) {
-                Some(Ok(threads)) if threads > 0 => threads,
-                _ => return Err("--threads needs a number above zero".to_string()),
-            };
-        } else if argument.starts_with("--") {
-            return Err(format!("there is no option {argument}"));
         } else if options.command.is_empty() {
             options.command = argument;
         } else {
@@ -194,6 +287,7 @@ fn run() -> Result<bool, String> {
         "blocks" => blocks(&options),
         "diff" => diff(&options),
         "follow" => follow_node(&options),
+        "node" => join_network(options),
         "" => Err(USAGE.to_string()),
         other => Err(format!("there is no command {other}\n\n{USAGE}")),
     }
@@ -284,25 +378,67 @@ fn engine_options(options: &Options) -> Result<Option<(&str, &str)>, String> {
     }
 }
 
+/// The name of the state to start from.
+fn start(options: &Options) -> Result<&str, String> {
+    match options.start.as_deref() {
+        None | Some("finalized") => Ok("finalized"),
+        Some("genesis") => Ok("genesis"),
+        Some(_) => Err("--start is finalized or genesis".to_string()),
+    }
+}
+
 fn follow_node(options: &Options) -> Result<bool, String> {
     let (Some(url), Some(folder)) = (&options.source, &options.folder) else {
         return Err("follow needs --checkpoint-sync-url and --data-dir".to_string());
     };
-    let start = match &options.start {
-        Some(start) => start.as_str(),
-        None => "finalized",
-    };
-    if start != "finalized" && start != "genesis" {
-        return Err("--start is finalized or genesis".to_string());
-    }
-    follow(&Settings {
+    let settings = Settings {
         spec: &options.spec,
-        url,
         folder,
-        start,
+        start: start(options)?,
         engine: engine_options(options)?,
         threads: options.threads,
-    })
+    };
+    follow(&settings, url)
+}
+
+fn join_network(mut options: Options) -> Result<bool, String> {
+    let bootnodes = std::mem::take(&mut options.bootnodes);
+    let shows = if options.api.is_some() || options.metrics.is_some() {
+        let Some(config) = options.config.take() else {
+            return Err("--api-port and --metrics-port need --config or --network".to_string());
+        };
+        Some(Shows {
+            ip: options.http.clone(),
+            api: options.api,
+            metrics: options.metrics,
+            config,
+        })
+    } else {
+        None
+    };
+    let (Some(folder), Some(setup)) = (&options.folder, &options.setup) else {
+        return Err("node needs --data-dir and --trusted-setup".to_string());
+    };
+    let settings = Settings {
+        spec: &options.spec,
+        folder,
+        start: start(&options)?,
+        engine: engine_options(&options)?,
+        threads: options.threads,
+    };
+    let place = Place {
+        key: options.key.as_deref(),
+        setup,
+        tcp: options.tcp,
+        udp: options.udp,
+        ip: options.ip,
+        bootnodes,
+        target: options.target,
+        groups: options.groups,
+        genesis: options.genesis.clone(),
+        shows,
+    };
+    join(&settings, options.source.as_deref(), place)
 }
 
 fn blocks(options: &Options) -> Result<bool, String> {
