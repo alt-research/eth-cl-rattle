@@ -121,6 +121,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reqresp"
+version = "0.1.0"
+dependencies = [
+ "snappy",
+ "transition",
+ "types",
+]
+
+[[package]]
 name = "sidecars"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,33 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.reqresp.crate.given use
+    answers-impl-AnswerReader-feed-given, payload-impl-PayloadReader-feed-given, payload-write_number-given,
+    protocol-impl-Protocol-from_id-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌
+
+-- A number gets smaller with each seven bits that are written.
+abbrev pub payload-write_number {𝓁} : payload-write_number-given {𝓁, _}
+payload-write_number = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. now.rest;
+}
+
+-- Each step of the readers uses at least one byte.
+abbrev pub payload-impl-PayloadReader-feed {𝓁} : payload-impl-PayloadReader-feed-given {𝓁, _}
+payload-impl-PayloadReader-feed = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub answers-impl-AnswerReader-feed {𝓁} : answers-impl-AnswerReader-feed-given {𝓁, _}
+answers-impl-AnswerReader-feed = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub protocol-impl-Protocol-from_id {𝓁} : protocol-impl-Protocol-from_id-given {𝓁, _}
+protocol-impl-Protocol-from_id = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 15 - now.i;
+}
