@@ -1,0 +1,578 @@
+// A node whose validators go through the first slots of Gloas, with a made-up execution
+// client. What the chain does with the desk's lists is done here by hand.
+
+use crate::api::Api;
+use crate::clock::{milliseconds, pause};
+use crate::desk::{Desk, LetterKind};
+use crate::network::Order;
+use crate::node::{Node, Origin, Settings, open};
+use crate::queue::Queue;
+use beacon_api::{Handed, Identity, MetaData, Refusal, SignedContents, SignedEnvelope, Validating};
+use bls::SecretKey;
+use follow::Genesis;
+use gossip::{Seen, Topic};
+use json::Json;
+use kzg::{CellProver, Setup};
+use payload_hash::block_hash;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use transition::constants::{
+    DOMAIN_BEACON_BUILDER, DOMAIN_BEACON_PROPOSER, DOMAIN_PROPOSER_PREFERENCES,
+    DOMAIN_PTC_ATTESTER, DOMAIN_RANDAO, SELF_BUILD, UNSET_DEPOSIT_REQUESTS_START,
+};
+use transition::{Shared, Step, signing};
+use types::network::{PayloadAttestationMessage, ProposerPreferences, SignedProposerPreferences};
+use types::{
+    BeaconState, ExecutionPayload, ExecutionPayloadEnvelope, ExecutionRequests, FAR_FUTURE, FORKS,
+    Fork, Memo, NewPayloadRequest, Root, Signature, SignedBeaconBlock,
+    SignedExecutionPayloadEnvelope, Spec, Ssz, Validator, WithdrawalRequest, encode,
+};
+
+const SLOT_MS: u64 = 2000;
+const HEADER_HASH: Root = [0xee; 32];
+
+/// The first slot of Gloas.
+const FIRST: u64 = 8;
+
+fn key(index: u64) -> SecretKey {
+    let mut secret = [0; 32];
+    secret[24..].copy_from_slice(&(index + 1).to_be_bytes());
+    SecretKey::from_bytes(&secret).unwrap()
+}
+
+/// What the client has been asked to build, and with what blob.
+struct Building {
+    spec: Spec,
+    /// The call with the last attributes.
+    order: Option<String>,
+    asked: Vec<String>,
+    blob: (String, String, Vec<String>),
+}
+
+impl Building {
+    fn answer(&mut self, text: &str) -> String {
+        let call = json::parse(text.as_bytes()).unwrap();
+        let method = call.get("method").unwrap().text().unwrap().to_string();
+        let Some(Json::List(params)) = call.get("params") else {
+            panic!("no parameters");
+        };
+        let status = r#"{"status":"VALID","latestValidHash":null,"validationError":null}"#;
+        let result = match method.as_str() {
+            "engine_exchangeCapabilities" => {
+                r#"["engine_newPayloadV5","engine_forkchoiceUpdatedV4","engine_getPayloadV6"]"#
+                    .to_string()
+            }
+            "engine_forkchoiceUpdatedV4" => {
+                let mut id = "null";
+                if matches!(params[1], Json::Object(_)) {
+                    self.order = Some(text.to_string());
+                    id = "\"0x0000000000000001\"";
+                }
+                format!(r#"{{"payloadStatus":{status},"payloadId":{id}}}"#)
+            }
+            "engine_forkchoiceUpdatedV3" => {
+                format!(r#"{{"payloadStatus":{status},"payloadId":null}}"#)
+            }
+            "engine_getPayloadV6" => self.build(),
+            "engine_newPayloadV5" => status.to_string(),
+            other => panic!("{other} isn't expected"),
+        };
+        self.asked.push(method);
+        result
+    }
+
+    /// The payload for the last order, with one blob and a request.
+    fn build(&self) -> String {
+        let call = json::parse(self.order.as_ref().unwrap().as_bytes()).unwrap();
+        let Some(Json::List(params)) = call.get("params") else {
+            panic!("no parameters");
+        };
+        let parent = params[0].get("headBlockHash").unwrap().text().unwrap();
+        let attributes = &params[1];
+        let bytes = |name: &str| json::hex(attributes.get(name).unwrap().text().unwrap()).unwrap();
+        let number = |name: &str| {
+            let text = attributes.get(name).unwrap().text().unwrap();
+            u64::from_str_radix(&text[2..], 16).unwrap()
+        };
+        let s = self.spec.at(Fork::Gloas);
+        let mut payload = ExecutionPayload::zero(&s);
+        payload.parent_hash = json::hex(parent).unwrap().try_into().unwrap();
+        payload.fee_recipient = bytes("suggestedFeeRecipient").try_into().unwrap();
+        payload.prev_randao = bytes("prevRandao").try_into().unwrap();
+        payload.timestamp = number("timestamp");
+        payload.slot_number = number("slotNumber");
+        payload.gas_limit = number("targetGasLimit");
+        payload.base_fee_per_gas[0] = 7;
+        assert!(matches!(attributes.get("withdrawals"), Some(Json::List(list)) if list.is_empty()));
+        let mut requests = ExecutionRequests::zero(&s);
+        requests.withdrawals.push(WithdrawalRequest::zero(&s));
+        let parent_root: Root = bytes("parentBeaconBlockRoot").try_into().unwrap();
+        payload.block_hash = block_hash(&s, &payload, &parent_root, &requests);
+        let mut request = NewPayloadRequest::zero(&s);
+        request.execution_payload = payload;
+        // The part of the call that has the payload.
+        let call = engine::new_payload(&s, &request, 1).unwrap();
+        let start = call.find("\"params\":[").unwrap() + 10;
+        let mut depth = 0;
+        let mut end = start;
+        for (at, letter) in call[start..].char_indices() {
+            match letter {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                end = start + at + 1;
+                break;
+            }
+        }
+        let payload = &call[start..end];
+        let request = json::to_hex(&encode(&s, &WithdrawalRequest::zero(&s)));
+        let (blob, commitment, proofs) = &self.blob;
+        let proofs = proofs.join("\",\"");
+        format!(
+            r#"{{"executionPayload":{payload},"blockValue":"0x5","blobsBundle":{{"commitments":["{commitment}"],"proofs":["{proofs}"],"blobs":["{blob}"]}},"shouldOverrideBuilder":false,"executionRequests":["0x01{}"]}}"#,
+            &request[2..]
+        )
+    }
+}
+
+/// Reads one call after the other.
+fn serve(mut stream: TcpStream, building: Arc<Mutex<Building>>) {
+    let mut bytes = Vec::new();
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if let Some(end) = text.find("\r\n\r\n") {
+            let head = text[..end].to_lowercase();
+            let length = head.split("content-length:").nth(1).unwrap();
+            let length: usize = length.lines().next().unwrap().trim().parse().unwrap();
+            if bytes.len() >= end + 4 + length {
+                let result = building
+                    .lock()
+                    .unwrap()
+                    .answer(&text[end + 4..end + 4 + length]);
+                let body = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{result}}}"#);
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                stream
+                    .write_all(format!("{head}{body}").as_bytes())
+                    .unwrap();
+                bytes.drain(..end + 4 + length);
+                continue;
+            }
+        }
+        match stream.read(&mut buffer) {
+            Ok(count) if count > 0 => bytes.extend_from_slice(&buffer[..count]),
+            _ => return,
+        }
+    }
+}
+
+/// A genesis in Fulu, whose first epoch had no blocks. Gloas begins now.
+fn genesis(s: &Spec) -> BeaconState {
+    let mut state = BeaconState::zero(s);
+    // The next full second is the start of the first slot of Gloas.
+    state.genesis_time = milliseconds() / 1000 + 1 - FIRST * SLOT_MS / 1000;
+    state.fork.current_version = s.version_of(Fork::Fulu);
+    state.fork.previous_version = state.fork.current_version;
+    state.latest_execution_payload_header.block_hash = HEADER_HASH;
+    state.latest_execution_payload_header.gas_limit = 30_000_000;
+    state.latest_block_header.body_root = types::BeaconBlockBody::zero(s).root(s);
+    state.deposit_requests_start_index = UNSET_DEPOSIT_REQUESTS_START;
+    for index in 0..64 {
+        state.validators.push(Validator {
+            pubkey: key(index).public_key().to_bytes(),
+            withdrawal_credentials: [1; 32],
+            effective_balance: 32_000_000_000,
+            slashed: false,
+            activation_eligibility_epoch: 0,
+            activation_epoch: 0,
+            exit_epoch: FAR_FUTURE,
+            withdrawable_epoch: FAR_FUTURE,
+        });
+        state.balances.push(32_000_000_000);
+        state.previous_epoch_participation.push(0);
+        state.current_epoch_participation.push(0);
+        state.inactivity_scores.push(0);
+    }
+    state.genesis_validators_root = state.validators.root(s);
+    let mut shared = Shared::new();
+    let step = &mut Step::new(s, &mut state, &mut shared);
+    let committee = step.next_sync_committee().unwrap();
+    step.state.current_sync_committee = Memo::new(committee.clone());
+    step.state.next_sync_committee = Memo::new(committee);
+    state
+}
+
+/// What the chain's thread has, and does.
+struct Chain<'a> {
+    node: Node<'a>,
+    seen: Seen,
+    desk: Desk,
+    setup: Setup,
+    orders: Queue<Order>,
+    published: Queue<Order>,
+}
+
+impl Chain<'_> {
+    fn api<T>(&mut self, act: impl FnOnce(&mut Api) -> T) -> T {
+        let identity = Identity {
+            peer_id: String::new(),
+            enr: String::new(),
+            p2p_addresses: Vec::new(),
+            discovery_addresses: Vec::new(),
+            metadata: MetaData {
+                sequence_number: 0,
+                attestation_subnets: [0; 8],
+                sync_subnets: 0,
+                custody_group_count: 4,
+            },
+        };
+        act(&mut Api {
+            node: &mut self.node,
+            seen: &mut self.seen,
+            desk: &mut self.desk,
+            votes: &mut Vec::new(),
+            orders: &self.orders,
+            setup: &self.setup,
+            columns: &[3, 7],
+            config: &Json::Null,
+            identity: &identity,
+            peers: &[],
+            is_syncing: false,
+        })
+    }
+
+    fn wait_for(&mut self, slot: u64) {
+        let start = self.node.store.genesis_time_ms + slot * SLOT_MS;
+        while milliseconds() < start {
+            self.node.tick();
+            self.desk.prepare(&mut self.node);
+            pause(5);
+        }
+        self.node.tick();
+        self.desk.on_slot(&self.node.spec_at(slot), slot);
+        self.node.settle().unwrap();
+    }
+
+    /// What a validator signs in Gloas.
+    fn sign<T: Ssz>(&self, index: u64, object: &T, domain: [u8; 4], slot: u64) -> Signature {
+        let s = self.node.settings.spec.at(Fork::Gloas);
+        let version = s.version_of(Fork::Gloas);
+        assert!(slot >= FIRST);
+        let root = self.node.store.genesis_validators_root;
+        let domain = signing::domain(&s, domain, version, root);
+        let message = signing::signing_root(&s, object, &domain);
+        key(index).sign(&message).to_bytes()
+    }
+
+    /// Has a block made, signed and published, and adds it. Gives the payload to sign.
+    fn propose(&mut self, slot: u64) -> (Root, SignedBeaconBlock, ExecutionPayloadEnvelope) {
+        let epoch = slot / 8;
+        let randao = self.sign(0, &epoch, DOMAIN_RANDAO, slot);
+        let new = self
+            .api(|api| api.new_block(slot, &randao, &[9; 32]))
+            .unwrap();
+        assert!(new.fork == Fork::Gloas && new.blobs.len() == 1);
+        assert_eq!(new.payload_value[31], 5);
+        let s = self.node.spec_at(slot);
+        let root = new.block.root(&s);
+        let signature = self.sign(0, &new.block, DOMAIN_BEACON_PROPOSER, slot);
+        let signed = SignedBeaconBlock {
+            message: new.block,
+            signature,
+        };
+        self.wait_for(slot);
+        let contents = SignedContents {
+            fork: s.fork,
+            signed: signed.clone(),
+            proofs: Vec::new(),
+            blobs: Vec::new(),
+        };
+        assert_eq!(self.api(|api| api.take_block(contents)), Ok(true));
+        let published = self.published.take();
+        assert_eq!(published.len(), 1);
+        assert!(matches!(
+            &published[0],
+            Order::Publish {
+                topic: Topic::Block,
+                ..
+            }
+        ));
+        for own in std::mem::take(&mut self.desk.blocks) {
+            assert!(own.columns.is_empty());
+            assert_eq!(self.node.try_to_add(&own.block.signed), Ok(true));
+            self.node.save(own.block, own.columns).unwrap();
+        }
+        self.node.settle().unwrap();
+        assert_eq!(self.node.head, root);
+        // The same as without asking for it apart.
+        let envelope = self.api(|api| api.new_envelope(slot, &root)).unwrap();
+        assert!(new.envelope.as_ref() == Some(&envelope));
+        (root, signed, envelope)
+    }
+
+    fn envelope(&self, slot: u64, message: ExecutionPayloadEnvelope) -> SignedEnvelope {
+        let signature = self.sign(0, &message, DOMAIN_BEACON_BUILDER, slot);
+        SignedEnvelope {
+            fork: Fork::Gloas,
+            signed: SignedExecutionPayloadEnvelope { message, signature },
+            blobs: None,
+        }
+    }
+
+    /// The payload committee of a slot says what the node tells it.
+    fn judge(&mut self, slot: u64) -> usize {
+        let everyone: Vec<u64> = (0..64).collect();
+        let duties = self
+            .api(|api| api.payload_duties(slot / 8, &everyone))
+            .unwrap();
+        let data = self.api(|api| api.payload_data(slot)).unwrap().unwrap();
+        let mut count = 0;
+        for duty in duties.list {
+            if duty.slot == slot {
+                let index = duty.validator_index;
+                let message = PayloadAttestationMessage {
+                    validator_index: index,
+                    data,
+                    signature: self.sign(index, &data, DOMAIN_PTC_ATTESTER, slot),
+                };
+                for _ in 0..2 {
+                    // The second time changes nothing.
+                    let handed = Handed::PayloadVote(message.clone());
+                    assert_eq!(self.api(|api| api.take(handed)), Ok(()));
+                }
+                count += 1;
+            }
+        }
+        count
+    }
+
+    fn letters(&mut self, kind: LetterKind) -> Vec<Vec<u8>> {
+        let mut found = Vec::new();
+        for letter in std::mem::take(&mut self.desk.letters) {
+            assert_eq!((letter.kind, letter.epoch), (kind, 1));
+            found.push(letter.ssz);
+        }
+        found
+    }
+}
+
+#[test]
+fn validators_go_into_gloas() {
+    let mut spec = Spec::minimal(Fork::Fulu);
+    spec.slot_duration_ms = SLOT_MS;
+    for fork in FORKS {
+        spec.epochs[fork.index()] = match fork {
+            Fork::Gloas => 1,
+            fork if fork > Fork::Gloas => FAR_FUTURE,
+            _ => 0,
+        };
+    }
+    let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
+    let setup = Setup::from_json_text(text, true).unwrap();
+    let blob = vec![0; 131_072];
+    let commitment = setup.blob_to_kzg_commitment(&blob).unwrap();
+    let prover = CellProver::new(&setup);
+    let (_, proofs) = prover.compute_cells_and_kzg_proofs(&setup, &blob).unwrap();
+    let proofs: Vec<String> = proofs.iter().map(|proof| json::to_hex(proof)).collect();
+    let building = Arc::new(Mutex::new(Building {
+        spec: spec.clone(),
+        order: None,
+        asked: Vec::new(),
+        blob: (json::to_hex(&blob), json::to_hex(&commitment), proofs),
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let shared = Arc::clone(&building);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let building = Arc::clone(&shared);
+            std::thread::spawn(move || serve(stream.unwrap(), building));
+        }
+    });
+
+    let folder = std::env::temp_dir().join(format!("beacon-gloas-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_string();
+    std::fs::write(path("jwt.hex"), "11".repeat(32)).unwrap();
+    let state = genesis(&spec);
+    std::fs::write(path("genesis.ssz"), encode(&spec, &state)).unwrap();
+    let (data, jwt, file) = (path("data"), path("jwt.hex"), path("genesis.ssz"));
+    let settings = Settings {
+        spec: &spec,
+        folder: &data,
+        start: "",
+        engine: Some((&url, &jwt)),
+        threads: 1,
+    };
+    let genesis = Genesis {
+        time: state.genesis_time,
+        validators_root: state.genesis_validators_root,
+    };
+    let node = open(&settings, genesis, Origin::File(&file)).unwrap();
+    let orders = Queue::new();
+    let mut chain = Chain {
+        node,
+        seen: Seen::new(),
+        desk: Desk::new(),
+        setup,
+        published: orders.other_end(),
+        orders,
+    };
+    chain.wait_for(FIRST);
+    let genesis_root = chain.node.head;
+    assert_eq!(chain.api(|api| api.prepare(&[(0, [7; 20])])), Ok(()));
+
+    // There is no block yet to say something of. A vote for one from before Gloas says that
+    // its payload is there.
+    assert!(chain.api(|api| api.payload_data(FIRST)) == Ok(None));
+    let vote = chain.api(|api| api.vote_data(FIRST, 0)).unwrap();
+    assert_eq!((vote.index, vote.beacon_block_root), (1, genesis_root));
+    let too_early = chain.api(|api| api.payload_data(FIRST + 1));
+    assert!(matches!(too_early, Err(Refusal::Bad(_))));
+
+    // The committees are known before the first block of the fork, for the next epoch too.
+    let committees = |chain: &mut Chain, epoch: u64| {
+        let everyone: Vec<u64> = (0..64).collect();
+        let duties = chain.api(|api| api.payload_duties(epoch, &everyone));
+        let duties = duties.unwrap().list;
+        duties
+            .iter()
+            .map(|duty| (duty.slot, duty.validator_index))
+            .collect::<Vec<_>>()
+    };
+    let known = [committees(&mut chain, 1), committees(&mut chain, 2)];
+    assert!(known[0].len() > 8 && known[1].iter().all(|duty| duty.0 / 8 == 2));
+    let before = chain.api(|api| api.payload_duties(0, &[1]));
+    assert!(matches!(before, Err(Refusal::Bad(_))));
+
+    // The first block builds on the payload in the last block of Fulu.
+    let (first, signed, envelope) = chain.propose(FIRST + 1);
+    let bid = &signed.message.body.signed_execution_payload_bid.message;
+    assert_eq!(bid.parent_block_hash, HEADER_HASH);
+    assert_eq!((bid.builder_index, bid.value), (SELF_BUILD, 0));
+    assert_eq!((bid.gas_limit, bid.fee_recipient), (30_000_000, [7; 20]));
+    assert_eq!(bid.blob_kzg_commitments.to_vec(), [commitment]);
+    assert!(signed.message.body.payload_attestations.is_empty());
+    let first_hash = bid.block_hash;
+    assert!(known == [committees(&mut chain, 1), committees(&mut chain, 2)]);
+    let vote = chain.api(|api| api.vote_data(FIRST + 1, 0)).unwrap();
+    assert_eq!((vote.index, vote.beacon_block_root), (0, first));
+    let data = chain
+        .api(|api| api.payload_data(FIRST + 1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(data.beacon_block_root, first);
+    assert!(!data.payload_present && !data.blob_data_available);
+
+    // The payload, with a wrong signature at first.
+    let mut forged = chain.envelope(FIRST + 1, envelope.clone());
+    forged.signed.signature = chain.sign(1, &envelope, DOMAIN_BEACON_BUILDER, FIRST + 1);
+    let refused = chain.api(|api| api.take_envelope(forged));
+    assert!(matches!(refused, Err(Refusal::Bad(_))));
+    let mut other = chain.envelope(FIRST + 1, envelope.clone());
+    other.blobs = Some((Vec::new(), Vec::new()));
+    let refused = chain.api(|api| api.take_envelope(other));
+    assert_eq!(
+        refused,
+        Err(Refusal::Bad("the blobs aren't the block's".to_string()))
+    );
+    assert!(chain.desk.letters.is_empty() && chain.published.take().is_empty());
+    let own = chain.envelope(FIRST + 1, envelope);
+    for _ in 0..2 {
+        assert_eq!(chain.api(|api| api.take_envelope(own.clone())), Ok(true));
+    }
+    let s = chain.node.spec_at(FIRST + 1);
+    let ssz = encode(&s, &own.signed);
+    assert!(chain.letters(LetterKind::Payload) == [ssz.clone()]);
+    let mut subnets = Vec::new();
+    for order in chain.published.take() {
+        match order {
+            Order::Publish {
+                topic: Topic::Column(subnet),
+                epoch: 1,
+                ..
+            } => subnets.push(subnet),
+            _ => panic!("another message"),
+        }
+    }
+    assert_eq!(subnets, (0..128).collect::<Vec<u64>>());
+    let payloads = std::mem::take(&mut chain.desk.payloads);
+    assert_eq!(payloads.len(), 1);
+    for payload in payloads {
+        assert!(payload.ssz == ssz && payload.root == first && payload.slot == FIRST + 1);
+        let columns: Vec<u64> = payload.columns.iter().map(|column| column.0).collect();
+        assert_eq!(columns, [3, 7]);
+        chain.node.add_payload(&payload.root, payload.ssz).unwrap();
+    }
+    chain.node.settle().unwrap();
+    let data = chain
+        .api(|api| api.payload_data(FIRST + 1))
+        .unwrap()
+        .unwrap();
+    assert!(data.payload_present && data.blob_data_available);
+    let count = chain.judge(FIRST + 1);
+    assert!(count > 1);
+    assert_eq!(chain.letters(LetterKind::PayloadVote).len(), count);
+    let known = chain.api(|api| api.payload_votes(Some(FIRST + 1))).unwrap();
+    assert!(known.len() == 1 && known[0].data == data);
+
+    // The proposer wants another gas limit in the slot after the next one.
+    let preferences = ProposerPreferences {
+        dependent_root: genesis_root,
+        proposal_slot: FIRST + 3,
+        validator_index: 0,
+        fee_recipient: [8; 20],
+        target_gas_limit: 36_000_000,
+    };
+    let signature = chain.sign(0, &preferences, DOMAIN_PROPOSER_PREFERENCES, FIRST + 3);
+    let wish = SignedProposerPreferences {
+        message: preferences,
+        signature,
+    };
+    let handed = Handed::Preferences(wish.clone());
+    assert_eq!(chain.api(|api| api.take(handed)), Ok(()));
+    assert_eq!(chain.letters(LetterKind::Preferences).len(), 1);
+    let known = chain.api(|api| api.preferences(None, Some(&genesis_root)));
+    assert!(known.unwrap() == [wish]);
+    let known = chain.api(|api| api.preferences(Some(FIRST), None));
+    assert!(known.unwrap().is_empty());
+
+    // The next block builds on that payload, and has its requests and what the committee
+    // said.
+    let (second, signed, envelope) = chain.propose(FIRST + 2);
+    let body = &signed.message.body;
+    let bid = &body.signed_execution_payload_bid.message;
+    assert_eq!(bid.parent_block_hash, first_hash);
+    assert_eq!(body.parent_execution_requests.withdrawals.len(), 1);
+    assert_eq!(body.payload_attestations.len(), 1);
+    // Its payload never comes, so the third builds on the first one's.
+    drop(envelope);
+    let data = chain
+        .api(|api| api.payload_data(FIRST + 2))
+        .unwrap()
+        .unwrap();
+    assert!(!data.payload_present && data.beacon_block_root == second);
+    chain.wait_for(FIRST + 3);
+    let vote = chain.api(|api| api.vote_data(FIRST + 3, 0)).unwrap();
+    assert_eq!((vote.index, vote.beacon_block_root), (0, second));
+    let vote = chain.api(|api| api.vote_data(FIRST + 1, 0)).unwrap();
+    assert_eq!((vote.index, vote.beacon_block_root), (0, first));
+    let (third, signed, _) = chain.propose(FIRST + 3);
+    let body = &signed.message.body;
+    let bid = &body.signed_execution_payload_bid.message;
+    assert!(signed.message.parent_root == second && third != second);
+    assert_eq!(bid.parent_block_hash, first_hash);
+    assert_eq!((bid.gas_limit, bid.fee_recipient), (36_000_000, [8; 20]));
+    assert!(body.parent_execution_requests.withdrawals.is_empty());
+
+    // It gave the execution client the orders that the Engine API has for this fork.
+    let asked = std::mem::take(&mut building.lock().unwrap().asked);
+    let count = |name: &str| asked.iter().filter(|asked| *asked == name).count();
+    assert_eq!(count("engine_getPayloadV6"), 3);
+    assert_eq!(count("engine_newPayloadV5"), 1);
+    std::fs::remove_dir_all(&folder).unwrap();
+}

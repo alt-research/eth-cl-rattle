@@ -40,3 +40,6 @@ table = { path = "../../crates/table" }
 transition = { path = "../../crates/transition" }
 types = { path = "../../crates/types" }
 yaml = { path = "../../crates/yaml" }
+
+[dev-dependencies]
+bls = { path = "../../crates/bls" }
