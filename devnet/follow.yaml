@@ -1,0 +1,49 @@
+# A private network that stays at Fulu, for a test of `beacon follow`: it follows the
+# chain through the Beacon API of one node, and its head and what is final are compared
+# with those of all six consensus clients. See docs/NETWORKS.md.
+
+participants:
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lighthouse
+    cl_image: sigp/lighthouse:latest
+    supernode: true
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: prysm
+    cl_image: offchainlabs/prysm-beacon-chain:stable
+    vc_image: offchainlabs/prysm-validator:stable
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: teku
+    cl_image: consensys/teku:latest
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: nimbus
+    cl_image: ethpandaops/nimbus-eth2:unstable
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lodestar
+    cl_image: chainsafe/lodestar:latest
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: grandine
+    cl_image: sifrai/grandine:stable
+
+network_params:
+  preset: mainnet
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 0
+  genesis_delay: 60
+
+additional_services:
+  - spamoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 20
+    - scenario: blob-combined
+      config:
+        throughput: 2

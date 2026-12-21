@@ -1,13 +1,20 @@
 // Looks at states of the beacon chain, and applies blocks to them.
 
 mod commands;
+mod connection;
 mod execution;
 mod files;
+mod node;
+mod source;
 
-/// The time. `never_panics.rt` has this with a call that Rust's library doesn't
+/// The time. `never_panics.rt` has this with calls that Rust's library doesn't
 /// have.
 mod clock {
-    use std::time::UNIX_EPOCH;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    pub fn pause(ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
 
     /// Seconds since 1970, or zero if Linux doesn't say.
     pub fn seconds() -> u64 {

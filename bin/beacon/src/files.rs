@@ -25,26 +25,43 @@ fn number_at(bytes: &[u8], place: usize) -> Option<u64> {
     Some(u64::from_le_bytes(number))
 }
 
-fn read_at<T: Ssz>(spec: &Spec, path: &str, slot_place: usize) -> Result<(Spec, T), String> {
-    let bytes = read(path)?;
-    let slot = number_at(&bytes, slot_place).ok_or_else(|| format!("{path} is too short"))?;
+/// Reads something whose slot is at a place in it. `name` is for the error.
+fn parse_at<T: Ssz>(
+    spec: &Spec,
+    bytes: &[u8],
+    slot_place: usize,
+    name: &str,
+) -> Result<(Spec, T), String> {
+    let slot = number_at(bytes, slot_place).ok_or_else(|| format!("{name} is too short"))?;
     // `config` refuses a file with empty epochs.
     let epoch = slot.checked_div(spec.slots_per_epoch).unwrap_or(0);
     let s = spec.at(spec.fork_at(epoch));
-    let value = T::read(&s, &bytes)
-        .map_err(|fault| format!("{path} isn't of {}: {}", s.fork.name(), fault.name()))?;
+    let value = T::read(&s, bytes)
+        .map_err(|fault| format!("{name} isn't of {}: {}", s.fork.name(), fault.name()))?;
     Ok((s, value))
 }
 
 /// A state, and the rules of its fork. Its slot comes after the time and the
 /// root of the genesis.
-pub fn read_state(spec: &Spec, path: &str) -> Result<(Spec, BeaconState), String> {
-    let (s, state) = read_at(spec, path, 8 + 32)?;
-    check_state(&s, &state).map_err(|invalid| format!("{path}: {}", invalid.0))?;
+pub fn parse_state(spec: &Spec, bytes: &[u8], name: &str) -> Result<(Spec, BeaconState), String> {
+    let (s, state) = parse_at(spec, bytes, 8 + 32, name)?;
+    check_state(&s, &state).map_err(|invalid| format!("{name}: {}", invalid.0))?;
     Ok((s, state))
 }
 
 /// A signed block. Its slot comes after an offset and the signature.
+pub fn parse_block(
+    spec: &Spec,
+    bytes: &[u8],
+    name: &str,
+) -> Result<(Spec, SignedBeaconBlock), String> {
+    parse_at(spec, bytes, 4 + 96, name)
+}
+
+pub fn read_state(spec: &Spec, path: &str) -> Result<(Spec, BeaconState), String> {
+    parse_state(spec, &read(path)?, path)
+}
+
 pub fn read_block(spec: &Spec, path: &str) -> Result<(Spec, SignedBeaconBlock), String> {
-    read_at(spec, path, 4 + 96)
+    parse_block(spec, &read(path)?, path)
 }

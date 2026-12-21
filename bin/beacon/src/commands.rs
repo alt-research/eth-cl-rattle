@@ -2,6 +2,7 @@
 
 use crate::execution::{Engine, word};
 use crate::files::{self, read_block, read_state};
+use crate::node::{Settings, follow};
 use crate::threads::both;
 use engine::Status;
 use json::to_hex;
@@ -18,6 +19,9 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                      [--execution-endpoint URL --execution-jwt-secret FILE]
                      STATE BLOCK...
        beacon diff [--config FILE] STATE STATE
+       beacon follow [--config FILE] --checkpoint-sync-url URL --data-dir FOLDER
+                     [--start finalized|genesis] [--threads N]
+                     [--execution-endpoint URL --execution-jwt-secret FILE]
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
 before them, and checks each one, but not what its transactions do unless
@@ -31,6 +35,12 @@ through the Engine API and becomes its head, and a block is valid only if the
 execution client says so. --execution-jwt-secret names the file with the secret
 that both share, in hexadecimal.
 `diff` says where two states differ.
+`follow` follows the chain of another node through its Beacon API, up to Fulu. It
+starts from that node's last final state, or from the genesis, applies each block
+and checks it, hands the payloads to the execution client, and says which block is
+the head and what is final. All that it needs to go on after a restart is in
+FOLDER. It has to trust the node for the first state, and for whether the blobs of
+a block can be had.
 
 States and blocks are SSZ files, as the Beacon API gives them. Files that end in
 .ssz_snappy are compressed. Without --config, they are of mainnet.";
@@ -45,11 +55,14 @@ struct Options {
     threads: usize,
     engine: Option<String>,
     jwt: Option<String>,
+    source: Option<String>,
+    folder: Option<String>,
+    start: Option<String>,
     paths: Vec<String>,
 }
 
 /// Prints a text. Unlike `println!`, this doesn't panic if nobody reads it.
-fn print(text: &str) -> Result<(), String> {
+pub fn print(text: &str) -> Result<(), String> {
     match stdout().write_all(text.as_bytes()) {
         Ok(()) => Ok(()),
         Err(error) => Err(format!("can't print: {error}")),
@@ -75,6 +88,9 @@ fn options() -> Result<Options, String> {
         threads: cores(),
         engine: None,
         jwt: None,
+        source: None,
+        folder: None,
+        start: None,
         paths: Vec::new(),
     };
     let mut arguments = arguments()?.into_iter();
@@ -83,6 +99,9 @@ fn options() -> Result<Options, String> {
             || argument == "--out"
             || argument == "--execution-endpoint"
             || argument == "--execution-jwt-secret"
+            || argument == "--checkpoint-sync-url"
+            || argument == "--data-dir"
+            || argument == "--start"
         {
             let Some(path) = arguments.next() else {
                 return Err(format!("{argument} needs a value"));
@@ -93,6 +112,12 @@ fn options() -> Result<Options, String> {
                 options.engine = Some(path);
             } else if argument == "--execution-jwt-secret" {
                 options.jwt = Some(path);
+            } else if argument == "--checkpoint-sync-url" {
+                options.source = Some(path);
+            } else if argument == "--data-dir" {
+                options.folder = Some(path);
+            } else if argument == "--start" {
+                options.start = Some(path);
             } else {
                 let text = files::read(&path)?;
                 options.spec = config::read(&text).map_err(|error| format!("{path}: {error}"))?;
@@ -151,7 +176,7 @@ fn decompress(pubkeys: &[Pubkey], threads: usize) -> Vec<KeyBatch> {
 /// Decompresses the public keys of the active validators on several threads,
 /// so that the first blocks don't have to. Only the time changes: a key that
 /// is left out here is decompressed when it is first used.
-fn learn_keys(step: &mut Step, threads: usize, blocks: usize) {
+pub fn learn_keys(step: &mut Step, threads: usize, blocks: usize) {
     if threads < 2 || blocks < FEWEST_BLOCKS {
         return;
     }
@@ -168,6 +193,7 @@ fn run() -> Result<bool, String> {
         "state" => state(&options),
         "blocks" => blocks(&options),
         "diff" => diff(&options),
+        "follow" => follow_node(&options),
         "" => Err(USAGE.to_string()),
         other => Err(format!("there is no command {other}\n\n{USAGE}")),
     }
@@ -249,6 +275,36 @@ fn diff(options: &Options) -> Result<bool, String> {
     Ok(found.is_empty())
 }
 
+/// The execution client's address and the file with the secret.
+fn engine_options(options: &Options) -> Result<Option<(&str, &str)>, String> {
+    match (&options.engine, &options.jwt) {
+        (Some(url), Some(jwt)) => Ok(Some((url.as_str(), jwt.as_str()))),
+        (None, None) => Ok(None),
+        _ => Err("--execution-endpoint and --execution-jwt-secret go together".to_string()),
+    }
+}
+
+fn follow_node(options: &Options) -> Result<bool, String> {
+    let (Some(url), Some(folder)) = (&options.source, &options.folder) else {
+        return Err("follow needs --checkpoint-sync-url and --data-dir".to_string());
+    };
+    let start = match &options.start {
+        Some(start) => start.as_str(),
+        None => "finalized",
+    };
+    if start != "finalized" && start != "genesis" {
+        return Err("--start is finalized or genesis".to_string());
+    }
+    follow(&Settings {
+        spec: &options.spec,
+        url,
+        folder,
+        start,
+        engine: engine_options(options)?,
+        threads: options.threads,
+    })
+}
+
 fn blocks(options: &Options) -> Result<bool, String> {
     let [first, paths @ ..] = options.paths.as_slice() else {
         return Err("no state is given".to_string());
@@ -256,10 +312,9 @@ fn blocks(options: &Options) -> Result<bool, String> {
     if paths.is_empty() {
         return Err("no blocks are given".to_string());
     }
-    let mut engine = match (&options.engine, &options.jwt) {
-        (Some(url), Some(jwt)) => Some(Engine::connect(url, jwt)?),
-        (None, None) => None,
-        _ => return Err("--execution-endpoint and --execution-jwt-secret go together".to_string()),
+    let mut engine = match engine_options(options)? {
+        Some((url, jwt)) => Some(Engine::connect(url, jwt)?),
+        None => None,
     };
     let (s, mut state) = read_state(&options.spec, first)?;
     let mut shared = Shared::new();
@@ -329,7 +384,7 @@ fn execute(
         Status::Syncing | Status::Accepted => return Ok(Ok(Some(word(&status)))),
         Status::Invalid | Status::InvalidBlockHash => return Ok(Err(word(&status))),
     }
-    let head = engine.forkchoice(s, &request.execution_payload.block_hash)?;
+    let head = engine.forkchoice(s, &request.execution_payload.block_hash, &[0; 32], &[0; 32])?;
     Ok(match head.status {
         Status::Valid => Ok(None),
         Status::Syncing | Status::Accepted => Ok(Some(word(&head))),
@@ -339,7 +394,7 @@ fn execute(
 
 /// Checks that a payload has the hash that the block says. Only an execution
 /// client can check the rest of it.
-fn check_payload_hash(s: &Spec, signed: &SignedBeaconBlock) -> Result<(), &'static str> {
+pub fn check_payload_hash(s: &Spec, signed: &SignedBeaconBlock) -> Result<(), &'static str> {
     let body = &signed.message.body;
     let payload = &body.execution_payload;
     // Payloads come apart from their blocks from Gloas on.

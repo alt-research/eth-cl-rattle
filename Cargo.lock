@@ -7,10 +7,15 @@ name = "beacon"
 version = "0.1.0"
 dependencies = [
  "config",
+ "database",
  "engine",
+ "follow",
+ "fork_choice",
+ "http",
  "json",
  "payload_hash",
  "snappy",
+ "store",
  "transition",
  "types",
 ]
@@ -92,6 +97,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "follow"
+version = "0.1.0"
+dependencies = [
+ "json",
+ "transition",
+ "types",
+]
+
+[[package]]
 name = "fork_choice"
 version = "0.1.0"
 dependencies = [
@@ -117,6 +131,10 @@ dependencies = [
 
 [[package]]
 name = "hashes"
+version = "0.1.0"
+
+[[package]]
+name = "http"
 version = "0.1.0"
 
 [[package]]

@@ -102,14 +102,29 @@ pub struct Store {
 }
 
 impl Store {
-    /// Starts with a block that is trusted, and the state after it.
+    /// Starts with a block that is trusted, and the state after it. The state may
+    /// have gone through empty slots since, as that of a checkpoint does if there
+    /// is no block in the epoch's first slot.
     pub fn new(s: &Spec, state: BeaconState, block: &BeaconBlock) -> Outcome<Store> {
         let epoch = divide(state.slot, s.slots_per_epoch);
         let s = s.at(s.fork_at(epoch));
-        ensure(
-            block.state_root == state.root(&s),
-            "the first block has another state",
-        )?;
+        if state.slot > block.slot {
+            // An entry has one fork for its block and its state.
+            ensure(
+                s.fork_at(divide(block.slot, s.slots_per_epoch)) == s.fork,
+                "the first block is of another fork than its state",
+            )?;
+            // The next slot has put the state's root into the header.
+            ensure(
+                state.latest_block_header.root(&s) == block.root(&s),
+                "the first state has another block",
+            )?;
+        } else {
+            ensure(
+                block.state_root == state.root(&s),
+                "the first block has another state",
+            )?;
+        }
         let checkpoint = Checkpoint {
             epoch,
             root: block.root(&s),

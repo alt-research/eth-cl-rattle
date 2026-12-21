@@ -49,6 +49,19 @@ best on plain functions and loops.
 | Keeping only the newest messages for slashing protection | EIP-3076's minimal strategy | [slashing_protection](../crates/slashing_protection/src) |
 | Running the official vectors as the main test | All clients | [tests/conformance](../tests/conformance) |
 
+For following a chain, in [follow](../crates/follow/src) and [node.rs](../bin/beacon/src/node.rs):
+
+| Idea | Where it is known from |
+|---|---|
+| The finalized state first, and then its block, which the state names | Lighthouse, ethlambda |
+| Checking the time and the validators of the genesis | Nimbus, ethlambda |
+| No limit for a whole download, but one for how long the node may be silent | ethlambda |
+| Asking for a block three times before giving up on it | Nimbus |
+| Stopping at an invalid block, since the node that was trusted gave it | Nimbus |
+| Going back from the head by parents to a block that is known | Most clients, for blocks from peers |
+| Counting a block's votes without checking their signatures twice | Lighthouse |
+| Telling the execution client the head again after it was away | Lighthouse, Nimbus |
+
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),
 [requests between nodes](../crates/reqresp/README.md) and

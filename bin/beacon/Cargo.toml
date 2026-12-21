@@ -10,9 +10,14 @@ workspace = true
 
 [dependencies]
 config = { path = "../../crates/config" }
+database = { path = "../../crates/store/database" }
 engine = { path = "../../crates/engine" }
+follow = { path = "../../crates/follow" }
+fork_choice = { path = "../../crates/fork_choice" }
+http = { path = "../../crates/http" }
 json = { path = "../../crates/json" }
 payload_hash = { path = "../../crates/payload_hash" }
 snappy = { path = "../../crates/snappy" }
+store = { path = "../../crates/store" }
 transition = { path = "../../crates/transition" }
 types = { path = "../../crates/types" }

@@ -3,7 +3,7 @@
 use crate::store::{Message, Store};
 use crate::tree::pending;
 use transition::{Invalid, Outcome, ensure, is_slashable_data};
-use types::{Attestation, AttestationData, AttesterSlashing, Fork};
+use types::{Attestation, AttestationData, AttesterSlashing, BeaconBlock, Fork, Ssz};
 
 impl Store {
     /// Whether a vote can count now. Those from blocks can be older.
@@ -63,6 +63,30 @@ impl Store {
         Ok(())
     }
 
+    /// Counts the votes in a block that was just added, and stops counting those that it
+    /// slashes. Applying the block has checked the signatures, with the committees of its
+    /// own chain, so these are used here as well.
+    pub fn take_votes(&mut self, block: &BeaconBlock) {
+        let s = self.s.at(self.s.fork_at(self.epoch_of(block.slot)));
+        let Some(place) = self.find(&block.root(&s)) else {
+            return;
+        };
+        for slashing in block.body.attester_slashings.iter() {
+            self.stop_counting(slashing);
+        }
+        for attestation in block.body.attestations.iter() {
+            let data = &attestation.data;
+            // Votes that this store can't count don't matter.
+            let Ok(voted) = self.check_vote(data, true) else {
+                continue;
+            };
+            let attesters = self.at_block(place, |step| step.index_attestation(attestation));
+            if let Ok(Ok(attesters)) = attesters {
+                self.count_votes(data, voted, &attesters.attesting_indices);
+            }
+        }
+    }
+
     fn count_votes(&mut self, data: &AttestationData, place: usize, attesters: &[u64]) {
         let is_gloas = self.s.fork_at(data.target.epoch) >= Fork::Gloas;
         for attester in attesters {
@@ -104,6 +128,14 @@ impl Store {
             step.check_indexed_attestation(second)?;
             step.settle()
         })??;
+        self.stop_counting(slashing);
+        Ok(())
+    }
+
+    /// Notes who signed both attestations.
+    fn stop_counting(&mut self, slashing: &AttesterSlashing) {
+        let first = &slashing.attestation_1;
+        let second = &slashing.attestation_2;
         // Both lists are in order.
         let ones = &first.attesting_indices[..];
         let others = &second.attesting_indices[..];
@@ -126,7 +158,6 @@ impl Store {
                 k += 1;
             }
         }
-        Ok(())
     }
 
     /// The block that decided the duties of an epoch, in a block's chain.

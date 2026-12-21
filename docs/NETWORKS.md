@@ -72,6 +72,7 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/minimal.yaml`](../devnet/minimal.yaml) | The same with the minimal preset and the clients' development versions, where validators can consolidate too. Their nodes sometimes lose each other, and then many blocks lose too. |
 | [`devnet/splits.yaml`](../devnet/splits.yaml) | Four clients in a network that is split in halves three times, for 12, 24 and 40 slots |
 | [`devnet/engine.yaml`](../devnet/engine.yaml) | Three clients that stay at Fulu, with many transactions and blobs, for [execution clients](#with-an-execution-client) |
+| [`devnet/follow.yaml`](../devnet/follow.yaml) | All six clients at Fulu, for [following a chain](#following-a-chain) |
 | [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
 
 ```sh
@@ -124,6 +125,38 @@ $B blocks --config FOLDER/config.yaml \
 
 Reth and Nethermind take the same `genesis.json`, with `--chain` and
 `--Init.ChainSpecPath`.
+
+## Following a chain
+
+`beacon follow` gets the blocks itself, from the Beacon API of one node:
+
+```sh
+kurtosis run --enclave follow github.com/ethpandaops/ethereum-package --args-file devnet/follow.yaml
+kurtosis files download follow el_cl_genesis_data gen
+openssl rand -hex 32 > jwt.hex
+client --genesis gen/genesis.json --data el --jwt jwt.hex --engine 127.0.0.1:8551 &   # eth-rattle
+$B follow --config gen/config.yaml --start genesis --data-dir data \
+    --checkpoint-sync-url $(kurtosis port print follow cl-1-lighthouse-geth http) \
+    --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret jwt.hex | tee heads.txt
+```
+
+`--start genesis` hands every payload to the execution client, which then needs no peers.
+Without it, `follow` starts from the last final state, and the execution client has to get
+the blocks before that from its own peers. This compares the heads and what is final with
+what other clients say:
+
+```sh
+tools/check_follow.py heads.txt lighthouse=URL teku=URL
+```
+
+And this lets `follow` meet a node and an execution client that break off, send wrong blocks,
+or change their minds:
+
+```sh
+tools/follow_faults.py $B FOLDER        # config.yaml, genesis.ssz, and blocks/*.ssz from slot 1 on
+```
+
+[TESTS.md](TESTS.md#following-a-chain) has the results.
 
 ## Finding a mistake
 
