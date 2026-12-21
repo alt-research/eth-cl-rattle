@@ -8,7 +8,7 @@ use crate::edit::Edit;
 use crate::math::{Invalid, Outcome, add, at, divide, multiply, scale, subtract};
 use crate::step::Step;
 use crate::validators::is_active;
-use types::{Fork, Validator};
+use types::{FAR_FUTURE, Fork, Validator};
 
 /// What each validator gains and loses.
 #[derive(Clone, PartialEq, Debug)]
@@ -46,6 +46,10 @@ pub(crate) struct Brief {
     /// Who did which duty in the previous and in the current epoch, from Altair on.
     previous: Vec<u8>,
     current: Vec<u8>,
+    /// The places of those that may become active or have to leave.
+    pub waiting: Vec<usize>,
+    /// The places of those that were slashed.
+    pub slashed: Vec<usize>,
 }
 
 /// The validator can get rewards and penalties for the previous epoch.
@@ -101,6 +105,10 @@ impl<'a> Step<'a> {
         let count = self.state.validators.len();
         let mut kinds = Vec::with_capacity(count);
         let mut effective_balances = Vec::with_capacity(count);
+        let mut waiting = Vec::new();
+        let mut slashed = Vec::new();
+        let ejection_balance = self.s.ejection_balance;
+        let mut i = 0usize;
         for page in self.state.validators.pages() {
             for validator in page.iter() {
                 let mut kind = 0;
@@ -117,6 +125,16 @@ impl<'a> Step<'a> {
                 }
                 kinds.push(kind);
                 effective_balances.push(validator.effective_balance);
+                if validator.activation_eligibility_epoch == FAR_FUTURE
+                    || validator.activation_epoch == FAR_FUTURE
+                    || validator.effective_balance <= ejection_balance
+                {
+                    waiting.push(i);
+                }
+                if validator.slashed {
+                    slashed.push(i);
+                }
+                i = i.saturating_add(1);
             }
         }
         Brief {
@@ -124,6 +142,8 @@ impl<'a> Step<'a> {
             effective_balances,
             previous: self.state.previous_epoch_participation.to_vec(),
             current: self.state.current_epoch_participation.to_vec(),
+            waiting,
+            slashed,
         }
     }
 

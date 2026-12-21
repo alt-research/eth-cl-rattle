@@ -14,7 +14,7 @@ from Rattle.transition.crate.given use
     genesis-genesis_state-given, justification-impl-Step-a-justify-given,
     math-square_root-given,
     registry-impl-Step-a-process_pending_consolidations-given,
-    registry-impl-Step-a-process_registry_updates-given, registry-impl-Step-a-process_slashings-given,
+    registry-impl-Step-a-update_registry-given, registry-impl-Step-a-punish-given,
     rewards-impl-Step-a-attesters_of-given, rewards-impl-Step-a-component_deltas-given, rewards-impl-Step-a-flag_deltas-given,
     rewards-impl-Step-a-inactivity_deltas-given, rewards-impl-Step-a-inclusion_deltas-given,
     rewards-impl-Step-a-leak_deltas-given, rewards-impl-Step-a-participating_balance-given,
@@ -61,20 +61,20 @@ withdrawals-impl-Step-a-add_partial_withdrawals = record {
   loop-expected-measure = λ now. now.count - now.done;
 }
 
-abbrev pub registry-impl-Step-a-process_registry_updates {𝓁} : registry-impl-Step-a-process_registry_updates-given {𝓁, _}
-registry-impl-Step-a-process_registry_updates = record {
-  loop-i = λ now. ⊤;
+abbrev pub registry-impl-Step-a-update_registry {𝓁} : registry-impl-Step-a-update_registry-given {𝓁, _}
+registry-impl-Step-a-update_registry = record {
+  loop-place = λ now. ⊤;
   loop-k = λ now. ⊤;
   loop-k-measure = λ now. length now.queue - now.k;
 }
 
-abbrev pub registry-impl-Step-a-process_slashings {𝓁} : registry-impl-Step-a-process_slashings-given {𝓁, _}
-registry-impl-Step-a-process_slashings = record {
+abbrev pub registry-impl-Step-a-punish {𝓁} : registry-impl-Step-a-punish-given {𝓁, _}
+registry-impl-Step-a-punish = record {
   loop-page = λ now. ⊤;
   loop-page-measure = λ now. length now.page-iterator;
   loop-slashed = λ now. ⊤;
   loop-slashed-measure = λ now. length now.slashed-iterator;
-  loop-i = λ now. ⊤;
+  loop-place = λ now. ⊤;
 }
 
 abbrev pub registry-impl-Step-a-process_pending_consolidations {𝓁} : registry-impl-Step-a-process_pending_consolidations-given {𝓁, _}

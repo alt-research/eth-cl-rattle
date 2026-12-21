@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 9502a27ce2ce9cbb665541f34bea393c3e8dce6b50ddab6df56d9d27d3a6dfb8
+# 7c8a9b671d214313eac83d8b9e7085a64dca80e33b65e2960f6adabdc99b032f
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# 99745c8fa6b719e2406e82fbd2e41d008100082d91ed94a095570d342dd63933
-# 5cac33e3169430c23b2335b875e6560bd2148dfe9129a54d98bc845fa1ff2744
-# 4aa3778bf788aee1ec32856951989f77d75b7f6622101c1441fde12836d2b20b
+# 46a043b5c288f8fde83837bb3fedbf9be3e1579614af312f2518ac7061f2dc35
+# 4a30dd6222b456a5f3489c31a1a891b34217f0a88fd32d5df10fa3bb5289d5b3
+# 18f200323e6d7845a7b3ab3ea87361fe0ef44be761d92bb98b0b04e20dd8c4c6
 ```
 
 ## The vectors
@@ -181,7 +181,8 @@ slow.
 
 Those runs were before states shared their memory. After that came 306,396 more, half of them
 with changed states, without a crash. Two were slow, on a machine that others used as well.
-Their cases ran again, with those next to them, more than 6,000 times, and none was slow.
+Their cases ran again, with those next to them, more than 6,000 times, and none was slow. The last change to the
+end of an epoch had another 153,198 runs, without a crash and without a slow one.
 
 It is proved that none of the crates can panic, as [SOUNDNESS.md](../SOUNDNESS.md#what-is-covered)
 says. So fuzzing is a check on those proofs, and on the test program around them, for which
@@ -308,30 +309,28 @@ The states after the last blocks of both networks are the same as before, byte f
 the states of a million validators [above](#against-other-clients), which Lighthouse, Teku and
 Nimbus gave too.
 
-Times of the old and the new program, side by side on a machine that others used as well. The
-rows are the best of three runs, for the blocks of the networks the best of three medians:
+Times of the old and the new program, side by side on a machine that others used as well. They
+are medians of eight runs for a million validators, and of four runs for the networks:
 
 | | Before | After |
 |---|---|---|
-| A million validators: a block whose committees are new | 216 ms | 232 ms |
-| A block whose committees were seen before | 73 ms | 68 ms |
-| The same, where one in a hundred didn't sign | 69 ms | 71 ms |
-| The end of an epoch | 177 ms | 171 ms |
-| The state's root after that | 45 ms | 39 ms |
-| Once: the root of the whole state | 1.7 s | 1.7 s |
+| A million validators: a block whose committees are new | 233 ms | 252 ms |
+| A block whose committees were seen before | 75 ms | 81 ms |
+| The same, where one in a hundred didn't sign | 78 ms | 84 ms |
+| The end of an epoch | 200 ms | 184 ms |
+| The state's root after that | 52 ms | 48 ms |
+| Once: the root of the whole state | 2.0 s | 2.0 s |
 | Memory, at most | 0.9 GB | 0.7 GB |
-| Hoodi, a block | 66 ms | 60 ms |
-| Hoodi, the block that begins an epoch | 994 ms | 958 ms |
-| Sepolia, a block | 7 ms | 7 ms |
+| Hoodi, a block | 80 ms | 68 ms |
+| Hoodi, the block that begins an epoch | 1.1 s | 1.1 s |
+| Sepolia, a block | 7.6 ms | 7.6 ms |
 
-The best runs hide that the end of an epoch is often slower with pages. For a million
-validators, the medians of six comparisons were 185 to 248 ms before and 186 to 339 ms after:
-one was even, and the others 15 to 37% slower. On Hoodi's blocks, where hashing takes most of
-an epoch's time, no such difference showed. Without huge pages from Linux, blocks with a
-million validators took about 35% longer too, such as 103 ms instead of 74 ms.
+The same runs differ by more than 10% from each other. Without huge pages from Linux, blocks
+with a million validators do take longer with pages: 102 ms instead of 68 ms in the second row,
+as the medians of four runs.
 
-The times don't have the copy that fork choice makes of a state before each block. Where memory is
-short, the new program can take longer the first time that it needs some: it asks for huge
+The times don't have the copy that fork choice makes of a state before each block. Where memory
+is short, the new program can take longer the first time that it needs some: it asks for huge
 pages, for which Linux may have to move other memory first. With six programs at once, that
 made the root of the whole state take 12 s instead of 2.8 s.
 

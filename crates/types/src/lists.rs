@@ -338,6 +338,40 @@ fn add_chunks<T: Ssz>(s: &Spec, items: &[T], chunks: &mut Vec<Root>) {
     }
 }
 
+/// Notes which chunks of a page differ from those of an older one. The first has the
+/// number `first`.
+fn add_changes<T: PartialEq>(
+    page: &[T],
+    old: &[T],
+    per: usize,
+    first: usize,
+    changes: &mut Vec<usize>,
+) {
+    let mut number = first;
+    let mut rest = page;
+    let mut others = old;
+    while let Some((some, after)) = rest.split_at_checked(per.max(1)) {
+        let is_same = match others.split_at_checked(per.max(1)) {
+            Some((other, others_after)) => {
+                others = others_after;
+                some == other
+            }
+            None => {
+                others = &[];
+                false
+            }
+        };
+        if !is_same {
+            changes.push(number);
+        }
+        number = number.saturating_add(1);
+        rest = after;
+    }
+    if !rest.is_empty() && rest != others {
+        changes.push(number);
+    }
+}
+
 /// The root of a list that comes in parts, each of which starts a chunk.
 fn items_root<T: Ssz>(s: &Spec, parts: &[&[T]], length: u64, shape: Shape) -> Root {
     let mut chunks = Vec::with_capacity(chunk_count::<T>(length) as usize);
@@ -517,21 +551,23 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
         if self.is_all_stale {
             return;
         }
-        let old = items;
-        let per = per_chunk::<T>();
-        let mut place = 0usize;
-        for is_same in same {
-            let first = place;
-            place = place.saturating_add(1usize.wrapping_shl(page_shift::<T>()) / per.max(1));
-            if is_same {
-                continue;
+        let per = per_chunk::<T>().max(1);
+        let mut others = items.pages();
+        let mut first = 0usize;
+        for (page, is_same) in self.items.pages().iter().zip(same) {
+            let mut old: &[T] = &[];
+            if let Some((other, after)) = others.split_first() {
+                old = other;
+                others = after;
             }
-            for chunk in first..place {
-                let i = chunk.saturating_mul(per);
-                if self.items.run(i, per) != old.run(i, per) {
-                    self.touch_chunk(chunk);
-                }
+            if !is_same {
+                add_changes(page, old, per, first, &mut self.stale);
             }
+            first = first.saturating_add(1usize.wrapping_shl(page_shift::<T>()) / per);
+        }
+        if self.stale.len() > self.items.len() {
+            self.is_all_stale = true;
+            self.stale.clear();
         }
     }
 

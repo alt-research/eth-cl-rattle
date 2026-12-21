@@ -3,38 +3,28 @@
 
 use crate::edit::Edit;
 use crate::math::{Outcome, add, at, divide, multiply, rest, scale};
+use crate::rewards::Brief;
 use crate::step::Step;
 use crate::validators::{effective_balance, is_active};
-use types::{FAR_FUTURE, Fork, Validator};
+use types::{FAR_FUTURE, Fork};
 
 impl<'a> Step<'a> {
-    /// The places of the validators that something holds for, in order.
-    fn places_of(&self, holds: impl Fn(&Validator) -> bool) -> Vec<usize> {
-        let mut places = Vec::new();
-        let mut i = 0usize;
-        for page in self.state.validators.pages() {
-            for validator in page.iter() {
-                if holds(validator) {
-                    places.push(i);
-                }
-                i = i.saturating_add(1);
-            }
-        }
-        places
+    pub fn process_registry_updates(&mut self) -> Outcome {
+        let brief = self.brief();
+        self.update_registry(&brief)
     }
 
-    pub fn process_registry_updates(&mut self) -> Outcome {
+    /// As `process_registry_updates`.
+    pub(crate) fn update_registry(&mut self, brief: &Brief) -> Outcome {
         let epoch = self.current_epoch();
         let is_electra = self.s.has(Fork::Electra);
         let finalized = self.state.finalized_checkpoint.epoch;
         let activation_epoch = self.effective_epoch(epoch)?;
         let ejection_balance = self.s.ejection_balance;
         let mut queue = Vec::new();
-        for i in self.places_of(|validator| {
-            validator.activation_eligibility_epoch == FAR_FUTURE
-                || validator.activation_epoch == FAR_FUTURE
-                || validator.effective_balance <= ejection_balance
-        }) {
+        // What happens to one of them changes no other validator.
+        for place in &brief.waiting {
+            let i = *place;
             let validator = self.state.validators.at(i)?;
             let has_enough = if is_electra {
                 validator.effective_balance >= self.s.min_activation_balance
@@ -83,6 +73,12 @@ impl<'a> Step<'a> {
 
     /// Takes more from slashed validators the more there are.
     pub fn process_slashings(&mut self) -> Outcome {
+        let brief = self.brief();
+        self.punish(&brief)
+    }
+
+    /// As `process_slashings`.
+    pub(crate) fn punish(&mut self, brief: &Brief) -> Outcome {
         let target = add(self.current_epoch(), self.s.epochs_per_slashings_vector / 2)?;
         let total = self.active().balance;
         let multiplier = if self.s.has(Fork::Bellatrix) {
@@ -101,8 +97,12 @@ impl<'a> Step<'a> {
         let slashed = multiply(sum, multiplier)?.min(total);
         let increment = self.s.effective_balance_increment;
         let per_increment = divide(slashed, divide(total, increment));
-        for i in self.places_of(|it| it.slashed && it.withdrawable_epoch == target) {
+        for place in &brief.slashed {
+            let i = *place;
             let validator = self.state.validators.at(i)?;
+            if validator.withdrawable_epoch != target {
+                continue;
+            }
             let increments = divide(validator.effective_balance, increment);
             let penalty = if self.s.has(Fork::Electra) {
                 multiply(per_increment, increments)?
