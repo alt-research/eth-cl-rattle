@@ -49,14 +49,14 @@ through the Engine API and becomes its head, and a block is valid only if the
 execution client says so. --execution-jwt-secret names the file with the secret
 that both share, in hexadecimal.
 `diff` says where two states differ.
-`follow` follows the chain of another node through its Beacon API, up to Fulu. It
+`follow` follows the chain of another node through its Beacon API. It
 starts from that node's last final state, or from the genesis, applies each block
 and checks it, hands the payloads to the execution client, and says which block is
 the head and what is final. All that it needs to go on after a restart is in
 FOLDER. It has to trust the node for the first state, and for whether the blobs of
 a block can be had.
-`node` does the same without that trust: it joins the network, up to Fulu, and gets
-the blocks and their data columns from many nodes. Only for the first state it needs
+`node` does the same without that trust: it joins the network, and gets the blocks,
+their payloads and their data columns from many nodes. Only for the first state it needs
 a node with a Beacon API, or the state of the genesis: --network names a folder with
 the network's config.yaml and genesis.ssz. --trusted-setup names the file trusted_setup_4096.json of
 the consensus specs. It listens on TCP port 9001 and UDP port 9000, unless other

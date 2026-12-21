@@ -19,7 +19,7 @@ const USAGE: &str = "usage: validator run --beacon-nodes URL[,URL...] --data-dir
        validator export --data-dir FOLDER FILE
 
 `run` does what validators have to do, through the Beacon API of a node: it votes,
-aggregates, signs for sync committees, and makes blocks, up to Fulu. Of several
+aggregates, signs for sync committees, and makes blocks, up to Gloas. Of several
 nodes it asks the best one, and the others when that one fails.
 
 Keystores are in --validators-dir as NAME/voting-keystore.json or NAME.json, and the

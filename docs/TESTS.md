@@ -565,7 +565,18 @@ After that, only votes of slot 0 were missing through this node: six that Teku's
 never sent, and two of Lighthouse's. Lighthouse's own node lacked three of that slot. Nimbus's
 validators only began in epoch 1.
 
-The machine was shared. Not tried: a public network, the mainnet preset with validators on this
+**Gloas:** with the fork at epoch 2, on the same kind of network, all 9 blocks of epochs 3 to 6 that
+were due from the validators on this node were in the chain, with their payloads, and so were all of
+their votes and sync messages, and what the payload committee said: 100 percent, as for the five other
+clients. In
+other runs, the payloads that the node gave out were the same bytes as those of six clients, in 44 of
+44 cases, also with Gloas from the genesis on.
+
+**Public networks:** without validators or an execution client, the node joined Sepolia and Hoodi, which
+are in Gloas, and once it had caught up, had the same head as a public node there each time that both
+answered, for less than an hour. Hoodi has 1.7 million validators.
+
+The machine was shared. Not tried: the mainnet preset with validators on this
 node, and more than 32 validators for each node.
 
 ## The parts of a node
