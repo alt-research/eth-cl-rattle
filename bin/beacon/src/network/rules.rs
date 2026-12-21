@@ -1,5 +1,7 @@
 // The beacon chain's rules for gossip messages.
 
+use crate::network::clock::Clock as Chain;
+use crate::network::subnets::Subnets;
 use gossip::Topic;
 use gossipsub::{Clock, MessageId, Rules, TopicConfig};
 use hashes::sha256;
@@ -31,7 +33,29 @@ fn name_of(topic: &[u8], domain: u8, text: &[u8]) -> MessageId {
     id
 }
 
-pub struct Beacon;
+/// The router never forgets a topic, and has room for 1024. So names that a hostile node
+/// makes up must not count. There are some 200 topics for each digest.
+pub struct Beacon {
+    /// Those before the last change of the rules, of now, and after the next change.
+    digests: Vec<[u8; 4]>,
+    /// How many subnets for columns there are.
+    columns: u64,
+}
+
+impl Beacon {
+    pub fn new(clock: &Chain, epoch: u64) -> Beacon {
+        let mut digests = vec![clock.digest(epoch)];
+        for other in [clock.last_change(epoch), clock.next_change(epoch)] {
+            if let Some(other) = other {
+                digests.push(clock.digest(other));
+            }
+        }
+        Beacon {
+            digests,
+            columns: clock.spec.data_column_sidecar_subnet_count,
+        }
+    }
+}
 
 impl Rules for Beacon {
     fn message_id(&self, topic: &[u8], data: &[u8]) -> MessageId {
@@ -42,8 +66,17 @@ impl Rules for Beacon {
     }
 
     fn is_topic(&self, topic: &[u8]) -> bool {
-        // Also those that this node doesn't join.
-        topic.len() < 100 && topic.starts_with(b"/eth2/") && topic.ends_with(b"/ssz_snappy")
+        // Also those that this node doesn't join, since it may have a message for them.
+        let Some((digest, found)) = Topic::read(topic) else {
+            return false;
+        };
+        let is_there = match found {
+            Topic::Vote(_) | Topic::SyncMessage(_) => !Subnets::of(found).is_empty(),
+            Topic::Column(subnet) => subnet < self.columns,
+            _ => true,
+        };
+        // Numbers can be written with zeros in front, too.
+        is_there && self.digests.contains(&digest) && found.name(digest) == topic
     }
 }
 

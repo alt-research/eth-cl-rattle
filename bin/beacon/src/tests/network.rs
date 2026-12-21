@@ -186,9 +186,10 @@ fn own_messages_have_the_ids_that_others_give_them() {
         id.to_vec(),
         bytes("101807a744cface7826c7d920653776aab6a478a")
     );
-    assert_eq!(Beacon.message_id(&name, &packed), id);
+    let rules = Beacon::new(&clock(), 0);
+    assert_eq!(rules.message_id(&name, &packed), id);
     // What can't be unpacked has an id of another kind.
-    let id = Beacon.message_id(&name, &[0xff, 0xff]);
+    let id = rules.message_id(&name, &[0xff, 0xff]);
     assert_eq!(
         id.to_vec(),
         bytes("ebf9ef352228370547a8057a95f6ef5f6ce26df2")
@@ -219,10 +220,12 @@ fn subscription(name: &[u8]) -> Vec<u8> {
 fn own_messages_that_come_back_are_nothing_new() {
     let times = gossipsub::Clock::mainnet();
     let mut gossip = Gossipsub::new(gossipsub::Config::ethereum(&times), &[1; 32], 0);
-    let (name, other) = (Topic::Vote(7).name([1; 4]), peer_name(2));
+    let rules = Beacon::new(&clock(), 0);
+    let digest = clock().digest(0);
+    let (name, other) = (Topic::Vote(7).name(digest), peer_name(2));
     gossip.connect(&other, gossipsub::Version::V12, true, &[], 0);
     let rpc = subscription(&name);
-    assert!(gossip.receive(&other, &rpc, &Beacon, 0).is_ok());
+    assert!(gossip.receive(&other, &rpc, &rules, 0).is_ok());
     gossip.take_events();
     // This node isn't in the topic, but the other one gets the message at once.
     let (packed, id) = pack(&name, b"a vote");
@@ -232,7 +235,7 @@ fn own_messages_that_come_back_are_nothing_new() {
     assert!(rpcs.len() == 1 && *to == other);
     // It comes back once this node has joined, too.
     for _ in 0..2 {
-        assert!(gossip.receive(&other, rpc, &Beacon, 2).is_ok());
+        assert!(gossip.receive(&other, rpc, &rules, 2).is_ok());
         assert!(gossip.take_events().is_empty());
         gossip.subscribe(&name, rating(Topic::Vote(7), &times), 2);
     }
@@ -480,4 +483,70 @@ fn own_messages_reach_other_nodes() {
             )
         },
     );
+}
+
+#[test]
+fn made_up_topics_do_not_count() {
+    // Fulu begins at 10, and more blobs are allowed at 20 and 30.
+    let mut spec = clock().spec;
+    spec.epochs[Fork::Fulu.index()] = 10;
+    spec.blob_schedule = vec![(20, 12), (30, 15)];
+    let clock = Clock { spec, ..clock() };
+    for (epoch, near, far) in [
+        (0, vec![0, 10], vec![20, 30]),
+        (9, vec![0, 10], vec![20, 30]),
+        (10, vec![9, 10, 20], vec![30]),
+        (25, vec![19, 20, 30], vec![9]),
+        (99, vec![29, 99], vec![9, 19]),
+    ] {
+        let rules = Beacon::new(&clock, epoch);
+        for other in near {
+            let name = Topic::Block.name(clock.digest(other));
+            assert!(rules.is_topic(&name), "{other} at {epoch}");
+        }
+        for other in far {
+            let name = Topic::Block.name(clock.digest(other));
+            assert!(!rules.is_topic(&name), "{other} at {epoch}");
+        }
+    }
+    let rules = Beacon::new(&clock, 10);
+    let digest = clock.digest(10);
+    for topic in [
+        Topic::Vote(63),
+        Topic::SyncMessage(3),
+        Topic::Column(127),
+        Topic::Exit,
+    ] {
+        assert!(rules.is_topic(&topic.name(digest)));
+    }
+    for topic in [Topic::Vote(64), Topic::SyncMessage(4), Topic::Column(128)] {
+        assert!(!rules.is_topic(&topic.name(digest)));
+    }
+    let name = String::from_utf8(Topic::Vote(7).name(digest)).unwrap();
+    for odd in [
+        name.replace("_7/", "_07/"),
+        name.replace("beacon_block", "beacon_rock")
+            .replace("_7/", "_x/"),
+        format!("{name}/"),
+        String::new(),
+    ] {
+        assert!(!rules.is_topic(odd.as_bytes()), "{odd}");
+    }
+}
+
+#[test]
+fn a_hostile_node_leaves_room_for_topics() {
+    let rules = Beacon::new(&clock(), 0);
+    let times = gossipsub::Clock::mainnet();
+    let mut gossip = Gossipsub::new(gossipsub::Config::ethereum(&times), &[1; 32], 0);
+    let other = peer_name(2);
+    gossip.connect(&other, gossipsub::Version::V12, true, &[], 0);
+    for number in 0..3000u32 {
+        let [a, b, c, d] = number.to_be_bytes();
+        let rpc = subscription(&Topic::Block.name([a, b, c, d]));
+        assert!(gossip.receive(&other, &rpc, &rules, 0).is_ok());
+    }
+    let name = Topic::Vote(7).name(clock().digest(0));
+    gossip.subscribe(&name, rating(Topic::Vote(7), &times), 1);
+    assert!(gossip.is_subscribed(&name));
 }

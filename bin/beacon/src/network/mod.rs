@@ -195,6 +195,8 @@ struct Network {
     clock: Clock,
     /// The rules of now.
     s: Spec,
+    /// Those for gossip.
+    rules: Beacon,
     epoch: u64,
     key: SecretKey,
     /// The node's name for discovery, which decides about its subnets.
@@ -286,6 +288,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     config.flood_publish = true;
     let gossip = Gossipsub::new(config, &random.take()?, now);
     let mut network = Network {
+        rules: Beacon::new(&clock, epoch),
         clock,
         s,
         epoch,
@@ -588,6 +591,7 @@ impl Network {
             let is_changed = self.clock.digest(epoch) != self.clock.digest(self.epoch);
             self.epoch = epoch;
             self.s = self.clock.rules(now);
+            self.rules = Beacon::new(&self.clock, epoch);
             if is_changed {
                 log(&format!("The rules of {} apply now", self.s.fork.name()));
                 let card = self.place.card(&self.clock, epoch);
@@ -766,7 +770,7 @@ impl Network {
             }
             News::Rpc(rpc) => {
                 if let Some(name) = call.name
-                    && self.gossip.receive(&name, &rpc, &Beacon, now).is_err()
+                    && self.gossip.receive(&name, &rpc, &self.rules, now).is_err()
                 {
                     call.fail("its gossip can't be read");
                     self.blame(place, Fault::Wrong, now);
