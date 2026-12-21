@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 032ec665c2c4ab00096c2c735ee89915ab91656dad4507890eb385f30a9bdaad
+# 110d00dc12b8fa28195941c3b5f672166cd31908df8f9f17758c09c5a6a05c9d
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
 # e9a1a4e02bd3f3b127fba814c04aca1c4b921560874998307b2ac6a8072199df
-# 4180d90257aa33cb0ec6ce889405986108dfcb70f910da3c26be6f8c229912cd
+# cc235a5c9997bf5e5bdd6f62a9ada623e124c7ce64b8dd1d64bd478843a705ef
 # 3f16e3259d06a6ef5b46a7f3ef5a85fdd81df7b4526db7e86d9ce1a2e9c9219c
 ```
 
@@ -545,6 +545,20 @@ in blocks:
 - **Slashings:** a [script](../tools/check_validators.py) that listened to the nodes heard nothing
   slashable. No validator was slashed, and the chain went on
   becoming final.
+
+**Forks:** the same nodes also went from Electra to Fulu at epoch 1, and allowed more blobs at epochs 3
+and 5. From epoch 1 to 7, the validators on this node had 100 percent of all votes and sync
+messages in the chain and missed no block, as had those of the other clients.
+
+The first run of that network found two mistakes, which are fixed and have tests now. Both
+mattered only until a new chain had its first block:
+
+- Votes named the genesis block as justified, where the rules want zeros. No block could take them.
+- The execution client was asked to build on a payload with the hash zero, and built none.
+
+After that, only votes of slot 0 were missing through this node: six that Teku's validator client
+never sent, and two of Lighthouse's. Lighthouse's own node lacked three of that slot. Nimbus's
+validators only began in epoch 1.
 
 The machine was shared. Not tried: a public network, the mainnet preset with validators on this
 node, and more than 32 validators for each node.
