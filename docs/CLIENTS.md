@@ -87,7 +87,8 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),
 [requests between nodes](../crates/reqresp/README.md) and
-[keys and duties](../crates/keystore/README.md). The options for an execution client have
+[keys and duties](../crates/keystore/README.md). So has
+[the validator client](../bin/validator/README.md#what-was-learned-from-whom). The options for an execution client have
 the names that [ethlambda](https://github.com/lambdaclass/ethlambda) gives them.
 
 ## How many states fit in memory

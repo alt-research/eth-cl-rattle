@@ -1,4 +1,4 @@
-use crate::{Address, Response, get, post};
+use crate::{Address, Response, get, post, post_to};
 
 /// Reads an answer in pieces of one size.
 fn read(answer: &[u8], size: usize) -> Result<Response, &'static str> {
@@ -25,6 +25,13 @@ fn requests() {
     assert!(request.contains("Authorization: Bearer T\r\n"));
     assert!(request.ends_with("Content-Length: 2\r\n\r\n{}"));
 
+    let address = Address::parse("http://cl:1/key", 5052).unwrap();
+    let fields = [("Content-Type", "application/octet-stream"), ("X", "y")];
+    assert_eq!(
+        post_to(&address, "/eth", &fields, &[0, 255]),
+        b"POST /key/eth HTTP/1.1\r\nHost: cl:1\r\nContent-Type: application/octet-stream\r\nX: y\r\nContent-Length: 2\r\n\r\n\0\xff"
+    );
+
     for url in ["http://cl:1/key", "http://cl:1/key/"] {
         let address = Address::parse(url, 5052).unwrap();
         let request = String::from_utf8(get(&address, "/eth/v1", "text/plain")).unwrap();
@@ -33,6 +40,15 @@ fn requests() {
             "GET /key/eth/v1 HTTP/1.1\r\nHost: cl:1\r\nAccept: text/plain\r\n\r\n"
         );
     }
+}
+
+#[test]
+fn fields() {
+    let answer = b"HTTP/1.1 100 Continue\r\nA: 0\r\n\r\nHTTP/1.1 200 OK\r\nEth-Consensus-Version:  fulu \r\nA:\r\nContent-Length: 0\r\n\r\n";
+    let response = read(answer, 7).unwrap();
+    assert_eq!(response.field("eth-consensus-version"), Some("fulu"));
+    assert_eq!(response.field("a"), Some(""));
+    assert_eq!(response.field("b"), None);
 }
 
 #[test]

@@ -1,0 +1,195 @@
+# validator
+
+A validator client. It has the keys of validators and does what they have to do, through the
+standard [Beacon API](https://github.com/ethereum/beacon-APIs) of any node: it votes,
+aggregates votes, signs and aggregates for sync committees, and makes blocks. It works for
+Electra and Fulu, which is all that networks need until Gloas.
+
+> [!WARNING]
+> Nobody has audited this. Use it only on test networks, with keys that are worth nothing.
+
+```sh
+cargo build --release -p validator
+target/release/validator run \
+    --beacon-nodes http://127.0.0.1:5052,http://127.0.0.1:5053 \
+    --data-dir data --validators-dir keys --secrets-dir secrets \
+    --suggested-fee-recipient 0x0000000000000000000000000000000000000001 \
+    --init-slashing-protection
+```
+
+| Option | What it does |
+|---|---|
+| `--beacon-nodes` | The nodes, all of the same network. The best one is asked first, and the others when it fails. |
+| `--data-dir` | Where it keeps what was signed. Two programs can't use one folder. |
+| `--validators-dir`, `--secrets-dir` | Keystores (EIP-2335) as `NAME/voting-keystore.json` or `NAME.json`, and the password of each as `NAME` or `NAME.txt` |
+| `--suggested-fee-recipient` | Who gets the fees. A block that pays someone else isn't signed. |
+| `--init-slashing-protection` | The data folder may be new. Without this, a folder that is missing stops the program, since what was signed is then unknown. |
+| `--enable-doppelganger-protection` | Signs nothing for two to three epochs, and stops if anyone else signs with one of the keys |
+| `--graffiti` | Up to 32 bytes for the blocks |
+| `--config` | The network's `config.yaml`. Without it, the node says what the settings are. |
+| `--threads` | How many keystores are opened at once |
+
+To move keys from another client, stop it for good, export its slashing protection
+(EIP-3076), and then:
+
+```sh
+validator import --data-dir data slashing-protection.json
+validator export --data-dir data slashing-protection.json    # and back
+```
+
+## What keeps it from signing twice
+
+- A key signs a block or a vote only with an `Approved`, which nothing but
+  `Keeper::approve` in [keeper.rs](src/keeper.rs) makes. That notes the message in a journal
+  and waits until it is on the disk (`fsync`). Only then can a signature leave, so a program
+  or a machine that dies at any moment knows of it when it starts again.
+- All votes of a slot are one entry in the journal, so they need one `fsync` together.
+- Each entry has a number and a checksum. If the last one was cut off, then its signatures
+  never left. It is dropped, and nothing is signed until the next epoch. If anything before
+  it is broken, nothing is signed at all.
+- The data folder and the folder of the keystores are locked while it runs.
+- A node's answers are checked before they are signed. Otherwise, a bad node could have a vote
+  signed for an epoch that is far ahead, after which no vote would be allowed any more.
+- Once a block is signed, only that block is sent, again if need be. No second one is made.
+
+None of this helps if the same keys run in a second place, or if an old copy of the data folder
+is put back.
+
+## How it works
+
+The parts that need no clock, socket or file are in
+[crates/validator_core](../../crates/validator_core). The program has five threads, so that a slow
+answer for one thing holds up nothing else:
+
+| Thread | What it does |
+|---|---|
+| [planning](src/planning.rs) | In each slot, asks the nodes how they are, who makes the blocks, and whether committees have changed. Tells the nodes in which committees we are, and who gets the fees. |
+| [listening](src/listening.rs) | Hears of new heads |
+| [voting](src/voting.rs) | Votes as soon as the slot's block is the head, or after a third of the slot. Aggregates after two thirds. |
+| [sync_committee](src/sync_committee.rs) | The same for sync committees |
+| [proposing](src/proposing.rs) | Has a node make a block, checks and signs it, and sends it |
+
+A head that the node hasn't checked itself (`execution_optimistic`) is never signed.
+
+## What is proved
+
+Rattle proves that this program never panics and has no undefined behavior, and that all of
+`validator_core` also always ends. **That it never signs twice is not proved.** It is built to
+be easy to see, and [tested](#what-is-tested). On x86-64 Linux, set up as the
+[README](../../README.md#checking-the-proofs) says:
+
+```sh
+bazel build //bin/validator/... //crates/validator_core/...
+cmp bazel-bin/bin/validator/validator bazel-bin/bin/validator/validator.verdict
+```
+
+### Signing and time
+
+No proof is about time, so this is weaker. [signing.rs](../../crates/bls/src/signing.rs) multiplies
+by the key with the same steps and the same memory accesses for every key: formulas without
+exceptions, tables that are read as a whole, and an inverse by a fixed power. Two checks of
+what the compilers made of it, on December 21, 2026:
+
+- [even_time.rs](../../crates/bls/tests/even_time.rs) signs with a very simple key and with random
+  ones in turns, 40,000 times, and compares the times. Beyond 4.5, `t` says that they differ.
+
+  | Machine, both with rustc | Signing | The multiplication for public numbers, as a control |
+  |---|---|---|
+  | ARM (Mac) | `t` = 0.40 | -3113 |
+  | x86-64 | `t` = -0.56 | -305 |
+
+  Before this, rustc had made jumps of an `if` in the field's arithmetic, and `t` was -309.
+  Now there is a mask.
+- In the program that Rattle built, [jumps.py](../../crates/bls/tools/jumps.py) lists the jumps
+  in all code that `SecretKey::sign` can reach. The multiplication has only those of loop
+  counters, of the fixed exponent, and of the check of the stack.
+
+That says nothing about power, about other processors, or about differences that are too
+small for this test. What `crates/keystore` does with a password hasn't been looked at.
+
+## What is tested
+
+`cargo test --release -p validator -p validator_core` runs the small tests. Among them:
+
+- **Killed at any time:** a program that signs as fast as it can is killed 200 times with
+  `kill -9`. Whatever it said that it had signed, it knew afterwards.
+- **Broken journals:** cut at any byte, changed, emptied, or of another network.
+- **A hostile node** asks for two votes in one epoch, votes around others, votes for epochs that
+  are far ahead, and wrong blocks. Another node is out of order. Nothing slashable is signed.
+
+Slashing protection also went to Lighthouse and back, for 128 keys, with nothing lost.
+
+### In a network
+
+On December 21, 2026, it ran in a private network of [`devnet/validator.yaml`](../../devnet/validator.yaml),
+at Fulu, with transactions and blobs. From the first slot, it stood in for the validator clients
+of Lighthouse, Teku and Prysm, with 128 keys each. Three other nodes kept theirs. The machine was
+shared, and often overloaded. This is how much of what was due came into the chain, in percent
+of the votes and sync messages, and in blocks:
+
+| Validators | Quiet (epoch 1) | Overloaded (epoch 2) | Killed (epoch 3) | Without nodes (epoch 4) | Quiet again (epoch 7) |
+|---|---|---|---|---|---|
+| **Ours**, with Lighthouse's node | 100, 100; 8 of 8 | 100, 70; 7 of 7 | 90, 90; 6 of 6 | 100, 100; 2 of 2 | 100, 84; 3 of 3 |
+| **Ours**, with Teku's node | 100, 100; 4 of 4 | 100, 77; 3 of 3 | 95, 97; 7 of 8 | 52, 70; 5 of 8 | 100, 100; 7 of 7 |
+| **Ours**, with Prysm's node | 100, 100; 8 of 8 | 100, 80; 3 of 3 | 96, 90; 4 of 4 | 62, 74; 4 of 6 | 100, 100; 7 of 7 |
+| Nimbus | 100, 100; 3 of 3 | 100, 87; 8 of 8 | 98, 100; 6 of 6 | 100, 100; 5 of 5 | 100, 100; 4 of 4 |
+| Lodestar | 100, 100; 5 of 5 | 88, 43; 5 of 6 | 95, 87; 5 of 5 | 100, 100; 4 of 4 | 100, 94; 4 of 4 |
+| Lighthouse, with Grandine's node | 100, 100; 4 of 4 | 100, 71; 4 of 5 | 99, 94; 3 of 3 | 100, 100; 7 of 7 | 100, 100; 7 of 7 |
+
+Votes count if their target is right. Only ours were killed or lost their nodes.
+The program was improved twice on the way, in its log and in how it shares out the time of a slot. Since
+then, only the calculation of the sync committee's period has moved, and has a test now.
+
+Votes for the right head were fewer in the later epochs. In epoch 7, the first program had 81
+percent of those, and the others at least 97. In the five slots that it missed, its node got the
+block's blobs after three to thirteen seconds, so it voted for the block before, as it should.
+
+- **Killed:** `kill -9` hit the three 60 times at random moments, and each started again at once.
+  60 times, a second program on a folder in use was refused.
+- **Killed right after a block**, 14 times, and started again in the same slot. Ten times it sent
+  a block for that slot again, always the very same one, as the journals show. Four times,
+  Prysm's node had no second one to give.
+- **Without a node:** for two and a half minutes, Teku's node was stopped and Prysm's hung. Their
+  validators waited, said so, and went on by themselves. The first program had two nodes. When one
+  stopped, it went on with the other.
+- **After that,** three blocks of ours aren't in the chain. Two were made by nodes that had only just
+  come back, and called themselves ready while they were on a side that the network dropped. The
+  third one came too late, since Teku's node took too long.
+- **Overloaded:** one block was lost since Teku's node took almost five seconds to make it, and
+  as long to take it.
+- **Doppelgangers:** a fourth program got the keys that Nimbus was using. It saw that in time,
+  stopped, and had signed nothing.
+- **Payloads** came from geth, and for the first program also from eth-rattle.
+
+Nothing slashable was heard on the network by a [script](../../tools/check_validators.py) that knows
+nothing of the journals, which had no contradiction either. No validator was slashed, and the chain
+became final again after the outage. [NETWORKS.md](../../docs/NETWORKS.md#validators) says how to
+repeat this.
+
+Not tried in a network: signing through the nodes of Nimbus, Lodestar and Grandine, runs of more than
+a few hours, a move to another sync committee, and doppelganger protection that ends with
+signing, since nobody else has the keys. The last two have only small tests.
+
+## What was learned from whom
+
+The code is written anew. These clients were read first:
+
+| Client | What it taught |
+|---|---|
+| [Lighthouse](https://github.com/sigp/lighthouse) `57c2abc` | Asking for the duties of one validator in each slot, to see whether the chain has changed. Voting at the first head of the slot. One vote for all committees since Electra. Wanting a flag for a new data folder. Trying syncing nodes last instead of never. That a signed block is sent again, and never made again. That the last slot of a period belongs to the next sync committee. The names of most options, and the layout of the folders. |
+| [Prysm](https://github.com/OffchainLabs/prysm) `b469a26` | Telling the nodes in each slot who gets the fees. That files have to be synced, and that an empty file must not count as no history. |
+| [Teku](https://github.com/Consensys/teku) `eb69e9a` | Checking a vote before slashing protection notes it. Writing to a new file, syncing it and its folder, and only then giving it its name. That a node can keep a stream open and say nothing. |
+| [Nimbus](https://github.com/status-im/nimbus-eth2) `51b25eb` | Noting all votes of a slot at once. Not signing heads that the node hasn't checked. That an empty list of validators asks for all of them. |
+| [Lodestar](https://github.com/ChainSafe/lodestar) `02a513b` | Storing before signing. Telling the nodes of the committees again in each epoch, in case they have started anew. Refusing a block whose fees go elsewhere. That a missing answer about a validator doesn't mean that it was silent. |
+
+## What is missing
+
+- **Builders.** Blocks always have the payload of the node's own execution client.
+- **Forks.** It signs nothing before Electra, and ends at Gloas, whose rules differ.
+- **Remote signers, and an API to manage keys** while it runs.
+- **HTTPS** to the nodes. Use it on one machine or in a network that you trust.
+- One fee recipient for all validators, and one graffiti.
+- Messages go to the first node that takes them, and not to all.
+- Slashing protection knows only the newest messages, so it can refuse one that would be safe. It never
+  lets one through that isn't.
+- Secrets aren't wiped from memory.

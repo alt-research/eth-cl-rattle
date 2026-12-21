@@ -1,0 +1,625 @@
+use crate::answers::*;
+use crate::bodies;
+use crate::checks::*;
+use crate::clock::{Clock, Moment};
+use crate::doppelganger::{Lookout, Verdict};
+use crate::duties::{Duties, Vote};
+use crate::events::{Events, NewHead};
+use crate::health::{Health, health, order};
+use crate::journal::{Broken, next, note, read, start};
+use crate::signing::{Chain, Promise, Saying, is_aggregator, is_sync_aggregator};
+use slashing_protection::Protection;
+use types::network::*;
+use types::{Attestation, AttestationData, BeaconBlock, Checkpoint, Fork, Spec, Ssz, encode};
+
+const NETWORK: [u8; 32] = [7; 32];
+
+fn vote(key: u8, source: u64, target: u64) -> Promise {
+    Promise {
+        pubkey: [key; 48],
+        saying: Saying::Vote { source, target },
+        signing_root: [target as u8; 32],
+    }
+}
+
+fn block(key: u8, slot: u64) -> Promise {
+    Promise {
+        pubkey: [key; 48],
+        saying: Saying::Block { slot },
+        signing_root: [slot as u8; 32],
+    }
+}
+
+/// Some frames as they are signed one after another, with the journal after each.
+fn journals() -> (Vec<Vec<Promise>>, Vec<Vec<u8>>) {
+    let mut protection = Protection::new(NETWORK);
+    note(&mut protection, &vote(9, 1, 2)).unwrap();
+    let frames = vec![
+        vec![vote(1, 3, 4), vote(2, 3, 4), block(3, 130)],
+        vec![block(1, 131)],
+        vec![],
+        vec![vote(1, 4, 5), vote(2, 4, 5), vote(3, 4, 5)],
+    ];
+    let mut bytes = start(&NETWORK, &protection);
+    let mut journals = vec![bytes.clone()];
+    for (i, frame) in frames.iter().enumerate() {
+        bytes.extend(next(&NETWORK, i as u64 + 1, frame));
+        journals.push(bytes.clone());
+    }
+    (frames, journals)
+}
+
+/// What is known after so many frames.
+fn after(frames: &[Vec<Promise>]) -> String {
+    let mut protection = Protection::new(NETWORK);
+    note(&mut protection, &vote(9, 1, 2)).unwrap();
+    for promise in frames.iter().flatten() {
+        note(&mut protection, promise).unwrap();
+    }
+    protection.export()
+}
+
+#[test]
+fn a_journal_that_is_cut_anywhere() {
+    let (frames, journals) = journals();
+    let whole = journals.last().unwrap();
+    for end in 0..=whole.len() {
+        let result = read(&whole[..end]);
+        // The last journal that was written to its end.
+        let Some(done) = journals.iter().rposition(|journal| journal.len() <= end) else {
+            assert_eq!(result.err(), Some(Broken::Start));
+            continue;
+        };
+        let (network, recovered) = result.unwrap();
+        assert_eq!(network, NETWORK);
+        assert_eq!(recovered.protection.export(), after(&frames[..done]));
+        assert_eq!(recovered.was_cut, end != journals[done].len());
+    }
+}
+
+#[test]
+fn a_last_frame_with_lost_parts() {
+    let (frames, journals) = journals();
+    let whole = journals.last().unwrap();
+    let before = journals[journals.len() - 2].len();
+    // The disk has the new length, but not all that was written.
+    for from in before..whole.len() {
+        for to in [from + 1, from + 40, whole.len()] {
+            let mut lost = whole.clone();
+            lost[from..to.min(whole.len())].fill(0);
+            if lost == *whole {
+                continue;
+            }
+            let (_, recovered) = read(&lost).unwrap();
+            assert!(recovered.was_cut);
+            assert_eq!(recovered.protection.export(), after(&frames[..3]));
+        }
+    }
+}
+
+#[test]
+fn a_journal_that_lost_something_older() {
+    let (_, journals) = journals();
+    let whole = journals.last().unwrap();
+    let last = journals[journals.len() - 2].len();
+    for i in 0..last {
+        let mut broken = whole.clone();
+        broken[i] ^= 1;
+        assert!(read(&broken).is_err(), "byte {i}");
+    }
+    // A frame is missing as a whole.
+    let mut missing = journals[1].clone();
+    missing.extend_from_slice(&whole[journals[2].len()..]);
+    assert_eq!(read(&missing).err(), Some(Broken::Frame(2)));
+    // A journal goes on after one that contradicts what was signed.
+    let mut other = whole.clone();
+    other.extend(next(&NETWORK, 5, &[block(1, 131), block(1, 100)]));
+    assert_eq!(read(&other).err(), Some(Broken::Contradiction));
+    assert_eq!(read(b"").err(), Some(Broken::Start));
+}
+
+#[test]
+fn slots() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let clock = Clock::new(&s, 1_606_824_023);
+    assert_eq!(clock.slot_at(0), None);
+    assert_eq!(clock.slot_at(1_606_824_022_999), None);
+    assert_eq!(clock.slot_at(1_606_824_023_000), Some(0));
+    assert_eq!(clock.slot_at(1_606_824_034_999), Some(0));
+    assert_eq!(clock.slot_at(1_606_824_035_000), Some(1));
+    // Slot 13,164,544 is the first one of Fulu.
+    let start = clock.start_of(13_164_544);
+    assert_eq!(start, 1_764_798_551_000);
+    assert_eq!(clock.epoch_of(13_164_544), 411_392);
+    for (moment, after) in [
+        (Moment::Vote, 3999),
+        (Moment::SyncMessage, 3999),
+        (Moment::Aggregate, 8000),
+        (Moment::Contribution, 8000),
+    ] {
+        assert_eq!(clock.due(&s, 13_164_544, moment), start + after);
+    }
+    let gloas = clock.first_slot(505_600);
+    assert_eq!(
+        clock.due(&s, gloas, Moment::Vote),
+        clock.start_of(gloas) + 3000
+    );
+}
+
+fn chain() -> Chain {
+    let mut spec = Spec::mainnet(Fork::Phase0);
+    spec.epochs[Fork::Electra.index()] = 10;
+    spec.epochs[Fork::Fulu.index()] = 20;
+    spec.epochs[Fork::Gloas.index()] = u64::MAX;
+    Chain {
+        spec,
+        genesis_validators_root: NETWORK,
+    }
+}
+
+fn data(slot: u64, source: u64, target: u64) -> AttestationData {
+    AttestationData {
+        slot,
+        index: 0,
+        beacon_block_root: [1; 32],
+        source: Checkpoint {
+            epoch: source,
+            root: [2; 32],
+        },
+        target: Checkpoint {
+            epoch: target,
+            root: [3; 32],
+        },
+    }
+}
+
+#[test]
+fn domains() {
+    let chain = chain();
+    let root = |object_root: [u8; 32], purpose: u8, version: u8| {
+        let s = &chain.spec;
+        let domain =
+            transition::signing::domain(s, [purpose, 0, 0, 0], [version, 0, 0, 0], NETWORK);
+        hashes::sha256_pair(&object_root, &domain)
+    };
+    let electra = 15 * 32 + 3;
+    let fulu = 20 * 32;
+    let s = chain.spec_at(electra);
+    assert_eq!(s.fork, Fork::Electra);
+    assert_eq!(chain.spec_at(fulu).fork, Fork::Fulu);
+
+    let promise = chain.vote(&[4; 48], &data(electra, 14, 15));
+    let object = data(electra, 14, 15).root(&s);
+    assert_eq!(promise.signing_root, root(object, 1, 5));
+    assert_eq!(
+        promise.saying,
+        Saying::Vote {
+            source: 14,
+            target: 15
+        }
+    );
+    let mut new = BeaconBlock::zero(&s);
+    new.slot = electra;
+    let promise = chain.block(&[4; 48], &new);
+    assert_eq!(promise.signing_root, root(new.root(&s), 0, 5));
+    assert_eq!(promise.saying, Saying::Block { slot: electra });
+
+    // The first slot of a fork uses its version, and the one before doesn't.
+    let slot = fulu.root(&s);
+    assert_eq!(*chain.selection(fulu).signing_root(), root(slot, 5, 6));
+    let slot = (fulu - 1).root(&s);
+    assert_eq!(*chain.selection(fulu - 1).signing_root(), root(slot, 5, 5));
+    let epoch = 15u64.root(&s);
+    assert_eq!(*chain.randao(electra).signing_root(), root(epoch, 2, 5));
+    assert_eq!(
+        *chain.sync_message(electra, &[9; 32]).signing_root(),
+        root([9; 32], 7, 5)
+    );
+    let selection = SyncAggregatorSelectionData {
+        slot: electra,
+        subcommittee_index: 3,
+    };
+    assert_eq!(
+        *chain.sync_selection(electra, 3).signing_root(),
+        root(selection.root(&s), 8, 5)
+    );
+    let mut aggregate = AggregateAndProof::zero(&s);
+    aggregate.aggregate.data.slot = electra;
+    assert_eq!(
+        *chain.aggregate(&aggregate).signing_root(),
+        root(aggregate.root(&s), 6, 5)
+    );
+    let mut contribution = ContributionAndProof::zero(&s);
+    contribution.contribution.slot = electra;
+    assert_eq!(
+        *chain.contribution(&contribution).signing_root(),
+        root(contribution.root(&s), 9, 5)
+    );
+}
+
+#[test]
+fn aggregators() {
+    let s = Spec::mainnet(Fork::Fulu);
+    // About 16 of a committee of 512, and all of a small one.
+    let mut count = 0;
+    let mut sync = 0;
+    for i in 0..5120u64 {
+        let mut proof = [0; 96];
+        proof[..8].copy_from_slice(&i.to_le_bytes());
+        count += is_aggregator(512, &proof) as u32;
+        sync += is_sync_aggregator(&s, &proof) as u32;
+        assert!(is_aggregator(31, &proof));
+    }
+    assert!((120..200).contains(&count), "{count}");
+    assert!((560..720).contains(&sync), "{sync}");
+}
+
+#[test]
+fn votes_that_nobody_should_sign() {
+    assert_eq!(check_vote(&data(100, 2, 3), 100, 3), Ok(()));
+    assert_eq!(check_vote(&data(5, 0, 0), 5, 0), Ok(()));
+    let mut with_index = data(100, 2, 3);
+    with_index.index = 1;
+    for (bad, slot, epoch) in [
+        (data(101, 2, 3), 100, 3),
+        (data(100, 2, 4), 100, 3),
+        (data(100, 2, u64::MAX), 100, 3),
+        (data(100, 3, 3), 100, 3),
+        (data(100, 4, 3), 100, 3),
+        (data(5, 1, 0), 5, 0),
+        (with_index, 100, 3),
+    ] {
+        assert!(check_vote(&bad, slot, epoch).is_err());
+    }
+}
+
+#[test]
+fn blocks() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let duty = BlockDuty {
+        pubkey: [1; 48],
+        validator_index: 6,
+        slot: 77,
+    };
+    let mut block = BeaconBlock::zero(&s);
+    block.slot = 77;
+    block.proposer_index = 6;
+    block.body.randao_reveal = [8; 96];
+    block.body.execution_payload.fee_recipient = [5; 20];
+    assert_eq!(check_block(&s, &block, &duty, &[8; 96], &[5; 20]), Ok(()));
+    assert!(check_block(&s, &block, &duty, &[8; 96], &[4; 20]).is_err());
+    assert!(check_block(&s, &block, &duty, &[9; 96], &[5; 20]).is_err());
+    for other in [
+        BlockDuty { slot: 78, ..duty },
+        BlockDuty {
+            validator_index: 7,
+            ..duty
+        },
+    ] {
+        assert!(check_block(&s, &block, &other, &[8; 96], &[5; 20]).is_err());
+    }
+
+    let block_bytes = encode(&s, &block);
+    let (proofs, blobs) = ([1u8; 96], [2u8; 300]);
+    let mut bytes = Vec::new();
+    let second = 12 + block_bytes.len();
+    for place in [12, second, second + proofs.len()] {
+        bytes.extend_from_slice(&(place as u32).to_le_bytes());
+    }
+    bytes.extend_from_slice(&block_bytes);
+    bytes.extend_from_slice(&proofs);
+    bytes.extend_from_slice(&blobs);
+    let contents = Contents::read(&s, &bytes).unwrap();
+    assert!(contents.block == block);
+    let signed = contents.signed(&[3; 96]);
+    let place = |i: usize| u32::from_le_bytes(signed[i * 4..i * 4 + 4].try_into().unwrap());
+    assert_eq!(place(0), 12);
+    let read = types::SignedBeaconBlock::read(&s, &signed[12..place(1) as usize]).unwrap();
+    assert!(read.message == block && read.signature == [3; 96]);
+    assert_eq!(signed[place(1) as usize..place(2) as usize], proofs);
+    assert_eq!(signed[place(2) as usize..], blobs);
+    // Any cut in the block or the places is noticed.
+    for end in 0..second {
+        assert!(Contents::read(&s, &bytes[..end]).is_err());
+    }
+}
+
+#[test]
+fn aggregates_and_contributions() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let text = r#"{"version":"fulu","data":{"aggregation_bits":"0x0b","committee_bits":"0x0400000000000000",
+        "data":{"slot":"100","index":"0","beacon_block_root":"0x0101010101010101010101010101010101010101010101010101010101010101",
+        "source":{"epoch":"2","root":"0x0202020202020202020202020202020202020202020202020202020202020202"},
+        "target":{"epoch":"3","root":"0x0303030303030303030303030303030303030303030303030303030303030303"}},
+        "signature":"SIGNATURE"}}"#;
+    let text = text.replace("SIGNATURE", &("0x".to_string() + &"09".repeat(96)));
+    let aggregate = read_aggregate(&s, text.as_bytes()).unwrap();
+    assert_eq!(check_aggregate(&aggregate, &data(100, 2, 3), 2), Ok(()));
+    assert!(check_aggregate(&aggregate, &data(100, 2, 3), 1).is_err());
+    assert!(check_aggregate(&aggregate, &data(101, 2, 3), 2).is_err());
+    // It is written as it was read.
+    let signed = SignedAggregateAndProof {
+        message: AggregateAndProof {
+            aggregator_index: 5,
+            aggregate,
+            selection_proof: [1; 96],
+        },
+        signature: [2; 96],
+    };
+    let body = String::from_utf8(bodies::aggregates(&s, vec![signed])).unwrap();
+    assert!(
+        body.starts_with(
+            "[{\"message\":{\"aggregator_index\":\"5\",\"aggregate\":{\"aggregation_bits\":\"0x0b\""
+        ),
+        "{body}"
+    );
+    assert!(body.contains("\"committee_bits\":\"0x0400000000000000\""));
+    let empty = Attestation::zero(&s);
+    assert!(check_aggregate(&empty, &empty.data, 0).is_err());
+
+    let mut contribution = SyncCommitteeContribution::zero(&s);
+    contribution.slot = 9;
+    contribution.subcommittee_index = 2;
+    assert!(check_contribution(&contribution, 9, 2, &[0; 32]).is_err());
+    contribution.aggregation_bits.set(3, true);
+    assert_eq!(check_contribution(&contribution, 9, 2, &[0; 32]), Ok(()));
+    assert!(check_contribution(&contribution, 9, 1, &[0; 32]).is_err());
+    assert!(check_contribution(&contribution, 8, 2, &[0; 32]).is_err());
+    assert!(check_contribution(&contribution, 9, 2, &[1; 32]).is_err());
+}
+
+#[test]
+fn answers() {
+    let key = "0x".to_string() + &"01".repeat(48);
+    let root = "0x".to_string() + &"02".repeat(32);
+    let text = format!(
+        r#"{{"dependent_root":"{root}","execution_optimistic":false,"data":[{{"pubkey":"{key}",
+        "validator_index":"1","committee_index":"2","committee_length":"3","committees_at_slot":"4",
+        "validator_committee_index":"5","slot":"6"}}]}}"#
+    );
+    let (dependent, duties) = read_vote_duties(text.as_bytes()).unwrap();
+    assert_eq!(dependent, [2; 32]);
+    assert_eq!(
+        duties,
+        [VoteDuty {
+            pubkey: [1; 48],
+            validator_index: 1,
+            slot: 6,
+            committee_index: 2,
+            committee_length: 3,
+            committees_at_slot: 4,
+        }]
+    );
+    // One entry that can't be read makes the answer useless, and doesn't just go missing.
+    let broken = text.replace("\"6\"", "\"x\"");
+    assert_eq!(read_vote_duties(broken.as_bytes()), None);
+    let (_, blocks) = read_block_duties(text.as_bytes()).unwrap();
+    assert_eq!(blocks[0].slot, 6);
+    let text = format!(
+        r#"{{"data":[{{"pubkey":"{key}","validator_index":"1","validator_sync_committee_indices":["7",300]}}]}}"#
+    );
+    assert_eq!(
+        read_sync_duties(text.as_bytes()).unwrap()[0].positions,
+        [7, 300]
+    );
+    let text = format!(
+        r#"{{"data":[{{"index":"1","balance":"1","status":"active_ongoing","validator":{{"pubkey":"{key}"}}}}]}}"#
+    );
+    let known = &read_validators(text.as_bytes()).unwrap()[0];
+    assert_eq!((known.index, known.status.as_str()), (1, "active_ongoing"));
+    let text =
+        format!(r#"{{"execution_optimistic":true,"finalized":false,"data":{{"root":"{root}"}}}}"#);
+    assert!(read_head(text.as_bytes()).unwrap().is_optimistic);
+    // If a node doesn't say whether its head was checked, it doesn't count as checked.
+    assert_eq!(
+        read_head(format!(r#"{{"data":{{"root":"{root}"}}}}"#).as_bytes()),
+        None
+    );
+    assert_eq!(
+        read_error(b"{\"code\":400,\"message\":\"no\\n\\u001b[1m\"}"),
+        "no[1m"
+    );
+    assert_eq!(read_error(b"<html>\n"), "<html>");
+
+    let text = br#"{"data":{"PRESET_BASE":"minimal","SECONDS_PER_SLOT":"6","SLOT_DURATION_MS":"6000","ELECTRA_FORK_EPOCH":"0","FULU_FORK_EPOCH":"3","SLOTS_PER_EPOCH":"8"}}"#;
+    let spec = read_spec(text).unwrap();
+    assert_eq!((spec.slots_per_epoch, spec.sync_committee_size), (8, 32));
+    assert_eq!(spec.fork_at(2), Fork::Electra);
+    assert_eq!(spec.fork_at(1 << 60), Fork::Fulu);
+}
+
+#[test]
+fn requests() {
+    assert_eq!(bodies::who(&[]), b"{\"ids\":[]}");
+    assert_eq!(bodies::indices(&[1, 22]), b"[\"1\",\"22\"]");
+    let duty = SyncDuty {
+        pubkey: [1; 48],
+        validator_index: 5,
+        positions: vec![1, 2],
+    };
+    assert_eq!(
+        bodies::sync_subscriptions(&[duty], 9),
+        br#"[{"validator_index":"5","sync_committee_indices":["1","2"],"until_epoch":"9"}]"#
+    );
+    for body in [
+        bodies::subscriptions(&[(vote_duty(3, 1), true)]),
+        bodies::preparations(&[1, 2], &[3; 20]),
+    ] {
+        assert!(json::parse(&body).is_ok());
+    }
+    let path = bodies::new_block(4, &[1; 96], &[2; 32]);
+    assert!(path.starts_with("/eth/v3/validator/blocks/4?randao_reveal=0x0101"));
+    assert!(!path.contains(' '));
+}
+
+fn vote_duty(slot: u64, index: u64) -> VoteDuty {
+    VoteDuty {
+        pubkey: [1; 48],
+        validator_index: index,
+        slot,
+        committee_index: 0,
+        committee_length: 4,
+        committees_at_slot: 1,
+    }
+}
+
+#[test]
+fn duties_that_change() {
+    let mut duties = Duties::new();
+    assert!(duties.needs_votes(5, 2, None));
+    let vote = |slot| Vote {
+        duty: vote_duty(slot, 1),
+        aggregates: None,
+    };
+    duties.set_votes(5, [1; 32], 2, vec![vote(160)]);
+    duties.set_votes(6, [2; 32], 2, vec![vote(195)]);
+    assert!(!duties.needs_votes(5, 2, Some(&[1; 32])));
+    assert!(duties.needs_votes(5, 3, None));
+    assert!(duties.needs_votes(5, 2, Some(&[9; 32])));
+    let mut head = NewHead {
+        slot: 170,
+        root: [0; 32],
+        this_epoch: [1; 32],
+        next_epoch: [2; 32],
+        is_optimistic: false,
+    };
+    assert!(!duties.take_head(&head, 5));
+    head.next_epoch = [0; 32];
+    assert!(!duties.take_head(&head, 5));
+    head.next_epoch = [3; 32];
+    assert!(duties.take_head(&head, 5));
+    assert!(!duties.needs_votes(5, 2, None) && duties.needs_votes(6, 2, None));
+    // The old ones stay until there are new ones.
+    assert_eq!(duties.votes_at(195).len(), 1);
+    duties.set_votes(6, [3; 32], 2, vec![vote(196)]);
+    assert!(duties.votes_at(195).is_empty() && duties.votes_at(196).len() == 1);
+    assert_eq!(duties.subscriptions(6, 196).len(), 1);
+    assert_eq!(duties.subscriptions(6, 197).len(), 0);
+    duties.forget_before(6, 0);
+    assert!(duties.votes_at(160).is_empty());
+}
+
+#[test]
+fn sync_committees_that_change() {
+    let chain = chain();
+    // A period has 256 epochs of 32 slots.
+    for (slot, period) in [
+        (0, 0),
+        (8190, 0),
+        (8191, 1),
+        (8192, 1),
+        (16_382, 1),
+        (16_383, 2),
+    ] {
+        assert_eq!(chain.sync_period(slot), period, "slot {slot}");
+    }
+    let member = |key| SyncDuty {
+        pubkey: [key; 48],
+        validator_index: key as u64,
+        positions: vec![3],
+    };
+    let mut duties = Duties::new();
+    assert!(duties.needs_period(0, 2));
+    duties.set_period(0, 2, vec![member(1)]);
+    duties.set_period(1, 2, vec![member(2)]);
+    assert!(!duties.needs_period(1, 2) && duties.needs_period(1, 3));
+    let signer = |duties: &Duties, slot| {
+        let duties = duties.sync_duties(chain.sync_period(slot));
+        duties
+            .iter()
+            .map(|duty| duty.validator_index)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(signer(&duties, 8190), [1]);
+    assert_eq!(signer(&duties, 8191), [2]);
+    duties.forget_before(0, 1);
+    assert!(signer(&duties, 8190).is_empty());
+    assert_eq!(signer(&duties, 8192), [2]);
+}
+
+#[test]
+fn events() {
+    let root = |byte: &str| "0x".to_string() + &byte.repeat(32);
+    let text = format!(
+        ": hello\n\nevent: head\r\ndata: {{\"slot\":\"10\",\"block\":\"{}\",\"state\":\"0x\",\"epoch_transition\":false,\
+         \"previous_duty_dependent_root\":\"{}\",\"current_duty_dependent_root\":\"{}\",\"execution_optimistic\":false}}\r\n\r\n\
+         event: block\ndata: {{}}\n\n",
+        root("0a"),
+        root("0b"),
+        root("0c")
+    );
+    let expected = NewHead {
+        slot: 10,
+        root: [10; 32],
+        this_epoch: [11; 32],
+        next_epoch: [12; 32],
+        is_optimistic: false,
+    };
+    for size in 1..text.len() {
+        let mut events = Events::new();
+        let mut found = Vec::new();
+        for piece in text.as_bytes().chunks(size) {
+            found.extend(events.take(piece));
+        }
+        assert_eq!(found, [expected]);
+    }
+}
+
+#[test]
+fn lookout() {
+    let answer = |a, b| [(1, a), (2, b)];
+    let mut free = Lookout::new(None);
+    free.take(5, 5, &[1], &[(1, true)]);
+    assert!(free.may_sign());
+
+    let start = || Lookout::new(Some(10));
+    let mut lookout = start();
+    assert_eq!(lookout.verdict(), Verdict::Wait(12));
+    // Our own votes from before the restart don't count.
+    lookout.take(10, 10, &[1, 2], &answer(true, true));
+    lookout.take(11, 11, &[1, 2], &answer(false, false));
+    lookout.take(11, 10, &[1, 2], &answer(true, false));
+    assert!(!lookout.may_sign());
+    // Nothing counts as silence but a whole answer.
+    lookout.take(12, 11, &[1, 2], &[(1, false)]);
+    lookout.take(12, 11, &[], &[]);
+    assert!(!lookout.may_sign());
+    lookout.take(12, 11, &[1, 2], &answer(false, false));
+    assert!(lookout.may_sign());
+
+    let mut lookout = start();
+    lookout.take(12, 12, &[1, 2], &answer(false, true));
+    lookout.take(12, 11, &[1, 2], &answer(false, false));
+    assert_eq!(lookout.verdict(), Verdict::Seen(2));
+}
+
+#[test]
+fn nodes() {
+    let ready = Syncing {
+        head_slot: 100,
+        sync_distance: 1,
+        is_syncing: false,
+        is_optimistic: false,
+        is_execution_offline: false,
+    };
+    assert_eq!(health(&ready), Health::Ready);
+    let late = Syncing {
+        is_optimistic: true,
+        ..ready
+    };
+    assert_eq!(health(&late), Health::Late);
+    let syncing = Syncing {
+        sync_distance: 9,
+        is_syncing: true,
+        ..ready
+    };
+    assert_eq!(health(&syncing), Health::Syncing);
+    let nodes = [
+        Health::Gone,
+        Health::Ready,
+        Health::Syncing,
+        Health::Late,
+        Health::Ready,
+    ];
+    assert_eq!(order(&nodes), [1, 4, 3, 2, 0]);
+}

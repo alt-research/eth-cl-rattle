@@ -1,0 +1,75 @@
+// The program's root in the builds with proofs, where `main.rs` can't say this: none of
+// its functions panics.
+
+#![dialect(Rust)]
+#![never_panics]
+#![targets("x86_64-linux")]
+
+mod aggregating;
+mod board;
+mod commands;
+mod connection;
+mod keeper;
+mod keys;
+mod listening;
+mod nodes;
+mod planning;
+mod proposing;
+mod running;
+mod sync_committee;
+mod voting;
+
+/// The time. `main.rs` has a stand-in for Cargo's builds, whose library has
+/// neither `try_elapsed` nor `try_sleep`.
+mod clock {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    pub fn pause(ms: u64) {
+        let _ = std::thread::try_sleep(Duration::from_millis(ms));
+    }
+
+    /// Milliseconds since 1970, or zero if Linux doesn't say. `elapsed` would panic then.
+    pub fn now() -> u64 {
+        match UNIX_EPOCH.try_elapsed() {
+            Ok(time) => time.as_millis() as u64,
+            Err(_) => 0,
+        }
+    }
+}
+
+/// Runs one closure on a new thread and one on this thread, and waits for both. `main.rs`
+/// has a stand-in for Cargo's builds.
+mod threads {
+    pub use std::lang::rust::native::thread::join as both;
+}
+
+/// The library's own lock, whose contract says that it never panics.
+mod locks {
+    pub use std::lang::rust::native::sync::Mutex;
+}
+
+/// `main.rs` has a stand-in for Cargo's builds.
+mod disk {
+    use std::fs::File;
+    use std::io;
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::linux;
+
+    /// Waits until all of a file, or the names in a folder, are on the disk.
+    #[unconfined]
+    pub fn sync(file: &File) -> io::Result<()> {
+        // Linux gives the number of an error below zero.
+        let answer = linux::fsync(file.as_fd().as_raw_fd().cast_unsigned());
+        if answer < 0 {
+            Err(io::Error::from_raw_os_error(answer.wrapping_neg() as i32))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    commands::main()
+}

@@ -140,20 +140,20 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 134 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 140 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
-starts a loop one too far. Each crate has some, and so has `beacon`. The build has to refuse
+starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Three more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 134 | 134 | 0 |
+| Faults | 140 | 140 | 0 |
 | Harmless | 3 | 0 | 3 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 137 changes: 134 refused, 3 accepted, 0 not as expected
+# 143 changes: 140 refused, 3 accepted, 0 not as expected
 ```
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -503,6 +503,19 @@ which the package needs rights over the machine.
 
 `beacon` uses the database, the requests and the Beacon API, as [above](#as-a-node-of-a-network).
 No program in `bin/` uses the keystore yet. Each has a README with the commands and the details.
+
+## Validators
+
+For seven epochs, `bin/validator` stood in for the validator clients of Lighthouse, Teku and
+Prysm in a private network of six clients, with 384 of the 768 validators. In a quiet epoch, all
+their votes, sync messages and blocks came into the chain. It was killed 74 times with
+`kill -9`, and lost its nodes for a while. Nothing slashable was signed.
+[Its README](../bin/validator/README.md#what-is-tested) has the numbers, and what went wrong.
+
+## The parts of a node
+
+`beacon follow` uses the database, as [above](#following-a-chain). `bin/validator`
+uses the keystores and the JSON. No program uses the server of the Beacon API or `reqresp` yet. Each has a README with the commands and the details.
 
 - **[`crates/store`](../crates/store/README.md), the database.** Its tests have a disk that
   loses power before, during and after each step, and loses, zeroes or cuts what wasn't

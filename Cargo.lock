@@ -533,6 +533,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "validator"
+version = "0.1.0"
+dependencies = [
+ "bls",
+ "config",
+ "http",
+ "json",
+ "keystore",
+ "slashing_protection",
+ "table",
+ "types",
+ "validator_core",
+]
+
+[[package]]
+name = "validator_core"
+version = "0.1.0"
+dependencies = [
+ "beacon_api",
+ "config",
+ "hashes",
+ "json",
+ "slashing_protection",
+ "transition",
+ "types",
+]
+
+[[package]]
 name = "x25519"
 version = "0.1.0"
 source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"

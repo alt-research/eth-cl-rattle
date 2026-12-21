@@ -30,13 +30,15 @@ fn raw_sub(a: &[u64; 4], b: &[u64; 4]) -> ([u64; 4], bool) {
     ([d0, d1, d2, d3], c)
 }
 
+/// One of two numbers, with a mask as in `fp.rs`.
 #[inline(always)]
 fn pick(first: bool, a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    let mask = 0u64.wrapping_sub(first as u64);
     [
-        if first { a[0] } else { b[0] },
-        if first { a[1] } else { b[1] },
-        if first { a[2] } else { b[2] },
-        if first { a[3] } else { b[3] },
+        b[0] ^ mask & (a[0] ^ b[0]),
+        b[1] ^ mask & (a[1] ^ b[1]),
+        b[2] ^ mask & (a[2] ^ b[2]),
+        b[3] ^ mask & (a[3] ^ b[3]),
     ]
 }
 

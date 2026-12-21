@@ -274,6 +274,18 @@ FAULTS = [
         ("output.get(*sent..).unwrap_or(&[])", "&output[*sent..]")]),
     ("beacon", "server.rs", "an underflow", [
         ("now.saturating_sub(self.written)", "now - self.written")]),
+    ("bls", "signing.rs", "an underflow", [("for i in 0..16u32 {", "for i in 0..17u32 {")]),
+    ("validator_core", "clock.rs", "an overflow", [
+        ("self.slot_length.saturating_mul(parts) / PARTS", "self.slot_length * parts / PARTS")]),
+    ("validator_core", "journal.rs", "a slice of another length", [
+        ("out.copy_from_slice(&hash[..8]);", "out.copy_from_slice(&hash[..9]);")]),
+    ("validator_core", "checks.rs", "an overflow", [
+        ("bytes.get(start..start.checked_add(OFFSET)?)?", "bytes.get(start..start + OFFSET)?")]),
+    ("validator", "commands.rs", "a slice past the end", [
+        ("    match graffiti.get_mut(..text.len()) {\n        Some(start) => start.copy_from_slice(text.as_bytes()),\n        None => return Err(\"--graffiti has more than 32 bytes\".to_string()),\n    }\n",
+         "    graffiti[..text.len()].copy_from_slice(text.as_bytes());\n")]),
+    ("validator", "keeper.rs", "an overflow", [
+        ("self.length.saturating_add(bytes.len() as u64)", "self.length + bytes.len() as u64")]),
 ]
 
 HARMLESS = [
@@ -287,7 +299,7 @@ HARMLESS = [
 
 
 def folder_of(package):
-    return ("bin/" if package == "beacon" else "crates/") + package
+    return ("bin/" if package in ("beacon", "validator") else "crates/") + package
 
 
 def open_goals(package):
