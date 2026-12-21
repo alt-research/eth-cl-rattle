@@ -1,6 +1,7 @@
 // The commands of `beacon`.
 
-use crate::execution::{Engine, word};
+use crate::connection::LONG_MS;
+use crate::execution::{Engine, Trouble, word};
 use crate::files::{self, read_block, read_state};
 use crate::follow::follow;
 use crate::join::{Place, Shows, join};
@@ -449,7 +450,7 @@ fn blocks(options: &Options) -> Result<bool, String> {
         return Err("no blocks are given".to_string());
     }
     let mut engine = match engine_options(options)? {
-        Some((url, jwt)) => Some(Engine::connect(url, jwt)?),
+        Some((url, jwt)) => Some(Engine::connect(url, jwt, LONG_MS)?),
         None => None,
     };
     let (s, mut state) = read_state(&options.spec, first)?;
@@ -512,7 +513,7 @@ fn execute(
     s: &Spec,
     request: &NewPayloadRequest,
 ) -> Result<Result<Option<String>, String>, String> {
-    let Some(status) = engine.new_payload(s, request)? else {
+    let Some(status) = engine.new_payload(s, request).map_err(Trouble::reason)? else {
         return Ok(Ok(None));
     };
     match status.status {
@@ -520,7 +521,9 @@ fn execute(
         Status::Syncing | Status::Accepted => return Ok(Ok(Some(word(&status)))),
         Status::Invalid | Status::InvalidBlockHash => return Ok(Err(word(&status))),
     }
-    let head = engine.forkchoice(s, &request.execution_payload.block_hash, &[0; 32], &[0; 32])?;
+    let head = engine
+        .forkchoice(s, &request.execution_payload.block_hash, &[0; 32], &[0; 32])
+        .map_err(Trouble::reason)?;
     Ok(match head.status {
         Status::Valid => Ok(None),
         Status::Syncing | Status::Accepted => Ok(Some(word(&head))),

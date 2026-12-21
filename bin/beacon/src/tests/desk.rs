@@ -64,6 +64,11 @@ fn a_subnet_of_the_sync_committee_is_kept_until_its_epoch() {
 
 /// A node that starts from a genesis, whose block says nothing of the payload before it.
 fn with_new_chain(name: &str, look: impl FnOnce(&mut Node)) {
+    with_engine(name, None, look);
+}
+
+/// The same with an execution client.
+pub fn with_engine(name: &str, engine: Option<(&str, &str)>, look: impl FnOnce(&mut Node)) {
     let mut spec = Spec::minimal(Fork::Electra);
     for fork in FORKS {
         spec.epochs[fork.index()] = if fork <= Fork::Electra {
@@ -105,7 +110,7 @@ fn with_new_chain(name: &str, look: impl FnOnce(&mut Node)) {
         spec: &spec,
         folder: data.to_str().unwrap(),
         start: "",
-        engine: None,
+        engine,
         threads: 1,
     };
     let genesis = Genesis {

@@ -42,6 +42,7 @@ fn run(node: &mut Node, source: &mut Source) -> Result<bool, String> {
                     if node.store.find(&head.root).is_some() {
                         // All that the node has is here.
                         since = 0;
+                        node.finds_engine();
                         node.settle()?;
                         pause(PAUSE_MS);
                     } else {

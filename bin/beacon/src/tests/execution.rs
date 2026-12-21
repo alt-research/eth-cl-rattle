@@ -1,0 +1,187 @@
+// Tests with an execution client that comes and goes.
+
+use super::desk::with_engine;
+use crate::execution::{Engine, Trouble, Watcher};
+use crate::node::Payloads;
+use crate::queue::Queue;
+use fork_choice::{Execution, Verdict};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use types::{Fork, NewPayloadRequest, Spec, Ssz};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mood {
+    Well,
+    /// It answers, but with an error to all that matters.
+    Confused,
+    Silent,
+    /// It closes each connection.
+    Gone,
+}
+
+/// A made-up execution client on a port of its own.
+struct Client {
+    url: String,
+    secret: String,
+    mood: Arc<Mutex<Mood>>,
+    /// How often it was told a head, and answered.
+    heads: Arc<AtomicUsize>,
+}
+
+impl Client {
+    fn new(name: &str) -> Client {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let file = format!("engine-{name}-{}.hex", std::process::id());
+        let secret = std::env::temp_dir().join(file);
+        std::fs::write(&secret, "11".repeat(32)).unwrap();
+        let mood = Arc::new(Mutex::new(Mood::Well));
+        let heads = Arc::new(AtomicUsize::new(0));
+        let (shared, counter) = (Arc::clone(&mood), Arc::clone(&heads));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mood, heads) = (Arc::clone(&shared), Arc::clone(&counter));
+                std::thread::spawn(move || {
+                    let mut stream = stream.unwrap();
+                    let mut buffer = vec![0; 1 << 16];
+                    while let Ok(count) = stream.read(&mut buffer) {
+                        let now = *mood.lock().unwrap();
+                        if count == 0 || now == Mood::Gone {
+                            return;
+                        }
+                        if now == Mood::Silent {
+                            continue;
+                        }
+                        let asked = String::from_utf8_lossy(&buffer[..count]).into_owned();
+                        let status = "{\"status\":\"VALID\",\"latestValidHash\":null,\"validationError\":null}";
+                        let result = if asked.contains("exchangeCapabilities") {
+                            "\"result\":[\"engine_newPayloadV4\"]".to_string()
+                        } else if now == Mood::Confused {
+                            "\"error\":{\"code\":-32603,\"message\":\"I'm confused\"}".to_string()
+                        } else if asked.contains("forkchoiceUpdated") {
+                            heads.fetch_add(1, SeqCst);
+                            format!("\"result\":{{\"payloadStatus\":{status},\"payloadId\":null}}")
+                        } else {
+                            format!("\"result\":{status}")
+                        };
+                        let body = format!("{{\"jsonrpc\":\"2.0\",\"id\":1,{result}}}");
+                        let head =
+                            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                        let _ = stream.write_all(format!("{head}{body}").as_bytes());
+                    }
+                });
+            }
+        });
+        Client {
+            url,
+            secret: secret.to_str().unwrap().to_string(),
+            mood,
+            heads,
+        }
+    }
+
+    fn be(&self, mood: Mood) {
+        *self.mood.lock().unwrap() = mood;
+    }
+
+    fn connect(&self, wait_ms: u64) -> Engine {
+        Engine::connect(&self.url, &self.secret, wait_ms).unwrap()
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.secret);
+    }
+}
+
+#[test]
+fn a_client_that_is_away_is_no_flaw_of_the_payload() {
+    let client = Client::new("flaw");
+    let s = Spec::minimal(Fork::Electra);
+    let request = NewPayloadRequest::zero(&s);
+    let mut payloads = Payloads::new(Some(client.connect(300)));
+    assert!(payloads.new_payload(&s, &request) == Verdict::Valid);
+    assert!(!payloads.lacks_answer && !payloads.is_away());
+
+    // It is still there, so that other payloads can go on.
+    client.be(Mood::Confused);
+    payloads.new_payload(&s, &request);
+    assert!(payloads.lacks_answer && !payloads.is_away());
+    assert!(payloads.complaint.is_empty());
+
+    client.be(Mood::Gone);
+    payloads.new_payload(&s, &request);
+    assert!(payloads.lacks_answer && payloads.is_away());
+    assert!(!payloads.is_back() && payloads.is_away());
+
+    client.be(Mood::Well);
+    assert!(payloads.is_back() && !payloads.is_away());
+    // It only comes back once.
+    assert!(!payloads.is_back());
+    assert!(payloads.new_payload(&s, &request) == Verdict::Valid);
+    assert!(!payloads.lacks_answer);
+}
+
+#[test]
+fn a_silent_client_is_not_waited_for_twice() {
+    let client = Client::new("silent");
+    let mut engine = client.connect(400);
+    client.be(Mood::Silent);
+    let begin = Instant::now();
+    let s = Spec::minimal(Fork::Electra);
+    let answer = engine.forkchoice(&s, &[1; 32], &[0; 32], &[0; 32]);
+    assert!(matches!(answer, Err(Trouble::Away(_))));
+    let time = begin.elapsed();
+    assert!(time >= Duration::from_millis(400) && time < Duration::from_millis(780));
+}
+
+#[test]
+fn a_watcher_finds_the_client_and_stops_with_the_node() {
+    let client = Client::new("watcher");
+    let engine = client.connect(300);
+    let (lost, found) = (Queue::new(), Queue::new());
+    let watcher = Watcher::new(engine.twin(), lost.other_end(), found.other_end());
+    let thread = std::thread::spawn(move || watcher.run());
+    std::thread::sleep(Duration::from_millis(400));
+    // Nobody has asked yet.
+    assert!(found.take().is_empty());
+    client.be(Mood::Gone);
+    lost.put(());
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(found.take().is_empty());
+    client.be(Mood::Well);
+    let begin = Instant::now();
+    while found.take().is_empty() {
+        assert!(begin.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop((lost, found));
+    thread.join().unwrap();
+}
+
+#[test]
+fn the_head_is_told_again_when_the_client_is_back() {
+    let client = Client::new("head");
+    with_engine("head", Some((&client.url, &client.secret)), |node| {
+        node.store.entries[0].block_hash = [5; 32];
+        node.settle().unwrap();
+        let first = client.heads.load(SeqCst);
+        assert_eq!(first, 1);
+        client.be(Mood::Gone);
+        node.told = u64::MAX;
+        // The node goes on, and says the truth about it.
+        node.settle().unwrap();
+        assert!(node.is_engine_away());
+        node.settle().unwrap();
+        assert!(!node.finds_engine());
+        client.be(Mood::Well);
+        assert!(node.finds_engine());
+        node.settle().unwrap();
+        assert!(!node.is_engine_away());
+        assert_eq!(client.heads.load(SeqCst), first + 1);
+    });
+}

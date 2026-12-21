@@ -1,6 +1,6 @@
 // The node whose chain `follow` follows, through its Beacon API.
 
-use crate::connection::Connection;
+use crate::connection::{Connection, LONG_MS};
 use crate::files::{parse_block, parse_state};
 use follow::{Block, Genesis, Place, read_genesis, read_head};
 use http::{Address, get};
@@ -32,7 +32,7 @@ impl Source {
     /// What is at a path, or nothing if the node doesn't have it.
     fn get(&mut self, path: &str, format: &str) -> Result<Option<Vec<u8>>, String> {
         let request = get(&self.connection.address, path, format);
-        let (status, answer) = self.connection.ask(&request)?;
+        let (status, answer) = self.connection.ask(&request, LONG_MS)?;
         match status {
             200 => Ok(Some(answer)),
             404 => Ok(None),

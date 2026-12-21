@@ -1,5 +1,6 @@
 // The thread with the chain. It decides about everything that the network brings, puts the
-// blocks in order, and adds them. It may wait for the execution client.
+// blocks in order, and adds them. While the execution client is away, blocks wait, and all
+// else goes on.
 
 use crate::api::{Api, Told};
 use crate::clock::{milliseconds, pause, seconds};
@@ -37,6 +38,10 @@ const BATCH: usize = 32;
 
 /// How often the network is told what this node has, in milliseconds.
 const STATUS_TIME: u64 = 1000;
+
+/// When a block is tried again about which the execution client had no answer, in
+/// milliseconds.
+const RETRY_TIME: u64 = 2000;
 
 /// How many votes wait for the next slot.
 const MOST_VOTES: usize = 4096;
@@ -147,6 +152,9 @@ impl<'a> Chain<'a> {
             let now = milliseconds();
             self.node.tick();
             self.start_slot()?;
+            if self.node.finds_engine() {
+                self.node.settle()?;
+            }
             self.add_ready()?;
             self.ask(now);
             self.show();
@@ -616,9 +624,13 @@ impl<'a> Chain<'a> {
         while count < BATCH {
             let store = &self.node.store;
             let is_known = |root: &Root| store.find(root).is_some();
-            let Some(ready) = self.pool.take_ready(&is_known) else {
+            if self.node.is_engine_away() {
+                break;
+            }
+            let Some(ready) = self.pool.take_ready(&is_known, milliseconds()) else {
                 break;
             };
+            // One that goes back is tried again later, and the others go on.
             self.add(ready)?;
             count = count.saturating_add(1);
         }
@@ -629,14 +641,23 @@ impl<'a> Chain<'a> {
         Ok(())
     }
 
+    /// Adds a block, or refuses it. If the execution client has no answer, the block goes
+    /// back.
     fn add(&mut self, ready: Ready) -> Result<(), String> {
+        let added = self.node.try_to_add(&ready.block.signed);
+        if added == Ok(false) {
+            let later = milliseconds().saturating_add(RETRY_TIME);
+            self.pool.put_back(ready, later);
+            return Ok(());
+        }
         let Ready {
             block,
             from,
             columns,
+            ..
         } = ready;
         let Place { slot, root } = block.place;
-        let Err(reason) = self.node.add(&block.signed) else {
+        let Err(reason) = added else {
             let place = self.node.store.find(&root);
             let is_optimistic = place.is_some_and(|place| self.node.store.is_optimistic(place));
             self.publish(&beacon_api::Event::block(slot, &root, None, is_optimistic));

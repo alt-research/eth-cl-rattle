@@ -189,7 +189,7 @@ impl Desk {
     /// Gets the state for the next block ready, and has the execution client begin with its
     /// payload, if that block is one of ours.
     pub fn prepare(&mut self, node: &mut Node) {
-        if self.recipients.is_empty() || !node.has_engine() {
+        if self.recipients.is_empty() || !node.has_engine() || node.is_engine_away() {
             return;
         }
         let duration = node.settings.spec.slot_duration_ms;

@@ -330,6 +330,10 @@ FAULTS = [
         ("name.get((place / 8) as usize).copied().unwrap_or(0)", "name[place as usize]")]),
     ("beacon", "network/place.rs", "an overflow", [
         ("self.sequence.saturating_add(1)", "self.sequence + 1")]),
+    ("beacon", "execution.rs", "an overflow", [
+        ("milliseconds().saturating_add(wait)", "milliseconds() + wait")]),
+    ("beacon", "chain.rs", "an overflow", [
+        ("milliseconds().saturating_add(RETRY_TIME)", "milliseconds() + RETRY_TIME")]),
 ]
 
 HARMLESS = [

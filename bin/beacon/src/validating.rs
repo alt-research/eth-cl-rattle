@@ -300,6 +300,9 @@ impl Validating for Api<'_, '_> {
         if !self.node.has_engine() {
             return Err(failed("there is no execution client"));
         }
+        if self.node.is_engine_away() {
+            return Err(failed("the execution client is away"));
+        }
         self.node.tick();
         let now = self.node.store.current_slot();
         if slot < now || slot > now.saturating_add(1) {

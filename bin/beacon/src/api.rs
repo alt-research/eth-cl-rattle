@@ -235,8 +235,7 @@ impl beacon_api::Node for Api<'_, '_> {
             distance: store.current_slot().saturating_sub(head_slot),
             is_syncing: self.is_syncing,
             is_optimistic,
-            // While it is, the whole chain waits, and nothing is answered.
-            is_execution_offline: false,
+            is_execution_offline: self.node.is_engine_away(),
         }
     }
 

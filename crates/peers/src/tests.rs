@@ -330,7 +330,7 @@ impl World {
             loop {
                 let known = self.known.clone();
                 let is_known = |root: &Root| known.contains(root);
-                let Some(ready) = self.pool.take_ready(&is_known) else {
+                let Some(ready) = self.pool.take_ready(&is_known, self.now) else {
                     break;
                 };
                 assert!(self.known.contains(&ready.block.signed.message.parent_root));
@@ -424,7 +424,7 @@ fn gifts() {
     pool.take_column(&root(11, 0), 2, vec![2]);
     assert!(pool.take_block(None, 1, block(11, 0, root(10, 0)), vec![1, 2], 0));
     assert!(!pool.take_block(None, 1, block(11, 0, root(10, 0)), vec![1, 2], 0));
-    assert!(pool.take_ready(&known).is_none());
+    assert!(pool.take_ready(&known, 0).is_none());
     assert!(pool.needs_column(&root(11, 0), 1) && !pool.needs_column(&root(11, 0), 2));
     assert_eq!(pool.oldest(), Some((11, 1)));
     // Nobody is asked for a column that may still come by itself. After that, the node is
@@ -434,13 +434,33 @@ fn gifts() {
     assert_eq!(asks.len(), 1);
     assert!(matches!(asks[0].request, Request::ColumnsByRoot(_)));
     pool.take_column(&root(11, 0), 1, vec![1]);
-    let ready = pool.take_ready(&known).unwrap();
+    let ready = pool.take_ready(&known, 0).unwrap();
     assert!(ready.columns == [(2, vec![2]), (1, vec![1])]);
     // One node can't fill the pool.
     for slot in 100..200 {
         pool.take_block(None, 1, block(slot, 0, root(slot, 9)), Vec::new(), 0);
     }
     assert_eq!(pool.len(), 16);
+}
+
+#[test]
+fn a_block_that_has_to_wait_lets_others_go_on() {
+    let mut pool = Pool::new(10);
+    let known = |other: &Root| *other == root(10, 0);
+    assert!(pool.take_block(None, 1, block(11, 0, root(10, 0)), vec![7], 0));
+    assert!(pool.take_block(None, 2, block(12, 0, root(10, 0)), Vec::new(), 0));
+    pool.take_column(&root(11, 0), 7, vec![9]);
+    let first = pool.take_ready(&known, 100).unwrap();
+    assert_eq!(first.block.place.slot, 11);
+    pool.put_back(first, 2100);
+    // It is still here, and nobody is blamed or asked for it.
+    assert!(!pool.take_block(None, 3, block(11, 0, root(10, 0)), vec![7], 0));
+    assert_eq!(pool.take_ready(&known, 100).unwrap().block.place.slot, 12);
+    assert!(pool.take_ready(&known, 2099).is_none());
+    let again = pool.take_ready(&known, 2100).unwrap();
+    assert!(again.block.place.slot == 11 && again.from == 1);
+    assert!(again.columns == [(7, vec![9])]);
+    assert!(pool.take_blames().is_empty() && pool.is_empty());
 }
 
 #[test]
@@ -451,7 +471,7 @@ fn what_builds_on_a_bad_block() {
     for slot in 11..15 {
         assert!(pool.take_block(None, 1, block(slot, 0, root(slot - 1, 0)), Vec::new(), 0));
     }
-    let ready = pool.take_ready(&known).unwrap();
+    let ready = pool.take_ready(&known, 0).unwrap();
     pool.refuse(ready.block.place.root, 1, Flaw::Payload);
     for _ in 0..4 {
         pool.next(&s, 1, 10, 0, &known);

@@ -83,6 +83,8 @@ pub enum Flaw {
 pub struct Ready {
     pub block: Block,
     pub from: u64,
+    /// Whether nobody asked for it.
+    pub is_gift: bool,
     /// The numbers of its columns, and their SSZ.
     pub columns: Vec<(u64, Vec<u8>)>,
 }
@@ -122,6 +124,8 @@ struct Held {
     is_asked: bool,
     /// Nobody is asked for columns before this time.
     ask_at: u64,
+    /// It isn't ready before this time.
+    ready_at: u64,
 }
 
 struct Wanted {
@@ -373,6 +377,7 @@ impl Pool {
             } else {
                 0
             },
+            ready_at: 0,
         };
         let all = std::mem::take(&mut self.early);
         for early in all {
@@ -492,7 +497,7 @@ impl Pool {
 
     /// A block that can be added now, if there is one. `is_known` says which are in the
     /// chain.
-    pub fn take_ready(&mut self, is_known: &impl Fn(&Root) -> bool) -> Option<Ready> {
+    pub fn take_ready(&mut self, is_known: &impl Fn(&Root) -> bool, now: u64) -> Option<Ready> {
         let mut best: Option<(u64, Root)> = None;
         for held in &self.held {
             let place = &held.block.place;
@@ -502,6 +507,7 @@ impl Pool {
             };
             if is_older
                 && held.missing.is_empty()
+                && held.ready_at <= now
                 && is_known(&held.block.signed.message.parent_root)
             {
                 best = Some((place.slot, place.root));
@@ -512,8 +518,25 @@ impl Pool {
         Some(Ready {
             block: held.block,
             from: held.from,
+            is_gift: held.is_gift,
             columns: held.columns,
         })
+    }
+
+    /// Keeps a block that was ready, since it can't be added yet for a reason that has nothing
+    /// to do with it. It is ready again at a time.
+    pub fn put_back(&mut self, ready: Ready, ready_at: u64) {
+        self.held.push(Held {
+            block: ready.block,
+            from: ready.from,
+            is_gift: ready.is_gift,
+            missing: Vec::new(),
+            columns: ready.columns,
+            tried: Vec::new(),
+            is_asked: false,
+            ask_at: 0,
+            ready_at,
+        });
     }
 
     fn take_held(&mut self, root: &Root) -> Option<Held> {
