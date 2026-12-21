@@ -244,7 +244,7 @@ impl Desk {
         let errand = match self.recipients.get(&proposer) {
             Some(recipient) => {
                 let attributes =
-                    payload_attributes(&step, recipient).map_err(|e| e.0.to_string())?;
+                    payload_attributes(&step, recipient, 0).map_err(|e| e.0.to_string())?;
                 Some(Errand::new(
                     // Not from the block, since that of the genesis doesn't say it.
                     step.state.latest_execution_payload_header.block_hash,
@@ -310,6 +310,7 @@ impl Desk {
             graffiti: *graffiti,
             eth1_data: None,
             deposits: Vec::new(),
+            parent_requests: None,
         };
         let made = make_block(&ready.s, &ready.state, shared, &wish, contents, Some(built))
             .map_err(failed)?;

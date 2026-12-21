@@ -113,7 +113,7 @@ pub fn blob_sidecars(
 /// `cells` has those of each blob, as `Setup::compute_cells` gives them. That takes the
 /// most time here, and can be done for all blobs at once and before the block is signed.
 /// `proofs` are those of the bundle. `None` if something isn't the block's, or in
-/// another fork.
+/// another fork. From Gloas on, see `late_column_sidecars`.
 pub fn column_sidecars(
     s: &Spec,
     signed: &SignedBeaconBlock,
@@ -134,6 +134,43 @@ pub fn column_sidecars(
     }
     let header = signed_header(s, signed);
     let branch = signed.message.body.leaves(s).branch(COMMITMENTS_PLACE);
+    let mut sidecars = split(s, cells, proofs)?;
+    for sidecar in &mut sidecars {
+        sidecar.kzg_commitments = commitments.clone();
+        sidecar.signed_block_header = header;
+        sidecar.kzg_commitments_inclusion_proof = Seq::new(branch.clone());
+    }
+    Some(sidecars)
+}
+
+/// The sidecars of a payload, which from Gloas on are sent with it and only name its block:
+/// the commitments are in the bid there. `None` if the numbers of cells and proofs don't
+/// fit, or in another fork.
+pub fn late_column_sidecars(
+    s: &Spec,
+    slot: u64,
+    block_root: &Root,
+    cells: &[Vec<Vec<u8>>],
+    proofs: &[Pubkey],
+) -> Option<Vec<DataColumnSidecar>> {
+    let columns = s.number_of_columns as usize;
+    if !s.has(Fork::Gloas) || Some(proofs.len()) != cells.len().checked_mul(columns) {
+        return None;
+    }
+    if cells.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut sidecars = split(s, cells, proofs)?;
+    for sidecar in &mut sidecars {
+        sidecar.slot = slot;
+        sidecar.beacon_block_root = *block_root;
+    }
+    Some(sidecars)
+}
+
+/// The cells and proofs of each column, from those of each blob.
+fn split(s: &Spec, cells: &[Vec<Vec<u8>>], proofs: &[Pubkey]) -> Option<Vec<DataColumnSidecar>> {
+    let columns = s.number_of_columns as usize;
     let mut sidecars = Vec::with_capacity(columns);
     for index in 0..columns {
         let mut column: Vec<Cell> = Vec::with_capacity(cells.len());
@@ -147,10 +184,7 @@ pub fn column_sidecars(
         let mut sidecar = DataColumnSidecar::zero(s);
         sidecar.index = index as u64;
         sidecar.column = Seq::new(column);
-        sidecar.kzg_commitments = commitments.clone();
         sidecar.kzg_proofs = Seq::new(column_proofs);
-        sidecar.signed_block_header = header;
-        sidecar.kzg_commitments_inclusion_proof = Seq::new(branch.clone());
         sidecars.push(sidecar);
     }
     Some(sidecars)

@@ -47,6 +47,7 @@ fn parts(body: &BeaconBlockBody) -> (Wish, Contents, BuiltPayload) {
         graffiti: body.graffiti,
         eth1_data: Some(body.eth1_data),
         deposits: body.deposits.to_vec(),
+        parent_requests: None,
     };
     let contents = Contents {
         proposer_slashings: body.proposer_slashings.to_vec(),
@@ -55,6 +56,7 @@ fn parts(body: &BeaconBlockBody) -> (Wish, Contents, BuiltPayload) {
         voluntary_exits: body.voluntary_exits.to_vec(),
         sync_aggregate: body.sync_aggregate.clone(),
         bls_to_execution_changes: body.bls_to_execution_changes.to_vec(),
+        payload_attestations: Vec::new(),
     };
     let built = BuiltPayload {
         payload: body.execution_payload.clone(),

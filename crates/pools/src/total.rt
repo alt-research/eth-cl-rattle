@@ -8,11 +8,13 @@
 mod attestations;
 mod contents;
 mod operations;
+mod payloads;
 mod sync;
 mod votes;
 
 pub use attestations::Attestations;
 pub use contents::{Contents, Pools};
 pub use operations::Operations;
+pub use payloads::PayloadAttestations;
 pub use sync::SyncSignatures;
 pub use votes::{Choice, Group};
