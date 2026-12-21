@@ -2,8 +2,9 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.snappy.crate.given use
-    compress-compress-given, compress-compress_block-given, compress-put_copy-given, decompress-decompress-given,
-    decompress-number-given, decompress-read_length-given
+    compress-compress-given, compress-compress_block-given, compress-put_copy-given, crc-crc32c-given,
+    crc-tables-given, decompress-decompress-given, decompress-number-given, decompress-read_length-given,
+    frames-frame-given, frames-unframe-given
 from RattleGenerated.Prelude use List, Some, length, ℕ, ⊤, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌, ◌<◌
 from native.List use get_elem?
 
@@ -54,4 +55,37 @@ compress-compress_block = record {
   loop-word-measure = λ now. length now.block - now.at;
   loop-at = λ now. (now.at + now.size ≤ length now.block.now) × (4 ≤ now.size);
   loop-at-measure = λ now. length now.block - now.at - now.size;
+}
+
+abbrev pub crc-tables {𝓁} : crc-tables-given {𝓁, _}
+crc-tables = record {
+  loop-byte = λ now. ⊤;
+  loop-byte-measure = λ now. 256 - now.byte;
+  loop-bit = λ now. now.bit ≤ 8;
+  loop-bit-measure = λ now. 8 - now.bit;
+  loop-k = λ now. 1 ≤ now.k;
+  loop-k-measure = λ now. 8 - now.k;
+  loop-byte-2 = λ now. ⊤;
+  loop-byte-2-measure = λ now. 256 - now.byte;
+}
+
+abbrev pub crc-crc32c {𝓁} : crc-crc32c-given {𝓁, _}
+crc-crc32c = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+  loop-byte = λ now. ⊤;
+  loop-byte-measure = λ now. length now.byte-iterator;
+}
+
+abbrev pub frames-frame {𝓁} : frames-frame-given {𝓁, _}
+frames-frame = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+-- Each step uses at least one byte.
+abbrev pub frames-unframe {𝓁} : frames-unframe-given {𝓁, _}
+frames-unframe = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
 }

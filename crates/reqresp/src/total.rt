@@ -1,0 +1,25 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod answers;
+mod limiter;
+mod limits;
+mod messages;
+mod payload;
+mod protocol;
+mod requests;
+
+pub use answers::{AnswerReader, Chunk, Code, write_answer, write_error, write_framed};
+pub use limiter::{Limiter, quota};
+pub use limits::{Limits, answer_limits, request_limits};
+pub use messages::{
+    Answer, BlobIds, BlocksByHead, BlocksByRange, BlocksByRoot, ColumnIds, ColumnsByRange,
+    MetaDataV2, MetaDataV3, PayloadsByRoot, Request, SlotRange, StatusV1, StatusV2, goodbye,
+};
+pub use payload::Malformed;
+pub use protocol::{PROTOCOLS, Protocol};
+pub use requests::{RequestReader, write_request};
