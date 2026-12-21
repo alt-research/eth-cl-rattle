@@ -1,7 +1,8 @@
 // A hash tree that remembers its nodes, so that a change costs only the path
-// from the changed chunk to the root.
+// from the changed chunk to the root. Copies of a tree share the nodes that are the same.
 
 use crate::merkle::{Root, ZERO_ROOT, close_spine, depth_for, pad, zero_root};
+use crate::pages::Pages;
 use hashes::{sha256_pair, sha256_pairs};
 
 /// What a tree looks like above its chunks.
@@ -13,68 +14,107 @@ pub enum Form {
     Progressive,
 }
 
-/// One binary tree. `levels[0]` holds the chunks, and the last level at most
-/// one node.
+/// One level of nodes that a tree is built on. For its chunks, that is whoever has the
+/// list: the tree keeps only what is above them.
+pub trait Nodes {
+    /// The node at a place. Zeros if there is none.
+    fn node(&self, place: usize) -> Root;
+}
+
+impl Nodes for Pages<Root> {
+    fn node(&self, place: usize) -> Root {
+        *self.get(place).unwrap_or(&ZERO_ROOT)
+    }
+}
+
+impl Nodes for Vec<Root> {
+    fn node(&self, place: usize) -> Root {
+        *self.get(place).unwrap_or(&ZERO_ROOT)
+    }
+}
+
+/// The chunks from `start` on.
+struct From<'a, C> {
+    chunks: &'a C,
+    start: usize,
+}
+
+impl<C: Nodes> Nodes for From<'_, C> {
+    fn node(&self, place: usize) -> Root {
+        self.chunks.node(self.start.saturating_add(place))
+    }
+}
+
+/// Copies share nodes in groups of two to the power of this. With fewer, there are more
+/// groups to count. With more, a change copies more.
+const PAGE_SHIFT: u32 = 4;
+
+/// One binary tree. `levels[0]` holds the parents of the chunks, and the last level one
+/// node. There are none for a single chunk.
 #[derive(Clone, Default)]
 struct Levels {
-    levels: Vec<Vec<Root>>,
+    levels: Vec<Pages<Root>>,
+    /// How many chunks there are.
+    size: usize,
+    /// The node that is above all chunks, at the height of the last level.
+    top: Root,
 }
 
 impl Levels {
-    /// Sets the number of chunks to `size` and replaces some, whose places count
-    /// from `start` on. Then it works out the nodes above them.
-    fn update(&mut self, start: usize, size: usize, changes: &[(usize, Root)]) {
-        if self.levels.is_empty() {
-            self.levels.push(Vec::new());
-        }
-        let chunks = &mut self.levels[0];
-        let before = chunks.len();
-        if changes.is_empty() && before == size {
+    /// Sets the number of chunks to `size` and works out the nodes above those that
+    /// changed. Their places are in order.
+    fn update(&mut self, size: usize, mut changed: Vec<usize>, chunks: &impl Nodes) {
+        let before = self.size;
+        if changed.is_empty() && before == size {
             return;
-        }
-        chunks.resize(size, ZERO_ROOT);
-        let mut changed = Vec::with_capacity(changes.len());
-        for (place, chunk) in changes {
-            if *place >= start {
-                if let Some(old) = chunks.get_mut(*place - start) {
-                    *old = *chunk;
-                    changed.push(*place - start);
-                }
-            }
         }
         // After a cut, the new last chunk has lost what was to its right.
         if size < before && size > 0 && changed.last() != Some(&(size - 1)) {
             changed.push(size - 1);
         }
-        self.lift(&mut changed);
-    }
-
-    /// Brings the nodes above the places in `changed` up to date. These are in order.
-    fn lift(&mut self, changed: &mut Vec<usize>) {
+        self.size = size;
+        let mut width = size;
         let mut height = 0;
-        while height < 64 && height < self.levels.len() && self.levels[height].len() > 1 {
-            let width = self.levels[height].len().div_ceil(2);
-            if self.levels.len() == height + 1 {
-                self.levels.push(Vec::new());
+        while height < 64 && width > 1 {
+            let above = width.div_ceil(2);
+            if self.levels.len() <= height {
+                self.levels.push(Pages::new(Vec::new(), PAGE_SHIFT));
             }
-            let (below, above) = self.levels.split_at_mut(height + 1);
-            above[0].resize(width, ZERO_ROOT);
-            join_changed(&below[height], &mut above[0], height, changed);
+            let (below, rest) = self.levels.split_at_mut(height);
+            if let Some(level) = rest.first_mut() {
+                level.resize(above, ZERO_ROOT);
+                match below.last() {
+                    Some(below) => join_changed(below, width, level, height, &mut changed),
+                    None => join_changed(chunks, width, level, height, &mut changed),
+                }
+            }
+            width = above;
             height += 1;
         }
-        self.levels.truncate(height + 1);
+        self.levels.truncate(height);
+        self.top = match self.levels.last() {
+            Some(top) => top.node(0),
+            None => chunks.node(0),
+        };
     }
 
     fn root(&self, depth: usize) -> Root {
-        match self.levels.last() {
-            Some(top) if !top.is_empty() => pad(top[0], self.levels.len() - 1, depth),
-            _ => zero_root(depth),
+        if self.size == 0 {
+            return zero_root(depth);
         }
+        pad(self.top, self.levels.len(), depth)
     }
 }
 
-/// Hashes the parents of changed nodes, and lists those in their place.
-fn join_changed(below: &[Root], above: &mut [Root], height: usize, changed: &mut Vec<usize>) {
+/// Hashes the parents of changed nodes, and lists those in their place. There are `width`
+/// nodes below.
+fn join_changed(
+    below: &impl Nodes,
+    width: usize,
+    above: &mut Pages<Root>,
+    height: usize,
+    changed: &mut Vec<usize>,
+) {
     let mut kept = 0;
     let mut i = 0;
     while i < changed.len() {
@@ -93,41 +133,36 @@ fn join_changed(below: &[Root], above: &mut [Root], height: usize, changed: &mut
         let mut nodes = [ZERO_ROOT; 16];
         let mut pair = 0;
         while pair < 8 {
-            let (left, right) = children(below, parents[pair], &spare);
+            let (left, right) = children(below, width, parents[pair], &spare);
             nodes[2 * pair] = left;
             nodes[2 * pair + 1] = right;
             pair += 1;
         }
-        let hashes = sha256_pairs(&nodes);
-        pair = 0;
-        while pair < 8 {
-            put(below, above, parents[pair], hashes[pair]);
-            pair += 1;
-        }
+        above.put(parents, &sha256_pairs(&nodes));
         rest = after;
     }
     for parent in rest {
-        let (left, right) = children(below, *parent, &spare);
-        put(below, above, *parent, sha256_pair(&left, &right));
+        let (left, right) = children(below, width, *parent, &spare);
+        above.put(&[*parent], &[sha256_pair(&left, &right)]);
     }
 }
 
 /// The two nodes below a parent. `spare` stands in for one that isn't there.
-fn children(below: &[Root], parent: usize, spare: &Root) -> (Root, Root) {
+fn children(below: &impl Nodes, width: usize, parent: usize, spare: &Root) -> (Root, Root) {
     let left = parent.saturating_mul(2);
+    let right = left.saturating_add(1);
     (
-        *below.get(left).unwrap_or(spare),
-        *below.get(left.saturating_add(1)).unwrap_or(spare),
+        if left < width {
+            below.node(left)
+        } else {
+            *spare
+        },
+        if right < width {
+            below.node(right)
+        } else {
+            *spare
+        },
     )
-}
-
-/// Sets a parent's hash, if it has a place and a node below it.
-fn put(below: &[Root], above: &mut [Root], parent: usize, hash: Root) {
-    if parent.saturating_mul(2) < below.len() {
-        if let Some(place) = above.get_mut(parent) {
-            *place = hash;
-        }
-    }
 }
 
 /// The tree over a list of chunks.
@@ -165,24 +200,25 @@ impl Tree {
         self.root
     }
 
-    /// Replaces chunks and sets their number. `changes` has to be in order
-    /// without repeats, name every new place, and stay below `count`.
-    pub fn update(&mut self, count: usize, changes: &[(usize, Root)]) {
+    /// Sets the number of chunks. `changes` has the places of those that aren't what they
+    /// were at the last time. It has to be in order without repeats, name every new place,
+    /// and stay below `count`.
+    pub fn update(&mut self, count: usize, changes: &[usize], chunks: &impl Nodes) {
         match self.form {
             Form::Binary(depth) => {
                 if self.parts.is_empty() {
                     self.parts.push(Levels::default());
                 }
                 let levels = &mut self.parts[0];
-                levels.update(0, count, changes);
+                levels.update(count, changes.to_vec(), chunks);
                 self.root = levels.root(depth);
             }
-            Form::Progressive => self.update_spine(count, changes),
+            Form::Progressive => self.update_spine(count, changes, chunks),
         }
         self.count = count;
     }
 
-    fn update_spine(&mut self, count: usize, changes: &[(usize, Root)]) {
+    fn update_spine(&mut self, count: usize, changes: &[usize], chunks: &impl Nodes) {
         let mut roots = Vec::new();
         let mut start = 0;
         let mut depth = 0;
@@ -194,11 +230,13 @@ impl Tree {
                 self.parts.push(Levels::default());
             }
             let mut end = 0;
-            while end < rest.len() && rest[end].0 < start + size {
+            let mut changed = Vec::new();
+            while end < rest.len() && rest[end] < start + size {
+                changed.push(rest[end].saturating_sub(start));
                 end += 1;
             }
             let levels = &mut self.parts[part];
-            levels.update(start, size, &rest[..end]);
+            levels.update(size, changed, &From { chunks, start });
             roots.push(levels.root(depth));
             rest = &rest[end..];
             start += size;

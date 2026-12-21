@@ -7,7 +7,7 @@ use crate::constants::{
     UNSET_DEPOSIT_REQUESTS_START,
 };
 use crate::edit::Edit;
-use crate::math::{Outcome, add, at};
+use crate::math::{Outcome, add};
 use crate::step::Step;
 use crate::validators::{
     address_of, has_eth1_credentials, has_execution_credentials, is_active, is_compounding,
@@ -21,9 +21,11 @@ impl<'a> Step<'a> {
     /// The balance that a validator has asked for and not got yet.
     pub fn pending_withdrawal(&self, index: u64) -> Outcome<u64> {
         let mut amount = 0;
-        for withdrawal in self.state.pending_partial_withdrawals.iter() {
-            if withdrawal.validator_index == index {
-                amount = add(amount, withdrawal.amount)?;
+        for page in self.state.pending_partial_withdrawals.pages() {
+            for withdrawal in page.iter() {
+                if withdrawal.validator_index == index {
+                    amount = add(amount, withdrawal.amount)?;
+                }
             }
         }
         Ok(amount)
@@ -46,14 +48,14 @@ impl<'a> Step<'a> {
 
     /// Whether a validator is active and not about to leave.
     fn is_staying(&self, place: usize) -> Outcome<bool> {
-        let validator = at(&self.state.validators, place)?;
+        let validator = self.state.validators.at(place)?;
         let epoch = self.current_epoch();
         Ok(is_active(validator, epoch) && validator.exit_epoch == FAR_FUTURE)
     }
 
     /// Whether a validator has been active for long enough to leave.
     fn has_served(&self, place: usize) -> Outcome<bool> {
-        let since = at(&self.state.validators, place)?.activation_epoch;
+        let since = self.state.validators.at(place)?.activation_epoch;
         match add(since, self.s.shard_committee_period) {
             Ok(until) => Ok(self.current_epoch() >= until),
             Err(_) => Ok(false),
@@ -69,7 +71,7 @@ impl<'a> Step<'a> {
         let Some(place) = self.find(&request.validator_pubkey) else {
             return Ok(());
         };
-        let validator = at(&self.state.validators, place)?;
+        let validator = self.state.validators.at(place)?;
         if !has_execution_credentials(&self.s, validator)
             || address_of(&validator.withdrawal_credentials) != request.source_address
             || !self.is_staying(place)?
@@ -84,7 +86,7 @@ impl<'a> Step<'a> {
             }
             return Ok(());
         }
-        let balance = *at(&self.state.balances, place)?;
+        let balance = *self.state.balances.at(place)?;
         let least = self.s.min_activation_balance;
         let bound = add(least, pending)?;
         if is_compounding(&validator.withdrawal_credentials)
@@ -108,7 +110,7 @@ impl<'a> Step<'a> {
     /// Puts balance above the minimum back into the queue of deposits.
     pub(crate) fn queue_excess_balance(&mut self, place: usize) -> Outcome {
         let least = self.s.min_activation_balance;
-        let balance = *at(&self.state.balances, place)?;
+        let balance = *self.state.balances.at(place)?;
         if balance > least {
             self.state.balances.set(place, least)?;
             self.queue_balance_as_deposit(place, balance - least)?;
@@ -117,7 +119,7 @@ impl<'a> Step<'a> {
     }
 
     pub(crate) fn queue_balance_as_deposit(&mut self, place: usize, amount: u64) -> Outcome {
-        let validator = at(&self.state.validators, place)?;
+        let validator = self.state.validators.at(place)?;
         let deposit = PendingDeposit {
             pubkey: validator.pubkey,
             withdrawal_credentials: validator.withdrawal_credentials,
@@ -133,7 +135,7 @@ impl<'a> Step<'a> {
         let Some(source) = self.find(&request.source_pubkey) else {
             return Ok(());
         };
-        let validator = at(&self.state.validators, source)?;
+        let validator = self.state.validators.at(source)?;
         let is_owner = address_of(&validator.withdrawal_credentials) == request.source_address;
         if request.source_pubkey == request.target_pubkey {
             // It asks for a larger effective balance.
@@ -156,7 +158,7 @@ impl<'a> Step<'a> {
         let Some(target) = self.find(&request.target_pubkey) else {
             return Ok(());
         };
-        if !is_compounding(&at(&self.state.validators, target)?.withdrawal_credentials)
+        if !is_compounding(&self.state.validators.at(target)?.withdrawal_credentials)
             || !self.is_staying(source)?
             || !self.is_staying(target)?
             || !self.has_served(source)?

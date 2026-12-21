@@ -3,7 +3,8 @@
 use crate::constants::{
     BLS_WITHDRAWAL, DEPOSIT_TREE_DEPTH, DOMAIN_BUILDER_DEPOSIT, DOMAIN_DEPOSIT, GENESIS_SLOT,
 };
-use crate::math::{Outcome, add, at, ensure, rest};
+use crate::edit::Edit;
+use crate::math::{Outcome, add, ensure, rest};
 use crate::signing;
 use crate::step::Step;
 use crate::validators::new_validator;
@@ -134,7 +135,7 @@ impl<'a> Step<'a> {
         // Before Fulu, those from the old bridge come first.
         let waits_for_bridge = !self.s.has(Fork::Fulu)
             && self.state.eth1_deposit_index < self.state.deposit_requests_start_index;
-        let deposits = self.state.pending_deposits.take();
+        let deposits = self.state.pending_deposits.to_vec();
         let mut processed = 0;
         let mut is_full = false;
         let mut postponed = Vec::new();
@@ -146,7 +147,7 @@ impl<'a> Step<'a> {
             }
             let (is_exited, is_withdrawn) = match self.find(&deposit.pubkey) {
                 Some(place) => {
-                    let validator = at(&self.state.validators, place)?;
+                    let validator = self.state.validators.at(place)?;
                     (
                         validator.exit_epoch < FAR_FUTURE,
                         validator.withdrawable_epoch < next_epoch,

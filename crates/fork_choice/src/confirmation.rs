@@ -53,12 +53,14 @@ impl Source {
     fn new(step: &mut Step) -> Source {
         let epoch = step.current_epoch();
         let mut active = Vec::with_capacity(step.state.validators.len());
-        for validator in step.state.validators.iter() {
-            active.push(if is_active(validator, epoch) {
-                validator.effective_balance
-            } else {
-                0
-            });
+        for page in step.state.validators.pages() {
+            for validator in page.iter() {
+                active.push(if is_active(validator, epoch) {
+                    validator.effective_balance
+                } else {
+                    0
+                });
+            }
         }
         let voting = voting_balances(step);
         Source {

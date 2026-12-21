@@ -22,11 +22,13 @@ pub fn check_state(s: &Spec, state: &BeaconState) -> Outcome {
     } else {
         s.max_effective_balance
     };
-    for validator in state.validators.iter() {
-        ensure(
-            validator.effective_balance <= most,
-            "a validator's effective balance is too large",
-        )?;
+    for page in state.validators.pages() {
+        for validator in page.iter() {
+            ensure(
+                validator.effective_balance <= most,
+                "a validator's effective balance is too large",
+            )?;
+        }
     }
     let epoch = divide(state.slot, s.slots_per_epoch);
     ensure(

@@ -66,7 +66,7 @@ grep -L 'root = "src/never_panics.rt"' bin/beacon/BUILD.bazel crates/store/datab
 So the checks on a message from the network, the state transition, fork choice, light clients
 and the cryptography can't be stopped by an overflow, a bad index, a division by zero or an
 endless loop. If you break one of the checks behind that, the build names the line and stops:
-`tools/break_proofs.py` does it [127 times](docs/TESTS.md#broken-code).
+`tools/break_proofs.py` does it [134 times](docs/TESTS.md#broken-code).
 
 `proofs/` has what Rattle doesn't find by itself: the invariants of loops, the sizes by which
 recursion ends, and a few lemmas.

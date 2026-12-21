@@ -211,13 +211,14 @@ pub fn block(
     payload.timestamp = step.time_at(slot).map_err(fault)?;
     payload.block_hash = root_of(6, slot);
     // Everyone can withdraw what they have above 32 ETH.
-    for (i, balance) in step.state.balances.iter().enumerate() {
+    for (i, balance) in step.state.balances.to_vec().iter().enumerate() {
         if payload.withdrawals.len() as u64 == s.max_withdrawals_per_payload {
             break;
         }
         if *balance > 32 * ETH {
             let mut address = [0; 20];
-            address.copy_from_slice(&step.state.validators[i].withdrawal_credentials[12..]);
+            let validator = step.validator(i as u64).map_err(fault)?;
+            address.copy_from_slice(&validator.withdrawal_credentials[12..]);
             payload.withdrawals.push(Withdrawal {
                 index: payload.withdrawals.len() as u64,
                 validator_index: i as u64,

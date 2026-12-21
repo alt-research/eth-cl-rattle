@@ -472,6 +472,7 @@ name = "speed"
 version = "0.1.0"
 dependencies = [
  "bls",
+ "config",
  "transition",
  "types",
 ]

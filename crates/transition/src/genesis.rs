@@ -2,7 +2,7 @@
 
 use crate::constants::{DEPOSIT_TREE_DEPTH, GENESIS_EPOCH};
 use crate::edit::Edit;
-use crate::math::{Outcome, add, at};
+use crate::math::{Outcome, add};
 use crate::shared::Shared;
 use crate::step::Step;
 use crate::validators::{effective_balance, is_active};
@@ -36,12 +36,13 @@ pub fn genesis_state(
     // Each deposit's proof is for the tree that ends with it.
     let mut tree = Tree::new(Form::Binary(DEPOSIT_TREE_DEPTH));
     let mut step = Step::new(s, &mut state, shared);
+    let mut leaves = Vec::with_capacity(deposits.len());
     let mut i = 0;
     while i < deposits.len() {
-        let leaf = deposits[i].data.root(s);
+        leaves.push(deposits[i].data.root(s));
         let deposit = &deposits[i];
         i += 1;
-        tree.update(i, &[(i - 1, leaf)]);
+        tree.update(i, &[i - 1], &leaves);
         step.state.eth1_data.deposit_root = mix_in_length(&tree.root(), i as u64);
         step.process_deposit(deposit)?;
     }
@@ -49,7 +50,7 @@ pub fn genesis_state(
     let count = step.state.validators.len();
     i = 0;
     while i < count {
-        let balance = *at(&step.state.balances, i)?;
+        let balance = *step.state.balances.at(i)?;
         let validator = step.state.validators.edit(i)?;
         let effective = effective_balance(s, &validator.withdrawal_credentials, balance);
         validator.effective_balance = effective;
@@ -69,9 +70,11 @@ pub fn is_valid_genesis_state(s: &Spec, state: &BeaconState) -> bool {
         return false;
     }
     let mut count: u64 = 0;
-    for validator in state.validators.iter() {
-        if is_active(validator, GENESIS_EPOCH) {
-            count = count.saturating_add(1);
+    for page in state.validators.pages() {
+        for validator in page.iter() {
+            if is_active(validator, GENESIS_EPOCH) {
+                count = count.saturating_add(1);
+            }
         }
     }
     count >= s.min_genesis_active_validator_count

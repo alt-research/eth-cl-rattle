@@ -4,9 +4,10 @@
 
 use crate::committees::Committees;
 use crate::math::{Invalid, Outcome, ensure};
+use crate::validators::is_active;
 use bls::{PublicKey, SignatureSet};
 use table::Table;
-use types::{Pubkey, Root, Signature, Validator};
+use types::{Pubkey, Root, Signature, Validators};
 
 /// How many epochs' committees are kept.
 const COMMITTEES_KEPT: usize = 8;
@@ -116,12 +117,13 @@ impl Shared {
 
     /// The public keys of the validators that are active at an epoch, and
     /// that aren't decompressed yet.
-    pub fn new_keys(&self, validators: &[Validator], epoch: u64) -> Vec<Pubkey> {
+    pub fn new_keys(&self, validators: &Validators, epoch: u64) -> Vec<Pubkey> {
         let mut new = Vec::new();
-        for validator in validators {
-            let is_active = validator.activation_epoch <= epoch && epoch < validator.exit_epoch;
-            if is_active && self.keys.get(&validator.pubkey).is_none() {
-                new.push(validator.pubkey);
+        for page in validators.pages() {
+            for validator in page.iter() {
+                if is_active(validator, epoch) && self.keys.get(&validator.pubkey).is_none() {
+                    new.push(validator.pubkey);
+                }
             }
         }
         new
@@ -179,23 +181,25 @@ impl Shared {
     }
 
     /// The index of the validator with a public key.
-    pub fn place(&mut self, validators: &[Validator], pubkey: &Pubkey) -> Option<usize> {
+    pub fn place(&mut self, validators: &Validators, pubkey: &Pubkey) -> Option<usize> {
         if let Some(place) = self.known_place(validators, pubkey) {
             return Some(place);
         }
-        let mut i = 0;
-        while i < validators.len() {
-            if validators[i].pubkey == *pubkey {
-                self.places.insert(*pubkey, i);
-                return Some(i);
+        let mut i = 0usize;
+        for page in validators.pages() {
+            for validator in page.iter() {
+                if validator.pubkey == *pubkey {
+                    self.places.insert(*pubkey, i);
+                    return Some(i);
+                }
+                i = i.saturating_add(1);
             }
-            i += 1;
         }
         None
     }
 
     /// The same, if it was found before and is still right.
-    fn known_place(&self, validators: &[Validator], pubkey: &Pubkey) -> Option<usize> {
+    fn known_place(&self, validators: &Validators, pubkey: &Pubkey) -> Option<usize> {
         let place = *self.places.get(pubkey)?;
         if validators.get(place)?.pubkey == *pubkey {
             Some(place)
@@ -205,7 +209,7 @@ impl Shared {
     }
 
     /// The same for many keys, with one look at each validator.
-    pub fn places(&mut self, validators: &[Validator], pubkeys: &[Pubkey]) -> Outcome<Vec<usize>> {
+    pub fn places(&mut self, validators: &Validators, pubkeys: &[Pubkey]) -> Outcome<Vec<usize>> {
         // Keys that have to be found, and whether that is done.
         let mut missing: Table<Pubkey, bool> = Table::new();
         for pubkey in pubkeys {
@@ -214,15 +218,19 @@ impl Shared {
             }
         }
         let mut left = missing.len();
-        let mut i = 0;
-        while i < validators.len() && left > 0 {
-            let pubkey = validators[i].pubkey;
-            if let Some(false) = missing.get(&pubkey) {
-                missing.insert(pubkey, true);
-                self.places.insert(pubkey, i);
-                left -= 1;
+        let mut i = 0usize;
+        for page in validators.pages() {
+            if left == 0 {
+                break;
             }
-            i += 1;
+            for validator in page.iter() {
+                if let Some(false) = missing.get(&validator.pubkey) {
+                    missing.insert(validator.pubkey, true);
+                    self.places.insert(validator.pubkey, i);
+                    left = left.saturating_sub(1);
+                }
+                i = i.saturating_add(1);
+            }
         }
         let mut places = Vec::with_capacity(pubkeys.len());
         for pubkey in pubkeys {

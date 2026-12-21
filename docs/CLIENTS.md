@@ -44,6 +44,7 @@ best on plain functions and loops.
 | One state type and one code path for all forks | Lighthouse | `BeaconState` in [types](../crates/types/src/beacon.rs), and all of [transition](../crates/transition/src) |
 | All signatures of a block checked in one batch | All clients | `Step::settle` in [step.rs](../crates/transition/src/step.rs) |
 | Hash trees that remember the parts that didn't change | All clients, each in its own way | [tree.rs](../crates/ssz/src/tree.rs) |
+| States that share the parts that are the same | All clients, each in its own way: see [below](#how-many-states-fit-in-memory) | [pages.rs](../crates/ssz/src/pages.rs) |
 | Shuffling a whole list at once, and not each index alone | Lighthouse, and most others | [shuffle.rs](../crates/transition/src/shuffle.rs) |
 | Blocks of fork choice in one list, each after its parent | The proto-array, by protolambda, which most clients use | [tree.rs](../crates/fork_choice/src/tree.rs) |
 | Keeping only the newest messages for slashing protection | EIP-3076's minimal strategy | [slashing_protection](../crates/slashing_protection/src) |
@@ -88,6 +89,33 @@ The parts of a node have such tables of their own:
 [requests between nodes](../crates/reqresp/README.md) and
 [keys and duties](../crates/keystore/README.md). The options for an execution client have
 the names that [ethlambda](https://github.com/lambdaclass/ethlambda) gives them.
+
+## How many states fit in memory
+
+Until blocks are final, a node needs the states after many of them. On December 21, 2026, the
+clients were looked at again for how they do that:
+
+| Client | How states share memory | How many it keeps |
+|---|---|---|
+| Lighthouse | Trees whose nodes are shared, with several items in a leaf (its library milhouse) | 128, and others from the database, as differences to earlier ones |
+| Prysm | Long lists with one common value, and the few items that differ in each state | 32, and those at the start of epochs. Others are worked out again from blocks |
+| Teku | The SSZ tree itself, whose nodes are shared | 8, and 6 and 20 for epochs and checkpoints. Others are worked out again |
+| Nimbus | Not at all | A few, such as the head's. Others are worked out again from the database |
+| Lodestar | The SSZ tree itself, whose nodes are shared | 64, and the checkpoints of 3 epochs |
+| Grandine | Trees whose nodes are shared, with several items in a leaf | Those of the newest slots. Older ones go to the database |
+
+Here, each long list is cut into pages of 32 to 1,024 items, and each level of its hash tree
+into pages of 16 nodes. A copy of a state shares them all, and a change copies only the page
+that it is on. That is what the trees of the others come to, but with one step from the list
+to an item instead of a walk through a tree:
+
+- Rattle's prover is at its best with loops over lists. A tree of shared nodes needs recursion,
+  and a proof for each that it ends.
+- Going through all validators stays as fast as with a plain list, as the items of a page
+  are next to each other.
+- Working states out again saves more memory, but costs time when they are needed, and needs
+  the blocks. Nothing here does that yet, so each block that isn't final still costs some
+  memory: [TESTS.md](TESTS.md#the-states-of-many-blocks) says how much.
 
 ## The EIPs and tests that they use
 
