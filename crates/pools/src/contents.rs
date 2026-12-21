@@ -1,0 +1,153 @@
+// All pools together, and what they give a block.
+
+use crate::attestations::Attestations;
+use crate::operations::Operations;
+use crate::sync::{SyncSignatures, none};
+use transition::constants::{DOMAIN_BEACON_ATTESTER, DOMAIN_SYNC_COMMITTEE};
+use transition::{Outcome, Step};
+use types::{
+    Attestation, AttesterSlashing, Fork, ProposerSlashing, SignedBlsToExecutionChange,
+    SignedVoluntaryExit, Spec, SyncAggregate,
+};
+
+#[derive(Default)]
+pub struct Pools {
+    pub attestations: Attestations,
+    pub operations: Operations,
+    pub sync: SyncSignatures,
+}
+
+/// The part of a block's body that comes from the pools.
+#[derive(Clone, PartialEq)]
+pub struct Contents {
+    pub proposer_slashings: Vec<ProposerSlashing>,
+    pub attester_slashings: Vec<AttesterSlashing>,
+    pub attestations: Vec<Attestation>,
+    pub voluntary_exits: Vec<SignedVoluntaryExit>,
+    pub sync_aggregate: SyncAggregate,
+    pub bls_to_execution_changes: Vec<SignedBlsToExecutionChange>,
+}
+
+impl Contents {
+    /// Nothing at all, which is always valid.
+    pub fn empty(s: &Spec) -> Contents {
+        Contents {
+            proposer_slashings: Vec::new(),
+            attester_slashings: Vec::new(),
+            attestations: Vec::new(),
+            voluntary_exits: Vec::new(),
+            sync_aggregate: none(s),
+            bls_to_execution_changes: Vec::new(),
+        }
+    }
+
+    /// Takes out what has a wrong signature, by checking each one alone. It is
+    /// slow, and only for when a check of all together has failed.
+    pub fn keep_signed(&mut self, step: &mut Step) {
+        let mut kept = Vec::new();
+        for slashing in &self.proposer_slashings {
+            let outcome = step.check_proposer_slashing(slashing);
+            if outcome.is_ok() & step.settle().is_ok() {
+                kept.push(slashing.clone());
+            }
+        }
+        self.proposer_slashings = kept;
+        let mut kept = Vec::new();
+        for slashing in &self.attester_slashings {
+            let outcome = step.check_attester_slashing(slashing);
+            if outcome.is_ok() & step.settle().is_ok() {
+                kept.push(slashing.clone());
+            }
+        }
+        self.attester_slashings = kept;
+        let mut kept = Vec::new();
+        for attestation in &self.attestations {
+            let outcome = expect_attestation(step, attestation);
+            if outcome.is_ok() & step.settle().is_ok() {
+                kept.push(attestation.clone());
+            }
+        }
+        self.attestations = kept;
+        let mut kept = Vec::new();
+        for signed in &self.voluntary_exits {
+            let outcome = step.check_voluntary_exit(signed);
+            if outcome.is_ok() & step.settle().is_ok() {
+                kept.push(signed.clone());
+            }
+        }
+        self.voluntary_exits = kept;
+        let mut kept = Vec::new();
+        for signed in &self.bls_to_execution_changes {
+            let outcome = step.check_credentials_change(signed);
+            if outcome.is_ok() & step.settle().is_ok() {
+                kept.push(signed.clone());
+            }
+        }
+        self.bls_to_execution_changes = kept;
+        if step.s.has(Fork::Altair) {
+            let outcome = expect_sync_aggregate(step, &self.sync_aggregate);
+            if outcome.is_err() | step.settle().is_err() {
+                self.sync_aggregate = none(&step.s);
+            }
+        }
+    }
+}
+
+/// Notes that everyone with a bit has to have signed the block before.
+fn expect_sync_aggregate(step: &mut Step, aggregate: &SyncAggregate) -> Outcome {
+    let slot = step.state.slot.saturating_sub(1);
+    let root = step.block_root_at(slot)?;
+    let mut pubkeys = Vec::new();
+    let mut place = 0usize;
+    for pubkey in step.state.current_sync_committee.pubkeys.iter() {
+        if aggregate.sync_committee_bits.get(place) {
+            pubkeys.push(*pubkey);
+        }
+        place = place.saturating_add(1);
+    }
+    let message = step.message(&root, DOMAIN_SYNC_COMMITTEE, step.epoch_of(slot));
+    step.expect_signature_of_any(&pubkeys, &message, &aggregate.sync_committee_signature)
+}
+
+/// Notes that everyone with a bit has to have signed the attestation.
+fn expect_attestation(step: &mut Step, attestation: &Attestation) -> Outcome {
+    let attesters = step.attesters(attestation)?;
+    let pubkeys = step.pubkeys(&attesters)?;
+    let data = &attestation.data;
+    let message = step.message(data, DOMAIN_BEACON_ATTESTER, data.target.epoch);
+    step.expect_signature(&pubkeys, &message, &attestation.signature)
+}
+
+impl Pools {
+    pub fn new() -> Pools {
+        Pools::default()
+    }
+
+    /// The best contents of a block for the state's slot. The state is that of
+    /// the block's parent, moved on to the slot. No signature is checked here.
+    pub fn choose(&self, step: &mut Step) -> Outcome<Contents> {
+        let mut s = step.s.clone();
+        s.checks_signatures = false;
+        let mut contents = Contents::empty(&s);
+        let slot = step.state.slot;
+        if s.has(Fork::Altair) && slot > 0 {
+            let root = step.block_root_at(slot - 1)?;
+            contents.sync_aggregate = self.sync.choose(&s, slot - 1, &root);
+        }
+        let mut look = Step::new(&s, step.state, step.shared);
+        self.operations.choose(&mut look, &mut contents)?;
+        contents.attestations = self.attestations.choose(&mut look)?;
+        Ok(contents)
+    }
+
+    /// Forgets what is of no use to blocks from a slot on.
+    pub fn on_slot(&mut self, s: &Spec, slot: u64) {
+        self.attestations.prune(slot, s.slots_per_epoch);
+        self.sync.prune(slot);
+    }
+
+    /// Forgets what the last finalized state has done.
+    pub fn on_finalized(&mut self, finalized: &Step) {
+        self.operations.prune(finalized);
+    }
+}

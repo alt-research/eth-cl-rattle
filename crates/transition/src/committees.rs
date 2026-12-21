@@ -82,8 +82,9 @@ impl Committees {
 }
 
 impl<'a> Step<'a> {
-    /// The root of the last block before the epoch's randomness was fixed.
-    pub(crate) fn decision_root(&self, epoch: u64) -> Option<Root> {
+    /// The root of the last block before the epoch's randomness was fixed. States
+    /// that have the same one have the same committees in that epoch.
+    pub fn decision_root(&self, epoch: u64) -> Option<Root> {
         let first = self
             .start_of(epoch.saturating_sub(self.s.min_seed_lookahead))
             .ok()?;
