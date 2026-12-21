@@ -1,7 +1,22 @@
 // Looks at states of the beacon chain, and applies blocks to them.
 
 mod commands;
+mod execution;
 mod files;
+
+/// The time. `never_panics.rt` has this with a call that Rust's library doesn't
+/// have.
+mod clock {
+    use std::time::UNIX_EPOCH;
+
+    /// Seconds since 1970, or zero if Linux doesn't say.
+    pub fn seconds() -> u64 {
+        match UNIX_EPOCH.elapsed() {
+            Ok(time) => time.as_secs(),
+            Err(_) => 0,
+        }
+    }
+}
 
 /// Rattle's library has this function, with a contract. Rust's doesn't, so this
 /// stands in for it in Cargo's builds.
