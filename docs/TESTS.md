@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 3a01a497e1032a5dffc5890ff24e06b83304aa94495093d09b8cf7504fc4e6c0
+# 2fbbb32231862c9acaa9a298626826a96eda6cfd774cf354600e733639d988d9
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
 # f8387e8b09568c962692db9b7277d378a6fa5f011f1b64642f82c30065228042
-# 7ebd8c9ebb7eb90301479671c4b79a4ac9f8da89d42a4f41b49b8f8026f4deb7
+# 6311918c1febedbce255c2e1f158ac3f25708364cf6857c208427b5ec337f959
 # 2f6d2f9ea4ee3c36569e7d6289ff4450ed804574d82fc9ac97930bb6f2a8aee4
 ```
 
@@ -140,7 +140,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 75 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 80 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so has `beacon`. The build has to refuse
 each, and to name the place. Two more changes look alike but do no harm, since another check
@@ -148,12 +148,12 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 75 | 75 | 0 |
+| Faults | 80 | 80 | 0 |
 | Harmless | 2 | 0 | 2 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 77 changes: 75 refused, 2 accepted, 0 not as expected
+# 82 changes: 80 refused, 2 accepted, 0 not as expected
 ```
 
 The two harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -266,7 +266,8 @@ Release 8.3.3 of Lighthouse doesn't know that Hoodi runs Gloas. So `hoodi-settin
 folder with Hoodi's `config.yaml` and a file `deposit_contract_block.txt` that holds `0`.
 
 The results are in [the README](../README.md#real-blocks). This program's time is that of
-the block within the run of all blocks. Lighthouse's is the fastest of three runs of that
+the block within the run of all blocks. That run has one thread. `BEACON_THREADS=32` in
+front of the command gives it 32 for the public keys. Lighthouse's is the fastest of three runs of that
 one block, with its caches built before. Teku and Nimbus got two blocks of each network
 with their `transition` commands, as above, and reach the same states.
 

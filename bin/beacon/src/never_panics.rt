@@ -8,6 +8,12 @@
 mod commands;
 mod files;
 
+/// Runs one closure on a new thread and one on this thread, and waits for both. `main.rs`
+/// has a stand-in for Cargo's builds.
+mod threads {
+    pub use std::lang::rust::native::thread::join as both;
+}
+
 use std::process::ExitCode;
 
 fn main() -> ExitCode {

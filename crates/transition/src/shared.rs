@@ -25,6 +25,28 @@ pub struct Shared {
     pub(crate) committees: Vec<Committees>,
 }
 
+/// Public keys that were decompressed together, each with its bytes. Only `of`
+/// makes one, so no key can end up under other bytes. It can be made on
+/// another thread than the one that takes it.
+pub struct KeyBatch {
+    pairs: Vec<(Pubkey, Option<PublicKey>)>,
+}
+
+impl KeyBatch {
+    pub fn of(pubkeys: &[Pubkey]) -> KeyBatch {
+        let keys = PublicKey::from_bytes_all(pubkeys);
+        let mut pairs = Vec::with_capacity(pubkeys.len());
+        let mut i = 0;
+        while i < pubkeys.len() {
+            if let (Some(pubkey), Some(key)) = (pubkeys.get(i), keys.get(i)) {
+                pairs.push((*pubkey, *key));
+            }
+            i += 1;
+        }
+        KeyBatch { pairs }
+    }
+}
+
 impl Shared {
     pub fn new() -> Shared {
         Shared {
@@ -89,6 +111,26 @@ impl Shared {
                 self.keys.insert(new[i], *key);
             }
             i += 1;
+        }
+    }
+
+    /// The public keys of the validators that are active at an epoch, and
+    /// that aren't decompressed yet.
+    pub fn new_keys(&self, validators: &[Validator], epoch: u64) -> Vec<Pubkey> {
+        let mut new = Vec::new();
+        for validator in validators {
+            let is_active = validator.activation_epoch <= epoch && epoch < validator.exit_epoch;
+            if is_active && self.keys.get(&validator.pubkey).is_none() {
+                new.push(validator.pubkey);
+            }
+        }
+        new
+    }
+
+    /// Keeps keys that were decompressed elsewhere.
+    pub fn take_keys(&mut self, batch: &KeyBatch) {
+        for pair in &batch.pairs {
+            self.keys.insert(pair.0, pair.1);
         }
     }
 

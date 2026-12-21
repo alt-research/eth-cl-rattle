@@ -26,8 +26,12 @@ cargo build --release
 target/release/beacon state state.ssz
 target/release/beacon blocks state.ssz block.ssz [MORE_BLOCKS...]
 target/release/beacon blocks --out after.ssz state.ssz block.ssz
+target/release/beacon blocks --threads 1 state.ssz block.ssz [MORE_BLOCKS...]   # no threads
 target/release/beacon diff after.ssz other.ssz      # each field in which two states differ
 ```
+
+With four or more blocks, `beacon blocks` first decompresses the active validators' public
+keys on all cores. That changes the time and nothing else.
 
 To check many blocks of a network, or find out why one is refused, use
 `tools/check_network.py`, as [docs/NETWORKS.md](../../docs/NETWORKS.md) says. It only needs the
