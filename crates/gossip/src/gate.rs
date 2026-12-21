@@ -78,7 +78,7 @@ impl<'a> Gate<'a> {
     }
 
     /// Looks at the state after the head.
-    pub(crate) fn at_head<T>(&mut self, look: impl FnOnce(&mut Step) -> Verdict<T>) -> Verdict<T> {
+    pub fn at_head<T>(&mut self, look: impl FnOnce(&mut Step) -> Verdict<T>) -> Verdict<T> {
         let head = self.head()?;
         should(self.store.at_block(head.place, look))?
     }

@@ -9,6 +9,7 @@ mod api;
 mod chain;
 mod commands;
 mod connection;
+mod desk;
 mod execution;
 mod files;
 mod follow;
@@ -19,6 +20,7 @@ mod queue;
 mod serve;
 mod server;
 mod source;
+mod validating;
 
 /// The time. `main.rs` has a stand-in for Cargo's builds, whose library has
 /// neither `try_elapsed` nor `try_sleep`.
