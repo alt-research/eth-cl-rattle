@@ -149,6 +149,17 @@ FAULTS = [
     ("slashing_protection", "file.rs", "an overflow", [("number.checked_mul(10)", "Some(number * 10)")]),
     ("slashing_protection", "file.rs", "an overflow", [
         ("number.checked_add((digit - b'0') as u64)", "Some(number + (digit - b'0') as u64)")]),
+    ("engine", "http.rs", "a slice past the end", [
+        ("            bytes.get(data..after),\n", "            Some(&bytes[data..after]),\n")]),
+    ("engine", "payloads.rs", "an index past the end", [
+        ("digits.len() > 64 || ", ""),
+        ("*payload.base_fee_per_gas.get_mut(place)? = *byte;", "payload.base_fee_per_gas[place] = *byte;")]),
+    ("engine", "token.rs", "a subtraction below zero", [
+        ("match bytes.len().saturating_sub(at) {", "match at - bytes.len() {")]),
+    ("beacon", "execution.rs", "a slice past the end", [
+        ("buffer.get(..count).unwrap_or(&[])", "&buffer[..count + 1]")]),
+    ("beacon", "never_panics.rt", "a clock that may panic", [
+        ("UNIX_EPOCH.try_elapsed()", "UNIX_EPOCH.elapsed()")]),
     ("beacon", "files.rs", "a division by zero", [
         ("slot.checked_div(spec.slots_per_epoch).unwrap_or(0)", "slot / spec.slots_per_epoch")]),
     ("beacon", "commands.rs", "a slice past the end, on two threads", [

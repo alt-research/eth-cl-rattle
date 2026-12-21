@@ -71,6 +71,7 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/gloas.yaml`](../devnet/gloas.yaml) | Released versions of six clients, which go from Fulu to Gloas. Builders come and go, and validators are slashed, exit and withdraw. |
 | [`devnet/minimal.yaml`](../devnet/minimal.yaml) | The same with the minimal preset and the clients' development versions, where validators can consolidate too. Their nodes sometimes lose each other, and then many blocks lose too. |
 | [`devnet/splits.yaml`](../devnet/splits.yaml) | Four clients in a network that is split in halves three times, for 12, 24 and 40 slots |
+| [`devnet/engine.yaml`](../devnet/engine.yaml) | Three clients that stay at Fulu, with many transactions and blobs, for [execution clients](#with-an-execution-client) |
 | [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
 
 ```sh
@@ -100,6 +101,28 @@ and `eip7251-all` too. Those are thorough, but wait more than an hour for new va
 To see validators consolidate, use `minimal.yaml`. With the mainnet preset, the limit of
 EIP-8061 is zero below 2.1 million staked ETH, and these networks have 24,576. So there a
 validator can only ask to compound, which needs no room under that limit.
+
+## With an execution client
+
+`beacon blocks` can hand the payloads to an execution client that has no other source of
+blocks. Up to Fulu they are in the blocks. This saves the blocks of a private network and
+gives them to geth:
+
+```sh
+kurtosis run --enclave engine github.com/ethpandaops/ethereum-package --args-file devnet/engine.yaml
+tools/start_playbook.py $(kurtosis port print engine assertoor http) devnet/requests.yaml
+# after 40 minutes
+kurtosis files download engine el_cl_genesis_data genesis
+tools/check_network.py replay $B $(kurtosis port print engine cl-1-lighthouse-geth http) FOLDER genesis
+openssl rand -hex 32 > jwt.hex
+geth init --datadir data genesis/genesis.json
+geth --datadir data --networkid 3151908 --authrpc.jwtsecret jwt.hex --nodiscover --maxpeers 0 --syncmode full &
+$B blocks --config FOLDER/config.yaml --engine http://127.0.0.1:8551 --jwt jwt.hex \
+    FOLDER/states/start.ssz FOLDER/blocks/*.ssz
+```
+
+Reth and Nethermind take the same `genesis.json`, with `--chain` and
+`--Init.ChainSpecPath`.
 
 ## Finding a mistake
 
@@ -167,7 +190,7 @@ This is a core and not a node, so it can only look on. To take part in a private
 a client of its own, it would need:
 
 - the peer-to-peer network: discovery, libp2p with gossipsub, and the requests for blocks
-- the Engine API, to have an execution client run the payloads
+- more of the Engine API: the payloads of Gloas, and new payloads for its own blocks
 - the Beacon API, for a validator client and for the tools above
 - a database, and a loop that brings these together with the clock
 

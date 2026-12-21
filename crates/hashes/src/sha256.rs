@@ -206,6 +206,35 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     hasher.finish()
 }
 
+/// The MAC of a message with HMAC-SHA256 (RFC 2104), as the Engine API's
+/// tokens use it.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let hashed;
+    let key = if key.len() > 64 {
+        hashed = sha256(key);
+        &hashed[..]
+    } else {
+        key
+    };
+    let mut inner_pad = [0x36; 64];
+    let mut outer_pad = [0x5c; 64];
+    let mut i = 0;
+    for byte in key {
+        if let (Some(inner), Some(outer)) = (inner_pad.get_mut(i), outer_pad.get_mut(i)) {
+            *inner ^= *byte;
+            *outer ^= *byte;
+        }
+        i = i.saturating_add(1);
+    }
+    let mut inner = Hasher::new();
+    inner.update(&inner_pad);
+    inner.update(message);
+    let mut outer = Hasher::new();
+    outer.update(&outer_pad);
+    outer.update(&inner.finish());
+    outer.finish()
+}
+
 /// The first eight bytes of a hash as a number.
 pub fn low_word(hash: &[u8; 32]) -> u64 {
     let mut bytes = [0; 8];

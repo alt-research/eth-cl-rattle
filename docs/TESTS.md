@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 2fbbb32231862c9acaa9a298626826a96eda6cfd774cf354600e733639d988d9
+# 24fd639cedecdecc735fb06c14ecd6cc67759d092a0110a343139893e0c94b4d
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
 # f8387e8b09568c962692db9b7277d378a6fa5f011f1b64642f82c30065228042
-# 6311918c1febedbce255c2e1f158ac3f25708364cf6857c208427b5ec337f959
+# 91e194a78cbc215010092b485d37a09c74a21d1fb770a415c0046fbc2f982142
 # 2f6d2f9ea4ee3c36569e7d6289ff4450ed804574d82fc9ac97930bb6f2a8aee4
 ```
 
@@ -140,7 +140,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 80 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 85 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so has `beacon`. The build has to refuse
 each, and to name the place. Two more changes look alike but do no harm, since another check
@@ -148,12 +148,12 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 80 | 80 | 0 |
+| Faults | 85 | 85 | 0 |
 | Harmless | 2 | 0 | 2 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 82 changes: 80 refused, 2 accepted, 0 not as expected
+# 87 changes: 85 refused, 2 accepted, 0 not as expected
 ```
 
 The two harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -270,6 +270,45 @@ the block within the run of all blocks. That run has one thread. `BEACON_THREADS
 front of the command gives it 32 for the public keys. Lighthouse's is the fastest of three runs of that
 one block, with its caches built before. Teku and Nimbus got two blocks of each network
 with their `transition` commands, as above, and reach the same states.
+
+## With execution clients
+
+`beacon blocks --engine URL --jwt FILE` hands each payload to an execution client with
+`engine_newPayload`, and makes it the head with `engine_forkchoiceUpdated`. On December 21,
+2026, the 212 blocks of a run of [`devnet/engine.yaml`](../devnet/engine.yaml) went to four
+clients that started from the network's genesis and had no peers, so all they had came from
+`beacon`:
+
+| Execution client | Payloads | Valid |
+|---|---|---|
+| geth 1.17.11 | 212 | 212 |
+| Reth 2.12.1 | 212 | 212 |
+| Nethermind 2.3.0 | 212 | 212 |
+| [eth-rattle](https://github.com/jiayaoqijia/eth-rattle) | 212 | 212 |
+
+The blocks held 25,677 transactions with 2,729 blobs, 3,345 withdrawals and 19 requests from
+the execution layer, and used 2.03 billion gas. A fifth client, with another genesis, could
+only say `SYNCING`, which `beacon` puts beside its own verdict. With a wrong secret, it stops.
+[NETWORKS.md](NETWORKS.md#with-an-execution-client) says how to repeat this.
+
+The calls themselves were compared with 11,665 of the execution specs' own, for every fork
+from Paris to Bogota. Each was read, its block's hash was checked, and it was written again:
+
+| | Calls |
+|---|---|
+| Written as they were | 11,614 |
+| With more withdrawals or requests than a beacon block may have, and so refused | 5 |
+| With Heze's registrations as in `hegota-devnet-0`, not as in beta.6 | 46 |
+
+With [`devnet/heze-beta6.patch`](../devnet/heze-beta6.patch), the 46 are written as they were
+too. The calls are from `fixtures_hegota-devnet.tar.gz` of the release
+[tests-hegota-devnet@v0.1.0](https://github.com/ethereum/execution-specs/releases/tag/tests-hegota-devnet%40v0.1.0),
+and 46 of them are kept with the code:
+
+```sh
+tools/engine_fixtures.py fixtures/blockchain_tests_engine > payloads.jsonl
+ENGINE_FIXTURES=$PWD/payloads.jsonl cargo test --release -p engine all_calls -- --nocapture
+```
 
 ## What the tests don't cover
 

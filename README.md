@@ -49,7 +49,7 @@ it builds.
 | Claim | Basis |
 |---|---|
 | No run has undefined behavior, whatever its input | **Proved** by Rattle, for whole programs |
-| No message, block or file makes it panic or run forever | **Proved**, for [all 19 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
+| No message, block or file makes it panic or run forever | **Proved**, for [all 20 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
 | It follows Ethereum's rules | **Tested** with all 88,511 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
 
 ## Features
@@ -145,9 +145,10 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Light client protocol | Both sides |
 | ✅ | Blobs, data columns, custody | Checks, proofs and recovery |
 | ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
-| 🟡 | Hashes of payloads | Checked here. Whether the transactions are right is up to an execution client. |
+| ✅ | Hashes of payloads | Checked here. What the transactions do is up to an execution client. |
 | ❌ | Networking: libp2p, discv5, sync | To do |
-| ❌ | Beacon API, Engine API, database | To do |
+| 🟡 | Engine API | `beacon blocks --engine` hands payloads up to Fulu to an execution client. Gloas's come in envelopes, which it doesn't read yet. |
+| ❌ | Beacon API, database | To do |
 | ❌ | Validator client: keys, duties, making blocks | To do |
 
 So it can't follow mainnet by itself. It was run on blocks of the test networks Hoodi and
@@ -158,8 +159,9 @@ Sepolia, but not yet on mainnet's own.
 What a node needs and the core doesn't have yet, in the order that each builds on the one
 before:
 
-- [ ] **Engine API.** Hand each payload to an execution client and take its verdict, so that
-  a block's transactions are checked too.
+- [ ] **Engine API.** Payloads up to Fulu go to an execution client, whose verdict counts,
+  so that a block's transactions are checked too. Left to do: the envelopes of Gloas,
+  the head as fork choice sees it, and asking for new payloads.
 - [ ] **Database.** Keep blocks and states on disk, with the decompressed public keys, so
   that a restart doesn't start over.
 - [ ] **Beacon API.** Serve blocks, states and the head to other programs, and start from
@@ -172,7 +174,7 @@ before:
   protection is there already.
 - [ ] **Mainnet.** Run all of it on mainnet's own blocks.
 
-None of these has code yet. [CONTRIBUTING.md](CONTRIBUTING.md) says how to help.
+Only the first has code yet. [CONTRIBUTING.md](CONTRIBUTING.md) says how to help.
 
 ## Formal verification
 
@@ -197,7 +199,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 80 faults were put into the code, one at a time, and
+control, 85 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.
@@ -376,6 +378,7 @@ of a run:
 ```mermaid
 flowchart TD
     beacon["bin/beacon"] --> transition
+    beacon --> engine["engine<br/>Engine API"] --> transition
     conformance["tests/conformance"] --> gossip["gossip<br/>checks of messages"]
     conformance --> light["light<br/>light clients"] --> transition
     gossip --> choice["fork_choice"] --> transition["transition<br/>slots, epochs, blocks"]
@@ -403,6 +406,7 @@ standard library.
 | [`crates/ssz_read`](crates/ssz_read), [`crates/ssz`](crates/ssz) | The checks of an encoding, hash trees that remember their parts, and Merkle proofs |
 | [`crates/bls`](crates/bls), [`crates/kzg`](crates/kzg), [`crates/hashes`](crates/hashes) | BLS12-381 with signatures, KZG proofs and cells, SHA-256 and Keccak-256 |
 | [`crates/payload_hash`](crates/payload_hash) | The hash of an execution payload's block |
+| [`crates/engine`](crates/engine) | The Engine API's calls and answers, its tokens, and HTTP as a client needs it |
 | [`crates/slashing_protection`](crates/slashing_protection), [`crates/deposits`](crates/deposits) | EIP-3076 and EIP-4881 |
 | [`crates/config`](crates/config), [`crates/yaml`](crates/yaml), [`crates/json`](crates/json) | Files of networks and tests |
 | [`crates/snappy`](crates/snappy), [`crates/table`](crates/table) | Unpacks messages and files, and a hash map |
@@ -459,8 +463,9 @@ No. With Cargo it builds and runs like any other Rust program, but without the p
 ### Is there an execution client like this?
 
 [eth-rattle](https://github.com/jiayaoqijia/eth-rattle) does the same for the execution
-layer. The two don't work together yet, since the networking and the Engine API are missing
-here.
+layer. `beacon blocks --engine` can hand payloads to it, and it agreed on
+[all 212 blocks of a private network](docs/TESTS.md#with-execution-clients). A node of the
+two still needs the networking.
 
 ## Contributing
 
