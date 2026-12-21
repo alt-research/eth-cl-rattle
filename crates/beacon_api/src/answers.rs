@@ -1,9 +1,12 @@
 // What the server answers to each request.
 
 use crate::accept::choose;
+use crate::duties::{self, either};
 use crate::events::Topics;
 use crate::ids::{Id, number, root};
 use crate::node::{BlockPlace, Identity, Node, Peer, Stored};
+use crate::posts::{is_post, post};
+use crate::registry::{Wanted, Who, put_one, put_validators};
 use crate::request::Request;
 use crate::response::{Kind, Response};
 use crate::settings::put_settings;
@@ -11,7 +14,7 @@ use crate::text::{Object, put_text};
 use crate::uri::Target;
 use crate::validating::Validating;
 use crate::values::ToJson;
-use types::{Fork, Spec, Ssz};
+use types::{BeaconState, Fork, Spec, Ssz};
 
 /// An answer, and the topics if events follow it.
 pub(crate) struct Answer {
@@ -40,11 +43,16 @@ pub(crate) fn answer<N: Node + Validating>(node: &mut N, request: &Request) -> A
     for part in &target.parts {
         parts.push(part.as_str());
     }
-    if !is_path(&parts) {
-        return Response::error(404, "there is no such endpoint").into();
-    }
-    if request.method != "GET" && request.method != "HEAD" {
-        return Response::error(405, "this endpoint only takes GET").into();
+    let is_get = request.method == "GET" || request.method == "HEAD";
+    match (is_path(&parts), is_post(&parts)) {
+        (false, false) => return Response::error(404, "there is no such endpoint").into(),
+        (true, _) if is_get => {}
+        (_, true) if request.method == "POST" => {
+            return post(node, &parts, &target, request).into();
+        }
+        (true, false) => return Response::wrong_method("GET, HEAD").into(),
+        (false, true) => return Response::wrong_method("POST").into(),
+        (true, true) => return Response::wrong_method("GET, HEAD, POST").into(),
     }
     if let ["eth", "v1", "node", "health"] = parts.as_slice() {
         return health(node, &target).into();
@@ -67,10 +75,39 @@ pub(crate) fn answer<N: Node + Validating>(node: &mut N, request: &Request) -> A
         ["eth", "v1", "beacon", "genesis"] => genesis(node),
         ["eth", "v1", "beacon", "headers"] => headers(node, &target),
         ["eth", "v1", "beacon", "headers", id] => header(node, id),
+        ["eth", "v1", "beacon", "blocks", id, "root"] => block_root(node, id),
         ["eth", "v2", "beacon", "blocks", id] => block(node, id, kind),
         ["eth", "v1", "beacon", "execution_payload_envelopes", id] => envelope(node, id, kind),
         ["eth", "v1", "beacon", "states", id, "finality_checkpoints"] => checkpoints(node, id),
+        ["eth", "v1", "beacon", "states", id, "fork"] => fork(node, id),
+        ["eth", "v1", "beacon", "states", id, "validators"] => {
+            let (ids, statuses) = (target.values("id"), target.values("status"));
+            match Wanted::new(&ids, &statuses) {
+                Ok(wanted) => validators(node, id, &wanted),
+                Err(reason) => Response::error(400, &reason),
+            }
+        }
+        ["eth", "v1", "beacon", "states", id, "validators", who] => validator(node, id, who),
         ["eth", "v2", "debug", "beacon", "states", id] => state(node, id, kind),
+        ["eth", "v1", "validator", "duties", "proposer", epoch] => {
+            either(duties::blocks(node, epoch))
+        }
+        ["eth", "v1", "validator", "attestation_data"] => {
+            let s = node.spec().clone();
+            either(duties::vote_data(node, &s, &target, kind))
+        }
+        ["eth", "v2", "validator", "aggregate_attestation"] => {
+            let s = node.spec().clone();
+            either(duties::aggregate(node, &s, &target, kind))
+        }
+        ["eth", "v1", "validator", "sync_committee_contribution"] => {
+            let s = node.spec().clone();
+            either(duties::contribution(node, &s, &target))
+        }
+        ["eth", "v3", "validator", "blocks", slot] => {
+            let s = node.spec().clone();
+            either(duties::new_block(node, &s, slot, &target, kind))
+        }
         _ => Response::error(404, "there is no such endpoint"),
     }
     .into()
@@ -89,7 +126,18 @@ fn is_path(parts: &[&str]) -> bool {
         ["eth", "v1", "events"] => true,
         ["eth", "v1", "beacon", "genesis" | "headers"] => true,
         ["eth", "v1", "beacon", "headers", _] => true,
-        ["eth", "v1", "beacon", "states", _, "finality_checkpoints"] => true,
+        ["eth", "v1", "beacon", "blocks", _, "root"] => true,
+        [
+            "eth",
+            "v1",
+            "beacon",
+            "states",
+            _,
+            "finality_checkpoints" | "fork" | "validators",
+        ] => true,
+        ["eth", "v1", "beacon", "states", _, "validators", _] => true,
+        ["eth", "v1", "validator", "duties", "proposer", _] => true,
+        ["eth", "v1", "validator", "sync_committee_contribution"] => true,
         _ => has_ssz(parts),
     }
 }
@@ -101,6 +149,9 @@ fn has_ssz(parts: &[&str]) -> bool {
         ["eth", "v2", "beacon", "blocks", _]
             | ["eth", "v1", "beacon", "execution_payload_envelopes", _]
             | ["eth", "v2", "debug", "beacon", "states", _]
+            | ["eth", "v1", "validator", "attestation_data"]
+            | ["eth", "v2", "validator", "aggregate_attestation"]
+            | ["eth", "v3", "validator", "blocks", _]
     )
 }
 
@@ -133,6 +184,7 @@ fn events(request: &Request, target: &Target) -> Answer {
                 status: 200,
                 kind: Some(kind),
                 version: None,
+                fields: Vec::new(),
                 body: Vec::new(),
             },
             topics: Some(topics),
@@ -318,7 +370,7 @@ fn genesis<N: Node>(node: &N) -> Response {
 }
 
 /// The settings with the fork that is active at a slot.
-fn spec_at<N: Node>(node: &N, slot: u64) -> Spec {
+pub(crate) fn spec_at<N: Node>(node: &N, slot: u64) -> Spec {
     let s = node.spec();
     s.at(s.fork_at(slot.checked_div(s.slots_per_epoch).unwrap_or(0)))
 }
@@ -369,6 +421,7 @@ fn versioned<T: Ssz + ToJson>(
         status: 200,
         kind: Some(kind),
         version: Some(s.fork),
+        fields: Vec::new(),
         body,
     }
 }
@@ -379,6 +432,22 @@ fn no_block() -> Response {
 
 fn bad_block_id(id: &str) -> Response {
     Response::error(400, &format!("Invalid block ID: {id}"))
+}
+
+fn block_root<N: Node>(node: &N, id: &str) -> Response {
+    let Some(id) = Id::of_block(id) else {
+        return bad_block_id(id);
+    };
+    let Some(place) = node.find_block(&id) else {
+        return no_block();
+    };
+    let mut body = Vec::new();
+    let outer = open_data(&mut body, None, place.is_optimistic, place.is_finalized);
+    let mut object = Object::open(&mut body);
+    object.hex(&mut body, "root", &place.root);
+    object.close(&mut body);
+    outer.close(&mut body);
+    Response::json(body)
 }
 
 fn block<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
@@ -527,7 +596,12 @@ fn state<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
     versioned(&s, state, place.is_optimistic, place.is_finalized, kind)
 }
 
-fn checkpoints<N: Node>(node: &N, id: &str) -> Response {
+/// An answer with something from a state. `put` adds it, or says why not.
+fn of_state<N: Node>(
+    node: &N,
+    id: &str,
+    put: impl FnOnce(&Spec, &BeaconState, &mut Vec<u8>) -> Result<(), Response>,
+) -> Response {
     let Some(id) = Id::of_state(id) else {
         return bad_state_id(id);
     };
@@ -541,7 +615,7 @@ fn checkpoints<N: Node>(node: &N, id: &str) -> Response {
     let read;
     let state = match &stored {
         Stored::Value(state) => *state,
-        Stored::Encoded(bytes) => match types::BeaconState::read(&s, bytes) {
+        Stored::Encoded(bytes) => match BeaconState::read(&s, bytes) {
             Ok(value) => {
                 read = value;
                 &read
@@ -550,15 +624,51 @@ fn checkpoints<N: Node>(node: &N, id: &str) -> Response {
         },
     };
     let mut body = Vec::new();
-    let outer = open_data(&mut body, None, place.is_optimistic, place.is_finalized);
-    let mut object = Object::open(&mut body);
-    object.name(&mut body, "previous_justified");
-    state.previous_justified_checkpoint.put_json(&s, &mut body);
-    object.name(&mut body, "current_justified");
-    state.current_justified_checkpoint.put_json(&s, &mut body);
-    object.name(&mut body, "finalized");
-    state.finalized_checkpoint.put_json(&s, &mut body);
+    let object = open_data(&mut body, None, place.is_optimistic, place.is_finalized);
+    if let Err(response) = put(&s, state, &mut body) {
+        return response;
+    }
     object.close(&mut body);
-    outer.close(&mut body);
     Response::json(body)
+}
+
+fn checkpoints<N: Node>(node: &N, id: &str) -> Response {
+    of_state(node, id, |s, state, out| {
+        let mut object = Object::open(out);
+        object.name(out, "previous_justified");
+        state.previous_justified_checkpoint.put_json(s, out);
+        object.name(out, "current_justified");
+        state.current_justified_checkpoint.put_json(s, out);
+        object.name(out, "finalized");
+        state.finalized_checkpoint.put_json(s, out);
+        object.close(out);
+        Ok(())
+    })
+}
+
+fn fork<N: Node>(node: &N, id: &str) -> Response {
+    of_state(node, id, |s, state, out| {
+        state.fork.put_json(s, out);
+        Ok(())
+    })
+}
+
+pub(crate) fn validators<N: Node>(node: &N, id: &str, wanted: &Wanted) -> Response {
+    of_state(node, id, |s, state, out| {
+        put_validators(s, state, wanted, out);
+        Ok(())
+    })
+}
+
+fn validator<N: Node>(node: &N, id: &str, who: &str) -> Response {
+    let Some(who) = Who::read(who) else {
+        return Response::error(400, &format!("Invalid validator ID: {who}"));
+    };
+    of_state(node, id, |s, state, out| {
+        if put_one(s, state, who, out) {
+            Ok(())
+        } else {
+            Err(Response::error(404, "Validator not found"))
+        }
+    })
 }

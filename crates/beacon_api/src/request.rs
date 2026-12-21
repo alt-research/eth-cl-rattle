@@ -2,11 +2,14 @@
 
 /// The most bytes in the lines before a body.
 const MOST_HEAD: usize = 16 << 10;
-/// No request that is answered needs a body, so a larger one is refused.
-const MOST_BODY: usize = 64 << 10;
-
-/// The most bytes of one request.
-pub(crate) const MOST_REQUEST: usize = MOST_HEAD + MOST_BODY;
+/// The longest body of a request that needs none.
+const MOST_UNUSED: usize = 64 << 10;
+/// The longest body of most requests that have one: the numbers or keys of some ten
+/// thousand validators, or what they sign in a slot.
+const MOST_BODY: usize = 8 << 20;
+/// The longest body with a block. Twenty blobs take 3 MiB as SSZ, and twice as much as
+/// JSON, and a payload has at most 10 MiB.
+const MOST_BLOCK: usize = 32 << 20;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Request {
@@ -15,9 +18,27 @@ pub struct Request {
     pub target: String,
     /// What the `Accept` headers say, with commas between them.
     pub accept: Option<String>,
+    /// The type of the body, as it came.
+    pub content_type: Option<String>,
+    /// The fork that the body is of, as the header `Eth-Consensus-Version` names it.
+    pub version: Option<String>,
     /// Whether another request may follow on the same connection.
     pub keeps_alive: bool,
+    pub body: Vec<u8>,
 }
+
+/// A request whose body is still missing.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Head {
+    pub request: Request,
+    /// How long the body is.
+    pub length: usize,
+    /// Whether the client waits for a word before it sends the body.
+    pub waits: bool,
+}
+
+/// The status to answer with, and why. Nothing after it can be read.
+pub(crate) type Bad = (u16, &'static str);
 
 /// How far a request has come.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -31,7 +52,7 @@ pub enum Parsed {
 }
 
 /// Where the empty line that ends the head begins, looking from a place on.
-pub(crate) fn head_end(bytes: &[u8], from: usize) -> Option<usize> {
+fn head_end(bytes: &[u8], from: usize) -> Option<usize> {
     for at in from..bytes.len() {
         if bytes.get(at..at.saturating_add(4)) == Some(b"\r\n\r\n") {
             return Some(at);
@@ -60,6 +81,21 @@ fn has_word(list: &str, word: &str) -> bool {
     false
 }
 
+/// How long the body of a request may be. It is in memory as a whole.
+fn most_body(method: &str, target: &str) -> usize {
+    if method != "POST" {
+        return MOST_UNUSED;
+    }
+    let path = match target.split_once('?') {
+        Some((path, _)) => path,
+        None => target,
+    };
+    match path {
+        "/eth/v1/beacon/blocks" | "/eth/v2/beacon/blocks" => MOST_BLOCK,
+        _ => MOST_BODY,
+    }
+}
+
 /// The length of a body. Servers that read it differently from each other can be
 /// fooled about where the next request starts, so only plain digits count.
 fn length_of(text: &str) -> Option<usize> {
@@ -71,24 +107,45 @@ fn length_of(text: &str) -> Option<usize> {
 
 /// Reads one request from the bytes that have come so far.
 pub fn parse_request(bytes: &[u8]) -> Parsed {
-    match head_end(bytes, 0) {
-        Some(end) => parse_from(bytes, end),
-        None if bytes.len() > MOST_HEAD => Parsed::Bad(431, "the headers are too long"),
-        None => Parsed::More,
-    }
+    let end = match find_head(bytes, 0) {
+        Ok(Some(end)) => end,
+        Ok(None) => return Parsed::More,
+        Err((status, reason)) => return Parsed::Bad(status, reason),
+    };
+    let Head {
+        mut request,
+        length,
+        ..
+    } = match parse_head(bytes, end) {
+        Ok(head) => head,
+        Err((status, reason)) => return Parsed::Bad(status, reason),
+    };
+    let start = end.saturating_add(4);
+    let used = start.saturating_add(length);
+    let Some(body) = bytes.get(start..used) else {
+        return Parsed::More;
+    };
+    request.body = body.to_vec();
+    Parsed::Done { request, used }
 }
 
-/// The same, if the end of the head is known.
-pub(crate) fn parse_from(bytes: &[u8], end: usize) -> Parsed {
-    if end > MOST_HEAD {
-        return Parsed::Bad(431, "the headers are too long");
+/// Where the head ends, looking from a place on. `None` as long as the end is missing.
+pub(crate) fn find_head(bytes: &[u8], from: usize) -> Result<Option<usize>, Bad> {
+    let end = head_end(bytes, from);
+    if end.unwrap_or(bytes.len()) > MOST_HEAD {
+        return Err((431, "the headers are too long"));
     }
+    Ok(end)
+}
+
+/// Reads the head, which ends at a place.
+pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
     let Some(Ok(head)) = bytes.get(..end).map(std::str::from_utf8) else {
-        return Parsed::Bad(400, "the headers aren't text");
+        return Err((400, "the headers aren't text"));
     };
     for byte in head.bytes() {
         if byte == 0 || byte == 0x7f {
-            return Parsed::Bad(400, "the headers have control characters");
+            return Err((400, "the headers have control characters"));
         }
     }
     let mut lines = head.split("\r\n");
@@ -96,21 +153,24 @@ pub(crate) fn parse_from(bytes: &[u8], end: usize) -> Parsed {
     let (Some(method), Some(target), Some(version), None) =
         (words.next(), words.next(), words.next(), words.next())
     else {
-        return Parsed::Bad(400, "the first line isn't a method, a path and a version");
+        return Err((400, "the first line isn't a method, a path and a version"));
     };
     if !is_token(method) {
-        return Parsed::Bad(400, "there is no such method");
+        return Err((400, "there is no such method"));
     }
     let is_newer = match version {
         "HTTP/1.1" => true,
         "HTTP/1.0" => false,
-        _ => return Parsed::Bad(505, "only HTTP/1 is spoken here"),
+        _ => return Err((505, "only HTTP/1 is spoken here")),
     };
     let mut request = Request {
         method: method.to_string(),
         target: String::new(),
         accept: None,
+        content_type: None,
+        version: None,
         keeps_alive: is_newer,
+        body: Vec::new(),
     };
     // Proxies may send the whole address.
     if let Some(rest) = target.strip_prefix("http://") {
@@ -126,35 +186,54 @@ pub(crate) fn parse_from(bytes: &[u8], end: usize) -> Parsed {
     }
     let mut has_host = false;
     let mut length = None;
+    let mut waits = false;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
-            return Parsed::Bad(400, "a header has no colon");
+            return Err((400, "a header has no colon"));
         };
         if !is_token(name) {
-            return Parsed::Bad(400, "a header has a bad name");
+            return Err((400, "a header has a bad name"));
         }
         // A lone end of a line could hide another header from some readers.
         if value.contains(['\r', '\n']) {
-            return Parsed::Bad(400, "a header has a bad value");
+            return Err((400, "a header has a bad value"));
         }
         let value = value.trim();
         if name.eq_ignore_ascii_case("host") {
             if has_host {
-                return Parsed::Bad(400, "there are two hosts");
+                return Err((400, "there are two hosts"));
             }
             has_host = true;
         } else if name.eq_ignore_ascii_case("content-length") {
             if length.is_some() {
-                return Parsed::Bad(400, "there are two lengths");
+                return Err((400, "there are two lengths"));
             }
             length = length_of(value);
             if length.is_none() {
-                return Parsed::Bad(400, "the length isn't a number");
+                return Err((400, "the length isn't a number"));
             }
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            return Parsed::Bad(501, "bodies have to come in one piece, with their length");
+            return Err((501, "bodies have to come in one piece, with their length"));
         } else if name.eq_ignore_ascii_case("expect") {
-            return Parsed::Bad(417, "no expectation can be met");
+            // Clients want to know whether a large body is welcome.
+            if !value.eq_ignore_ascii_case("100-continue") {
+                return Err((417, "this expectation can't be met"));
+            }
+            waits = is_newer;
+        } else if name.eq_ignore_ascii_case("content-type") {
+            if request.content_type.is_some() {
+                return Err((400, "there are two types of the body"));
+            }
+            request.content_type = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("content-encoding") {
+            if !value.eq_ignore_ascii_case("identity") {
+                return Err((415, "bodies can't be compressed"));
+            }
+        } else if name.eq_ignore_ascii_case("eth-consensus-version") {
+            if request.version.is_some() {
+                return Err((400, "there are two versions"));
+            }
+            request.version = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("connection") {
             if has_word(value, "close") {
                 request.keeps_alive = false;
@@ -167,15 +246,15 @@ pub(crate) fn parse_from(bytes: &[u8], end: usize) -> Parsed {
         }
     }
     if is_newer && !has_host {
-        return Parsed::Bad(400, "there is no host");
+        return Err((400, "there is no host"));
     }
     let length = length.unwrap_or(0);
-    if length > MOST_BODY {
-        return Parsed::Bad(413, "the body is too long");
+    if length > most_body(method, &request.target) {
+        return Err((413, "the body is too long"));
     }
-    let used = end.saturating_add(4).saturating_add(length);
-    if bytes.len() < used {
-        return Parsed::More;
-    }
-    Parsed::Done { request, used }
+    Ok(Head {
+        request,
+        length,
+        waits,
+    })
 }

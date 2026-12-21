@@ -8,12 +8,16 @@ request makes it panic or run forever.
 
 - `Node` is what the API needs from a node: where a block or state is, the value itself
   (in memory, or as SSZ from a database), and how syncing goes.
+- `Validating` is what it needs to serve validators: duties, what to sign, and taking what
+  they sign. A node that serves none implements it with nothing in it, and these endpoints
+  answer 501.
 - `Connection` is one client. `receive` takes its bytes, `serve` answers from a `Node`,
   and `to_send` and `sent` hand out the answer. One client can send several requests, one
   after the other.
 - `Event` is something that happened. `publish` gives it to a connection, which passes it
   on if its client asked for that topic.
 - `to_json` writes any container of `types` as JSON, with the members that its fork has.
+  `FromJson` reads it again, and says which member is wrong if it can't.
 
 [examples/folder/src/server.rs](examples/folder/src/server.rs) is a whole server with one thread
 in about 200 lines. The caller has to do these things, since they need a clock or a
@@ -22,7 +26,10 @@ socket:
 - Close a connection that sends or reads nothing for some time. The example allows 30
   seconds.
 - Call `keep_alive` about every 15 seconds while a client waits for events.
-- Limit how many connections there are.
+- Limit how many connections there are. Each can fill 32 MiB with a block that it sends,
+  and up to twice as much is set aside for it while it grows. 64 clients who all do so take
+  2 to 4 GiB. A body in JSON can take some times its size once more while it is answered,
+  but only one is at a time.
 - Listen on `127.0.0.1` unless the user asks for more. There is no password, and any
   client can ask for whole states.
 
@@ -37,17 +44,63 @@ socket:
 | `/v1/beacon/genesis` | JSON |
 | `/v1/beacon/headers`, with `?slot=` and `?parent_root=` | JSON |
 | `/v1/beacon/headers/{block_id}` | JSON |
+| `/v1/beacon/blocks/{block_id}/root` | JSON |
 | `/v2/beacon/blocks/{block_id}` | JSON or SSZ |
 | `/v1/beacon/execution_payload_envelopes/{block_id}` | JSON or SSZ |
 | `/v2/debug/beacon/states/{state_id}` | JSON or SSZ |
-| `/v1/beacon/states/{state_id}/finality_checkpoints` | JSON |
+| `/v1/beacon/states/{state_id}/finality_checkpoints`, `/v1/beacon/states/{state_id}/fork` | JSON |
+| `/v1/beacon/states/{state_id}/validators`, with `?id=` and `?status=`, or as POST with both in the body | JSON |
+| `/v1/beacon/states/{state_id}/validators/{validator_id}` | JSON |
 | `/v1/events?topics=` | Server-sent events of 24 topics |
+
+For validators, there are these as well. A node that is behind the chain can refuse them
+with 503:
+
+| Path after `/eth` | Answer |
+|---|---|
+| `/v1/validator/duties/proposer/{epoch}` | JSON |
+| `/v1/validator/attestation_data` | JSON or SSZ |
+| `/v2/validator/aggregate_attestation` | JSON or SSZ |
+| `/v1/validator/sync_committee_contribution` | JSON |
+| `/v3/validator/blocks/{slot}` | JSON or SSZ, always with the payload itself |
+
+And these are POST requests:
+
+| Path after `/eth` | Body | Answer |
+|---|---|---|
+| `/v1/validator/duties/attester/{epoch}`, `/v1/validator/duties/sync/{epoch}` | JSON | JSON |
+| `/v1/validator/liveness/{epoch}` | JSON | JSON |
+| `/v2/beacon/blocks`, `/v1/beacon/blocks` | JSON or SSZ | 200, or 202 if the node published the block but can't use it |
+| `/v2/beacon/pool/attestations` | JSON or SSZ, as votes are since Electra | A status |
+| `/v2/validator/aggregate_and_proofs` | JSON or SSZ | A status |
+| `/v1/beacon/pool/sync_committees`, `/v1/validator/contribution_and_proofs` | JSON | A status |
+| `/v1/beacon/pool/voluntary_exits` | JSON | A status |
+| `/v1/validator/beacon_committee_subscriptions`, `/v1/validator/sync_committee_subscriptions` | JSON | A status |
+| `/v1/validator/prepare_beacon_proposer` | JSON | A status |
+| `/v1/validator/register_validator` | Not looked at | 200. There are no builders. |
 
 `Accept` chooses between JSON and SSZ, and JSON wins if both are equally welcome. Where
 nothing on offer is accepted, the answer is 406.
 
-A request may have 16 KiB of headers and 64 KiB of body. Chunked bodies get 501. A client
-that lets 4 MiB of events pile up is cut off.
+`Content-Type` has to say what a body is, or the answer is 415. This also keeps web pages
+from sending anything here, since a browser doesn't let them say `application/json` to
+another server without asking it first.
+
+If some items of a list fail, the others are used all the same. The answer is then 400 and
+names the bad ones, or 500 if the node itself is at fault for one of them, so that the
+client tries again. If the node is behind, the answer is 503 at the first item.
+
+| Limit | |
+|---|---|
+| Headers | 16 KiB |
+| Body with a block | 32 MiB |
+| Body of other POST requests | 8 MiB |
+| Body of other requests, which isn't looked at | 64 KiB |
+| Events that wait for a client | 4 MiB, then it is cut off |
+
+Longer bodies get 413, compressed ones 415 and chunked ones 501. A client that sends
+`Expect: 100-continue`, as curl does for large bodies, is told to go on once its headers
+are fine.
 
 ## What it learns from others
 
@@ -57,8 +110,8 @@ The code is written anew. These ideas come from the other clients:
 |---|---|
 | Nimbus | JSON is written straight from the value into the answer, without a tree between them. Answers with events tell proxies not to hold them back. |
 | Teku | The most specific range in `Accept` decides, as RFC 9110 says. What waits for a client is limited. |
-| Prysm | A client that reads events too slowly is cut off, so others don't wait for it. Comments keep a quiet connection open, and the first comes at once. |
-| Lighthouse | How names such as `head` and `finalized` lead to a block, and when an answer is `execution_optimistic` or `finalized`. |
+| Prysm | A client that reads events too slowly is cut off, so others don't wait for it. Comments keep a quiet connection open, and the first comes at once. One bad item doesn't stop the rest of a list, and a fault of the node's own gives 500 with the same list. |
+| Lighthouse | How names such as `head` and `finalized` lead to a block, and when an answer is `execution_optimistic` or `finalized`. Names such as `active` stand for several statuses of a validator. |
 | Lodestar | Weights in `Accept`, and `topics` both repeated and with commas. |
 | Grandine | One function for each endpoint, whether the answer is JSON or SSZ. |
 | beacon-APIs | The schemas, the statuses, and when to answer 406. |
@@ -78,7 +131,7 @@ The code is written anew. These ideas come from the other clients:
 ```sh
 cargo test --release -p beacon_api
 
-# The JSON of all containers, against the official consensus tests.
+# The JSON of all containers, there and back, against the official consensus tests.
 cargo run --release -p beacon_api --example vectors -- VECTORS/consensus/tests \
     mainnet/{phase0,altair,bellatrix,capella,deneb,electra,fulu,gloas,heze} \
     minimal/{phase0,altair,bellatrix,capella,deneb,electra,fulu,gloas,heze}
@@ -103,9 +156,13 @@ unusual requests, such as 404 instead of 400 for the ID `0x12`.
 
 ## What is missing
 
-- All other endpoints. A validator client needs those for duties, blocks, attestations
-  and pools first, and they take POST requests with JSON or SSZ in them.
-- Reading JSON back into containers.
+- Endpoints for builders and blinded blocks, and those that validators need from Gloas on,
+  such as `/v4/validator/blocks/{slot}`.
+- `/v2/validator/duties/proposer/{epoch}`, whose dependent root is another one.
+- Other endpoints of the pools, and rewards.
+- `broadcast_validation` has to have one of its three values, but the node isn't told it. It
+  decides what it checks before it publishes a block. `skip_randao_verification` isn't
+  looked at either.
 - `Access-Control-Allow-Origin`, so web pages can't use the API.
 - Any check of `Host`, which matters if a browser runs on the same machine.
 - Compressed answers. A state of mainnet has several hundred megabytes, and the whole

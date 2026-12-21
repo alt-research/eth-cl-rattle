@@ -1,7 +1,10 @@
 // The members of all containers that the API shows, in the order of the specs.
 
+use crate::contents::{BlockContents, SignedBlockContents};
+use crate::reading::{FromJson, Misread};
 use crate::text::Object;
 use crate::values::ToJson;
+use json::Json;
 use types::Spec;
 use types::beacon::*;
 use types::light::*;
@@ -454,5 +457,15 @@ members! {
         attested_header;
         sync_aggregate;
         signature_slot;
+    }
+    BlockContents {
+        block;
+        kzg_proofs;
+        blobs;
+    }
+    SignedBlockContents {
+        signed_block;
+        kzg_proofs;
+        blobs;
     }
 }

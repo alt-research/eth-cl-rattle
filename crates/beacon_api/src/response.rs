@@ -29,6 +29,8 @@ pub struct Response {
     pub kind: Option<Kind>,
     /// The fork that the data is of, for the header `Eth-Consensus-Version`.
     pub version: Option<Fork>,
+    /// More headers. Nothing in them comes from the client.
+    pub fields: Vec<(&'static str, String)>,
     pub body: Vec<u8>,
 }
 
@@ -38,6 +40,7 @@ impl Response {
             status: 200,
             kind: Some(Kind::Json),
             version: None,
+            fields: Vec::new(),
             body,
         }
     }
@@ -48,6 +51,7 @@ impl Response {
             status,
             kind: None,
             version: None,
+            fields: Vec::new(),
             body: Vec::new(),
         }
     }
@@ -66,6 +70,13 @@ impl Response {
         }
     }
 
+    /// An error for a method that an endpoint doesn't have.
+    pub(crate) fn wrong_method(allowed: &str) -> Response {
+        let mut response = Response::error(405, &format!("this endpoint only takes {allowed}"));
+        response.fields.push(("Allow", allowed.to_string()));
+        response
+    }
+
     /// Whether HTTP rules out a body and its length for this status.
     pub(crate) fn has_no_length(&self) -> bool {
         self.status < 200 || self.status == 204 || self.status == 304
@@ -80,8 +91,8 @@ impl Response {
         if let Some(fork) = self.version {
             head.push_str(&format!("Eth-Consensus-Version: {}\r\n", fork.name()));
         }
-        if self.status == 405 {
-            head.push_str("Allow: GET, HEAD\r\n");
+        for (name, value) in &self.fields {
+            head.push_str(&format!("{name}: {value}\r\n"));
         }
         if self.kind == Some(Kind::Events) {
             // Proxies shall neither keep nor hold back events.
@@ -100,12 +111,14 @@ impl Response {
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        202 => "Accepted",
         206 => "Partial Content",
         400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
         406 => "Not Acceptable",
         413 => "Content Too Large",
+        415 => "Unsupported Media Type",
         417 => "Expectation Failed",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
