@@ -20,8 +20,7 @@ use store::{Keep, Pointers, Record};
 use transition::Invalid;
 use types::network::PowBlock;
 use types::{
-    BeaconBlock, BeaconState, NewPayloadRequest, Root, SignedBeaconBlock,
-    SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
+    BeaconBlock, BeaconState, NewPayloadRequest, Root, SignedBeaconBlock, Spec, Ssz, encode,
 };
 
 /// The first wait after an error, and the longest one.
@@ -262,7 +261,7 @@ pub struct Node<'a> {
     /// The last head that was printed.
     pub head: Root,
     /// Whether the head's payload is a part of the chain. Before Gloas, it always is.
-    is_full: bool,
+    pub is_full: bool,
     /// The slot in which the execution client was last told the head, and the hash that it
     /// was told. `None` if it may not know any.
     pub told: Option<(u64, Root)>,
@@ -526,17 +525,51 @@ impl Node<'_> {
     /// Checks the payload of a block that is known, adds it and saves it. Waits for the
     /// execution client's answer. The error says why it can't be added.
     pub fn add_payload(&mut self, block: &Root, ssz: Vec<u8>) -> Result<(), String> {
-        let slot = self.check_payload(block, &ssz)?;
-        self.database.save(&[Record::envelope(slot, *block, ssz)])
+        self.wait_for_payload(block, &ssz)?;
+        self.save_payload(block, ssz, Vec::new())
     }
 
-    /// The same without saving it. Gives the slot of the block.
-    fn check_payload(&mut self, block: &Root, ssz: &[u8]) -> Result<u64, String> {
+    /// Saves a payload that was added, with its columns.
+    pub fn save_payload(
+        &mut self,
+        block: &Root,
+        ssz: Vec<u8>,
+        columns: Vec<(u64, Vec<u8>)>,
+    ) -> Result<(), String> {
+        let entry = self.store.find(block);
+        let Some(entry) = entry.and_then(|place| self.store.entries.get(place)) else {
+            return Ok(());
+        };
+        let slot = entry.slot;
+        let mut records = Vec::new();
+        for (column, ssz) in columns {
+            records.push(Record::column(slot, *block, column, ssz));
+        }
+        records.push(Record::envelope(slot, *block, ssz));
+        self.database.save(&records)
+    }
+
+    /// Adds a payload that isn't saved, and waits for the execution client's answer.
+    fn wait_for_payload(&mut self, block: &Root, ssz: &[u8]) -> Result<(), String> {
+        while !self.try_to_add_payload(block, ssz)? {
+            pause(RETRY_MS);
+            self.finds_engine();
+        }
+        Ok(())
+    }
+
+    /// Checks the payload of a block that is known, and adds it. Gives whether it is added.
+    /// If not, the execution client has no answer, and the payload can be added later.
+    pub fn try_to_add_payload(&mut self, block: &Root, ssz: &[u8]) -> Result<bool, String> {
+        self.payloads.complaint = String::new();
+        if self.is_engine_away() {
+            return Ok(false);
+        }
         let entry = self.store.find(block);
         let Some(entry) = entry.and_then(|place| self.store.entries.get(place)) else {
             return Err("its block isn't known".to_string());
         };
-        let (slot, parent) = (entry.slot, entry.parent_root);
+        let parent = entry.parent_root;
         let s = self.settings.spec.at(entry.fork);
         let signed = parse_envelope(&s, ssz, "the payload")?;
         let message = &signed.message;
@@ -547,24 +580,9 @@ impl Node<'_> {
         if block_hash(&s, payload, &parent, requests) != payload.block_hash {
             return Err("it doesn't have the hash that it says".to_string());
         }
-        while !self.try_to_add_payload(&signed)? {
-            pause(RETRY_MS);
-            self.finds_engine();
-        }
-        Ok(slot)
-    }
-
-    /// Gives whether the payload is added. If not, the execution client has no answer.
-    fn try_to_add_payload(
-        &mut self,
-        signed: &SignedExecutionPayloadEnvelope,
-    ) -> Result<bool, String> {
-        if self.is_engine_away() {
-            return Ok(false);
-        }
         self.payloads.lacks_answer = false;
         let store = &mut self.store;
-        match store.on_execution_payload_envelope(signed, true, &mut self.payloads) {
+        match store.on_execution_payload_envelope(&signed, true, &mut self.payloads) {
             Ok(()) => Ok(true),
             Err(_) if self.payloads.lacks_answer => Ok(false),
             Err(invalid) => Err(self.payloads.explain(&invalid)),
@@ -574,7 +592,7 @@ impl Node<'_> {
     /// Adds the payload of a block that was saved before a restart, if there is one.
     fn add_payload_again(&mut self, block: &Root) -> Result<(), String> {
         if let Some(ssz) = self.database.envelope(block)?
-            && let Err(reason) = self.check_payload(block, &ssz)
+            && let Err(reason) = self.wait_for_payload(block, &ssz)
         {
             let root = to_hex(block);
             log(&format!("The payload of {root} is left out: {reason}"));

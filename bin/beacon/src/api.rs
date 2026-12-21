@@ -295,9 +295,14 @@ impl beacon_api::Node for Api<'_, '_> {
         Some(Stored::Encoded(self.node.database.block(root).ok()??))
     }
 
-    /// There are none before Gloas, where this node stops.
-    fn envelope(&self, _root: &Root) -> Option<(Stored<'_, SignedExecutionPayloadEnvelope>, bool)> {
-        None
+    /// There are none before Gloas.
+    fn envelope(&self, root: &Root) -> Option<(Stored<'_, SignedExecutionPayloadEnvelope>, bool)> {
+        let ssz = self.node.database.envelope(root).ok()??;
+        let place = self.node.store.find(root);
+        let is_optimistic = place.is_some_and(|place| {
+            self.node.store.payload_verdict(place) == Some(fork_choice::Verdict::Unknown)
+        });
+        Some((Stored::Encoded(ssz), is_optimistic))
     }
 
     /// Only states that aren't final. That of an empty slot is found by its slot, not by its

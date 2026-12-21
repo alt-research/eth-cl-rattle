@@ -13,6 +13,10 @@ fn names_are_read_back() {
         Topic::AttesterSlashing,
         Topic::CredentialsChange,
         Topic::Contribution,
+        Topic::Payload,
+        Topic::PayloadVote,
+        Topic::Bid,
+        Topic::Preferences,
     ];
     for subnet in [0, 9, 10, 127] {
         topics.push(Topic::Column(subnet));

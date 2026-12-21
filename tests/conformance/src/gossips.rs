@@ -167,8 +167,9 @@ pub fn run(case: &Case, resources: &mut Resources) -> Result<(), String> {
 fn check_columns_together(sidecar: DataColumnSidecar, setup: &Setup) -> Result<(), String> {
     let mut other = sidecar.clone();
     other.index ^= 1;
-    if are_columns_proved(setup, &[sidecar.clone(), sidecar.clone()])
-        && !are_columns_proved(setup, &[sidecar, other])
+    let commitments = sidecar.kzg_commitments.to_vec();
+    if are_columns_proved(setup, &[sidecar.clone(), sidecar.clone()], &commitments)
+        && !are_columns_proved(setup, &[sidecar, other], &commitments)
     {
         Ok(())
     } else {
