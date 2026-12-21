@@ -63,6 +63,17 @@ impl Store {
         Ok(())
     }
 
+    /// The same for an attestation from the network whose signature was checked before, which
+    /// takes far longer than all the rest.
+    pub fn on_checked_attestation(&mut self, attestation: &Attestation) -> Outcome {
+        let data = &attestation.data;
+        let place = self.check_vote(data, false)?;
+        let attesters =
+            self.at_checkpoint(&data.target, |step| step.index_attestation(attestation))??;
+        self.count_votes(data, place, &attesters.attesting_indices);
+        Ok(())
+    }
+
     /// Counts the votes in a block that was just added, and stops counting those that it
     /// slashes. Applying the block has checked the signatures, with the committees of its
     /// own chain, so these are used here as well.

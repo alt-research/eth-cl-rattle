@@ -44,6 +44,9 @@ const TURN: u64 = 50;
 /// ahead.
 const BATCH: usize = 32;
 
+/// For how long they are added at most before the Beacon API has its turn, in milliseconds.
+const BATCH_TIME: u64 = 500;
+
 /// How often the network is told what this node has, in milliseconds.
 const STATUS_TIME: u64 = 1000;
 
@@ -823,7 +826,7 @@ impl<'a> Chain<'a> {
                 self.votes.push(vote);
             } else {
                 // Its block or its target can be gone by now.
-                let _ = self.node.store.on_attestation(&vote, false);
+                let _ = self.node.store.on_checked_attestation(&vote);
             }
         }
         let per_epoch = self.node.settings.spec.slots_per_epoch;
@@ -855,7 +858,8 @@ impl<'a> Chain<'a> {
     /// Adds the blocks and the payloads that have all they need.
     fn add_ready(&mut self) -> Result<(), String> {
         let mut count = 0usize;
-        while count < BATCH {
+        let end = milliseconds().saturating_add(BATCH_TIME);
+        while count < BATCH && milliseconds() < end {
             let store = &self.node.store;
             let is_known = |root: &Root| store.find(root).is_some();
             if self.node.is_engine_away() {

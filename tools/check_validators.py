@@ -40,11 +40,32 @@ def percent(part, whole):
     return "%8.2f" % (100 * part / whole) if whole else "       -"
 
 
+def count_timely(url, body, slot, size, timely):
+    """Counts what a block says of the committee that watched for the payload before it."""
+    members = ask(url, "/eth/v1/beacon/states/%d/ptc?slot=%d" % (slot, slot))
+    members = [int(index) for index in members["validators"]]
+    seen, positive = set(), set()
+    for vote in body["payload_attestations"]:
+        bits = bytes.fromhex(vote["aggregation_bits"][2:])
+        for i, index in enumerate(members):
+            if bits[i // 8] >> (i % 8) & 1:
+                seen.add(index)
+                if vote["data"]["payload_present"] and vote["data"]["blob_data_available"]:
+                    positive.add(index)
+    for index in set(members):
+        timely[index // size][0] += index in seen
+        timely[index // size][1] += index in positive
+        timely[index // size][2] += 1
+
+
 def rates(url, first, last, size, names):
     votes = [[0, 0, 0, 0] for _ in names]
     sync = [[0, 0] for _ in names]
     blocks = [[0, 0] for _ in names]
     blobs = [0] * len(names)
+    payloads = [[0, 0] for _ in names]
+    timely = [[0, 0, 0] for _ in names]
+    before = None
     slashings, missed, seats = 0, [], {}
     spec = ask(url, "/eth/v1/config/spec")
     per_epoch, per_period = int(spec["SLOTS_PER_EPOCH"]), int(spec["EPOCHS_PER_SYNC_COMMITTEE_PERIOD"])
@@ -74,7 +95,16 @@ def rates(url, first, last, size, names):
                     continue
                 blocks[node][0] += 1
                 body = block["message"]["body"]
-                blobs[node] += len(body["blob_kzg_commitments"])
+                bid = body.get("signed_execution_payload_bid", {}).get("message")
+                blobs[node] += len((bid or body)["blob_kzg_commitments"])
+                if bid:
+                    if before:
+                        slot, maker, block_hash = before
+                        payloads[maker][0] += bid["parent_block_hash"] == block_hash
+                        payloads[maker][1] += 1
+                        if slot + 1 == int(duty["slot"]):
+                            count_timely(url, body, slot, size, timely)
+                    before = int(duty["slot"]), node, bid["block_hash"]
                 slashings += len(body["attester_slashings"]) + len(body["proposer_slashings"])
                 bits = bytes.fromhex(body["sync_aggregate"]["sync_committee_bits"][2:])
                 for i, index in enumerate(seats[period]):
@@ -85,6 +115,10 @@ def rates(url, first, last, size, names):
     for name, vote, message, block, count in zip(names, votes, sync, blocks, blobs):
         shown = "".join(percent(vote[i], vote[3]) for i in range(3)) + percent(*message)
         print("%-14s%s  %d of %d, %d" % (name, shown, *block, count))
+    if before:
+        print("%-14s  payloads in the chain; votes of the payload committee, those for it" % "from Gloas on")
+        for name, own, votes in zip(names, payloads, timely):
+            print("%-14s  %d of %d; %d of %d, %d" % (name, *own, votes[0], votes[2], votes[1]))
     slashed = sum(one["validator"]["slashed"] for one in ask(url, "/eth/v1/beacon/states/head/validators"))
     print("missed blocks: %s" % (", ".join(missed) or "none"))
     print("slashings in blocks: %d, slashed validators: %d" % (slashings, slashed))
