@@ -9,8 +9,10 @@ mod blobs;
 mod block;
 mod errand;
 
-pub use blobs::{blob_sidecars, column_sidecars, is_bundle_proved, signed_header};
-pub use block::{Kept, Produced, Wish, make_block, payload_attributes};
+pub use blobs::{
+    blob_sidecars, column_sidecars, is_bundle_proved, late_column_sidecars, signed_header,
+};
+pub use block::{Kept, Produced, Wish, make_block, parent_hash, payload_attributes};
 pub use errand::{Errand, Next};
 
 #[cfg(test)]

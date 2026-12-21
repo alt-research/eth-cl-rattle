@@ -33,7 +33,7 @@ fn part_size(s: &Spec) -> usize {
     (s.sync_committee_size / SYNC_COMMITTEE_SUBNET_COUNT) as usize
 }
 
-fn decompress(signature: &types::Signature) -> Outcome<Signature> {
+pub(crate) fn decompress(signature: &types::Signature) -> Outcome<Signature> {
     match Signature::from_bytes(signature) {
         Some(signature) => Ok(signature),
         None => Err(Invalid("a signature is no valid point")),

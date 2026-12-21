@@ -3,5 +3,6 @@
 
 mod desk;
 mod execution;
+mod gloas;
 mod network;
 mod serve;

@@ -4,13 +4,16 @@ use crate::checks::*;
 use crate::clock::{Clock, Moment};
 use crate::doppelganger::{Lookout, Verdict};
 use crate::duties::{Duties, Vote};
-use crate::events::{Events, NewHead};
+use crate::events::{Event, Events, NewHead, NewPayload};
 use crate::health::{Health, health, order};
 use crate::journal::{Broken, next, note, read, start};
 use crate::signing::{Chain, Promise, Saying, is_aggregator, is_sync_aggregator};
 use slashing_protection::Protection;
 use types::network::*;
-use types::{Attestation, AttestationData, BeaconBlock, Checkpoint, Fork, Spec, Ssz, encode};
+use types::{
+    Attestation, AttestationData, BeaconBlock, Checkpoint, ExecutionPayloadEnvelope, Fork,
+    PayloadAttestationData, SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
+};
 
 const NETWORK: [u8; 32] = [7; 32];
 
@@ -144,6 +147,10 @@ fn slots() {
         clock.due(&s, gloas, Moment::Vote),
         clock.start_of(gloas) + 3000
     );
+    assert_eq!(
+        clock.due(&s, gloas, Moment::PayloadVote),
+        clock.start_of(gloas) + 9000
+    );
 }
 
 fn chain() -> Chain {
@@ -238,6 +245,37 @@ fn domains() {
 }
 
 #[test]
+fn domains_of_payloads() {
+    let mut chain = chain();
+    chain.spec.epochs[Fork::Gloas.index()] = 30;
+    let slot = 30 * 32 + 1;
+    let s = chain.spec_at(slot);
+    assert_eq!(s.fork, Fork::Gloas);
+    let root = |object_root: [u8; 32], purpose: u8| {
+        let domain = transition::signing::domain(&s, [purpose, 0, 0, 0], [7, 0, 0, 0], NETWORK);
+        hashes::sha256_pair(&object_root, &domain)
+    };
+    let mut envelope = ExecutionPayloadEnvelope::zero(&s);
+    envelope.payload.slot_number = slot;
+    assert_eq!(
+        *chain.payload(&envelope).signing_root(),
+        root(envelope.root(&s), 0x0b)
+    );
+    let seen = PayloadAttestationData {
+        beacon_block_root: [4; 32],
+        slot,
+        payload_present: true,
+        blob_data_available: false,
+    };
+    assert_eq!(
+        *chain.payload_vote(&seen).signing_root(),
+        root(seen.root(&s), 0x0c)
+    );
+    assert_eq!(check_payload_vote(&seen, slot), Ok(()));
+    assert!(check_payload_vote(&seen, slot + 1).is_err());
+}
+
+#[test]
 fn aggregators() {
     let s = Spec::mainnet(Fork::Fulu);
     // About 16 of a committee of 512, and all of a small one.
@@ -256,8 +294,9 @@ fn aggregators() {
 
 #[test]
 fn votes_that_nobody_should_sign() {
-    assert_eq!(check_vote(&data(100, 2, 3), 100, 3), Ok(()));
-    assert_eq!(check_vote(&data(5, 0, 0), 5, 0), Ok(()));
+    let s = Spec::mainnet(Fork::Fulu);
+    assert_eq!(check_vote(&s, &data(100, 2, 3), 100, 3), Ok(()));
+    assert_eq!(check_vote(&s, &data(5, 0, 0), 5, 0), Ok(()));
     let mut with_index = data(100, 2, 3);
     with_index.index = 1;
     for (bad, slot, epoch) in [
@@ -269,58 +308,157 @@ fn votes_that_nobody_should_sign() {
         (data(5, 1, 0), 5, 0),
         (with_index, 100, 3),
     ] {
-        assert!(check_vote(&bad, slot, epoch).is_err());
+        assert!(check_vote(&s, &bad, slot, epoch).is_err());
     }
+    // From Gloas on, a vote can say that the payload is there.
+    let s = Spec::mainnet(Fork::Gloas);
+    assert_eq!(check_vote(&s, &with_index, 100, 3), Ok(()));
+    with_index.index = 2;
+    assert!(check_vote(&s, &with_index, 100, 3).is_err());
 }
+
+const DUTY: BlockDuty = BlockDuty {
+    pubkey: [1; 48],
+    validator_index: 6,
+    slot: 77,
+};
+
+fn new_block(s: &Spec) -> BeaconBlock {
+    let mut block = BeaconBlock::zero(s);
+    block.slot = 77;
+    block.proposer_index = 6;
+    block.parent_root = [4; 32];
+    block.body.randao_reveal = [8; 96];
+    block
+}
+
+/// Parts in SSZ, each of which has its place in front.
+fn join(parts: &[&[u8]]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut place = 4 * parts.len();
+    for part in parts {
+        bytes.extend_from_slice(&(place as u32).to_le_bytes());
+        place += part.len();
+    }
+    for part in parts {
+        bytes.extend_from_slice(part);
+    }
+    bytes
+}
+
+fn place(bytes: &[u8], i: usize) -> usize {
+    u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()) as usize
+}
+
+const PROOFS: [u8; 96] = [1; 96];
+const BLOBS: [u8; 300] = [2; 300];
 
 #[test]
 fn blocks() {
     let s = Spec::mainnet(Fork::Fulu);
-    let duty = BlockDuty {
-        pubkey: [1; 48],
-        validator_index: 6,
-        slot: 77,
-    };
-    let mut block = BeaconBlock::zero(&s);
-    block.slot = 77;
-    block.proposer_index = 6;
-    block.body.randao_reveal = [8; 96];
+    let mut block = new_block(&s);
     block.body.execution_payload.fee_recipient = [5; 20];
-    assert_eq!(check_block(&s, &block, &duty, &[8; 96], &[5; 20]), Ok(()));
-    assert!(check_block(&s, &block, &duty, &[8; 96], &[4; 20]).is_err());
-    assert!(check_block(&s, &block, &duty, &[9; 96], &[5; 20]).is_err());
+    let block_bytes = encode(&s, &block);
+    let bytes = join(&[&block_bytes, &PROOFS, &BLOBS]);
+    let contents = Contents::read(&s, &bytes).unwrap();
+    assert!(contents.block == block && contents.envelope.is_none());
+    let check = |duty: &BlockDuty, randao: &[u8; 96], recipient: &[u8; 20]| {
+        check_block(&s, &contents, duty, randao, recipient)
+    };
+    assert_eq!(check(&DUTY, &[8; 96], &[5; 20]), Ok(()));
+    assert!(check(&DUTY, &[8; 96], &[4; 20]).is_err());
+    assert!(check(&DUTY, &[9; 96], &[5; 20]).is_err());
     for other in [
-        BlockDuty { slot: 78, ..duty },
+        BlockDuty { slot: 78, ..DUTY },
         BlockDuty {
             validator_index: 7,
-            ..duty
+            ..DUTY
         },
     ] {
-        assert!(check_block(&s, &block, &other, &[8; 96], &[5; 20]).is_err());
+        assert!(check(&other, &[8; 96], &[5; 20]).is_err());
     }
 
-    let block_bytes = encode(&s, &block);
-    let (proofs, blobs) = ([1u8; 96], [2u8; 300]);
-    let mut bytes = Vec::new();
-    let second = 12 + block_bytes.len();
-    for place in [12, second, second + proofs.len()] {
-        bytes.extend_from_slice(&(place as u32).to_le_bytes());
-    }
-    bytes.extend_from_slice(&block_bytes);
-    bytes.extend_from_slice(&proofs);
-    bytes.extend_from_slice(&blobs);
-    let contents = Contents::read(&s, &bytes).unwrap();
-    assert!(contents.block == block);
     let signed = contents.signed(&[3; 96]);
-    let place = |i: usize| u32::from_le_bytes(signed[i * 4..i * 4 + 4].try_into().unwrap());
-    assert_eq!(place(0), 12);
-    let read = types::SignedBeaconBlock::read(&s, &signed[12..place(1) as usize]).unwrap();
+    assert_eq!(place(&signed, 0), 12);
+    let (proofs, blobs) = (place(&signed, 1), place(&signed, 2));
+    let read = types::SignedBeaconBlock::read(&s, &signed[12..proofs]).unwrap();
     assert!(read.message == block && read.signature == [3; 96]);
-    assert_eq!(signed[place(1) as usize..place(2) as usize], proofs);
-    assert_eq!(signed[place(2) as usize..], blobs);
+    assert_eq!(signed[proofs..blobs], PROOFS);
+    assert_eq!(signed[blobs..], BLOBS);
     // Any cut in the block or the places is noticed.
-    for end in 0..second {
+    for end in 0..place(&bytes, 1) {
         assert!(Contents::read(&s, &bytes[..end]).is_err());
+    }
+}
+
+#[test]
+fn blocks_with_late_payloads() {
+    let s = Spec::mainnet(Fork::Gloas);
+    let mut envelope = ExecutionPayloadEnvelope::zero(&s);
+    envelope.payload.slot_number = 77;
+    envelope.payload.fee_recipient = [5; 20];
+    envelope.payload.block_hash = [6; 32];
+    envelope.builder_index = u64::MAX;
+    envelope.parent_beacon_block_root = [4; 32];
+    let mut block = new_block(&s);
+    let bid = &mut block.body.signed_execution_payload_bid.message;
+    bid.builder_index = u64::MAX;
+    bid.block_hash = [6; 32];
+    bid.execution_requests_root = envelope.execution_requests.root(&s);
+    envelope.beacon_block_root = block.root(&s);
+
+    let pack = |block: &BeaconBlock, envelope: &ExecutionPayloadEnvelope| {
+        let (block, envelope) = (encode(&s, block), encode(&s, envelope));
+        join(&[&block, &envelope, &PROOFS, &BLOBS])
+    };
+    let check = |bytes: &[u8]| {
+        let contents = Contents::read(&s, bytes).unwrap();
+        check_block(&s, &contents, &DUTY, &[8; 96], &[5; 20])
+    };
+    let bytes = pack(&block, &envelope);
+    assert_eq!(check(&bytes), Ok(()));
+
+    // The block goes alone, and the blobs with the payload.
+    let contents = Contents::read(&s, &bytes).unwrap();
+    let signed = types::SignedBeaconBlock::read(&s, &contents.signed(&[3; 96])).unwrap();
+    assert!(signed.message == block && signed.signature == [3; 96]);
+    let sent = contents.signed_payload(&[7; 96]);
+    let (proofs, blobs) = (place(&sent, 1), place(&sent, 2));
+    let signed = SignedExecutionPayloadEnvelope::read(&s, &sent[12..proofs]).unwrap();
+    assert!(signed.message == envelope && signed.signature == [7; 96]);
+    assert_eq!(sent[proofs..blobs], PROOFS);
+    assert_eq!(sent[blobs..], BLOBS);
+    for end in 0..place(&bytes, 2) {
+        assert!(Contents::read(&s, &bytes[..end]).is_err());
+    }
+
+    // Nothing is signed whose payload is another one, or pays others.
+    let changes: [fn(&mut ExecutionPayloadEnvelope); 7] = [
+        |envelope| envelope.payload.slot_number = 78,
+        |envelope| envelope.payload.fee_recipient = [9; 20],
+        |envelope| envelope.payload.block_hash = [9; 32],
+        |envelope| envelope.builder_index = 3,
+        |envelope| envelope.beacon_block_root = [9; 32],
+        |envelope| envelope.parent_beacon_block_root = [9; 32],
+        |envelope| {
+            let s = Spec::mainnet(Fork::Gloas);
+            let request = types::WithdrawalRequest::zero(&s);
+            envelope.execution_requests.withdrawals.push(request);
+        },
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        let mut other = envelope.clone();
+        change(&mut other);
+        assert!(check(&pack(&block, &other)).is_err(), "change {i}");
+    }
+    // Neither is a block with a builder's bid, or one that costs something.
+    for (builder, value) in [(3, 0), (u64::MAX, 1)] {
+        let mut block = block.clone();
+        let bid = &mut block.body.signed_execution_payload_bid.message;
+        (bid.builder_index, bid.value) = (builder, value);
+        let mut envelope = envelope.clone();
+        envelope.beacon_block_root = block.root(&s);
+        assert!(check(&pack(&block, &envelope)).is_err());
     }
 }
 
@@ -395,6 +533,18 @@ fn answers() {
     assert_eq!(read_vote_duties(broken.as_bytes()), None);
     let (_, blocks) = read_block_duties(text.as_bytes()).unwrap();
     assert_eq!(blocks[0].slot, 6);
+    let (dependent, duties) = read_payload_duties(text.as_bytes()).unwrap();
+    assert_eq!((dependent, duties[0].slot), ([2; 32], 6));
+    assert_eq!((duties[0].pubkey, duties[0].validator_index), ([1; 48], 1));
+    let seen = format!(
+        r#"{{"version":"gloas","data":{{"beacon_block_root":"{root}","slot":"6","payload_present":true,
+        "blob_data_available":false}}}}"#
+    );
+    let read = read_payload_vote(seen.as_bytes()).unwrap();
+    assert_eq!((read.beacon_block_root, read.slot), ([2; 32], 6));
+    assert!(read.payload_present && !read.blob_data_available);
+    // What the node doesn't say isn't made up.
+    assert!(read_payload_vote(seen.replace("true", "1").as_bytes()).is_none());
     let text = format!(
         r#"{{"data":[{{"pubkey":"{key}","validator_index":"1","validator_sync_committee_indices":["7",300]}}]}}"#
     );
@@ -450,6 +600,17 @@ fn requests() {
     let path = bodies::new_block(4, &[1; 96], &[2; 32]);
     assert!(path.starts_with("/eth/v3/validator/blocks/4?randao_reveal=0x0101"));
     assert!(!path.contains(' '));
+    let path = bodies::new_late_block(4, &[1; 96], &[2; 32]);
+    assert!(path.starts_with("/eth/v4/validator/blocks/4?randao_reveal=0x0101"));
+    assert!(path.ends_with("&include_payload=true") && !path.contains(' '));
+    let body = json::parse(bodies::NO_BUILDERS).unwrap();
+    assert_eq!(
+        body.get("builder_boost_factor").and_then(json::Json::text),
+        Some("0")
+    );
+    let message = PayloadAttestationMessage::zero(&Spec::mainnet(Fork::Gloas));
+    let body = bodies::payload_votes(&Spec::mainnet(Fork::Gloas), vec![message]);
+    assert!(body.starts_with(b"[{\"validator_index\":\"0\",\"data\":{\"beacon_block_root\""));
 }
 
 fn vote_duty(slot: u64, index: u64) -> VoteDuty {
@@ -495,8 +656,21 @@ fn duties_that_change() {
     assert!(duties.votes_at(195).is_empty() && duties.votes_at(196).len() == 1);
     assert_eq!(duties.subscriptions(6, 196).len(), 1);
     assert_eq!(duties.subscriptions(6, 197).len(), 0);
+    let member = |slot, index| PayloadDuty {
+        pubkey: [1; 48],
+        validator_index: index,
+        slot,
+    };
+    assert!(duties.needs_payloads(5, 2, None));
+    // The same validator can be there twice.
+    let committee = vec![member(170, 1), member(171, 2), member(170, 1)];
+    duties.set_payloads(5, [1; 32], 2, committee);
+    assert!(!duties.needs_payloads(5, 2, Some(&[1; 32])));
+    assert!(duties.needs_payloads(5, 3, None));
+    assert!(duties.needs_payloads(5, 2, Some(&[2; 32])));
+    assert_eq!(duties.payloads_at(170), [member(170, 1)]);
     duties.forget_before(6, 0);
-    assert!(duties.votes_at(160).is_empty());
+    assert!(duties.votes_at(160).is_empty() && duties.payloads_at(170).is_empty());
 }
 
 #[test]
@@ -543,10 +717,12 @@ fn events() {
     let text = format!(
         ": hello\n\nevent: head\r\ndata: {{\"slot\":\"10\",\"block\":\"{}\",\"state\":\"0x\",\"epoch_transition\":false,\
          \"previous_duty_dependent_root\":\"{}\",\"current_duty_dependent_root\":\"{}\",\"execution_optimistic\":false}}\r\n\r\n\
-         event: block\ndata: {{}}\n\n",
+         event: block\ndata: {{}}\n\n\
+         event: execution_payload_available\ndata: {{\"slot\":\"10\",\"block_root\":\"{}\"}}\n\n",
         root("0a"),
         root("0b"),
-        root("0c")
+        root("0c"),
+        root("0a")
     );
     let expected = NewHead {
         slot: 10,
@@ -561,7 +737,11 @@ fn events() {
         for piece in text.as_bytes().chunks(size) {
             found.extend(events.take(piece));
         }
-        assert_eq!(found, [expected]);
+        let payload = NewPayload {
+            slot: 10,
+            root: [10; 32],
+        };
+        assert_eq!(found, [Event::Head(expected), Event::Payload(payload)]);
     }
 }
 

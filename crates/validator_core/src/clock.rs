@@ -20,6 +20,8 @@ pub enum Moment {
     Aggregate,
     SyncMessage,
     Contribution,
+    /// What the payload committee has seen of the block's payload, from Gloas on.
+    PayloadVote,
 }
 
 impl Clock {
@@ -68,6 +70,7 @@ impl Clock {
             (Moment::SyncMessage, true) => s.sync_message_due_bps_gloas,
             (Moment::Contribution, false) => s.contribution_due_bps,
             (Moment::Contribution, true) => s.contribution_due_bps_gloas,
+            (Moment::PayloadVote, _) => s.payload_attestation_due_bps,
         };
         self.part_of(slot, parts)
     }

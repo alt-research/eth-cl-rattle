@@ -87,6 +87,8 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | All subnets of votes together with the weight 1 for the scores of nodes, and those of the sync committee with 0.4 | Lighthouse, Teku and Prysm, and Prysm for the second |
 | Sending its own messages to all nodes in a topic, not just to some | Nimbus, Lodestar, and Teku for small ones |
 | A code of its own for blocks from before what a node has | The consensus specs, Teku |
+| A block from before Gloas counts as one whose payload is there, in votes and for the first block of the fork | The consensus specs, Lodestar |
+| Saying that a payload came in time as soon as the node has it, and trying again when it's due | Lighthouse |
 
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),

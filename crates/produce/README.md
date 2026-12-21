@@ -1,6 +1,6 @@
 # produce
 
-Makes blocks up to Fulu: from the state before one, what the [pools](../pools/README.md) have
+Makes blocks up to Gloas: from the state before one, what the [pools](../pools/README.md) have
 and a payload from an execution client, to a block that only its proposer still has to sign,
 and then the blobs or columns that are sent with it. The code is written anew from the consensus
 specs and the Engine API, and it learns from all the clients, as
@@ -10,11 +10,15 @@ specs and the Engine API, and it learns from all the clients, as
 |---|---|
 | `errand` | When to ask the execution client for what, and when to stop waiting |
 | `block` | What the execution client has to know, and the block with its state root |
-| `blobs` | The sidecars of a signed block: blobs in Deneb and Electra, columns in Fulu |
+| `blobs` | The sidecars of a signed block: blobs in Deneb and Electra, columns in Fulu. From Gloas on, the columns of its payload |
 | [`check`](check) | A program that tests this with blocks of others, and with other clients |
 
-There is no clock, socket or thread in here. From Gloas on, the payload comes apart from the
-block, which isn't done yet: `make_block` says so.
+There is no clock, socket or thread in here.
+
+From Gloas on (EIP-7732), the payload isn't in the block. `Made::envelope` has it, for the proposer
+to sign as well, and the block has a bid of the proposer to itself: with the builder's index
+`BUILDER_INDEX_SELF_BUILD`, for nothing, and without a signature. `make_block` checks
+the payload against the block as other nodes will. Bids of builders aren't taken.
 
 ## Using it
 
@@ -31,12 +35,22 @@ This is what a node does, with times in a slot of 12 seconds:
 | When it says `GiveUp`, 2 s into the slot | No block |
 
 ```rust
-let wish = Wish { randao_reveal, graffiti, eth1_data: None, deposits: Vec::new() };
+let wish = Wish {
+    randao_reveal, graffiti, eth1_data: None, deposits: Vec::new(),
+    parent_requests,  // from Gloas on
+};
 let made = make_block(&s, &state, &mut shared, &wish, contents, Some(&built))?;
 made.block;      // with its state root
 made.state;      // the state after it, so that nobody has to apply the block again
 made.kept;       // All, Signed or Nothing: a warning for the log if it isn't All
+made.envelope;   // the payload to sign, from Gloas on
 ```
+
+- From Gloas on, the caller decides whether the block builds on its parent's payload, as the fork
+  choice says. If so, `parent_requests` are what that payload requested. `payload_attributes`,
+  `parent_hash` and `pools.choose` then need a state to which
+  `Step::apply_parent_execution_payload` was applied, and `make_block` one to which it wasn't. A
+  parent from before Gloas always has its payload, and no requests are left of it.
 
 - `make_block` applies the block with **all checks**, also of signatures. If something from the
   pools is wrong, it tries again without what has a wrong signature, and then with nothing
@@ -63,11 +77,13 @@ It fails unless every proof checks.
 
 ## What is tested
 
-**Unit tests.** `cargo test --release -p produce` makes a chain of 72 blocks through all forks from
-Phase 0 to Fulu, with all signatures, votes, contributions, exits, slashings and new addresses from the
+**Unit tests.** `cargo test --release -p produce` makes a chain through all forks from
+Phase 0 to Gloas, in which some payloads never come, with all signatures, votes, contributions, exits, slashings and new addresses from the
 pools. It also tries contents and payloads that are wrong, checks the sidecars with
 [`sidecars`](../sidecars), and goes through late and failing execution clients. The Engine API's
 calls and answers have tests in [`engine`](../engine).
+
+Blocks from Gloas on have only these tests so far. All that follows was done up to Fulu.
 
 **The official tests' blocks, made again.** `produce_check vectors` takes the blocks of the tests
 `sanity`, `finality` and `random`, version 1.7.0 of the consensus specs, from Phase 0 to Fulu. It

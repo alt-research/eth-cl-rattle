@@ -5,7 +5,8 @@ use json::Json;
 use slashing_protection::Pubkey;
 use types::network::SyncCommitteeContribution;
 use types::{
-    Attestation, AttestationData, Bits, Capacity, Checkpoint, FAR_FUTURE, Root, Spec, Ssz,
+    Attestation, AttestationData, Bits, Capacity, Checkpoint, FAR_FUTURE, PayloadAttestationData,
+    Root, Spec, Ssz,
 };
 
 /// The start of a network.
@@ -49,6 +50,14 @@ pub struct VoteDuty {
 /// One block that someone has to make.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct BlockDuty {
+    pub pubkey: Pubkey,
+    pub validator_index: u64,
+    pub slot: u64,
+}
+
+/// A place in the committee that says whether a block's payload came in time.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PayloadDuty {
     pub pubkey: Pubkey,
     pub validator_index: u64,
     pub slot: u64,
@@ -174,6 +183,31 @@ pub fn read_block_duties(text: &[u8]) -> Option<(Root, Vec<BlockDuty>)> {
         });
     }
     Some((dependent_root(&answer)?, duties))
+}
+
+/// `/eth/v1/validator/duties/ptc/{epoch}`
+pub fn read_payload_duties(text: &[u8]) -> Option<(Root, Vec<PayloadDuty>)> {
+    let answer = json::parse(text).ok()?;
+    let mut duties = Vec::new();
+    for entry in list(answer.get("data"))? {
+        duties.push(PayloadDuty {
+            pubkey: fixed(entry.get("pubkey"))?,
+            validator_index: number(entry.get("validator_index"))?,
+            slot: number(entry.get("slot"))?,
+        });
+    }
+    Some((dependent_root(&answer)?, duties))
+}
+
+/// `/eth/v1/validator/payload_attestation_data`
+pub fn read_payload_vote(text: &[u8]) -> Option<PayloadAttestationData> {
+    let data = data(text)?;
+    Some(PayloadAttestationData {
+        beacon_block_root: fixed(data.get("beacon_block_root"))?,
+        slot: number(data.get("slot"))?,
+        payload_present: truth(data.get("payload_present"))?,
+        blob_data_available: truth(data.get("blob_data_available"))?,
+    })
 }
 
 /// `/eth/v1/validator/duties/sync/{epoch}`

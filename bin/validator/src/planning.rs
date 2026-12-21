@@ -1,13 +1,13 @@
 // Finds out in each slot how the nodes are and what there is to do, and tells the nodes what
 // they have to know about our validators.
 
-use crate::board::{Board, log};
+use crate::board::{Board, NEWEST, log};
 use crate::clock::{now, pause};
 use crate::nodes::Nodes;
 use types::Fork;
 use validator_core::answers::{
-    VoteDuty, read_block_duties, read_genesis, read_liveness, read_sync_duties, read_syncing,
-    read_validators, read_vote_duties,
+    VoteDuty, read_block_duties, read_genesis, read_liveness, read_payload_duties,
+    read_sync_duties, read_syncing, read_validators, read_vote_duties,
 };
 use validator_core::bodies;
 use validator_core::doppelganger::Verdict;
@@ -78,8 +78,10 @@ impl Planner<'_> {
     fn plan(&mut self, slot: u64, is_before: bool) {
         let board = self.board;
         let epoch = board.chain.epoch_of(slot);
-        if board.chain.spec_at(slot).fork >= Fork::Gloas {
-            board.stop("this program doesn't know the rules of Gloas".to_string());
+        let fork = board.chain.spec_at(slot).fork;
+        if fork > NEWEST {
+            let name = fork.name();
+            board.stop(format!("this program doesn't know the rules of {name}"));
             return;
         }
         board.facts.lock().is_stale = false;
@@ -104,6 +106,15 @@ impl Planner<'_> {
                 log(&format!(
                     "slot {slot}: no duties to vote in epoch {epoch}: {reason}"
                 ));
+            }
+        }
+        if fork >= Fork::Gloas {
+            for epoch in [epoch, epoch.saturating_add(1)] {
+                if let Err(reason) = self.find_payloads(epoch, &indices) {
+                    log(&format!(
+                        "slot {slot}: no duties to judge payloads in epoch {epoch}: {reason}"
+                    ));
+                }
             }
         }
         self.find_sync_duties(slot, is_new, &indices);
@@ -306,6 +317,43 @@ impl Planner<'_> {
         let mut facts = board.facts.lock();
         facts.duties.set_votes(epoch, root, count, votes);
         self.has_news = true;
+        Ok(())
+    }
+
+    /// Asks who says whether a payload has come, with the same first question as in
+    /// `find_votes`. From Gloas on, a new chain can change that, too.
+    fn find_payloads(&mut self, epoch: u64, indices: &[u64]) -> Result<(), String> {
+        let board = self.board;
+        let count = indices.len();
+        let path = bodies::payload_duties(epoch);
+        let what = "the list of payload committees";
+        if !board.facts.lock().duties.needs_payloads(epoch, count, None) {
+            let first = bodies::indices(indices.get(..1).unwrap_or(&[]));
+            let end = self.end();
+            let (root, _) = self
+                .nodes
+                .post_json(&path, &first, read_payload_duties, what, end)?;
+            let facts = board.facts.lock();
+            if !facts.duties.needs_payloads(epoch, count, Some(&root)) {
+                return Ok(());
+            }
+        }
+        let end = self.end();
+        let body = bodies::indices(indices);
+        let (root, duties) = self
+            .nodes
+            .post_json(&path, &body, read_payload_duties, what, end)?;
+        let mut ours = Vec::with_capacity(duties.len());
+        for duty in duties {
+            if board.chain.epoch_of(duty.slot) != epoch {
+                return Err("it has a slot of another epoch".to_string());
+            }
+            if board.keys.has(&duty.pubkey) {
+                ours.push(duty);
+            }
+        }
+        let mut facts = board.facts.lock();
+        facts.duties.set_payloads(epoch, root, count, ours);
         Ok(())
     }
 

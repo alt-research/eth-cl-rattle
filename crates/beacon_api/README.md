@@ -62,15 +62,24 @@ with 503:
 | `/v1/validator/attestation_data` | JSON or SSZ |
 | `/v2/validator/aggregate_attestation` | JSON or SSZ |
 | `/v1/validator/sync_committee_contribution` | JSON |
-| `/v3/validator/blocks/{slot}` | JSON or SSZ, always with the payload itself |
+| `/v3/validator/blocks/{slot}` | JSON or SSZ, always with the payload itself, up to Fulu |
+| `/v1/validator/execution_payload_envelopes/{slot}/{beacon_block_root}` | JSON or SSZ, from Gloas on, if the block was made here |
+| `/v1/validator/payload_attestation_data` | JSON or SSZ, or 204 if the slot has no block |
+| `/v1/beacon/pool/payload_attestations`, with `?slot=` | JSON |
+| `/v1/beacon/proposer_preferences`, with `?slot=` and `?dependent_root=` | JSON |
 
 And these are POST requests:
 
 | Path after `/eth` | Body | Answer |
 |---|---|---|
 | `/v1/validator/duties/attester/{epoch}`, `/v1/validator/duties/sync/{epoch}` | JSON | JSON |
+| `/v1/validator/duties/ptc/{epoch}` | JSON | JSON |
+| `/v4/validator/blocks/{slot}`, from Gloas on | What builders may do, which only has to be readable, since none are asked | JSON or SSZ, with the payload and its blobs if `include_payload` is true |
 | `/v1/validator/liveness/{epoch}` | JSON | JSON |
 | `/v2/beacon/blocks`, `/v1/beacon/blocks` | JSON or SSZ | 200, or 202 if the node published the block but can't use it |
+| `/v1/beacon/execution_payload_envelopes` | JSON or SSZ, with blobs if `Eth-Blob-Data-Included` is true | 200, or 202 as for blocks |
+| `/v1/beacon/pool/payload_attestations` | JSON or SSZ | A status |
+| `/v1/validator/proposer_preferences` | JSON or SSZ | A status |
 | `/v2/beacon/pool/attestations` | JSON or SSZ, as votes are since Electra | A status |
 | `/v2/validator/aggregate_and_proofs` | JSON or SSZ | A status |
 | `/v1/beacon/pool/sync_committees`, `/v1/validator/contribution_and_proofs` | JSON | A status |

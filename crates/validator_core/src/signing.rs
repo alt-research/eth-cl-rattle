@@ -8,13 +8,16 @@
 use hashes::sha256;
 use slashing_protection::Pubkey;
 use transition::constants::{
-    DOMAIN_AGGREGATE_AND_PROOF, DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER,
-    DOMAIN_CONTRIBUTION_AND_PROOF, DOMAIN_RANDAO, DOMAIN_SELECTION_PROOF, DOMAIN_SYNC_COMMITTEE,
-    DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
+    DOMAIN_AGGREGATE_AND_PROOF, DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_BUILDER,
+    DOMAIN_BEACON_PROPOSER, DOMAIN_CONTRIBUTION_AND_PROOF, DOMAIN_PTC_ATTESTER, DOMAIN_RANDAO,
+    DOMAIN_SELECTION_PROOF, DOMAIN_SYNC_COMMITTEE, DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
 };
 use transition::signing::{domain, signing_root};
 use types::network::{AggregateAndProof, ContributionAndProof, SyncAggregatorSelectionData};
-use types::{AttestationData, BeaconBlock, Root, Signature, Spec, Ssz};
+use types::{
+    AttestationData, BeaconBlock, ExecutionPayloadEnvelope, PayloadAttestationData, Root,
+    Signature, Spec, Ssz,
+};
 
 /// `TARGET_AGGREGATORS_PER_COMMITTEE` of the consensus specs.
 const AGGREGATORS: u64 = 16;
@@ -142,6 +145,18 @@ impl Chain {
     pub fn contribution(&self, message: &ContributionAndProof) -> Harmless {
         let slot = message.contribution.slot;
         self.harmless(message, DOMAIN_CONTRIBUTION_AND_PROOF, slot)
+    }
+
+    /// The payload for a block of ours. Only the one that the block promises is of use, so
+    /// nobody gets slashed for another one.
+    pub fn payload(&self, envelope: &ExecutionPayloadEnvelope) -> Harmless {
+        let slot = envelope.payload.slot_number;
+        self.harmless(envelope, DOMAIN_BEACON_BUILDER, slot)
+    }
+
+    /// What a member of a payload committee has seen.
+    pub fn payload_vote(&self, data: &PayloadAttestationData) -> Harmless {
+        self.harmless(data, DOMAIN_PTC_ATTESTER, data.slot)
     }
 }
 

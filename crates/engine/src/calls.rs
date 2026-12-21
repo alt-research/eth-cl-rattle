@@ -15,10 +15,29 @@ pub struct PayloadAttributes {
     pub withdrawals: Vec<Withdrawal>,
     /// From Deneb on.
     pub parent_beacon_block_root: Root,
+    /// From Gloas on (EIP-7843).
+    pub slot_number: u64,
+    /// The gas limit that the payload should come closer to, from Gloas on.
+    pub target_gas_limit: u64,
 }
 
 /// How an execution client names a payload that it builds.
 pub type PayloadId = [u8; 8];
+
+/// The columns of blobs that this side keeps, with one bit for each.
+pub type CustodyColumns = [u8; 16];
+
+/// Puts the numbers of columns together. The lowest bit of the first byte is the
+/// first column, as in the lists of bits of the consensus layer.
+pub fn custody_columns(columns: &[u64]) -> CustodyColumns {
+    let mut bits = [0; 16];
+    for column in columns {
+        if let Some(byte) = bits.get_mut((*column / 8) as usize) {
+            *byte |= 1u8.wrapping_shl((*column % 8) as u32);
+        }
+    }
+    bits
+}
 
 const DIGITS: &[u8; 16] = b"0123456789abcdef";
 
@@ -66,8 +85,7 @@ pub fn new_payload_version(fork: Fork) -> Option<u64> {
     }
 }
 
-/// The version of `engine_getPayload` for a fork, or none before Bellatrix. From
-/// Gloas on a payload comes apart from its block, which isn't done here yet.
+/// The version of `engine_getPayload` for a fork, or none before Bellatrix.
 pub fn get_payload_version(fork: Fork) -> Option<u64> {
     match fork {
         Fork::Phase0 | Fork::Altair => None,
@@ -76,7 +94,7 @@ pub fn get_payload_version(fork: Fork) -> Option<u64> {
         Fork::Deneb => Some(3),
         Fork::Electra => Some(4),
         Fork::Fulu => Some(5),
-        Fork::Gloas | Fork::Heze => None,
+        Fork::Gloas | Fork::Heze => Some(6),
     }
 }
 
@@ -177,45 +195,7 @@ pub fn new_payload(s: &Spec, request: &NewPayloadRequest, id: u64) -> Option<Str
     Some(call(id, format!("engine_newPayloadV{version}"), parameters))
 }
 
-fn forkchoice(
-    s: &Spec,
-    head: &Root,
-    safe: &Root,
-    finalized: &Root,
-    attributes: Json,
-    id: u64,
-) -> String {
-    let state = Json::Object(vec![
-        member("headBlockHash", data(head)),
-        member("safeBlockHash", data(safe)),
-        member("finalizedBlockHash", data(finalized)),
-    ]);
-    let version = forkchoice_version(s.fork);
-    call(
-        id,
-        format!("engine_forkchoiceUpdatedV{version}"),
-        vec![state, attributes],
-    )
-}
-
-/// The call that says which payloads are the head, safe and finalized, and
-/// asks for no new payload. A hash of zeros stands for none yet.
-pub fn forkchoice_updated(s: &Spec, head: &Root, safe: &Root, finalized: &Root, id: u64) -> String {
-    forkchoice(s, head, safe, finalized, Json::Null, id)
-}
-
-/// The same, but it also asks for a payload that builds on the head. `s` has the
-/// rules of the new payload's slot, which may be of a later fork than the head.
-/// None from Gloas on, whose attributes have more members, and before Bellatrix.
-pub fn forkchoice_updated_with(
-    s: &Spec,
-    head: &Root,
-    safe: &Root,
-    finalized: &Root,
-    attributes: &PayloadAttributes,
-    id: u64,
-) -> Option<String> {
-    get_payload_version(s.fork)?;
+fn attributes_json(s: &Spec, attributes: &PayloadAttributes) -> Json {
     let mut members = vec![
         member("timestamp", quantity(attributes.timestamp)),
         member("prevRandao", data(&attributes.prev_randao)),
@@ -236,14 +216,88 @@ pub fn forkchoice_updated_with(
             data(&attributes.parent_beacon_block_root),
         ));
     }
-    Some(forkchoice(
-        s,
-        head,
-        safe,
-        finalized,
-        Json::Object(members),
-        id,
-    ))
+    if s.has(Fork::Gloas) {
+        members.push(member("slotNumber", quantity(attributes.slot_number)));
+        members.push(member(
+            "targetGasLimit",
+            quantity(attributes.target_gas_limit),
+        ));
+    }
+    Json::Object(members)
+}
+
+/// Which payloads are the head, safe and finalized. A hash of zeros stands for none yet.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Forkchoice {
+    pub head: Root,
+    pub safe: Root,
+    pub finalized: Root,
+}
+
+/// The call that says which payloads are the head, safe and finalized. With
+/// `attributes` it also asks for a payload that builds on the head. `s` has the rules of
+/// the new payload's slot, which may be of a later fork than the head. `None` if it asks
+/// for a payload before Bellatrix, when there were none.
+///
+/// With `columns` it says from Gloas on which columns this side keeps (EIP-8070), so that
+/// the execution client can get their cells itself. Without, that parameter is left out,
+/// since not every client takes it yet.
+pub fn forkchoice_call(
+    s: &Spec,
+    forkchoice: &Forkchoice,
+    attributes: Option<&PayloadAttributes>,
+    columns: Option<&CustodyColumns>,
+    id: u64,
+) -> Option<String> {
+    let state = Json::Object(vec![
+        member("headBlockHash", data(&forkchoice.head)),
+        member("safeBlockHash", data(&forkchoice.safe)),
+        member("finalizedBlockHash", data(&forkchoice.finalized)),
+    ]);
+    let attributes = match attributes {
+        Some(attributes) => {
+            get_payload_version(s.fork)?;
+            attributes_json(s, attributes)
+        }
+        None => Json::Null,
+    };
+    let mut parameters = vec![state, attributes];
+    let version = forkchoice_version(s.fork);
+    if version >= 4
+        && let Some(columns) = columns
+    {
+        parameters.push(data(columns));
+    }
+    let method = format!("engine_forkchoiceUpdatedV{version}");
+    Some(call(id, method, parameters))
+}
+
+/// The call that only says which payloads are the head, safe and finalized.
+pub fn forkchoice_updated(s: &Spec, head: &Root, safe: &Root, finalized: &Root, id: u64) -> String {
+    let forkchoice = Forkchoice {
+        head: *head,
+        safe: *safe,
+        finalized: *finalized,
+    };
+    // There is always such a call.
+    forkchoice_call(s, &forkchoice, None, None, id).unwrap_or_default()
+}
+
+/// The same, but it also asks for a payload that builds on the head.
+pub fn forkchoice_updated_with(
+    s: &Spec,
+    head: &Root,
+    safe: &Root,
+    finalized: &Root,
+    attributes: &PayloadAttributes,
+    id: u64,
+) -> Option<String> {
+    let forkchoice = Forkchoice {
+        head: *head,
+        safe: *safe,
+        finalized: *finalized,
+    };
+    forkchoice_call(s, &forkchoice, Some(attributes), None, id)
 }
 
 /// The call for a payload that was asked for before, or none if the fork has no
@@ -267,7 +321,7 @@ pub fn exchange_capabilities(id: u64) -> String {
     for version in 1..=4 {
         methods.push(Json::Text(format!("engine_forkchoiceUpdatedV{version}")));
     }
-    for version in 1..=5 {
+    for version in 1..=6 {
         methods.push(Json::Text(format!("engine_getPayloadV{version}")));
     }
     call(

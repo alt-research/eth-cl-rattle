@@ -1,10 +1,13 @@
 // Blocks with their blobs, as validators and nodes exchange them.
 
 use crate::reading::{FromJson, Misread, number};
-use crate::validating::{NewBlock, SignedContents};
+use crate::validating::{NewBlock, SignedContents, SignedEnvelope};
 use json::Json;
 use types::Shape::List;
-use types::{BeaconBlock, Fork, Pubkey, Seq, SignedBeaconBlock, Spec, Ssz};
+use types::{
+    BeaconBlock, ExecutionPayloadEnvelope, Fork, Pubkey, Seq, SignedBeaconBlock,
+    SignedExecutionPayloadEnvelope, Spec, Ssz,
+};
 use types::{container, shape, shapes};
 
 shapes! {
@@ -37,6 +40,25 @@ container! {
     }
 }
 
+container! {
+    /// A block to sign with its payload, from Gloas on.
+    LateBlockContents {
+        block: BeaconBlock;
+        execution_payload_envelope: ExecutionPayloadEnvelope;
+        kzg_proofs: Seq<Pubkey, ContentsProofs>;
+        blobs: Seq<Blob, ContentsBlobs>;
+    }
+}
+
+container! {
+    /// A payload to publish with its blobs.
+    EnvelopeContents {
+        signed_execution_payload_envelope: SignedExecutionPayloadEnvelope;
+        kzg_proofs: Seq<Pubkey, ContentsProofs>;
+        blobs: Seq<Blob, ContentsBlobs>;
+    }
+}
+
 /// Whether the blobs come with the block. Before Deneb there are none, and from Gloas on
 /// they go with the payload.
 pub(crate) fn has_blobs(fork: Fork) -> bool {
@@ -54,6 +76,23 @@ impl BlockContents {
             kzg_proofs: Seq::new(new.proofs),
             blobs: Seq::new(blobs),
         }
+    }
+}
+
+impl LateBlockContents {
+    /// `None` if the block came without its payload.
+    pub(crate) fn of(new: NewBlock) -> Option<LateBlockContents> {
+        let envelope = new.envelope?;
+        let mut blobs = Vec::with_capacity(new.blobs.len());
+        for blob in new.blobs {
+            blobs.push(Seq::new(blob));
+        }
+        Some(LateBlockContents {
+            block: new.block,
+            execution_payload_envelope: envelope,
+            kzg_proofs: Seq::new(new.proofs),
+            blobs: Seq::new(blobs),
+        })
     }
 }
 
@@ -124,5 +163,48 @@ pub(crate) fn contents_from_ssz(s: &Spec, bytes: &[u8]) -> Option<SignedContents
         ))
     } else {
         Some(without_blobs(s, SignedBeaconBlock::read(s, bytes).ok()?))
+    }
+}
+
+/// The payload of a block, and with its blobs if they are said to be there.
+fn signed_envelope(s: &Spec, contents: EnvelopeContents) -> SignedEnvelope {
+    let mut blobs = Vec::with_capacity(contents.blobs.len());
+    for blob in contents.blobs.into_vec() {
+        blobs.push(blob.into_vec());
+    }
+    SignedEnvelope {
+        fork: s.fork,
+        signed: contents.signed_execution_payload_envelope,
+        blobs: Some((contents.kzg_proofs.into_vec(), blobs)),
+    }
+}
+
+fn lone_envelope(s: &Spec, signed: SignedExecutionPayloadEnvelope) -> SignedEnvelope {
+    SignedEnvelope {
+        fork: s.fork,
+        signed,
+        blobs: None,
+    }
+}
+
+pub(crate) fn envelope_from_json(
+    s: &Spec,
+    value: &Json,
+    has_blobs: bool,
+) -> Result<SignedEnvelope, Misread> {
+    if has_blobs {
+        Ok(signed_envelope(s, EnvelopeContents::from_json(s, value)?))
+    } else {
+        let signed = SignedExecutionPayloadEnvelope::from_json(s, value)?;
+        Ok(lone_envelope(s, signed))
+    }
+}
+
+pub(crate) fn envelope_from_ssz(s: &Spec, bytes: &[u8], has_blobs: bool) -> Option<SignedEnvelope> {
+    if has_blobs {
+        Some(signed_envelope(s, EnvelopeContents::read(s, bytes).ok()?))
+    } else {
+        let signed = SignedExecutionPayloadEnvelope::read(s, bytes).ok()?;
+        Some(lone_envelope(s, signed))
     }
 }

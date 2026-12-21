@@ -2,8 +2,9 @@
 
 A validator client. It has the keys of validators and does what they have to do, through the
 standard [Beacon API](https://github.com/ethereum/beacon-APIs) of any node: it votes,
-aggregates votes, signs and aggregates for sync committees, and makes blocks. It works for
-Electra and Fulu, which is all that networks need until Gloas.
+aggregates votes, signs and aggregates for sync committees, and makes blocks. It works from
+Electra to Gloas, where it also signs the payloads of its blocks, and says in payload committees
+whether those of others came in time.
 
 > [!WARNING]
 > Nobody has audited this. Use it only on test networks, with keys that are worth nothing.
@@ -58,16 +59,17 @@ is put back.
 ## How it works
 
 The parts that need no clock, socket or file are in
-[crates/validator_core](../../crates/validator_core). The program has five threads, so that a slow
+[crates/validator_core](../../crates/validator_core). The program has six threads, so that a slow
 answer for one thing holds up nothing else:
 
 | Thread | What it does |
 |---|---|
 | [planning](src/planning.rs) | In each slot, asks the nodes how they are, who makes the blocks, and whether committees have changed. Tells the nodes in which committees we are, and who gets the fees. |
-| [listening](src/listening.rs) | Hears of new heads |
-| [voting](src/voting.rs) | Votes as soon as the slot's block is the head, or after a third of the slot. Aggregates after two thirds. |
+| [listening](src/listening.rs) | Hears of new heads, and of payloads that have come |
+| [voting](src/voting.rs) | Votes as soon as the slot's block is the head, or after a third of the slot. Aggregates after two thirds. From Gloas on, a quarter and a half. |
 | [sync_committee](src/sync_committee.rs) | The same for sync committees |
-| [proposing](src/proposing.rs) | Has a node make a block, checks and signs it, and sends it |
+| [payload_committee](src/payload_committee.rs) | From Gloas on, says whether the slot's payload came: as soon as the node has it with its blobs, or after three quarters of the slot |
+| [proposing](src/proposing.rs) | Has a node make a block, checks and signs it, and sends it. From Gloas on, it does the same with the payload right after that. |
 
 A head that the node hasn't checked itself (`execution_optimistic`) is never signed.
 
@@ -116,6 +118,10 @@ small for this test. What `crates/keystore` does with a password hasn't been loo
 - **Broken journals:** cut at any byte, changed, emptied, or of another network.
 - **A hostile node** asks for two votes in one epoch, votes around others, votes for epochs that
   are far ahead, and wrong blocks. Another node is out of order. Nothing slashable is signed.
+
+- **The fork Gloas:** a made-up node goes from Fulu to Gloas while the program runs, with payloads that
+  aren't the block's or pay others, a builder's bid, and slots without a block. Gloas has only been
+  tested like this, and not in a network yet.
 
 Slashing protection also went to Lighthouse and back, for 128 keys, with nothing lost.
 
@@ -176,7 +182,7 @@ The code is written anew. These clients were read first:
 
 | Client | What it taught |
 |---|---|
-| [Lighthouse](https://github.com/sigp/lighthouse) `57c2abc` | Asking for the duties of one validator in each slot, to see whether the chain has changed. Voting at the first head of the slot. One vote for all committees since Electra. Wanting a flag for a new data folder. Trying syncing nodes last instead of never. That a signed block is sent again, and never made again. That the last slot of a period belongs to the next sync committee. The names of most options, and the layout of the folders. |
+| [Lighthouse](https://github.com/sigp/lighthouse) `57c2abc` | Asking for the duties of one validator in each slot, to see whether the chain has changed. Voting at the first head of the slot. One vote for all committees since Electra. Wanting a flag for a new data folder. Trying syncing nodes last instead of never. That a signed block is sent again, and never made again. That the last slot of a period belongs to the next sync committee. Saying that a payload has come as soon as the node tells so, and asking again when it's due if that was too early. The names of most options, and the layout of the folders. |
 | [Prysm](https://github.com/OffchainLabs/prysm) `b469a26` | Telling the nodes in each slot who gets the fees. That files have to be synced, and that an empty file must not count as no history. |
 | [Teku](https://github.com/Consensys/teku) `eb69e9a` | Checking a vote before slashing protection notes it. Writing to a new file, syncing it and its folder, and only then giving it its name. That a node can keep a stream open and say nothing. |
 | [Nimbus](https://github.com/status-im/nimbus-eth2) `51b25eb` | Noting all votes of a slot at once. Not signing heads that the node hasn't checked. That an empty list of validators asks for all of them. |
@@ -185,7 +191,9 @@ The code is written anew. These clients were read first:
 ## What is missing
 
 - **Builders.** Blocks always have the payload of the node's own execution client.
-- **Forks.** It signs nothing before Electra, and ends at Gloas, whose rules differ.
+- **Forks.** It signs nothing before Electra, and ends at Heze, which is still a draft.
+- **Preferences.** It doesn't announce what its proposers want from builders (`proposer_preferences`), since it
+  signs no block with a builder's payload.
 - **Remote signers, and an API to manage keys** while it runs.
 - **HTTPS** to the nodes. Use it on one machine or in a network that you trust.
 - One fee recipient for all validators, and one graffiti.

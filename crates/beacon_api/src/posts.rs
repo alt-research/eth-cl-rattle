@@ -2,7 +2,10 @@
 
 use crate::accept::choose;
 use crate::answers::{spec_at, validators};
-use crate::contents::{contents_from_json, contents_from_ssz, slot_in_json, slot_in_ssz};
+use crate::contents::{
+    contents_from_json, contents_from_ssz, envelope_from_json, envelope_from_ssz, slot_in_json,
+    slot_in_ssz,
+};
 use crate::duties::{self, Answered, bad, either, epoch, put_list, reason, refused};
 use crate::node::Node;
 use crate::reading::{FromJson, Misread, fixed, number};
@@ -26,7 +29,14 @@ pub(crate) fn is_post(parts: &[&str]) -> bool {
     matches!(
         parts,
         ["eth", "v1", "beacon", "states", _, "validators"]
-            | ["eth", "v1", "validator", "duties", "attester" | "sync", _]
+            | [
+                "eth",
+                "v1",
+                "validator",
+                "duties",
+                "attester" | "sync" | "ptc",
+                _
+            ]
             | ["eth", "v1", "validator", "liveness", _]
             | [
                 "eth",
@@ -52,6 +62,10 @@ fn takes_ssz(parts: &[&str]) -> bool {
     matches!(
         parts,
         ["eth", "v1" | "v2", "beacon", "blocks"]
+            | ["eth", "v1", "beacon", "execution_payload_envelopes"]
+            | ["eth", "v1", "beacon", "pool", "payload_attestations"]
+            | ["eth", "v1", "validator", "proposer_preferences"]
+            | ["eth", "v4", "validator", "blocks", _]
             | ["eth", "v2", "beacon", "pool", "attestations"]
             | ["eth", "v2", "validator", "aggregate_and_proofs"]
             | ["eth", "v1", "validator", "register_validator"]
@@ -94,6 +108,9 @@ pub(crate) fn post<N: Node + Validating>(
     let Some(form) = form(request, takes_ssz(parts)) else {
         return Response::error(415, "Cannot read the supplied content type.");
     };
+    if let ["eth", "v4", "validator", "blocks", slot] = parts {
+        return either(late_block(node, slot, target, request, form));
+    }
     if has_data(parts) && choose(request.accept.as_deref(), &[Kind::Json]).is_none() {
         return Response::error(406, "Accepted media type not supported");
     }
@@ -103,6 +120,13 @@ pub(crate) fn post<N: Node + Validating>(
         ["eth", version, "beacon", "blocks"] => {
             publish(node, target, request, form, *version == "v2")
         }
+        ["eth", "v1", "beacon", "execution_payload_envelopes"] => {
+            publish_envelope(node, target, request, form)
+        }
+        ["eth", "v1", "beacon", "pool", "payload_attestations"] => {
+            payload_votes(node, request, form)
+        }
+        ["eth", "v1", "validator", "proposer_preferences"] => preferences(node, request, form),
         ["eth", "v2", "beacon", "pool", "attestations"] => votes(node, request, form),
         ["eth", "v2", "validator", "aggregate_and_proofs"] => aggregates(node, request, form),
         _ => match json::parse(&request.body) {
@@ -132,6 +156,9 @@ fn post_json<N: Node + Validating>(node: &mut N, parts: &[&str], body: &Json) ->
         }
         ["eth", "v1", "validator", "duties", "sync", text] => {
             duties::sync(node, epoch(text)?, &indices(body)?)
+        }
+        ["eth", "v1", "validator", "duties", "ptc", text] => {
+            duties::payloads(node, epoch(text)?, &indices(body)?)
         }
         ["eth", "v1", "validator", "liveness", text] => {
             liveness(node, epoch(text)?, &indices(body)?)
@@ -311,6 +338,25 @@ fn aggregates<N: Node + Validating>(node: &mut N, request: &Request, form: Kind)
     hand_in(node, read_versioned(&s, request, form)?, Handed::Aggregate)
 }
 
+fn payload_votes<N: Node + Validating>(node: &mut N, request: &Request, form: Kind) -> Answered {
+    let s = late_spec(node, request)?;
+    hand_in(
+        node,
+        read_versioned(&s, request, form)?,
+        Handed::PayloadVote,
+    )
+}
+
+/// They are published in the epoch before Gloas already, when nothing else has its form yet.
+fn preferences<N: Node + Validating>(node: &mut N, request: &Request, form: Kind) -> Answered {
+    let s = node.spec().at(version(request)?.max(Fork::Gloas));
+    hand_in(
+        node,
+        read_versioned(&s, request, form)?,
+        Handed::Preferences,
+    )
+}
+
 /// Hands in one item after the other, and names those that fail. If the node can't take
 /// any at the moment, the rest isn't tried.
 fn hand_in<N: Validating, T>(
@@ -367,6 +413,88 @@ fn hand_in<N: Validating, T>(
     })
 }
 
+/// The settings of the fork that a request names, for what there is since Gloas.
+fn late_spec<N: Node>(node: &N, request: &Request) -> Result<Spec, Response> {
+    let fork = version(request)?;
+    if fork < Fork::Gloas {
+        return Err(bad(
+            "payloads only come apart from their blocks since Gloas",
+        ));
+    }
+    Ok(node.spec().at(fork))
+}
+
+/// The node decides how much it checks before it publishes.
+fn check_level(target: &Target) -> Result<(), Response> {
+    if let Some(level) = target.value("broadcast_validation") {
+        if !matches!(level, "gossip" | "consensus" | "consensus_and_equivocation") {
+            return Err(bad(&format!("Invalid broadcast validation: {level}")));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a body says which builders to ask, as it has to. The bytes are two numbers and a
+/// list.
+fn names_builders(request: &Request, form: Kind) -> bool {
+    if form == Kind::Ssz {
+        return request.body.get(16..20) == Some(&[20, 0, 0, 0]);
+    }
+    let Ok(body) = json::parse(&request.body) else {
+        return false;
+    };
+    body.get("min_bid").and_then(number).is_some()
+        && body.get("builder_boost_factor").and_then(number).is_some()
+        && matches!(body.get("builders"), Some(Json::List(_)))
+}
+
+/// A block to sign, from Gloas on. This is only asked with a body since builders need one.
+fn late_block<N: Node + Validating>(
+    node: &mut N,
+    slot: &str,
+    target: &Target,
+    request: &Request,
+    form: Kind,
+) -> Answered {
+    let Some(kind) = choose(request.accept.as_deref(), &[Kind::Json, Kind::Ssz]) else {
+        return Err(Response::error(406, "Accepted media type not supported"));
+    };
+    if !names_builders(request, form) {
+        return Err(bad("the body doesn't say which builders to ask"));
+    }
+    let s = late_spec(node, request)?;
+    duties::late_block(node, &s, slot, target, kind)
+}
+
+/// Publishes the payload of a block.
+fn publish_envelope<N: Node + Validating>(
+    node: &mut N,
+    target: &Target,
+    request: &Request,
+    form: Kind,
+) -> Answered {
+    check_level(target)?;
+    let s = late_spec(node, request)?;
+    let Some(has_blobs) = request.has_blobs else {
+        return Err(bad("the header Eth-Blob-Data-Included is missing"));
+    };
+    let envelope = if form == Kind::Ssz {
+        envelope_from_ssz(&s, &request.body, has_blobs)
+            .ok_or_else(|| bad("the body is no signed envelope"))?
+    } else {
+        let body = json::parse(&request.body).map_err(no_json)?;
+        envelope_from_json(&s, &body, has_blobs).map_err(misread)?
+    };
+    let slot = envelope.signed.message.payload.slot_number;
+    if spec_at(node, slot).fork != s.fork {
+        return Err(bad("the payload's slot isn't in the fork of the header"));
+    }
+    match node.take_envelope(envelope) {
+        Ok(is_used) => Ok(Response::empty(if is_used { 200 } else { 202 })),
+        Err(refusal) => Err(refused(refusal)),
+    }
+}
+
 /// Publishes a block. Its slot says of which fork it is, and since version 2 a header has
 /// to say the same.
 fn publish<N: Node + Validating>(
@@ -376,12 +504,7 @@ fn publish<N: Node + Validating>(
     form: Kind,
     is_second: bool,
 ) -> Answered {
-    // The node decides how much it checks before it publishes.
-    if let Some(level) = target.value("broadcast_validation") {
-        if !matches!(level, "gossip" | "consensus" | "consensus_and_equivocation") {
-            return Err(bad(&format!("Invalid broadcast validation: {level}")));
-        }
-    }
+    check_level(target)?;
     let named = if is_second || request.version.is_some() {
         Some(version(request)?)
     } else {

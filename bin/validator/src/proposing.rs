@@ -1,9 +1,11 @@
-// Blocks: in each slot, one of all validators makes one.
+// Blocks: in each slot, one of all validators makes one. From Gloas on, it signs the block's
+// payload, too, and publishes it right after the block.
 
 use crate::board::{Board, log};
 use crate::clock::{now, pause};
-use crate::nodes::{Nodes, SSZ};
+use crate::nodes::{JSON, Nodes, SSZ};
 use http::Response;
+use types::{Fork, Spec};
 use validator_core::answers::BlockDuty;
 use validator_core::bodies;
 use validator_core::checks::{Contents, check_block};
@@ -14,6 +16,11 @@ const LOOK_MS: u64 = 5;
 
 /// What the node says if the payload is a builder's, which only that builder can publish.
 const BLINDED: &str = "Eth-Execution-Payload-Blinded";
+/// The same from Gloas on, the other way round.
+const INCLUDED: &str = "Eth-Execution-Payload-Included";
+
+/// What a status of 202 means.
+const ALREADY: &str = ", but the node had it already or can't use it";
 
 pub fn run(board: &Board) {
     let mut nodes = Nodes::new(board);
@@ -66,12 +73,28 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
         {
             return Err("the block's payload is a builder's".to_string());
         }
+        if s.has(Fork::Gloas)
+            && let Some(included) = response.field(INCLUDED)
+            && !included.eq_ignore_ascii_case("true")
+        {
+            return Err("the block came without its payload".to_string());
+        }
         let contents = Contents::read(&s, &response.body)?;
-        check_block(&s, &contents.block, duty, &randao, &board.fee_recipient)?;
+        check_block(&s, &contents, duty, &randao, &board.fee_recipient)?;
         Ok(response.body.clone())
     };
-    let path = bodies::new_block(slot, &randao, &board.graffiti);
-    let bytes = nodes.get(&path, SSZ, read, end)?;
+    let bytes = if s.has(Fork::Gloas) {
+        let path = bodies::new_late_block(slot, &randao, &board.graffiti);
+        let fields = [
+            ("Content-Type", JSON),
+            ("Accept", SSZ),
+            ("Eth-Consensus-Version", s.fork.name()),
+        ];
+        nodes.post(&path, &fields, bodies::NO_BUILDERS, read, end)?
+    } else {
+        let path = bodies::new_block(slot, &randao, &board.graffiti);
+        nodes.get(&path, SSZ, read, end)?
+    };
     let made = now().saturating_sub(board.clock.start_of(slot));
     let contents = Contents::read(&s, &bytes)?;
     let promise = chain.block(&duty.pubkey, &contents.block);
@@ -91,6 +114,27 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
     let body = contents.signed(&signature);
     let status = nodes.publish(bodies::BLOCKS, SSZ, s.fork.name(), &body, end)?;
     let late = now().saturating_sub(board.clock.start_of(slot));
+    if let Some(envelope) = &contents.envelope {
+        let mut text = format!(
+            "{} transactions and {} blobs, made after {made} ms and out after {late} ms",
+            envelope.payload.transactions.len(),
+            contents
+                .block
+                .body
+                .signed_execution_payload_bid
+                .message
+                .blob_kzg_commitments
+                .len()
+        );
+        if status == 202 {
+            text.push_str(ALREADY);
+        }
+        match publish_payload(board, nodes, &s, duty, &contents) {
+            Ok(late) => text.push_str(&format!(", its payload after {late} ms")),
+            Err(reason) => text.push_str(&format!(", but its payload is missing: {reason}")),
+        }
+        return Ok(text);
+    }
     let payload = &contents.block.body.execution_payload;
     let mut text = format!(
         "{} transactions and {} blobs, made after {made} ms and out after {late} ms",
@@ -98,7 +142,35 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
         contents.block.body.blob_kzg_commitments.len()
     );
     if status == 202 {
-        text.push_str(", but the node had it already or can't use it");
+        text.push_str(ALREADY);
     }
     Ok(text)
+}
+
+/// Signs the payload of a block that is out, and publishes it with its blobs. Gives when, in
+/// milliseconds after the start of the slot. A node that doesn't know the block yet is asked
+/// again.
+fn publish_payload(
+    board: &Board,
+    nodes: &mut Nodes,
+    s: &Spec,
+    duty: &BlockDuty,
+    contents: &Contents,
+) -> Result<u64, String> {
+    let envelope = contents.envelope.as_ref().ok_or("there is none")?;
+    let signature = board
+        .keys
+        .sign_harmless(&duty.pubkey, &board.chain.payload(envelope))
+        .ok_or("its key is missing")?;
+    let fields = [
+        ("Content-Type", SSZ),
+        ("Accept", JSON),
+        ("Eth-Consensus-Version", s.fork.name()),
+        ("Eth-Blob-Data-Included", "true"),
+    ];
+    let body = contents.signed_payload(&signature);
+    let end = board.end_of(duty.slot);
+    let read = |_: &Response| Ok(());
+    nodes.post(bodies::PAYLOADS, &fields, &body, read, end)?;
+    Ok(now().saturating_sub(board.clock.start_of(duty.slot)))
 }

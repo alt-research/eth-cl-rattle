@@ -310,7 +310,7 @@ needs all, so its geth gets `--blobpool.fetchprobability=100`.
 and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both listen on
 127.0.0.1, unless `--http-address` says otherwise, and have no password. What the API can't do:
 
-- Nothing for validators from Gloas on, and no blocks with blobs from before Fulu.
+- No payloads of builders from Gloas on, and no blocks with blobs from before Fulu.
 - Only states since the last final one are there, and those of empty slots only by their
   number.
 - While the execution client is away, the node answers and says so, but adds no blocks.

@@ -9,12 +9,13 @@ use kzg::{CellProver, Setup};
 use pools::{Contents, Pools};
 use transition::constants::*;
 use transition::{Shared, Step, signing};
-use types::network::{SingleAttestation, SyncCommitteeMessage};
+use types::network::{PayloadAttestationMessage, SingleAttestation, SyncCommitteeMessage};
 use types::*;
 
 const COUNT: u64 = 64;
 const ETH: u64 = 1_000_000_000;
 const FEES_TO: Address = [0xfe; 20];
+const GAS_LIMIT: u64 = 60_000_000;
 
 fn key(number: u64) -> SecretKey {
     let mut secret = [0; 32];
@@ -34,12 +35,18 @@ struct Network {
     /// How many attestations hold all votes until now, and those for the last slot.
     expected: usize,
     last: usize,
+    /// The payload of the last block, if it came. From Gloas on.
+    envelope: Option<ExecutionPayloadEnvelope>,
 }
 
 fn network() -> Network {
+    network_until(Fork::Fulu)
+}
+
+fn network_until(newest: Fork) -> Network {
     let mut s = Spec::minimal(Fork::Phase0);
     for fork in FORKS {
-        s.epochs[fork.index()] = if fork <= Fork::Fulu {
+        s.epochs[fork.index()] = if fork <= newest {
             fork.index() as u64
         } else {
             FAR_FUTURE
@@ -78,18 +85,21 @@ fn network() -> Network {
         seen: Vec::new(),
         expected: 0,
         last: 0,
+        envelope: None,
     }
 }
 
 /// What an execution client would build. Its hash is only made up.
-fn build(s: &Spec, state: &BeaconState, attributes: &PayloadAttributes) -> BuiltPayload {
+fn build(s: &Spec, parent: Root, attributes: &PayloadAttributes) -> BuiltPayload {
     let mut payload = ExecutionPayload::zero(s);
-    payload.parent_hash = state.latest_execution_payload_header.block_hash;
+    payload.parent_hash = parent;
     payload.fee_recipient = attributes.suggested_fee_recipient;
     payload.prev_randao = attributes.prev_randao;
     payload.timestamp = attributes.timestamp;
     payload.withdrawals = Seq::new(attributes.withdrawals.clone());
     payload.block_hash = sha256(&attributes.timestamp.to_le_bytes());
+    payload.slot_number = attributes.slot_number;
+    payload.gas_limit = attributes.target_gas_limit;
     BuiltPayload {
         payload,
         value: [0; 32],
@@ -100,28 +110,54 @@ fn build(s: &Spec, state: &BeaconState, attributes: &PayloadAttributes) -> Built
 }
 
 impl Network {
-    /// The state of the next block's parent in the block's slot, and what goes into the
-    /// block but for the pools.
-    fn start(&mut self) -> (Spec, BeaconState, Wish, Option<BuiltPayload>) {
+    /// The state of the next block's parent in the block's slot.
+    fn at_next(&mut self) -> (Spec, BeaconState) {
         let mut state = self.state.clone();
         let mut step = Step::new(&self.s, &mut state, &mut self.shared);
         step.process_slots(step.state.slot + 1).unwrap();
+        let s = step.s.clone();
+        (s, state)
+    }
+
+    /// What the parent's payload requested, if the next block builds on that. A block from
+    /// before Gloas has its payload in it.
+    fn parent_requests(&self, s: &Spec) -> Option<ExecutionRequests> {
+        if !s.has(Fork::Gloas) {
+            None
+        } else if self.s.has(Fork::Gloas) {
+            let envelope = self.envelope.as_ref();
+            envelope.map(|envelope| envelope.execution_requests.clone())
+        } else {
+            Some(ExecutionRequests::zero(s))
+        }
+    }
+
+    /// The state of the next block's parent in the block's slot, and what goes into the
+    /// block but for the pools.
+    fn start(&mut self) -> (Spec, BeaconState, Wish, Option<BuiltPayload>) {
+        let (s, state) = self.at_next();
+        let parent_requests = self.parent_requests(&s);
+        let mut looked_at = state.clone();
+        let mut step = Step::new(&s, &mut looked_at, &mut self.shared);
         let epoch = step.current_epoch();
         let message = step.message(&epoch, DOMAIN_RANDAO, epoch);
         let proposer = step.proposer().unwrap() as usize;
+        if let Some(requests) = &parent_requests {
+            step.apply_parent_execution_payload(requests).unwrap();
+        }
+        let built = if s.has(Fork::Bellatrix) {
+            let attributes = payload_attributes(&step, &FEES_TO, GAS_LIMIT).unwrap();
+            Some(build(&s, parent_hash(&step), &attributes))
+        } else {
+            None
+        };
         let wish = Wish {
             randao_reveal: self.keys[proposer].sign(&message).to_bytes(),
             graffiti: *b"made by the pools of the network",
             eth1_data: None,
             deposits: Vec::new(),
+            parent_requests,
         };
-        let built = if step.s.has(Fork::Bellatrix) {
-            let attributes = payload_attributes(&step, &FEES_TO).unwrap();
-            Some(build(&step.s, step.state, &attributes))
-        } else {
-            None
-        };
-        let s = step.s.clone();
         (s, state, wish, built)
     }
 
@@ -142,7 +178,11 @@ impl Network {
     fn next(&mut self) -> Kept {
         let (s, mut state, wish, built) = self.start();
         let contents = {
+            let mut state = state.clone();
             let mut step = Step::new(&s, &mut state, &mut self.shared);
+            if let Some(requests) = &wish.parent_requests {
+                step.apply_parent_execution_payload(requests).unwrap();
+            }
             self.pools.choose(&mut step).unwrap()
         };
         let made = make_block(
@@ -170,13 +210,84 @@ impl Network {
             ("exit", body.voluntary_exits.len()),
             ("change", body.bls_to_execution_changes.len()),
             ("sync", body.sync_aggregate.sync_committee_bits.count()),
+            ("payload attestation", body.payload_attestations.len()),
         ] {
             for _ in 0..count {
                 self.seen.push(name);
             }
         }
         self.pools.on_slot(&self.s, self.state.slot + 1);
+        assert_eq!(made.envelope.is_some(), self.s.has(Fork::Gloas));
+        if let Some(envelope) = &made.envelope {
+            self.receive(envelope);
+        }
+        self.envelope = made.envelope;
         made.kept
+    }
+
+    /// What a node looks at when a payload comes: that it's the one that its block has a bid
+    /// for, and that the block's proposer has signed it.
+    fn receive(&mut self, envelope: &ExecutionPayloadEnvelope) {
+        let mut state = self.state.clone();
+        let mut step = Step::new(&self.s, &mut state, &mut self.shared);
+        let mut header = step.state.latest_block_header;
+        header.state_root = step.state_root();
+        let epoch = step.current_epoch();
+        let bid = step.state.latest_execution_payload_bid.clone();
+        assert_eq!(envelope.beacon_block_root, header.root(&step.s));
+        assert_eq!(envelope.parent_beacon_block_root, header.parent_root);
+        assert_eq!(envelope.builder_index, bid.builder_index);
+        assert_eq!(bid.builder_index, SELF_BUILD);
+        assert_eq!((bid.value, bid.execution_payment), (0, 0));
+        assert_eq!(bid.fee_recipient, FEES_TO);
+        assert_eq!(bid.gas_limit, GAS_LIMIT);
+        let payload = &envelope.payload;
+        assert_eq!(payload.block_hash, bid.block_hash);
+        assert_eq!(payload.parent_hash, step.state.latest_block_hash);
+        assert_eq!(payload.slot_number, step.state.slot);
+        let expected = &step.state.payload_expected_withdrawals;
+        assert!(payload.withdrawals.to_vec() == expected.to_vec());
+        assert_eq!(
+            envelope.execution_requests.root(&step.s),
+            bid.execution_requests_root
+        );
+        let message = step.message(envelope, DOMAIN_BEACON_BUILDER, epoch);
+        let signed = SignedExecutionPayloadEnvelope {
+            message: envelope.clone(),
+            signature: self.keys[header.proposer_index as usize]
+                .sign(&message)
+                .to_bytes(),
+        };
+        step.expect_envelope_signature(&signed).unwrap();
+        step.settle().unwrap();
+    }
+
+    /// The payload committee says whether the last block's payload is there.
+    fn judge(&mut self) {
+        let mut state = self.state.clone();
+        let mut step = Step::new(&self.s, &mut state, &mut self.shared);
+        let slot = step.state.slot;
+        let mut header = step.state.latest_block_header;
+        header.state_root = step.state_root();
+        let is_present = self.envelope.is_some();
+        let data = PayloadAttestationData {
+            beacon_block_root: header.root(&step.s),
+            slot,
+            payload_present: is_present,
+            blob_data_available: is_present,
+        };
+        let message = step.message(&data, DOMAIN_PTC_ATTESTER, step.epoch_of(slot));
+        let mut members = step.ptc(slot).unwrap().to_vec();
+        members.sort();
+        members.dedup();
+        for member in members {
+            let signed = PayloadAttestationMessage {
+                validator_index: member,
+                data,
+                signature: self.keys[member as usize].sign(&message).to_bytes(),
+            };
+            assert_eq!(self.pools.payloads.add(&step, &signed), Ok(true));
+        }
     }
 
     /// All validators vote for the last block.
@@ -421,8 +532,172 @@ fn bad_contents_cost_no_block() {
     let reason = refused(make(&s, &wish, &contents, Some(&late)));
     assert_eq!(reason, "a payload has the wrong time");
     assert!(make(&s, &wish, &contents, None).is_err());
-    let gloas = refused(make(&s.at(Fork::Gloas), &wish, &contents, built.as_ref()));
-    assert_eq!(gloas, "blocks from Gloas on aren't made here");
+}
+
+/// A chain into Gloas, in which some payloads never come and some request something.
+#[test]
+fn a_chain_with_late_payloads() {
+    let mut net = network_until(Fork::Gloas);
+    let slots = net.s.slots_per_epoch;
+    // The first validators get their addresses in Capella, and more than they need, so that
+    // there is something to withdraw.
+    for index in 0..20 {
+        let change = net.change(index);
+        assert!(net.pools.operations.add_credentials_change(&change));
+    }
+    let mut withdrawn = 0;
+    let mut missing = 0;
+    while net.state.slot < 10 * slots {
+        let next = net.state.slot + 1;
+        let was_missing = net.s.has(Fork::Gloas) && net.envelope.is_none();
+        let last_hash = net.state.latest_block_hash;
+        let owed = net.state.payload_expected_withdrawals.to_vec();
+        assert_eq!(net.next(), Kept::All, "slot {next}");
+        if !net.s.has(Fork::Gloas) {
+            net.vote();
+            continue;
+        }
+        let envelope = net.envelope.as_ref().unwrap();
+        withdrawn += envelope.payload.withdrawals.len();
+        if was_missing {
+            // It builds on the payload before, and pays out what the missing one had to.
+            missing += 1;
+            assert_eq!(envelope.payload.parent_hash, last_hash);
+            assert!(envelope.payload.withdrawals.to_vec() == owed);
+        }
+        net.vote();
+        if next % 5 == 0 {
+            net.envelope = None;
+        }
+        net.judge();
+    }
+    assert_eq!(net.s.fork, Fork::Gloas);
+    assert_eq!(missing, 4);
+    assert!(withdrawn > 0);
+    // All votes come with the next block, and so does what the payload committee says.
+    let count = |name| net.seen.iter().filter(|seen| **seen == name).count();
+    assert_eq!(count("payload attestation") as u64, 3 * slots);
+    let last = net.last + 1;
+    assert_eq!(count("attestation"), net.expected - last);
+    assert!(net.state.finalized_checkpoint.epoch >= 7);
+}
+
+/// What the parent's payload requests comes before all else in a block, and can make an
+/// exit invalid that is right without it.
+#[test]
+fn requests_of_the_parent_come_first() {
+    let mut net = network_until(Fork::Gloas);
+    let mut step = Step::new(&net.s, &mut net.state, &mut net.shared);
+    let slot = 7 * step.s.slots_per_epoch;
+    step.process_slots(slot).unwrap();
+    net.s = step.s.clone();
+    // Validator 5 can leave with a request from its address.
+    let mut credentials = [0; 32];
+    credentials[0] = 1;
+    credentials[12..].copy_from_slice(&[5; 20]);
+    let mut state = net.state.clone();
+    state.validators.get_mut(5).unwrap().withdrawal_credentials = credentials;
+    net.state = state;
+    net.envelope = Some(ExecutionPayloadEnvelope::zero(&net.s));
+    net.next();
+
+    let pubkey = net.keys[5].public_key().to_bytes();
+    let mut requests = ExecutionRequests::zero(&net.s);
+    requests.withdrawals.push(WithdrawalRequest {
+        source_address: [5; 20],
+        validator_pubkey: pubkey,
+        amount: 0,
+    });
+    // As if the last payload had had this request.
+    let root = requests.root(&net.s);
+    net.state
+        .latest_execution_payload_bid
+        .execution_requests_root = root;
+    net.envelope.as_mut().unwrap().execution_requests = requests.clone();
+    net.vote();
+    net.judge();
+    let exit = net.exit(5, Fork::Capella);
+    assert!(net.pools.operations.add_exit(&exit));
+    let (s, state, wish, built) = net.start();
+    assert!(wish.parent_requests == Some(requests.clone()));
+
+    let mut choose = |is_applied: bool| {
+        let mut state = state.clone();
+        let mut step = Step::new(&s, &mut state, &mut net.shared);
+        if is_applied {
+            step.apply_parent_execution_payload(&requests).unwrap();
+        }
+        net.pools.choose(&mut step).unwrap()
+    };
+    let naive = choose(false);
+    let contents = choose(true);
+    assert_eq!(naive.voluntary_exits.len(), 1);
+    assert!(contents.voluntary_exits.is_empty());
+    let mut make = |wish: &Wish, contents: &Contents, built: Option<&BuiltPayload>| {
+        make_block(&s, &state, &mut net.shared, wish, contents.clone(), built)
+    };
+    let made = make(&wish, &contents, built.as_ref()).ok().unwrap();
+    assert_eq!(made.kept, Kept::All);
+    assert!(made.block.body.parent_execution_requests == requests);
+    let left = made.state.validators.get(5).unwrap().exit_epoch;
+    assert!(left != FAR_FUTURE);
+    // It costs no block, since the pool's part is judged again after the requests.
+    let made = make(&wish, &naive, built.as_ref()).ok().unwrap();
+    assert_eq!(made.kept, Kept::Signed);
+    assert!(made.block.body.voluntary_exits.is_empty());
+    assert_eq!(made.block.body.payload_attestations.len(), 1);
+    // The same for a wrong signature of the payload committee.
+    let mut forged = contents.clone();
+    forged.payload_attestations[0].data.payload_present = false;
+    let made = make(&wish, &forged, built.as_ref()).ok().unwrap();
+    assert_eq!(made.kept, Kept::Signed);
+    assert!(made.block.body.payload_attestations.is_empty());
+    assert_eq!(made.block.body.attestations.len(), 1);
+
+    let refused = |made: transition::Outcome<Produced>| made.err().unwrap().0;
+    // Other requests than those of the parent's bid.
+    let mut other = wish.clone();
+    other.parent_requests = Some(ExecutionRequests::zero(&s));
+    let reason = refused(make(&other, &contents, built.as_ref()));
+    assert_eq!(reason, "a payload's requests aren't those of its bid");
+    // A payload that no other node would take.
+    let change = |change: fn(&mut ExecutionPayload)| {
+        let mut built = built.clone().unwrap();
+        change(&mut built.payload);
+        built
+    };
+    let cases = [
+        (
+            change(|payload| payload.slot_number += 1),
+            "a payload is for another slot",
+        ),
+        (
+            change(|payload| payload.timestamp += 1),
+            "a payload has the wrong time",
+        ),
+        (
+            change(|payload| payload.parent_hash = [1; 32]),
+            "a missing payload can't have requests",
+        ),
+        (
+            change(|payload| payload.prev_randao = [1; 32]),
+            "a bid has the wrong randomness",
+        ),
+        (
+            change(|payload| {
+                let withdrawal = Withdrawal::zero(&Spec::minimal(Fork::Gloas));
+                payload.withdrawals.push(withdrawal);
+            }),
+            "a payload has the wrong withdrawals",
+        ),
+        (
+            change(|payload| payload.transactions.push(Transaction::new(Vec::new()))),
+            "a payload has an empty transaction",
+        ),
+    ];
+    for (built, expected) in cases {
+        assert_eq!(refused(make(&wish, &contents, Some(&built))), expected);
+    }
 }
 
 /// A blob of small numbers.
@@ -514,6 +789,27 @@ fn sidecars_fit_their_block() {
     assert!(column_sidecars(&s, &signed, &cells, &bundle.proofs).is_none());
     bundle.proofs.swap(5, 6);
     assert!(!is_bundle_proved(&s, &setup, &bundle));
+
+    // From Gloas on, they only name the block.
+    let gloas = s.at(Fork::Gloas);
+    assert!(late_column_sidecars(&s, 5, &root, &cells, &bundle.proofs).is_none());
+    assert!(late_column_sidecars(&gloas, 5, &root, &cells, &bundle.proofs).is_none());
+    cells[2] = setup.compute_cells(&bundle.blobs[2]).unwrap();
+    let late = late_column_sidecars(&gloas, 5, &root, &cells, &bundle.proofs).unwrap();
+    assert_eq!(late.len(), 128);
+    for (column, before) in late.iter().zip(&columns) {
+        assert_eq!((column.slot, column.beacon_block_root), (5, root));
+        assert_eq!(column.index, before.index);
+        assert!(column.column == before.column);
+        assert!(column.kzg_commitments.is_empty());
+        assert!(sidecars::is_column_whole(
+            &gloas,
+            column,
+            &bundle.commitments
+        ));
+    }
+    assert!(late_column_sidecars(&gloas, 5, &root, &cells, &bundle.proofs[1..]).is_none());
+    assert!(late_column_sidecars(&gloas, 5, &root, &[], &[]) == Some(Vec::new()));
     let empty = block(&s, &BlobsBundle::default());
     assert!(column_sidecars(&s, &empty, &[], &[]) == Some(Vec::new()));
 }
@@ -526,6 +822,8 @@ fn errands() {
         suggested_fee_recipient: FEES_TO,
         withdrawals: Vec::new(),
         parent_beacon_block_root: [2; 32],
+        slot_number: 5,
+        target_gas_limit: GAS_LIMIT,
     };
     let start = 1_000_000;
     let new = || Errand::new([3; 32], attributes.clone(), start, 12_000);

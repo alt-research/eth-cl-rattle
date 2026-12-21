@@ -32,8 +32,8 @@ pub use reading::{FromJson, Misread};
 pub use request::{Parsed, Request, parse_request};
 pub use response::{Kind, Response};
 pub use validating::{
-    BlockDuty, CommitteeWish, Duties, Handed, NewBlock, Refusal, SignedContents, SyncDuty,
-    SyncWish, Validating, VoteDuty,
+    BlockDuty, CommitteeWish, Duties, Handed, NewBlock, PayloadDuty, Refusal, SignedContents,
+    SignedEnvelope, SyncDuty, SyncWish, Validating, VoteDuty,
 };
 pub use values::{ToJson, to_json};
 

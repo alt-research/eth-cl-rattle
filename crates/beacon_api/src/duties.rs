@@ -1,11 +1,11 @@
 // What validators ask for: their duties, what to sign, and new blocks.
 
-use crate::contents::{BlockContents, has_blobs};
+use crate::contents::{BlockContents, LateBlockContents, has_blobs};
 use crate::ids::{number, root};
 use crate::response::{Kind, Response};
-use crate::text::{Object, put_number, put_wide_digits, put_wide_number};
+use crate::text::{Object, put_number, put_wide_digits};
 use crate::uri::Target;
-use crate::validating::{Duties, Refusal, Validating};
+use crate::validating::{Duties, NewBlock, Refusal, Validating};
 use crate::values::ToJson;
 use types::{Fork, Pubkey, Root, Signature, Spec, Ssz};
 
@@ -145,6 +145,15 @@ pub(crate) fn sync<N: Validating>(node: &mut N, epoch: u64, indices: &[u64]) -> 
     }))
 }
 
+pub(crate) fn payloads<N: Validating>(node: &mut N, epoch: u64, indices: &[u64]) -> Answered {
+    let found = node.payload_duties(epoch, indices).map_err(refused)?;
+    Ok(duties(&found, true, |duty, out| {
+        let mut object = open_duty(out, &duty.pubkey, duty.validator_index);
+        object.number(out, "slot", duty.slot);
+        object.close(out);
+    }))
+}
+
 /// `{"data":` with a value and, if it is given, the fork before it. Or its SSZ.
 fn value<T: Ssz + ToJson>(s: &Spec, value: &T, version: Option<Fork>, kind: Kind) -> Response {
     let mut body = Vec::new();
@@ -202,6 +211,106 @@ pub(crate) fn contribution<N: Validating>(node: &mut N, s: &Spec, target: &Targe
     Ok(value(s, &contribution, None, Kind::Json))
 }
 
+/// The settings at a slot, which has to be in Gloas or later.
+fn late_spec(s: &Spec, slot: u64) -> Result<Spec, Response> {
+    let s = s.at(s.fork_at(slot.checked_div(s.slots_per_epoch).unwrap_or(0)));
+    if !s.has(Fork::Gloas) {
+        return Err(bad(
+            "payloads only come apart from their blocks since Gloas",
+        ));
+    }
+    Ok(s)
+}
+
+pub(crate) fn payload_data<N: Validating>(
+    node: &mut N,
+    s: &Spec,
+    target: &Target,
+    kind: Kind,
+) -> Answered {
+    let slot = asked_number(target, "slot")?;
+    let s = late_spec(s, slot)?;
+    match node.payload_data(slot).map_err(refused)? {
+        Some(data) => Ok(value(&s, &data, Some(s.fork), kind)),
+        None => Ok(Response::empty(204)),
+    }
+}
+
+pub(crate) fn new_envelope<N: Validating>(
+    node: &mut N,
+    s: &Spec,
+    slot: &str,
+    block_root: &str,
+    kind: Kind,
+) -> Answered {
+    let Some(slot) = number(slot) else {
+        return Err(bad(&format!("Invalid slot: {slot}")));
+    };
+    let Some(block_root) = root(block_root) else {
+        return Err(bad(&format!("Invalid block root: {block_root}")));
+    };
+    let s = late_spec(s, slot)?;
+    let envelope = node.new_envelope(slot, &block_root).map_err(refused)?;
+    Ok(value(&s, &envelope, Some(s.fork), kind))
+}
+
+/// A list whose items all have the same length, so that their SSZ is simply put together.
+fn values<T: Ssz + ToJson>(s: &Spec, items: &[T], kind: Kind) -> Response {
+    let mut body = Vec::new();
+    if kind == Kind::Ssz {
+        for item in items {
+            item.write(s, &mut body);
+        }
+    } else {
+        let mut object = Object::open(&mut body);
+        object.text(&mut body, "version", s.fork.name());
+        object.name(&mut body, "data");
+        put_list(&mut body, items, |item, out| item.put_json(s, out));
+        object.close(&mut body);
+    }
+    Response {
+        kind: Some(kind),
+        version: Some(s.fork),
+        ..Response::json(body)
+    }
+}
+
+/// Without a slot, the answer has the form of Gloas, which all later forks share.
+fn spec_of(s: &Spec, slot: Option<u64>) -> Result<Spec, Response> {
+    match slot {
+        Some(slot) => late_spec(s, slot),
+        None => Ok(s.at(Fork::Gloas)),
+    }
+}
+
+pub(crate) fn payload_votes<N: Validating>(
+    node: &mut N,
+    s: &Spec,
+    target: &Target,
+    kind: Kind,
+) -> Answered {
+    let slot = asked(target, "slot")?;
+    let s = spec_of(s, slot)?;
+    let found = node.payload_votes(slot).map_err(refused)?;
+    Ok(values(&s, &found, kind))
+}
+
+pub(crate) fn preferences<N: Validating>(
+    node: &mut N,
+    s: &Spec,
+    target: &Target,
+    kind: Kind,
+) -> Answered {
+    let slot = asked(target, "slot")?;
+    let dependent = match target.value("dependent_root") {
+        Some(_) => Some(asked_root(target, "dependent_root")?),
+        None => None,
+    };
+    let s = spec_of(s, slot)?;
+    let found = node.preferences(slot, dependent.as_ref());
+    Ok(values(&s, &found.map_err(refused)?, kind))
+}
+
 /// The randao reveal in the query, which isn't checked here.
 fn randao(target: &Target) -> Result<Signature, Response> {
     let Some(text) = target.value("randao_reveal") else {
@@ -216,8 +325,97 @@ fn randao(target: &Target) -> Result<Signature, Response> {
     Err(bad("Invalid randao_reveal"))
 }
 
-/// A block to sign. Its payload always comes from the node's own execution client, so what
-/// the request says of builders changes nothing.
+/// What a request for a block says, whatever its version.
+fn ask_block<N: Validating>(
+    node: &mut N,
+    slot: u64,
+    target: &Target,
+) -> Result<NewBlock, Response> {
+    let randao = randao(target)?;
+    let graffiti = match target.value("graffiti") {
+        Some(_) => asked_root(target, "graffiti")?,
+        None => [0; 32],
+    };
+    asked(target, "builder_boost_factor")?;
+    node.new_block(slot, &randao, &graffiti).map_err(refused)
+}
+
+fn write<T: Ssz + ToJson>(s: &Spec, value: &T, kind: Kind, out: &mut Vec<u8>) {
+    if kind == Kind::Ssz {
+        value.write(s, out);
+    } else {
+        value.put_json(s, out);
+    }
+}
+
+/// A number of wei, which has its highest byte first, in digits. Other numbers here are
+/// little-endian.
+fn wei_digits(value: &[u8; 32]) -> String {
+    let mut value = *value;
+    value.reverse();
+    let mut digits = Vec::new();
+    put_wide_digits(&mut digits, &value);
+    String::from_utf8(digits).unwrap_or_default()
+}
+
+/// A block to sign from Gloas on, with its payload if that is asked for. The payload always
+/// comes from the node's own execution client: nobody asks the builders in the request's
+/// body, and bids that others publish aren't looked at.
+pub(crate) fn late_block<N: Validating>(
+    node: &mut N,
+    s: &Spec,
+    slot: &str,
+    target: &Target,
+    kind: Kind,
+) -> Answered {
+    let Some(slot) = number(slot) else {
+        return Err(bad(&format!("Invalid slot: {slot}")));
+    };
+    let wants_payload = match target.value("include_payload") {
+        Some("true") => true,
+        Some("false") => false,
+        Some(text) => return Err(bad(&format!("Invalid include_payload: {text}"))),
+        None => return Err(missing("include_payload")),
+    };
+    let s = late_spec(s, slot)?;
+    let new = ask_block(node, slot, target)?;
+    let digits = wei_digits(&new.payload_value);
+    let mut data = Vec::new();
+    if wants_payload {
+        let Some(contents) = LateBlockContents::of(new) else {
+            return Err(Response::error(500, "the block has no payload"));
+        };
+        write(&s, &contents, kind, &mut data);
+    } else {
+        write(&s, &new.block, kind, &mut data);
+    }
+    let mut body = Vec::new();
+    if kind == Kind::Ssz {
+        body = data;
+    } else {
+        let mut object = Object::open(&mut body);
+        object.text(&mut body, "version", s.fork.name());
+        object.number(&mut body, "consensus_block_value", 0);
+        object.text(&mut body, "execution_payload_value", &digits);
+        object.bool(&mut body, "execution_payload_included", wants_payload);
+        object.name(&mut body, "data");
+        body.extend_from_slice(&data);
+        object.close(&mut body);
+    }
+    Ok(Response {
+        kind: Some(kind),
+        version: Some(s.fork),
+        fields: vec![
+            ("Eth-Execution-Payload-Included", wants_payload.to_string()),
+            ("Eth-Execution-Payload-Value", digits),
+            ("Eth-Consensus-Block-Value", "0".to_string()),
+        ],
+        ..Response::json(body)
+    })
+}
+
+/// A block to sign, before Gloas. Its payload always comes from the node's own execution
+/// client, so what the request says of builders changes nothing.
 pub(crate) fn new_block<N: Validating>(
     node: &mut N,
     s: &Spec,
@@ -228,19 +426,13 @@ pub(crate) fn new_block<N: Validating>(
     let Some(slot) = number(slot) else {
         return Err(bad(&format!("Invalid slot: {slot}")));
     };
-    let randao = randao(target)?;
-    let graffiti = match target.value("graffiti") {
-        Some(_) => asked_root(target, "graffiti")?,
-        None => [0; 32],
-    };
-    asked(target, "builder_boost_factor")?;
-    let new = node.new_block(slot, &randao, &graffiti).map_err(refused)?;
+    if late_spec(s, slot).is_ok() {
+        return Err(bad("blocks since Gloas are made with version 4"));
+    }
+    let new = ask_block(node, slot, target)?;
     let fork = new.fork;
     let s = s.at(fork);
-    // Other numbers here are little-endian.
-    let mut payload_value = new.payload_value;
-    payload_value.reverse();
-
+    let digits = wei_digits(&new.payload_value);
     let mut body = Vec::new();
     if kind == Kind::Ssz {
         if has_blobs(fork) {
@@ -252,8 +444,7 @@ pub(crate) fn new_block<N: Validating>(
         let mut object = Object::open(&mut body);
         object.text(&mut body, "version", fork.name());
         object.bool(&mut body, "execution_payload_blinded", false);
-        object.name(&mut body, "execution_payload_value");
-        put_wide_number(&mut body, &payload_value);
+        object.text(&mut body, "execution_payload_value", &digits);
         object.number(&mut body, "consensus_block_value", 0);
         object.name(&mut body, "data");
         if has_blobs(fork) {
@@ -263,9 +454,6 @@ pub(crate) fn new_block<N: Validating>(
         }
         object.close(&mut body);
     }
-    let mut digits = Vec::new();
-    put_wide_digits(&mut digits, &payload_value);
-    let digits = String::from_utf8(digits).unwrap_or_default();
     Ok(Response {
         kind: Some(kind),
         version: Some(fork),
