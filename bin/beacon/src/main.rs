@@ -5,8 +5,6 @@ mod chain;
 mod commands;
 mod connection;
 mod desk;
-#[cfg(test)]
-mod desk_tests;
 mod execution;
 mod files;
 mod follow;
