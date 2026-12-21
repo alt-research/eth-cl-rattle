@@ -42,7 +42,12 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance VECTORS LOGS
 # 284 suites: 88511 passed, 0 failed, 0 not run
 ```
 
-That takes about four minutes on 32 vCPUs. One suite by itself, or one case:
+That takes about four minutes on 32 vCPUs. The script exits with a nonzero status
+if the pattern selects no suites, a suite stops early, or any case fails or is
+skipped. Run `python3 -B tools/test_reports.py` to check the suite runner and
+the validator report without downloading the vectors.
+
+To run one suite by itself, or one case:
 
 ```sh
 C=bazel-bin/tests/conformance/conformance
@@ -364,6 +369,32 @@ only say `SYNCING`, which `beacon` puts beside its own verdict. With a wrong sec
 
 ### Replaying Gloas envelopes
 
+On December 21, 2026 (UTC), a fresh run of [the eight-node validator
+network](NETWORKS.md#with-validators) switched from Fulu to Gloas at epoch 2
+(slot 16). Lighthouse, Teku, Lodestar, Nimbus, Prysm and three nodes running
+`eth-cl-rattle` agreed on all 39 block roots from slots 1 through 39. All eight
+served the same bytes for each of the 24 signed Gloas envelopes.
+
+Starting from genesis, `beacon blocks --payload-dir` sent those blocks' payloads
+to three fresh execution clients. The chain included 352 blobs and 3,843
+transactions that used 489,425,379 gas.
+
+| Execution client | Fulu payloads valid | Gloas payloads valid |
+|---|---:|---:|
+| Geth 1.17.12-unstable (`07542c4a`) | 15/15 | 24/24 |
+| Reth 2.12.1-dev (`6b21efe6`) | 15/15 | 24/24 |
+| eth-rattle | 15/15 | 24/24 |
+
+All three reached the execution hash in slot 39's bid. Each replay produced
+the same final state bytes as Teku and the live `eth-cl-rattle` node at that slot.
+Flipping one bit in the signature of slot 16's envelope stopped replay at slot 16.
+Teku's rewards for epochs 2 through 4 showed 100% participation for source,
+target, head and sync messages in each of the eight groups. All 24 scheduled
+blocks were included, seven from validators using `eth-cl-rattle` nodes. There
+were no slashings.
+
+#### Public network samples
+
 On December 21, 2026, `beacon blocks --payload-dir` replayed two saved chains through
 a simulated Engine API. Each computed block root matched the one in the database.
 The final roots also matched the canonical headers from the public Beacon APIs.
@@ -377,6 +408,8 @@ The simulated client checked the chain of payload hashes and the head updates. I
 answered `VALID` without executing transactions. For the first five Sepolia blocks,
 `tools/check_network.py replay` with `--save-envelopes` fetched byte-for-byte matches
 from the public node.
+
+#### Local regression test
 
 The [local test](../bin/beacon/src/tests/gloas.rs) crosses the fork from Fulu.
 It leaves out the payload at slot 10, and the block in slot 11 builds on slot 9's

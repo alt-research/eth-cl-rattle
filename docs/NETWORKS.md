@@ -116,13 +116,13 @@ kurtosis run --enclave engine github.com/ethpandaops/ethereum-package --args-fil
 tools/start_playbook.py $(kurtosis port print engine assertoor http) devnet/requests.yaml
 # after 40 minutes
 kurtosis files download engine el_cl_genesis_data genesis
-tools/check_network.py replay $B $(kurtosis port print engine cl-1-lighthouse-geth http) FOLDER genesis
+tools/check_network.py replay $B $(kurtosis port print engine cl-1-lighthouse-geth http) FOLDER genesis/genesis.ssz
 openssl rand -hex 32 > jwt.hex
 geth init --datadir data genesis/genesis.json
 geth --datadir data --networkid 3151908 --authrpc.jwtsecret jwt.hex --nodiscover --maxpeers 0 --syncmode full &
 $B blocks --config FOLDER/config.yaml \
     --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret jwt.hex \
-    FOLDER/states/start.ssz FOLDER/blocks/*.ssz
+    genesis/genesis.ssz FOLDER/blocks/*.ssz
 ```
 
 Reth and Nethermind take the same `genesis.json`, with `--chain` and
@@ -334,6 +334,28 @@ The second command says what part of the due votes, sync messages and blocks cam
 chain in epochs 2 to 6. It asks Teku, since Lighthouse and Lodestar soon forget old states. An
 epoch's numbers are there two epochs later. `check_validators.py watch` listens to the nodes for
 anything slashable.
+
+To repeat the [Gloas replay test](TESTS.md#replaying-gloas-envelopes), add
+`gloas_fork_epoch: 2` under `network_params` in a copy of `devnet/serving.yaml`
+and use that copy as the argument file. Once the head is past slot 39, save
+the chain from Lighthouse and the genesis files from the same network.
+
+```sh
+N=$(kurtosis port print serving cl-1-lighthouse-geth http)
+kurtosis files download serving el_cl_genesis_data genesis
+tools/check_network.py replay "$B" "$N" saved genesis/genesis.ssz 39 --save-envelopes
+```
+
+Start each fresh execution client with `genesis/genesis.json` and its own data
+directory as in [With an execution client](#with-an-execution-client). Run this
+once per client with its Engine API address and shared secret.
+
+```sh
+"$B" blocks --config saved/config.yaml --payload-dir saved/envelopes \
+    --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret jwt.hex \
+    --out replay.ssz genesis/genesis.ssz saved/blocks/*.ssz
+cmp replay.ssz saved/states/before.ssz
+```
 
 By default, geth fetches only some of the blobs as a whole. A node that has to publish them
 needs all, so its geth gets `--blobpool.fetchprobability=100`.
