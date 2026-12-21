@@ -20,6 +20,8 @@ fn contact(seed: u8) -> Contact {
         name: name(seed),
         ip: vec![10, 0, 0, seed],
         port: 9000,
+        votes: 1 << seed,
+        sync: 0,
     }
 }
 
@@ -31,44 +33,72 @@ fn whom_to_dial() {
         book.meet(contact(seed), 0);
     }
     assert_eq!(book.len(), 3);
-    assert_eq!(book.to_dial(0, 2).len(), 2);
-    assert!(book.to_dial(0, 5) == [contact(3)]);
-    assert!(book.to_dial(9_000, 5).is_empty());
-    assert_eq!(book.to_dial(10_000, 5).len(), 3);
+    assert_eq!(book.to_dial(0, 2, &|_| true).len(), 2);
+    assert!(book.to_dial(0, 5, &|_| true) == [contact(3)]);
+    assert!(book.to_dial(9_000, 5, &|_| true).is_empty());
+    assert_eq!(book.to_dial(10_000, 5, &|_| true).len(), 3);
     // One is here, and is let in only once. Another can't be reached.
     assert!(book.arrive(&name(1), 10_000));
     assert!(!book.arrive(&name(1), 10_000));
     book.miss(&name(2), 10_000);
-    assert!(book.to_dial(21_000, 5) == [contact(3)]);
-    assert!(book.to_dial(30_000, 5) == [contact(2)]);
+    assert!(book.to_dial(21_000, 5, &|_| true) == [contact(3)]);
+    assert!(book.to_dial(30_000, 5, &|_| true) == [contact(2)]);
     for _ in 0..7 {
         book.miss(&name(2), 40_000);
     }
     assert_eq!(book.len(), 2);
     book.leave(&name(1), 50_000, 5 * MINUTE);
-    assert!(book.to_dial(5 * MINUTE, 5) == [contact(3)]);
-    assert!(book.to_dial(6 * MINUTE, 5).contains(&contact(1)));
+    assert!(book.to_dial(5 * MINUTE, 5, &|_| true) == [contact(3)]);
+    assert!(book.to_dial(6 * MINUTE, 5, &|_| true).contains(&contact(1)));
     // Whoever hangs up at once is waited for longer each time, until it stays.
     for wait in [20_000, 40_000, 80_000] {
         let now = 20 * MINUTE + wait * 10;
         assert!(book.arrive(&name(3), now));
         book.lose(&name(3), now, 0);
-        assert!(!book.to_dial(now + wait - 1, 5).contains(&contact(3)));
-        assert!(book.to_dial(now + wait, 5).contains(&contact(3)));
+        assert!(
+            !book
+                .to_dial(now + wait - 1, 5, &|_| true)
+                .contains(&contact(3))
+        );
+        assert!(book.to_dial(now + wait, 5, &|_| true).contains(&contact(3)));
     }
     assert!(book.arrive(&name(3), 60 * MINUTE));
     book.stay(&name(3));
     book.leave(&name(3), 60 * MINUTE, 0);
-    assert!(book.to_dial(60 * MINUTE + 10_000, 5).contains(&contact(3)));
+    assert!(
+        book.to_dial(60 * MINUTE + 10_000, 5, &|_| true)
+            .contains(&contact(3))
+    );
     // Whoever only called can't be dialed.
     assert!(book.arrive(&name(9), 0));
     book.leave(&name(9), 0, 0);
     assert!(
         !book
-            .to_dial(99 * MINUTE, 9)
+            .to_dial(99 * MINUTE, 9, &|_| true)
             .iter()
             .any(|c| c.name == name(9))
     );
+}
+
+#[test]
+fn nodes_that_suit_are_dialed() {
+    let mut book = Book::new();
+    for seed in 1..=3 {
+        book.meet(contact(seed), 0);
+    }
+    assert!(book.to_dial(0, 5, &|c| c.votes & 0b1100 != 0) == [contact(2), contact(3)]);
+    assert!(book.to_dial(0, 5, &|_| true) == [contact(1)]);
+    // A new record with other subnets doesn't make a node that can't be reached seem better.
+    for _ in 0..7 {
+        book.miss(&name(1), 0);
+    }
+    let mut changed = contact(1);
+    changed.votes = 1 << 40;
+    book.meet(changed.clone(), 0);
+    let late = 60 * MINUTE;
+    assert!(book.to_dial(late, 5, &|c| c.votes == 1 << 40) == [changed]);
+    book.miss(&name(1), late);
+    assert_eq!(book.len(), 2);
 }
 
 #[test]
@@ -89,7 +119,7 @@ fn scores() {
     assert!(book.blame(&name(1), Fault::Fatal, 1001 * MINUTE));
     book.leave(&name(1), 1001 * MINUTE, 0);
     assert!(!book.arrive(&name(1), 1030 * MINUTE));
-    assert!(book.to_dial(1030 * MINUTE, 1).is_empty());
+    assert!(book.to_dial(1030 * MINUTE, 1, &|_| true).is_empty());
     assert!(book.arrive(&name(1), 1031 * MINUTE));
 }
 
@@ -104,7 +134,14 @@ fn banned_nodes_are_not_forgotten() {
         bytes.extend_from_slice(&i.to_be_bytes());
         let name = PeerId::from_bytes(&bytes).unwrap();
         let ip = vec![1, 2, 3, 4];
-        book.meet(Contact { name, ip, port: 1 }, 0);
+        let contact = Contact {
+            name,
+            ip,
+            port: 1,
+            votes: 0,
+            sync: 0,
+        };
+        book.meet(contact, 0);
     }
     assert_eq!(book.len(), 2000);
     assert!(!book.arrive(&name(1), 1));

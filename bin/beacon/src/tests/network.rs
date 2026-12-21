@@ -1,0 +1,483 @@
+// The network: its subnets, its messages, and two nodes that talk to each other.
+
+use crate::clock::{milliseconds, pause};
+use crate::network::discover::contact;
+use crate::network::place::Place;
+use crate::network::rules::{Beacon, pack, rating, unpack};
+use crate::network::subnets::{Joined, Subnets, long_lived};
+use crate::network::{Clock, Event, Order, Queues, Settings, run};
+use crate::queue::Queue;
+use crate::threads::both;
+use beacon_api::MetaData;
+use enr::Builder;
+use gossip::Topic;
+use gossipsub::{Gossipsub, Rules, Verdict};
+use p2p_address::{PeerId, SecretKey};
+use peers::Contact;
+use reqresp::StatusV2;
+use std::net::{IpAddr, TcpListener, TcpStream};
+use types::{Fork, Root, Spec};
+
+/// From hexadecimal digits.
+fn bytes(text: &str) -> Vec<u8> {
+    let digits = text.as_bytes().chunks(2);
+    let read = |pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    digits.map(read).collect()
+}
+
+fn root(text: &str) -> Root {
+    bytes(text).try_into().unwrap()
+}
+
+fn votes(subnets: &[u64]) -> u64 {
+    subnets.iter().map(|subnet| 1 << subnet).sum()
+}
+
+/// The names and epochs are those of a test that Lighthouse had. The subnets are what the
+/// specs' `compute_subscribed_subnets` gives in Python, with 90 rounds and with 10.
+#[test]
+fn long_lived_subnets_are_those_of_the_specs() {
+    let mainnet = Spec::mainnet(Fork::Fulu);
+    let minimal = Spec::minimal(Fork::Fulu);
+    for (name, epoch, first, first_on_minimal) in [
+        (
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            54321,
+            4,
+            42,
+        ),
+        (
+            "c438183619322fed157cf9c6b16e2d5cabeb959208f0ebd4950cddd9ce97b5bd",
+            1017090249,
+            61,
+            32,
+        ),
+        (
+            "296a5c6726b584c5d7bda5294b1ceb67e1b427aa79bc401dca98136e4729a9fc",
+            1827566880,
+            23,
+            50,
+        ),
+        (
+            "3d4cd62623fbcdaab520d46c9b6b890be3404c75d6e0bcffaeea8387f2077534",
+            846255942,
+            38,
+            41,
+        ),
+        (
+            "57e4aa8c038bbde64dda2036548752f1781db39f3506d08fba135880b98f793e",
+            766597383,
+            53,
+            12,
+        ),
+        (
+            "4686456aa7e34e5ff5836a5e2660fff89807b6c51cf03504bc6db9ef65766149",
+            1204990115,
+            39,
+            40,
+        ),
+        (
+            "81831a9cbd9ba762a9b55a4c263bb92c48c1883194c7be9e91fa9a035852e052",
+            1616209495,
+            48,
+            60,
+        ),
+        (
+            "3e73d340a18f8f7a1d168eaba02a9aa75b63b5fff0fa11836e473a31aed9b915",
+            1774367616,
+            39,
+            26,
+        ),
+        (
+            "86b57c4aa11d9a3fde53e0bf9d88a9ddff5e10a174cfd0dcc4787f68623da957",
+            1484598751,
+            34,
+            8,
+        ),
+        (
+            "e5896dd7a31f2560f3c1ac9c5de60b68f1439e76407cc506d582b648ad76165d",
+            3525502229,
+            37,
+            3,
+        ),
+    ] {
+        let name = root(name);
+        let expected = votes(&[first, first + 1]);
+        assert_eq!(long_lived(&mainnet, &name, epoch), expected);
+        let expected = votes(&[first_on_minimal, first_on_minimal + 1]);
+        assert_eq!(long_lived(&minimal, &name, epoch), expected);
+    }
+}
+
+#[test]
+fn long_lived_subnets_change_after_256_epochs() {
+    let s = Spec::mainnet(Fork::Fulu);
+    // The last byte of the name moves the change to another epoch.
+    let mut name = [0; 32];
+    name[31] = 200;
+    let subnets = |epoch| long_lived(&s, &name, epoch);
+    assert_eq!(subnets(0), subnets(55));
+    assert_ne!(subnets(55), subnets(56));
+    assert_eq!(subnets(56), subnets(311));
+    assert_ne!(subnets(311), subnets(312));
+}
+
+#[test]
+fn odd_settings_do_no_harm() {
+    let mut s = Spec::mainnet(Fork::Fulu);
+    s.attestation_subnet_count = 0;
+    s.epochs_per_subnet_subscription = 0;
+    assert_eq!(long_lived(&s, &[7; 32], 5), 0);
+    s.attestation_subnet_count = u64::MAX;
+    s.attestation_subnet_extra_bits = u64::MAX;
+    s.subnets_per_node = 2;
+    long_lived(&s, &[0xff; 32], u64::MAX);
+}
+
+#[test]
+fn sets_of_subnets() {
+    let all = Subnets {
+        votes: votes(&[0, 5, 63]),
+        sync: 0b1001,
+    };
+    assert_eq!(
+        all.topics(),
+        [
+            Topic::Vote(0),
+            Topic::Vote(5),
+            Topic::Vote(63),
+            Topic::SyncMessage(0),
+            Topic::SyncMessage(3),
+        ]
+    );
+    for topic in [Topic::Block, Topic::Vote(64), Topic::SyncMessage(4)] {
+        assert!(Subnets::of(topic).is_empty());
+    }
+    let five = Subnets::of(Topic::Vote(5));
+    assert_eq!(all.without(five).with(five), all);
+    // Two nodes in a subnet are too few, and three are enough.
+    assert_eq!(all.lacking(&[all, all]), all);
+    assert_eq!(all.lacking(&[all, all, five]), all.without(five));
+    assert!(all.lacking(&[all, all, all]).is_empty());
+}
+
+#[test]
+fn others_subnets_are_kept_for_each_digest() {
+    let (old, new) = ([1; 4], [2; 4]);
+    let mut joined = Joined::new();
+    for digest in [old, new] {
+        joined.note(digest, Topic::Vote(3), true);
+        joined.note(digest, Topic::SyncMessage(1), true);
+        joined.note(digest, Topic::Block, true);
+    }
+    joined.note(old, Topic::Vote(3), false);
+    assert_eq!(joined.at(old), Subnets { votes: 0, sync: 2 });
+    assert_eq!(joined.at(new), Subnets { votes: 8, sync: 2 });
+    assert!(joined.at([3; 4]).is_empty());
+}
+
+#[test]
+fn own_messages_have_the_ids_that_others_give_them() {
+    let name = Topic::Vote(7).name([0x6a, 0x95, 0xa1, 0x09]);
+    assert_eq!(name, b"/eth2/6a95a109/beacon_attestation_7/ssz_snappy");
+    let (packed, id) = pack(&name, b"a vote");
+    assert_eq!(unpack(&packed), Some(b"a vote".to_vec()));
+    assert_eq!(
+        id.to_vec(),
+        bytes("101807a744cface7826c7d920653776aab6a478a")
+    );
+    assert_eq!(Beacon.message_id(&name, &packed), id);
+    // What can't be unpacked has an id of another kind.
+    let id = Beacon.message_id(&name, &[0xff, 0xff]);
+    assert_eq!(
+        id.to_vec(),
+        bytes("ebf9ef352228370547a8057a95f6ef5f6ce26df2")
+    );
+}
+
+#[test]
+fn bad_votes_cost_as_much_as_bad_blocks() {
+    let clock = gossipsub::Clock::mainnet();
+    let cost = |topic| {
+        let rating = rating(topic, &clock);
+        rating.weight * rating.invalid_weight
+    };
+    for topic in [Topic::Vote(1), Topic::SyncMessage(1), Topic::Exit] {
+        assert!((cost(topic) - cost(Topic::Block)).abs() < 1e-9);
+    }
+    assert_eq!(rating(Topic::Vote(1), &clock).weight * 64.0, 1.0);
+}
+
+/// The part of an RPC that says that a node has joined a topic.
+fn subscription(name: &[u8]) -> Vec<u8> {
+    let mut rpc = vec![0x0a, name.len() as u8 + 4, 8, 1, 0x12, name.len() as u8];
+    rpc.extend_from_slice(name);
+    rpc
+}
+
+#[test]
+fn own_messages_that_come_back_are_nothing_new() {
+    let times = gossipsub::Clock::mainnet();
+    let mut gossip = Gossipsub::new(gossipsub::Config::ethereum(&times), &[1; 32], 0);
+    let (name, other) = (Topic::Vote(7).name([1; 4]), peer_name(2));
+    gossip.connect(&other, gossipsub::Version::V12, true, &[], 0);
+    let rpc = subscription(&name);
+    assert!(gossip.receive(&other, &rpc, &Beacon, 0).is_ok());
+    gossip.take_events();
+    // This node isn't in the topic, but the other one gets the message at once.
+    let (packed, id) = pack(&name, b"a vote");
+    assert!(gossip.publish(&name, &packed, &id, 1));
+    let rpcs = gossip.take_rpcs();
+    let (to, rpc) = rpcs.first().unwrap();
+    assert!(rpcs.len() == 1 && *to == other);
+    // It comes back once this node has joined, too.
+    for _ in 0..2 {
+        assert!(gossip.receive(&other, rpc, &Beacon, 2).is_ok());
+        assert!(gossip.take_events().is_empty());
+        gossip.subscribe(&name, rating(Topic::Vote(7), &times), 2);
+    }
+    assert!(!gossip.publish(&name, &packed, &id, 3));
+}
+
+fn place() -> Place {
+    Place {
+        sequence: 1000,
+        subnets: Subnets {
+            votes: votes(&[8, 9]),
+            sync: 0,
+        },
+        groups: 4,
+        ip: Some(IpAddr::from([8, 8, 8, 8])),
+        tcp: 9000,
+        udp: 9000,
+    }
+}
+
+#[test]
+fn metadata_has_a_new_number_after_each_change() {
+    let mut place = place();
+    let old = place.subnets;
+    assert!(!place.change(old));
+    assert_eq!(place.sequence, 1000);
+    let new = Subnets {
+        votes: votes(&[63, 0]),
+        sync: 0b0101,
+    };
+    assert!(place.change(new));
+    assert_eq!(
+        place.metadata(),
+        MetaData {
+            sequence_number: 1001,
+            attestation_subnets: [1, 0, 0, 0, 0, 0, 0, 0x80],
+            sync_subnets: 5,
+            custody_group_count: 4,
+        }
+    );
+    let answer = place.answer();
+    assert_eq!(answer.seq_number, 1001);
+    assert_eq!(answer.attnets.as_bytes(), [1, 0, 0, 0, 0, 0, 0, 0x80]);
+    assert_eq!(answer.syncnets.as_bytes(), [5]);
+    assert!(place.change(old));
+    assert_eq!(place.metadata().sequence_number, 1002);
+}
+
+/// A chain whose rules have been those of Fulu from the start.
+fn clock() -> Clock {
+    let mut spec = Spec::mainnet(Fork::Fulu);
+    for (index, epoch) in spec.epochs.iter_mut().enumerate() {
+        *epoch = if index <= Fork::Fulu.index() {
+            0
+        } else {
+            types::FAR_FUTURE
+        };
+    }
+    spec.blob_schedule = Vec::new();
+    Clock {
+        spec,
+        genesis_time: milliseconds() / 1000 - 1000,
+        genesis_validators_root: [7; 32],
+    }
+}
+
+#[test]
+fn records_name_the_subnets() {
+    let mut place = place();
+    place.subnets.sync = 0b0010;
+    let card = place.card(&clock(), 2);
+    let mut builder = Builder::new(1);
+    card.write(&mut builder);
+    let record = builder.sign(&[5; 32], &[6; 32]).unwrap();
+    assert!(enr::has_bit(&record, b"attnets", 8) && enr::has_bit(&record, b"attnets", 9));
+    let found = contact(&record, card.fork.digest).unwrap();
+    assert_eq!((found.votes, found.sync), (votes(&[8, 9]), 0b0010));
+    assert!(contact(&record, [0; 4]).is_none());
+    // A record without these entries, or with ones that are too short.
+    builder.set(b"attnets", &[1]);
+    builder.remove(b"syncnets");
+    let record = builder.sign(&[5; 32], &[6; 32]).unwrap();
+    let found = contact(&record, card.fork.digest).unwrap();
+    assert_eq!((found.votes, found.sync), (0, 0));
+}
+
+/// The ends that the chain's thread has.
+struct Ends {
+    orders: Queue<Order>,
+    events: Queue<Event>,
+    dialed: Queue<(Contact, Option<TcpStream>)>,
+}
+
+impl Ends {
+    /// Waits for an event, and drops all others.
+    fn wait<T>(&self, what: &str, choose: impl Fn(Event) -> Option<T>) -> T {
+        for _ in 0..1000 {
+            for event in self.events.take() {
+                if let Event::Failed(reason) = &event {
+                    panic!("{reason}");
+                }
+                if let Some(found) = choose(event) {
+                    return found;
+                }
+            }
+            pause(10);
+        }
+        panic!("there was no {what}");
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn node(secret: u8, port: u16) -> (Settings, Queues, Ends) {
+    let settings = Settings {
+        clock: clock(),
+        secret: [secret; 32],
+        sequence: 1000,
+        tcp: port,
+        udp: 0,
+        ip: None,
+        bootnodes: Vec::new(),
+        target: 10,
+        groups: 4,
+    };
+    let ends = Ends {
+        orders: Queue::new(),
+        events: Queue::new(),
+        dialed: Queue::new(),
+    };
+    let queues = Queues {
+        orders: ends.orders.other_end(),
+        events: ends.events.other_end(),
+        contacts: Vec::new(),
+        dialed: ends.dialed.other_end(),
+    };
+    (settings, queues, ends)
+}
+
+fn peer_name(secret: u8) -> PeerId {
+    let key = SecretKey::new(&[secret; 32], &[9; 32]).unwrap();
+    key.public().peer_id()
+}
+
+fn metadata(event: Event) -> Option<MetaData> {
+    match event {
+        Event::MetaData(metadata) => Some(metadata),
+        _ => None,
+    }
+}
+
+/// What two nodes do that are connected. The first only sends to the subnet that the second
+/// is in.
+fn talk(ours: &Ends, theirs: &Ends, port: u16) {
+    let long_lived = ours.wait("metadata", metadata).attestation_subnets;
+    let first = theirs.wait("metadata", metadata);
+    assert_eq!(first.sequence_number, 1000);
+    assert_eq!(first.sync_subnets, 0);
+    let taken = u64::from_le_bytes(long_lived) | u64::from_le_bytes(first.attestation_subnets);
+    let subnet = taken.trailing_ones() as u64;
+    for ends in [ours, theirs] {
+        ends.orders.put(Order::Status(StatusV2 {
+            fork_digest: [0; 4],
+            finalized_root: [0; 32],
+            finalized_epoch: 0,
+            head_root: [0; 32],
+            head_slot: 0,
+            earliest_available_slot: 0,
+        }));
+        ends.orders.put(Order::Follow(true));
+    }
+    theirs.orders.put(Order::Subnets {
+        votes: 1 << subnet,
+        sync: 0b0100,
+    });
+    let second = theirs.wait("new metadata", metadata);
+    assert_eq!(second.sequence_number, 1001);
+    assert_eq!(second.sync_subnets, 0b0100);
+    // The subnets of votes that validators need for a while aren't told.
+    assert_eq!(second.attestation_subnets, first.attestation_subnets);
+
+    let contact = Contact {
+        name: peer_name(2),
+        ip: vec![127, 0, 0, 1],
+        port,
+        votes: 0,
+        sync: 0,
+    };
+    let socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    ours.dialed.put((contact, Some(socket)));
+    let status = |event| matches!(event, Event::Status(..)).then_some(());
+    ours.wait("status", status);
+    theirs.wait("status", status);
+    // Until both have heard of the other's topics.
+    pause(500);
+
+    let start = milliseconds();
+    for (topic, text) in [
+        (Topic::Vote(subnet), b"a vote".to_vec()),
+        (Topic::SyncMessage(2), b"a signature".to_vec()),
+        (Topic::Block, vec![3; 100_000]),
+    ] {
+        // The second time does nothing.
+        for _ in 0..2 {
+            ours.orders.put(Order::Publish {
+                topic,
+                epoch: 2,
+                data: text.clone(),
+            });
+        }
+        let (id, found, data) = theirs.wait("message", |event| match event {
+            Event::Message {
+                id, topic, data, ..
+            } => Some((id, topic, data)),
+            _ => None,
+        });
+        assert!(found == topic && data == text);
+        theirs.orders.put(Order::Verdict(id, Verdict::Accept));
+    }
+    // If each had waited for a heartbeat of gossip, there would have been two between them.
+    assert!(milliseconds() - start < 1400);
+    pause(1500);
+    for ends in [ours, theirs] {
+        for event in ends.events.take() {
+            assert!(!matches!(event, Event::Message { .. } | Event::Gone(_)));
+        }
+    }
+}
+
+#[test]
+fn own_messages_reach_other_nodes() {
+    let port = free_port();
+    let (settings, queues, ours) = node(1, free_port());
+    let (other_settings, other_queues, theirs) = node(2, port);
+    both(
+        move || run(settings, queues),
+        move || {
+            both(
+                move || run(other_settings, other_queues),
+                // The networks end when these ends are gone.
+                move || talk(&ours, &theirs, port),
+            )
+        },
+    );
+}

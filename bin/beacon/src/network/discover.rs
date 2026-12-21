@@ -1,14 +1,18 @@
 // Finds other nodes with discv5, and tells them where this one is.
 
+use crate::network::subnets::Subnets;
 use discv5::{Discovery, Family, Found, Settings};
 use enr::{Address, Builder, Endpoint, ForkId, Record, fork_id};
 use p2p_address::{PeerId, PublicKey};
 use peers::Contact;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 
-/// How many milliseconds there are between two lookups if nodes are missing, and if not.
-const SOON: u64 = 2000;
-const LATER: u64 = 60_000;
+/// How many milliseconds there are between two lookups if nodes are missing, if only some
+/// subnets lack them, and if none are missing. Small networks never have enough nodes for
+/// all subnets.
+pub const SOON: u64 = 2000;
+pub const SOME_TIME: u64 = 10_000;
+pub const LATER: u64 = 60_000;
 const TICK: u64 = 100;
 
 /// How many packets are taken in before others have their turn.
@@ -18,7 +22,7 @@ pub struct Finder {
     socket: UdpSocket,
     discovery: Discovery,
     next_tick: u64,
-    next_lookup: u64,
+    last_lookup: u64,
     buffer: Vec<u8>,
 }
 
@@ -66,10 +70,14 @@ pub fn contact(record: &Record, digest: [u8; 4]) -> Option<Contact> {
     if ip.is_special() || port == 0 {
         return None;
     }
+    let votes = record.bytes(b"attnets").and_then(|bits| bits.first_chunk());
+    let sync = record.bytes(b"syncnets").and_then(|bits| bits.first());
     Some(Contact {
         name: peer_id(record)?,
         ip: ip.to_vec(),
         port,
+        votes: u64::from_le_bytes(votes.copied().unwrap_or([0; 8])),
+        sync: sync.copied().unwrap_or(0),
     })
 }
 
@@ -77,6 +85,7 @@ pub fn contact(record: &Record, digest: [u8; 4]) -> Option<Contact> {
 pub struct Card {
     pub fork: ForkId,
     pub next_digest: [u8; 4],
+    pub subnets: Subnets,
     pub groups: u64,
     pub ip: Option<IpAddr>,
     pub tcp: u16,
@@ -85,11 +94,11 @@ pub struct Card {
 
 impl Card {
     /// Fills in a record. Its address is left alone if it isn't given.
-    fn write(&self, builder: &mut Builder) {
+    pub fn write(&self, builder: &mut Builder) {
         builder.set(b"eth2", &self.fork.write());
         builder.set(b"nfd", &self.next_digest);
-        builder.set(b"attnets", &[0; 8]);
-        builder.set(b"syncnets", &[0]);
+        builder.set(b"attnets", &self.subnets.votes.to_le_bytes());
+        builder.set(b"syncnets", &[self.subnets.sync]);
         builder.set_number(b"cgc", self.groups);
         builder.set_number(b"tcp", self.tcp as u64);
         if let Some(ip) = self.ip
@@ -128,7 +137,7 @@ impl Finder {
             socket,
             discovery: Discovery::new(secret, &record, seed, settings),
             next_tick: 0,
-            next_lookup: 0,
+            last_lookup: 0,
             buffer: vec![0; 2048],
         })
     }
@@ -144,8 +153,9 @@ impl Finder {
         self.discovery.change_record(&builder);
     }
 
-    /// Goes on with everything that is to do, and gives the records that were found.
-    pub fn run(&mut self, now: u64, needs_more: bool) -> Vec<Record> {
+    /// Goes on with everything that is to do, and gives the records that were found. There
+    /// is `wait` between two lookups.
+    pub fn run(&mut self, now: u64, wait: u64) -> Vec<Record> {
         for _ in 0..READS {
             let Ok((length, from)) = self.socket.recv_from(&mut self.buffer) else {
                 break;
@@ -159,8 +169,8 @@ impl Finder {
             self.next_tick = now.saturating_add(TICK);
             self.discovery.tick(now);
         }
-        if now >= self.next_lookup && self.discovery.lookup_count() == 0 {
-            self.next_lookup = now.saturating_add(if needs_more { SOON } else { LATER });
+        if now.saturating_sub(self.last_lookup) >= wait && self.discovery.lookup_count() == 0 {
+            self.last_lookup = now;
             self.discovery.random_lookup(now);
         }
         for (to, packet) in self.discovery.take_packets() {

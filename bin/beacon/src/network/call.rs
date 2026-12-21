@@ -1,5 +1,6 @@
 // A connection with another node: its socket, and what was said on it.
 
+use crate::network::subnets::Joined;
 use link::{Link, News, Side};
 use noise::Entropy;
 use p2p_address::{Multiaddr, Part, PeerId, SecretKey};
@@ -60,6 +61,8 @@ pub struct Call {
     pub groups: u64,
     /// Whether it has said how many. Nodes may not do that before Fulu.
     pub knows_groups: bool,
+    /// The subnets that it takes messages from.
+    pub joined: Joined,
     pub open: Vec<Open>,
     /// Requests of this node that have to wait, and until when.
     pub waiting: Vec<(u64, Ask)>,
@@ -130,6 +133,7 @@ impl Call {
             metadata: None,
             groups: s.custody_requirement,
             knows_groups: false,
+            joined: Joined::new(),
             open: Vec::new(),
             waiting: Vec::new(),
             protocols: Vec::new(),
