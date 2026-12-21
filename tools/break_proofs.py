@@ -250,6 +250,10 @@ FAULTS = [
          "                    * 10\n                    + (*digit - b'0') as u64")]),
     ("peers", "pool.rs", "an underflow", [
         ("if count == 0 || !is_old && waiting >= BUFFER {", "if !is_old && waiting >= BUFFER {")]),
+    ("peers", "shelf.rs", "an overflow", [
+        ("parcel.slot.saturating_add(1) >= newest", "parcel.slot + 1 >= newest")]),
+    ("peers", "shelf.rs", "an overflow", [
+        ("self.rest_until = now.saturating_add(pause);", "self.rest_until = now + pause;")]),
     ("peers", "pool.rs", "a loop without an end", [
         ("        for _ in 0..BUFFER {\n", "        loop {\n")]),
     ("peers", "book.rs", "an overflow", [
@@ -332,6 +336,10 @@ FAULTS = [
         ("self.sequence.saturating_add(1)", "self.sequence + 1")]),
     ("beacon", "execution.rs", "an overflow", [
         ("milliseconds().saturating_add(wait)", "milliseconds() + wait")]),
+    ("beacon", "chain.rs", "an overflow", [
+        ("now <= slot.saturating_add(1)\n", "now <= slot + 1\n")]),
+    ("beacon", "serve.rs", "an overflow", [
+        ("let mut first = slot.saturating_add(1);", "let mut first = slot + 1;")]),
     ("beacon", "chain.rs", "an overflow", [
         ("milliseconds().saturating_add(RETRY_TIME)", "milliseconds() + RETRY_TIME")]),
 ]

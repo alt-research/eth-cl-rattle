@@ -313,7 +313,7 @@ and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both
 - Nothing for validators from Gloas on, and no blocks with blobs from before Fulu.
 - Only states since the last final one are there, and those of empty slots only by their
   number.
-- Nothing is answered while the node waits for its execution client.
+- While the execution client is away, the node answers and says so, but adds no blocks.
 - One thread does all that the chain and the API need. A large state holds up both.
 
 TESTS.md has the results [without validators](TESTS.md#in-ethereum-package) and

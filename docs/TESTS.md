@@ -540,8 +540,13 @@ in blocks:
 - **Killed:** the node was off for a minute, which is ten slots. Three of the four blocks were due
   in that time. The fourth was due as the node came back, and nobody had told it yet who gets the
   fees. Our validator client now says that before it asks for a block.
-- **Without an execution client** for 30 seconds, the node answered nothing at all, as its one
-  thread waited.
+- **Without an execution client** for a minute, a later version of the node went on. It answered
+  644 requests, none of which failed, in 11 milliseconds in the median and 129 at most, and said
+  that its client is away. In a run where a node of Lighthouse lost its geth at the same moment,
+  ours was at the newest block again 5 seconds after the client came back, and Lighthouse's
+  about 26.
+- **A wrong answer:** in one of those runs, geth had lost its state when it was killed, and then
+  called good blocks invalid. The node believed it and stayed behind.
 - **Slashings:** a [script](../tools/check_validators.py) that listened to the nodes heard nothing
   slashable. No validator was slashed, and the chain went on
   becoming final.
