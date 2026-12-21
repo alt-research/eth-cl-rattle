@@ -128,6 +128,40 @@ $B blocks --config FOLDER/config.yaml \
 Reth and Nethermind take the same `genesis.json`, with `--chain` and
 `--Init.ChainSpecPath`.
 
+From Gloas on, each payload comes in a separate signed envelope. Save it as
+`SLOT.ssz`, with the decimal slot number and no leading zeros. For example, for a
+block in slot 9 on a private network with Gloas from epoch 1 and eight slots per epoch,
+set `N` to the Beacon API address of a node that has its payload.
+
+```sh
+mkdir -p envelopes
+curl -fH 'Accept: application/octet-stream' "$N/eth/v1/beacon/execution_payload_envelopes/9" -o envelopes/9.ssz
+$B blocks --config config.yaml --payload-dir envelopes before.ssz block-9.ssz
+$B blocks --config config.yaml --payload-dir envelopes \
+    --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret jwt.hex \
+    before.ssz block-9.ssz
+```
+
+The first command with `blocks` checks the envelope against the block and its state,
+including the signature and payload hash. The second also sends the payload to an
+execution client, which needs the execution history up to its parent. Neither checks
+blob availability. Without either option, `blocks` still checks the blocks alone.
+
+To save a whole range, use a fresh folder and add `--save-envelopes` to the replay
+command. It asks for each envelope by block root and reports missing ones. Check
+the saved files together so the next block can tell which payloads to skip.
+
+```sh
+tools/check_network.py replay "$B" "$N" FOLDER finalized --save-envelopes
+$B blocks --config FOLDER/config.yaml --payload-dir FOLDER/envelopes \
+    FOLDER/states/start.ssz FOLDER/blocks/*.ssz
+```
+
+In a run of several blocks, the next block's bid tells whether to use the current
+payload. If it skips the payload, `blocks` skips the file too. With `--payload-dir`,
+the last Gloas block always needs its file. A missing or invalid envelope stops the run.
+Blocks through Fulu still carry their own payloads and need no extra files.
+
 ## Following a chain
 
 `beacon follow` gets the blocks itself, from the Beacon API of one node:

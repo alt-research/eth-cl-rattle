@@ -5,11 +5,72 @@ use crate::checkpoints::percent_of;
 use crate::execution::{Execution, NO_ANSWER, Payload, Verdict};
 use crate::store::{PayloadVote, Store, UNKNOWN};
 use crate::tree::{PayloadStatus, Scores, score_of};
-use transition::{Invalid, Outcome, ensure, has_whole_transactions, versioned_hash};
+use transition::{Invalid, Outcome, Step, ensure, has_whole_transactions, versioned_hash};
 use types::network::PayloadAttestationMessage;
 use types::{
-    BeaconBlock, ExecutionPayloadEnvelope, NewPayloadRequest, SignedExecutionPayloadEnvelope, Ssz,
+    BeaconBlock, ExecutionPayloadEnvelope, NewPayloadRequest, Root, SignedExecutionPayloadEnvelope,
+    Ssz,
 };
+
+/// Gloas fork choice, verify_execution_payload_envelope. The caller supplies the
+/// block's root, parent and slot and its post-state. Its requests take effect only
+/// if the next block builds on this payload.
+pub fn verify_envelope(
+    step: &mut Step,
+    signed: &SignedExecutionPayloadEnvelope,
+    root: &Root,
+    parent_root: &Root,
+    slot: u64,
+) -> Outcome<NewPayloadRequest> {
+    let envelope = &signed.message;
+    ensure(
+        envelope.beacon_block_root == *root,
+        "a payload belongs to another block",
+    )?;
+    let state = &step.state;
+    let bid = &state.latest_execution_payload_bid;
+    let payload = &envelope.payload;
+    ensure(
+        envelope.builder_index == bid.builder_index
+            && payload.gas_limit == bid.gas_limit
+            && payload.prev_randao == bid.prev_randao
+            && payload.block_hash == bid.block_hash,
+        "a payload isn't what its bid says",
+    )?;
+    ensure(
+        payload.slot_number == slot
+            && payload.parent_hash == state.latest_block_hash
+            && envelope.parent_beacon_block_root == *parent_root,
+        "a payload is for another place",
+    )?;
+    ensure(
+        envelope.execution_requests.root(&step.s) == bid.execution_requests_root,
+        "a payload's requests aren't those of its bid",
+    )?;
+    ensure(
+        payload.timestamp == step.time_at(slot)?,
+        "a payload has the wrong time",
+    )?;
+    ensure(
+        payload.withdrawals.root(&step.s) == state.payload_expected_withdrawals.root(&step.s),
+        "a payload has the wrong withdrawals",
+    )?;
+    let mut request = NewPayloadRequest::zero(&step.s);
+    let commitments = &bid.blob_kzg_commitments;
+    for commitment in commitments.iter() {
+        request.versioned_hashes.push(versioned_hash(commitment));
+    }
+    request.parent_beacon_block_root = envelope.parent_beacon_block_root;
+    request.execution_payload = payload.clone();
+    request.execution_requests = envelope.execution_requests.clone();
+    step.expect_envelope_signature(signed)?;
+    step.settle()?;
+    ensure(
+        has_whole_transactions(&request.execution_payload),
+        "a payload has an empty transaction",
+    )?;
+    Ok(request)
+}
 
 impl Store {
     /// Whether more than half of the payload committee said that the payload
@@ -159,53 +220,10 @@ impl Store {
         ensure(is_data_available, "a payload's blobs aren't available")?;
         // The state after the first block may have gone through empty slots since.
         let entry = self.entry(place)?;
-        let (parent_root, slot) = (entry.parent_root, entry.slot);
+        let (root, parent_root, slot) = (entry.root, entry.parent_root, entry.slot);
         let request = self.at_block(place, |step| {
-            let state = &step.state;
-            let bid = &state.latest_execution_payload_bid;
-            let payload = &envelope.payload;
-            ensure(
-                envelope.builder_index == bid.builder_index
-                    && payload.gas_limit == bid.gas_limit
-                    && payload.prev_randao == bid.prev_randao
-                    && payload.block_hash == bid.block_hash,
-                "a payload isn't what its bid says",
-            )?;
-            ensure(
-                payload.slot_number == slot
-                    && payload.parent_hash == state.latest_block_hash
-                    && envelope.parent_beacon_block_root == parent_root,
-                "a payload is for another place",
-            )?;
-            ensure(
-                envelope.execution_requests.root(&step.s) == bid.execution_requests_root,
-                "a payload's requests aren't those of its bid",
-            )?;
-            ensure(
-                payload.timestamp == step.time_at(slot)?,
-                "a payload has the wrong time",
-            )?;
-            ensure(
-                payload.withdrawals.root(&step.s)
-                    == state.payload_expected_withdrawals.root(&step.s),
-                "a payload has the wrong withdrawals",
-            )?;
-            let mut request = NewPayloadRequest::zero(&step.s);
-            let commitments = &bid.blob_kzg_commitments;
-            for commitment in commitments.iter() {
-                request.versioned_hashes.push(versioned_hash(commitment));
-            }
-            request.parent_beacon_block_root = envelope.parent_beacon_block_root;
-            request.execution_payload = payload.clone();
-            request.execution_requests = envelope.execution_requests.clone();
-            step.expect_envelope_signature(signed)?;
-            step.settle()?;
-            Ok(request)
+            verify_envelope(step, signed, &root, &parent_root, slot)
         })??;
-        ensure(
-            has_whole_transactions(&request.execution_payload),
-            "a payload has an empty transaction",
-        )?;
         let Some(entry) = self.entries.get_mut(place) else {
             return Err(UNKNOWN);
         };

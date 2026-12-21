@@ -356,6 +356,30 @@ the execution layer, and used 2.03 billion gas. A fifth client, with another gen
 only say `SYNCING`, which `beacon` puts beside its own verdict. With a wrong secret, it stops.
 [NETWORKS.md](NETWORKS.md#with-an-execution-client) says how to repeat this.
 
+### Replaying Gloas envelopes
+
+On December 21, 2026, `beacon blocks --payload-dir` replayed two saved chains through
+a simulated Engine API. Each computed block root matched the one in the database.
+The final roots also matched the canonical headers from the public Beacon APIs.
+
+| Network | First slot | Last slot | Blocks | Signed envelopes checked |
+|---|---:|---:|---:|---:|
+| Sepolia | 11,844,161 | 11,844,303 | 138 | 138 |
+| Hoodi | 4,637,537 | 4,637,653 | 110 | 110 |
+
+The simulated client checked the chain of payload hashes and the head updates. It
+answered `VALID` without executing transactions. For the first five Sepolia blocks,
+`tools/check_network.py replay` with `--save-envelopes` fetched byte-for-byte matches
+from the public node.
+
+The [local test](../bin/beacon/src/tests/gloas.rs) crosses the fork from Fulu.
+It leaves out the payload at slot 10, and the block in slot 11 builds on slot 9's
+payload. Only those two payloads go to the execution client. A missing file for slot
+11, another block's envelope, a bad signature and a changed payload all stop replay.
+If the client refuses a payload, it gets no head update for it.
+
+### Engine API fixtures
+
 The calls themselves were compared with 11,665 of the execution specs' own, for every fork
 from Paris to Bogota. Each was read, its block's hash was checked, and it was written again:
 

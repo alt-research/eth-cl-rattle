@@ -88,6 +88,7 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Sending its own messages to all nodes in a topic, not just to some | Nimbus, Lodestar, and Teku for small ones |
 | A code of its own for blocks from before what a node has | The consensus specs, Teku |
 | A block from before Gloas counts as one whose payload is there, in votes and for the first block of the fork | The consensus specs, Lodestar |
+| Checking an envelope against the post-state and applying its requests only when a later block builds on it | [Gloas fork choice](https://github.com/ethereum/consensus-specs/blob/v1.7.0/specs/gloas/fork-choice.md#new-verify_execution_payload_envelope), [Lighthouse](https://github.com/sigp/lighthouse/blob/v8.4.0-rc.2/consensus/state_processing/src/envelope_processing.rs) |
 | Saying that a payload came in time as soon as the node has it, and trying again when it's due | Lighthouse |
 
 The parts of a node have such tables of their own:
