@@ -22,9 +22,6 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-SLOTS_PER_EPOCH = 32
-EPOCHS_PER_PERIOD = 256
-
 
 def ask(url, path, body=None):
     """The data of an answer, or None if there is none."""
@@ -47,7 +44,10 @@ def rates(url, first, last, size, names):
     votes = [[0, 0, 0, 0] for _ in names]
     sync = [[0, 0] for _ in names]
     blocks = [[0, 0] for _ in names]
+    blobs = [0] * len(names)
     slashings, missed, seats = 0, [], {}
+    spec = ask(url, "/eth/v1/config/spec")
+    per_epoch, per_period = int(spec["SLOTS_PER_EPOCH"]), int(spec["EPOCHS_PER_SYNC_COMMITTEE_PERIOD"])
     epochs = range(first, last + 1)
     with ThreadPoolExecutor(8) as pool:
         rewards = pool.map(lambda epoch: ask(url, "/eth/v1/beacon/rewards/attestations/%d" % epoch, []), epochs)
@@ -60,9 +60,9 @@ def rates(url, first, last, size, names):
                 for i, kind in enumerate(("source", "target", "head")):
                     row[i] += int(one[kind]) > 0
         for epoch in epochs:
-            period = epoch // EPOCHS_PER_PERIOD
+            period = epoch // per_period
             if period not in seats:
-                path = "/eth/v1/beacon/states/%d/sync_committees?epoch=%d" % (epoch * SLOTS_PER_EPOCH, epoch)
+                path = "/eth/v1/beacon/states/%d/sync_committees?epoch=%d" % (epoch * per_epoch, epoch)
                 seats[period] = [int(index) for index in ask(url, path)["validators"]]
             duties = [duty for duty in ask(url, "/eth/v1/validator/duties/proposer/%d" % epoch) if duty["slot"] != "0"]
             found = pool.map(lambda duty: ask(url, "/eth/v2/beacon/blocks/" + duty["slot"]), duties)
@@ -74,16 +74,17 @@ def rates(url, first, last, size, names):
                     continue
                 blocks[node][0] += 1
                 body = block["message"]["body"]
+                blobs[node] += len(body["blob_kzg_commitments"])
                 slashings += len(body["attester_slashings"]) + len(body["proposer_slashings"])
                 bits = bytes.fromhex(body["sync_aggregate"]["sync_committee_bits"][2:])
                 for i, index in enumerate(seats[period]):
                     sync[index // size][0] += bits[i // 8] >> (i % 8) & 1
                     sync[index // size][1] += 1
     print("epochs %d to %d, in percent of what was due" % (first, last))
-    print("%-14s%8s%8s%8s%8s  blocks" % ("node", "source", "target", "head", "sync"))
-    for name, vote, message, block in zip(names, votes, sync, blocks):
+    print("%-14s%8s%8s%8s%8s  blocks, blobs in them" % ("node", "source", "target", "head", "sync"))
+    for name, vote, message, block, count in zip(names, votes, sync, blocks, blobs):
         shown = "".join(percent(vote[i], vote[3]) for i in range(3)) + percent(*message)
-        print("%-14s%s  %d of %d" % (name, shown, *block))
+        print("%-14s%s  %d of %d, %d" % (name, shown, *block, count))
     slashed = sum(one["validator"]["slashed"] for one in ask(url, "/eth/v1/beacon/states/head/validators"))
     print("missed blocks: %s" % (", ".join(missed) or "none"))
     print("slashings in blocks: %d, slashed validators: %d" % (slashings, slashed))
