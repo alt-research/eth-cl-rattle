@@ -1,5 +1,6 @@
 // Only keys and networks that these tests make up themselves.
 
+mod gloas;
 mod hostile;
 
 use crate::keeper::{Keeper, Start};

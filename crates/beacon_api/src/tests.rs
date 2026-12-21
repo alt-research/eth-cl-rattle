@@ -8,6 +8,8 @@ use json::Json;
 use types::{BeaconState, FORKS, Fork, Root, SignedBeaconBlock, Spec, Ssz};
 use types::{SignedExecutionPayloadEnvelope, encode};
 
+mod exploring;
+mod payloads;
 mod serving;
 
 /// A node with one block and one state, both empty, in slot 8.

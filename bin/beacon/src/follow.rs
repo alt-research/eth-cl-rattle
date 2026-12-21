@@ -8,6 +8,7 @@ use crate::node::{Node, Origin, Patience, Settings, insist, open};
 use crate::source::Source;
 use follow::{Ask, Block, Planner};
 use json::to_hex;
+use types::Root;
 
 /// How long to wait before the node is asked for its head again.
 const PAUSE_MS: u64 = 500;
@@ -42,7 +43,17 @@ fn run(node: &mut Node, source: &mut Source) -> Result<bool, String> {
                     if node.store.find(&head.root).is_some() {
                         // All that the node has is here.
                         since = 0;
+                        node.finds_engine();
                         node.settle()?;
+                        // From Gloas on, its payload comes a bit later, or not at all.
+                        if let Some(root) = node.payload_of_head() {
+                            match source.envelope_of(&root) {
+                                Ok(Some(ssz)) => add_payload(node, &root, ssz)?,
+                                Ok(None) => {}
+                                Err(reason) => patience.fail(reason),
+                            }
+                            node.settle()?;
+                        }
                         pause(PAUSE_MS);
                     } else {
                         planner.go_to(head);
@@ -85,6 +96,24 @@ fn run(node: &mut Node, source: &mut Source) -> Result<bool, String> {
             }
         };
         for block in blocks {
+            if let Some(root) = node.payload_before(&block.signed.message) {
+                let answer = match source.envelope_of(&root) {
+                    Ok(Some(ssz)) => Ok(ssz),
+                    Ok(None) => Err(format!(
+                        "the node doesn't have the payload of {}",
+                        to_hex(&root)
+                    )),
+                    Err(reason) => Err(reason),
+                };
+                match answer {
+                    Ok(ssz) => add_payload(node, &root, ssz)?,
+                    Err(reason) => {
+                        patience.fail(reason);
+                        planner.forget();
+                        break;
+                    }
+                }
+            }
             add(node, block)?;
             since = since.saturating_add(1);
             if since >= BATCH {
@@ -93,6 +122,12 @@ fn run(node: &mut Node, source: &mut Source) -> Result<bool, String> {
             }
         }
     }
+}
+
+/// Adds the payload of a block, which came from the other node.
+fn add_payload(node: &mut Node, root: &Root, ssz: Vec<u8>) -> Result<(), String> {
+    node.add_payload(root, ssz)
+        .map_err(|reason| format!("the payload of {} isn't valid: {reason}", to_hex(root)))
 }
 
 /// Adds a block that came from the other node, and saves it.

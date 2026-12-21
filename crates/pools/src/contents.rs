@@ -2,12 +2,13 @@
 
 use crate::attestations::Attestations;
 use crate::operations::Operations;
+use crate::payloads::PayloadAttestations;
 use crate::sync::{SyncSignatures, none};
 use transition::constants::{DOMAIN_BEACON_ATTESTER, DOMAIN_SYNC_COMMITTEE};
 use transition::{Outcome, Step};
 use types::{
-    Attestation, AttesterSlashing, Fork, ProposerSlashing, SignedBlsToExecutionChange,
-    SignedVoluntaryExit, Spec, SyncAggregate,
+    Attestation, AttesterSlashing, Fork, PayloadAttestation, ProposerSlashing,
+    SignedBlsToExecutionChange, SignedVoluntaryExit, Spec, SyncAggregate,
 };
 
 #[derive(Default)]
@@ -15,6 +16,8 @@ pub struct Pools {
     pub attestations: Attestations,
     pub operations: Operations,
     pub sync: SyncSignatures,
+    /// From Gloas on.
+    pub payloads: PayloadAttestations,
 }
 
 /// The part of a block's body that comes from the pools.
@@ -26,6 +29,8 @@ pub struct Contents {
     pub voluntary_exits: Vec<SignedVoluntaryExit>,
     pub sync_aggregate: SyncAggregate,
     pub bls_to_execution_changes: Vec<SignedBlsToExecutionChange>,
+    /// From Gloas on.
+    pub payload_attestations: Vec<PayloadAttestation>,
 }
 
 impl Contents {
@@ -38,6 +43,7 @@ impl Contents {
             voluntary_exits: Vec::new(),
             sync_aggregate: none(s),
             bls_to_execution_changes: Vec::new(),
+            payload_attestations: Vec::new(),
         }
     }
 
@@ -84,6 +90,14 @@ impl Contents {
             }
         }
         self.bls_to_execution_changes = kept;
+        let mut kept = Vec::new();
+        for attestation in &self.payload_attestations {
+            let outcome = expect_payload_attestation(step, attestation);
+            if outcome.is_ok() & step.settle().is_ok() {
+                kept.push(attestation.clone());
+            }
+        }
+        self.payload_attestations = kept;
         if step.s.has(Fork::Altair) {
             let outcome = expect_sync_aggregate(step, &self.sync_aggregate);
             if outcome.is_err() | step.settle().is_err() {
@@ -118,13 +132,21 @@ fn expect_attestation(step: &mut Step, attestation: &Attestation) -> Outcome {
     step.expect_signature(&pubkeys, &message, &attestation.signature)
 }
 
+/// The same for what the payload committee says.
+fn expect_payload_attestation(step: &mut Step, attestation: &PayloadAttestation) -> Outcome {
+    let attesters = step.payload_attesters(attestation)?;
+    step.expect_payload_attesters(&attesters, &attestation.data, &attestation.signature)
+}
+
 impl Pools {
     pub fn new() -> Pools {
         Pools::default()
     }
 
     /// The best contents of a block for the state's slot. The state is that of
-    /// the block's parent, moved on to the slot. No signature is checked here.
+    /// the block's parent, moved on to the slot. From Gloas on it also has to know the
+    /// parent's payload, if the block builds on that: what the payload requested can make
+    /// a voluntary exit invalid. No signature is checked here.
     pub fn choose(&self, step: &mut Step) -> Outcome<Contents> {
         let mut s = step.s.clone();
         s.checks_signatures = false;
@@ -133,6 +155,9 @@ impl Pools {
         if s.has(Fork::Altair) && slot > 0 {
             let root = step.block_root_at(slot - 1)?;
             contents.sync_aggregate = self.sync.choose(&s, slot - 1, &root);
+            if s.has(Fork::Gloas) && step.state.latest_block_header.slot == slot - 1 {
+                contents.payload_attestations = self.payloads.choose(&s, slot - 1, &root);
+            }
         }
         let mut look = Step::new(&s, step.state, step.shared);
         self.operations.choose(&mut look, &mut contents)?;
@@ -144,6 +169,7 @@ impl Pools {
     pub fn on_slot(&mut self, s: &Spec, slot: u64) {
         self.attestations.prune(slot, s.slots_per_epoch);
         self.sync.prune(slot);
+        self.payloads.prune(slot);
     }
 
     /// Forgets what the last finalized state has done.

@@ -6,6 +6,7 @@ use gossip::Topic;
 use gossipsub::{Clock, MessageId, Rules, TopicConfig};
 use hashes::sha256;
 use snappy::{compress, decompress};
+use types::Fork;
 
 /// `MAX_PAYLOAD_SIZE` of the consensus specs.
 const MOST: usize = 10 * 1024 * 1024;
@@ -82,7 +83,7 @@ impl Rules for Beacon {
 }
 
 /// The topics that this node joins under the rules of an epoch.
-pub fn topics(has_columns: bool, columns: &[u64], subnets: u64) -> Vec<Topic> {
+pub fn topics(fork: Fork, columns: &[u64], subnets: u64) -> Vec<Topic> {
     let mut topics = vec![
         Topic::Block,
         Topic::Aggregate,
@@ -92,7 +93,13 @@ pub fn topics(has_columns: bool, columns: &[u64], subnets: u64) -> Vec<Topic> {
         Topic::CredentialsChange,
         Topic::Contribution,
     ];
-    if has_columns {
+    if fork >= Fork::Gloas {
+        topics.push(Topic::Payload);
+        topics.push(Topic::PayloadVote);
+        topics.push(Topic::Bid);
+        topics.push(Topic::Preferences);
+    }
+    if fork >= Fork::Fulu {
         for column in columns {
             let topic = Topic::Column(column.checked_rem(subnets).unwrap_or(0));
             if !topics.contains(&topic) {

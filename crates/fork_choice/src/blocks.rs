@@ -1,6 +1,6 @@
 // New blocks.
 
-use crate::execution::{Execution, Payload, Verdict};
+use crate::execution::{Execution, NO_ANSWER, Payload, Verdict};
 use crate::store::{Entry, Store};
 use crate::tree::PayloadStatus;
 use transition::{Invalid, Outcome, Step, ensure, has_whole_transactions};
@@ -127,7 +127,7 @@ impl Store {
                 has_whole_transactions(&request.execution_payload),
                 "a payload has an empty transaction",
             )?;
-            payload = match execution.new_payload(&s, &request) {
+            payload = match execution.new_payload(&s, &request).ok_or(NO_ANSWER)? {
                 Verdict::Valid => Payload::Valid,
                 Verdict::Unknown => Payload::Optimistic,
                 Verdict::Invalid(last_valid) => {

@@ -620,13 +620,9 @@ impl Network {
                 self.epoch.saturating_sub(LATE),
             ] {
                 let fork = self.clock.spec.fork_at(epoch);
-                // From Gloas on, blocks come without their payloads.
-                if fork >= Fork::Gloas {
-                    continue;
-                }
                 let subnets = self.s.data_column_sidecar_subnet_count;
                 let digest = self.clock.digest(epoch);
-                let mut all = topics(fork >= Fork::Fulu, &self.columns, subnets);
+                let mut all = topics(fork, &self.columns, subnets);
                 for topic in self.place.subnets.with(self.needed).topics() {
                     all.push(topic);
                 }
@@ -962,7 +958,9 @@ impl Network {
             | Request::BlocksByRoot(_)
             | Request::BlocksByHead(_)
             | Request::ColumnsByRange(_)
-            | Request::ColumnsByRoot(_) => {
+            | Request::ColumnsByRoot(_)
+            | Request::PayloadsByRange(_)
+            | Request::PayloadsByRoot(_) => {
                 self.queue(place, stream, request, protocol, now);
                 return;
             }

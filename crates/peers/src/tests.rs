@@ -6,7 +6,7 @@ use follow::{Block, Place};
 use p2p_address::{PeerId, SecretKey};
 use reqresp::{Request, StatusV2, goodbye};
 use std::collections::{HashMap, HashSet};
-use types::{Fork, Root, SignedBeaconBlock, Spec, Ssz};
+use types::{BeaconBlock, Fork, Root, SignedBeaconBlock, Spec, Ssz};
 
 const MINUTE: u64 = 60_000;
 
@@ -190,6 +190,11 @@ fn root(slot: u64, fork: u8) -> Root {
     root
 }
 
+/// Whether a block builds on this one.
+fn on(parent: Root) -> impl Fn(&BeaconBlock) -> bool {
+    move |block| block.parent_root == parent
+}
+
 fn block(slot: u64, fork: u8, parent: Root) -> Block {
     let mut signed = SignedBeaconBlock::zero(&Spec::mainnet(Fork::Phase0));
     signed.message.slot = slot;
@@ -218,6 +223,16 @@ enum Kind {
     BadCopies,
 }
 
+/// Whether the payload is there that a block builds on.
+fn has_payload_before(payloads: &HashSet<Root>, block: &BeaconBlock) -> bool {
+    let hash = &block
+        .body
+        .signed_execution_payload_bid
+        .message
+        .parent_block_hash;
+    hash[9] != 100 || payloads.contains(&block.parent_root)
+}
+
 /// Some nodes with one chain, and this one, which has only its first block.
 struct World {
     pool: Pool,
@@ -229,6 +244,14 @@ struct World {
     asks: u64,
     needs: Vec<u64>,
     blames: HashMap<u64, u64>,
+    /// Whether payloads come after their blocks, and which are in the chain.
+    is_late: bool,
+    payloads: HashSet<Root>,
+}
+
+/// The payloads of these slots were kept back, so that no block builds on them.
+fn is_left_out(slot: u64) -> bool {
+    slot % 5 == 0
 }
 
 impl World {
@@ -251,6 +274,8 @@ impl World {
             asks: 0,
             needs: needs.to_vec(),
             blames: HashMap::new(),
+            is_late: false,
+            payloads: HashSet::new(),
         };
         for i in 0..kinds.len() {
             let peer = i as u64 + 1;
@@ -266,6 +291,19 @@ impl World {
         let kind = self.kinds[ask.peer as usize - 1];
         if kind == Kind::Silent {
             self.pool.end(ask.number, false, self.now);
+            return;
+        }
+        if let Request::PayloadsByRoot(roots) = &ask.request {
+            for root in roots.iter() {
+                let slot = u64::from_le_bytes(root[..8].try_into().unwrap());
+                assert!(!is_left_out(slot), "nobody builds on {slot}");
+                if kind != Kind::Empty && kind != Kind::Gaps {
+                    let ssz = vec![(kind == Kind::BadCopies) as u8];
+                    self.pool
+                        .take_asked_payload(ask.number, root, slot, ssz, self.now);
+                }
+            }
+            self.pool.end(ask.number, true, self.now);
             return;
         }
         if let Request::ColumnsByRoot(ids) = &ask.request {
@@ -309,10 +347,34 @@ impl World {
                 continue;
             }
             let (number, needs) = (Some(ask.number), self.needs.clone());
+            if self.is_late {
+                let place = block.place;
+                let before = u64::from_le_bytes(parent[..8].try_into().unwrap());
+                let bid = &mut block
+                    .signed
+                    .message
+                    .body
+                    .signed_execution_payload_bid
+                    .message;
+                bid.block_hash = root(slot, 100);
+                let is_empty = before == 0 || is_left_out(before);
+                bid.parent_block_hash = root(before, if is_empty { 101 } else { 100 });
+                if self
+                    .pool
+                    .take_block(number, ask.peer, block, Vec::new(), self.now)
+                {
+                    self.pool.expect_payload(place.root, place.slot, needs);
+                }
+                continue;
+            }
             self.pool
                 .take_block(number, ask.peer, block, needs, self.now);
         }
         self.pool.end(ask.number, true, self.now);
+    }
+
+    fn has_payload_before(&self, block: &BeaconBlock) -> bool {
+        has_payload_before(&self.payloads, block)
     }
 
     /// Goes on for so many rounds of 100 ms, or until the end of the chain is there.
@@ -323,6 +385,16 @@ impl World {
             self.now += 100;
             let known = self.known.clone();
             let is_known = |root: &Root| known.contains(root);
+            // The pool knows by itself what the blocks lack whose parents wait there.
+            let mut lacking = Vec::new();
+            for (_, _, block) in self.pool.blocks() {
+                if known.contains(&block.parent_root) && !self.has_payload_before(block) {
+                    lacking.push(block.parent_root);
+                }
+            }
+            for root in lacking {
+                self.pool.need_payload(&root, self.now);
+            }
             for ask in self.pool.next(&s, self.now, self.newest, 0, &is_known) {
                 self.asks += 1;
                 self.answer(ask);
@@ -330,11 +402,25 @@ impl World {
             loop {
                 let known = self.known.clone();
                 let is_known = |root: &Root| known.contains(root);
-                let Some(ready) = self.pool.take_ready(&is_known) else {
+                while let Some(ready) = self.pool.take_ready_payload(&is_known, self.now) {
+                    assert_eq!(ready.columns.len(), self.needs.len());
+                    if ready.ssz[0] == 1 {
+                        self.pool.refuse_payload(ready, self.now);
+                    } else {
+                        self.payloads.insert(ready.root);
+                        self.pool.forget_payload(&ready.root);
+                    }
+                }
+                let payloads = self.payloads.clone();
+                let is_next = |block: &BeaconBlock| {
+                    known.contains(&block.parent_root) && has_payload_before(&payloads, block)
+                };
+                let Some(ready) = self.pool.take_ready(&is_next, self.now) else {
                     break;
                 };
                 assert!(self.known.contains(&ready.block.signed.message.parent_root));
-                assert_eq!(ready.columns.len(), self.needs.len());
+                let count = if self.is_late { 0 } else { self.needs.len() };
+                assert_eq!(ready.columns.len(), count);
                 let place = ready.block.place;
                 if ready.block.signed.signature[0] == 1 {
                     self.pool.refuse(place.root, ready.from, Flaw::Signature);
@@ -391,6 +477,30 @@ fn other_nodes() {
 }
 
 #[test]
+fn chains_with_late_payloads() {
+    use Kind::*;
+    for kinds in [
+        [Honest, Honest, Honest],
+        [Honest, Empty, Honest],
+        [Honest, Gaps, Gaps],
+        [Honest, Silent, Honest],
+        [Honest, BadCopies, BadCopies],
+    ] {
+        for length in [1, 30, 900] {
+            let mut world = World::new(length, length / 32, &kinds, &[1, 2, 3, 4]);
+            world.is_late = true;
+            assert!(world.run(20_000), "{} {length}", kinds[1] as u8);
+            assert!(!world.blames.contains_key(&1));
+            for (slot, _, parent) in &world.chain {
+                let before = u64::from_le_bytes(parent[..8].try_into().unwrap());
+                let is_there = *slot == 0 || before == 0 || world.payloads.contains(parent);
+                assert_eq!(is_there, before == 0 || !is_left_out(before), "{slot}");
+            }
+        }
+    }
+}
+
+#[test]
 fn nobody_has_the_head() {
     let mut world = World::new(20, 0, &[Kind::Empty; 3], &[]);
     assert!(!world.run(1000));
@@ -424,7 +534,7 @@ fn gifts() {
     pool.take_column(&root(11, 0), 2, vec![2]);
     assert!(pool.take_block(None, 1, block(11, 0, root(10, 0)), vec![1, 2], 0));
     assert!(!pool.take_block(None, 1, block(11, 0, root(10, 0)), vec![1, 2], 0));
-    assert!(pool.take_ready(&known).is_none());
+    assert!(pool.take_ready(&on(root(10, 0)), 0).is_none());
     assert!(pool.needs_column(&root(11, 0), 1) && !pool.needs_column(&root(11, 0), 2));
     assert_eq!(pool.oldest(), Some((11, 1)));
     // Nobody is asked for a column that may still come by itself. After that, the node is
@@ -434,13 +544,176 @@ fn gifts() {
     assert_eq!(asks.len(), 1);
     assert!(matches!(asks[0].request, Request::ColumnsByRoot(_)));
     pool.take_column(&root(11, 0), 1, vec![1]);
-    let ready = pool.take_ready(&known).unwrap();
+    let ready = pool.take_ready(&on(root(10, 0)), 0).unwrap();
     assert!(ready.columns == [(2, vec![2]), (1, vec![1])]);
     // One node can't fill the pool.
     for slot in 100..200 {
         pool.take_block(None, 1, block(slot, 0, root(slot, 9)), Vec::new(), 0);
     }
     assert_eq!(pool.len(), 16);
+}
+
+#[test]
+fn a_block_that_has_to_wait_lets_others_go_on() {
+    let mut pool = Pool::new(10);
+    assert!(pool.take_block(None, 1, block(11, 0, root(10, 0)), vec![7], 0));
+    assert!(pool.take_block(None, 2, block(12, 0, root(10, 0)), Vec::new(), 0));
+    pool.take_column(&root(11, 0), 7, vec![9]);
+    let first = pool.take_ready(&on(root(10, 0)), 100).unwrap();
+    assert_eq!(first.block.place.slot, 11);
+    pool.put_back(first, 2100);
+    // It is still here, and nobody is blamed or asked for it.
+    assert!(!pool.take_block(None, 3, block(11, 0, root(10, 0)), vec![7], 0));
+    assert_eq!(
+        pool.take_ready(&on(root(10, 0)), 100)
+            .unwrap()
+            .block
+            .place
+            .slot,
+        12
+    );
+    assert!(pool.take_ready(&on(root(10, 0)), 2099).is_none());
+    let again = pool.take_ready(&on(root(10, 0)), 2100).unwrap();
+    assert!(again.block.place.slot == 11 && again.from == 1);
+    assert!(again.columns == [(7, vec![9])]);
+    assert!(pool.take_blames().is_empty() && pool.is_empty());
+}
+
+/// The hash of a block's payload.
+fn hash(slot: u64) -> Root {
+    [slot as u8; 32]
+}
+
+/// A block from Gloas on, that builds on the payload of a slot.
+fn late_block(slot: u64, parent: u64, payload: u64) -> Block {
+    let mut block = block(slot, 0, root(parent, 0));
+    let bid = &mut block
+        .signed
+        .message
+        .body
+        .signed_execution_payload_bid
+        .message;
+    bid.block_hash = hash(slot);
+    bid.parent_block_hash = hash(payload);
+    block
+}
+
+#[test]
+fn payloads_come_after_their_blocks() {
+    let s = Spec::mainnet(Fork::Gloas);
+    let mut pool = Pool::new(10);
+    pool.update(1, status(0, 13), vec![1, 2]);
+    pool.update(2, status(0, 13), vec![2]);
+    let known = |other: &Root| *other == root(10, 0);
+    // Slot 12 builds on the payload of 11, and 13 leaves out that of 12.
+    for (slot, payload) in [(11, 10), (12, 11), (13, 11)] {
+        assert!(pool.take_block(None, 1, late_block(slot, slot - 1, payload), Vec::new(), 0));
+        pool.expect_payload(root(slot, 0), slot, vec![2]);
+    }
+    assert!(pool.needs_column(&root(11, 0), 2) && !pool.needs_column(&root(11, 0), 1));
+    // Only the payload that a block builds on is asked for, and its columns.
+    let asks = pool.next(&s, 100, 10, 0, &known);
+    assert_eq!(asks.len(), 2);
+    let mut payloads = 0;
+    for ask in &asks {
+        match &ask.request {
+            Request::PayloadsByRoot(roots) => {
+                assert_eq!(roots.to_vec(), [root(11, 0)]);
+                // One that nobody asked for is a fault.
+                pool.take_asked_payload(ask.number, &root(12, 0), 12, vec![12], 100);
+                assert_eq!(pool.take_blames(), [(ask.peer, Blame::BadBlock)]);
+                pool.take_asked_payload(ask.number, &root(11, 0), 11, vec![11], 100);
+                payloads += 1;
+            }
+            Request::ColumnsByRoot(ids) => {
+                assert_eq!(ids.len(), 1);
+                assert_eq!(ids[0].block_root, root(11, 0));
+            }
+            _ => panic!(),
+        }
+        pool.end(ask.number, true, 100);
+    }
+    assert_eq!(payloads, 1);
+    // It waits for its column and for its block.
+    let all = |_: &Root| true;
+    assert!(pool.take_ready_payload(&all, 100).is_none());
+    pool.take_column(&root(11, 0), 2, vec![2]);
+    assert!(pool.take_ready_payload(&known, 100).is_none());
+    let ready = pool.take_ready_payload(&all, 100).unwrap();
+    assert!(ready.root == root(11, 0) && ready.slot == 11 && ready.ssz == [11]);
+    assert_eq!(ready.columns, [(2, vec![2])]);
+    pool.put_payload_back(ready, 2100);
+    assert!(pool.take_ready_payload(&all, 2099).is_none());
+    let ready = pool.take_ready_payload(&all, 2100).unwrap();
+    // The wrong one is asked for again, from another node, but its columns stay.
+    let first = ready.from;
+    pool.refuse_payload(ready, 2100);
+    assert_eq!(pool.take_blames(), [(first, Blame::BadBlock)]);
+    let asks = pool.next(&s, 2100, 10, 0, &known);
+    assert!(asks.len() == 1 && asks[0].peer != first);
+    assert!(matches!(asks[0].request, Request::PayloadsByRoot(_)));
+    pool.take_asked_payload(asks[0].number, &root(11, 0), 11, vec![11], 2100);
+    pool.end(asks[0].number, true, 2100);
+    assert!(pool.take_ready_payload(&all, 2100).is_some());
+    pool.forget_payload(&root(11, 0));
+    assert_eq!(pool.payload_count(), 2);
+}
+
+#[test]
+fn a_late_payload_is_asked_for() {
+    let s = Spec::mainnet(Fork::Gloas);
+    let mut pool = Pool::new(11);
+    pool.update(1, status(0, 11), vec![2]);
+    pool.update(2, status(0, 11), vec![2]);
+    let known = |other: &Root| *other == root(11, 0);
+    pool.expect_payload(root(11, 0), 11, vec![2]);
+    assert!(pool.next(&s, 5000, 11, 0, &known).is_empty());
+    pool.ask_for_payload_from(&root(11, 0), 6000);
+    assert!(pool.next(&s, 5999, 11, 0, &known).is_empty());
+    // Nobody has it, since its builder keeps it back. So each node is asked once in ten
+    // seconds.
+    let mut count = 0;
+    for now in (6000..46_000).step_by(100) {
+        for ask in pool.next(&s, now, 11, 0, &known) {
+            count += matches!(ask.request, Request::PayloadsByRoot(_)) as u64;
+            pool.end(ask.number, true, now);
+        }
+    }
+    assert!((6..=8).contains(&count), "{count}");
+    assert!(pool.take_blames().is_empty());
+    // Once a block builds on it, there is no such pause.
+    pool.need_payload(&root(11, 0), 46_000);
+    assert!(!pool.next(&s, 46_000, 11, 0, &known).is_empty());
+}
+
+#[test]
+fn payloads_that_come_before_their_blocks() {
+    let s = Spec::mainnet(Fork::Gloas);
+    let mut pool = Pool::new(10);
+    let known = |_: &Root| true;
+    let payload = |slot: u64| vec![slot as u8];
+    assert!(pool.take_payload(&root(11, 0), 11, 1, payload(1), false, 0));
+    // The first one wasn't checked, so only one that was takes its place.
+    assert!(!pool.take_payload(&root(11, 0), 11, 2, payload(2), false, 0));
+    assert!(pool.take_ready_payload(&known, 0).is_none());
+    pool.expect_payload(root(11, 0), 11, Vec::new());
+    assert!(pool.take_payload(&root(11, 0), 11, 2, payload(3), true, 0));
+    let ready = pool.take_ready_payload(&known, 0).unwrap();
+    assert!(ready.ssz == payload(3) && ready.from == 2);
+    pool.forget_payload(&root(11, 0));
+    // Nodes can't fill the pool with made-up ones, which go after a slot.
+    let mut count = 0;
+    for peer in 1..100 {
+        for fork in 0..3 {
+            let root = root(peer * 1000 + fork, 9);
+            count += pool.take_payload(&root, 11, peer, payload(1), false, 0) as u64;
+        }
+    }
+    assert_eq!(count, 32);
+    pool.next(&s, 0, 12, 0, &known);
+    assert_eq!(pool.payload_count(), 32);
+    pool.next(&s, 0, 13, 0, &known);
+    assert_eq!(pool.payload_count(), 0);
 }
 
 #[test]
@@ -451,7 +724,7 @@ fn what_builds_on_a_bad_block() {
     for slot in 11..15 {
         assert!(pool.take_block(None, 1, block(slot, 0, root(slot - 1, 0)), Vec::new(), 0));
     }
-    let ready = pool.take_ready(&known).unwrap();
+    let ready = pool.take_ready(&on(root(10, 0)), 0).unwrap();
     pool.refuse(ready.block.place.root, 1, Flaw::Payload);
     for _ in 0..4 {
         pool.next(&s, 1, 10, 0, &known);

@@ -14,8 +14,9 @@ pub use answers::{
 };
 pub use built::{BlobsBundle, BuiltPayload, read_built_payload};
 pub use calls::{
-    PayloadAttributes, PayloadId, exchange_capabilities, forkchoice_updated,
-    forkchoice_updated_with, get_payload, get_payload_version, new_payload, new_payload_version,
+    CustodyColumns, Forkchoice, PayloadAttributes, PayloadId, custody_columns,
+    exchange_capabilities, forkchoice_call, forkchoice_updated, forkchoice_updated_with,
+    get_payload, get_payload_version, new_payload, new_payload_version,
 };
 pub use payloads::{read_new_payload, read_payload, read_requests};
 pub use token::token;

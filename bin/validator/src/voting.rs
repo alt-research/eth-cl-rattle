@@ -79,7 +79,7 @@ fn vote(
     let end = board.clock.due(&s, slot, Moment::Aggregate);
     let read = |response: &http::Response| {
         let data = read_vote(&response.body).ok_or("its vote can't be read")?;
-        check_vote(&data, slot, epoch)?;
+        check_vote(&s, &data, slot, epoch)?;
         Ok(data)
     };
     let data = nodes.get(&bodies::vote_data(slot), JSON, read, end)?;

@@ -1,6 +1,6 @@
 // The members of all containers that the API shows, in the order of the specs.
 
-use crate::contents::{BlockContents, SignedBlockContents};
+use crate::contents::{BlockContents, EnvelopeContents, LateBlockContents, SignedBlockContents};
 use crate::reading::{FromJson, Misread};
 use crate::text::Object;
 use crate::values::ToJson;
@@ -29,6 +29,16 @@ members! {
         activation_epoch;
         exit_epoch;
         withdrawable_epoch;
+    }
+    DataColumnSidecar {
+        index;
+        column;
+        kzg_commitments [until Gloas];
+        kzg_proofs;
+        signed_block_header [until Gloas];
+        kzg_commitments_inclusion_proof [until Gloas];
+        slot [from Gloas];
+        beacon_block_root [from Gloas];
     }
     AttestationData {
         slot;
@@ -460,6 +470,17 @@ members! {
     }
     BlockContents {
         block;
+        kzg_proofs;
+        blobs;
+    }
+    LateBlockContents {
+        block;
+        execution_payload_envelope;
+        kzg_proofs;
+        blobs;
+    }
+    EnvelopeContents {
+        signed_execution_payload_envelope;
         kzg_proofs;
         blobs;
     }

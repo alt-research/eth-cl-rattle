@@ -1,19 +1,31 @@
 // What this node does for the validators that work through it: it keeps what blocks are made
 // from, has the execution client build a payload in time, and makes the block.
+//
+// From Gloas on, a block's payload is signed and published after it, so the payloads of the
+// last blocks are kept here until then. The desk also notes when each payload came, for the
+// committees that have to say so.
 
 use crate::clock::{milliseconds, pause};
 use crate::node::{Node, log};
 use beacon_api::{NewBlock, Refusal, SyncWish};
-use engine::BuiltPayload;
+use engine::{BlobsBundle, BuiltPayload};
 use follow::Block;
+use fork_choice::PayloadStatus;
 use gossip::Gate;
+use payload_hash::block_hash;
 use pools::Pools;
-use produce::{Errand, Next, Wish, make_block, payload_attributes};
+use produce::{Errand, Next, Wish, make_block, parent_hash, payload_attributes};
 use table::Table;
 use transition::Step;
 use transition::constants::SYNC_COMMITTEE_SUBNET_COUNT;
-use types::network::{SingleAttestation, SyncCommitteeContribution, SyncCommitteeMessage};
-use types::{Address, Attestation, BeaconState, Fork, Root, Signature, Spec, Ssz};
+use types::network::{
+    PayloadAttestationMessage, SignedProposerPreferences, SingleAttestation,
+    SyncCommitteeContribution, SyncCommitteeMessage,
+};
+use types::{
+    Address, Attestation, BeaconState, ExecutionPayloadEnvelope, ExecutionRequests, Fork, Root,
+    Signature, Spec, Ssz,
+};
 
 /// For how many slots before a vote its subnet is joined, so that others know it by then.
 const EARLY_SLOTS: u64 = 2;
@@ -24,11 +36,51 @@ const MOST_WISHES: usize = 64 * 64;
 /// The longest wait before looking again whether a payload can be had.
 const LOOK_MS: u64 = 25;
 
+/// How often it is looked up whether the next block should build on the head's payload.
+const LOOK_AT_VOTES_MS: u64 = 200;
+
+/// How many payloads are kept that nobody has signed yet.
+const MOST_DRAFTS: usize = 4;
+
+/// For how many slots it's noted when a payload came.
+const NOTED_SLOTS: u64 = 4;
+
+/// How many preferences of proposers are kept. There are two epochs of proposers, and each
+/// of their slots can have other ones in another branch.
+const MOST_PREFERENCES: usize = 256;
+
 /// A block of this node's validators, which has to get into the chain here, too.
 pub struct Own {
     pub block: Block,
     /// The columns that this node keeps.
     pub columns: Vec<(u64, Vec<u8>)>,
+}
+
+/// A payload of this node's validators, which has to get into the chain here, too.
+pub struct OwnPayload {
+    pub slot: u64,
+    pub root: Root,
+    /// The signed envelope, which has passed the checks of the gossip.
+    pub ssz: Vec<u8>,
+    /// The columns that this node keeps.
+    pub columns: Vec<(u64, Vec<u8>)>,
+}
+
+/// A payload that was built here, and whose block is or will be signed.
+pub struct Draft {
+    pub slot: u64,
+    pub root: Root,
+    pub envelope: ExecutionPayloadEnvelope,
+    pub blobs: BlobsBundle,
+}
+
+/// When a block's payload came.
+#[derive(Clone, Copy)]
+struct Arrival {
+    slot: u64,
+    /// In milliseconds since 1970.
+    payload_ms: Option<u64>,
+    has_blobs: bool,
 }
 
 /// The state that a block starts from, which is that of its parent, moved on to its slot.
@@ -37,6 +89,11 @@ pub struct Ready {
     head: Root,
     s: Spec,
     state: BeaconState,
+    /// The same state, but from Gloas on it knows the parent's payload if the block builds on
+    /// that. The pools need it like this.
+    applied: BeaconState,
+    /// What the parent's payload requested, from Gloas on, if the block builds on that.
+    parent_requests: Option<ExecutionRequests>,
     proposer: u64,
     /// `None` if nobody has said who gets the fees.
     pub errand: Option<Errand>,
@@ -63,6 +120,14 @@ pub struct Desk {
     pub published: Option<Root>,
     /// Blocks that are signed and published.
     pub blocks: Vec<Own>,
+    /// The same for payloads.
+    pub payloads: Vec<OwnPayload>,
+    drafts: Vec<Draft>,
+    arrivals: Table<Root, Arrival>,
+    /// By the slot and the root that they depend on.
+    preferences: Table<(u64, Root), SignedProposerPreferences>,
+    /// When it was looked up last whether a block after this head builds on its payload.
+    looked: Option<(u64, Root, u64, bool)>,
 }
 
 impl Desk {
@@ -79,6 +144,11 @@ impl Desk {
             made: None,
             published: None,
             blocks: Vec::new(),
+            payloads: Vec::new(),
+            drafts: Vec::new(),
+            arrivals: Table::new(),
+            preferences: Table::new(),
+            looked: None,
         }
     }
 
@@ -143,6 +213,22 @@ impl Desk {
 
     pub fn on_slot(&mut self, s: &Spec, slot: u64) {
         self.pools.on_slot(s, slot);
+        self.drafts
+            .retain(|draft| draft.slot.saturating_add(NOTED_SLOTS) >= slot);
+        self.payloads.retain(|own| {
+            let is_new = own.slot.saturating_add(NOTED_SLOTS) >= slot;
+            if !is_new {
+                let (bytes, columns) = (own.ssz.len(), own.columns.len());
+                let root = json::to_hex(&own.root);
+                log(&format!(
+                    "Our payload for {root} ({bytes} bytes, {columns} columns) was never added"
+                ));
+            }
+            is_new
+        });
+        self.arrivals
+            .retain(|_, arrival| arrival.slot.saturating_add(NOTED_SLOTS) >= slot);
+        self.preferences.retain(|(wanted, _), _| *wanted >= slot);
     }
 
     pub fn on_finalized(&mut self, node: &mut Node) {
@@ -186,10 +272,112 @@ impl Desk {
         }
     }
 
+    pub fn keep_payload_vote(&mut self, gate: &mut Gate, message: &PayloadAttestationMessage) {
+        if self.is_open {
+            let votes = &mut self.pools.payloads;
+            let _ = gate.at_head(|step| Ok(votes.add(step, message).is_ok()));
+        }
+    }
+
+    /// Keeps what a proposer wants from builders. The node uses the gas limit for payloads
+    /// of its own, too.
+    pub fn keep_preferences(&mut self, signed: &SignedProposerPreferences) {
+        let key = (signed.message.proposal_slot, signed.message.dependent_root);
+        if self.preferences.len() < MOST_PREFERENCES || self.preferences.contains(&key) {
+            self.preferences.insert(key, signed.clone());
+        }
+    }
+
+    /// Those of a slot, with a dependent root, or all.
+    pub fn preferences(
+        &self,
+        slot: Option<u64>,
+        dependent_root: Option<&Root>,
+    ) -> Vec<SignedProposerPreferences> {
+        let mut found = Vec::new();
+        for ((wanted, root), signed) in self.preferences.entries() {
+            if slot.is_none_or(|slot| slot == *wanted)
+                && dependent_root.is_none_or(|dependent| dependent == root)
+            {
+                found.push(signed.clone());
+            }
+        }
+        found
+    }
+
+    /// Notes that a block's payload has come, whatever is in it, if that is new.
+    pub fn see_payload(&mut self, slot: u64, root: &Root, time_ms: u64) {
+        let mut arrival = self.arrival(slot, root);
+        if arrival.payload_ms.is_none() {
+            arrival.payload_ms = Some(time_ms);
+            self.arrivals.insert(*root, arrival);
+        }
+    }
+
+    /// Notes that all columns of a block's payload are here that this node keeps.
+    pub fn see_blobs(&mut self, slot: u64, root: &Root) {
+        let mut arrival = self.arrival(slot, root);
+        if !arrival.has_blobs {
+            arrival.has_blobs = true;
+            self.arrivals.insert(*root, arrival);
+        }
+    }
+
+    fn arrival(&self, slot: u64, root: &Root) -> Arrival {
+        match self.arrivals.get(root) {
+            Some(arrival) => *arrival,
+            None => Arrival {
+                slot,
+                payload_ms: None,
+                has_blobs: false,
+            },
+        }
+    }
+
+    /// Whether a block's payload came before a time, and whether its blobs are here.
+    pub fn has_seen(&self, root: &Root, time_ms: u64) -> (bool, bool) {
+        match self.arrivals.get(root) {
+            Some(arrival) => (
+                arrival.payload_ms.is_some_and(|came| came < time_ms),
+                arrival.has_blobs,
+            ),
+            None => (false, false),
+        }
+    }
+
+    /// Notes the payload of the head if the fork choice has it. It is only there once the
+    /// execution client has checked it, so `see_payload` knows it earlier.
+    pub fn look_at_head(&mut self, node: &Node) {
+        let store = &node.store;
+        let Some(place) = store.find(&node.head) else {
+            return;
+        };
+        let Some(entry) = store.entries.get(place) else {
+            return;
+        };
+        if entry.has_late_payload()
+            && entry.slot == store.current_slot()
+            && store.has_payload(place)
+        {
+            let (slot, root) = (entry.slot, entry.root);
+            self.see_payload(slot, &root, milliseconds());
+            self.see_blobs(slot, &root);
+        }
+    }
+
+    /// The payload that was built here for a block.
+    pub fn draft(&self, root: &Root) -> Option<&Draft> {
+        self.drafts.iter().find(|draft| draft.root == *root)
+    }
+
     /// Gets the state for the next block ready, and has the execution client begin with its
     /// payload, if that block is one of ours.
     pub fn prepare(&mut self, node: &mut Node) {
-        if self.recipients.is_empty() || !node.has_engine() {
+        self.look_at_head(node);
+        if self.recipients.is_empty() && self.preferences.is_empty()
+            || !node.has_engine()
+            || node.is_engine_away()
+        {
             return;
         }
         let duration = node.settings.spec.slot_duration_ms;
@@ -200,6 +388,14 @@ impl Desk {
         }
         if self.failed == Some((slot, node.head)) {
             return;
+        }
+        let is_fresh = match self.looked {
+            Some((looked, _, _, _)) => milliseconds() < looked.saturating_add(LOOK_AT_VOTES_MS),
+            None => false,
+        };
+        if !is_fresh {
+            // The votes can have changed what the block should build on.
+            self.looked = None;
         }
         if let Err(reason) = self.make_ready(node, slot) {
             self.failed = Some((slot, node.head));
@@ -216,23 +412,69 @@ impl Desk {
         }
     }
 
+    /// Whether the block of a slot builds on the head's payload. Before Gloas, and right
+    /// after, there is no choice.
+    fn builds_on_payload(&mut self, node: &mut Node, slot: u64) -> Result<bool, String> {
+        if !node.spec_at(slot).has(Fork::Gloas) {
+            return Ok(true);
+        }
+        if let Some((_, head, wanted, is_full)) = self.looked
+            && head == node.head
+            && wanted == slot
+        {
+            return Ok(is_full);
+        }
+        let head = head_node(node)?;
+        let store = &node.store;
+        let is_full =
+            head.status == PayloadStatus::Pending || store.should_build_on_full(head, slot);
+        self.looked = Some((milliseconds(), node.head, slot, is_full));
+        Ok(is_full)
+    }
+
+    /// Who gets the fees of a block, and its gas limit if the proposer has said that.
+    fn wishes_of(&self, slot: u64, proposer: u64) -> (Option<Address>, Option<u64>) {
+        for ((wanted, _), signed) in self.preferences.entries() {
+            let preferences = &signed.message;
+            if *wanted == slot && preferences.validator_index == proposer {
+                return (
+                    Some(preferences.fee_recipient),
+                    Some(preferences.target_gas_limit),
+                );
+            }
+        }
+        (self.recipients.get(&proposer).copied(), None)
+    }
+
     /// Moves the head's state on to a slot, unless that is done.
     pub fn make_ready(&mut self, node: &mut Node, slot: u64) -> Result<(), String> {
+        let is_full = self.builds_on_payload(node, slot)?;
         if let Some(ready) = &self.ready
             && ready.slot == slot
             && ready.head == node.head
+            && (!ready.s.has(Fork::Gloas) || ready.parent_requests.is_some() == is_full)
         {
             return Ok(());
         }
         self.ready = None;
         let start = start_of(node, slot);
         let store = &mut node.store;
-        let Some(entry) = store.find(&node.head).and_then(|i| store.entries.get(i)) else {
+        let Some(place) = store.find(&node.head) else {
+            return Err("there is no head".to_string());
+        };
+        let parent_gas_limit = store.gas_limit(place).unwrap_or(0);
+        let Some(entry) = store.entries.get(place) else {
             return Err("there is no head".to_string());
         };
         if entry.slot >= slot {
             return Err("the head isn't older than the block".to_string());
         }
+        // A block from before Gloas has had its requests already.
+        let requests = if entry.has_late_payload() {
+            entry.requests.clone()
+        } else {
+            Some(ExecutionRequests::zero(&store.s.at(Fork::Gloas)))
+        };
         let mut state = entry.state().clone();
         let s = store.s.at(entry.fork);
         let mut step = Step::new(&s, &mut state, &mut store.shared);
@@ -241,13 +483,29 @@ impl Desk {
         }
         let proposer = step.proposer().map_err(|e| e.0.to_string())?;
         let s = step.s.clone();
-        let errand = match self.recipients.get(&proposer) {
+        let mut applied = state.clone();
+        let mut step = Step::new(&s, &mut applied, &mut store.shared);
+        let mut parent_requests = None;
+        if s.has(Fork::Gloas) && is_full {
+            let Some(requests) = requests else {
+                return Err("the head's payload isn't here".to_string());
+            };
+            step.apply_parent_execution_payload(&requests)
+                .map_err(|e| e.0.to_string())?;
+            parent_requests = Some(requests);
+        }
+        let (recipient, gas_limit) = self.wishes_of(slot, proposer);
+        let errand = match recipient {
             Some(recipient) => {
-                let attributes =
-                    payload_attributes(&step, recipient).map_err(|e| e.0.to_string())?;
+                let epoch = step.current_epoch();
+                let gas_limit = gas_limit
+                    .or(s.scheduled_gas_limit(epoch))
+                    .unwrap_or(parent_gas_limit);
+                let attributes = payload_attributes(&step, &recipient, gas_limit)
+                    .map_err(|e| e.0.to_string())?;
                 Some(Errand::new(
                     // Not from the block, since that of the genesis doesn't say it.
-                    step.state.latest_execution_payload_header.block_hash,
+                    parent_hash(&step),
                     attributes,
                     start,
                     s.slot_duration_ms,
@@ -260,6 +518,8 @@ impl Desk {
             head: node.head,
             s,
             state,
+            applied,
+            parent_requests,
             proposer,
             errand,
             built: None,
@@ -276,15 +536,11 @@ impl Desk {
         randao: &Signature,
         graffiti: &Root,
     ) -> Result<NewBlock, Refusal> {
+        self.looked = None;
         self.make_ready(node, slot).map_err(Refusal::Failed)?;
         let Some(ready) = &mut self.ready else {
             return Err(Refusal::Failed("there is no state".to_string()));
         };
-        if ready.s.has(Fork::Gloas) {
-            return Err(Refusal::Failed(
-                "blocks from Gloas on aren't made here".to_string(),
-            ));
-        }
         if ready.errand.is_none() {
             let proposer = ready.proposer;
             return Err(Refusal::Bad(format!(
@@ -303,29 +559,77 @@ impl Desk {
         }
         let failed = |invalid: transition::Invalid| Refusal::Failed(invalid.0.to_string());
         let shared = &mut node.store.shared;
-        let mut step = Step::new(&ready.s, &mut ready.state, shared);
+        let mut step = Step::new(&ready.s, &mut ready.applied, shared);
         let contents = self.pools.choose(&mut step).map_err(failed)?;
         let wish = Wish {
             randao_reveal: *randao,
             graffiti: *graffiti,
             eth1_data: None,
             deposits: Vec::new(),
+            parent_requests: ready.parent_requests.clone(),
         };
         let made = make_block(&ready.s, &ready.state, shared, &wish, contents, Some(built))
             .map_err(failed)?;
-        self.made = Some(made.block.root(&ready.s));
+        let root = made.block.root(&ready.s);
+        self.made = Some(root);
+        if let Some(envelope) = &made.envelope {
+            let hash = block_hash(
+                &ready.s,
+                &envelope.payload,
+                &envelope.parent_beacon_block_root,
+                &envelope.execution_requests,
+            );
+            if hash != envelope.payload.block_hash {
+                // Nobody would take it.
+                return Err(Refusal::Failed(
+                    "the execution client's payload has another hash".to_string(),
+                ));
+            }
+            if self.drafts.len() >= MOST_DRAFTS {
+                self.drafts.remove(0);
+            }
+            self.drafts.push(Draft {
+                slot,
+                root,
+                envelope: envelope.clone(),
+                blobs: built.blobs.clone(),
+            });
+        }
         Ok(NewBlock {
             fork: ready.s.fork,
             block: made.block,
             proofs: built.blobs.proofs.clone(),
             blobs: built.blobs.blobs.clone(),
             payload_value: built.value,
+            envelope: made.envelope,
         })
     }
 }
 
+/// The head with the status of its payload.
+pub fn head_node(node: &mut Node) -> Result<fork_choice::Node, String> {
+    let head = node.store.head().map_err(|e| e.0.to_string())?;
+    let place = node.store.find(&node.head);
+    if place == Some(head.place) {
+        return Ok(head);
+    }
+    // The execution client hasn't heard of the new head, so the old one counts.
+    let Some(place) = place else {
+        return Err("there is no head".to_string());
+    };
+    let entry = node.store.entry(place).map_err(|e| e.0.to_string())?;
+    let status = if !entry.has_late_payload() {
+        PayloadStatus::Pending
+    } else if node.store.has_payload(place) {
+        PayloadStatus::Full
+    } else {
+        PayloadStatus::Empty
+    };
+    Ok(fork_choice::Node { place, status })
+}
+
 /// When a slot starts, in milliseconds since 1970.
-fn start_of(node: &Node, slot: u64) -> u64 {
+pub fn start_of(node: &Node, slot: u64) -> u64 {
     slot.saturating_mul(node.settings.spec.slot_duration_ms)
         .saturating_add(node.store.genesis_time_ms)
 }

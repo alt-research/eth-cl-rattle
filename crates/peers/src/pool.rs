@@ -2,14 +2,17 @@
 //
 // All blocks go through here, whether they came by gossip, for a range of slots, or by
 // their roots. A block is ready once its parent is in the chain and its columns are here.
+// From Gloas on, it is the payload that needs the columns, and the block needs the payload
+// that it builds on. The `Shelf` has the payloads.
 // Far behind the others, blocks are asked for by their slots. A parent that is missing
 // after that is asked for by its root, so whoever leaves blocks out, or is on another
 // fork, only makes more requests necessary.
 
+use crate::shelf::{ReadyPayload, Shelf};
 use follow::Block;
 use reqresp::{BlocksByRange, ColumnIds, Request, StatusV2};
 use types::network::DataColumnsByRootIdentifier;
-use types::{Root, Seq, Spec};
+use types::{BeaconBlock, Root, Seq, Spec};
 
 /// How many slots are asked for at once, and how many blocks may wait while there are
 /// more to ask for.
@@ -31,7 +34,7 @@ const MOST_EARLY: usize = 1024;
 /// How many requests a node gets at a time, for all kinds together.
 const MOST_OPEN: u64 = 2;
 
-/// The most blocks whose columns are asked for in a request.
+/// The most blocks whose columns or payloads are asked for in a request.
 const MOST_IDS: usize = 32;
 
 /// How long a node is left alone after it has failed.
@@ -83,6 +86,8 @@ pub enum Flaw {
 pub struct Ready {
     pub block: Block,
     pub from: u64,
+    /// Whether nobody asked for it.
+    pub is_gift: bool,
     /// The numbers of its columns, and their SSZ.
     pub columns: Vec<(u64, Vec<u8>)>,
 }
@@ -103,6 +108,8 @@ enum Goal {
     Range(u64, u64),
     Block(Root),
     Columns(Vec<Root>),
+    /// The payloads of these blocks.
+    Payloads(Vec<Root>),
 }
 
 struct Asked {
@@ -122,6 +129,8 @@ struct Held {
     is_asked: bool,
     /// Nobody is asked for columns before this time.
     ask_at: u64,
+    /// It isn't ready before this time.
+    ready_at: u64,
 }
 
 struct Wanted {
@@ -144,6 +153,7 @@ pub struct Pool {
     wanted: Vec<Wanted>,
     asked: Vec<Asked>,
     early: Vec<Early>,
+    shelf: Shelf,
     /// Ranges whose requests have failed.
     again: Vec<(u64, u64)>,
     /// All slots before this one were asked for.
@@ -166,6 +176,7 @@ impl Pool {
             wanted: Vec::new(),
             asked: Vec::new(),
             early: Vec::new(),
+            shelf: Shelf::new(),
             again: Vec::new(),
             next_slot: slot.saturating_add(1),
             number: 0,
@@ -195,6 +206,30 @@ impl Pool {
 
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
+    }
+
+    /// How many payloads are waited for, or wait.
+    pub fn payload_count(&self) -> usize {
+        self.shelf.len()
+    }
+
+    /// A block that waits.
+    pub fn block(&self, root: &Root) -> Option<&BeaconBlock> {
+        for held in &self.held {
+            if held.block.place.root == *root {
+                return Some(&held.block.signed.message);
+            }
+        }
+        None
+    }
+
+    /// The blocks that wait, and who sent them.
+    pub fn blocks(&self) -> Vec<(Root, u64, &BeaconBlock)> {
+        let mut blocks = Vec::with_capacity(self.held.len());
+        for held in &self.held {
+            blocks.push((held.block.place.root, held.from, &held.block.signed.message));
+        }
+        blocks
     }
 
     pub fn helper_count(&self) -> usize {
@@ -320,7 +355,7 @@ impl Pool {
                         slot >= *first && slot.saturating_sub(*first) < *count
                     }
                     Goal::Block(root) => block.place.root == *root,
-                    Goal::Columns(_) => false,
+                    Goal::Columns(_) | Goal::Payloads(_) => false,
                 };
             }
         }
@@ -373,6 +408,7 @@ impl Pool {
             } else {
                 0
             },
+            ready_at: 0,
         };
         let all = std::mem::take(&mut self.early);
         for early in all {
@@ -396,8 +432,102 @@ impl Pool {
         count
     }
 
+    /// Whether the payload of a block is waited for.
+    pub fn expects_payload(&self, root: &Root) -> bool {
+        self.shelf.is_expected(root)
+    }
+
+    /// The payload of a block will come in an envelope. `needs` are the columns that have to
+    /// be here before it can be added.
+    pub fn expect_payload(&mut self, root: Root, slot: u64, needs: Vec<u64>) {
+        self.shelf.expect(root, slot, needs);
+    }
+
+    /// A block builds on this payload, so it is asked for at once.
+    pub fn need_payload(&mut self, root: &Root, now: u64) {
+        self.shelf.need(root, now);
+    }
+
+    /// If this payload isn't here at a time, other nodes are asked for it.
+    pub fn ask_for_payload_from(&mut self, root: &Root, due: u64) {
+        self.shelf.ask_from(root, due);
+    }
+
+    /// Takes a payload that came by gossip or was made here. It can come before its block.
+    /// `is_checked` says whether it is surely that of its block. Gives whether it is of use.
+    pub fn take_payload(
+        &mut self,
+        root: &Root,
+        slot: u64,
+        from: u64,
+        ssz: Vec<u8>,
+        is_checked: bool,
+        now: u64,
+    ) -> bool {
+        self.shelf
+            .take_payload(root, slot, from, ssz, is_checked, now)
+    }
+
+    /// Takes a payload that came as the answer to a request.
+    pub fn take_asked_payload(
+        &mut self,
+        number: u64,
+        root: &Root,
+        slot: u64,
+        ssz: Vec<u8>,
+        now: u64,
+    ) {
+        let mut from = None;
+        for asked in &self.asked {
+            if asked.number == number
+                && let Goal::Payloads(roots) = &asked.goal
+            {
+                if roots.contains(root) {
+                    from = Some(asked.peer);
+                } else {
+                    self.blames.push((asked.peer, Blame::BadBlock));
+                }
+            }
+        }
+        if let Some(from) = from
+            && self.shelf.is_expected(root)
+        {
+            self.shelf.take_payload(root, slot, from, ssz, false, now);
+        }
+    }
+
+    /// A payload that can be added now, if there is one. It stays expected until
+    /// `forget_payload` says that it is done.
+    pub fn take_ready_payload(
+        &mut self,
+        is_known: &impl Fn(&Root) -> bool,
+        now: u64,
+    ) -> Option<ReadyPayload> {
+        self.shelf.take_ready(is_known, now)
+    }
+
+    /// Keeps a payload that was ready. It is ready again at a time.
+    pub fn put_payload_back(&mut self, ready: ReadyPayload, ready_at: u64) {
+        self.shelf.put_back(ready, ready_at);
+    }
+
+    /// A payload isn't that of its block, so whoever sent it is to blame.
+    pub fn refuse_payload(&mut self, ready: ReadyPayload, now: u64) {
+        self.blames.push((ready.from, Blame::BadBlock));
+        self.shelf.refuse(ready, now);
+    }
+
+    /// A payload is in the chain, or never can be.
+    pub fn forget_payload(&mut self, root: &Root) {
+        self.shelf.remove(root);
+    }
+
     /// Takes a column that was checked. It can come before its block.
     pub fn take_column(&mut self, root: &Root, index: u64, ssz: Vec<u8>) {
+        if self.shelf.is_expected(root) {
+            self.shelf.take_column(root, index, ssz);
+            return;
+        }
         for held in self.held.iter_mut() {
             if held.block.place.root == *root {
                 put_column(held, index, ssz);
@@ -423,8 +553,16 @@ impl Pool {
         });
     }
 
-    /// Whether a block that waits here lacks a column.
+    /// Whether all columns of a payload are here that this node keeps.
+    pub fn has_columns(&self, root: &Root) -> bool {
+        self.shelf.has_columns(root)
+    }
+
+    /// Whether a block that waits here lacks a column, or a payload.
     pub fn needs_column(&self, root: &Root, index: u64) -> bool {
+        if self.shelf.needs_column(root, index) {
+            return true;
+        }
         for held in &self.held {
             if held.block.place.root == *root {
                 return held.missing.contains(&index);
@@ -473,7 +611,9 @@ impl Pool {
                         held.tried.push(asked.peer);
                     }
                 }
+                self.shelf.end_columns(&roots, asked.peer);
             }
+            Goal::Payloads(roots) => self.shelf.end_payloads(&roots, asked.peer),
         }
     }
 
@@ -490,9 +630,13 @@ impl Pool {
         found
     }
 
-    /// A block that can be added now, if there is one. `is_known` says which are in the
-    /// chain.
-    pub fn take_ready(&mut self, is_known: &impl Fn(&Root) -> bool) -> Option<Ready> {
+    /// A block that can be added now, if there is one. `is_next` says whether the block and
+    /// the payload that one builds on are in the chain.
+    pub fn take_ready(
+        &mut self,
+        is_next: &impl Fn(&BeaconBlock) -> bool,
+        now: u64,
+    ) -> Option<Ready> {
         let mut best: Option<(u64, Root)> = None;
         for held in &self.held {
             let place = &held.block.place;
@@ -502,7 +646,8 @@ impl Pool {
             };
             if is_older
                 && held.missing.is_empty()
-                && is_known(&held.block.signed.message.parent_root)
+                && held.ready_at <= now
+                && is_next(&held.block.signed.message)
             {
                 best = Some((place.slot, place.root));
             }
@@ -512,8 +657,25 @@ impl Pool {
         Some(Ready {
             block: held.block,
             from: held.from,
+            is_gift: held.is_gift,
             columns: held.columns,
         })
+    }
+
+    /// Keeps a block that was ready, since it can't be added yet for a reason that has nothing
+    /// to do with it. It is ready again at a time.
+    pub fn put_back(&mut self, ready: Ready, ready_at: u64) {
+        self.held.push(Held {
+            block: ready.block,
+            from: ready.from,
+            is_gift: ready.is_gift,
+            missing: Vec::new(),
+            columns: ready.columns,
+            tried: Vec::new(),
+            is_asked: false,
+            ask_at: 0,
+            ready_at,
+        });
     }
 
     fn take_held(&mut self, root: &Root) -> Option<Held> {
@@ -561,12 +723,12 @@ impl Pool {
 
     /// Drops blocks that can't be added any more: those that build on bad ones, and those
     /// that are too old for the chain.
-    fn clean(&mut self, final_slot: u64, is_known: &impl Fn(&Root) -> bool) {
+    fn clean(&mut self, newest: u64, final_slot: u64, is_known: &impl Fn(&Root) -> bool) {
         let all = std::mem::take(&mut self.held);
         for held in all {
             let place = held.block.place;
             let parent = held.block.signed.message.parent_root;
-            if self.is_bad(&parent) {
+            if self.is_bad(&parent) || self.is_bad(&place.root) {
                 self.note_bad(place.root);
             } else if is_known(&place.root) {
                 // It was added in another way.
@@ -576,6 +738,31 @@ impl Pool {
                 // It isn't in the final chain, so what builds on it can't be either.
                 self.note_bad(place.root);
             }
+        }
+        let bad = &self.bad;
+        self.shelf.retain(newest, &|root, slot| {
+            !bad.contains(root) && (slot > final_slot || is_known(root))
+        });
+    }
+
+    /// Notes which payloads the waiting blocks build on, as far as their parents wait, too.
+    fn need_payloads(&mut self, now: u64) {
+        let mut needed = Vec::new();
+        for held in &self.held {
+            let block = &held.block.signed.message;
+            if self.shelf.is_expected(&block.parent_root)
+                && !self.shelf.has_payload(&block.parent_root)
+                && let Some(parent) = self.block(&block.parent_root)
+            {
+                let bid = &block.body.signed_execution_payload_bid.message;
+                let last = &parent.body.signed_execution_payload_bid.message;
+                if bid.parent_block_hash == last.block_hash {
+                    needed.push(block.parent_root);
+                }
+            }
+        }
+        for root in needed {
+            self.shelf.need(&root, now);
         }
     }
 
@@ -701,12 +888,14 @@ impl Pool {
             self.again.clear();
             self.next_slot = 0;
         }
-        self.clean(final_slot, is_known);
+        self.clean(newest, final_slot, is_known);
         self.give_up(now);
         self.ask_for_ranges(now, newest, s.slots_per_epoch, &mut asks);
         self.want_parents(is_known);
         self.want_heads(newest, s.slots_per_epoch, is_known);
         self.ask_for_blocks(now, is_known, &mut asks);
+        self.need_payloads(now);
+        self.ask_for_payloads(now, &mut asks);
         self.ask_for_columns(now, &mut asks);
         asks
     }
@@ -864,6 +1053,36 @@ impl Pool {
         }
     }
 
+    fn ask_for_payloads(&mut self, now: u64, asks: &mut Vec<Ask>) {
+        for _ in 0..self.helpers.len().saturating_mul(MOST_OPEN as usize) {
+            let suits = |helper: &Helper| {
+                let earliest = helper.status.earliest_available_slot;
+                !self
+                    .shelf
+                    .payloads_from(helper.peer, earliest, now)
+                    .is_empty()
+            };
+            let Some(peer) = self.choose(now, &suits) else {
+                self.shelf.rest_payloads(now);
+                return;
+            };
+            let mut roots = Vec::new();
+            for helper in &self.helpers {
+                if helper.peer == peer {
+                    let earliest = helper.status.earliest_available_slot;
+                    roots = self.shelf.payloads_from(peer, earliest, now);
+                }
+            }
+            roots.truncate(MOST_IDS);
+            if roots.is_empty() {
+                return;
+            }
+            self.shelf.note_asked_payloads(&roots);
+            let request = Request::PayloadsByRoot(Seq::new(roots.clone()));
+            self.ask(peer, Goal::Payloads(roots), request, asks);
+        }
+    }
+
     fn ask_for_columns(&mut self, now: u64, asks: &mut Vec<Ask>) {
         for _ in 0..self.helpers.len().saturating_mul(MOST_OPEN as usize) {
             if !self.ask_for_some_columns(now, asks) {
@@ -881,7 +1100,11 @@ impl Pool {
                     return true;
                 }
             }
-            false
+            let earliest = helper.status.earliest_available_slot;
+            !self
+                .shelf
+                .columns_from(helper.peer, &helper.columns, earliest, now)
+                .is_empty()
         };
         let Some(peer) = self.choose(now, &suits) else {
             self.rest_columns(now);
@@ -905,7 +1128,19 @@ impl Pool {
                     columns: Seq::new(columns),
                 });
             }
+            let earliest = helper.status.earliest_available_slot;
+            let kept = &helper.columns;
+            for (root, columns) in self.shelf.columns_from(peer, kept, earliest, now) {
+                if ids.len() < MOST_IDS {
+                    roots.push(root);
+                    ids.push(DataColumnsByRootIdentifier {
+                        block_root: root,
+                        columns: Seq::new(columns),
+                    });
+                }
+            }
         }
+        self.shelf.note_asked_columns(&roots);
         if ids.is_empty() {
             return false;
         }
@@ -921,6 +1156,7 @@ impl Pool {
 
     /// Lets nodes be asked again for columns that none of them had.
     fn rest_columns(&mut self, now: u64) {
+        self.shelf.rest_columns(now);
         for held in self.held.iter_mut() {
             if !held.missing.is_empty()
                 && !held.is_asked

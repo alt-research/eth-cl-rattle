@@ -3,7 +3,7 @@
 //
 // - `planning` finds out what there is to do, and how the nodes are.
 // - `listening` hears of new heads.
-// - `voting`, `sync_committee` and `proposing` do it.
+// - `voting`, `sync_committee`, `payload_committee` and `proposing` do it.
 
 use crate::clock::now;
 use crate::keeper::Keeper;
@@ -15,9 +15,12 @@ use types::{Fork, Pubkey, Root};
 use validator_core::clock::Clock;
 use validator_core::doppelganger::Lookout;
 use validator_core::duties::Duties;
-use validator_core::events::NewHead;
+use validator_core::events::{NewHead, NewPayload};
 use validator_core::health::{Health, order};
 use validator_core::signing::Chain;
+
+/// The last fork whose rules this program knows.
+pub const NEWEST: Fork = Fork::Gloas;
 
 /// What changes while the program runs.
 pub struct Facts {
@@ -29,6 +32,8 @@ pub struct Facts {
     /// Whether each node has said that it is of our network. Until then it isn't asked.
     pub is_ours: Vec<bool>,
     pub head: Option<NewHead>,
+    /// The last payload that a node has checked, from Gloas on.
+    pub payload: Option<NewPayload>,
     /// A new head says that duties have changed.
     pub is_stale: bool,
     pub lookout: Lookout,
@@ -62,6 +67,7 @@ impl Facts {
             health: vec![Health::Gone; nodes],
             is_ours: vec![false; nodes],
             head: None,
+            payload: None,
             is_stale: false,
             lookout,
             reason: None,
@@ -100,7 +106,7 @@ impl Board {
         let fork = self.chain.spec_at(slot).fork;
         slot >= self.first_slot
             && fork >= Fork::Electra
-            && fork < Fork::Gloas
+            && fork <= NEWEST
             && self.facts.lock().lookout.may_sign()
     }
 
@@ -138,6 +144,14 @@ impl Board {
     pub fn is_gone(&self, node: usize) {
         if let Some(health) = self.facts.lock().health.get_mut(node) {
             *health = Health::Gone;
+        }
+    }
+
+    /// Whether a node has said that it has the payload of this very slot's block.
+    pub fn has_payload(&self, slot: u64) -> bool {
+        match &self.facts.lock().payload {
+            Some(payload) => payload.slot == slot,
+            None => false,
         }
     }
 

@@ -13,6 +13,7 @@ mod keeper;
 mod keys;
 mod listening;
 mod nodes;
+mod payload_committee;
 mod planning;
 mod proposing;
 mod running;

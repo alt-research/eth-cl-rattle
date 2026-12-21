@@ -1,6 +1,7 @@
 // The tree of blocks, and the votes for its nodes.
 
 use crate::store::{Entry, Message, Store};
+use transition::Outcome;
 use types::{BeaconState, Checkpoint, Fork, Root};
 
 /// A vote for a block can also say whether the block's payload was there.
@@ -70,7 +71,7 @@ impl Entry {
     }
 
     /// Whether the payload comes apart from the block.
-    pub(crate) fn has_late_payload(&self) -> bool {
+    pub fn has_late_payload(&self) -> bool {
         self.fork >= Fork::Gloas
     }
 }
@@ -139,7 +140,11 @@ impl Store {
 
     /// The node that a validator's last vote is for.
     pub(crate) fn supported_node(&self, validator: usize) -> Option<Node> {
-        let message = self.last_message(validator)?;
+        self.node_of(&self.last_message(validator)?)
+    }
+
+    /// The node that a vote is for.
+    fn node_of(&self, message: &Message) -> Option<Node> {
         let place = message.place?;
         let entry = self.entries.get(place)?;
         let status = if !entry.has_late_payload() || entry.slot >= message.slot {
@@ -159,6 +164,50 @@ impl Store {
     /// The balance that votes for each node or something that builds on it.
     /// `balances` says how much each validator counts.
     pub(crate) fn attestation_scores(&self, balances: &[u64]) -> Scores {
+        self.with_descendants(self.count_all(balances))
+    }
+
+    /// The same with the balances of the justified checkpoint.
+    pub(crate) fn justified_scores(&mut self) -> Outcome<Scores> {
+        self.balances()?;
+        if self.tally.is_none()
+            && let Some(balances) = &self.balances
+        {
+            let tally = self.count_all(&balances.each);
+            self.tally = Some(tally);
+        }
+        Ok(match &self.tally {
+            Some(tally) => self.with_descendants(tally.clone()),
+            None => Vec::new(),
+        })
+    }
+
+    /// Changes the tally after a validator's vote has changed.
+    pub(crate) fn move_vote(&mut self, validator: usize, old: Option<Message>, new: Message) {
+        let balance = match &self.balances {
+            Some(balances) => balances.each.get(validator).copied().unwrap_or(0),
+            None => 0,
+        };
+        let from = match &old {
+            Some(old) => self.node_of(old),
+            None => None,
+        };
+        let to = self.node_of(&new);
+        let Some(tally) = &mut self.tally else {
+            return;
+        };
+        if let Some(from) = from
+            && let Some(score) = get_mut(tally, from)
+        {
+            *score = score.saturating_sub(balance);
+        }
+        if let Some(to) = to {
+            add_score(tally, to, balance);
+        }
+    }
+
+    /// The balance that votes for each node itself.
+    fn count_all(&self, balances: &[u64]) -> Scores {
         let mut scores: Scores = vec![[0; 3]; self.entries.len()];
         let mut validator = 0;
         while validator < balances.len() {
@@ -171,6 +220,12 @@ impl Store {
             }
             validator += 1;
         }
+        scores
+    }
+
+    /// Adds to each node's score those of the nodes that build on it.
+    fn with_descendants(&self, own: Scores) -> Scores {
+        let mut scores = own;
         // Blocks come after those that they build on.
         let mut place = scores.len();
         while place > 0 {

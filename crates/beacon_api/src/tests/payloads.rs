@@ -1,0 +1,347 @@
+// What is new for validators since Gloas, where payloads come apart from their blocks.
+
+use super::serving::*;
+use super::{Small, exchange, get, get_as, small, split};
+use crate::contents::{EnvelopeContents, LateBlockContents};
+use crate::*;
+use types::network::*;
+use types::{
+    BeaconBlock, ExecutionPayloadEnvelope, Fork, PayloadAttestation, PayloadAttestationData, Seq,
+    SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
+};
+
+const BUILDERS: &str = r#"{"min_bid":"0","builder_boost_factor":"100","builders":[]}"#;
+
+pub fn data(slot: u64) -> PayloadAttestationData {
+    PayloadAttestationData {
+        beacon_block_root: [7; 32],
+        slot,
+        payload_present: true,
+        blob_data_available: false,
+    }
+}
+
+pub fn attestation(s: &Spec) -> PayloadAttestation {
+    PayloadAttestation {
+        aggregation_bits: bits(s, 0),
+        data: data(8),
+        signature: [2; 96],
+    }
+}
+
+pub fn preferences() -> SignedProposerPreferences {
+    SignedProposerPreferences {
+        message: ProposerPreferences {
+            dependent_root: [1; 32],
+            proposal_slot: 40,
+            validator_index: 3,
+            fee_recipient: [4; 20],
+            target_gas_limit: 60_000_000,
+        },
+        signature: [5; 96],
+    }
+}
+
+pub fn envelope(s: &Spec) -> SignedExecutionPayloadEnvelope {
+    let mut signed = SignedExecutionPayloadEnvelope::zero(s);
+    signed.signature = [6; 96];
+    signed.message.payload.slot_number = 9;
+    signed.message.payload.transactions.push(Seq::new(vec![1]));
+    signed.message.beacon_block_root = [7; 32];
+    signed
+}
+
+fn message(index: u64) -> PayloadAttestationMessage {
+    PayloadAttestationMessage {
+        validator_index: index,
+        data: data(8),
+        signature: [3; 96],
+    }
+}
+
+fn text<T: ToJson>(s: &Spec, value: &T) -> String {
+    String::from_utf8(to_json(s, value)).unwrap()
+}
+
+/// Asks with a body, for an answer in some form.
+fn ask(
+    node: &mut Small,
+    path: &str,
+    wanted: &str,
+    form: &str,
+    body: &[u8],
+) -> (u16, String, Vec<u8>) {
+    let fork = node.spec.fork.name();
+    let length = body.len();
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: a\r\nAccept: {wanted}\r\nContent-Type: {form}\r\n\
+         Eth-Consensus-Version: {fork}\r\nContent-Length: {length}\r\n\r\n"
+    );
+    let mut bytes = head.into_bytes();
+    bytes.extend_from_slice(body);
+    split(&exchange(node, &bytes).0)
+}
+
+#[test]
+fn there_and_back() {
+    for fork in [Fork::Gloas, Fork::Heze] {
+        for s in [Spec::minimal(fork), Spec::mainnet(fork)] {
+            round_trip(&s, &attestation(&s));
+            round_trip(&s, &preferences());
+            round_trip(&s, &message(1));
+            round_trip(&s, &envelope(&s));
+        }
+    }
+}
+
+#[test]
+fn duties() {
+    let mut node = small(Fork::Gloas);
+    let (root, key) = ("0d".repeat(32), "0a".repeat(48));
+    let duty = format!(r#"{{"pubkey":"0x{key}","validator_index":"6","slot":"7"}}"#);
+    let wanted =
+        format!(r#"{{"dependent_root":"0x{root}","execution_optimistic":true,"data":[{duty}]}}"#);
+    let path = "/eth/v1/validator/duties/ptc/3";
+    assert_eq!(post(&mut node, path, r#"["6","5"]"#), (200, wanted));
+    assert_eq!(node.serving.asked, ["payloads 3 [6, 5]"]);
+}
+
+#[test]
+fn payload_data() {
+    let mut node = small(Fork::Gloas);
+    let s = node.spec.clone();
+    let path = "/eth/v1/validator/payload_attestation_data?slot=9";
+    // Without a block, there is nothing to say, and no body.
+    let (status, head, body) = get_as(&mut node, path, JSON);
+    assert_eq!((status, body.len()), (204, 0));
+    assert!(head.starts_with("HTTP/1.1 204 No Content") && !head.contains("Content-Length"));
+    node.serving.has_block = true;
+    let text = text(&s, &data(9));
+    let wanted = format!(r#"{{"version":"gloas","data":{text}}}"#);
+    assert_eq!(get(&mut node, path), (200, wanted));
+    let (status, head, body) = get_as(&mut node, path, SSZ);
+    assert!(status == 200 && head.contains("Eth-Consensus-Version: gloas\r\n"));
+    assert_eq!(body, encode(&s, &data(9)));
+    assert_eq!(body.len(), 42);
+    node.serving.refusal = Some(Refusal::Behind);
+    assert_eq!(get(&mut node, path).0, 503);
+    let path = "/eth/v1/validator/payload_attestation_data";
+    assert_eq!(get(&mut node, path), error(400, "slot is missing"));
+    let mut node = small(Fork::Fulu);
+    let message = "payloads only come apart from their blocks since Gloas";
+    let path = "/eth/v1/validator/payload_attestation_data?slot=9";
+    assert_eq!(get(&mut node, path), error(400, message));
+}
+
+#[test]
+fn blocks_and_payloads() {
+    let mut node = small(Fork::Gloas);
+    let s = node.spec.clone();
+    let randao = format!("0x{}", "0f".repeat(96));
+    let start = format!("/eth/v4/validator/blocks/9?randao_reveal={randao}");
+    let full = format!(
+        "{start}&include_payload=true&graffiti=0x{}",
+        "0c".repeat(32)
+    );
+    let block = signed_block(&s).message;
+    let wanted = LateBlockContents {
+        block: block.clone(),
+        execution_payload_envelope: envelope(&s).message,
+        kzg_proofs: Seq::new(Vec::new()),
+        blobs: Seq::new(Vec::new()),
+    };
+    let (status, head, body) = ask(&mut node, &full, SSZ, JSON, BUILDERS.as_bytes());
+    assert_eq!(status, 200);
+    for field in [
+        "Eth-Consensus-Version: gloas",
+        "Eth-Execution-Payload-Included: true",
+        "Eth-Execution-Payload-Value: 256",
+        "Eth-Consensus-Block-Value: 0",
+    ] {
+        assert!(head.lines().any(|line| line == field), "{head}");
+    }
+    assert!(body == encode(&s, &wanted));
+    // Four places, and then the block.
+    assert_eq!(body[..4], [16, 0, 0, 0]);
+    let mut bytes = [0; 20].to_vec();
+    bytes[16] = 20;
+    let (status, _, body) = ask(&mut node, &full, JSON, SSZ, &bytes);
+    let expected = format!(
+        r#"{{"version":"gloas","consensus_block_value":"0","execution_payload_value":"256","execution_payload_included":true,"data":{}}}"#,
+        text(&s, &wanted)
+    );
+    assert!(status == 200 && body == expected.as_bytes());
+    // Only the block, whose payload can be asked for on its own.
+    let half = format!("{start}&include_payload=false");
+    let (status, head, body) = ask(&mut node, &half, SSZ, JSON, BUILDERS.as_bytes());
+    assert!(status == 200 && head.contains("Eth-Execution-Payload-Included: false\r\n"));
+    assert!(BeaconBlock::read(&s, &body).unwrap() == block);
+    let root = "07".repeat(32);
+    let path = format!("/eth/v1/validator/execution_payload_envelopes/9/0x{root}");
+    let (status, _, body) = get_as(&mut node, &path, SSZ);
+    assert!(status == 200);
+    assert!(ExecutionPayloadEnvelope::read(&s, &body).unwrap() == envelope(&s).message);
+    let expected = text(&s, &envelope(&s).message);
+    let expected = format!(r#"{{"version":"gloas","data":{expected}}}"#);
+    assert_eq!(get(&mut node, &path), (200, expected));
+    assert_eq!(
+        node.serving.asked,
+        [
+            "new block 9 15 12",
+            "new block 9 15 12",
+            "new block 9 15 0",
+            "envelope 9 7",
+            "envelope 9 7"
+        ]
+    );
+    for (path, body, message) in [
+        (&start, BUILDERS, "include_payload is missing"),
+        (
+            &format!("{start}&include_payload=1"),
+            BUILDERS,
+            "Invalid include_payload: 1",
+        ),
+        (&half, "", "the body doesn't say which builders to ask"),
+        (&half, "{}", "the body doesn't say which builders to ask"),
+    ] {
+        assert_eq!(
+            post_versioned(&mut node, path, JSON, body.as_bytes()),
+            error(400, message)
+        );
+    }
+    let message = "the header Eth-Consensus-Version is missing";
+    assert_eq!(post(&mut node, &half, BUILDERS), error(400, message));
+    let mut old = small(Fork::Fulu);
+    let message = "payloads only come apart from their blocks since Gloas";
+    let found = post_versioned(&mut old, &half, JSON, BUILDERS.as_bytes());
+    assert_eq!(found, error(400, message));
+}
+
+#[test]
+fn payloads_to_publish() {
+    let mut node = small(Fork::Gloas);
+    let s = node.spec.clone();
+    let path = "/eth/v1/beacon/execution_payload_envelopes?broadcast_validation=gossip";
+    let contents = EnvelopeContents {
+        signed_execution_payload_envelope: envelope(&s),
+        kzg_proofs: Seq::new(vec![[1; 48]; 128]),
+        blobs: Seq::new(vec![Seq::new(vec![7; 131_072])]),
+    };
+    let fields = |form: &str, has_blobs: &str| {
+        format!(
+            "Content-Type: {form}\r\nEth-Consensus-Version: gloas\r\nEth-Blob-Data-Included: {has_blobs}\r\n"
+        )
+    };
+    let lone = (encode(&s, &envelope(&s)), to_json(&s, &envelope(&s)));
+    let whole = (encode(&s, &contents), to_json(&s, &contents));
+    for ((ssz, json), has_blobs) in [(&lone, "false"), (&whole, "true")] {
+        for (form, body) in [(SSZ, ssz), (JSON, json)] {
+            let found = post_as(&mut node, path, &fields(form, has_blobs), body);
+            assert_eq!(found, empty(200));
+        }
+        // The header decides what the body is.
+        let other = if has_blobs == "true" { "false" } else { "true" };
+        assert_eq!(post_as(&mut node, path, &fields(SSZ, other), ssz).0, 400);
+        assert_eq!(post_as(&mut node, path, &fields(JSON, other), json).0, 400);
+    }
+    assert_eq!(node.serving.envelopes.len(), 4);
+    for (at, taken) in node.serving.envelopes.iter().enumerate() {
+        assert!(taken.signed == envelope(&s) && taken.fork == Fork::Gloas);
+        let blobs = (vec![[1; 48]; 128], vec![vec![7; 131_072]]);
+        assert!(taken.blobs == (at >= 2).then_some(blobs));
+    }
+    node.serving.is_useless = true;
+    let found = post_as(&mut node, path, &fields(SSZ, "false"), &lone.0);
+    assert_eq!(found, empty(202));
+
+    let message = "the header Eth-Blob-Data-Included is missing";
+    let found = post_versioned(&mut node, path, SSZ, &lone.0);
+    assert_eq!(found, error(400, message));
+    let found = post_as(&mut node, path, &fields(SSZ, "maybe"), &lone.0);
+    let message = "Eth-Blob-Data-Included is neither true nor false";
+    assert_eq!(found, error(400, message));
+    let mut old = small(Fork::Fulu);
+    assert_eq!(post_versioned(&mut old, path, SSZ, &lone.0).0, 400);
+    // A payload can be longer than other things.
+    let long = vec![0; 9 << 20];
+    assert_eq!(
+        post_as(&mut node, path, &fields(SSZ, "false"), &long).0,
+        400
+    );
+    let path = "/eth/v1/beacon/pool/payload_attestations";
+    assert_eq!(post_versioned(&mut node, path, SSZ, &long).0, 413);
+}
+
+#[test]
+fn what_is_handed_in() {
+    let mut node = small(Fork::Gloas);
+    let s = node.spec.clone();
+    let path = "/eth/v1/beacon/pool/payload_attestations";
+    let mut ssz = encode(&s, &message(1));
+    ssz.extend_from_slice(&encode(&s, &message(2)));
+    assert_eq!(post_versioned(&mut node, path, SSZ, &ssz), empty(200));
+    let json = list(&s, vec![message(3)]);
+    assert_eq!(
+        post_versioned(&mut node, path, JSON, json.as_bytes()),
+        empty(200)
+    );
+    let wishes = "/eth/v1/validator/proposer_preferences";
+    let ssz = encode(&s, &preferences());
+    assert_eq!(post_versioned(&mut node, wishes, SSZ, &ssz), empty(200));
+    let json = list(&s, vec![preferences()]);
+    assert_eq!(
+        post_versioned(&mut node, wishes, JSON, json.as_bytes()),
+        empty(200)
+    );
+    let mut expected = Vec::new();
+    for index in 1..4 {
+        expected.push(Handed::PayloadVote(message(index)));
+    }
+    expected.push(Handed::Preferences(preferences()));
+    expected.push(Handed::Preferences(preferences()));
+    assert!(node.serving.handed == expected);
+    // One that is refused doesn't keep the others back.
+    let at = node.serving.asked.len();
+    node.serving.only = vec![at];
+    node.serving.refusal = Some(Refusal::Bad("no".to_string()));
+    let json = list(&s, vec![message(3), message(4)]);
+    let (status, body) = post_versioned(&mut node, path, JSON, json.as_bytes());
+    assert!(status == 400 && body.contains(r#""failures":[{"index":0,"message":"no"}]"#));
+    assert_eq!(node.serving.handed.len(), 6);
+
+    let mut old = small(Fork::Fulu);
+    assert_eq!(post_versioned(&mut old, path, JSON, b"[]").0, 400);
+    // Preferences are for a slot ahead, which can be the first in Gloas.
+    let json = list(&s, vec![preferences()]);
+    assert_eq!(
+        post_versioned(&mut old, wishes, JSON, json.as_bytes()),
+        empty(200)
+    );
+}
+
+#[test]
+fn what_is_known() {
+    let mut node = small(Fork::Gloas);
+    let s = node.spec.clone();
+    let path = "/eth/v1/beacon/pool/payload_attestations";
+    let one = text(&s, &attestation(&s));
+    let expected = format!(r#"{{"version":"gloas","data":[{one},{one}]}}"#);
+    assert_eq!(get(&mut node, path), (200, expected));
+    let (status, _, body) = get_as(&mut node, &format!("{path}?slot=8"), SSZ);
+    assert!(status == 200 && body == encode(&s, &attestation(&s)).repeat(2));
+    let path = "/eth/v1/beacon/proposer_preferences";
+    let one = text(&s, &preferences());
+    let expected = format!(r#"{{"version":"gloas","data":[{one}]}}"#);
+    let asked = format!("{path}?slot=40&dependent_root=0x{}", "01".repeat(32));
+    assert_eq!(get(&mut node, &asked), (200, expected));
+    assert_eq!(get_as(&mut node, path, SSZ).2, encode(&s, &preferences()));
+    assert_eq!(
+        node.serving.asked,
+        [
+            "payload votes None",
+            "payload votes Some(8)",
+            "preferences Some(40) Some(1)",
+            "preferences None None"
+        ]
+    );
+}

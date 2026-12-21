@@ -6,7 +6,9 @@ use crate::*;
 use bls::{SecretKey, Signature};
 use transition::constants::*;
 use transition::{Shared, Step};
-use types::network::{SingleAttestation, SyncCommitteeContribution, SyncCommitteeMessage};
+use types::network::{
+    PayloadAttestationMessage, SingleAttestation, SyncCommitteeContribution, SyncCommitteeMessage,
+};
 use types::*;
 
 const ETH: u64 = 1_000_000_000;
@@ -184,6 +186,13 @@ fn votes_of_all_committees_go_together() {
     assert_eq!(text(&aggregate.committee_bits)[..4], *"0100");
     assert!(pool.aggregate(&step, &root, 2).is_none());
     assert!(pool.aggregate(&step, &[7; 32], 1).is_none());
+    // Someone who wants to see them all gets one for each committee.
+    assert!(pool.list(&s, Some(9), Some(1)) == [aggregate.clone()]);
+    let all = pool.list(&s, None, None);
+    assert!(all.len() == 2 && all.contains(&aggregate));
+    assert_eq!(pool.list(&s, None, Some(0)).len(), 1);
+    assert!(pool.list(&s, Some(8), None).is_empty());
+    assert!(pool.list(&s, None, Some(2)).is_empty());
     // What it makes can be added too, but says nothing new to a pool that has it all.
     let mut other = Attestations::new();
     assert_eq!(other.add(&mut step, &aggregate), Ok(true));
@@ -548,4 +557,76 @@ fn operations_are_limited() {
     for index in 0..16_385 {
         assert_eq!(pool.add_exit(&exit(index)), index < 16_384);
     }
+}
+
+#[test]
+fn payload_attestations() {
+    let (s, mut state, mut shared) = network(Fork::Gloas);
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    let mut ptc = step.ptc(10).unwrap().clone();
+    let size = ptc.len();
+    assert_eq!(size as u64, s.ptc_size);
+    // Member 7 has two places.
+    for place in 0..size {
+        let member = if place == 3 { 7 } else { 7 + place as u64 };
+        ptc[place] = member;
+    }
+    let place = (s.slots_per_epoch + 10 % s.slots_per_epoch) as usize;
+    *step.state.ptc_window.get_mut(place).unwrap() = ptc;
+    let root = step.state.latest_block_header.root(&s);
+    let message =
+        |validator_index: u64, is_present: bool, is_available: bool| PayloadAttestationMessage {
+            validator_index,
+            data: PayloadAttestationData {
+                beacon_block_root: root,
+                slot: 10,
+                payload_present: is_present,
+                blob_data_available: is_available,
+            },
+            signature: signature(validator_index).to_bytes(),
+        };
+    let mut pools = Pools::new();
+    let pool = &mut pools.payloads;
+    assert_eq!(pool.add(&step, &message(8, false, false)), Ok(true));
+    assert_eq!(pool.add(&step, &message(7, true, true)), Ok(true));
+    assert_eq!(pool.add(&step, &message(7, true, true)), Ok(false));
+    assert_eq!(pool.add(&step, &message(9, true, true)), Ok(true));
+    // Not in the committee, or in one that isn't known.
+    assert!(pool.add(&step, &message(6, true, true)).is_err());
+    let mut late = message(7, true, true);
+    late.data.slot = 40;
+    assert!(pool.add(&step, &late).is_err());
+    let mut other = message(9, true, true);
+    other.data.beacon_block_root = [9; 32];
+    assert_eq!(pool.add(&step, &other), Ok(true));
+
+    let chosen = pool.choose(&s, 10, &root);
+    assert_eq!(chosen.len(), 2);
+    assert_eq!(text(&chosen[0].aggregation_bits), "1011000000000000");
+    let signers = [signature(7), signature(9), signature(7)];
+    assert_eq!(
+        chosen[0].signature,
+        Signature::aggregate(&signers).to_bytes()
+    );
+    assert!(chosen[0].data.payload_present);
+    assert_eq!(text(&chosen[1].aggregation_bits), "0100000000000000");
+    assert!(pool.choose(&s, 9, &root).is_empty());
+    assert_eq!(pool.list(&s, None).len(), 3);
+    assert_eq!(pool.list(&s, Some(9)).len(), 0);
+
+    // They only go into the block of the next slot, and only if the head has the slot.
+    let mut count = |header_slot: u64, root: Root| {
+        step.state.latest_block_header.slot = header_slot;
+        *step.state.block_roots.get_mut(10).unwrap() = root;
+        let contents = pools.choose(&mut step).unwrap();
+        contents.payload_attestations.len()
+    };
+    assert_eq!(count(10, root), 2);
+    assert_eq!(count(9, root), 0);
+    assert_eq!(count(10, [8; 32]), 0);
+
+    pools.on_slot(&s, 12);
+    assert_eq!(pools.payloads.list(&s, None).len(), 3);
+    pools.on_slot(&s, 13);
+    assert!(pools.payloads.list(&s, None).is_empty());
 }

@@ -52,6 +52,7 @@ impl Store {
             }
             i += 1;
         }
+        self.tally = None;
         self.boosted = moved(&new_places, self.boosted);
         let oldest = self.finalized.epoch;
         let states = std::mem::take(&mut self.checkpoint_states);

@@ -1,9 +1,13 @@
 // The thread with the chain. It decides about everything that the network brings, puts the
-// blocks in order, and adds them. It may wait for the execution client.
+// blocks in order, and adds them. While the execution client is away, blocks wait, and all
+// else goes on.
+//
+// From Gloas on, a payload comes after its block and has the blobs. A column then only names
+// its block, so it can't be judged before that is here.
 
 use crate::api::{Api, Told};
 use crate::clock::{milliseconds, pause, seconds};
-use crate::desk::{Desk, Own};
+use crate::desk::{Desk, Own, OwnPayload};
 use crate::files::parse_block;
 use crate::network::{Event, Order};
 use crate::node::{NO_ROOT, Node, log};
@@ -12,31 +16,50 @@ use crate::serve::Library;
 use crate::server::Server;
 use beacon_api::{Identity, Peer};
 use follow::{Block, Place};
+use fork_choice::Verdict as PayloadVerdict;
 use gossip::{Gate, Refusal, Seen, Topic};
 use gossipsub::Verdict;
 use json::{Json, to_hex};
 use kzg::Setup;
-use peers::{Blame, Fault, Flaw, Pool, Ready};
+use peers::{Blame, Fault, Flaw, Pool, Ready, ReadyPayload};
 use reqresp::{Answer, StatusV2};
 use sidecars::{are_columns_proved, is_column_included, is_column_proved, is_column_whole};
 use types::network::{
-    DataColumnSidecar, SignedAggregateAndProof, SignedContributionAndProof, SingleAttestation,
-    SyncCommitteeMessage,
+    DataColumnSidecar, PayloadAttestationMessage, SignedAggregateAndProof,
+    SignedContributionAndProof, SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
 };
 use types::{
-    Attestation, AttesterSlashing, Fork, ProposerSlashing, Root, SignedBeaconBlock,
-    SignedBlsToExecutionChange, SignedVoluntaryExit, Spec, Ssz, encode,
+    Attestation, AttesterSlashing, BeaconBlock, Fork, ProposerSlashing, Pubkey, Root,
+    SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadBid,
+    SignedExecutionPayloadEnvelope, SignedVoluntaryExit, Spec, Ssz, encode,
 };
 
 /// How long to wait for news, in milliseconds.
 const REST: u64 = 5;
 
+/// How long news are taken in before others get their answers, in milliseconds.
+const TURN: u64 = 50;
+
 /// How many blocks are added before the head is looked for and saved, while others are far
 /// ahead.
 const BATCH: usize = 32;
 
+/// For how long they are added at most before the Beacon API has its turn, in milliseconds.
+const BATCH_TIME: u64 = 500;
+
 /// How often the network is told what this node has, in milliseconds.
 const STATUS_TIME: u64 = 1000;
+
+/// When a block is tried again about which the execution client had no answer, in
+/// milliseconds.
+const RETRY_TIME: u64 = 2000;
+
+/// How long after a payload is due other nodes are asked for it, in milliseconds.
+const LATE: u64 = 1500;
+
+/// How many columns wait whose blocks nobody has seen, and how many of one node.
+const MOST_STRANGE: usize = 512;
+const MOST_STRANGE_OF_ONE: usize = 128;
 
 /// How many votes wait for the next slot.
 const MOST_VOTES: usize = 4096;
@@ -46,6 +69,7 @@ struct Unproved {
     number: u64,
     from: u64,
     root: Root,
+    commitments: Vec<Pubkey>,
     sidecars: Vec<DataColumnSidecar>,
 }
 
@@ -74,8 +98,12 @@ pub struct Chain<'a> {
     /// The slot from which on it has all blocks and their columns.
     earliest: u64,
     events: Queue<Event>,
+    /// News that came out of the queue and still have to be looked at, the newest first.
+    news: Vec<Event>,
     orders: Queue<Order>,
     unproved: Vec<Unproved>,
+    /// Columns that came before their blocks, and who sent them.
+    strange: Vec<(u64, DataColumnSidecar)>,
     /// Votes count from the slot after theirs on.
     votes: Vec<Attestation>,
     /// The slot when the last votes were counted.
@@ -93,11 +121,12 @@ fn verdict(result: &Result<(), Refusal>) -> Verdict {
     }
 }
 
-/// Whether a column belongs to its block, but for the proofs of its cells.
-fn is_column_right(s: &Spec, sidecar: &DataColumnSidecar) -> bool {
+/// Whether a column belongs to its block, but for the proofs of its cells. The commitments
+/// are the block's from Gloas on, and the column's own before.
+fn is_column_right(s: &Spec, sidecar: &DataColumnSidecar, commitments: &[Pubkey]) -> bool {
     s.has(Fork::Fulu)
-        && is_column_whole(s, sidecar, &sidecar.kzg_commitments)
-        && is_column_included(s, sidecar)
+        && is_column_whole(s, sidecar, commitments)
+        && (s.has(Fork::Gloas) || is_column_included(s, sidecar))
 }
 
 const UNREADABLE: Refusal = Refusal::Reject("it can't be read");
@@ -130,8 +159,10 @@ impl<'a> Chain<'a> {
             columns,
             earliest,
             events,
+            news: Vec::new(),
             orders,
             unproved: Vec::new(),
+            strange: Vec::new(),
             votes: Vec::new(),
             slot: 0,
             follows: false,
@@ -147,6 +178,9 @@ impl<'a> Chain<'a> {
             let now = milliseconds();
             self.node.tick();
             self.start_slot()?;
+            if self.node.finds_engine() {
+                self.node.settle()?;
+            }
             self.add_ready()?;
             self.ask(now);
             self.show();
@@ -203,8 +237,25 @@ impl<'a> Chain<'a> {
             let s = self.node.spec_at(block.place.slot);
             let needs = self.needs(&s, &block.signed);
             self.pool.take_block(None, 0, block, needs, milliseconds());
+            self.expect(&root);
             for (column, ssz) in columns {
                 self.pool.take_column(&root, column, ssz);
+            }
+        }
+        for own in std::mem::take(&mut self.desk.payloads) {
+            let OwnPayload {
+                slot,
+                root,
+                ssz,
+                columns,
+            } = own;
+            self.expect(&root);
+            if self.pool.expects_payload(&root) {
+                for (column, ssz) in columns {
+                    self.pool.take_column(&root, column, ssz);
+                }
+                self.pool
+                    .take_payload(&root, slot, 0, ssz, true, milliseconds());
             }
         }
         if self.follows {
@@ -223,18 +274,27 @@ impl<'a> Chain<'a> {
         }
     }
 
-    /// Takes in all news.
+    /// Takes in news, for a while at most.
     fn hear(&mut self) -> Result<(), String> {
-        let is_alone = self.events.is_alone();
-        let events = self.events.take();
-        if events.is_empty() {
-            if is_alone {
-                return Err("the network has stopped".to_string());
+        if self.news.is_empty() {
+            let is_alone = self.events.is_alone();
+            self.news = self.events.take();
+            self.news.reverse();
+            if self.news.is_empty() {
+                if is_alone {
+                    return Err("the network has stopped".to_string());
+                }
+                pause(REST);
             }
-            pause(REST);
         }
-        for event in events {
-            self.take(event)?;
+        let end = milliseconds().saturating_add(TURN);
+        for _ in 0..self.news.len() {
+            if let Some(event) = self.news.pop() {
+                self.take(event)?;
+            }
+            if milliseconds() >= end {
+                break;
+            }
         }
         Ok(())
     }
@@ -326,26 +386,25 @@ impl<'a> Chain<'a> {
         let s = self.node.settings.spec.at(fork);
         match topic {
             Topic::Block => self.judge_block(fork, from, data),
-            Topic::Column(subnet) => {
-                let sidecar: DataColumnSidecar = read(&s, &data)?;
-                let setup = &self.setup;
-                let now = milliseconds();
-                let result = Gate::new(&mut self.node.store, &mut self.seen, now)
-                    .column(&sidecar, subnet, setup);
-                let root = sidecar.signed_block_header.message.root(&s);
-                if matches!(result, Err(Refusal::Ignore(_) | Refusal::Known(_)))
-                    && self.pool.needs_column(&root, sidecar.index)
-                    && is_column_right(&s, &sidecar)
-                    && is_column_proved(setup, &sidecar, &sidecar.kzg_commitments)
-                {
-                    // Its block waits here for its parent, and can use it already.
-                    self.pool.take_column(&root, sidecar.index, data);
-                    return result;
-                }
-                result?;
-                if self.node.store.find(&root).is_none() {
-                    self.pool.take_column(&root, sidecar.index, data);
-                }
+            Topic::Column(subnet) => self.judge_column(&s, subnet, from, data),
+            Topic::Payload => self.judge_payload(&s, from, data),
+            Topic::PayloadVote => {
+                let message: PayloadAttestationMessage = read(&s, &data)?;
+                self.gate().payload_attestation(&message)?;
+                // It was checked, so it counts.
+                let _ = self.node.store.on_payload_attestation_message(&message);
+                let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
+                self.desk.keep_payload_vote(&mut gate, &message);
+                Ok(())
+            }
+            Topic::Bid => {
+                let bid: SignedExecutionPayloadBid = read(&s, &data)?;
+                self.gate().bid(&bid)
+            }
+            Topic::Preferences => {
+                let preferences: SignedProposerPreferences = read(&s, &data)?;
+                self.gate().proposer_preferences(&preferences)?;
+                self.desk.keep_preferences(&preferences);
                 Ok(())
             }
             Topic::Aggregate => {
@@ -403,6 +462,160 @@ impl<'a> Chain<'a> {
         }
     }
 
+    fn judge_column(
+        &mut self,
+        s: &Spec,
+        subnet: u64,
+        from: u64,
+        data: Vec<u8>,
+    ) -> Result<(), Refusal> {
+        let sidecar: DataColumnSidecar = read(s, &data)?;
+        let (slot, root) = self.block_of(&sidecar);
+        let setup = &self.setup;
+        let result = Gate::new(&mut self.node.store, &mut self.seen, milliseconds())
+            .column(&sidecar, subnet, setup);
+        if result.is_ok() {
+            let is_of_use = if s.has(Fork::Gloas) {
+                self.expect(&root);
+                self.pool.needs_column(&root, sidecar.index)
+            } else {
+                self.node.store.find(&root).is_none()
+            };
+            if is_of_use {
+                self.pool.take_column(&root, sidecar.index, data);
+            }
+        } else if matches!(result, Err(Refusal::Ignore(_) | Refusal::Known(_))) {
+            match self.commitments_of(&sidecar, &root) {
+                // Its block waits here for its parent, and can use it already.
+                Some(commitments) => {
+                    if self.pool.needs_column(&root, sidecar.index)
+                        && is_column_right(s, &sidecar, &commitments)
+                        && is_column_proved(&self.setup, &sidecar, &commitments)
+                    {
+                        self.pool.take_column(&root, sidecar.index, data);
+                    }
+                }
+                None => self.keep_strange(slot, from, sidecar),
+            }
+        }
+        result
+    }
+
+    /// The slot and the root of a column's block.
+    fn block_of(&self, sidecar: &DataColumnSidecar) -> (u64, Root) {
+        if sidecar.beacon_block_root != NO_ROOT {
+            return (sidecar.slot, sidecar.beacon_block_root);
+        }
+        let header = &sidecar.signed_block_header.message;
+        (header.slot, header.root(&self.node.spec_at(header.slot)))
+    }
+
+    /// What a column's cells are checked against. `None` if its block isn't here, which has
+    /// that from Gloas on.
+    fn commitments_of(&self, sidecar: &DataColumnSidecar, root: &Root) -> Option<Vec<Pubkey>> {
+        if sidecar.beacon_block_root == NO_ROOT {
+            return Some(sidecar.kzg_commitments.to_vec());
+        }
+        let (_, commitments) = self.promise_of(root)?;
+        Some(commitments)
+    }
+
+    /// The slot of a block from Gloas on, and the blobs that its payload has to come with.
+    fn promise_of(&self, root: &Root) -> Option<(u64, Vec<Pubkey>)> {
+        let store = &self.node.store;
+        if let Some(entry) = store.find(root).and_then(|place| store.entries.get(place)) {
+            let bid = &entry.state().latest_execution_payload_bid;
+            return entry
+                .has_late_payload()
+                .then(|| (entry.slot, bid.blob_kzg_commitments.to_vec()));
+        }
+        let block = self.pool.block(root)?;
+        let bid = &block.body.signed_execution_payload_bid.message;
+        self.node
+            .spec_at(block.slot)
+            .has(Fork::Gloas)
+            .then(|| (block.slot, bid.blob_kzg_commitments.to_vec()))
+    }
+
+    fn is_about_now(&self, slot: u64) -> bool {
+        let now = self.node.store.current_slot();
+        slot <= now.saturating_add(1) && now <= slot.saturating_add(1)
+    }
+
+    /// Keeps a column until its block is here. Anybody can make one up, so few are kept.
+    fn keep_strange(&mut self, slot: u64, from: u64, sidecar: DataColumnSidecar) {
+        let mut of_one = 0usize;
+        for (other, _) in &self.strange {
+            if *other == from {
+                of_one = of_one.saturating_add(1);
+            }
+        }
+        if self.is_about_now(slot)
+            && self.strange.len() < MOST_STRANGE
+            && of_one < MOST_STRANGE_OF_ONE
+        {
+            self.strange.push((from, sidecar));
+        }
+    }
+
+    /// Lets the payload of a block be waited for, unless it's in the chain already.
+    fn expect(&mut self, root: &Root) {
+        let store = &self.node.store;
+        let is_done = store
+            .find(root)
+            .is_some_and(|place| store.payload_verdict(place).is_some());
+        if is_done || self.pool.expects_payload(root) {
+            return;
+        }
+        let Some((slot, commitments)) = self.promise_of(root) else {
+            return;
+        };
+        let needs = if commitments.is_empty() || self.is_old(slot) {
+            Vec::new()
+        } else {
+            self.columns.clone()
+        };
+        self.pool.expect_payload(*root, slot, needs);
+        let s = self.node.spec_at(slot);
+        let all = std::mem::take(&mut self.strange);
+        for (from, sidecar) in all {
+            if sidecar.beacon_block_root != *root {
+                self.strange.push((from, sidecar));
+            } else if sidecar.slot == slot
+                && self.pool.needs_column(root, sidecar.index)
+                && is_column_right(&s, &sidecar, &commitments)
+                && is_column_proved(&self.setup, &sidecar, &commitments)
+            {
+                let ssz = encode(&s, &sidecar);
+                self.pool.take_column(root, sidecar.index, ssz);
+            }
+        }
+    }
+
+    /// A payload in its envelope. It can come before its block.
+    fn judge_payload(&mut self, s: &Spec, from: u64, data: Vec<u8>) -> Result<(), Refusal> {
+        let signed: SignedExecutionPayloadEnvelope = read(s, &data)?;
+        let (root, slot) = (
+            signed.message.beacon_block_root,
+            signed.message.payload.slot_number,
+        );
+        let result = self.gate().envelope(&signed);
+        let is_checked = result.is_ok();
+        if is_checked {
+            self.expect(&root);
+            self.desk.see_payload(slot, &root, milliseconds());
+        }
+        let is_early = matches!(result, Err(Refusal::Ignore(_)))
+            && self.node.store.find(&root).is_none()
+            && self.is_about_now(slot);
+        if is_early || is_checked && self.pool.expects_payload(&root) {
+            let now = milliseconds();
+            self.pool
+                .take_payload(&root, slot, from, data, is_checked, now);
+        }
+        result
+    }
+
     /// The vote of one validator. Until Deneb, it looks like one of many.
     fn judge_vote(&mut self, s: &Spec, subnet: u64, data: &[u8]) -> Result<(), Refusal> {
         if s.has(Fork::Electra) {
@@ -430,11 +643,12 @@ impl<'a> Chain<'a> {
         let is_of_use = match result {
             Ok(()) => true,
             Err(Refusal::Reject(_) | Refusal::Known(_)) => false,
-            // Its parent may still come. The signature shows that a validator made it.
+            // Its parent, or the payload that it builds on, may still come. The signature shows that a validator made it.
             Err(Refusal::Ignore(_)) => {
                 let store = &self.node.store;
                 let slot = signed.message.slot;
-                store.find(&signed.message.parent_root).is_none()
+                (store.find(&signed.message.parent_root).is_none()
+                    || self.node.payload_before(&signed.message).is_some())
                     && slot > self.final_slot()
                     && slot <= store.current_slot().saturating_add(1)
                     && self.gate().is_signed(&signed)
@@ -466,19 +680,26 @@ impl<'a> Chain<'a> {
         let block = Block { place, signed, ssz };
         self.pool
             .take_block(number, from, block, needs, milliseconds());
+        self.expect(&place.root);
     }
 
-    /// The columns without which a block can't be added.
+    /// Whether other nodes needn't have a slot's columns any more.
+    fn is_old(&self, slot: u64) -> bool {
+        let s = self.node.settings.spec;
+        let kept = s
+            .min_epochs_for_data_column_sidecars_requests
+            .saturating_mul(s.slots_per_epoch);
+        self.node.store.current_slot() > slot.saturating_add(kept)
+    }
+
+    /// The columns without which a block can't be added. From Gloas on, it is the payload that
+    /// needs them.
     fn needs(&mut self, s: &Spec, signed: &SignedBeaconBlock) -> Vec<u64> {
         let message = &signed.message;
         if !s.has(Fork::Deneb) || message.body.blob_kzg_commitments.is_empty() {
             return Vec::new();
         }
-        let kept = s
-            .min_epochs_for_data_column_sidecars_requests
-            .saturating_mul(s.slots_per_epoch);
-        let is_old = self.node.store.current_slot() > message.slot.saturating_add(kept);
-        if is_old {
+        if self.is_old(message.slot) {
             return Vec::new();
         }
         if !s.has(Fork::Fulu) {
@@ -491,7 +712,7 @@ impl<'a> Chain<'a> {
         self.columns.clone()
     }
 
-    /// Takes a block or a column that this node has asked for.
+    /// Takes a block, a payload or a column that this node has asked for.
     fn take_part(&mut self, number: u64, from: u64, answer: Answer) {
         match answer {
             Answer::Block(signed) => {
@@ -500,23 +721,40 @@ impl<'a> Chain<'a> {
                 self.hold(Some(number), from, &s, signed, ssz);
             }
             Answer::Column(sidecar) => {
-                let s = self.node.spec_at(sidecar.signed_block_header.message.slot);
-                let root = sidecar.signed_block_header.message.root(&s);
+                let (slot, root) = self.block_of(&sidecar);
+                let s = self.node.spec_at(slot);
                 if !self.pool.needs_column(&root, sidecar.index) {
                     return;
                 }
-                if is_column_right(&s, &sidecar) {
-                    self.collect_column(number, from, root, sidecar);
+                let Some(commitments) = self.commitments_of(&sidecar, &root) else {
+                    return;
+                };
+                if is_column_right(&s, &sidecar, &commitments) {
+                    self.collect_column(number, from, root, commitments, sidecar);
                 } else {
                     self.orders.put(Order::Blame(from, Fault::Wrong));
                 }
+            }
+            Answer::Payload(signed) => {
+                let slot = signed.message.payload.slot_number;
+                let root = signed.message.beacon_block_root;
+                let ssz = encode(&self.node.spec_at(slot), &signed);
+                self.pool
+                    .take_asked_payload(number, &root, slot, ssz, milliseconds());
             }
             _ => {}
         }
     }
 
     /// Keeps a column until all of its block are here that come in the same answer.
-    fn collect_column(&mut self, number: u64, from: u64, root: Root, sidecar: DataColumnSidecar) {
+    fn collect_column(
+        &mut self,
+        number: u64,
+        from: u64,
+        root: Root,
+        commitments: Vec<Pubkey>,
+        sidecar: DataColumnSidecar,
+    ) {
         let mut is_next_block = false;
         for unproved in self.unproved.iter_mut() {
             if unproved.number == number {
@@ -539,6 +777,7 @@ impl<'a> Chain<'a> {
             number,
             from,
             root,
+            commitments,
             sidecars: vec![sidecar],
         });
     }
@@ -549,9 +788,10 @@ impl<'a> Chain<'a> {
         for unproved in all {
             if unproved.number != number {
                 self.unproved.push(unproved);
-            } else if are_columns_proved(&self.setup, &unproved.sidecars) {
+            } else if are_columns_proved(&self.setup, &unproved.sidecars, &unproved.commitments) {
                 for sidecar in &unproved.sidecars {
-                    let s = self.node.spec_at(sidecar.signed_block_header.message.slot);
+                    let (slot, _) = self.block_of(sidecar);
+                    let s = self.node.spec_at(slot);
                     let ssz = encode(&s, sidecar);
                     self.pool.take_column(&unproved.root, sidecar.index, ssz);
                 }
@@ -573,8 +813,11 @@ impl<'a> Chain<'a> {
             return Ok(());
         }
         self.slot = slot;
-        if self.node.spec_at(slot).has(Fork::Gloas) {
-            return Err("the fork Gloas has begun, which this node can't follow yet".to_string());
+        let strange = std::mem::take(&mut self.strange);
+        for (from, sidecar) in strange {
+            if self.is_about_now(sidecar.slot) {
+                self.strange.push((from, sidecar));
+            }
         }
         self.desk.on_slot(&self.node.spec_at(slot), slot);
         let votes = std::mem::take(&mut self.votes);
@@ -583,7 +826,7 @@ impl<'a> Chain<'a> {
                 self.votes.push(vote);
             } else {
                 // Its block or its target can be gone by now.
-                let _ = self.node.store.on_attestation(&vote, false);
+                let _ = self.node.store.on_checked_attestation(&vote);
             }
         }
         let per_epoch = self.node.settings.spec.slots_per_epoch;
@@ -598,9 +841,11 @@ impl<'a> Chain<'a> {
                 None => String::new(),
             };
             log(&format!(
-                "Slot {slot}: connected with {} nodes of this chain, {} blocks wait{lack}",
+                "Slot {slot}: connected with {} nodes of this chain, {} blocks wait{lack}, \
+                 {} payloads aren't here",
                 self.pool.helper_count(),
-                self.pool.len()
+                self.pool.len(),
+                self.pool.payload_count()
             ));
         }
         if self.follows {
@@ -610,15 +855,28 @@ impl<'a> Chain<'a> {
         Ok(())
     }
 
-    /// Adds the blocks that have all they need.
+    /// Adds the blocks and the payloads that have all they need.
     fn add_ready(&mut self) -> Result<(), String> {
         let mut count = 0usize;
-        while count < BATCH {
+        let end = milliseconds().saturating_add(BATCH_TIME);
+        while count < BATCH && milliseconds() < end {
             let store = &self.node.store;
             let is_known = |root: &Root| store.find(root).is_some();
-            let Some(ready) = self.pool.take_ready(&is_known) else {
+            if self.node.is_engine_away() {
+                break;
+            }
+            if let Some(ready) = self.pool.take_ready_payload(&is_known, milliseconds()) {
+                self.add_payload(ready)?;
+                count = count.saturating_add(1);
+                continue;
+            }
+            let is_next = |block: &BeaconBlock| {
+                is_known(&block.parent_root) && self.node.payload_before(block).is_none()
+            };
+            let Some(ready) = self.pool.take_ready(&is_next, milliseconds()) else {
                 break;
             };
+            // One that goes back is tried again later, and the others go on.
             self.add(ready)?;
             count = count.saturating_add(1);
         }
@@ -629,14 +887,23 @@ impl<'a> Chain<'a> {
         Ok(())
     }
 
+    /// Adds a block, or refuses it. If the execution client has no answer, the block goes
+    /// back.
     fn add(&mut self, ready: Ready) -> Result<(), String> {
+        let added = self.node.try_to_add(&ready.block.signed);
+        if added == Ok(false) {
+            let later = milliseconds().saturating_add(RETRY_TIME);
+            self.pool.put_back(ready, later);
+            return Ok(());
+        }
         let Ready {
             block,
             from,
             columns,
+            ..
         } = ready;
         let Place { slot, root } = block.place;
-        let Err(reason) = self.node.add(&block.signed) else {
+        let Err(reason) = added else {
             let place = self.node.store.find(&root);
             let is_optimistic = place.is_some_and(|place| self.node.store.is_optimistic(place));
             self.publish(&beacon_api::Event::block(slot, &root, None, is_optimistic));
@@ -662,7 +929,80 @@ impl<'a> Chain<'a> {
         Ok(())
     }
 
+    /// Adds the payload of a block that is in the chain, or refuses it.
+    fn add_payload(&mut self, ready: ReadyPayload) -> Result<(), String> {
+        let (root, slot) = (ready.root, ready.slot);
+        let name = to_hex(&root);
+        let reason = match self.node.try_to_add_payload(&root, &ready.ssz) {
+            Ok(false) => {
+                let later = milliseconds().saturating_add(RETRY_TIME);
+                self.pool.put_payload_back(ready, later);
+                return Ok(());
+            }
+            Ok(true) => {
+                self.pool.forget_payload(&root);
+                self.desk.see_payload(slot, &root, milliseconds());
+                self.desk.see_blobs(slot, &root);
+                self.publish(&beacon_api::Event::execution_payload_available(slot, &root));
+                return self.node.save_payload(&root, ready.ssz, ready.columns);
+            }
+            Err(reason) => reason,
+        };
+        log(&format!("{slot} {name} has no valid payload: {reason}"));
+        if self.node.payloads.complaint.is_empty() {
+            self.pool.refuse_payload(ready, milliseconds());
+        } else {
+            // It is what the block promised, so there can't be another one.
+            self.pool.forget_payload(&root);
+        }
+        Ok(())
+    }
+
+    /// Looks for payloads that have to be here: those that waiting blocks build on, and that
+    /// of the head once it's late.
+    fn miss_payloads(&mut self, now: u64) {
+        let store = &self.node.store;
+        let mut missing = Vec::new();
+        let mut lost = Vec::new();
+        for (root, from, block) in self.pool.blocks() {
+            if let Some(before) = self.node.payload_before(block) {
+                let verdict = store
+                    .find(&before)
+                    .and_then(|place| store.payload_verdict(place));
+                match verdict {
+                    Some(PayloadVerdict::Invalid(_)) => lost.push((root, from)),
+                    _ => missing.push(before),
+                }
+            }
+        }
+        for (root, from) in lost {
+            self.pool.refuse(root, from, Flaw::Payload);
+        }
+        for root in missing {
+            self.expect(&root);
+            self.pool.need_payload(&root, now);
+        }
+        let Some(root) = self.node.payload_of_head() else {
+            return;
+        };
+        self.expect(&root);
+        let store = &self.node.store;
+        if let Some(entry) = store.find(&root).and_then(|place| store.entries.get(place)) {
+            if self.pool.has_columns(&root) {
+                self.desk.see_blobs(entry.slot, &root);
+            }
+            let s = &store.s;
+            let due = store
+                .genesis_time_ms
+                .saturating_add(entry.slot.saturating_mul(s.slot_duration_ms))
+                .saturating_add(store.moment_ms(s.payload_due_bps))
+                .saturating_add(LATE);
+            self.pool.ask_for_payload_from(&root, due);
+        }
+    }
+
     fn ask(&mut self, now: u64) {
+        self.miss_payloads(now);
         let newest = self.node.newest_slot();
         let final_slot = self.final_slot();
         let store = &self.node.store;

@@ -378,6 +378,8 @@ fn attributes() -> PayloadAttributes {
             amount: 4,
         }],
         parent_beacon_block_root: [7; 32],
+        slot_number: 0x99,
+        target_gas_limit: 60_000_000,
     }
 }
 
@@ -390,6 +392,8 @@ fn asking_for_payloads() {
         (Fork::Deneb, 3, 3, 5),
         (Fork::Electra, 3, 4, 5),
         (Fork::Fulu, 3, 5, 5),
+        (Fork::Gloas, 4, 6, 7),
+        (Fork::Heze, 4, 6, 7),
     ];
     for (fork, updated, get, count) in cases {
         let s = Spec::mainnet(fork);
@@ -412,17 +416,51 @@ fn asking_for_payloads() {
         if let Some(root) = members.get("parentBeaconBlockRoot") {
             assert_eq!(root.bytes(), Some(vec![7; 32]));
         }
+        if let Some(slot) = members.get("slotNumber") {
+            assert_eq!(slot.text(), Some("0x99"));
+            let limit = members.get("targetGasLimit").unwrap();
+            assert_eq!(limit.text(), Some("0x3938700"));
+        }
+        assert_eq!(parameters.len(), 2);
         let (method, parameters) = self::parameters(&get_payload(&s, &[8; 8], 1).unwrap());
         assert_eq!(method, format!("engine_getPayloadV{get}"));
         assert_eq!(parameters[0].text(), Some("0x0808080808080808"));
         assert!(exchange_capabilities(1).contains(&method));
     }
-    for fork in [Fork::Altair, Fork::Gloas] {
+    let s = Spec::mainnet(Fork::Altair);
+    assert!(get_payload(&s, &[8; 8], 1).is_none());
+    let zero = [0; 32];
+    assert!(forkchoice_updated_with(&s, &zero, &zero, &zero, &attributes(), 1).is_none());
+}
+
+#[test]
+fn columns_that_are_kept() {
+    let columns = custody_columns(&[0, 9, 127, 128, u64::MAX]);
+    let mut expected = [0; 16];
+    (expected[0], expected[1], expected[15]) = (1, 2, 0x80);
+    assert_eq!(columns, expected);
+    let forkchoice = Forkchoice {
+        head: [1; 32],
+        safe: [2; 32],
+        finalized: [3; 32],
+    };
+    let call = |fork: Fork, attributes: Option<&PayloadAttributes>| {
         let s = Spec::mainnet(fork);
-        assert!(get_payload(&s, &[8; 8], 1).is_none());
-        let zero = [0; 32];
-        assert!(forkchoice_updated_with(&s, &zero, &zero, &zero, &attributes(), 1).is_none());
-    }
+        let call = forkchoice_call(&s, &forkchoice, attributes, Some(&columns), 1);
+        parameters(&call.unwrap()).1
+    };
+    let parameters = call(Fork::Gloas, None);
+    assert_eq!(parameters.len(), 3);
+    assert!(parameters[1].is_null());
+    assert_eq!(
+        parameters[2].text(),
+        Some("0x01020000000000000000000000000080")
+    );
+    let parameters = call(Fork::Gloas, Some(&attributes()));
+    assert_eq!(parameters[1].members().len(), 7);
+    assert_eq!(parameters.len(), 3);
+    // Older versions have no such parameter.
+    assert_eq!(call(Fork::Fulu, None).len(), 2);
 }
 
 #[test]
@@ -491,6 +529,7 @@ fn built_payloads() {
         Fork::Deneb,
         Fork::Electra,
         Fork::Fulu,
+        Fork::Gloas,
     ] {
         let (s, text) = built_answer(fork, as_is);
         let built = read_built_payload(&s, text.as_bytes()).ok().unwrap();

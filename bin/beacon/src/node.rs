@@ -5,22 +5,33 @@
 
 use crate::clock::{milliseconds, pause};
 use crate::commands::{check_payload_hash, learn_keys, print};
-use crate::execution::{Engine, word};
-use crate::files::{parse_block, parse_state, read};
+use crate::execution::{Engine, Trouble, Watcher, word};
+use crate::files::{parse_block, parse_envelope, parse_state, read};
+use crate::queue::Queue;
 use crate::source::Source;
 use database::Database;
-use engine::{BuiltPayload, PayloadAttributes, PayloadId, PayloadStatus, Status};
+use engine::{BuiltPayload, PayloadAttributes, PayloadId, Status};
 use follow::{Block, Genesis, check_checkpoint, genesis_block, last_block};
-use fork_choice::{Execution, Store, Verdict};
+use fork_choice::{Execution, PayloadStatus, Store, Verdict};
 use json::to_hex;
+use payload_hash::block_hash;
 use std::io::{Write, stderr};
 use store::{Keep, Pointers, Record};
+use transition::Invalid;
 use types::network::PowBlock;
-use types::{BeaconState, Fork, NewPayloadRequest, Root, SignedBeaconBlock, Spec, Ssz, encode};
+use types::{
+    BeaconBlock, BeaconState, NewPayloadRequest, Root, SignedBeaconBlock, Spec, Ssz, encode,
+};
 
 /// The first wait after an error, and the longest one.
 const FIRST_WAIT_MS: u64 = 250;
 const LONGEST_WAIT_MS: u64 = 32_000;
+
+/// How often a block is tried again, or an execution client that is away.
+const RETRY_MS: u64 = 1000;
+
+/// How long the execution client may take for a payload, as the Engine API wants.
+const EXECUTION_MS: u64 = 8000;
 
 /// How many epochs pass before a newer state is saved to start from. A restart applies the
 /// blocks since then again, and a large network's state has hundreds of megabytes.
@@ -100,7 +111,7 @@ pub fn insist<T>(mut attempt: impl FnMut() -> Result<T, String>) -> T {
     }
 }
 
-fn verdict(status: &PayloadStatus) -> Verdict {
+fn verdict(status: &engine::PayloadStatus) -> Verdict {
     match status.status {
         Status::Valid => Verdict::Valid,
         Status::Syncing | Status::Accepted => Verdict::Unknown,
@@ -113,24 +124,107 @@ pub struct Payloads {
     engine: Option<Engine>,
     /// What it said about the last payload, if that isn't valid.
     pub complaint: String,
+    is_away: bool,
+    /// Whether nothing was said about the last payload.
+    pub lacks_answer: bool,
+    /// Why the last call failed, until one works.
+    trouble: String,
+    /// To the thread that looks for a client that is away, and from it. Without one, this
+    /// looks itself.
+    watcher: Option<(Queue<()>, Queue<()>)>,
+}
+
+impl Payloads {
+    pub fn new(engine: Option<Engine>) -> Payloads {
+        Payloads {
+            engine,
+            complaint: String::new(),
+            is_away: false,
+            lacks_answer: false,
+            trouble: String::new(),
+            watcher: None,
+        }
+    }
+
+    /// Why something was refused, also in the execution client's words.
+    fn explain(&self, invalid: &Invalid) -> String {
+        if self.complaint.is_empty() {
+            invalid.0.to_string()
+        } else {
+            format!("{} ({})", invalid.0, self.complaint)
+        }
+    }
+
+    pub fn is_away(&self) -> bool {
+        self.is_away
+    }
+
+    /// Notes that a call has failed, and gives the reason.
+    fn fail(&mut self, trouble: Trouble) -> String {
+        let is_away = matches!(trouble, Trouble::Away(_));
+        let reason = trouble.reason();
+        if self.trouble != reason {
+            self.trouble = reason.clone();
+            if is_away {
+                log(&format!("The execution client is away: {reason}"));
+            } else {
+                log(&format!("The execution client has no answer: {reason}"));
+            }
+        }
+        if is_away && !self.is_away {
+            self.is_away = true;
+            if let Some((lost, _)) = &self.watcher {
+                lost.put(());
+            }
+        }
+        reason
+    }
+
+    fn succeed(&mut self) {
+        if !self.trouble.is_empty() {
+            log("The execution client answers again");
+            self.trouble = String::new();
+        }
+    }
+
+    /// Whether the client was away, and is there again.
+    pub fn is_back(&mut self) -> bool {
+        if !self.is_away {
+            return false;
+        }
+        let is_there = match (&self.watcher, &mut self.engine) {
+            (Some((_, found)), _) => !found.take().is_empty(),
+            (None, Some(engine)) => engine.probe().is_ok(),
+            (None, None) => false,
+        };
+        self.is_away = !is_there;
+        is_there
+    }
 }
 
 impl Execution for Payloads {
-    /// While the execution client can't be reached, this waits for it.
-    fn new_payload(&mut self, s: &Spec, request: &NewPayloadRequest) -> Verdict {
+    /// If there is no answer, `lacks_answer` says so afterwards, too.
+    fn new_payload(&mut self, s: &Spec, request: &NewPayloadRequest) -> Option<Verdict> {
         self.complaint = String::new();
+        self.lacks_answer = false;
         let Some(engine) = &mut self.engine else {
-            return Verdict::Unknown;
+            return Some(Verdict::Unknown);
         };
-        match insist(|| engine.new_payload(s, request)) {
-            Some(status) => {
+        match engine.new_payload(s, request) {
+            Ok(Some(status)) => {
+                self.succeed();
                 let verdict = verdict(&status);
                 if verdict != Verdict::Valid {
                     self.complaint = word(&status);
                 }
-                verdict
+                Some(verdict)
             }
-            None => Verdict::Valid,
+            Ok(None) => Some(Verdict::Valid),
+            Err(trouble) => {
+                self.fail(trouble);
+                self.lacks_answer = true;
+                None
+            }
         }
     }
 
@@ -166,8 +260,11 @@ pub struct Node<'a> {
     pub anchor: store::Place,
     /// The last head that was printed.
     pub head: Root,
-    /// The slot in which the execution client was last told the head.
-    told: u64,
+    /// Whether the head's payload is a part of the chain. Before Gloas, it always is.
+    pub is_full: bool,
+    /// The slot in which the execution client was last told the head, and the hash that it
+    /// was told. `None` if it may not know any.
+    pub told: Option<(u64, Root)>,
     final_epoch: u64,
     /// The genesis block, if the chain started from it.
     pub first_block: Option<FirstBlock>,
@@ -184,14 +281,11 @@ pub fn open<'a>(
 ) -> Result<Node<'a>, String> {
     let engine = settings
         .engine
-        .map(|(url, jwt)| insist(|| Engine::connect(url, jwt)));
+        .map(|(url, jwt)| insist(|| Engine::connect(url, jwt, EXECUTION_MS)));
     if engine.is_none() {
         log("Without --execution-endpoint, nobody checks what transactions do");
     }
-    let payloads = Payloads {
-        engine,
-        complaint: String::new(),
-    };
+    let payloads = Payloads::new(engine);
     let restart = Database::open(settings.folder, genesis.validators_root)?;
     for name in &restart.broken {
         log(&format!("{} can't be read", name.path()));
@@ -248,7 +342,8 @@ pub fn open<'a>(
         payloads,
         anchor,
         head: NO_ROOT,
-        told: 0,
+        is_full: false,
+        told: None,
         final_epoch: 0,
         first_block,
         state_roots: vec![(anchor.root, state_root)],
@@ -291,7 +386,6 @@ fn genesis_anchor(
 ) -> Result<(BeaconState, SignedBeaconBlock, store::Place), String> {
     let bytes = read(path)?;
     let (s, state) = parse_state(settings.spec, &bytes, path)?;
-    refuse_gloas(&s)?;
     let block = genesis_block(&s, &state).map_err(|invalid| format!("{path}: {}", invalid.0))?;
     let anchor = store::Place {
         slot: 0,
@@ -314,7 +408,6 @@ fn first_anchor(
     let (s, state, bytes) = insist(|| source.state(settings.spec, settings.start));
     check_checkpoint(&s, &state, genesis.time, &genesis.validators_root)
         .map_err(|invalid| invalid.0.to_string())?;
-    refuse_gloas(&s)?;
     let root = last_block(&s, &state);
     let mut records = Vec::new();
     let block = if state.slot == 0 {
@@ -337,13 +430,6 @@ fn first_anchor(
     Ok((state, block, anchor))
 }
 
-fn refuse_gloas(s: &Spec) -> Result<(), String> {
-    if s.has(Fork::Gloas) {
-        return Err("following a chain past the fork Gloas isn't possible yet".to_string());
-    }
-    Ok(())
-}
-
 impl Node<'_> {
     pub fn spec_at(&self, slot: u64) -> Spec {
         let spec = self.settings.spec;
@@ -355,11 +441,47 @@ impl Node<'_> {
         self.store.on_tick(milliseconds());
     }
 
-    /// Checks a block and adds it. The error says why it can't be added.
+    pub fn is_engine_away(&self) -> bool {
+        self.payloads.is_away()
+    }
+
+    /// Whether the execution client was away, and is there again. Then `settle` has to tell
+    /// it the head.
+    pub fn finds_engine(&mut self) -> bool {
+        self.payloads.is_back()
+    }
+
+    /// Lets another thread look for the execution client whenever it's away. `None` if there
+    /// is no such client.
+    pub fn watcher(&mut self) -> Option<Watcher> {
+        let engine = self.payloads.engine.as_ref()?.twin();
+        let (lost, found) = (Queue::new(), Queue::new());
+        let watcher = Watcher::new(engine, lost.other_end(), found.other_end());
+        if self.payloads.is_away {
+            lost.put(());
+        }
+        self.payloads.watcher = Some((lost, found));
+        Some(watcher)
+    }
+
+    /// Checks a block and adds it, and waits for the execution client's answer. The error
+    /// says why the block can't be added.
     pub fn add(&mut self, signed: &SignedBeaconBlock) -> Result<(), String> {
+        while !self.try_to_add(signed)? {
+            pause(RETRY_MS);
+            self.finds_engine();
+        }
+        Ok(())
+    }
+
+    /// Checks a block and adds it. Gives whether it is added. If not, the execution client
+    /// has no answer, and the block can be added later.
+    pub fn try_to_add(&mut self, signed: &SignedBeaconBlock) -> Result<bool, String> {
+        if self.is_engine_away() {
+            return Ok(false);
+        }
         let slot = signed.message.slot;
         let s = self.spec_at(slot);
-        refuse_gloas(&s)?;
         // The other node's clock can be a bit ahead.
         for _ in 0..100 {
             self.tick();
@@ -369,25 +491,120 @@ impl Node<'_> {
             pause(100);
         }
         check_payload_hash(&s, signed)?;
-        self.store
-            .on_block(signed, true, &mut self.payloads)
-            .map_err(|invalid| {
-                let complaint = &self.payloads.complaint;
-                if complaint.is_empty() {
-                    invalid.0.to_string()
-                } else {
-                    format!("{} ({complaint})", invalid.0)
-                }
-            })?;
+        self.payloads.lacks_answer = false;
+        if let Err(invalid) = self.store.on_block(signed, true, &mut self.payloads) {
+            if self.payloads.lacks_answer {
+                return Ok(false);
+            }
+            return Err(self.payloads.explain(&invalid));
+        }
         self.store.take_votes(&signed.message);
         let root = signed.message.root(&s);
         self.state_roots.push((root, signed.message.state_root));
+        Ok(true)
+    }
+
+    /// The block whose payload has to be here before another block can be added, if it isn't
+    /// yet.
+    pub fn payload_before(&self, block: &BeaconBlock) -> Option<Root> {
+        let parent = self.store.find(&block.parent_root)?;
+        let bid = &block.body.signed_execution_payload_bid.message;
+        let status = self.store.status_of_parent(parent, &bid.parent_block_hash);
+        let is_missing = status == PayloadStatus::Full && !self.store.has_payload(parent);
+        is_missing.then_some(block.parent_root)
+    }
+
+    /// The head, if its payload hasn't come yet.
+    pub fn payload_of_head(&self) -> Option<Root> {
+        let place = self.store.find(&self.head)?;
+        let entry = self.store.entries.get(place)?;
+        let is_missing = entry.has_late_payload() && self.store.payload_verdict(place).is_none();
+        is_missing.then_some(self.head)
+    }
+
+    /// Checks the payload of a block that is known, adds it and saves it. Waits for the
+    /// execution client's answer. The error says why it can't be added.
+    pub fn add_payload(&mut self, block: &Root, ssz: Vec<u8>) -> Result<(), String> {
+        self.wait_for_payload(block, &ssz)?;
+        self.save_payload(block, ssz, Vec::new())
+    }
+
+    /// Saves a payload that was added, with its columns.
+    pub fn save_payload(
+        &mut self,
+        block: &Root,
+        ssz: Vec<u8>,
+        columns: Vec<(u64, Vec<u8>)>,
+    ) -> Result<(), String> {
+        let entry = self.store.find(block);
+        let Some(entry) = entry.and_then(|place| self.store.entries.get(place)) else {
+            return Ok(());
+        };
+        let slot = entry.slot;
+        let mut records = Vec::new();
+        for (column, ssz) in columns {
+            records.push(Record::column(slot, *block, column, ssz));
+        }
+        records.push(Record::envelope(slot, *block, ssz));
+        self.database.save(&records)
+    }
+
+    /// Adds a payload that isn't saved, and waits for the execution client's answer.
+    fn wait_for_payload(&mut self, block: &Root, ssz: &[u8]) -> Result<(), String> {
+        while !self.try_to_add_payload(block, ssz)? {
+            pause(RETRY_MS);
+            self.finds_engine();
+        }
+        Ok(())
+    }
+
+    /// Checks the payload of a block that is known, and adds it. Gives whether it is added.
+    /// If not, the execution client has no answer, and the payload can be added later.
+    pub fn try_to_add_payload(&mut self, block: &Root, ssz: &[u8]) -> Result<bool, String> {
+        self.payloads.complaint = String::new();
+        if self.is_engine_away() {
+            return Ok(false);
+        }
+        let entry = self.store.find(block);
+        let Some(entry) = entry.and_then(|place| self.store.entries.get(place)) else {
+            return Err("its block isn't known".to_string());
+        };
+        let parent = entry.parent_root;
+        let s = self.settings.spec.at(entry.fork);
+        let signed = parse_envelope(&s, ssz, "the payload")?;
+        let message = &signed.message;
+        if message.beacon_block_root != *block {
+            return Err("it is of another block".to_string());
+        }
+        let (payload, requests) = (&message.payload, &message.execution_requests);
+        if block_hash(&s, payload, &parent, requests) != payload.block_hash {
+            return Err("it doesn't have the hash that it says".to_string());
+        }
+        self.payloads.lacks_answer = false;
+        let store = &mut self.store;
+        match store.on_execution_payload_envelope(&signed, true, &mut self.payloads) {
+            Ok(()) => Ok(true),
+            Err(_) if self.payloads.lacks_answer => Ok(false),
+            Err(invalid) => Err(self.payloads.explain(&invalid)),
+        }
+    }
+
+    /// Adds the payload of a block that was saved before a restart, if there is one.
+    fn add_payload_again(&mut self, block: &Root) -> Result<(), String> {
+        if let Some(ssz) = self.database.envelope(block)?
+            && let Err(reason) = self.wait_for_payload(block, &ssz)
+        {
+            let root = to_hex(block);
+            log(&format!("The payload of {root} is left out: {reason}"));
+        }
         Ok(())
     }
 
     /// Adds the blocks that were saved before a restart.
     fn add_again(&mut self, places: &[store::Place]) -> Result<(), String> {
         let mut added = 0u64;
+        let first = self.anchor.root;
+        self.add_payload_again(&first)?;
         for place in places {
             if self.store.find(&place.root).is_some() {
                 continue;
@@ -398,7 +615,10 @@ impl Node<'_> {
             let (_, signed) = parse_block(self.settings.spec, &ssz, "a saved block")?;
             // Some are of forks that lost, whose parents can be gone.
             match self.add(&signed) {
-                Ok(()) => added = added.saturating_add(1),
+                Ok(()) => {
+                    added = added.saturating_add(1);
+                    self.add_payload_again(&place.root)?;
+                }
                 Err(reason) => {
                     let root = to_hex(&place.root);
                     log(&format!("{} {root} is left out: {reason}", place.slot));
@@ -474,21 +694,22 @@ impl Node<'_> {
 
     /// The place of the head. If the execution client says that its payload is wrong, then
     /// there is another head.
-    fn find_head(&mut self) -> Result<usize, String> {
+    fn find_head(&mut self) -> Result<fork_choice::Node, String> {
         for _ in 0..self.store.entries.len() {
             let head = self.store.head().map_err(|invalid| invalid.0.to_string())?;
-            let place = head.place;
-            if self.tell(place)? {
-                return Ok(place);
+            if self.tell(head)? {
+                return Ok(head);
             }
         }
         Err("no block has a valid payload".to_string())
     }
 
-    /// The hash of a block's payload, or zeros if the block isn't there any more.
+    /// The hash of the last payload that is surely in a block's chain, or zeros if the block
+    /// isn't there any more. From Gloas on, the block's own payload may be left out.
     fn payload_of(&self, root: &Root) -> Root {
         let place = self.store.find(root);
         match place.and_then(|place| self.store.entries.get(place)) {
+            Some(entry) if entry.has_late_payload() => entry.parent_hash,
             Some(entry) => entry.block_hash,
             None => NO_ROOT,
         }
@@ -507,27 +728,42 @@ impl Node<'_> {
         let Some(engine) = &mut self.payloads.engine else {
             return Err("there is no execution client".to_string());
         };
-        let answer = engine.order_payload(s, &[*parent, safe, finalized], attributes)?;
-        Ok(answer.payload_id)
-    }
-
-    pub fn fetch_payload(&mut self, s: &Spec, id: &PayloadId) -> Result<BuiltPayload, String> {
-        match &mut self.payloads.engine {
-            Some(engine) => engine.fetch_payload(s, id),
-            None => Err("there is no execution client".to_string()),
+        match engine.order_payload(s, &[*parent, safe, finalized], attributes) {
+            Ok(answer) => Ok(answer.payload_id),
+            Err(trouble) => Err(self.payloads.fail(trouble)),
         }
     }
 
+    pub fn fetch_payload(&mut self, s: &Spec, id: &PayloadId) -> Result<BuiltPayload, String> {
+        let Some(engine) = &mut self.payloads.engine else {
+            return Err("there is no execution client".to_string());
+        };
+        engine
+            .fetch_payload(s, id)
+            .map_err(|trouble| self.payloads.fail(trouble))
+    }
+
     /// Tells the execution client the head, if that is new or a slot has passed. Gives
-    /// whether it can be the head.
-    fn tell(&mut self, place: usize) -> Result<bool, String> {
+    /// whether it can be the head. While the execution client is away, its last word counts.
+    fn tell(&mut self, head: fork_choice::Node) -> Result<bool, String> {
         let entry = self
             .store
-            .entry(place)
+            .entry(head.place)
             .map_err(|invalid| invalid.0.to_string())?;
-        let (root, hash, slot) = (entry.root, entry.block_hash, entry.slot);
+        let (root, slot) = (entry.root, entry.slot);
+        // The block whose payload the execution client hears of.
+        let (hash, place) = if head.status == PayloadStatus::Empty {
+            let place = self.store.last_payload_before(head.place);
+            (entry.parent_hash, place)
+        } else {
+            (entry.block_hash, Some(head.place))
+        };
         let now = self.store.current_slot();
-        if hash == NO_ROOT || root == self.head && now == self.told {
+        if hash == NO_ROOT || self.told == Some((now, hash)) {
+            return Ok(true);
+        }
+        if self.is_engine_away() {
+            self.told = None;
             return Ok(true);
         }
         let safe = self.payload_of(&self.store.justified.root);
@@ -536,9 +772,29 @@ impl Node<'_> {
         let Some(engine) = &mut self.payloads.engine else {
             return Ok(true);
         };
-        let status = insist(|| engine.forkchoice(&s, &hash, &safe, &finalized));
-        self.told = now;
+        let status = match engine.forkchoice(&s, &hash, &safe, &finalized) {
+            Ok(status) => status,
+            Err(trouble) => {
+                self.payloads.fail(trouble);
+                self.told = if self.is_engine_away() {
+                    None
+                } else {
+                    Some((now, hash))
+                };
+                return Ok(true);
+            }
+        };
+        self.payloads.succeed();
+        self.told = Some((now, hash));
         let verdict = verdict(&status);
+        let Some(place) = place else {
+            // It is of a payload from before the first block here.
+            if let Verdict::Invalid(_) = verdict {
+                let word = word(&status);
+                return Err(format!("the chain begins on a payload that is {word}"));
+            }
+            return Ok(true);
+        };
         self.store.on_verdict(place, verdict);
         if let Verdict::Invalid(_) = verdict {
             log(&format!(
@@ -556,7 +812,9 @@ impl Node<'_> {
 
     /// Looks for the head, tells the execution client, and saves all that a restart needs.
     pub fn settle(&mut self) -> Result<(), String> {
-        let place = self.find_head()?;
+        let node = self.find_head()?;
+        let place = node.place;
+        let is_full = node.status != PayloadStatus::Empty;
         let entry = self
             .store
             .entry(place)
@@ -565,10 +823,12 @@ impl Node<'_> {
             slot: entry.slot,
             root: entry.root,
         };
-        if head.root == self.head && self.store.finalized.epoch == self.final_epoch {
+        let is_same = head.root == self.head && is_full == self.is_full;
+        if is_same && self.store.finalized.epoch == self.final_epoch {
             return Ok(());
         }
         self.head = head.root;
+        self.is_full = is_full;
         let is_new = self.store.finalized.epoch > self.final_epoch;
         if is_new {
             self.move_anchor()?;
@@ -588,6 +848,8 @@ impl Node<'_> {
             },
         })?;
         let payload = match self.payloads.engine {
+            _ if !is_full && self.store.has_payload(place) => "payload left out",
+            _ if !is_full => "payload not here",
             Some(_) if self.store.is_optimistic(place) => "payload not checked yet",
             Some(_) => "payload valid",
             None => "payload not checked",

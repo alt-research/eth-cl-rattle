@@ -172,6 +172,10 @@ impl Proposer {
         let mut state = self.known[place].state.clone();
         let s = self.known[place].s.clone();
         let s = advance(&s, &mut state, &mut self.shared, slot)?;
+        if s.has(Fork::Gloas) {
+            // This program follows no payloads that come apart from their blocks.
+            return Err("this only works until Fulu".to_string());
+        }
         let proposer = Step::new(&s, &mut state, &mut self.shared).proposer();
         let proposer = proposer.map_err(|e| e.0.to_string())?;
         Ok(self.key(proposer).cloned().map(|key| (s, state, key)))
@@ -191,7 +195,7 @@ impl Proposer {
                 return Ok(None);
             };
             let step = Step::new(&s, &mut state, &mut self.shared);
-            let attributes = payload_attributes(&step, &[0xec; 20]);
+            let attributes = payload_attributes(&step, &[0xec; 20], 0);
             let attributes = attributes.map_err(|e| e.0.to_string())?;
             let place = self.find(head).ok_or("the head is missing")?;
             let (parent, finalized) = self.hashes(place);
@@ -271,6 +275,7 @@ impl Proposer {
             graffiti,
             eth1_data: None,
             deposits: Vec::new(),
+            parent_requests: None,
         };
         let begin = Instant::now();
         let made = make_block(&s, &state, &mut self.shared, &wish, contents, Some(&built));

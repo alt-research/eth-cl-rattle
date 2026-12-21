@@ -1,18 +1,18 @@
 // The endpoints for validators, with a node that makes its answers up.
 
-use super::{Small, exchange, get, get_as, small, split};
+use super::{Small, exchange, get, get_as, payloads, small, split};
 use crate::contents::{BlockContents, SignedBlockContents};
 use crate::*;
 use json::Json;
 use types::network::*;
 use types::{
-    Address, Attestation, AttestationData, BeaconBlock, Bits, Capacity, FAR_FUTURE, Fork, Pubkey,
-    Root, Seq, Shape, Signature, SignedBeaconBlock, SignedVoluntaryExit, Spec, Ssz, Validator,
-    encode,
+    Address, Attestation, AttestationData, BeaconBlock, Bits, Capacity, ExecutionPayloadEnvelope,
+    FAR_FUTURE, Fork, PayloadAttestation, PayloadAttestationData, Pubkey, Root, Seq, Shape,
+    Signature, SignedBeaconBlock, SignedVoluntaryExit, Spec, Ssz, Validator, encode,
 };
 
-const SSZ: &str = "application/octet-stream";
-const JSON: &str = "application/json";
+pub const SSZ: &str = "application/octet-stream";
+pub const JSON: &str = "application/json";
 
 /// What the made up node was asked, and what it shall say.
 #[derive(Default)]
@@ -26,10 +26,13 @@ pub struct Serving {
     pub asked: Vec<String>,
     pub handed: Vec<Handed>,
     pub blocks: Vec<SignedContents>,
+    pub envelopes: Vec<SignedEnvelope>,
+    /// There is a block in the slot that the payload committee asks for.
+    pub has_block: bool,
 }
 
 impl Small {
-    fn hears(&mut self, asked: String) -> Result<(), Refusal> {
+    pub fn hears(&mut self, asked: String) -> Result<(), Refusal> {
         self.serving.asked.push(asked);
         match &self.serving.refusal {
             Some(refusal) if self.serving.only.is_empty() => Err(refusal.clone()),
@@ -130,7 +133,59 @@ impl Validating for Small {
             proofs: signed.proofs,
             blobs: signed.blobs,
             payload_value,
+            envelope: self
+                .spec
+                .has(Fork::Gloas)
+                .then(|| payloads::envelope(&self.spec).message),
         })
+    }
+
+    fn payload_duties(
+        &mut self,
+        epoch: u64,
+        indices: &[u64],
+    ) -> Result<Duties<PayloadDuty>, Refusal> {
+        self.hears(format!("payloads {epoch} {indices:?}"))?;
+        Ok(self.duties(vec![PayloadDuty {
+            pubkey: [0xa; 48],
+            validator_index: 6,
+            slot: 7,
+        }]))
+    }
+
+    fn payload_data(&mut self, slot: u64) -> Result<Option<PayloadAttestationData>, Refusal> {
+        self.hears(format!("payload data {slot}"))?;
+        Ok(self.serving.has_block.then(|| payloads::data(slot)))
+    }
+
+    fn payload_votes(&mut self, slot: Option<u64>) -> Result<Vec<PayloadAttestation>, Refusal> {
+        self.hears(format!("payload votes {slot:?}"))?;
+        Ok(vec![payloads::attestation(&self.spec); 2])
+    }
+
+    fn preferences(
+        &mut self,
+        slot: Option<u64>,
+        dependent_root: Option<&Root>,
+    ) -> Result<Vec<SignedProposerPreferences>, Refusal> {
+        let dependent = dependent_root.map(|root| root[0]);
+        self.hears(format!("preferences {slot:?} {dependent:?}"))?;
+        Ok(vec![payloads::preferences()])
+    }
+
+    fn new_envelope(
+        &mut self,
+        slot: u64,
+        block_root: &Root,
+    ) -> Result<ExecutionPayloadEnvelope, Refusal> {
+        self.hears(format!("envelope {slot} {}", block_root[0]))?;
+        Ok(payloads::envelope(&self.spec).message)
+    }
+
+    fn take_envelope(&mut self, envelope: SignedEnvelope) -> Result<bool, Refusal> {
+        self.hears("envelope".to_string())?;
+        self.serving.envelopes.push(envelope);
+        Ok(!self.serving.is_useless)
     }
 
     fn take_block(&mut self, contents: SignedContents) -> Result<bool, Refusal> {
@@ -170,7 +225,7 @@ impl Validating for Small {
 }
 
 /// Bits of which some are set.
-fn bits<C: Capacity>(s: &Spec, length: usize) -> Bits<C> {
+pub fn bits<C: Capacity>(s: &Spec, length: usize) -> Bits<C> {
     let length = match C::shape(s) {
         Shape::Vector(length) => length as usize,
         _ => length,
@@ -198,7 +253,7 @@ fn data() -> AttestationData {
     }
 }
 
-fn attestation(s: &Spec) -> Attestation {
+pub fn attestation(s: &Spec) -> Attestation {
     Attestation {
         aggregation_bits: bits(s, 13),
         data: data(),
@@ -253,7 +308,7 @@ fn contribution(s: &Spec) -> SignedContributionAndProof {
     }
 }
 
-fn exit() -> SignedVoluntaryExit {
+pub fn exit() -> SignedVoluntaryExit {
     SignedVoluntaryExit {
         message: types::VoluntaryExit {
             epoch: 1,
@@ -264,7 +319,7 @@ fn exit() -> SignedVoluntaryExit {
 }
 
 /// A block with something in each of its lists, as far as its fork has them.
-fn signed_block(s: &Spec) -> SignedBeaconBlock {
+pub fn signed_block(s: &Spec) -> SignedBeaconBlock {
     let mut signed = SignedBeaconBlock::zero(s);
     signed.signature = [0xb; 96];
     let block = &mut signed.message;
@@ -305,7 +360,7 @@ fn has_blobs(s: &Spec) -> bool {
     s.has(Fork::Deneb) && !s.has(Fork::Gloas)
 }
 
-fn signed_contents(s: &Spec) -> SignedContents {
+pub fn signed_contents(s: &Spec) -> SignedContents {
     let mut contents = SignedContents {
         fork: s.fork,
         signed: signed_block(s),
@@ -357,7 +412,7 @@ fn contents_as_json(s: &Spec, contents: &SignedContents) -> Vec<u8> {
 }
 
 /// A request with a body. `fields` are more lines for the head.
-fn posted(path: &str, fields: &str, body: &[u8]) -> Vec<u8> {
+pub fn posted(path: &str, fields: &str, body: &[u8]) -> Vec<u8> {
     let length = body.len();
     let head =
         format!("POST {path} HTTP/1.1\r\nHost: a\r\n{fields}Content-Length: {length}\r\n\r\n");
@@ -366,42 +421,42 @@ fn posted(path: &str, fields: &str, body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn post_as(node: &mut Small, path: &str, fields: &str, body: &[u8]) -> (u16, String) {
+pub fn post_as(node: &mut Small, path: &str, fields: &str, body: &[u8]) -> (u16, String) {
     let (status, _, body) = split(&exchange(node, &posted(path, fields, body)).0);
     (status, String::from_utf8(body).unwrap())
 }
 
-fn post(node: &mut Small, path: &str, body: &str) -> (u16, String) {
+pub fn post(node: &mut Small, path: &str, body: &str) -> (u16, String) {
     let fields = "Content-Type: application/json; charset=utf-8\r\n";
     post_as(node, path, fields, body.as_bytes())
 }
 
 /// With the header that names the fork.
-fn post_versioned(node: &mut Small, path: &str, form: &str, body: &[u8]) -> (u16, String) {
+pub fn post_versioned(node: &mut Small, path: &str, form: &str, body: &[u8]) -> (u16, String) {
     let fork = node.spec.fork.name();
     let fields = format!("Content-Type: {form}\r\nEth-Consensus-Version: {fork}\r\n");
     post_as(node, path, &fields, body)
 }
 
-fn error(status: u16, message: &str) -> (u16, String) {
+pub fn error(status: u16, message: &str) -> (u16, String) {
     let body = format!(r#"{{"code":{status},"message":"{message}"}}"#);
     (status, body)
 }
 
-fn empty(status: u16) -> (u16, String) {
+pub fn empty(status: u16) -> (u16, String) {
     (status, String::new())
 }
 
 /// Stands for a list without a limit.
 #[derive(Clone, Copy, PartialEq)]
-struct Any;
+pub struct Any;
 
-fn list<T: ToJson>(s: &Spec, items: Vec<T>) -> String {
+pub fn list<T: ToJson>(s: &Spec, items: Vec<T>) -> String {
     String::from_utf8(to_json(s, &Seq::<_, Any>::new(items))).unwrap()
 }
 
 /// Reads what was written, and compares both the value and the text.
-fn round_trip<T: ToJson + FromJson + Ssz>(s: &Spec, value: &T) {
+pub fn round_trip<T: ToJson + FromJson + Ssz>(s: &Spec, value: &T) {
     let text = to_json(s, value);
     let back = T::from_json(s, &json::parse(&text).unwrap()).unwrap();
     assert!(to_json(s, &back) == text);
@@ -695,6 +750,12 @@ fn new_blocks() {
     let randao = format!("0x{}", "0f".repeat(96));
     for fork in types::FORKS {
         let mut node = small(fork);
+        if fork >= Fork::Gloas {
+            let path = format!("/eth/v3/validator/blocks/9?randao_reveal={randao}");
+            let message = "blocks since Gloas are made with version 4";
+            assert_eq!(get(&mut node, &path), error(400, message));
+            continue;
+        }
         let s = node.spec.clone();
         let contents = signed_contents(&s);
         let block = contents.signed.message.clone();
@@ -1076,7 +1137,7 @@ fn roots_and_forks() {
 }
 
 /// A state in epoch 1 with one validator of each kind, and many more.
-fn crowded() -> Small {
+pub fn crowded() -> Small {
     let mut node = small(Fork::Fulu);
     let far = FAR_FUTURE;
     // Eligible, active, out and withdrawable, slashed, and with a balance.

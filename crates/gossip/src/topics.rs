@@ -11,6 +11,14 @@ pub enum Topic {
     AttesterSlashing,
     CredentialsChange,
     Contribution,
+    /// From Gloas on, a payload in its envelope, apart from its block.
+    Payload,
+    /// Whether a member of the payload committee saw the payload in time.
+    PayloadVote,
+    /// What a builder pays for having its payload in a block.
+    Bid,
+    /// What a proposer wants from builders.
+    Preferences,
     /// The columns of one subnet.
     Column(u64),
     /// The single votes of one subnet.
@@ -20,7 +28,7 @@ pub enum Topic {
 }
 
 /// All topics that have no subnets.
-const SINGLE: [Topic; 7] = [
+const SINGLE: [Topic; 11] = [
     Topic::Block,
     Topic::Aggregate,
     Topic::Exit,
@@ -28,6 +36,10 @@ const SINGLE: [Topic; 7] = [
     Topic::AttesterSlashing,
     Topic::CredentialsChange,
     Topic::Contribution,
+    Topic::Payload,
+    Topic::PayloadVote,
+    Topic::Bid,
+    Topic::Preferences,
 ];
 
 const COLUMN: &str = "data_column_sidecar_";
@@ -45,6 +57,10 @@ impl Topic {
             Topic::AttesterSlashing => "attester_slashing",
             Topic::CredentialsChange => "bls_to_execution_change",
             Topic::Contribution => "sync_committee_contribution_and_proof",
+            Topic::Payload => "execution_payload",
+            Topic::PayloadVote => "payload_attestation_message",
+            Topic::Bid => "execution_payload_bid",
+            Topic::Preferences => "proposer_preferences",
             Topic::Column(_) => COLUMN,
             Topic::Vote(_) => VOTE,
             Topic::SyncMessage(_) => SYNC_MESSAGE,

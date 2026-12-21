@@ -8,7 +8,7 @@ from Rattle.fork_choice.crate.given use
     payloads-impl-Store-count_payload_vote-given, payloads-impl-Store-count_payload_votes-given,
     payloads-impl-Store-should_boost-given, proposer-impl-Store-is_equivocation-given,
     prune-impl-Store-prune-given, store-impl-Store-checkpoint_state-given,
-    tree-impl-Store-attestation_scores-given
+    tree-impl-Store-count_all-given, tree-impl-Store-with_descendants-given
 from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
 
 abbrev pub head-impl-Store-leaves {𝓁} : head-impl-Store-leaves-given {𝓁, _}
@@ -88,10 +88,14 @@ payloads-impl-Store-count_payload_votes generics = record {
   loop-i-measure = λ now. length now.votes - now.i;
 }
 
-abbrev pub tree-impl-Store-attestation_scores {𝓁} : tree-impl-Store-attestation_scores-given {𝓁, _}
-tree-impl-Store-attestation_scores = record {
+abbrev pub tree-impl-Store-count_all {𝓁} : tree-impl-Store-count_all-given {𝓁, _}
+tree-impl-Store-count_all = record {
   loop-validator = λ now. ⊤;
   loop-validator-measure = λ now. length now.balances - now.validator;
+}
+
+abbrev pub tree-impl-Store-with_descendants {𝓁} : tree-impl-Store-with_descendants-given {𝓁, _}
+tree-impl-Store-with_descendants = record {
   loop-place = λ now. ⊤;
   loop-place-measure = λ now. now.place;
 }

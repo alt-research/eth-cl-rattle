@@ -1,7 +1,7 @@
 // What a node knows about the chain.
 
 use crate::execution::Payload;
-use crate::tree::PayloadStatus;
+use crate::tree::{PayloadStatus, Scores};
 use table::Table;
 use transition::math::{divide, remainder};
 use transition::{Invalid, Outcome, Shared, Step, ensure};
@@ -99,6 +99,9 @@ pub struct Store {
     pub(crate) checkpoint_states: Vec<CheckpointState>,
     pub(crate) balances: Option<Balances>,
     pub(crate) messages: Vec<Option<Message>>,
+    /// What votes for each node itself, with the balances above. It changes with each vote,
+    /// since counting all of them takes long. `None` if they have to be counted again.
+    pub(crate) tally: Option<Scores>,
 }
 
 impl Store {
@@ -147,6 +150,7 @@ impl Store {
             checkpoint_states: Vec::new(),
             balances: None,
             messages: Vec::new(),
+            tally: None,
             s,
         };
         let mut entry = store.new_entry(checkpoint.root, block, state, None);
@@ -226,6 +230,9 @@ impl Store {
         let place = self.entries.len();
         self.places.insert(entry.root, place);
         self.entries.push(entry);
+        if let Some(tally) = &mut self.tally {
+            tally.push([0; 3]);
+        }
         place
     }
 

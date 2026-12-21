@@ -4,6 +4,8 @@
 use crate::math::*;
 use crate::shuffle::Shuffle;
 
+mod rewards;
+
 #[test]
 fn square_roots() {
     for (n, root) in [

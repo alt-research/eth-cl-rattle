@@ -173,6 +173,15 @@ impl<'a> Step<'a> {
         Ok(())
     }
 
+    /// What the proposer gets for the slashing of a validator with some effective balance.
+    pub(crate) fn whistleblower_reward(&self, balance: u64) -> u64 {
+        if self.s.has(Fork::Electra) {
+            divide(balance, self.s.whistleblower_reward_quotient_electra)
+        } else {
+            divide(balance, self.s.whistleblower_reward_quotient)
+        }
+    }
+
     /// Punishes a validator, and rewards the proposer for it.
     pub(crate) fn slash(&mut self, place: usize) -> Outcome {
         let epoch = self.current_epoch();
@@ -185,6 +194,7 @@ impl<'a> Step<'a> {
         let entry = remainder(epoch, vector) as usize;
         let slashed = add(*self.state.slashings.at(entry)?, balance)?;
         self.state.slashings.set(entry, slashed)?;
+        let reward = self.whistleblower_reward(balance);
         let s = &self.s;
         let quotient = if s.has(Fork::Electra) {
             s.min_slashing_penalty_quotient_electra
@@ -194,11 +204,6 @@ impl<'a> Step<'a> {
             s.min_slashing_penalty_quotient_altair
         } else {
             s.min_slashing_penalty_quotient
-        };
-        let reward = if s.has(Fork::Electra) {
-            divide(balance, s.whistleblower_reward_quotient_electra)
-        } else {
-            divide(balance, s.whistleblower_reward_quotient)
         };
         self.decrease_balance(place, divide(balance, quotient))?;
         // The proposer is the whistleblower, too. Both parts are added in turn,

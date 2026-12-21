@@ -2,7 +2,7 @@
 
 use std::fs;
 use transition::check_state;
-use types::{BeaconState, SignedBeaconBlock, Spec, Ssz};
+use types::{BeaconState, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz};
 
 /// The most bytes that a compressed file may have once it's unpacked.
 const LIMIT: usize = 1 << 31;
@@ -56,6 +56,16 @@ pub fn parse_block(
     name: &str,
 ) -> Result<(Spec, SignedBeaconBlock), String> {
     parse_at(spec, bytes, 4 + 96, name)
+}
+
+/// The signed envelope of a payload, whose slot is that of its block.
+pub fn parse_envelope(
+    s: &Spec,
+    bytes: &[u8],
+    name: &str,
+) -> Result<SignedExecutionPayloadEnvelope, String> {
+    SignedExecutionPayloadEnvelope::read(s, bytes)
+        .map_err(|fault| format!("{name} isn't of {}: {}", s.fork.name(), fault.name()))
 }
 
 pub fn read_state(spec: &Spec, path: &str) -> Result<(Spec, BeaconState), String> {

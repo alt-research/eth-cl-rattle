@@ -1,6 +1,8 @@
 // Calls to an execution client through the Engine API.
 
+use crate::clock::{milliseconds, pause};
 use crate::connection::Connection;
+use crate::queue::Queue;
 use engine::{BuiltPayload, ForkchoiceAnswer, PayloadAttributes, PayloadId, PayloadStatus, Status};
 use http::{Address, post};
 use types::{NewPayloadRequest, Root, Spec};
@@ -11,8 +13,33 @@ const PORT: u16 = 8551;
 /// The longest answer that is read, which leaves room for a payload with its blobs.
 const MOST_BODY: usize = 256 << 20;
 
+/// How long the client may take to say which methods it has, as the Engine API wants.
+const SHORT_MS: u64 = 1000;
+
+/// The same for a payload that it has already built. The Engine API has one second, which
+/// is little for a full one.
+const FETCH_MS: u64 = 2000;
+
+/// Why a call failed.
+pub enum Trouble {
+    /// The client can't be reached, or doesn't answer.
+    Away(String),
+    /// It is there, but has no answer to this call.
+    Call(String),
+}
+
+impl Trouble {
+    pub fn reason(self) -> String {
+        match self {
+            Trouble::Away(reason) | Trouble::Call(reason) => reason,
+        }
+    }
+}
+
 pub struct Engine {
     connection: Connection,
+    /// How long the client may take to execute a payload, in milliseconds.
+    wait_ms: u64,
     secret: [u8; 32],
     next_id: u64,
 }
@@ -20,7 +47,7 @@ pub struct Engine {
 impl Engine {
     /// Reads the secret, as 64 hexadecimal digits, and asks the client which
     /// methods it has, which also checks the secret.
-    pub fn connect(url: &str, secret_path: &str) -> Result<Engine, String> {
+    pub fn connect(url: &str, secret_path: &str, wait_ms: u64) -> Result<Engine, String> {
         let address =
             Address::parse(url, PORT).ok_or_else(|| format!("{url} isn't http://HOST:PORT"))?;
         let text = crate::files::read(secret_path)?;
@@ -30,15 +57,34 @@ impl Engine {
             .map_err(|_| format!("{secret_path} doesn't have 32 bytes in hexadecimal"))?;
         let mut engine = Engine {
             connection: Connection::new(address, MOST_BODY),
+            wait_ms,
             secret,
             next_id: 1,
         };
-        let answer = engine.call(&engine::exchange_capabilities(0))?;
+        engine.probe().map_err(Trouble::reason)?;
+        Ok(engine)
+    }
+
+    /// Another connection to the same client.
+    pub fn twin(&self) -> Engine {
+        Engine {
+            connection: Connection::new(self.connection.address.clone(), MOST_BODY),
+            wait_ms: self.wait_ms,
+            secret: self.secret,
+            next_id: 1,
+        }
+    }
+
+    /// Whether the client is there, and has the methods that this node needs.
+    pub fn probe(&mut self) -> Result<(), Trouble> {
+        let answer = self.call(&engine::exchange_capabilities(0), SHORT_MS)?;
         let answer = String::from_utf8_lossy(&answer).into_owned();
         if !answer.contains("engine_newPayload") {
-            return Err(format!("{url} has no engine_newPayload: {answer}"));
+            let host = &self.connection.address.host;
+            let reason = format!("{host} has no engine_newPayload: {answer}");
+            return Err(Trouble::Away(reason));
         }
-        Ok(engine)
+        Ok(())
     }
 
     fn id(&mut self) -> u64 {
@@ -47,15 +93,19 @@ impl Engine {
     }
 
     /// Sends a call and gives the body of the answer.
-    fn call(&mut self, body: &str) -> Result<Vec<u8>, String> {
+    fn call(&mut self, body: &str, wait_ms: u64) -> Result<Vec<u8>, Trouble> {
         let now = crate::clock::seconds();
         let address = &self.connection.address;
         let request = post(address, &engine::token(&self.secret, now), body);
-        let (status, answer) = self.connection.ask(&request)?;
+        let (status, answer) = self
+            .connection
+            .ask(&request, wait_ms)
+            .map_err(Trouble::Away)?;
         if status != 200 {
             let answer = String::from_utf8_lossy(&answer).into_owned();
             let host = &self.connection.address.host;
-            return Err(format!("{host} answered {status}: {answer}"));
+            let reason = format!("{host} answered {status}: {answer}");
+            return Err(Trouble::Away(reason));
         }
         Ok(answer)
     }
@@ -65,15 +115,15 @@ impl Engine {
         &mut self,
         s: &Spec,
         request: &NewPayloadRequest,
-    ) -> Result<Option<PayloadStatus>, String> {
+    ) -> Result<Option<PayloadStatus>, Trouble> {
         let id = self.id();
         let Some(body) = engine::new_payload(s, request, id) else {
             return Ok(None);
         };
-        let answer = self.call(&body)?;
+        let answer = self.call(&body, self.wait_ms)?;
         engine::read_payload_status(&answer)
             .map(Some)
-            .map_err(|error| format!("{error:?}"))
+            .map_err(|error| Trouble::Call(format!("{error:?}")))
     }
 
     /// Makes a payload the head, and says which ones are safe and final. Zeros stand for
@@ -84,11 +134,11 @@ impl Engine {
         head: &Root,
         safe: &Root,
         finalized: &Root,
-    ) -> Result<PayloadStatus, String> {
+    ) -> Result<PayloadStatus, Trouble> {
         let id = self.id();
         let body = engine::forkchoice_updated(s, head, safe, finalized, id);
-        let answer = self.call(&body)?;
-        engine::read_forkchoice_status(&answer).map_err(|error| format!("{error:?}"))
+        let answer = self.call(&body, self.wait_ms)?;
+        engine::read_forkchoice_status(&answer).map_err(|error| Trouble::Call(format!("{error:?}")))
     }
 
     /// The same, and has it build a payload on that head. `s` has the rules of the new
@@ -98,22 +148,74 @@ impl Engine {
         s: &Spec,
         heads: &[Root; 3],
         attributes: &PayloadAttributes,
-    ) -> Result<ForkchoiceAnswer, String> {
+    ) -> Result<ForkchoiceAnswer, Trouble> {
         let id = self.id();
         let [head, safe, finalized] = heads;
         let body = engine::forkchoice_updated_with(s, head, safe, finalized, attributes, id)
-            .ok_or_else(|| "the fork has no such call".to_string())?;
-        let answer = self.call(&body)?;
-        engine::read_forkchoice_answer(&answer).map_err(|error| format!("{error:?}"))
+            .ok_or_else(|| Trouble::Call("the fork has no such call".to_string()))?;
+        let answer = self.call(&body, self.wait_ms)?;
+        engine::read_forkchoice_answer(&answer).map_err(|error| Trouble::Call(format!("{error:?}")))
     }
 
     /// Gets a payload that was ordered.
-    pub fn fetch_payload(&mut self, s: &Spec, payload: &PayloadId) -> Result<BuiltPayload, String> {
+    pub fn fetch_payload(
+        &mut self,
+        s: &Spec,
+        payload: &PayloadId,
+    ) -> Result<BuiltPayload, Trouble> {
         let id = self.id();
         let body = engine::get_payload(s, payload, id)
-            .ok_or_else(|| "the fork has no such call".to_string())?;
-        let answer = self.call(&body)?;
-        engine::read_built_payload(s, &answer).map_err(|error| format!("{error:?}"))
+            .ok_or_else(|| Trouble::Call("the fork has no such call".to_string()))?;
+        let answer = self.call(&body, FETCH_MS)?;
+        engine::read_built_payload(s, &answer).map_err(|error| Trouble::Call(format!("{error:?}")))
+    }
+}
+
+/// Looks for an execution client that is away, on a thread of its own. So nothing else waits
+/// while it can't be reached.
+pub struct Watcher {
+    engine: Engine,
+    /// Says that the client is away.
+    lost: Queue<()>,
+    /// Says that it is there again.
+    found: Queue<()>,
+}
+
+/// How long the watcher rests, in milliseconds.
+const REST: u64 = 50;
+const FIRST_WAIT_MS: u64 = 250;
+const LONGEST_WAIT_MS: u64 = 4000;
+
+impl Watcher {
+    pub fn new(engine: Engine, lost: Queue<()>, found: Queue<()>) -> Watcher {
+        Watcher {
+            engine,
+            lost,
+            found,
+        }
+    }
+
+    /// Goes on until nobody listens any more.
+    pub fn run(mut self) {
+        let mut wait = FIRST_WAIT_MS;
+        let mut look_at = None;
+        while !self.lost.is_alone() {
+            let now = milliseconds();
+            if !self.lost.take().is_empty() {
+                wait = FIRST_WAIT_MS;
+                look_at = Some(now.saturating_add(wait));
+            }
+            if look_at.is_some_and(|time| time <= now) {
+                if self.engine.probe().is_ok() {
+                    look_at = None;
+                    self.found.put(());
+                } else {
+                    wait = wait.saturating_mul(2).min(LONGEST_WAIT_MS);
+                    look_at = Some(milliseconds().saturating_add(wait));
+                }
+            }
+            pause(REST);
+        }
     }
 }
 

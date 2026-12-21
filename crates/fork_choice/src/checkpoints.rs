@@ -52,6 +52,7 @@ impl Store {
                 (balances, per_slot)
             })?;
             self.balances = None;
+            self.tally = None;
             return Ok(self.balances.insert(Balances {
                 checkpoint,
                 each,

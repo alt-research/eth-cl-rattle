@@ -540,8 +540,13 @@ in blocks:
 - **Killed:** the node was off for a minute, which is ten slots. Three of the four blocks were due
   in that time. The fourth was due as the node came back, and nobody had told it yet who gets the
   fees. Our validator client now says that before it asks for a block.
-- **Without an execution client** for 30 seconds, the node answered nothing at all, as its one
-  thread waited.
+- **Without an execution client** for a minute, a later version of the node went on. It answered
+  644 requests, none of which failed, in 11 milliseconds in the median and 129 at most, and said
+  that its client is away. In a run where a node of Lighthouse lost its geth at the same moment,
+  ours was at the newest block again 5 seconds after the client came back, and Lighthouse's
+  about 26.
+- **A wrong answer:** in one of those runs, geth had lost its state when it was killed, and then
+  called good blocks invalid. The node believed it and stayed behind.
 - **Slashings:** a [script](../tools/check_validators.py) that listened to the nodes heard nothing
   slashable. No validator was slashed, and the chain went on
   becoming final.
@@ -560,7 +565,18 @@ After that, only votes of slot 0 were missing through this node: six that Teku's
 never sent, and two of Lighthouse's. Lighthouse's own node lacked three of that slot. Nimbus's
 validators only began in epoch 1.
 
-The machine was shared. Not tried: a public network, the mainnet preset with validators on this
+**Gloas:** with the fork at epoch 2, on the same kind of network, all 9 blocks of epochs 3 to 6 that
+were due from the validators on this node were in the chain, with their payloads, and so were all of
+their votes and sync messages, and what the payload committee said: 100 percent, as for the five other
+clients. In
+other runs, the payloads that the node gave out were the same bytes as those of six clients, in 44 of
+44 cases, also with Gloas from the genesis on.
+
+**Public networks:** without validators or an execution client, the node joined Sepolia and Hoodi, which
+are in Gloas, and once it had caught up, had the same head as a public node there each time that both
+answered, for less than an hour. Hoodi has 1.7 million validators.
+
+The machine was shared. Not tried: the mainnet preset with validators on this
 node, and more than 32 validators for each node.
 
 ## The parts of a node

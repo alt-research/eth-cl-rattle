@@ -1,7 +1,7 @@
 // The state and the block to start from.
 
 use transition::{Outcome, check_state, ensure};
-use types::{BeaconBlock, BeaconState, Root, SignedBeaconBlock, Spec, Ssz};
+use types::{BeaconBlock, BeaconState, Fork, Root, SignedBeaconBlock, Spec, Ssz};
 
 /// The root of the last block in a state.
 pub fn last_block(s: &Spec, state: &BeaconState) -> Root {
@@ -14,7 +14,7 @@ pub fn last_block(s: &Spec, state: &BeaconState) -> Root {
 }
 
 /// The block of a network's genesis, which nobody signed: it is empty but for the root of
-/// its state.
+/// its state, and from Gloas on for the bid that the state has.
 pub fn genesis_block(s: &Spec, state: &BeaconState) -> Outcome<SignedBeaconBlock> {
     ensure(state.slot == 0, "the state isn't that of the genesis")?;
     let mut signed = SignedBeaconBlock::zero(s);
@@ -22,6 +22,10 @@ pub fn genesis_block(s: &Spec, state: &BeaconState) -> Outcome<SignedBeaconBlock
         state_root: state.root(s),
         ..BeaconBlock::zero(s)
     };
+    if s.has(Fork::Gloas) {
+        let bid = &mut signed.message.body.signed_execution_payload_bid;
+        bid.message = state.latest_execution_payload_bid.clone();
+    }
     ensure(
         signed.message.root(s) == last_block(s, state),
         "the genesis isn't that of a block",

@@ -196,7 +196,7 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         genesis_time: genesis.time,
         genesis_validators_root: genesis.validators_root,
     };
-    let node = open(settings, genesis, origin)?;
+    let mut node = open(settings, genesis, origin)?;
     let own_key = format!("{}/node.key", settings.folder);
     let secret = node_key(place.key.unwrap_or(&own_key), &mut random)?;
     let peer = SecretKey::new(&secret, &random.take()?)
@@ -270,9 +270,19 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         contacts: to_dialers,
         dialed,
     };
+    let watcher = node.watcher();
     let chain = Chain::new(node, front, setup, columns, earliest, events, orders);
     let (_, outcome) = both(
-        move || run_with(dialers, network, queues),
+        move || {
+            both(
+                move || run_with(dialers, network, queues),
+                move || {
+                    if let Some(watcher) = watcher {
+                        watcher.run();
+                    }
+                },
+            )
+        },
         move || {
             let outcome = chain.run();
             if let Err(reason) = &outcome {

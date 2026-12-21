@@ -11,6 +11,8 @@ request makes it panic or run forever.
 - `Validating` is what it needs to serve validators: duties, what to sign, and taking what
   they sign. A node that serves none implements it with nothing in it, and these endpoints
   answer 501.
+- `Exploring` is what block explorers ask for on top: rewards, committees, blobs, and the
+  operations that wait for a block. What a node leaves out is answered with 501.
 - `Connection` is one client. `receive` takes its bytes, `serve` answers from a `Node`,
   and `to_send` and `sent` hand out the answer. One client can send several requests, one
   after the other.
@@ -52,6 +54,19 @@ socket:
 | `/v1/beacon/states/{state_id}/validators`, with `?id=` and `?status=`, or as POST with both in the body | JSON |
 | `/v1/beacon/states/{state_id}/validators/{validator_id}` | JSON |
 | `/v1/events?topics=` | Server-sent events of 24 topics |
+| `/v1/config/fork_schedule`, `/v1/config/deposit_contract` | JSON |
+| `/v1/beacon/states/{state_id}/root`, `/v1/beacon/states/{state_id}/randao` | JSON |
+| `/v1/beacon/states/{state_id}/committees`, `/v1/beacon/states/{state_id}/sync_committees` | JSON |
+| `/v1/beacon/states/{state_id}/ptc` | JSON or SSZ |
+| `/v1/beacon/states/{state_id}/validator_balances`, also as POST | JSON or SSZ |
+| `/v1/beacon/states/{state_id}/pending_deposits`, `pending_partial_withdrawals`, `pending_consolidations`, `proposer_lookahead`, `builder_pending_payments` and `builder_pending_withdrawals` | JSON or SSZ |
+| `/v2/beacon/blocks/{block_id}/attestations` | JSON |
+| `/v1/beacon/blobs/{block_id}` | JSON or SSZ |
+| `/v1/debug/beacon/data_column_sidecars/{block_id}` | JSON or SSZ |
+| `/v2/debug/beacon/heads` | JSON |
+| `/v1/beacon/rewards/blocks/{block_id}` | JSON |
+| `/v2/beacon/pool/attestations`, with `?slot=` and `?committee_index=` | JSON |
+| `/v2/beacon/pool/attester_slashings`, `/v1/beacon/pool/attester_slashings`, `/v1/beacon/pool/proposer_slashings`, `/v1/beacon/pool/voluntary_exits`, `/v1/beacon/pool/bls_to_execution_changes` | JSON |
 
 For validators, there are these as well. A node that is behind the chain can refuse them
 with 503:
@@ -62,19 +77,33 @@ with 503:
 | `/v1/validator/attestation_data` | JSON or SSZ |
 | `/v2/validator/aggregate_attestation` | JSON or SSZ |
 | `/v1/validator/sync_committee_contribution` | JSON |
-| `/v3/validator/blocks/{slot}` | JSON or SSZ, always with the payload itself |
+| `/v3/validator/blocks/{slot}` | JSON or SSZ, always with the payload itself, up to Fulu |
+| `/v1/validator/execution_payload_envelopes/{slot}/{beacon_block_root}` | JSON or SSZ, from Gloas on, if the block was made here |
+| `/v1/validator/payload_attestation_data` | JSON or SSZ, or 204 if the slot has no block |
+| `/v1/beacon/pool/payload_attestations`, with `?slot=` | JSON |
+| `/v1/beacon/proposer_preferences`, with `?slot=` and `?dependent_root=` | JSON |
 
 And these are POST requests:
 
 | Path after `/eth` | Body | Answer |
 |---|---|---|
 | `/v1/validator/duties/attester/{epoch}`, `/v1/validator/duties/sync/{epoch}` | JSON | JSON |
+| `/v1/validator/duties/ptc/{epoch}` | JSON | JSON |
+| `/v4/validator/blocks/{slot}`, from Gloas on | What builders may do, which only has to be readable, since none are asked | JSON or SSZ, with the payload and its blobs if `include_payload` is true |
 | `/v1/validator/liveness/{epoch}` | JSON | JSON |
 | `/v2/beacon/blocks`, `/v1/beacon/blocks` | JSON or SSZ | 200, or 202 if the node published the block but can't use it |
+| `/v1/beacon/execution_payload_envelopes` | JSON or SSZ, with blobs if `Eth-Blob-Data-Included` is true | 200, or 202 as for blocks |
+| `/v1/beacon/pool/payload_attestations` | JSON or SSZ | A status |
+| `/v1/validator/proposer_preferences` | JSON or SSZ | A status |
 | `/v2/beacon/pool/attestations` | JSON or SSZ, as votes are since Electra | A status |
 | `/v2/validator/aggregate_and_proofs` | JSON or SSZ | A status |
 | `/v1/beacon/pool/sync_committees`, `/v1/validator/contribution_and_proofs` | JSON | A status |
 | `/v1/beacon/pool/voluntary_exits` | JSON | A status |
+| `/v2/beacon/pool/attester_slashings`, `/v1/beacon/pool/attester_slashings`, `/v1/beacon/pool/proposer_slashings` | JSON | A status |
+| `/v1/beacon/pool/bls_to_execution_changes` | JSON, as a list | A status |
+| `/v1/beacon/rewards/attestations/{epoch}`, `/v1/beacon/rewards/sync_committee/{block_id}` | A list of validators, or nothing for all of them | JSON |
+| `/v1/beacon/states/{state_id}/validator_identities` | A list of validators | JSON or SSZ |
+| `/v1/beacon/states/{state_id}/builders` | `ids` and `statuses`, or nothing | JSON |
 | `/v1/validator/beacon_committee_subscriptions`, `/v1/validator/sync_committee_subscriptions` | JSON | A status |
 | `/v1/validator/prepare_beacon_proposer` | JSON | A status |
 | `/v1/validator/register_validator` | Not looked at | 200. There are no builders. |
@@ -126,6 +155,9 @@ The code is written anew. These ideas come from the other clients:
 - `/v1/config/spec` has all constants of the specification, but not a few settings that
   only Lighthouse adds. What the network's `config.yaml` has is always there.
 
+- `/v1/beacon/rewards/attestations/{epoch}` leaves out validators that the state doesn't
+  know. Lighthouse gives them zeros. Those who had no duty in the epoch get zeros from both.
+
 ## Testing it
 
 ```sh
@@ -158,7 +190,12 @@ unusual requests, such as 404 instead of 400 for the ID `0x12`.
 
 - Endpoints for builders and blinded blocks, and those that validators need from Gloas on,
   such as `/v4/validator/blocks/{slot}`.
-- Other endpoints of the pools, and rewards.
+- `/v1/debug/fork_choice` and `/v2/debug/fork_choice`, for which `fork_choice` would have to
+  show the weights of all blocks, and `/v1/beacon/light_client`, since the node keeps no
+  updates.
+- `/v2/node/version`, since the node doesn't know the version of the execution client.
+- Selections, which only middleware for distributed validators has to answer.
+- Rewards of single blocks in Phase 0, where a proposer gets them at the end of an epoch.
 - `broadcast_validation` has to have one of its three values, but the node isn't told it. It
   decides what it checks before it publishes a block. `skip_randao_verification` isn't
   looked at either.

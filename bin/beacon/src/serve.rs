@@ -1,14 +1,14 @@
-// Answers other nodes' requests for blocks and columns from the database.
+// Answers other nodes' requests for blocks, payloads and columns from the database.
 
-use crate::files::parse_block;
+use crate::files::{parse_block, parse_envelope};
 use crate::node::Node;
 use reqresp::{Answer, Code, Request, write_answer, write_error};
 use store::Place;
 use types::network::DataColumnSidecar;
 use types::shape::Columns;
-use types::{Fork, Root, Seq, Ssz};
+use types::{Fork, Root, Seq, SignedExecutionPayloadEnvelope, Ssz};
 
-/// `MAX_REQUEST_BLOCKS_DENEB` of the consensus specs.
+/// `MAX_REQUEST_BLOCKS_DENEB` and `MAX_REQUEST_PAYLOADS` of the consensus specs.
 const MOST_BLOCKS: u64 = 128;
 
 /// An answer ends after so many bytes. The other node asks for the rest again.
@@ -70,6 +70,19 @@ impl Library<'_, '_> {
                     self.put_columns(&id.block_root, &id.columns, &mut chunks)?;
                 }
             }
+            Request::PayloadsByRange(range) => {
+                if range.start_slot < self.first_slot() {
+                    return Ok(vec![unavailable()]);
+                }
+                self.put_payloads(range.start_slot, range.count, &mut chunks)?;
+            }
+            Request::PayloadsByRoot(roots) => {
+                for root in roots.iter().take(MOST_BLOCKS as usize) {
+                    if let Some(signed) = self.payload(root)? {
+                        self.put_payload(signed, &mut chunks);
+                    }
+                }
+            }
             _ => return Ok(vec![unavailable()]),
         }
         Ok(chunks.all)
@@ -110,6 +123,89 @@ impl Library<'_, '_> {
         Ok(())
     }
 
+    fn payload(&self, root: &Root) -> Result<Option<SignedExecutionPayloadEnvelope>, String> {
+        let Some(name) = self.node.database.index().envelope(root) else {
+            return Ok(None);
+        };
+        let s = self.node.spec_at(name.slot);
+        Ok(match self.node.database.envelope(root)? {
+            Some(ssz) => parse_envelope(&s, &ssz, "").ok(),
+            None => None,
+        })
+    }
+
+    fn put_payload(&self, signed: SignedExecutionPayloadEnvelope, chunks: &mut Chunks) {
+        if !chunks.is_full() {
+            chunks.push(self.write(&Answer::Payload(signed)));
+        }
+    }
+
+    /// The payloads of a range of slots that are a part of the head's chain: those that the
+    /// next block builds on, and that of the head if it counts.
+    fn put_payloads(&self, first: u64, count: u64, chunks: &mut Chunks) -> Result<(), String> {
+        let places = self.places(first, count);
+        let Some(last) = places.last() else {
+            return Ok(());
+        };
+        let mut nexts = Vec::new();
+        nexts.extend_from_slice(places.get(1..).unwrap_or(&[]));
+        nexts.extend(self.place_after(last.slot));
+        for (i, place) in places.iter().enumerate() {
+            if chunks.is_full() {
+                return Ok(());
+            }
+            let Some(signed) = self.payload(&place.root)? else {
+                continue;
+            };
+            let is_in_chain = match nexts.get(i) {
+                Some(next) => {
+                    let hash = signed.message.payload.block_hash;
+                    self.payload_before(&next.root)? == Some(hash)
+                }
+                None => place.root == self.node.head && self.node.is_full,
+            };
+            if is_in_chain {
+                self.put_payload(signed, chunks);
+            }
+        }
+        Ok(())
+    }
+
+    /// The next block of the head's chain after a slot.
+    fn place_after(&self, slot: u64) -> Option<Place> {
+        let mut first = slot.saturating_add(1);
+        let newest = self.node.newest_slot();
+        // Longer gaps are rare.
+        for _ in 0..64 {
+            if first > newest {
+                return None;
+            }
+            if let Some(place) = self.places(first, MOST_BLOCKS).first() {
+                return Some(*place);
+            }
+            first = first.saturating_add(MOST_BLOCKS);
+        }
+        None
+    }
+
+    /// The hash of the payload that a block builds on.
+    fn payload_before(&self, root: &Root) -> Result<Option<Root>, String> {
+        let Some(ssz) = self.node.database.block(root)? else {
+            return Ok(None);
+        };
+        Ok(match parse_block(self.node.settings.spec, &ssz, "") {
+            Ok((_, signed)) => Some(
+                signed
+                    .message
+                    .body
+                    .signed_execution_payload_bid
+                    .message
+                    .parent_block_hash,
+            ),
+            Err(_) => None,
+        })
+    }
+
     fn put_columns(
         &self,
         root: &Root,
@@ -120,9 +216,12 @@ impl Library<'_, '_> {
             if chunks.is_full() || !wanted.iter().any(|other| other == column) {
                 continue;
             }
-            // Only blocks from Fulu on have columns, and all have the same shape until Gloas.
-            let s = self.node.settings.spec.at(Fork::Fulu);
-            if let Some(ssz) = self.node.database.column(root, *column)?
+            let Some(name) = self.node.database.index().column(root, *column) else {
+                continue;
+            };
+            let s = self.node.spec_at(name.slot);
+            if s.has(Fork::Fulu)
+                && let Some(ssz) = self.node.database.column(root, *column)?
                 && let Ok(sidecar) = DataColumnSidecar::read(&s, &ssz)
             {
                 chunks.push(self.write(&Answer::Column(sidecar)));

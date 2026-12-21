@@ -2,26 +2,29 @@
 
 use crate::api::Api;
 use crate::clock::milliseconds;
-use crate::desk::Own;
+use crate::desk::{Own, OwnPayload, head_node, start_of};
 use crate::network::Order;
 use crate::node::NO_ROOT;
 use beacon_api::{
-    BlockDuty, CommitteeWish, Duties, Handed, NewBlock, Refusal, SignedContents, SyncDuty,
-    SyncWish, Validating, VoteDuty,
+    BlockDuty, CommitteeWish, Duties, Handed, NewBlock, PayloadDuty, Refusal, SignedContents,
+    SignedEnvelope, SyncDuty, SyncWish, Validating, VoteDuty,
 };
 use engine::BlobsBundle;
 use follow::{Block, Place};
+use fork_choice::PayloadStatus;
 use gossip::{Gate, Topic, Verdict};
 use keystore::{
-    attester_duties, dependent_root, proposer_dependent_root, proposer_duties, sync_duties,
+    attester_duties, dependent_root, proposer_dependent_root, proposer_duties, ptc_dependent_root,
+    ptc_duties, sync_duties,
 };
-use produce::{column_sidecars, is_bundle_proved};
+use produce::{column_sidecars, is_bundle_proved, late_column_sidecars};
 use transition::constants::SYNC_COMMITTEE_SUBNET_COUNT;
 use transition::math::remainder;
 use transition::{Outcome, Step};
-use types::network::SyncCommitteeContribution;
+use types::network::{DataColumnSidecar, SignedProposerPreferences, SyncCommitteeContribution};
 use types::{
-    Address, Attestation, AttestationData, Checkpoint, Fork, Root, Signature, Ssz, encode,
+    Address, Attestation, AttestationData, Checkpoint, ExecutionPayloadEnvelope, Fork,
+    PayloadAttestation, PayloadAttestationData, Pubkey, Root, Signature, Spec, Ssz, encode,
 };
 
 fn failed(reason: &str) -> Refusal {
@@ -119,6 +122,61 @@ impl Api<'_, '_> {
 
     fn publish(&self, topic: Topic, epoch: u64, data: Vec<u8>) {
         self.orders.put(Order::Publish { topic, epoch, data });
+    }
+
+    /// Publishes the columns of a block or of its payload. Gives those that this node keeps.
+    fn publish_columns(
+        &self,
+        s: &Spec,
+        epoch: u64,
+        sidecars: &[DataColumnSidecar],
+    ) -> Vec<(u64, Vec<u8>)> {
+        let mut kept = Vec::new();
+        for sidecar in sidecars {
+            let subnet = remainder(sidecar.index, s.data_column_sidecar_subnet_count);
+            let ssz = encode(s, sidecar);
+            if self.columns.contains(&sidecar.index) {
+                kept.push((sidecar.index, ssz.clone()));
+            }
+            self.publish(Topic::Column(subnet), epoch, ssz);
+        }
+        kept
+    }
+
+    fn cells(&self, blobs: &[Vec<u8>]) -> Result<Vec<Vec<Vec<u8>>>, Refusal> {
+        let mut cells = Vec::new();
+        for blob in blobs {
+            let of_blob = self.setup.compute_cells(blob);
+            cells.push(of_blob.map_err(|_| failed("a blob has no cells"))?);
+        }
+        Ok(cells)
+    }
+
+    /// What a block has promised its payload to come with. `None` if the block isn't in the
+    /// chain here, or from before Gloas.
+    fn commitments_of(&self, root: &Root) -> Option<Vec<Pubkey>> {
+        let store = &self.node.store;
+        let entry = store.entries.get(store.find(root)?)?;
+        let bid = &entry.state().latest_execution_payload_bid;
+        entry
+            .has_late_payload()
+            .then(|| bid.blob_kzg_commitments.to_vec())
+    }
+
+    /// Whether a vote in a slot says that the payload of its block is in the chain. That can't
+    /// be said yet of a block of the same slot.
+    fn says_full(&mut self, slot: u64) -> Result<bool, Refusal> {
+        let head = head_node(self.node).map_err(Refusal::Failed)?;
+        let store = &self.node.store;
+        let Some(node) = store.ancestor(head, slot) else {
+            return Err(failed("the block isn't known any more"));
+        };
+        let is_older = store
+            .entries
+            .get(node.place)
+            .is_some_and(|entry| entry.slot < slot);
+        // Blocks from before Gloas have their payloads in them.
+        Ok(is_older && node.status != PayloadStatus::Empty)
     }
 
     /// The parts of the sync committee that a validator is in at a slot.
@@ -232,6 +290,165 @@ impl Validating for Api<'_, '_> {
         Ok(self.duties(None, list))
     }
 
+    fn payload_duties(
+        &mut self,
+        epoch: u64,
+        indices: &[u64],
+    ) -> Result<Duties<PayloadDuty>, Refusal> {
+        self.expect_near(epoch)?;
+        let s = self.node.settings.spec;
+        if s.fork_at(epoch) < Fork::Gloas {
+            return Err(bad("there are no payload committees before Gloas"));
+        }
+        self.desk.open();
+        let look = |step: &mut Step| {
+            let found = known(ptc_duties(step, epoch, indices))?;
+            Ok((known(ptc_dependent_root(step, epoch))?, found))
+        };
+        let head = self.node.store.find(&self.node.head);
+        let head = head.ok_or_else(|| failed("there is no head"))?;
+        let is_late = self
+            .node
+            .store
+            .entries
+            .get(head)
+            .is_some_and(|entry| entry.has_late_payload());
+        let answer = if is_late {
+            self.gate().at_duties(epoch, look)
+        } else {
+            // The first committees are only chosen when the fork begins.
+            let now = self.node.store.current_epoch();
+            if s.fork_at(now) < Fork::Gloas {
+                return Err(failed("the first payload committees aren't known yet"));
+            }
+            let start = now.saturating_mul(s.slots_per_epoch);
+            self.gate().at_later_slot(head, start, look)
+        };
+        let (dependent, found) = answered(answer)?;
+        let mut list = Vec::new();
+        for duty in found {
+            list.push(PayloadDuty {
+                pubkey: duty.pubkey,
+                validator_index: duty.validator_index,
+                slot: duty.slot,
+            });
+        }
+        Ok(self.duties(dependent, list))
+    }
+
+    fn payload_data(&mut self, slot: u64) -> Result<Option<PayloadAttestationData>, Refusal> {
+        self.expect_ready()?;
+        self.node.tick();
+        let now = self.node.store.current_slot();
+        if slot > now || slot.saturating_add(1) < now {
+            return Err(bad("the slot isn't this one or the last"));
+        }
+        self.desk.look_at_head(self.node);
+        let Some(root) = self.last_until(slot) else {
+            return Err(failed("the block isn't known any more"));
+        };
+        let store = &self.node.store;
+        let entry = store.find(&root).and_then(|place| store.entries.get(place));
+        if entry.is_none_or(|entry| entry.slot != slot) {
+            return Ok(None);
+        }
+        let Some(commitments) = self.commitments_of(&root) else {
+            return Err(bad("the block is from before Gloas"));
+        };
+        let due = start_of(self.node, slot)
+            .saturating_add(self.node.store.moment_ms(self.node.store.s.payload_due_bps));
+        let (is_present, has_blobs) = self.desk.has_seen(&root, due);
+        Ok(Some(PayloadAttestationData {
+            beacon_block_root: root,
+            slot,
+            payload_present: is_present,
+            blob_data_available: has_blobs || commitments.is_empty(),
+        }))
+    }
+
+    fn payload_votes(&mut self, slot: Option<u64>) -> Result<Vec<PayloadAttestation>, Refusal> {
+        let s = self.node.settings.spec.at(Fork::Gloas);
+        Ok(self.desk.pools.payloads.list(&s, slot))
+    }
+
+    fn preferences(
+        &mut self,
+        slot: Option<u64>,
+        dependent_root: Option<&Root>,
+    ) -> Result<Vec<SignedProposerPreferences>, Refusal> {
+        Ok(self.desk.preferences(slot, dependent_root))
+    }
+
+    fn new_envelope(
+        &mut self,
+        slot: u64,
+        block_root: &Root,
+    ) -> Result<ExecutionPayloadEnvelope, Refusal> {
+        match self.desk.draft(block_root) {
+            Some(draft) if draft.slot == slot => Ok(draft.envelope.clone()),
+            _ => Err(Refusal::Unknown(
+                "no payload was built here for this block".to_string(),
+            )),
+        }
+    }
+
+    fn take_envelope(&mut self, envelope: SignedEnvelope) -> Result<bool, Refusal> {
+        self.node.tick();
+        let SignedEnvelope {
+            fork,
+            signed,
+            blobs,
+        } = envelope;
+        let slot = signed.message.payload.slot_number;
+        let root = signed.message.beacon_block_root;
+        let s = self.node.spec_at(slot);
+        if s.fork != fork {
+            return Err(bad("the payload is of another fork than its slot"));
+        }
+        let Some(commitments) = self.commitments_of(&root) else {
+            return Err(failed("the payload's block isn't in the chain here"));
+        };
+        let draft = self.desk.draft(&root);
+        let is_own = blobs.is_none();
+        let (proofs, blobs) = match (blobs, draft) {
+            (Some(given), _) => given,
+            (None, Some(draft)) => (draft.blobs.proofs.clone(), draft.blobs.blobs.clone()),
+            (None, None) if commitments.is_empty() => (Vec::new(), Vec::new()),
+            (None, None) => return Err(bad("the payload's blobs aren't known here")),
+        };
+        let bundle = BlobsBundle {
+            commitments,
+            proofs,
+            blobs,
+        };
+        if !bundle.has_right_counts(&s) {
+            return Err(bad("the blobs aren't the block's"));
+        }
+        if !is_own && !is_bundle_proved(&s, self.setup, &bundle) {
+            return Err(bad("the proofs of the blobs are wrong"));
+        }
+        if !is_new(self.gate().envelope(&signed))? {
+            return Ok(true);
+        }
+        let epoch = self.epoch_of(slot);
+        let ssz = encode(&s, &signed);
+        // It goes first, since the columns take longer.
+        self.publish(Topic::Payload, epoch, ssz.clone());
+        self.desk.see_payload(slot, &root, milliseconds());
+        let cells = self.cells(&bundle.blobs)?;
+        let sidecars = late_column_sidecars(&s, slot, &root, &cells, &bundle.proofs)
+            .ok_or_else(|| failed("the blobs have no columns"))?;
+        let columns = self.publish_columns(&s, epoch, &sidecars);
+        self.desk.see_blobs(slot, &root);
+        self.desk.payloads.push(OwnPayload {
+            slot,
+            root,
+            ssz,
+            columns,
+        });
+        Ok(true)
+    }
+
     fn vote_data(&mut self, slot: u64, committee: u64) -> Result<AttestationData, Refusal> {
         self.expect_ready()?;
         self.node.tick();
@@ -249,10 +466,17 @@ impl Validating for Api<'_, '_> {
             return Err(failed("the block isn't known any more"));
         };
         let source = answered(justified_at(&mut self.gate(), place, start))?;
+        let index = if s.has(Fork::Gloas) {
+            self.says_full(slot)? as u64
+        } else if s.has(Fork::Electra) {
+            // All committees of a slot vote for the same.
+            0
+        } else {
+            committee
+        };
         Ok(AttestationData {
             slot,
-            // From Electra on, all committees of a slot vote for the same.
-            index: if s.has(Fork::Electra) { 0 } else { committee },
+            index,
             beacon_block_root: root,
             source,
             target: Checkpoint {
@@ -300,6 +524,9 @@ impl Validating for Api<'_, '_> {
         if !self.node.has_engine() {
             return Err(failed("there is no execution client"));
         }
+        if self.node.is_engine_away() {
+            return Err(failed("the execution client is away"));
+        }
         self.node.tick();
         let now = self.node.store.current_slot();
         if slot < now || slot > now.saturating_add(1) {
@@ -345,24 +572,15 @@ impl Validating for Api<'_, '_> {
         let ssz = encode(&s, &signed);
         // The block goes first, since the columns take longer.
         self.publish(Topic::Block, epoch, ssz.clone());
-        let mut kept = Vec::new();
-        if s.has(Fork::Fulu) {
-            let mut cells = Vec::new();
-            for blob in &bundle.blobs {
-                let of_blob = self.setup.compute_cells(blob);
-                cells.push(of_blob.map_err(|_| failed("a blob has no cells"))?);
-            }
+        // From Gloas on, the columns come with the payload.
+        let kept = if s.has(Fork::Fulu) && !s.has(Fork::Gloas) {
+            let cells = self.cells(&bundle.blobs)?;
             let sidecars = column_sidecars(&s, &signed, &cells, &bundle.proofs)
                 .ok_or_else(|| failed("the blobs have no columns"))?;
-            for sidecar in &sidecars {
-                let subnet = remainder(sidecar.index, s.data_column_sidecar_subnet_count);
-                let ssz = encode(&s, sidecar);
-                if self.columns.contains(&sidecar.index) {
-                    kept.push((sidecar.index, ssz.clone()));
-                }
-                self.publish(Topic::Column(subnet), epoch, ssz);
-            }
-        }
+            self.publish_columns(&s, epoch, &sidecars)
+        } else {
+            Vec::new()
+        };
         self.desk.published = Some(root);
         self.desk.blocks.push(Own {
             block: Block {
@@ -438,6 +656,27 @@ impl Validating for Api<'_, '_> {
                 let s = self.node.settings.spec;
                 self.publish(Topic::Exit, epoch, encode(s, &signed));
                 self.desk.pools.operations.add_exit(&signed);
+            }
+            Handed::PayloadVote(message) => {
+                if !is_new(self.gate().payload_attestation(&message))? {
+                    return Ok(());
+                }
+                let slot = message.data.slot;
+                let (s, epoch) = (self.node.spec_at(slot), self.epoch_of(slot));
+                self.publish(Topic::PayloadVote, epoch, encode(&s, &message));
+                // It was checked, so it counts.
+                let _ = self.node.store.on_payload_attestation_message(&message);
+                let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
+                self.desk.keep_payload_vote(&mut gate, &message);
+            }
+            Handed::Preferences(signed) => {
+                if !is_new(self.gate().proposer_preferences(&signed))? {
+                    return Ok(());
+                }
+                self.desk.keep_preferences(&signed);
+                let s = self.node.spec_at(signed.message.proposal_slot);
+                let epoch = self.node.store.current_epoch();
+                self.publish(Topic::Preferences, epoch, encode(&s, &signed));
             }
         }
         Ok(())

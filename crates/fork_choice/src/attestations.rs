@@ -63,6 +63,17 @@ impl Store {
         Ok(())
     }
 
+    /// The same for an attestation from the network whose signature was checked before, which
+    /// takes far longer than all the rest.
+    pub fn on_checked_attestation(&mut self, attestation: &Attestation) -> Outcome {
+        let data = &attestation.data;
+        let place = self.check_vote(data, false)?;
+        let attesters =
+            self.at_checkpoint(&data.target, |step| step.index_attestation(attestation))??;
+        self.count_votes(data, place, &attesters.attesting_indices);
+        Ok(())
+    }
+
     /// Counts the votes in a block that was just added, and stops counting those that it
     /// slashes. Applying the block has checked the signatures, with the committees of its
     /// own chain, so these are used here as well.
@@ -97,17 +108,20 @@ impl Store {
             if self.is_equivocating(validator) {
                 continue;
             }
-            let is_newer = match self.last_message(validator) {
+            let last = self.last_message(validator);
+            let is_newer = match last {
                 None => true,
                 Some(old) if is_gloas => data.slot > old.slot,
                 Some(old) => data.target.epoch > self.epoch_of(old.slot),
             };
             if is_newer && let Some(message) = self.messages.get_mut(validator) {
-                *message = Some(Message {
+                let new = Message {
                     slot: data.slot,
                     place: Some(place),
                     payload_present: data.index == 1,
-                });
+                };
+                *message = Some(new);
+                self.move_vote(validator, last, new);
             }
         }
     }
@@ -151,8 +165,11 @@ impl Store {
                 if self.equivocating.len() <= validator {
                     self.equivocating.resize(validator.saturating_add(1), false);
                 }
-                if let Some(is_equivocating) = self.equivocating.get_mut(validator) {
+                if let Some(is_equivocating) = self.equivocating.get_mut(validator)
+                    && !*is_equivocating
+                {
                     *is_equivocating = true;
+                    self.tally = None;
                 }
                 i += 1;
                 k += 1;
