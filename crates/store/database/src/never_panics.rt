@@ -1,0 +1,32 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: none of its
+// functions panics. They read and write files, so nothing is proved to end here.
+
+#![dialect(Rust)]
+#![never_panics]
+#![targets("x86_64-linux")]
+
+mod database;
+mod folder;
+
+pub use database::{Database, Restart};
+pub use folder::Folder;
+
+/// `lib.rs` has a stand-in for Cargo's builds.
+mod disk {
+    use std::fs::File;
+    use std::io;
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::linux;
+
+    /// Waits until all of a file, or the names in a folder, are on the disk.
+    #[unconfined]
+    pub fn sync(file: &File) -> io::Result<()> {
+        // Linux gives the number of an error below zero.
+        let answer = linux::fsync(file.as_fd().as_raw_fd().cast_unsigned());
+        if answer < 0 {
+            Err(io::Error::from_raw_os_error(answer.wrapping_neg() as i32))
+        } else {
+            Ok(())
+        }
+    }
+}

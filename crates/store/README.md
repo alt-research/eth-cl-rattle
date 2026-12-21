@@ -1,0 +1,125 @@
+# The node's database
+
+What a node keeps on disk so that a restart doesn't start over: a finalized state, the
+blocks after it with their payload envelopes and data columns, the decompressed public
+keys, and pointers to the head and the checkpoints. It is a folder of plain files, one for
+each record. There is no B-tree, no log and no transactions.
+
+| Part | What it does | What is proved |
+|---|---|---|
+| `crates/store` | Decides: names, the format, the order of writing, recovery, pruning, era files. It touches no files. | No function panics, and each one ends |
+| [`database`](database) | Does what `store` says, on a real folder. This is what a node calls. | No function panics |
+| [`check`](check) | Runs both on saved chains of real networks, and gets killed on purpose | No undefined behavior |
+
+A disk may never answer, so `database` can't be proved to end, and is a package of its own.
+What comes back after a crash isn't proved either. The tests below are for that.
+
+## Using it
+
+```rust
+let restart = Database::open("beacon-db", genesis_validators_root)?;
+let mut database = restart.database;          // restart.found: where to go on from
+database.save(&[Record::block(root, ssz)?, Record::envelope(slot, root, ssz)])?;
+database.save(&[Record::state(anchor.root, ssz)?])?;
+database.point(Pointers { network, anchor, head, justified, finalized })?;
+database.prune(&Keep { blocks_from, columns_from })?;
+```
+
+- `save` returns once the records would outlast a power failure. Hand it many at once if
+  you can, since it then syncs each folder only once.
+- `point` refuses pointers to something that isn't there.
+- The **anchor** is the state that a restart begins with. It has to be final, but may be
+  older than the finalized checkpoint. A state of Hoodi takes 235 MB, so writing one in
+  each epoch would be 50 GB a day. The blocks after it are applied again.
+- Take the anchor's state right after its block, before any empty slot: `fork_choice`
+  begins only with that one. A chain that begins at genesis has no block to save there.
+- `prune` is for when something new is final. It removes older pointers and states, blocks
+  that lost to a fork, and whatever is older than `Keep` and the anchor both allow.
+- If `found.is_whole` is false, blocks between the anchor and the head are damaged. Then
+  the anchor has to be the head until they came again.
+- A folder belongs to one network, and to one program at a time.
+
+## The files
+
+```text
+beacon-db/lock
+beacon-db/states/000011841536-<block root>.state
+beacon-db/blocks/000011841537-<block root>.block
+beacon-db/envelopes/000011841537-<block root>.envelope
+beacon-db/columns/000011841537-<block root>-017.column
+beacon-db/pointers/00000000000000000068.pointers
+beacon-db/keys/00000000000000000069.keys
+```
+
+Each has a head of 136 bytes, which [`record.rs`](src/record.rs) describes, and then the
+SSZ as it came. The head repeats the name and has a SHA-256 of everything, so a file that
+was cut short, changed or swapped is noticed, and counts as missing.
+
+**Writing** goes in this order: all bytes to `NAME.part`, sync, rename to `NAME`, sync the
+folder. Pointers come in a second round, after all that they point to. So each crash leaves
+either the old pointers or the new ones, and both have all that they need.
+
+**Recovery** removes `.part` files, reads all pointers and the blocks from the oldest anchor
+on, and takes the newest pointers for which all blocks and the state are whole. Pruning
+keeps the last two pointers, and the last ones of the anchor before. So a damaged state
+costs some time, but not the database.
+
+## What it learns from other clients
+
+The code is written anew. These ideas were known before:
+
+| Idea | Where it is known from |
+|---|---|
+| Data first and pointers last, instead of transactions | Nimbus (`beacon_chain_db.nim`) |
+| Flat files: `.part`, sync, rename, sync the folder. A name counts only if it is written as the store writes it, and the index comes from the names. | Lodestar (`flatFileStore`) |
+| A version and a head of fixed size in each file | Prysm and Lodestar, for data columns |
+| An anchor, from which the hot blocks are applied again. History is a choice. | Teku (`ANCHOR_CHECKPOINT`, `StateStorageMode`), Grandine |
+| Decompressed public keys on disk | Lighthouse, Grandine, Nimbus |
+| Era files for history | Nimbus, which made the format |
+
+What was left out, and why:
+
+- **Blocks as Snappy frames.** Nimbus stores the bytes of a response to a peer, so that
+  serving a block is a copy. The content here is whatever the caller gives, so this only
+  needs another kind of record once that is worth it.
+- **Differences between states**, as in Lighthouse's hierarchy. They pay off for a node
+  that answers questions about old states. This one keeps one or two.
+- **One file for all columns of a block**, as in Lodestar and Prysm. It means fewer files,
+  but adding a column rewrites the file or changes it in place. Here each file is written
+  once. A node that keeps 64 columns for 18 days gets millions of files, so this has to
+  change before then.
+
+## Era files
+
+[`era.rs`](src/era.rs) reads and writes the [format](https://github.com/status-im/nimbus-eth2/blob/stable/docs/e2store.md)
+in which clients share history. Blocks and states stay in Snappy's frames. The published
+files differ from the description in one thing: for an empty slot, the index leads to the
+start of the file, and isn't zero. This reads both, and writes what is published.
+
+## Tests
+
+```sh
+cargo test --release -p store -p database
+
+# Published era files, from https://sepolia.era.nimbus.team for example
+ERAS=FOLDER cargo test --release -p store_check -- --nocapture
+
+# Blocks, envelopes, columns and states of a real network
+crates/store/check/fetch_chain.py https://beacon.sepolia.ethpandaops.io CHAIN 4
+bazel build //crates/store/check:store_check
+C=bazel-bin/crates/store/check/store_check
+$C CHAIN NEW_FOLDER && $C CHAIN NEW_FOLDER
+crates/store/check/kill.py $C CHAIN OTHER_FOLDER 50
+```
+
+- **Crashes.** The tests have a disk that loses power before, during and after each step.
+  What wasn't synced is lost, kept, zeroed or cut at random, file by file and name by name.
+  After each crash, the last pointers that were done have to be there or newer ones, with
+  every byte that they need. As a control, the same tests fail if one kind of sync is left
+  out.
+- **Damage.** Each bit of a record is flipped and each length is tried. States, blocks and
+  pointers are damaged in a full database, which has to find the next best.
+- **Real chains.** `store_check` writes them as a node would, and compares all that it finds
+  after a restart, byte for byte. `kill.py` kills it at random moments.
+
+The crashes are those of a model of a disk. Nobody pulled the plug of a real one.

@@ -1,0 +1,21 @@
+// What a node keeps on disk so that a restart doesn't start over: how the files look, in
+// which order they are written, and what to believe after a crash. It touches no files
+// itself. `database` does what this says.
+
+mod actions;
+pub mod era;
+mod index;
+mod names;
+mod pointers;
+mod record;
+mod recovery;
+
+pub use actions::{Action, removals, writes};
+pub use index::{Index, Keep, Missing, Place};
+pub use names::{FOLDERS, Kind, Name, Root, is_unfinished};
+pub use pointers::{Checkpoint, Pointers};
+pub use record::{Fault, KeyPair, Record};
+pub use recovery::{Found, Recovered, Recovery};
+
+#[cfg(test)]
+mod tests;

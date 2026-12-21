@@ -1,0 +1,39 @@
+-- What makes the loops end: each reads less than before, or has fewer left to try.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.store.crate.given use
+    era-read-given, era-read_group-given, era-read_index-given, record-impl-Record-pairs-given,
+    recovery-impl-Recovery-ask_for_state-given
+from RattleGenerated.Prelude use length, ⊤
+
+abbrev pub era-read {𝓁} : era-read-given {𝓁, _}
+era-read = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub era-read_group {𝓁} : era-read_group-given {𝓁, _}
+era-read_group = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub era-read_index {𝓁} : era-read_index-given {𝓁, _}
+era-read_index = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub record-impl-Record-pairs {𝓁} : record-impl-Record-pairs-given {𝓁, _}
+record-impl-Record-pairs = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub recovery-impl-Recovery-ask_for_state {𝓁} : recovery-impl-Recovery-ask_for_state-given {𝓁, _}
+recovery-impl-Recovery-ask_for_state = record {
+  loop-self = λ now. ⊤;
+  loop-self-measure = λ now. length now.self.candidates;
+}
