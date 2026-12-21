@@ -33,6 +33,19 @@ FAULTS = [
         ("        while lane < 8 {\n            let block = &blocks[lane];", "        while lane <= 8 {\n            let block = &blocks[lane];")]),
     ("ssz", "tree.rs", "an overflow", [
         ("let left = parent.saturating_mul(2);", "let left = parent * 2;")]),
+    ("ssz", "tree.rs", "a loop without an end", [
+        ("            width = above;\n            height += 1;", "            width = above;")]),
+    ("ssz", "tree.rs", "an index past the end", [
+        ("if kept == 0 || changed[kept - 1] != parent {", "if changed[kept - 1] != parent {")]),
+    ("ssz", "pages.rs", "a shift by too much", [("1usize.wrapping_shl(shift)", "1usize << shift")]),
+    ("ssz", "pages.rs", "an overflow", [("self.length.saturating_add(1)", "self.length + 1")]),
+    ("types", "lists.rs", "an index past the end", [
+        ("if count == 0 || self.stale[count - 1] != chunk {", "if self.stale[count - 1] != chunk {")]),
+    ("types", "lists.rs", "a loop without an end", [
+        ("        chunks.push(chunk(s, some));\n        rest = after;", "        chunks.push(chunk(s, some));")]),
+    ("types", "lists.rs", "an underflow", [
+        ("if let Some(end) = self.items.len().checked_sub(1) {\n            self.touch(end);\n        }",
+         "self.touch(self.items.len() - 1);")]),
     ("types", "lists.rs", "a shift by too much", [
         ("width.checked_add(1usize.checked_shl(found as u32)?)?", "width.checked_add(1usize << found)?")]),
     ("transition", "shuffle.rs", "a loop without an end", [

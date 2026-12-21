@@ -5,27 +5,45 @@ use crate::edit::Edit;
 use crate::math::{Outcome, add, at, divide, multiply, rest, scale};
 use crate::step::Step;
 use crate::validators::{effective_balance, is_active};
-use types::{FAR_FUTURE, Fork};
+use types::{FAR_FUTURE, Fork, Validator};
 
 impl<'a> Step<'a> {
+    /// The places of the validators that something holds for, in order.
+    fn places_of(&self, holds: impl Fn(&Validator) -> bool) -> Vec<usize> {
+        let mut places = Vec::new();
+        let mut i = 0usize;
+        for page in self.state.validators.pages() {
+            for validator in page.iter() {
+                if holds(validator) {
+                    places.push(i);
+                }
+                i = i.saturating_add(1);
+            }
+        }
+        places
+    }
+
     pub fn process_registry_updates(&mut self) -> Outcome {
         let epoch = self.current_epoch();
         let is_electra = self.s.has(Fork::Electra);
         let finalized = self.state.finalized_checkpoint.epoch;
         let activation_epoch = self.effective_epoch(epoch)?;
+        let ejection_balance = self.s.ejection_balance;
         let mut queue = Vec::new();
-        let count = self.state.validators.len();
-        let mut i = 0;
-        while i < count {
-            let validator = at(&self.state.validators, i)?;
+        for i in self.places_of(|validator| {
+            validator.activation_eligibility_epoch == FAR_FUTURE
+                || validator.activation_epoch == FAR_FUTURE
+                || validator.effective_balance <= ejection_balance
+        }) {
+            let validator = self.state.validators.at(i)?;
             let has_enough = if is_electra {
                 validator.effective_balance >= self.s.min_activation_balance
             } else {
                 validator.effective_balance == self.s.max_effective_balance
             };
             let is_new = validator.activation_eligibility_epoch == FAR_FUTURE && has_enough;
-            let is_poor = is_active(validator, epoch)
-                && validator.effective_balance <= self.s.ejection_balance;
+            let is_poor =
+                is_active(validator, epoch) && validator.effective_balance <= ejection_balance;
             if is_new {
                 let eligible = epoch.saturating_add(1);
                 self.state.validators.edit(i)?.activation_eligibility_epoch = eligible;
@@ -34,7 +52,7 @@ impl<'a> Step<'a> {
             if is_poor && !(is_electra && is_new) {
                 self.initiate_exit(i)?;
             }
-            let validator = at(&self.state.validators, i)?;
+            let validator = self.state.validators.at(i)?;
             if validator.activation_eligibility_epoch <= finalized
                 && validator.activation_epoch == FAR_FUTURE
             {
@@ -44,7 +62,6 @@ impl<'a> Step<'a> {
                     self.state.validators.edit(i)?.activation_epoch = activation_epoch;
                 }
             }
-            i += 1;
         }
         if is_electra {
             return Ok(());
@@ -76,26 +93,23 @@ impl<'a> Step<'a> {
             self.s.proportional_slashing_multiplier
         };
         let mut sum = 0;
-        for slashed in self.state.slashings.iter() {
-            sum = add(sum, *slashed)?;
+        for page in self.state.slashings.pages() {
+            for slashed in page.iter() {
+                sum = add(sum, *slashed)?;
+            }
         }
         let slashed = multiply(sum, multiplier)?.min(total);
         let increment = self.s.effective_balance_increment;
         let per_increment = divide(slashed, divide(total, increment));
-        let count = self.state.validators.len();
-        let mut i = 0;
-        while i < count {
-            let validator = at(&self.state.validators, i)?;
-            if validator.slashed && validator.withdrawable_epoch == target {
-                let increments = divide(validator.effective_balance, increment);
-                let penalty = if self.s.has(Fork::Electra) {
-                    multiply(per_increment, increments)?
-                } else {
-                    multiply(scale(increments, slashed, total)?, increment)?
-                };
-                self.decrease_balance(i, penalty)?;
-            }
-            i += 1;
+        for i in self.places_of(|it| it.slashed && it.withdrawable_epoch == target) {
+            let validator = self.state.validators.at(i)?;
+            let increments = divide(validator.effective_balance, increment);
+            let penalty = if self.s.has(Fork::Electra) {
+                multiply(per_increment, increments)?
+            } else {
+                multiply(scale(increments, slashed, total)?, increment)?
+            };
+            self.decrease_balance(i, penalty)?;
         }
         Ok(())
     }
@@ -106,15 +120,15 @@ impl<'a> Step<'a> {
         let count = self.state.pending_consolidations.len();
         let mut done = 0;
         while done < count {
-            let consolidation = at(&self.state.pending_consolidations, done)?.clone();
+            let consolidation = self.state.pending_consolidations.at(done)?.clone();
             let source = self.place(consolidation.source_index)?;
             let target = self.place(consolidation.target_index)?;
-            let validator = at(&self.state.validators, source)?;
+            let validator = self.state.validators.at(source)?;
             if !validator.slashed {
                 if validator.withdrawable_epoch > next_epoch {
                     break;
                 }
-                let balance = *at(&self.state.balances, source)?;
+                let balance = *self.state.balances.at(source)?;
                 let amount = balance.min(validator.effective_balance);
                 self.decrease_balance(source, amount)?;
                 self.increase_balance(target, amount)?;
@@ -122,7 +136,7 @@ impl<'a> Step<'a> {
             done += 1;
         }
         if done > 0 {
-            let queue = self.state.pending_consolidations.take();
+            let queue = self.state.pending_consolidations.to_vec();
             self.state.pending_consolidations.replace(rest(queue, done));
         }
         Ok(())
@@ -135,19 +149,25 @@ impl<'a> Step<'a> {
         let step = divide(increment, self.s.hysteresis_quotient);
         let down = multiply(step, self.s.hysteresis_downward_multiplier)?;
         let up = multiply(step, self.s.hysteresis_upward_multiplier)?;
-        let count = self.state.validators.len();
-        let mut i = 0;
-        while i < count {
-            let balance = *at(&self.state.balances, i)?;
-            let validator = at(&self.state.validators, i)?;
-            let old = validator.effective_balance;
-            if add(balance, down)? < old || add(old, up)? < balance {
-                let new = effective_balance(&self.s, &validator.withdrawal_credentials, balance);
-                if new != old {
-                    self.state.validators.edit(i)?.effective_balance = new;
+        let balances = self.state.balances.to_vec();
+        let mut changes = Vec::new();
+        let mut i = 0usize;
+        for page in self.state.validators.pages() {
+            for validator in page.iter() {
+                let balance = *at(&balances, i)?;
+                let old = validator.effective_balance;
+                if add(balance, down)? < old || add(old, up)? < balance {
+                    let new =
+                        effective_balance(&self.s, &validator.withdrawal_credentials, balance);
+                    if new != old {
+                        changes.push((i, new));
+                    }
                 }
+                i = i.saturating_add(1);
             }
-            i += 1;
+        }
+        for (i, new) in changes {
+            self.state.validators.edit(i)?.effective_balance = new;
         }
         self.active = None;
         Ok(())

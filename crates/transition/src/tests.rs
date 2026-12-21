@@ -110,7 +110,7 @@ fn many_keys_at_once() {
 fn keys_in_batches() {
     use crate::{KeyBatch, Shared};
     use bls::{PublicKey, SecretKey};
-    use types::Validator;
+    use types::{Tracked, Validator};
 
     let mut validators = Vec::new();
     for number in 1..=40u8 {
@@ -134,7 +134,8 @@ fn keys_in_batches() {
     validators[2].pubkey = [0xff; 48];
     let mut shared = Shared::new();
     assert!(shared.key(&validators[0].pubkey).is_some());
-    let new = shared.new_keys(&validators, 10);
+    let list = Tracked::new(validators.clone());
+    let new = shared.new_keys(&list, 10);
     // 40, but for the 10 that left, the one to come, and the one that is known.
     assert_eq!(new.len(), 28);
     assert!(!new.contains(&validators[0].pubkey) && !new.contains(&validators[3].pubkey));
@@ -143,7 +144,7 @@ fn keys_in_batches() {
     for batch in [KeyBatch::of(right), KeyBatch::of(left), KeyBatch::of(&[])] {
         shared.take_keys(&batch);
     }
-    assert!(shared.new_keys(&validators, 10).is_empty());
+    assert!(shared.new_keys(&list, 10).is_empty());
     for validator in &validators {
         assert_eq!(
             shared.key(&validator.pubkey),

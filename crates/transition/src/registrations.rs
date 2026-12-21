@@ -1,7 +1,7 @@
 // Registrations of post-quantum keys, from Heze on.
 
 use crate::edit::Edit;
-use crate::math::{Outcome, at};
+use crate::math::Outcome;
 use crate::step::Step;
 use crate::validators::{address_of, has_execution_credentials, is_active};
 use types::{
@@ -11,25 +11,27 @@ use types::{
 
 impl<'a> Step<'a> {
     fn validator_registration(&self, index: u64) -> Option<usize> {
-        let registrations = &self.state.validator_pq_registrations[..];
-        let mut i = 0;
-        while i < registrations.len() {
-            if registrations[i].validator_index == index {
-                return Some(i);
+        let mut i = 0usize;
+        for page in self.state.validator_pq_registrations.pages() {
+            for registration in page.iter() {
+                if registration.validator_index == index {
+                    return Some(i);
+                }
+                i = i.saturating_add(1);
             }
-            i += 1;
         }
         None
     }
 
     fn builder_registration(&self, pubkey: &Pubkey) -> Option<usize> {
-        let registrations = &self.state.builder_pq_registrations[..];
-        let mut i = 0;
-        while i < registrations.len() {
-            if registrations[i].builder_pubkey == *pubkey {
-                return Some(i);
+        let mut i = 0usize;
+        for page in self.state.builder_pq_registrations.pages() {
+            for registration in page.iter() {
+                if registration.builder_pubkey == *pubkey {
+                    return Some(i);
+                }
+                i = i.saturating_add(1);
             }
-            i += 1;
         }
         None
     }
@@ -57,11 +59,13 @@ impl<'a> Step<'a> {
 
     /// Whether another validator registered the same key.
     fn is_key_taken(&self, request: &ValidatorPqRegistrationRequest, index: u64) -> bool {
-        for registration in self.state.validator_pq_registrations.iter() {
-            if registration.validator_index != index
-                && registration.pq_data[..40] == request.pq_data[..40]
-            {
-                return true;
+        for page in self.state.validator_pq_registrations.pages() {
+            for registration in page.iter() {
+                if registration.validator_index != index
+                    && registration.pq_data[..40] == request.pq_data[..40]
+                {
+                    return true;
+                }
             }
         }
         false
@@ -69,9 +73,11 @@ impl<'a> Step<'a> {
 
     /// Whether a validator registered a key of its own.
     fn has_own_key(&self, index: u64) -> bool {
-        for registration in self.state.validator_pq_registrations.iter() {
-            if registration.validator_index == index {
-                return registration.target_index == index;
+        for page in self.state.validator_pq_registrations.pages() {
+            for registration in page.iter() {
+                if registration.validator_index == index {
+                    return registration.target_index == index;
+                }
             }
         }
         false
@@ -85,7 +91,7 @@ impl<'a> Step<'a> {
             return Ok(());
         };
         let index = place as u64;
-        let validator = at(&self.state.validators, place)?;
+        let validator = self.state.validators.at(place)?;
         if validator.exit_epoch != FAR_FUTURE
             || !has_execution_credentials(&self.s, validator)
             || address_of(&validator.withdrawal_credentials) != request.source_address
@@ -107,7 +113,7 @@ impl<'a> Step<'a> {
             };
             if target == place
                 || request.sweep_threshold != 0
-                || !is_active(at(&self.state.validators, target)?, self.current_epoch())
+                || !is_active(self.state.validators.at(target)?, self.current_epoch())
                 || !self.has_own_key(target as u64)
             {
                 return Ok(());
@@ -138,15 +144,17 @@ impl<'a> Step<'a> {
         let Some(place) = self.find_builder(&request.builder_pubkey) else {
             return Ok(());
         };
-        let builder = at(&self.state.builders, place)?;
+        let builder = self.state.builders.at(place)?;
         if builder.withdrawable_epoch != FAR_FUTURE
             || builder.execution_address != request.source_address
         {
             return Ok(());
         }
-        for registration in self.state.builder_pq_registrations.iter() {
-            if registration.pq_data == request.pq_data {
-                return Ok(());
+        for page in self.state.builder_pq_registrations.pages() {
+            for registration in page.iter() {
+                if registration.pq_data == request.pq_data {
+                    return Ok(());
+                }
             }
         }
         let registration = BuilderPqRegistration {

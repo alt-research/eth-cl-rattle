@@ -5,7 +5,7 @@ use crate::constants::{
     TIMELY_SOURCE, TIMELY_TARGET, WEIGHT_DENOMINATOR,
 };
 use crate::edit::Edit;
-use crate::math::{Invalid, Outcome, add, at, divide, ensure, multiply, remainder, square_root};
+use crate::math::{Invalid, Outcome, add, divide, ensure, multiply, remainder, square_root};
 use crate::step::Step;
 use bls::{KeySum, PublicKey, SignatureSet};
 use types::{
@@ -462,7 +462,10 @@ impl<'a> Step<'a> {
         }
         let payment_place = payment_place as usize;
         let counts_for_builder = self.s.has(Fork::Gloas)
-            && at(&self.state.builder_pending_payments, payment_place)?
+            && self
+                .state
+                .builder_pending_payments
+                .at(payment_place)?
                 .withdrawal
                 .amount
                 > 0
@@ -472,9 +475,9 @@ impl<'a> Step<'a> {
         for attester in attesters {
             let place = *attester as usize;
             let old = if is_current {
-                *at(&self.state.current_epoch_participation, place)?
+                *self.state.current_epoch_participation.at(place)?
             } else {
-                *at(&self.state.previous_epoch_participation, place)?
+                *self.state.previous_epoch_participation.at(place)?
             };
             let mut new = old;
             let mut weight = 0u64;
@@ -489,7 +492,7 @@ impl<'a> Step<'a> {
             if new == old {
                 continue;
             }
-            let balance = at(&self.state.validators, place)?.effective_balance;
+            let balance = self.state.validators.at(place)?.effective_balance;
             let reward = multiply(self.base_reward(balance)?, weight)?;
             numerator = add(numerator, reward)?;
             if old == 0 {
@@ -527,7 +530,7 @@ impl<'a> Step<'a> {
         let slots = self.s.slots_per_epoch;
         let first = multiply(epoch.saturating_add(1).saturating_sub(current), slots)?;
         let place = add(first, remainder(slot, slots))?;
-        at(&self.state.ptc_window, place as usize)
+        self.state.ptc_window.at(place as usize)
     }
 
     /// Notes that members of a payload committee have to have signed. Someone

@@ -2,7 +2,7 @@
 
 use crate::constants::INFINITY_SIGNATURE;
 use crate::edit::Edit;
-use crate::math::{Invalid, Outcome, add, at, divide, ensure, remainder, square_root};
+use crate::math::{Invalid, Outcome, add, divide, ensure, remainder, square_root};
 use crate::shared::Shared;
 use crate::signing;
 use bls::SignatureSet;
@@ -129,10 +129,10 @@ impl<'a> Step<'a> {
             slot < self.state.slot && self.state.slot <= add(slot, length)?,
             "a slot's block root isn't known",
         )?;
-        Ok(*at(
-            &self.state.block_roots,
-            remainder(slot, length) as usize,
-        )?)
+        Ok(*self
+            .state
+            .block_roots
+            .at(remainder(slot, length) as usize)?)
     }
 
     /// The root of the block at the start of an epoch.
@@ -142,7 +142,7 @@ impl<'a> Step<'a> {
 
     pub fn randao_mix(&self, epoch: u64) -> Outcome<Root> {
         let place = remainder(epoch, self.s.epochs_per_historical_vector);
-        Ok(*at(&self.state.randao_mixes, place as usize)?)
+        Ok(*self.state.randao_mixes.at(place as usize)?)
     }
 
     /// What decides about the duties of an epoch.
@@ -200,7 +200,7 @@ impl<'a> Step<'a> {
 
     pub fn validator(&self, index: u64) -> Outcome<&Validator> {
         let place = self.place(index)?;
-        at(&self.state.validators, place)
+        self.state.validators.at(place)
     }
 
     pub fn pubkeys(&self, indices: &[u64]) -> Outcome<Vec<Pubkey>> {
@@ -217,13 +217,13 @@ impl<'a> Step<'a> {
     }
 
     pub(crate) fn increase_balance(&mut self, place: usize, amount: u64) -> Outcome {
-        let balance = add(*at(&self.state.balances, place)?, amount)?;
+        let balance = add(*self.state.balances.at(place)?, amount)?;
         self.state.balances.set(place, balance)
     }
 
     /// A balance can't get negative.
     pub(crate) fn decrease_balance(&mut self, place: usize, amount: u64) -> Outcome {
-        let balance = at(&self.state.balances, place)?.saturating_sub(amount);
+        let balance = self.state.balances.at(place)?.saturating_sub(amount);
         self.state.balances.set(place, balance)
     }
 
@@ -236,10 +236,12 @@ impl<'a> Step<'a> {
         let epoch = self.current_epoch();
         let mut balance: u64 = 0;
         let mut count: u64 = 0;
-        for validator in self.state.validators.iter() {
-            if crate::validators::is_active(validator, epoch) {
-                balance = balance.saturating_add(validator.effective_balance);
-                count = count.saturating_add(1);
+        for page in self.state.validators.pages() {
+            for validator in page.iter() {
+                if crate::validators::is_active(validator, epoch) {
+                    balance = balance.saturating_add(validator.effective_balance);
+                    count = count.saturating_add(1);
+                }
             }
         }
         let balance = self.at_least_one_increment(balance);
@@ -264,13 +266,14 @@ impl<'a> Step<'a> {
     /// Which validators are active in an epoch.
     pub fn active_indices(&self, epoch: u64) -> Vec<u64> {
         let mut indices = Vec::new();
-        let validators = &self.state.validators[..];
-        let mut i = 0;
-        while i < validators.len() {
-            if crate::validators::is_active(&validators[i], epoch) {
-                indices.push(i as u64);
+        let mut i = 0u64;
+        for page in self.state.validators.pages() {
+            for validator in page.iter() {
+                if crate::validators::is_active(validator, epoch) {
+                    indices.push(i);
+                }
+                i = i.saturating_add(1);
             }
-            i += 1;
         }
         indices
     }

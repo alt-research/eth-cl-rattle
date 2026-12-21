@@ -25,16 +25,19 @@ pub fn to_json<T: ToJson>(s: &Spec, value: &T) -> Vec<u8> {
     out
 }
 
-/// Adds a list with an entry for each item.
-fn put_items<T: ToJson>(items: &[T], s: &Spec, out: &mut Vec<u8>) {
-    out.push(b'[');
-    let mut is_first = true;
+/// Adds a list with an entry for each item. `is_first` says whether the list has none yet.
+fn put_items<T: ToJson>(items: &[T], is_first: &mut bool, s: &Spec, out: &mut Vec<u8>) {
     for item in items {
-        if !is_first {
-            out.push(b',');
-        }
-        is_first = false;
+        out.push(if *is_first { b'[' } else { b',' });
+        *is_first = false;
         item.put_json(s, out);
+    }
+}
+
+/// Ends such a list.
+fn end_items(is_first: bool, out: &mut Vec<u8>) {
+    if is_first {
+        out.push(b'[');
     }
     out.push(b']');
 }
@@ -78,7 +81,9 @@ impl<const N: usize> ToJson for [u8; N] {
 impl<T: ToJson, C> ToJson for Seq<T, C> {
     fn put_json(&self, s: &Spec, out: &mut Vec<u8>) {
         if !T::IS_BYTE {
-            put_items(self, s, out);
+            let mut is_first = true;
+            put_items(self, &mut is_first, s, out);
+            end_items(is_first, out);
             return;
         }
         put(out, "\"0x");
@@ -93,7 +98,11 @@ impl<T: ToJson, C> ToJson for Seq<T, C> {
 /// are numbers.
 impl<T: ToJson, C> ToJson for Tracked<T, C> {
     fn put_json(&self, s: &Spec, out: &mut Vec<u8>) {
-        put_items(self, s, out);
+        let mut is_first = true;
+        for page in self.pages() {
+            put_items(page, &mut is_first, s, out);
+        }
+        end_items(is_first, out);
     }
 }
 

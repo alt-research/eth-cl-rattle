@@ -2,7 +2,7 @@
 
 use crate::constants::{PROPOSER_WEIGHT, WEIGHT_DENOMINATOR};
 use crate::edit::Edit;
-use crate::math::{Outcome, add, at, divide, ensure, multiply, remainder, subtract};
+use crate::math::{Outcome, add, divide, ensure, multiply, remainder, subtract};
 use crate::step::Step;
 use types::{FAR_FUTURE, Fork, PendingConsolidation};
 
@@ -103,15 +103,17 @@ impl<'a> Step<'a> {
             None => {
                 let mut last = 0;
                 let mut count: u64 = 0;
-                for validator in self.state.validators.iter() {
-                    let epoch = validator.exit_epoch;
-                    if epoch != FAR_FUTURE {
-                        if epoch > last {
-                            last = epoch;
-                            count = 0;
-                        }
-                        if epoch == last {
-                            count = count.saturating_add(1);
+                for page in self.state.validators.pages() {
+                    for validator in page.iter() {
+                        let epoch = validator.exit_epoch;
+                        if epoch != FAR_FUTURE {
+                            if epoch > last {
+                                last = epoch;
+                                count = 0;
+                            }
+                            if epoch == last {
+                                count = count.saturating_add(1);
+                            }
                         }
                     }
                 }
@@ -133,7 +135,7 @@ impl<'a> Step<'a> {
 
     /// Makes a validator leave, if it isn't leaving yet.
     pub(crate) fn initiate_exit(&mut self, place: usize) -> Outcome {
-        let validator = at(&self.state.validators, place)?;
+        let validator = self.state.validators.at(place)?;
         if validator.exit_epoch != FAR_FUTURE {
             return Ok(());
         }
@@ -159,7 +161,7 @@ impl<'a> Step<'a> {
 
     /// Makes a validator's balance move to another one.
     pub(crate) fn initiate_consolidation(&mut self, source: usize, target: usize) -> Outcome {
-        let balance = at(&self.state.validators, source)?.effective_balance;
+        let balance = self.state.validators.at(source)?.effective_balance;
         let epoch = self.queue_consolidation(balance)?;
         self.leave(source, epoch)?;
         self.state
@@ -181,7 +183,7 @@ impl<'a> Step<'a> {
         validator.withdrawable_epoch = validator.withdrawable_epoch.max(add(epoch, vector)?);
         let balance = validator.effective_balance;
         let entry = remainder(epoch, vector) as usize;
-        let slashed = add(*at(&self.state.slashings, entry)?, balance)?;
+        let slashed = add(*self.state.slashings.at(entry)?, balance)?;
         self.state.slashings.set(entry, slashed)?;
         let s = &self.s;
         let quotient = if s.has(Fork::Electra) {
@@ -220,7 +222,7 @@ impl<'a> Step<'a> {
         let count = self.state.builder_pending_payments.len();
         let mut i = 0;
         while i < count {
-            if at(&self.state.builder_pending_payments, i)?.proposer_index == proposer {
+            if self.state.builder_pending_payments.at(i)?.proposer_index == proposer {
                 self.clear_payment(i)?;
             }
             i += 1;

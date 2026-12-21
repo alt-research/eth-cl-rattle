@@ -5,7 +5,8 @@ use crate::edit::Edit;
 use crate::math::{Outcome, at, divide, remainder, rest, scale};
 use crate::step::Step;
 use hashes::sha256_pair;
-use types::{BuilderPendingPayment, Fork, HistoricalSummary, Memo, Seq, Ssz};
+use std::mem::replace;
+use types::{BuilderPendingPayment, Fork, HistoricalSummary, Memo, Seq, Ssz, Tracked};
 
 impl<'a> Step<'a> {
     /// All that happens at the end of the current epoch, in order.
@@ -100,18 +101,16 @@ impl<'a> Step<'a> {
 
     /// Before Altair.
     pub fn process_participation_record_updates(&mut self) {
-        let current = self.state.current_epoch_attestations.take();
-        self.state.previous_epoch_attestations.replace(current);
+        let state = &mut *self.state;
+        let none = Tracked::new(Vec::new());
+        state.previous_epoch_attestations = replace(&mut state.current_epoch_attestations, none);
     }
 
     /// From Altair on.
     pub fn process_participation_flag_updates(&mut self) {
-        let current = self.state.current_epoch_participation.take();
-        let count = current.len();
-        self.state.previous_epoch_participation.replace(current);
-        self.state
-            .current_epoch_participation
-            .replace(vec![0; count]);
+        let state = &mut *self.state;
+        let none = Tracked::repeat(0, state.current_epoch_participation.len());
+        state.previous_epoch_participation = replace(&mut state.current_epoch_participation, none);
     }
 
     pub fn process_sync_committee_updates(&mut self) -> Outcome {
@@ -157,7 +156,7 @@ impl<'a> Step<'a> {
         let (part, whole) = BUILDER_PAYMENT_THRESHOLD;
         let per_slot = divide(self.active().balance, self.s.slots_per_epoch);
         let quorum = scale(per_slot, part, whole)?;
-        let old = self.state.builder_pending_payments.take();
+        let old = self.state.builder_pending_payments.to_vec();
         let mut payments = Vec::with_capacity(old.len());
         let mut i = 0;
         while i < slots {

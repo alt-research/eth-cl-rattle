@@ -5,7 +5,7 @@ use crate::constants::{
     SELF_BUILD,
 };
 use crate::edit::Edit;
-use crate::math::{Outcome, add, at, ensure, remainder};
+use crate::math::{Outcome, add, ensure, remainder};
 use crate::step::Step;
 use crate::validators::address_of;
 use types::{
@@ -16,13 +16,14 @@ use types::{
 
 impl<'a> Step<'a> {
     pub(crate) fn find_builder(&self, pubkey: &Pubkey) -> Option<usize> {
-        let builders = &self.state.builders[..];
-        let mut i = 0;
-        while i < builders.len() {
-            if builders[i].pubkey == *pubkey {
-                return Some(i);
+        let mut i = 0usize;
+        for page in self.state.builders.pages() {
+            for builder in page.iter() {
+                if builder.pubkey == *pubkey {
+                    return Some(i);
+                }
+                i = i.saturating_add(1);
             }
-            i += 1;
         }
         None
     }
@@ -43,14 +44,18 @@ impl<'a> Step<'a> {
     /// What a builder still has to pay.
     pub fn builder_debt(&self, index: u64) -> Outcome<u64> {
         let mut amount = 0;
-        for withdrawal in self.state.builder_pending_withdrawals.iter() {
-            if withdrawal.builder_index == index {
-                amount = add(amount, withdrawal.amount)?;
+        for page in self.state.builder_pending_withdrawals.pages() {
+            for withdrawal in page.iter() {
+                if withdrawal.builder_index == index {
+                    amount = add(amount, withdrawal.amount)?;
+                }
             }
         }
-        for payment in self.state.builder_pending_payments.iter() {
-            if payment.withdrawal.builder_index == index {
-                amount = add(amount, payment.withdrawal.amount)?;
+        for page in self.state.builder_pending_payments.pages() {
+            for payment in page.iter() {
+                if payment.withdrawal.builder_index == index {
+                    amount = add(amount, payment.withdrawal.amount)?;
+                }
             }
         }
         Ok(amount)
@@ -80,10 +85,10 @@ impl<'a> Step<'a> {
             deposit_epoch: self.epoch_of(slot),
             withdrawable_epoch: FAR_FUTURE,
         };
-        let builders = &self.state.builders[..];
+        let count = self.state.builders.len();
         let mut i = 0;
-        while i < builders.len() {
-            let old = &builders[i];
+        while i < count {
+            let old = self.state.builders.at(i)?;
             if old.withdrawable_epoch <= epoch && old.balance == 0 {
                 return self.state.builders.set(i, builder);
             }
@@ -126,7 +131,7 @@ impl<'a> Step<'a> {
         let Some(place) = self.find_builder(&request.pubkey) else {
             return Ok(());
         };
-        let builder = at(&self.state.builders, place)?;
+        let builder = self.state.builders.at(place)?;
         if !self.is_active_builder(builder)
             || builder.execution_address != request.source_address
             || self.builder_debt(place as u64)? != 0
@@ -146,7 +151,7 @@ impl<'a> Step<'a> {
 
     /// Moves a payment to the queue of withdrawals.
     pub(crate) fn settle_payment(&mut self, place: usize) -> Outcome {
-        let payment = *at(&self.state.builder_pending_payments, place)?;
+        let payment = *self.state.builder_pending_payments.at(place)?;
         if payment.withdrawal.amount > 0 {
             self.state
                 .builder_pending_withdrawals

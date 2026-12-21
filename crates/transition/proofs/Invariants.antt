@@ -7,28 +7,24 @@ from Rattle.transition.crate.given use
     attestations-impl-Step-a-count_attestation-given, attestations-impl-Step-a-payload_attesters-given,
     attestations-impl-Step-a-slot_committee-given, attestations-sort_unique-given,
     block-impl-Step-a-process_randao-given, builders-impl-Step-a-add_builder-given,
-    builders-impl-Step-a-find_builder-given, committees-impl-Step-a-find_proposers-given,
+    committees-impl-Step-a-find_proposers-given,
     committees-impl-Step-a-find_ptcs-given, committees-impl-Step-a-select-given,
     deposits-impl-Step-a-process_pending_deposits-given,
     epoch-impl-Step-a-process_builder_pending_payments-given, exits-impl-Step-a-cancel_payments-given,
     genesis-genesis_state-given, justification-impl-Step-a-justify-given,
-    math-square_root-given, registrations-impl-Step-a-builder_registration-given,
-    registrations-impl-Step-a-validator_registration-given,
-    registry-impl-Step-a-process_effective_balance_updates-given,
+    math-square_root-given,
     registry-impl-Step-a-process_pending_consolidations-given,
     registry-impl-Step-a-process_registry_updates-given, registry-impl-Step-a-process_slashings-given,
-    rewards-impl-Step-a-attesters_of-given, rewards-impl-Step-a-balance_of-given,
-    rewards-impl-Step-a-component_deltas-given, rewards-impl-Step-a-flag_deltas-given,
+    rewards-impl-Step-a-attesters_of-given, rewards-impl-Step-a-component_deltas-given, rewards-impl-Step-a-flag_deltas-given,
     rewards-impl-Step-a-inactivity_deltas-given, rewards-impl-Step-a-inclusion_deltas-given,
-    rewards-impl-Step-a-brief-given, rewards-impl-Step-a-leak_deltas-given, rewards-impl-Step-a-participating_balance-given,
+    rewards-impl-Step-a-leak_deltas-given, rewards-impl-Step-a-participating_balance-given,
     rewards-impl-Step-a-update_inactivity-given,
-    rewards-impl-Step-a-reward-given, shared-impl-Shared-find_committees-given,
-    shared-impl-KeyBatch-of-given, shared-impl-Shared-new_keys-given, shared-impl-Shared-take_keys-given,
-    shared-impl-Shared-learn_keys-given, shared-impl-Shared-place-given, shared-impl-Shared-places-given, shuffle-impl-Shuffle-apply-given,
+    shared-impl-Shared-find_committees-given,
+    shared-impl-KeyBatch-of-given, shared-impl-Shared-take_keys-given,
+    shared-impl-Shared-learn_keys-given, shuffle-impl-Shuffle-apply-given,
     shuffle-impl-Shuffle-new-given, shuffle-impl-Shuffle-round_hashes-given, shuffle-impl-Shuffle-swap_pairs-given, signing-domain-given,
     signing-fork_digest-given, slashings-impl-Step-a-check_attester_slashing-given,
-    slots-impl-Step-a-process_slots-given, step-impl-Step-a-active_indices-given,
-    sync_committee-impl-Step-a-process_sync_aggregate-given, upgrade-impl-Step-a-upgrade_to_altair-given,
+    slots-impl-Step-a-process_slots-given, sync_committee-impl-Step-a-process_sync_aggregate-given, upgrade-impl-Step-a-upgrade_to_altair-given,
     upgrade-impl-Step-a-upgrade_to_electra-given, upgrade-impl-Step-a-upgrade_to_fulu-given,
     upgrade-impl-Step-a-upgrade_to_gloas-given, withdrawals-impl-Step-a-add_builder_payments-given,
     withdrawals-impl-Step-a-add_partial_withdrawals-given, withdrawals-impl-Step-a-sweep_builders-given,
@@ -39,25 +35,6 @@ abbrev pub deposits-impl-Step-a-process_pending_deposits {𝓁} : deposits-impl-
 deposits-impl-Step-a-process_pending_deposits = record {
   loop-next = λ now. ⊤;
   loop-next-measure = λ now. length now.deposits - now.next;
-}
-
-abbrev pub registrations-impl-Step-a-builder_registration {𝓁} : registrations-impl-Step-a-builder_registration-given {𝓁, _}
-registrations-impl-Step-a-builder_registration = record {
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.registrations - now.i;
-}
-
-abbrev pub registrations-impl-Step-a-validator_registration {𝓁} : registrations-impl-Step-a-validator_registration-given {𝓁, _}
-registrations-impl-Step-a-validator_registration = record {
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.registrations - now.i;
-}
-
-abbrev pub rewards-impl-Step-a-reward {𝓁} : rewards-impl-Step-a-reward-given {𝓁, _}
-rewards-impl-Step-a-reward = record {
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. now.count - now.i;
-  loop-part = λ now. ⊤;
 }
 
 abbrev pub withdrawals-impl-Step-a-sweep_validators {𝓁} : withdrawals-impl-Step-a-sweep_validators-given {𝓁, _}
@@ -75,34 +52,29 @@ withdrawals-impl-Step-a-sweep_builders = record {
 abbrev pub withdrawals-impl-Step-a-add_builder_payments {𝓁} : withdrawals-impl-Step-a-add_builder_payments-given {𝓁, _}
 withdrawals-impl-Step-a-add_builder_payments = record {
   loop-expected = λ now. ⊤;
-  loop-expected-measure = λ now. length now.payments - now.done;
+  loop-expected-measure = λ now. now.count - now.done;
 }
 
 abbrev pub withdrawals-impl-Step-a-add_partial_withdrawals {𝓁} : withdrawals-impl-Step-a-add_partial_withdrawals-given {𝓁, _}
 withdrawals-impl-Step-a-add_partial_withdrawals = record {
   loop-expected = λ now. ⊤;
-  loop-expected-measure = λ now. length now.requests - now.done;
+  loop-expected-measure = λ now. now.count - now.done;
 }
 
 abbrev pub registry-impl-Step-a-process_registry_updates {𝓁} : registry-impl-Step-a-process_registry_updates-given {𝓁, _}
 registry-impl-Step-a-process_registry_updates = record {
   loop-i = λ now. ⊤;
-  loop-i-measure = λ now. now.count - now.i;
   loop-k = λ now. ⊤;
   loop-k-measure = λ now. length now.queue - now.k;
 }
 
 abbrev pub registry-impl-Step-a-process_slashings {𝓁} : registry-impl-Step-a-process_slashings-given {𝓁, _}
 registry-impl-Step-a-process_slashings = record {
+  loop-page = λ now. ⊤;
+  loop-page-measure = λ now. length now.page-iterator;
   loop-slashed = λ now. ⊤;
+  loop-slashed-measure = λ now. length now.slashed-iterator;
   loop-i = λ now. ⊤;
-  loop-i-measure = λ now. now.count - now.i;
-}
-
-abbrev pub registry-impl-Step-a-process_effective_balance_updates {𝓁} : registry-impl-Step-a-process_effective_balance_updates-given {𝓁, _}
-registry-impl-Step-a-process_effective_balance_updates = record {
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. now.count - now.i;
 }
 
 abbrev pub registry-impl-Step-a-process_pending_consolidations {𝓁} : registry-impl-Step-a-process_pending_consolidations-given {𝓁, _}
@@ -135,7 +107,7 @@ upgrade-impl-Step-a-upgrade_to_altair = record {
 abbrev pub upgrade-impl-Step-a-upgrade_to_electra {𝓁} : upgrade-impl-Step-a-upgrade_to_electra-given {𝓁, _}
 upgrade-impl-Step-a-upgrade_to_electra = record {
   loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.validators - now.i;
+  loop-i-measure = λ now. now.count - now.i;
   loop-place = λ now. ⊤;
   loop-i-2 = λ now. ⊤;
   loop-i-2-measure = λ now. now.count - now.i;
@@ -251,21 +223,10 @@ rewards-impl-Step-a-attesters_of = record {
   loop-k-measure = λ now. length now.committee - now.k;
 }
 
-abbrev pub rewards-impl-Step-a-balance_of {𝓁} : rewards-impl-Step-a-balance_of-given {𝓁, _}
-rewards-impl-Step-a-balance_of = record {
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.validators - now.i;
-}
-
 abbrev pub rewards-impl-Step-a-participating_balance {𝓁} : rewards-impl-Step-a-participating_balance-given {𝓁, _}
 rewards-impl-Step-a-participating_balance = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. now.count - now.i;
-}
-
-abbrev pub rewards-impl-Step-a-brief {𝓁} : rewards-impl-Step-a-brief-given {𝓁, _}
-rewards-impl-Step-a-brief = record {
-  loop-validator = λ now. ⊤;
 }
 
 abbrev pub rewards-impl-Step-a-inactivity_deltas {𝓁} : rewards-impl-Step-a-inactivity_deltas-given {𝓁, _}
@@ -310,20 +271,6 @@ exits-impl-Step-a-cancel_payments = record {
   loop-i-measure = λ now. now.count - now.i;
 }
 
-abbrev pub shared-impl-Shared-place {𝓁} : shared-impl-Shared-place-given {𝓁, _}
-shared-impl-Shared-place = record {
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.validators - now.i;
-}
-
-abbrev pub shared-impl-Shared-places {𝓁} : shared-impl-Shared-places-given {𝓁, _}
-shared-impl-Shared-places = record {
-  loop-pubkey = λ now. ⊤;
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.validators - now.i;
-  loop-pubkey-2 = λ now. ⊤;
-}
-
 abbrev pub shared-impl-Shared-find_committees {𝓁} : shared-impl-Shared-find_committees-given {𝓁, _}
 shared-impl-Shared-find_committees = record {
   loop-i = λ now. ⊤;
@@ -337,22 +284,10 @@ epoch-impl-Step-a-process_builder_pending_payments = record {
   loop-self = λ now. ⊤;
 }
 
-abbrev pub builders-impl-Step-a-find_builder {𝓁} : builders-impl-Step-a-find_builder-given {𝓁, _}
-builders-impl-Step-a-find_builder = record {
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.builders - now.i;
-}
-
 abbrev pub builders-impl-Step-a-add_builder {𝓁} : builders-impl-Step-a-add_builder-given {𝓁, _}
 builders-impl-Step-a-add_builder = record {
   loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.builders - now.i;
-}
-
-abbrev pub step-impl-Step-a-active_indices {𝓁} : step-impl-Step-a-active_indices-given {𝓁, _}
-step-impl-Step-a-active_indices = record {
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.validators - now.i;
+  loop-i-measure = λ now. now.count - now.i;
 }
 
 abbrev pub justification-impl-Step-a-justify {𝓁} : justification-impl-Step-a-justify-given {𝓁, _}
@@ -422,11 +357,6 @@ abbrev pub shared-impl-KeyBatch-of {𝓁} : shared-impl-KeyBatch-of-given {𝓁,
 shared-impl-KeyBatch-of = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. length now.pubkeys - now.i;
-}
-
-abbrev pub shared-impl-Shared-new_keys {𝓁} : shared-impl-Shared-new_keys-given {𝓁, _}
-shared-impl-Shared-new_keys = record {
-  loop-validator = λ now. ⊤;
 }
 
 abbrev pub shared-impl-Shared-take_keys {𝓁} : shared-impl-Shared-take_keys-given {𝓁, _}

@@ -48,8 +48,8 @@ pub fn compare_bytes(
 
 /// Compares the elements that both lists have, and then their lengths.
 pub fn compare_items<T: Ssz>(
-    left: &[T],
-    right: &[T],
+    left: &[&T],
+    right: &[&T],
     s: &Spec,
     place: &str,
     found: &mut Vec<Difference>,
@@ -57,10 +57,10 @@ pub fn compare_items<T: Ssz>(
     let mut count = 0;
     let mut i = 0;
     while i < left.len() && i < right.len() {
-        if encode(s, &left[i]) != encode(s, &right[i]) {
+        if encode(s, left[i]) != encode(s, right[i]) {
             count += 1;
             if count <= MOST {
-                left[i].compare(&right[i], s, &format!("{place}[{i}]"), found);
+                left[i].compare(right[i], s, &format!("{place}[{i}]"), found);
             }
         }
         i += 1;

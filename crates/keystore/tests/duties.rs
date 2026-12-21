@@ -215,7 +215,10 @@ fn same_as_another_node() {
 
 fn check_keys(step: &Step, duties: impl Iterator<Item = (u64, types::Pubkey)>) {
     for (index, pubkey) in duties {
-        assert_eq!(step.state.validators[index as usize].pubkey, pubkey);
+        assert_eq!(
+            step.state.validators.get(index as usize).unwrap().pubkey,
+            pubkey
+        );
     }
 }
 

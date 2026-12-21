@@ -181,7 +181,7 @@ pub fn learn_keys(step: &mut Step, threads: usize, blocks: usize) {
         return;
     }
     let epoch = step.current_epoch();
-    let pubkeys = step.shared.new_keys(&step.state.validators[..], epoch);
+    let pubkeys = step.shared.new_keys(&step.state.validators, epoch);
     for batch in &decompress(&pubkeys, threads) {
         step.shared.take_keys(batch);
     }

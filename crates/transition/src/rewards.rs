@@ -5,7 +5,7 @@ use crate::constants::{
     WEIGHT_DENOMINATOR,
 };
 use crate::edit::Edit;
-use crate::math::{Outcome, add, at, divide, multiply, scale, subtract};
+use crate::math::{Invalid, Outcome, add, at, divide, multiply, scale, subtract};
 use crate::step::Step;
 use crate::validators::is_active;
 use types::{Fork, Validator};
@@ -43,6 +43,9 @@ pub(crate) struct Brief {
     /// `ELIGIBLE`, `IN_PREVIOUS` and `IN_CURRENT`, added up.
     kinds: Vec<u8>,
     effective_balances: Vec<u64>,
+    /// Who did which duty in the previous and in the current epoch, from Altair on.
+    previous: Vec<u8>,
+    current: Vec<u8>,
 }
 
 /// The validator can get rewards and penalties for the previous epoch.
@@ -98,25 +101,29 @@ impl<'a> Step<'a> {
         let count = self.state.validators.len();
         let mut kinds = Vec::with_capacity(count);
         let mut effective_balances = Vec::with_capacity(count);
-        for validator in self.state.validators.iter() {
-            let mut kind = 0;
-            if self.is_eligible(validator) {
-                kind |= ELIGIBLE;
-            }
-            if !validator.slashed {
-                if is_active(validator, previous) {
-                    kind |= IN_PREVIOUS;
+        for page in self.state.validators.pages() {
+            for validator in page.iter() {
+                let mut kind = 0;
+                if self.is_eligible(validator) {
+                    kind |= ELIGIBLE;
                 }
-                if is_active(validator, current) {
-                    kind |= IN_CURRENT;
+                if !validator.slashed {
+                    if is_active(validator, previous) {
+                        kind |= IN_PREVIOUS;
+                    }
+                    if is_active(validator, current) {
+                        kind |= IN_CURRENT;
+                    }
                 }
+                kinds.push(kind);
+                effective_balances.push(validator.effective_balance);
             }
-            kinds.push(kind);
-            effective_balances.push(validator.effective_balance);
         }
         Brief {
             kinds,
             effective_balances,
+            previous: self.state.previous_epoch_participation.to_vec(),
+            current: self.state.current_epoch_participation.to_vec(),
         }
     }
 
@@ -129,9 +136,9 @@ impl<'a> Step<'a> {
         in_previous: bool,
     ) -> Outcome<bool> {
         let (kind, participation) = if in_previous {
-            (IN_PREVIOUS, &self.state.previous_epoch_participation)
+            (IN_PREVIOUS, &brief.previous)
         } else {
-            (IN_CURRENT, &self.state.current_epoch_participation)
+            (IN_CURRENT, &brief.current)
         };
         Ok(*at(&brief.kinds, i)? & kind != 0 && at(participation, i)?.wrapping_shr(flag) & 1 == 1)
     }
@@ -157,14 +164,18 @@ impl<'a> Step<'a> {
 
     /// The balance of some validators.
     pub(crate) fn balance_of(&self, members: &[bool]) -> u64 {
-        let validators = &self.state.validators[..];
         let mut balance: u64 = 0;
-        let mut i = 0;
-        while i < members.len() && i < validators.len() {
-            if members[i] {
-                balance = balance.saturating_add(validators[i].effective_balance);
+        let mut rest = members;
+        for page in self.state.validators.pages() {
+            for validator in page.iter() {
+                let Some((is_member, after)) = rest.split_first() else {
+                    break;
+                };
+                rest = after;
+                if *is_member {
+                    balance = balance.saturating_add(validator.effective_balance);
+                }
             }
-            i += 1;
         }
         self.at_least_one_increment(balance)
     }
@@ -188,9 +199,9 @@ impl<'a> Step<'a> {
         let mut i = 0;
         while i < length {
             let attestation = if is_current {
-                at(&self.state.current_epoch_attestations, i)?.clone()
+                self.state.current_epoch_attestations.at(i)?.clone()
             } else {
-                at(&self.state.previous_epoch_attestations, i)?.clone()
+                self.state.previous_epoch_attestations.at(i)?.clone()
             };
             i += 1;
             let data = attestation.data;
@@ -203,7 +214,7 @@ impl<'a> Step<'a> {
                 let member = committee[k] as usize;
                 let has_attested = attestation.aggregation_bits.get(k);
                 k += 1;
-                if !has_attested || at(&self.state.validators, member)?.slashed {
+                if !has_attested || self.state.validators.at(member)?.slashed {
                     continue;
                 }
                 mark(&mut attesters.source, member, true);
@@ -234,7 +245,7 @@ impl<'a> Step<'a> {
         let is_leaking = self.is_leaking();
         let mut i = 0;
         while i < count {
-            let validator = at(&self.state.validators, i)?;
+            let validator = self.state.validators.at(i)?;
             if self.is_eligible(validator) {
                 let reward = self.base_reward(validator.effective_balance)?;
                 if !*at(attesters, i)? {
@@ -259,7 +270,7 @@ impl<'a> Step<'a> {
         let mut i = 0;
         while i < count {
             if let Some((delay, proposer)) = *at(&attesters.inclusion, i)? {
-                let balance = at(&self.state.validators, i)?.effective_balance;
+                let balance = self.state.validators.at(i)?.effective_balance;
                 let reward = self.base_reward(balance)?;
                 let proposer_part = divide(reward, self.s.proposer_reward_quotient);
                 let proposer = self.place(proposer)?;
@@ -284,7 +295,7 @@ impl<'a> Step<'a> {
         let delay = self.finality_delay();
         let mut i = 0;
         while i < count {
-            let validator = at(&self.state.validators, i)?;
+            let validator = self.state.validators.at(i)?;
             let balance = validator.effective_balance;
             if self.is_eligible(validator) {
                 let reward = self.base_reward(balance)?;
@@ -351,7 +362,7 @@ impl<'a> Step<'a> {
             if *at(&brief.kinds, i)? & ELIGIBLE != 0
                 && !self.has_participated(brief, i, TIMELY_TARGET as u32, true)?
             {
-                let score = *at(&self.state.inactivity_scores, i)?;
+                let score = *self.state.inactivity_scores.at(i)?;
                 let balance = *at(&brief.effective_balances, i)?;
                 let penalty = scale(balance, score, denominator)?;
                 put(&mut deltas.penalties, i, penalty);
@@ -402,25 +413,28 @@ impl<'a> Step<'a> {
         // Balances stop at zero, so it matters how the parts are added up.
         let adds_up_first = !self.s.has(Fork::Altair);
         let count = self.state.validators.len();
-        let mut i = 0;
-        while i < count {
-            let old = *at(&self.state.balances, i)?;
-            let mut balance = old;
-            let mut penalty = 0;
-            for part in &parts {
-                balance = add(balance, *at(&part.rewards, i)?)?;
-                if adds_up_first {
-                    penalty = add(penalty, *at(&part.penalties, i)?)?;
-                } else {
-                    balance = balance.saturating_sub(*at(&part.penalties, i)?);
-                }
-            }
-            balance = balance.saturating_sub(penalty);
-            if balance != old {
-                self.state.balances.set(i, balance)?;
-            }
-            i += 1;
+        if self.state.balances.len() != count {
+            return Err(Invalid::SHORT);
         }
+        let mut balances = Vec::with_capacity(count);
+        let mut i = 0usize;
+        for page in self.state.balances.pages() {
+            for old in page.iter() {
+                let mut balance = *old;
+                let mut penalty = 0;
+                for part in &parts {
+                    balance = add(balance, *at(&part.rewards, i)?)?;
+                    if adds_up_first {
+                        penalty = add(penalty, *at(&part.penalties, i)?)?;
+                    } else {
+                        balance = balance.saturating_sub(*at(&part.penalties, i)?);
+                    }
+                }
+                balances.push(balance.saturating_sub(penalty));
+                i = i.saturating_add(1);
+            }
+        }
+        self.state.balances.replace(balances);
         Ok(())
     }
 
@@ -440,7 +454,7 @@ impl<'a> Step<'a> {
         let mut i = 0;
         while i < count {
             if *at(&brief.kinds, i)? & ELIGIBLE != 0 {
-                let old = *at(&self.state.inactivity_scores, i)?;
+                let old = *self.state.inactivity_scores.at(i)?;
                 let mut score = if self.has_participated(brief, i, TIMELY_TARGET as u32, true)? {
                     old.saturating_sub(1)
                 } else {

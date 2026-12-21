@@ -10,12 +10,14 @@ pub(crate) fn voting_balances(step: &Step) -> Vec<u64> {
     let epoch = step.current_epoch();
     let validators = &step.state.validators;
     let mut balances = Vec::with_capacity(validators.len());
-    for validator in validators.iter() {
-        balances.push(if is_active(validator, epoch) && !validator.slashed {
-            validator.effective_balance
-        } else {
-            0
-        });
+    for page in validators.pages() {
+        for validator in page.iter() {
+            balances.push(if is_active(validator, epoch) && !validator.slashed {
+                validator.effective_balance
+            } else {
+                0
+            });
+        }
     }
     balances
 }
