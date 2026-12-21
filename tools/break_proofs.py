@@ -174,6 +174,44 @@ FAULTS = [
     ("beacon", "commands.rs", "an index into an empty list", [
         ("    let [first, paths @ ..] = options.paths.as_slice() else {\n        return Err(\"no state is given\".to_string());\n    };",
          "    let (first, paths) = (&options.paths[0], &options.paths[1..]);")]),
+    ("store", "era.rs", "a slice past the end", [
+        ("rest.split_at_checked(length)?", "rest.split_at(length)")]),
+    ("store", "era.rs", "a loop without an end", [
+        ("        rest = after;\n        if (place == 0)", "        if (place == 0)")]),
+    ("store", "recovery.rs", "a loop without an end", [("            self.candidates.pop();\n", "")]),
+    ("store", "names.rs", "an overflow", [
+        ("number.checked_mul(10)?.checked_add(digit as u64)?", "number * 10 + digit as u64")]),
+    ("store", "names.rs", "an index past the end", [("*text.get(place)?", "text[place]")]),
+    ("snappy", "frames.rs", "an underflow", [
+        ("if size < CHECKSUM || size - CHECKSUM > most {", "if size - CHECKSUM > most {")]),
+    ("snappy", "frames.rs", "a loop without an end", [
+        ("            put_chunk(&mut out, UNCOMPRESSED, checksum, data);\n        }\n        rest = after;\n",
+         "            put_chunk(&mut out, UNCOMPRESSED, checksum, data);\n        }\n")]),
+    ("reqresp", "payload.rs", "a shift by too much", [
+        ("if self.bits > 63 || self.bits == 63 && byte > 1 {", "if self.bits == 63 && byte > 1 {")]),
+    ("reqresp", "payload.rs", "a loop without an end", [("        rest >>= 7;\n", "")]),
+    ("reqresp", "limiter.rs", "a division by zero", [
+        ("share: share.max(1),", "share,"),
+        ("let count = count.saturating_mul(self.share).max(1);", "let count = count.saturating_mul(self.share);")]),
+    ("keystore", "aes.rs", "an index past the end", [
+        ("    for round in 1..ROUNDS + 1 {\n        let mut next", "    for round in 1..ROUNDS + 2 {\n        let mut next")]),
+    ("keystore", "hmac.rs", "an overflow", [
+        ("while i < 255 && out.len() < length {", "while i <= 255 && out.len() < length {")]),
+    ("keystore", "scrypt.rs", "a loop without an end", [("        rest = after;\n", "")]),
+    ("keystore", "password.rs", "a loop without an end", [
+        ("_ => left = half,", "_ => left = left.saturating_sub(half),")]),
+    ("keystore", "path.rs", "an underflow", [
+        ("    if !digit.is_ascii_digit() {\n        return None;\n    }\n", "")]),
+    ("beacon_api", "connection.rs", "an overflow", [
+        ("self.sent = self.sent.saturating_add(count);", "self.sent += count;")]),
+    ("beacon_api", "connection.rs", "a slice past the end", [
+        ("Some(sent) => self.body.get(sent..).unwrap_or(&[]),", "Some(sent) => &self.body[sent..],")]),
+    ("beacon_api", "connection.rs", "an underflow", [
+        ("self.searched = self.input.len().saturating_sub(3);", "self.searched = self.input.len() - 3;")]),
+    ("beacon_api", "answers.rs", "a division by zero", [
+        ("slot.checked_div(s.slots_per_epoch).unwrap_or(0)", "slot / s.slots_per_epoch")]),
+    ("beacon_api", "request.rs", "a slice past the end", [
+        ("bytes.get(..end).map(std::str::from_utf8)", "Some(std::str::from_utf8(&bytes[..end]))")]),
 ]
 
 HARMLESS = [
@@ -181,6 +219,8 @@ HARMLESS = [
         ("while i < keys.len() && i < messages.len() {", "while i < keys.len() {")]),
     ("gossip", "seen.rs", "both lists were checked to be as long", [
         ("while i < self.bits.len() && i < others.bits.len() {", "while i < self.bits.len() {")]),
+    ("beacon_api", "uri.rs", "it was checked to be above zero", [
+        ("missing = missing.saturating_sub(1);", "missing -= 1;")]),
 ]
 
 
