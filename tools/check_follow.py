@@ -66,6 +66,9 @@ def main():
         wrong = []
         compared = 0
         for epoch, root in finals:
+            # The genesis is final from the start, but the clients say so with a zero root.
+            if epoch == 0:
+                continue
             # The epoch's first slot can be empty, and then an older block is final.
             slot = epoch * per_epoch
             theirs = node.root(slot)

@@ -1,0 +1,959 @@
+// The blocks that wait for something, and what to ask other nodes for.
+//
+// All blocks go through here, whether they came by gossip, for a range of slots, or by
+// their roots. A block is ready once its parent is in the chain and its columns are here.
+// Far behind the others, blocks are asked for by their slots. A parent that is missing
+// after that is asked for by its root, so whoever leaves blocks out, or is on another
+// fork, only makes more requests necessary.
+
+use follow::Block;
+use reqresp::{BlocksByRange, ColumnIds, Request, StatusV2};
+use types::network::DataColumnsByRootIdentifier;
+use types::{Root, Seq, Spec};
+
+/// How many slots are asked for at once, and how many blocks may wait while there are
+/// more to ask for.
+const BATCH: u64 = 32;
+const BUFFER: usize = 160;
+
+/// With at most so many slots to go, blocks come by their roots.
+const NEAR: u64 = 32;
+
+/// More blocks than this never wait.
+const MOST_HELD: usize = 512;
+
+/// So many blocks of one node may wait that it has sent without being asked.
+const MOST_GIFTS: usize = 16;
+
+/// How many columns may wait for their blocks.
+const MOST_EARLY: usize = 1024;
+
+/// How many requests a node gets at a time, for all kinds together.
+const MOST_OPEN: u64 = 2;
+
+/// The most blocks whose columns are asked for in a request.
+const MOST_IDS: usize = 32;
+
+/// How long a node is left alone after it has failed.
+const REST: u64 = 10_000;
+
+/// How long columns have to come by gossip, before anyone is asked for them, and how long
+/// to wait after all nodes were asked.
+const GRACE: u64 = 1500;
+const AGAIN: u64 = 2000;
+
+/// How many bad blocks are remembered, and how many bad copies of good ones.
+const MOST_BAD: usize = 512;
+
+/// After so many nodes had no block with a root, it is given up.
+const MOST_TRIES: usize = 12;
+
+/// How long to wait before a block that nobody had is asked for again.
+const PAUSE: u64 = 10_000;
+
+/// A request to a node, with a number for its answer.
+pub struct Ask {
+    pub peer: u64,
+    pub number: u64,
+    pub request: Request,
+}
+
+/// What a node did wrong, as far as this shows here.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Blame {
+    /// It left out a block, or something that it said it had.
+    Withheld,
+    /// It sent a block that can't be right.
+    BadBlock,
+}
+
+/// What is wrong with a block that was ready.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Flaw {
+    /// Its proposer hasn't signed it. The root doesn't say which signature is with it, so
+    /// this may be a bad copy of a good block.
+    Signature,
+    /// It breaks the rules.
+    Block,
+    /// The execution client refuses its payload, which whoever sent it may not know.
+    Payload,
+}
+
+/// A block that can be added to the chain.
+pub struct Ready {
+    pub block: Block,
+    pub from: u64,
+    /// The numbers of its columns, and their SSZ.
+    pub columns: Vec<(u64, Vec<u8>)>,
+}
+
+struct Helper {
+    peer: u64,
+    status: StatusV2,
+    columns: Vec<u64>,
+    open: u64,
+    wait_until: u64,
+    /// The number of the last request that it got.
+    last: u64,
+}
+
+#[derive(Clone, PartialEq)]
+enum Goal {
+    /// The first slot, and how many.
+    Range(u64, u64),
+    Block(Root),
+    Columns(Vec<Root>),
+}
+
+struct Asked {
+    number: u64,
+    peer: u64,
+    goal: Goal,
+}
+
+struct Held {
+    block: Block,
+    from: u64,
+    is_gift: bool,
+    missing: Vec<u64>,
+    columns: Vec<(u64, Vec<u8>)>,
+    /// Who was asked for its columns.
+    tried: Vec<u64>,
+    is_asked: bool,
+    /// Nobody is asked for columns before this time.
+    ask_at: u64,
+}
+
+struct Wanted {
+    root: Root,
+    /// Who should have it.
+    hint: u64,
+    tried: Vec<u64>,
+    is_asked: bool,
+}
+
+struct Early {
+    root: Root,
+    index: u64,
+    ssz: Vec<u8>,
+}
+
+pub struct Pool {
+    helpers: Vec<Helper>,
+    held: Vec<Held>,
+    wanted: Vec<Wanted>,
+    asked: Vec<Asked>,
+    early: Vec<Early>,
+    /// Ranges whose requests have failed.
+    again: Vec<(u64, u64)>,
+    /// All slots before this one were asked for.
+    next_slot: u64,
+    number: u64,
+    /// Blocks that nobody had, and when to ask for them again.
+    lost: Vec<(Root, u64)>,
+    /// Who has sent bad copies of a block.
+    doubts: Vec<(Root, u64)>,
+    bad: Vec<Root>,
+    blames: Vec<(u64, Blame)>,
+}
+
+impl Pool {
+    /// `slot` is that of the newest block in the chain.
+    pub fn new(slot: u64) -> Pool {
+        Pool {
+            helpers: Vec::new(),
+            held: Vec::new(),
+            wanted: Vec::new(),
+            asked: Vec::new(),
+            early: Vec::new(),
+            again: Vec::new(),
+            next_slot: slot.saturating_add(1),
+            number: 0,
+            lost: Vec::new(),
+            doubts: Vec::new(),
+            bad: Vec::new(),
+            blames: Vec::new(),
+        }
+    }
+
+    /// How many blocks wait.
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    pub fn helper_count(&self) -> usize {
+        self.helpers.len()
+    }
+
+    pub fn take_blames(&mut self) -> Vec<(u64, Blame)> {
+        std::mem::take(&mut self.blames)
+    }
+
+    /// Notes what a node has. `columns` are those that it keeps.
+    pub fn update(&mut self, peer: u64, status: StatusV2, columns: Vec<u64>) {
+        for helper in self.helpers.iter_mut() {
+            if helper.peer == peer {
+                helper.status = status;
+                helper.columns = columns;
+                return;
+            }
+        }
+        self.helpers.push(Helper {
+            peer,
+            status,
+            columns,
+            open: 0,
+            wait_until: 0,
+            last: 0,
+        });
+    }
+
+    /// A node is gone, and so are the answers that it still owed.
+    pub fn remove(&mut self, peer: u64, now: u64) {
+        let mut numbers = Vec::new();
+        for asked in &self.asked {
+            if asked.peer == peer {
+                numbers.push(asked.number);
+            }
+        }
+        for number in numbers {
+            self.end(number, false, now);
+        }
+        let helpers = std::mem::take(&mut self.helpers);
+        for helper in helpers {
+            if helper.peer != peer {
+                self.helpers.push(helper);
+            }
+        }
+    }
+
+    fn helper(&mut self, peer: u64) -> Option<&mut Helper> {
+        for helper in self.helpers.iter_mut() {
+            if helper.peer == peer {
+                return Some(helper);
+            }
+        }
+        None
+    }
+
+    fn is_held(&self, root: &Root) -> bool {
+        for held in &self.held {
+            if held.block.place.root == *root {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn is_bad(&self, root: &Root) -> bool {
+        self.bad.contains(root)
+    }
+
+    /// Asks for a block that somebody has mentioned.
+    pub fn want(&mut self, root: Root, hint: u64) {
+        if self.is_held(&root) || self.is_bad(&root) || self.wanted.len() >= MOST_HELD {
+            return;
+        }
+        for (lost, _) in &self.lost {
+            if *lost == root {
+                return;
+            }
+        }
+        if self.is_wanted(&root) {
+            return;
+        }
+        let mut tried = Vec::new();
+        for (other, peer) in &self.doubts {
+            if *other == root {
+                tried.push(*peer);
+            }
+        }
+        self.wanted.push(Wanted {
+            root,
+            hint,
+            tried,
+            is_asked: false,
+        });
+    }
+
+    fn is_wanted(&self, root: &Root) -> bool {
+        for wanted in &self.wanted {
+            if wanted.root == *root {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn unwant(&mut self, root: &Root) {
+        let all = std::mem::take(&mut self.wanted);
+        for wanted in all {
+            if wanted.root != *root {
+                self.wanted.push(wanted);
+            }
+        }
+    }
+
+    /// Whether a block that came as an answer was asked for.
+    fn is_expected(&self, number: u64, block: &Block) -> bool {
+        for asked in &self.asked {
+            if asked.number == number {
+                return match &asked.goal {
+                    Goal::Range(first, count) => {
+                        let slot = block.place.slot;
+                        slot >= *first && slot.saturating_sub(*first) < *count
+                    }
+                    Goal::Block(root) => block.place.root == *root,
+                    Goal::Columns(_) => false,
+                };
+            }
+        }
+        false
+    }
+
+    /// Takes a block that isn't in the chain. `number` is that of the request, or `None`
+    /// if the node sent the block by itself. `needs` are the columns that have to be here
+    /// first. Gives whether the block is of use.
+    pub fn take_block(
+        &mut self,
+        number: Option<u64>,
+        from: u64,
+        block: Block,
+        needs: Vec<u64>,
+        now: u64,
+    ) -> bool {
+        let is_gift = match number {
+            Some(number) => {
+                if !self.is_expected(number, &block) {
+                    self.blames.push((from, Blame::BadBlock));
+                    return false;
+                }
+                false
+            }
+            None => true,
+        };
+        let root = block.place.root;
+        if self.is_bad(&root) {
+            self.blames.push((from, Blame::BadBlock));
+            return false;
+        }
+        if self.is_held(&root)
+            || self.held.len() >= MOST_HELD
+            || is_gift && self.gifts_of(from) >= MOST_GIFTS
+        {
+            return false;
+        }
+        self.unwant(&root);
+        let mut held = Held {
+            block,
+            from,
+            is_gift,
+            missing: needs,
+            columns: Vec::new(),
+            tried: Vec::new(),
+            is_asked: false,
+            ask_at: if is_gift {
+                now.saturating_add(GRACE)
+            } else {
+                0
+            },
+        };
+        let all = std::mem::take(&mut self.early);
+        for early in all {
+            if early.root == root {
+                put_column(&mut held, early.index, early.ssz);
+            } else {
+                self.early.push(early);
+            }
+        }
+        self.held.push(held);
+        true
+    }
+
+    fn gifts_of(&self, peer: u64) -> usize {
+        let mut count = 0usize;
+        for held in &self.held {
+            if held.is_gift && held.from == peer {
+                count = count.saturating_add(1);
+            }
+        }
+        count
+    }
+
+    /// Takes a column that was checked. It can come before its block.
+    pub fn take_column(&mut self, root: &Root, index: u64, ssz: Vec<u8>) {
+        for held in self.held.iter_mut() {
+            if held.block.place.root == *root {
+                put_column(held, index, ssz);
+                return;
+            }
+        }
+        for early in &self.early {
+            if early.root == *root && early.index == index {
+                return;
+            }
+        }
+        if self.early.len() >= MOST_EARLY {
+            // The oldest came first.
+            let all = std::mem::take(&mut self.early);
+            for early in all.into_iter().skip(MOST_EARLY / 4) {
+                self.early.push(early);
+            }
+        }
+        self.early.push(Early {
+            root: *root,
+            index,
+            ssz,
+        });
+    }
+
+    /// Whether a block that waits here lacks a column.
+    pub fn needs_column(&self, root: &Root, index: u64) -> bool {
+        for held in &self.held {
+            if held.block.place.root == *root {
+                return held.missing.contains(&index);
+            }
+        }
+        false
+    }
+
+    /// The answer to a request is over. `is_good` says whether it ended as it should.
+    pub fn end(&mut self, number: u64, is_good: bool, now: u64) {
+        let Some(asked) = self.take_asked(number) else {
+            return;
+        };
+        if let Some(helper) = self.helper(asked.peer) {
+            helper.open = helper.open.saturating_sub(1);
+            if !is_good {
+                helper.wait_until = now.saturating_add(REST);
+            }
+        }
+        match asked.goal {
+            Goal::Range(first, count) => {
+                if !is_good {
+                    self.again.push((first, count));
+                }
+            }
+            Goal::Block(root) => {
+                let mut is_its_head = false;
+                if let Some(helper) = self.helper(asked.peer) {
+                    is_its_head = helper.status.head_root == root;
+                }
+                if is_good && is_its_head && self.is_wanted(&root) {
+                    self.blames.push((asked.peer, Blame::Withheld));
+                }
+                for wanted in self.wanted.iter_mut() {
+                    // It is still here, so the node didn't have it.
+                    if wanted.root == root {
+                        wanted.is_asked = false;
+                        wanted.tried.push(asked.peer);
+                    }
+                }
+            }
+            Goal::Columns(roots) => {
+                for held in self.held.iter_mut() {
+                    if roots.contains(&held.block.place.root) {
+                        held.is_asked = false;
+                        held.tried.push(asked.peer);
+                    }
+                }
+            }
+        }
+    }
+
+    fn take_asked(&mut self, number: u64) -> Option<Asked> {
+        let mut found = None;
+        let all = std::mem::take(&mut self.asked);
+        for asked in all {
+            if asked.number == number {
+                found = Some(asked);
+            } else {
+                self.asked.push(asked);
+            }
+        }
+        found
+    }
+
+    /// A block that can be added now, if there is one. `is_known` says which are in the
+    /// chain.
+    pub fn take_ready(&mut self, is_known: &impl Fn(&Root) -> bool) -> Option<Ready> {
+        let mut best: Option<(u64, Root)> = None;
+        for held in &self.held {
+            let place = &held.block.place;
+            let is_older = match &best {
+                Some((slot, _)) => place.slot < *slot,
+                None => true,
+            };
+            if is_older
+                && held.missing.is_empty()
+                && is_known(&held.block.signed.message.parent_root)
+            {
+                best = Some((place.slot, place.root));
+            }
+        }
+        let (_, root) = best?;
+        let held = self.take_held(&root)?;
+        Some(Ready {
+            block: held.block,
+            from: held.from,
+            columns: held.columns,
+        })
+    }
+
+    fn take_held(&mut self, root: &Root) -> Option<Held> {
+        let mut found = None;
+        let all = std::mem::take(&mut self.held);
+        for held in all {
+            if found.is_none() && held.block.place.root == *root {
+                found = Some(held);
+            } else {
+                self.held.push(held);
+            }
+        }
+        found
+    }
+
+    /// A block that was ready can't be added.
+    pub fn refuse(&mut self, root: Root, from: u64, flaw: Flaw) {
+        if flaw != Flaw::Payload {
+            self.blames.push((from, Blame::BadBlock));
+        }
+        if flaw != Flaw::Signature {
+            self.note_bad(root);
+            return;
+        }
+        if self.doubts.len() >= MOST_BAD {
+            let all = std::mem::take(&mut self.doubts);
+            for old in all.into_iter().skip(MOST_BAD / 4) {
+                self.doubts.push(old);
+            }
+        }
+        self.doubts.push((root, from));
+        // Somebody else may have it with the right signature.
+        self.want(root, 0);
+    }
+
+    fn note_bad(&mut self, root: Root) {
+        if self.bad.len() >= MOST_BAD {
+            let all = std::mem::take(&mut self.bad);
+            for old in all.into_iter().skip(MOST_BAD / 4) {
+                self.bad.push(old);
+            }
+        }
+        self.bad.push(root);
+    }
+
+    /// Drops blocks that can't be added any more: those that build on bad ones, and those
+    /// that are too old for the chain.
+    fn clean(&mut self, final_slot: u64, is_known: &impl Fn(&Root) -> bool) {
+        let all = std::mem::take(&mut self.held);
+        for held in all {
+            let place = held.block.place;
+            let parent = held.block.signed.message.parent_root;
+            if self.is_bad(&parent) {
+                self.note_bad(place.root);
+            } else if is_known(&place.root) {
+                // It was added in another way.
+            } else if place.slot > final_slot {
+                self.held.push(held);
+            } else {
+                // It isn't in the final chain, so what builds on it can't be either.
+                self.note_bad(place.root);
+            }
+        }
+    }
+
+    /// The blocks that nobody has are given up, with all that build on them.
+    fn give_up(&mut self, now: u64) {
+        let all = std::mem::take(&mut self.lost);
+        for (root, until) in all {
+            if until > now {
+                self.lost.push((root, until));
+            }
+        }
+        let all = std::mem::take(&mut self.wanted);
+        let mut lost = Vec::new();
+        for wanted in all {
+            if wanted.tried.len() >= MOST_TRIES && !wanted.is_asked {
+                lost.push(wanted.root);
+                self.lost.push((wanted.root, now.saturating_add(PAUSE)));
+            } else {
+                self.wanted.push(wanted);
+            }
+        }
+        for _ in 0..self.held.len() {
+            if lost.is_empty() {
+                return;
+            }
+            let mut more = Vec::new();
+            let all = std::mem::take(&mut self.held);
+            for held in all {
+                if lost.contains(&held.block.signed.message.parent_root) {
+                    more.push(held.block.place.root);
+                } else {
+                    self.held.push(held);
+                }
+            }
+            lost = more;
+        }
+    }
+
+    /// The last slot to ask for by its number, or zero if roots will do. The final part of
+    /// the other nodes' chain comes first.
+    fn target(&self, newest: u64, slots_per_epoch: u64) -> u64 {
+        let mut last_final = 0;
+        let mut head = 0;
+        for helper in &self.helpers {
+            let slot = helper
+                .status
+                .finalized_epoch
+                .saturating_mul(slots_per_epoch);
+            last_final = last_final.max(slot.min(helper.status.head_slot));
+            head = head.max(helper.status.head_slot);
+        }
+        // What was asked for already is on its way.
+        let last = newest.max(self.next_slot.saturating_sub(1));
+        if last_final > last {
+            last_final
+        } else if head > last.saturating_add(NEAR) {
+            head
+        } else {
+            0
+        }
+    }
+
+    /// Whether this node is so far behind most of the others that messages about now are
+    /// of no use to it.
+    pub fn is_far_behind(&self, newest: u64) -> bool {
+        let mut ahead = 0usize;
+        for helper in &self.helpers {
+            if helper.status.head_slot > newest.saturating_add(NEAR) {
+                ahead = ahead.saturating_add(1);
+            }
+        }
+        ahead.saturating_mul(2) > self.helpers.len()
+    }
+
+    /// The node to ask next: of those that suit, the one that wasn't asked for longest.
+    fn choose(&self, now: u64, suits: &impl Fn(&Helper) -> bool) -> Option<u64> {
+        let mut best: Option<&Helper> = None;
+        for helper in &self.helpers {
+            if helper.open >= MOST_OPEN || helper.wait_until > now || !suits(helper) {
+                continue;
+            }
+            let is_better = match best {
+                Some(best) => (helper.open, helper.last) < (best.open, best.last),
+                None => true,
+            };
+            if is_better {
+                best = Some(helper);
+            }
+        }
+        best.map(|helper| helper.peer)
+    }
+
+    fn ask(&mut self, peer: u64, goal: Goal, request: Request, asks: &mut Vec<Ask>) {
+        self.number = self.number.saturating_add(1);
+        let number = self.number;
+        if let Some(helper) = self.helper(peer) {
+            helper.open = helper.open.saturating_add(1);
+            helper.last = number;
+        }
+        self.asked.push(Asked { number, peer, goal });
+        asks.push(Ask {
+            peer,
+            number,
+            request,
+        });
+    }
+
+    /// What to ask for now. `newest` is the slot of the newest block in the chain, and
+    /// `final_slot` that of the last final one.
+    pub fn next(
+        &mut self,
+        s: &Spec,
+        now: u64,
+        newest: u64,
+        final_slot: u64,
+        is_known: &impl Fn(&Root) -> bool,
+    ) -> Vec<Ask> {
+        let mut asks = Vec::new();
+        if self.held.len() >= MOST_HELD {
+            // Nothing fits together, so all starts again after the newest block.
+            self.held.clear();
+            self.wanted.clear();
+            self.again.clear();
+            self.next_slot = 0;
+        }
+        self.clean(final_slot, is_known);
+        self.give_up(now);
+        self.ask_for_ranges(now, newest, s.slots_per_epoch, &mut asks);
+        self.want_parents(is_known);
+        self.want_heads(newest, s.slots_per_epoch, is_known);
+        self.ask_for_blocks(now, is_known, &mut asks);
+        self.ask_for_columns(now, &mut asks);
+        asks
+    }
+
+    fn slots_asked(&self) -> usize {
+        let mut count = 0usize;
+        for asked in &self.asked {
+            if let Goal::Range(_, slots) = &asked.goal {
+                count = count.saturating_add(*slots as usize);
+            }
+        }
+        count
+    }
+
+    fn ask_for_ranges(&mut self, now: u64, newest: u64, per_epoch: u64, asks: &mut Vec<Ask>) {
+        self.next_slot = self.next_slot.max(newest.saturating_add(1));
+        let target = self.target(newest, per_epoch);
+        for _ in 0..BUFFER {
+            let waiting = self.held.len().saturating_add(self.slots_asked());
+            let is_old = !self.again.is_empty();
+            let (first, count) = match self.again.last() {
+                Some(range) => *range,
+                None => {
+                    let left = target.saturating_add(1).saturating_sub(self.next_slot);
+                    (self.next_slot, left.min(BATCH))
+                }
+            };
+            if count == 0 || !is_old && waiting >= BUFFER {
+                return;
+            }
+            let last = first.saturating_add(count - 1);
+            let suits = |helper: &Helper| {
+                helper.status.earliest_available_slot <= first && helper.status.head_slot >= last
+            };
+            let Some(peer) = self.choose(now, &suits) else {
+                return;
+            };
+            if is_old {
+                self.again.pop();
+            } else {
+                self.next_slot = last.saturating_add(1);
+            }
+            let request = Request::BlocksByRange(BlocksByRange {
+                start_slot: first,
+                count,
+                step: 1,
+            });
+            self.ask(peer, Goal::Range(first, count), request, asks);
+        }
+    }
+
+    /// Whether blocks from before a slot are still to come by their slots.
+    fn is_coming(&self, slot: u64) -> bool {
+        for asked in &self.asked {
+            if let Goal::Range(first, _) = &asked.goal
+                && *first < slot
+            {
+                return true;
+            }
+        }
+        for (first, _) in &self.again {
+            if *first < slot {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn want_parents(&mut self, is_known: &impl Fn(&Root) -> bool) {
+        let mut parents = Vec::new();
+        for held in &self.held {
+            let parent = held.block.signed.message.parent_root;
+            if !is_known(&parent) && !self.is_coming(held.block.place.slot) {
+                parents.push((parent, held.from));
+            }
+        }
+        for (parent, from) in parents {
+            self.want(parent, from);
+        }
+    }
+
+    /// Asks for the heads of the other nodes once they are near.
+    fn want_heads(&mut self, newest: u64, per_epoch: u64, is_known: &impl Fn(&Root) -> bool) {
+        if self.target(newest, per_epoch) > 0 || self.is_coming(u64::MAX) {
+            return;
+        }
+        let mut heads = Vec::new();
+        for helper in &self.helpers {
+            let status = &helper.status;
+            if status.head_slot > newest && !is_known(&status.head_root) {
+                heads.push((status.head_root, helper.peer));
+            }
+        }
+        for (head, peer) in heads {
+            self.want(head, peer);
+        }
+    }
+
+    fn ask_for_blocks(&mut self, now: u64, is_known: &impl Fn(&Root) -> bool, asks: &mut Vec<Ask>) {
+        let mut chosen = Vec::new();
+        let all = std::mem::take(&mut self.wanted);
+        for wanted in all {
+            if is_known(&wanted.root) || self.is_bad(&wanted.root) {
+                continue;
+            }
+            if !wanted.is_asked {
+                chosen.push(wanted.root);
+            }
+            self.wanted.push(wanted);
+        }
+        for root in chosen {
+            self.ask_for_block(root, now, asks);
+        }
+    }
+
+    fn ask_for_block(&mut self, root: Root, now: u64, asks: &mut Vec<Ask>) {
+        let mut hint = 0;
+        let mut tried = Vec::new();
+        for wanted in &self.wanted {
+            if wanted.root == root {
+                hint = wanted.hint;
+                tried = wanted.tried.clone();
+            }
+        }
+        let is_hinted = |helper: &Helper| helper.peer == hint && !tried.contains(&hint);
+        let is_new = |helper: &Helper| !tried.contains(&helper.peer);
+        let peer = match self.choose(now, &is_hinted) {
+            Some(peer) => peer,
+            None => match self.choose(now, &is_new) {
+                Some(peer) => peer,
+                None => {
+                    self.try_again(&root);
+                    return;
+                }
+            },
+        };
+        for wanted in self.wanted.iter_mut() {
+            if wanted.root == root {
+                wanted.is_asked = true;
+            }
+        }
+        let request = Request::BlocksByRoot(Seq::new(vec![root]));
+        self.ask(peer, Goal::Block(root), request, asks);
+    }
+
+    /// If all nodes were asked for a block, there is no use in waiting for others.
+    fn try_again(&mut self, root: &Root) {
+        for wanted in self.wanted.iter_mut() {
+            if wanted.root == *root
+                && !wanted.tried.is_empty()
+                && wanted.tried.len() >= self.helpers.len()
+            {
+                wanted.tried.resize(MOST_TRIES, 0);
+            }
+        }
+    }
+
+    fn ask_for_columns(&mut self, now: u64, asks: &mut Vec<Ask>) {
+        for _ in 0..self.helpers.len().saturating_mul(MOST_OPEN as usize) {
+            if !self.ask_for_some_columns(now, asks) {
+                return;
+            }
+        }
+    }
+
+    /// Makes one request for columns, for as many blocks as fit. Gives whether there was
+    /// something to ask for.
+    fn ask_for_some_columns(&mut self, now: u64, asks: &mut Vec<Ask>) -> bool {
+        let suits = |helper: &Helper| {
+            for held in &self.held {
+                if !columns_from(held, helper, now).is_empty() {
+                    return true;
+                }
+            }
+            false
+        };
+        let Some(peer) = self.choose(now, &suits) else {
+            self.rest_columns(now);
+            return false;
+        };
+        let mut roots = Vec::new();
+        let mut ids = Vec::new();
+        for helper in &self.helpers {
+            if helper.peer != peer {
+                continue;
+            }
+            for held in self.held.iter_mut() {
+                let columns = columns_from(held, helper, now);
+                if columns.is_empty() || ids.len() >= MOST_IDS {
+                    continue;
+                }
+                held.is_asked = true;
+                roots.push(held.block.place.root);
+                ids.push(DataColumnsByRootIdentifier {
+                    block_root: held.block.place.root,
+                    columns: Seq::new(columns),
+                });
+            }
+        }
+        if ids.is_empty() {
+            return false;
+        }
+        let ids: ColumnIds = Seq::new(ids);
+        self.ask(
+            peer,
+            Goal::Columns(roots),
+            Request::ColumnsByRoot(ids),
+            asks,
+        );
+        true
+    }
+
+    /// Lets nodes be asked again for columns that none of them had.
+    fn rest_columns(&mut self, now: u64) {
+        for held in self.held.iter_mut() {
+            if !held.missing.is_empty()
+                && !held.is_asked
+                && held.ask_at <= now
+                && !held.tried.is_empty()
+            {
+                held.tried.clear();
+                held.ask_at = now.saturating_add(AGAIN);
+            }
+        }
+    }
+}
+
+/// Adds a column to a block that waits for it.
+fn put_column(held: &mut Held, index: u64, ssz: Vec<u8>) {
+    let mut was_missing = false;
+    let missing = std::mem::take(&mut held.missing);
+    for other in missing {
+        if other == index {
+            was_missing = true;
+        } else {
+            held.missing.push(other);
+        }
+    }
+    if was_missing {
+        held.columns.push((index, ssz));
+    }
+}
+
+/// The columns of a block to ask a node for now. What the node said about its head may be
+/// minutes old, so it can have the block even if that is newer.
+fn columns_from(held: &Held, helper: &Helper, now: u64) -> Vec<u64> {
+    let mut columns = Vec::new();
+    let slot = held.block.place.slot;
+    if held.is_asked
+        || held.ask_at > now
+        || held.tried.contains(&helper.peer)
+        || helper.status.earliest_available_slot > slot
+    {
+        return columns;
+    }
+    for column in &held.missing {
+        if helper.columns.contains(column) {
+            columns.push(*column);
+        }
+    }
+    columns
+}

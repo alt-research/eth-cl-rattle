@@ -1,0 +1,1046 @@
+// The thread with the network. It finds other nodes, keeps connections with them, passes
+// gossip on, and answers what doesn't need the chain, so that others don't give this node
+// up while the chain waits for the execution client.
+
+mod call;
+mod clock;
+mod dialers;
+mod discover;
+mod messages;
+mod rules;
+
+pub use clock::Clock;
+pub use dialers::{Dialer, run_with};
+pub use messages::{Event, Order};
+
+use crate::clock::{milliseconds, pause};
+use crate::node::log;
+use crate::queue::Queue;
+use call::{Call, Purpose};
+use discover::{Card, Finder, contact};
+use discv5_secp256k1::expand;
+use enr::{Record, node_id};
+use gossip::Topic;
+use gossipsub::{Gossipsub, TopicConfig, Verdict};
+use link::{News, Reason, Side};
+use noise::Entropy;
+use p2p_address::{PeerId, SecretKey};
+use peers::{Ask, Book, Contact, Fault, judge};
+use reqresp::{
+    Answer, Chunk, Code, MetaDataV2, MetaDataV3, Protocol, Request, StatusV1, StatusV2, goodbye,
+    write_answer, write_error,
+};
+use rules::{Beacon, topics, unpack};
+use sidecars::{columns_of_group, custody_groups};
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use types::{Bits, Fork, Root, Spec};
+
+const SECOND: u64 = 1000;
+const MINUTE: u64 = 60 * SECOND;
+const HOUR: u64 = 60 * MINUTE;
+
+/// How long the handshakes may take, and how long to wait for the other node's status.
+const HANDSHAKE: u64 = 10 * SECOND;
+const GREETING: u64 = 20 * SECOND;
+
+/// How long the next part of an answer may take.
+const PATIENCE: u64 = 10 * SECOND;
+
+/// How often nodes are asked for their status, and how often for a sign of life.
+const STATUS_TIME: u64 = MINUTE;
+const PING_TIME: u64 = 20 * SECOND;
+
+/// How long a goodbye may take to get there.
+const FAREWELL: u64 = SECOND;
+
+const HEARTBEAT: u64 = 700;
+
+/// How many messages may wait for a verdict. Others are dropped then.
+const MOST_PENDING: usize = 2048;
+
+/// For how many epochs before a change and after it the topics of both forks are joined.
+const EARLY: u64 = 1;
+const LATE: u64 = 2;
+
+/// How many subnets for votes there are, and how many for the sync committee.
+const ATTNETS: usize = 64;
+const SYNCNETS: usize = 4;
+
+const NO_ROOT: Root = [0; 32];
+
+pub struct Settings {
+    pub clock: Clock,
+    /// The node's secret key, and the number of its first record in this run.
+    pub secret: [u8; 32],
+    pub sequence: u64,
+    pub tcp: u16,
+    pub udp: u16,
+    /// The address that others can reach this node at, if the user knows it.
+    pub ip: Option<IpAddr>,
+    pub bootnodes: Vec<Record>,
+    /// How many nodes to be connected with.
+    pub target: usize,
+    /// How many custody groups this node keeps.
+    pub groups: u64,
+}
+
+/// Where the network's thread hears from the others, and where it tells them.
+pub struct Queues {
+    pub orders: Queue<Order>,
+    pub events: Queue<Event>,
+    pub contacts: Vec<Queue<Contact>>,
+    pub dialed: Queue<(Contact, Option<TcpStream>)>,
+}
+
+/// Random bytes from Linux.
+pub struct Random(File);
+
+impl Random {
+    pub fn new() -> Result<Random, String> {
+        match File::open("/dev/urandom") {
+            Ok(file) => Ok(Random(file)),
+            Err(error) => Err(format!("/dev/urandom: {error}")),
+        }
+    }
+
+    pub fn take(&mut self) -> Result<[u8; 32], String> {
+        let mut bytes = [0; 32];
+        match self.0.read_exact(&mut bytes) {
+            Ok(()) => Ok(bytes),
+            Err(error) => Err(format!("/dev/urandom: {error}")),
+        }
+    }
+
+    fn entropy(&mut self) -> Result<Entropy, String> {
+        Ok(Entropy {
+            secret: self.take()?,
+            ephemeral: self.take()?,
+            mask: self.take()?,
+        })
+    }
+}
+
+/// The name of a node for custody, from the one that it has for libp2p. Only the names of
+/// secp256k1 keys have the key in them.
+pub fn custody_name(name: &PeerId) -> Option<Root> {
+    let short = name.as_bytes().last_chunk::<33>()?;
+    Some(node_id(&expand(short)?))
+}
+
+/// The columns that a node keeps.
+pub fn custody_columns(s: &Spec, name: &Root, groups: u64) -> Vec<u64> {
+    let mut columns = Vec::new();
+    for group in custody_groups(s, name, groups).unwrap_or_default() {
+        for column in columns_of_group(s, group).unwrap_or_default() {
+            columns.push(column);
+        }
+    }
+    columns
+}
+
+/// For how long to leave a node alone that says goodbye.
+fn rest_after(code: u64) -> u64 {
+    match code {
+        goodbye::SHUTDOWN => 10 * MINUTE,
+        goodbye::TOO_MANY_PEERS => 5 * MINUTE,
+        goodbye::OTHER_NETWORK | goodbye::CANT_VERIFY_NETWORK => 24 * HOUR,
+        goodbye::BAD_SCORE | goodbye::BANNED | goodbye::BANNED_ADDRESS => 2 * HOUR,
+        _ => 10 * MINUTE,
+    }
+}
+
+fn old_status(status: &StatusV2) -> StatusV1 {
+    StatusV1 {
+        fork_digest: status.fork_digest,
+        finalized_root: status.finalized_root,
+        finalized_epoch: status.finalized_epoch,
+        head_root: status.head_root,
+        head_slot: status.head_slot,
+    }
+}
+
+/// Older nodes don't say since when they have blocks.
+fn new_status(status: &StatusV1) -> StatusV2 {
+    StatusV2 {
+        fork_digest: status.fork_digest,
+        finalized_root: status.finalized_root,
+        finalized_epoch: status.finalized_epoch,
+        head_root: status.head_root,
+        head_slot: status.head_slot,
+        earliest_available_slot: 0,
+    }
+}
+
+/// What this node says of itself, but for the fork.
+struct Place {
+    groups: u64,
+    ip: Option<IpAddr>,
+    tcp: u16,
+    udp: u16,
+}
+
+impl Place {
+    fn card(&self, clock: &Clock, epoch: u64) -> Card {
+        let (fork, next_digest) = clock.fork_id(epoch);
+        Card {
+            fork,
+            next_digest,
+            groups: self.groups,
+            ip: self.ip,
+            tcp: self.tcp,
+            udp: self.udp,
+        }
+    }
+}
+
+struct Network {
+    clock: Clock,
+    /// The rules of now.
+    s: Spec,
+    epoch: u64,
+    key: SecretKey,
+    random: Random,
+    place: Place,
+    target: usize,
+    finder: Finder,
+    book: Book,
+    gossip: Gossipsub,
+    calls: Vec<Call>,
+    /// How many connections there were.
+    count: u64,
+    queues: Queues,
+    /// Whose turn it is to dial, and how many are dialing.
+    turn: usize,
+    dialing: usize,
+    status: Option<StatusV2>,
+    follows: bool,
+    columns: Vec<u64>,
+    pending: usize,
+}
+
+/// Runs the network until the chain's thread is gone.
+fn run(settings: Settings, queues: Queues) {
+    let events = queues.events.other_end();
+    if let Err(reason) = start(settings, queues) {
+        events.put(Event::Failed(reason));
+    }
+}
+
+fn start(settings: Settings, queues: Queues) -> Result<(), String> {
+    let mut random = Random::new()?;
+    let key = SecretKey::new(&settings.secret, &random.take()?)
+        .ok_or_else(|| "the node's key isn't in the range for keys".to_string())?;
+    let now = milliseconds();
+    let clock = settings.clock;
+    let epoch = clock.epoch(now);
+    let s = clock.rules(now);
+    let times = gossipsub::Clock {
+        slot: s.slot_duration_ms,
+        slots_per_epoch: s.slots_per_epoch,
+    };
+    let columns = match custody_name(&key.public().peer_id()) {
+        Some(name) => custody_columns(&s, &name, settings.groups),
+        None => return Err("the node's key has no name".to_string()),
+    };
+    let place = Place {
+        groups: settings.groups,
+        ip: settings.ip,
+        tcp: settings.tcp,
+        udp: settings.udp,
+    };
+    let card = place.card(&clock, epoch);
+    let bootnodes = settings.bootnodes;
+    let mut book = Book::new();
+    for record in &bootnodes {
+        if let Some(contact) = contact(record, card.fork.digest) {
+            book.meet(contact, now);
+        }
+    }
+    let finder = Finder::new(
+        &settings.secret,
+        &random.take()?,
+        settings.sequence,
+        &card,
+        bootnodes,
+    )?;
+    log(&format!("This node is {}", key.public().peer_id().text()));
+    log(&format!("Its record is {}", finder.text()));
+    let address = SocketAddr::from(([0, 0, 0, 0], settings.tcp));
+    let fail = |error: std::io::Error| format!("TCP port {}: {error}", settings.tcp);
+    let listener = TcpListener::bind(address).map_err(fail)?;
+    listener.set_nonblocking(true).map_err(fail)?;
+    let gossip = Gossipsub::new(gossipsub::Config::ethereum(&times), &random.take()?, now);
+    let mut network = Network {
+        clock,
+        s,
+        epoch,
+        key,
+        random,
+        place,
+        target: settings.target,
+        finder,
+        book,
+        gossip,
+        calls: Vec::new(),
+        count: 0,
+        queues,
+        turn: 0,
+        dialing: 0,
+        status: None,
+        follows: false,
+        columns,
+        pending: 0,
+    };
+    network.run(&listener, now)
+}
+
+impl Network {
+    fn run(&mut self, listener: &TcpListener, start: u64) -> Result<(), String> {
+        let mut buffer = vec![0; 1 << 16];
+        let mut now = start;
+        let mut next_beat = start;
+        let mut next_second = start;
+        loop {
+            now = now.max(milliseconds());
+            let Some(count) = self.take_orders(now) else {
+                self.leave(now);
+                return Ok(());
+            };
+            let mut is_idle = count == 0;
+            self.accept(listener, now)?;
+            self.take_dialed(now)?;
+            let needs_more = self.calls.len() < self.target;
+            for record in self.finder.run(now, needs_more) {
+                if let Some(contact) = contact(&record, self.clock.digest(self.epoch))
+                    && contact.name != self.key.public().peer_id()
+                {
+                    self.book.meet(contact, now);
+                }
+            }
+            for place in 0..self.calls.len() {
+                let mut news = Vec::new();
+                if let Some(call) = self.calls.get_mut(place) {
+                    news = call.read(&self.s, self.clock.genesis_validators_root, &mut buffer);
+                }
+                for item in news {
+                    is_idle = false;
+                    self.handle(place, item, now);
+                }
+            }
+            if now >= next_beat {
+                next_beat = now.saturating_add(HEARTBEAT);
+                self.gossip.heartbeat(now);
+            }
+            if now >= next_second {
+                next_second = now.saturating_add(SECOND);
+                self.follow_clock(now);
+                self.dial(now);
+            }
+            for place in 0..self.calls.len() {
+                self.look_after(place, now);
+            }
+            self.pass_gossip(now);
+            for call in self.calls.iter_mut() {
+                if call.write() {
+                    is_idle = false;
+                }
+            }
+            self.clean(now);
+            if is_idle {
+                pause(2);
+            }
+        }
+    }
+
+    fn tell(&self, event: Event) {
+        self.queues.events.put(event);
+    }
+
+    /// Does what the chain wants. Gives how much that was, or nothing if the chain's
+    /// thread is gone.
+    fn take_orders(&mut self, now: u64) -> Option<usize> {
+        if self.queues.orders.is_alone() {
+            return None;
+        }
+        let orders = self.queues.orders.take();
+        let count = orders.len();
+        for order in orders {
+            match order {
+                Order::Status(status) => self.status = Some(status),
+                Order::Follow(follows) => {
+                    if follows != self.follows {
+                        self.follows = follows;
+                        self.join_topics(now);
+                    }
+                }
+                Order::Ask(ask) => self.ask(ask, now),
+                Order::Verdict(id, verdict) => {
+                    self.pending = self.pending.saturating_sub(1);
+                    self.gossip.report(&id, verdict, now);
+                }
+                Order::Blame(number, fault) => {
+                    if let Some(place) = self.place(number) {
+                        self.blame(place, fault, now);
+                    }
+                }
+                Order::Answer {
+                    peer,
+                    stream,
+                    chunks,
+                } => {
+                    if let Some(place) = self.place(peer)
+                        && let Some(call) = self.calls.get_mut(place)
+                    {
+                        for chunk in &chunks {
+                            call.link.send(stream, chunk);
+                        }
+                        call.link.finish(stream);
+                    }
+                }
+            }
+        }
+        Some(count)
+    }
+
+    fn place(&self, number: u64) -> Option<usize> {
+        self.calls.iter().position(|call| call.number == number)
+    }
+
+    fn accept(&mut self, listener: &TcpListener, now: u64) -> Result<(), String> {
+        loop {
+            match listener.accept() {
+                Ok((socket, _)) => self.add(socket, Side::Accepted, now)?,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
+                // The other side may have gone already.
+                Err(_) => return Ok(()),
+            }
+        }
+    }
+
+    fn take_dialed(&mut self, now: u64) -> Result<(), String> {
+        for (contact, socket) in self.queues.dialed.take() {
+            self.dialing = self.dialing.saturating_sub(1);
+            match socket {
+                Some(socket) => self.add(socket, Side::Dialed(Some(contact.name)), now)?,
+                None => self.book.miss(&contact.name, now),
+            }
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, socket: TcpStream, side: Side, now: u64) -> Result<(), String> {
+        // Those that want too much are told so once they have said who they are, but there
+        // is an end to that.
+        if self.calls.len() >= self.target.saturating_mul(2).saturating_add(16) {
+            return Ok(());
+        }
+        let entropy = self.random.entropy()?;
+        self.count = self.count.saturating_add(1);
+        let call = Call::new(&self.s, self.count, socket, side, &self.key, &entropy, now);
+        if let Some(call) = call {
+            self.calls.push(call);
+        }
+        Ok(())
+    }
+
+    fn dial(&mut self, now: u64) {
+        let is_ready = self.status.is_some() && !self.queues.contacts.is_empty();
+        let all = self.calls.len().saturating_add(self.dialing);
+        let most = self.queues.contacts.len().saturating_mul(2);
+        let free = most.saturating_sub(self.dialing);
+        let count = self.target.saturating_sub(all).min(free);
+        if !is_ready || count == 0 {
+            return;
+        }
+        for contact in self.book.to_dial(now, count) {
+            self.turn = self.turn.wrapping_add(1);
+            let turn = self.turn.checked_rem(self.queues.contacts.len());
+            if let Some(dialer) = turn.and_then(|turn| self.queues.contacts.get(turn)) {
+                dialer.put(contact);
+                self.dialing = self.dialing.saturating_add(1);
+            }
+        }
+    }
+
+    /// Moves on with the forks, by the clock.
+    fn follow_clock(&mut self, now: u64) {
+        let epoch = self.clock.epoch(now);
+        if epoch != self.epoch {
+            let is_changed = self.clock.digest(epoch) != self.clock.digest(self.epoch);
+            self.epoch = epoch;
+            self.s = self.clock.rules(now);
+            if is_changed {
+                log(&format!("The rules of {} apply now", self.s.fork.name()));
+                let card = self.place.card(&self.clock, epoch);
+                self.finder.change(&card);
+            }
+            self.join_topics(now);
+        }
+    }
+
+    fn join_topics(&mut self, now: u64) {
+        let mut names = Vec::new();
+        if self.follows {
+            for epoch in [
+                self.epoch,
+                self.epoch.saturating_add(EARLY),
+                self.epoch.saturating_sub(LATE),
+            ] {
+                let fork = self.clock.spec.fork_at(epoch);
+                // From Gloas on, blocks come without their payloads.
+                if fork >= Fork::Gloas {
+                    continue;
+                }
+                let subnets = self.s.data_column_sidecar_subnet_count;
+                let digest = self.clock.digest(epoch);
+                for topic in topics(fork >= Fork::Fulu, &self.columns, subnets) {
+                    let name = topic.name(digest);
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        for name in self.gossip.subscriptions() {
+            if !names.contains(&name) {
+                self.gossip.unsubscribe(&name, now);
+            }
+        }
+        let clock = gossipsub::Clock {
+            slot: self.s.slot_duration_ms,
+            slots_per_epoch: self.s.slots_per_epoch,
+        };
+        for name in names {
+            if !self.gossip.is_subscribed(&name) {
+                let config = match Topic::read(&name) {
+                    Some((_, Topic::Block)) => TopicConfig::beacon_block(&clock),
+                    // These have little influence but for messages that break the rules.
+                    _ => TopicConfig::ethereum(&clock, 0.05, 1.0, 20.0),
+                };
+                self.gossip.subscribe(&name, config, now);
+            }
+        }
+    }
+
+    /// What this node says that it has.
+    fn our_status(&self) -> StatusV2 {
+        let mut status = self.status.unwrap_or(StatusV2 {
+            fork_digest: [0; 4],
+            finalized_root: NO_ROOT,
+            finalized_epoch: 0,
+            head_root: NO_ROOT,
+            head_slot: 0,
+            earliest_available_slot: 0,
+        });
+        status.fork_digest = self.clock.digest(self.epoch);
+        status
+    }
+
+    fn blame(&mut self, place: usize, fault: Fault, now: u64) {
+        let Some(name) = self.calls.get(place).and_then(|call| call.name) else {
+            return;
+        };
+        if self.book.blame(&name, fault, now) {
+            self.say_goodbye(place, goodbye::BAD_SCORE, 10 * MINUTE, now);
+        }
+        let score = self.book.score(&name, now);
+        self.gossip.rate(&name, score as f64);
+    }
+
+    /// Ends a connection, but tells the other side why.
+    fn say_goodbye(&mut self, place: usize, code: u64, rest: u64, now: u64) {
+        let Some(call) = self.calls.get_mut(place) else {
+            return;
+        };
+        if call.closes_at.is_some() {
+            return;
+        }
+        call.rest = rest;
+        call.closes_at = Some(now.saturating_add(FAREWELL));
+        let until = now.saturating_add(PATIENCE);
+        call.ask(Purpose::Goodbye, vec![Request::Goodbye(code)], until);
+    }
+
+    /// The program ends.
+    fn leave(&mut self, now: u64) {
+        for place in 0..self.calls.len() {
+            self.say_goodbye(place, goodbye::SHUTDOWN, 0, now);
+            if let Some(call) = self.calls.get_mut(place) {
+                call.write();
+            }
+        }
+        pause(100);
+    }
+
+    fn ask_status(&mut self, place: usize, now: u64) {
+        let ours = self.our_status();
+        let mut versions = Vec::new();
+        if self.s.has(Fork::Fulu) {
+            versions.push(Request::StatusV2(ours));
+        }
+        versions.push(Request::StatusV1(old_status(&ours)));
+        if let Some(call) = self.calls.get_mut(place) {
+            call.asked_status = now;
+            call.ask(Purpose::Status, versions, now.saturating_add(PATIENCE));
+        }
+    }
+
+    fn ask_metadata(&mut self, place: usize, now: u64) {
+        let mut versions = Vec::new();
+        if self.s.has(Fork::Fulu) {
+            versions.push(Request::MetaDataV3);
+        }
+        versions.push(Request::MetaDataV2);
+        if let Some(call) = self.calls.get_mut(place)
+            && !call.is_asking(Purpose::Metadata)
+        {
+            call.ask(Purpose::Metadata, versions, now.saturating_add(PATIENCE));
+        }
+    }
+
+    fn handle(&mut self, place: usize, news: News, now: u64) {
+        let Some(call) = self.calls.get_mut(place) else {
+            return;
+        };
+        if call.closes_at.is_some() {
+            return;
+        }
+        match news {
+            News::Secured(name) => {
+                call.name = Some(name);
+                call.has_arrived =
+                    name != self.key.public().peer_id() && self.book.arrive(&name, now);
+                if !call.has_arrived {
+                    call.fail("it is here already, or isn't let in");
+                }
+            }
+            News::Ready => {
+                let arrived = self.calls.iter().filter(|call| call.has_arrived).count();
+                if arrived > self.target.saturating_add(self.target / 5) {
+                    self.say_goodbye(place, goodbye::TOO_MANY_PEERS, 0, now);
+                } else if self
+                    .calls
+                    .get(place)
+                    .is_some_and(|call| call.dialed.is_some())
+                {
+                    self.ask_status(place, now);
+                }
+            }
+            News::Identified(_) => {}
+            News::Gossips(version) => {
+                if let Some(name) = call.name {
+                    let (dialed, ip) = (call.dialed.is_some(), call.ip.clone());
+                    self.gossip.connect(&name, version, dialed, &ip, now);
+                }
+            }
+            News::Rpc(rpc) => {
+                if let Some(name) = call.name
+                    && self.gossip.receive(&name, &rpc, &Beacon, now).is_err()
+                {
+                    call.fail("its gossip can't be read");
+                    self.blame(place, Fault::Wrong, now);
+                }
+            }
+            News::Asked(stream, request) => self.answer(place, stream, request, now),
+            News::AskedBadly(_) => self.blame(place, Fault::Wrong, now),
+            News::Chunk(number, chunk) => {
+                if let Some(purpose) = call.extend(number, now.saturating_add(PATIENCE)) {
+                    self.take_chunk(place, purpose, chunk, now);
+                }
+            }
+            News::Answered(number) => {
+                if let Some(purpose) = call.close(number) {
+                    self.finish(place, purpose, true, now);
+                }
+            }
+            News::Failed(number, reason) => {
+                let purpose = call.close(number);
+                if reason == Reason::Malformed {
+                    self.blame(place, Fault::Wrong, now);
+                }
+                if let Some(purpose) = purpose {
+                    self.finish(place, purpose, false, now);
+                }
+            }
+        }
+    }
+
+    /// A request is over. `is_good` says whether it ended as it should.
+    fn finish(&mut self, place: usize, purpose: Purpose, is_good: bool, now: u64) {
+        let Some(call) = self.calls.get_mut(place) else {
+            return;
+        };
+        match purpose {
+            Purpose::Chain(number) => {
+                if let Some(protocol) = call.protocol_of(number) {
+                    call.to_them.close(protocol);
+                }
+                self.tell(Event::End(number, is_good));
+            }
+            Purpose::Goodbye | Purpose::Metadata => {}
+            Purpose::Status | Purpose::Ping => {
+                if !is_good {
+                    self.blame(place, Fault::Useless, now);
+                }
+            }
+        }
+    }
+
+    fn take_chunk(&mut self, place: usize, purpose: Purpose, chunk: Chunk, now: u64) {
+        let Some(call) = self.calls.get_mut(place) else {
+            return;
+        };
+        let from = call.number;
+        match chunk {
+            Chunk::Data(_, answer) => match answer {
+                Answer::StatusV1(status) => self.meet(place, new_status(&status), now),
+                Answer::StatusV2(status) => self.meet(place, status, now),
+                Answer::Ping(number) => self.compare_metadata(place, number, now),
+                Answer::MetaDataV2(data) => call.metadata = Some(data.seq_number),
+                Answer::MetaDataV3(data) => {
+                    call.metadata = Some(data.seq_number);
+                    let most = self.s.number_of_custody_groups;
+                    call.groups = data
+                        .custody_group_count
+                        .clamp(self.s.custody_requirement.min(most), most);
+                    self.tell_status(place);
+                }
+                answer => {
+                    if let Purpose::Chain(number) = purpose {
+                        self.tell(Event::Part {
+                            number,
+                            from,
+                            answer,
+                        });
+                    }
+                }
+            },
+            Chunk::Error(code, _) => {
+                if let Purpose::Chain(number) = purpose {
+                    if code == Code::RateLimited
+                        && let Some(protocol) = call.protocol_of(number)
+                    {
+                        call.to_them
+                            .refused(protocol, now.saturating_mul(1_000_000));
+                    }
+                    self.tell(Event::End(number, false));
+                }
+            }
+        }
+    }
+
+    /// The other node says what it has.
+    fn meet(&mut self, place: usize, theirs: StatusV2, now: u64) {
+        let ours = self.our_status();
+        let slot = self.clock.slot(now);
+        if let Err(code) = judge(&ours, &theirs, slot, self.s.slots_per_epoch) {
+            self.say_goodbye(place, code, 2 * HOUR, now);
+            return;
+        }
+        let Some(call) = self.calls.get_mut(place) else {
+            return;
+        };
+        let is_new = call.status.is_none();
+        call.status = Some(theirs);
+        if is_new {
+            call.asked_status = now;
+            self.ask_metadata(place, now);
+        }
+        self.tell_status(place);
+    }
+
+    /// Tells the chain what a node has.
+    fn tell_status(&self, place: usize) {
+        if let Some(call) = self.calls.get(place)
+            && let Some(status) = call.status
+            && let Some(name) = call.name.and_then(|name| custody_name(&name))
+        {
+            let columns = custody_columns(&self.s, &name, call.groups);
+            self.tell(Event::Status(call.number, status, columns));
+        }
+    }
+
+    fn compare_metadata(&mut self, place: usize, number: u64, now: u64) {
+        let is_newer = match self.calls.get(place) {
+            Some(call) => call.metadata.is_none_or(|known| number > known),
+            None => false,
+        };
+        if is_newer {
+            self.ask_metadata(place, now);
+        }
+    }
+
+    /// Answers a request, or lets the chain do it.
+    fn answer(&mut self, place: usize, stream: u32, request: Request, now: u64) {
+        let ours = self.our_status();
+        let protocol = request.protocol();
+        let answer = match &request {
+            Request::StatusV1(_) => Answer::StatusV1(old_status(&ours)),
+            Request::StatusV2(_) => Answer::StatusV2(ours),
+            // The metadata never changes while the program runs, and after a restart it is
+            // the same.
+            Request::Ping(_) => Answer::Ping(0),
+            Request::MetaDataV2 => Answer::MetaDataV2(MetaDataV2 {
+                seq_number: 0,
+                attnets: Bits::zeros(ATTNETS),
+                syncnets: Bits::zeros(SYNCNETS),
+            }),
+            Request::MetaDataV3 => Answer::MetaDataV3(MetaDataV3 {
+                seq_number: 0,
+                attnets: Bits::zeros(ATTNETS),
+                syncnets: Bits::zeros(SYNCNETS),
+                custody_group_count: self.place.groups,
+            }),
+            Request::Goodbye(code) => {
+                if let Some(call) = self.calls.get_mut(place) {
+                    call.rest = rest_after(*code);
+                    call.closes_at = Some(now);
+                }
+                return;
+            }
+            Request::BlocksByRange(_)
+            | Request::BlocksByRoot(_)
+            | Request::BlocksByHead(_)
+            | Request::ColumnsByRange(_)
+            | Request::ColumnsByRoot(_) => {
+                self.queue(place, stream, request, protocol, now);
+                return;
+            }
+            _ => {
+                if let Some(call) = self.calls.get_mut(place) {
+                    let error = write_error(Code::ResourceUnavailable, b"not kept here");
+                    call.link.send(stream, &error);
+                    call.link.finish(stream);
+                }
+                return;
+            }
+        };
+        if let Some(call) = self.calls.get_mut(place) {
+            let bytes = write_answer(&self.s, self.clock.genesis_validators_root, &answer);
+            call.link.send(stream, &bytes);
+            call.link.finish(stream);
+        }
+        match request {
+            // The one who asks has said what it has.
+            Request::StatusV1(status) => self.meet(place, new_status(&status), now),
+            Request::StatusV2(status) => self.meet(place, status, now),
+            Request::Ping(number) => self.compare_metadata(place, number, now),
+            _ => {}
+        }
+    }
+
+    /// Lets a request wait until its turn has come, if the node asks for much.
+    fn queue(&mut self, place: usize, stream: u32, request: Request, protocol: Protocol, now: u64) {
+        let Some(call) = self.calls.get_mut(place) else {
+            return;
+        };
+        let chunks = request.most_chunks(&self.s);
+        match call
+            .to_us
+            .open(protocol, chunks, now.saturating_mul(1_000_000))
+        {
+            Some(at) => call.asked.push((at / 1_000_000, stream, request)),
+            None => {
+                let error = write_error(Code::RateLimited, b"too many requests at once");
+                call.link.send(stream, &error);
+                call.link.finish(stream);
+                self.blame(place, Fault::Slow, now);
+            }
+        }
+    }
+
+    /// Asks a node for something that the chain wants, once that node can be asked for so
+    /// much.
+    fn ask(&mut self, ask: Ask, now: u64) {
+        let number = ask.number;
+        let Some(place) = self.place(ask.peer) else {
+            self.tell(Event::End(number, false));
+            return;
+        };
+        let Some(call) = self.calls.get_mut(place) else {
+            return;
+        };
+        let chunks = ask.request.most_chunks(&self.s);
+        let protocol = ask.request.protocol();
+        match call
+            .to_them
+            .open(protocol, chunks, now.saturating_mul(1_000_000))
+        {
+            Some(at) => {
+                call.protocols.push((number, protocol));
+                call.waiting.push((at / 1_000_000, ask));
+            }
+            None => self.tell(Event::End(number, false)),
+        }
+    }
+
+    /// Does what is due on a connection.
+    fn look_after(&mut self, place: usize, now: u64) {
+        let Some(call) = self.calls.get_mut(place) else {
+            return;
+        };
+        if let Some(until) = call.closes_at {
+            let is_told = !call.is_asking(Purpose::Goodbye);
+            if now >= until || is_told {
+                call.fail("goodbye");
+            }
+            return;
+        }
+        let age = now.saturating_sub(call.since);
+        if !call.link.is_ready() {
+            if age > HANDSHAKE {
+                call.fail("the handshake takes too long");
+            }
+            return;
+        }
+        if call.status.is_none() {
+            if age > GREETING {
+                call.fail("it doesn't say what it has");
+            }
+            return;
+        }
+        let mut late = Vec::new();
+        for open in &call.open {
+            if open.until <= now {
+                late.push(open.number);
+            }
+        }
+        let waiting = std::mem::take(&mut call.waiting);
+        let mut unasked = Vec::new();
+        for (at, ask) in waiting {
+            if at > now {
+                call.waiting.push((at, ask));
+                continue;
+            }
+            let until = now.saturating_add(PATIENCE);
+            let purpose = Purpose::Chain(ask.number);
+            if !call.ask(purpose, vec![ask.request], until) {
+                unasked.push(purpose);
+            }
+        }
+        let peer = call.number;
+        let asked = std::mem::take(&mut call.asked);
+        let mut due = Vec::new();
+        for (at, stream, request) in asked {
+            if at > now {
+                call.asked.push((at, stream, request));
+            } else {
+                call.to_us.close(request.protocol());
+                due.push(Event::Asked {
+                    peer,
+                    stream,
+                    request,
+                });
+            }
+        }
+        let needs_status =
+            now.saturating_sub(call.asked_status) > STATUS_TIME && !call.is_asking(Purpose::Status);
+        let needs_ping =
+            now.saturating_sub(call.asked_ping) > PING_TIME && !call.is_asking(Purpose::Ping);
+        if needs_ping {
+            call.asked_ping = now;
+            let until = now.saturating_add(PATIENCE);
+            call.ask(Purpose::Ping, vec![Request::Ping(0)], until);
+        }
+        for event in due {
+            self.tell(event);
+        }
+        for purpose in unasked {
+            self.finish(place, purpose, false, now);
+        }
+        for number in late {
+            self.give_up(place, number, now);
+        }
+        if needs_status {
+            self.ask_status(place, now);
+        }
+    }
+
+    /// A node is too slow with an answer.
+    fn give_up(&mut self, place: usize, number: u64, now: u64) {
+        let Some(call) = self.calls.get_mut(place) else {
+            return;
+        };
+        call.link.cancel(number);
+        if let Some(purpose) = call.close(number) {
+            self.blame(place, Fault::Slow, now);
+            self.finish(place, purpose, false, now);
+        }
+    }
+
+    /// Passes messages on, to the chain and to other nodes.
+    fn pass_gossip(&mut self, now: u64) {
+        for event in self.gossip.take_events() {
+            let gossipsub::Event::Message {
+                id,
+                topic,
+                data,
+                from,
+            } = event
+            else {
+                continue;
+            };
+            let known = Topic::read(&topic)
+                .and_then(|(digest, topic)| Some((self.clock.fork_of(digest)?, topic)));
+            let Some((fork, topic)) = known else {
+                self.gossip.report(&id, Verdict::Ignore, now);
+                continue;
+            };
+            let Some(data) = unpack(&data) else {
+                self.gossip.report(&id, Verdict::Reject, now);
+                continue;
+            };
+            if self.pending >= MOST_PENDING {
+                self.gossip.report(&id, Verdict::Ignore, now);
+                continue;
+            }
+            self.pending = self.pending.saturating_add(1);
+            let mut number = 0;
+            for call in &self.calls {
+                if call.name == Some(from) {
+                    number = call.number;
+                }
+            }
+            self.tell(Event::Message {
+                id,
+                topic,
+                fork,
+                from: number,
+                data,
+            });
+        }
+        for (name, rpc) in self.gossip.take_rpcs() {
+            for call in self.calls.iter_mut() {
+                if call.name == Some(name) && call.has_arrived {
+                    call.link.gossip(&rpc);
+                }
+            }
+        }
+    }
+
+    /// Takes out the connections that have ended.
+    fn clean(&mut self, now: u64) {
+        let calls = std::mem::take(&mut self.calls);
+        for mut call in calls {
+            if call.error.is_none() {
+                self.calls.push(call);
+                continue;
+            }
+            call.link.close();
+            call.write();
+            if let Some(name) = call.name
+                && call.has_arrived
+            {
+                self.gossip.disconnect(&name, now);
+                self.book.leave(&name, now, call.rest);
+            } else if let Some(name) = call.dialed {
+                self.book.miss(&name, now);
+            }
+            if call.status.is_some() {
+                self.tell(Event::Gone(call.number));
+            }
+        }
+    }
+}

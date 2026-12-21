@@ -1,10 +1,16 @@
 // Looks at states of the beacon chain, and applies blocks to them.
 
+mod chain;
 mod commands;
 mod connection;
 mod execution;
 mod files;
+mod follow;
+mod join;
+mod network;
 mod node;
+mod queue;
+mod serve;
 mod source;
 
 /// The time. `never_panics.rt` has this with calls that Rust's library doesn't
@@ -14,6 +20,14 @@ mod clock {
 
     pub fn pause(ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
+    }
+
+    /// Milliseconds since 1970, or zero if Linux doesn't say.
+    pub fn milliseconds() -> u64 {
+        match UNIX_EPOCH.elapsed() {
+            Ok(time) => time.as_millis() as u64,
+            Err(_) => 0,
+        }
     }
 
     /// Seconds since 1970, or zero if Linux doesn't say.
@@ -45,6 +59,26 @@ mod threads {
                 Err(panic) => resume_unwind(panic),
             }
         })
+    }
+}
+
+/// The lock of Rattle's library, for Cargo's builds: it can't fail.
+mod locks {
+    use std::sync::{self, MutexGuard};
+
+    pub struct Mutex<T>(sync::Mutex<T>);
+
+    impl<T> Mutex<T> {
+        pub fn new(value: T) -> Mutex<T> {
+            Mutex(sync::Mutex::new(value))
+        }
+
+        pub fn lock(&self) -> MutexGuard<'_, T> {
+            match self.0.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            }
+        }
     }
 }
 

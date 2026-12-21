@@ -49,7 +49,7 @@ More is proved of the code that matters most:
 
 | Code | Claim | Where it is made |
 |---|---|---|
-| All 26 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
+| All 28 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
 | The program `bin/beacon` | It never panics, whatever its arguments and files are | `#![never_panics]` in `src/never_panics.rt` |
 | `crates/store/database`, which reads and writes the files of `crates/store` | It never panics. That it ends isn't proved, since a disk may never answer. | The same |
 
@@ -66,7 +66,7 @@ grep -L 'root = "src/never_panics.rt"' bin/beacon/BUILD.bazel crates/store/datab
 So the checks on a message from the network, the state transition, fork choice, light clients
 and the cryptography can't be stopped by an overflow, a bad index, a division by zero or an
 endless loop. If you break one of the checks behind that, the build names the line and stops:
-`tools/break_proofs.py` does it [114 times](docs/TESTS.md#broken-code).
+`tools/break_proofs.py` does it [121 times](docs/TESTS.md#broken-code).
 
 `proofs/` has what Rattle doesn't find by itself: the invariants of loops, the sizes by which
 recursion ends, and a few lemmas.
@@ -95,20 +95,30 @@ recursion ends, and a few lemmas.
   whose numbers are impossible, and `beacon` asks it. No other made-up state can stop the
   program, but what comes out for it means nothing. A state with the right root can't be
   made up.
-- **Threads only decompress public keys**, in `beacon blocks` and `beacon follow`, before
-  the first block. The proof that it never panics covers those threads. Nothing is
+- **There are few threads.** Some decompress public keys before the first block. In `beacon
+  node`, one more has the sockets and eight dial other nodes, and they hand each other
+  messages under locks. The proof that it never panics covers all of them, but not that no
+  message gets lost or waits for long. Nothing is
   proved to end there, as for all of `beacon`, and Rattle's proofs of ending assume that no
   thread is starved. The crates start no threads.
 - **Payloads.** Their hashes are checked. Whether their transactions are right is up to an
   execution client. `beacon` asks one only with `--execution-endpoint`, and then takes
   its word: nothing is proved or checked about the answer, except that reading it can't
   panic.
+- **The network's code is proved too, and no more than this one.** discv5-rattle and libp2p-rattle
+  never panic, as part of `beacon`. That they speak the protocols rightly, and that nobody can
+  read or change what is sent, rests on tests.
+- **A node that joins a network trusts only its start.** `beacon node` takes the first state
+  from a Beacon API, whose root you can compare with another source. After that it checks
+  every block, vote and column by itself. From before Fulu it doesn't check that blobs can be
+  had. Other nodes can still slow it down, by leaving things out or by taking up all its
+  connections.
 - **The clock and the socket.** With `--execution-endpoint`, `beacon` reads the time for its
   tokens and talks to the client over TCP. The proof that it never panics covers both, but a
   client may answer slowly or not at all. Each read and write gives up after 30 seconds.
   `beacon follow` then tries again for as long as it takes, so it doesn't end by itself.
   Cargo's builds read the clock through a stand-in in `main.rs`, which isn't proved.
-- **Following isn't trusting, but for three things.** `beacon follow` checks every block that
+- **`beacon follow` trusts another node in three things.** It checks every block that
   it gets, whatever the other node says. It takes that node's word for the first state,
   whose root you can compare with another source, for whether a block's blobs can be had,
   and for not leaving out a better chain. Votes that aren't in blocks don't reach it, so near

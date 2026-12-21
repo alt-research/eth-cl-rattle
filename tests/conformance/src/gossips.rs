@@ -6,6 +6,8 @@ use crate::states;
 use fork_choice::{Execution, Store, Verdict};
 use gossip::{Gate, Refusal, Seen};
 use json::Json;
+use kzg::Setup;
+use sidecars::are_columns_proved;
 use types::network::{
     BlobSidecar, DataColumnSidecar, PartialDataColumnGroupId, PartialDataColumnHeader,
     PartialDataColumnSidecar, PayloadAttestationMessage, PowBlock, SignedAggregateAndProof,
@@ -161,6 +163,19 @@ pub fn run(case: &Case, resources: &mut Resources) -> Result<(), String> {
     Ok(())
 }
 
+/// `beacon node` proves the columns of a block together.
+fn check_columns_together(sidecar: DataColumnSidecar, setup: &Setup) -> Result<(), String> {
+    let mut other = sidecar.clone();
+    other.index ^= 1;
+    if are_columns_proved(setup, &[sidecar.clone(), sidecar.clone()])
+        && !are_columns_proved(setup, &[sidecar, other])
+    {
+        Ok(())
+    } else {
+        Err("columns are proved wrongly together".to_string())
+    }
+}
+
 fn validate(
     case: &Case,
     s: &Spec,
@@ -175,7 +190,19 @@ fn validate(
         None => 0,
     };
     Ok(match kind {
-        "block" => gate.block(&case.value::<SignedBeaconBlock>(s, name)?),
+        "block" => {
+            let mut signed: SignedBeaconBlock = case.value(s, name)?;
+            let result = gate.block(&signed);
+            if result.is_ok() {
+                // `beacon node` asks this about blocks whose parent it doesn't know.
+                let is_signed = gate.is_signed(&signed);
+                signed.message.state_root[0] ^= 1;
+                if !is_signed || gate.is_signed(&signed) {
+                    return Err(format!("{name}: is_signed is wrong"));
+                }
+            }
+            result
+        }
         "attestation" => gate.attestation(&case.value::<Attestation>(s, name)?, subnet),
         "single_attestation" => {
             gate.single_attestation(&case.value::<SingleAttestation>(s, name)?, subnet)
@@ -197,7 +224,11 @@ fn validate(
         }
         "data_column_sidecar" => {
             let sidecar: DataColumnSidecar = case.value(s, name)?;
-            gate.column(&sidecar, subnet, resources.setup()?)
+            let result = gate.column(&sidecar, subnet, resources.setup()?);
+            if result.is_ok() && !s.has(Fork::Gloas) {
+                check_columns_together(sidecar, resources.setup()?)?;
+            }
+            result
         }
         "partial_data_column_sidecar" => {
             let sidecar: PartialDataColumnSidecar = case.value(s, name)?;
