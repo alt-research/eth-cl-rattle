@@ -327,7 +327,7 @@ FAULTS = [
     ("beacon", "network/subnets.rs", "a shift by too much", [
         ("Topic::Vote(subnet) if subnet < 64 =>", "Topic::Vote(subnet) if subnet <= 64 =>")]),
     ("beacon", "network/subnets.rs", "an index past the end", [
-        ("name.get((place / 8) as usize).copied().unwrap_or(0)", "name[(place / 8) as usize]")]),
+        ("name.get((place / 8) as usize).copied().unwrap_or(0)", "name[place as usize]")]),
     ("beacon", "network/place.rs", "an overflow", [
         ("self.sequence.saturating_add(1)", "self.sequence + 1")]),
 ]
