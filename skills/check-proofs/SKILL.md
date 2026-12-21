@@ -26,16 +26,20 @@ in the background or in `tmux`.
 ```sh
 git -C ../rattle rev-parse HEAD      # has to be the commit in MODULE.bazel
 git -C ../rattle status --short      # has to be empty
-bazel build //...                    # a few minutes the first time, on 32 cores
-for p in bin/beacon/beacon tests/conformance/conformance tests/speed/speed; do
-    cmp bazel-bin/$p bazel-bin/$p.verdict && echo "$p is proved"
+bazel build //... || exit 1          # a few minutes the first time, on 32 cores
+for p in bin/beacon/beacon bin/validator/validator \
+         tests/conformance/conformance tests/speed/speed \
+         crates/store/check/store_check crates/produce/check/produce_check \
+         crates/beacon_api/examples/folder/folder crates/beacon_api/examples/vectors/vectors; do
+    cmp "bazel-bin/$p" "bazel-bin/$p.verdict" || exit 1
+    echo "$p is proved"
 done
 grep -rnE "proved|axioms|cc_deps" --include=BUILD.bazel bin crates tests
 grep -rnE "unsafe|extern" --include='*.rs' bin crates tests
 grep -L '^#!\[total\]' crates/*/src/total.rt
 grep -L 'root = "src/total.rt"' crates/*/BUILD.bazel
-grep -L '^#!\[never_panics\]' bin/beacon/src/never_panics.rt crates/store/database/src/never_panics.rt
-grep -L 'root = "src/never_panics.rt"' bin/beacon/BUILD.bazel crates/store/database/BUILD.bazel
+grep -L '^#!\[never_panics\]' bin/*/src/never_panics.rt crates/store/database/src/never_panics.rt
+grep -L 'root = "src/never_panics.rt"' bin/*/BUILD.bazel crates/store/database/BUILD.bazel
 ```
 
 The build fails unless every proof checks, and ends with `Build completed successfully`.
@@ -52,9 +56,10 @@ For a result that matters, leave out old caches: `bazel --output_base=NEW_FOLDER
 
 ## What to say
 
-- What is proved: no run of these three executables has undefined behavior, for any
+- What is proved: no run of these eight executables has undefined behavior, for any
   input, as long as what Rattle trusts is right.
-- Also: no function in `crates/` ever panics or runs forever, and `beacon` never panics.
+- Also: the crates with `#![total]` always finish without panicking. Both `beacon` and
+  `validator` have `#![never_panics]`, as does the database.
 - What is not: that any result is right, that there is enough memory, that the two programs
   in `tests/` never panic, and anything that Cargo built.
 

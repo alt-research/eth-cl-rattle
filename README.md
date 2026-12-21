@@ -221,9 +221,9 @@ before:
 
 | Code | Property | Tool | Caveats |
 |---|---|---|---|
-| `beacon`, `conformance` and `speed`, with all crates and library code in them | No undefined behavior, for any input | Rattle, at commit [`3237c1496`][commit] | Trust, Resources, Build |
-| All of `crates/`: the rules, the cryptography, and reading and writing | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
-| `beacon` | It never panics, whatever its arguments and files are, on any of its threads | The same | Trust, Resources, Build |
+| `beacon`, `validator`, `conformance` and `speed`, with all crates and library code in them | No undefined behavior, for any input | Rattle, at commit [`3237c1496`][commit] | Trust, Resources, Build |
+| The 31 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
+| `beacon` and `validator` | Neither panics, whatever the arguments and files, on any thread | The same | Trust, Resources, Build |
 | `crates/store/database`, which reads and writes the files | It never panics, whatever is in them | The same | Trust, Resources, Time, Build |
 
 Caveats:
@@ -241,7 +241,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 163 faults were put into the code, one at a time, and
+control, 175 faults were put into the code one at a time over two runs, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.

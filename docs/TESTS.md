@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 110d00dc12b8fa28195941c3b5f672166cd31908df8f9f17758c09c5a6a05c9d
+# 5c2c60d43b10e4baa0fc45a0844926d4c66cd445a914970ee56fcd0c02a8f630
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# e9a1a4e02bd3f3b127fba814c04aca1c4b921560874998307b2ac6a8072199df
-# cc235a5c9997bf5e5bdd6f62a9ada623e124c7ce64b8dd1d64bd478843a705ef
-# 3f16e3259d06a6ef5b46a7f3ef5a85fdd81df7b4526db7e86d9ce1a2e9c9219c
+# 7566337ea09cf2414cc61c209650f1a2aa6896c4937b3a2ad14c752fef04bef2
+# 768a9307e43088d2292c8aa9f9249b025a6a6fbb7cfcb8081141a46a81ba9717
+# 9f560b1fb201f8f51fd2b34b497caccc3b93e861affede2dc8e38009214f0bb8
 ```
 
 ## The vectors
@@ -140,7 +140,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 163 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 175 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Five more changes look alike but do no harm, since another check
@@ -148,12 +148,18 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 163 | 163 | 0 |
-| Harmless | 5 | 0 | 5 |
+| Faults in the earlier run | 163 | 163 | 0 |
+| Harmless changes in that run | 5 | 0 | 5 |
+| Additional faults in the Gloas run | 12 | 12 | 0 |
+
+The Gloas run checked just the 12 additions. Six cover the network and execution
+client. The other six cover vote totals, the payload committee, the Beacon API,
+rewards and the look ahead in `beacon blocks`. The command below checks all 180
+changes together.
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 168 changes: 163 refused, 5 accepted, 0 not as expected
+# Expected for the complete list: 175 refused, 5 accepted, 0 not as expected
 ```
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
