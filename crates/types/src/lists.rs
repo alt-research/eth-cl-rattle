@@ -9,13 +9,15 @@ use ssz::Fault;
 use ssz::merkle::{
     Root, ZERO_ROOT, chunks_of, merkleize, merkleize_progressive, mix_in_length, number_chunk,
 };
+use ssz::pages::Pages;
 use ssz::parts::{patch_offset, reserve_offset, write_bit_list};
-use ssz::tree::{Form, Tree, binary};
+use ssz::tree::{Form, Nodes, Tree, binary};
 use ssz_read::{
     OFFSET, Offsets, check_bit_vector, list_count, list_offsets, read_bit_list, vector_offsets,
 };
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 /// What kind of sequence something is, and how long it is or can be.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -108,6 +110,17 @@ impl<T, C> DerefMut for Seq<T, C> {
     }
 }
 
+/// The elements of a list that comes in parts.
+fn each<'a, T>(parts: &[&'a [T]]) -> Vec<&'a T> {
+    let mut each = Vec::new();
+    for part in parts {
+        for item in part.iter() {
+            each.push(item);
+        }
+    }
+    each
+}
+
 fn zero_items<T: Ssz, C: Capacity>(s: &Spec) -> Vec<T> {
     let mut items = Vec::new();
     if let Shape::Vector(length) = C::shape(s) {
@@ -127,26 +140,27 @@ fn items_size<T: Ssz, C: Capacity>(s: &Spec) -> Option<usize> {
     Some(T::fixed_size(s)?.saturating_mul(length as usize))
 }
 
-fn write_items<T: Ssz>(s: &Spec, items: &[T], out: &mut Vec<u8>) {
+/// Writes a list that comes in parts.
+fn write_items<T: Ssz>(s: &Spec, parts: &[&[T]], out: &mut Vec<u8>) {
     let start = out.len();
     let is_fixed = T::fixed_size(s).is_some();
-    let mut i = 0;
     if !is_fixed {
-        while i < items.len() {
-            reserve_offset(out);
-            i += 1;
+        for part in parts {
+            for _ in part.iter() {
+                reserve_offset(out);
+            }
         }
     }
     let mut hole = start;
-    i = 0;
-    while i < items.len() {
-        if !is_fixed {
-            let offset = out.len().saturating_sub(start);
-            patch_offset(out, hole, offset);
-            hole = hole.saturating_add(OFFSET);
+    for part in parts {
+        for item in part.iter() {
+            if !is_fixed {
+                let offset = out.len().saturating_sub(start);
+                patch_offset(out, hole, offset);
+                hole = hole.saturating_add(OFFSET);
+            }
+            item.write(s, out);
         }
-        items[i].write(s, out);
-        i += 1;
     }
 }
 
@@ -189,6 +203,30 @@ fn read_fixed<T: Ssz>(s: &Spec, bytes: &[u8], size: usize, count: usize) -> Resu
         rest = after;
         i += 1;
     }
+    Ok(items)
+}
+
+/// As `read_fixed`, but page by page, so that a long list isn't in memory twice.
+fn read_pages<T: Ssz + Clone>(
+    s: &Spec,
+    bytes: &[u8],
+    size: usize,
+    count: usize,
+) -> Result<Pages<T>, Fault> {
+    let shift = page_shift::<T>();
+    let full = 1usize.wrapping_shl(shift);
+    let mut items = Pages::new(Vec::new(), shift);
+    let mut rest = bytes;
+    let mut left = count;
+    while left > full {
+        let Some((page, after)) = rest.split_at_checked(size.saturating_mul(full)) else {
+            return Err(Fault::ScopeTooSmall);
+        };
+        items.add_page(read_fixed(s, page, size, full)?);
+        rest = after;
+        left = left.saturating_sub(full.max(1));
+    }
+    items.add_page(read_fixed(s, rest, size, left)?);
     Ok(items)
 }
 
@@ -266,13 +304,9 @@ fn chunk_count<T: Ssz>(elements: u64) -> u64 {
     elements.div_ceil(per_chunk::<T>().max(1) as u64)
 }
 
-/// The chunk at place `i`, with zeros where there are no elements.
-fn chunk<T: Ssz>(s: &Spec, items: &[T], i: usize) -> Root {
+/// The chunk of the elements that share one, with zeros where there are none.
+fn chunk<T: Ssz>(s: &Spec, items: &[T]) -> Root {
     let mut chunk = ZERO_ROOT;
-    let per = per_chunk::<T>();
-    let Some(items) = items.get(i.saturating_mul(per)..) else {
-        return chunk;
-    };
     if T::PACKED == 0 {
         return match items.first() {
             Some(item) => item.root(s),
@@ -280,29 +314,36 @@ fn chunk<T: Ssz>(s: &Spec, items: &[T], i: usize) -> Root {
         };
     }
     let mut at = 0usize;
-    let mut k = 0;
-    while k < per && k < items.len() {
-        items[k].place(&mut chunk, at);
+    for item in items {
+        item.place(&mut chunk, at);
         at = at.saturating_add(T::PACKED);
-        k += 1;
     }
     chunk
 }
 
-fn items_root<T: Ssz>(s: &Spec, items: &[T], shape: Shape) -> Root {
-    let length = items.len() as u64;
-    let count = chunk_count::<T>(length) as usize;
-    let mut chunks = Vec::with_capacity(count);
+/// Adds the chunks of some elements, the first of which starts one.
+fn add_chunks<T: Ssz>(s: &Spec, items: &[T], chunks: &mut Vec<Root>) {
     if T::PACKED == 0 {
-        roots_of(s, items, &mut chunks);
+        roots_of(s, items, chunks);
+        return;
     }
-    // Packed elements. Roots can only be missing here if their fast way gave up.
-    let mut i = chunks.len();
-    while i < count {
-        chunks.push(chunk(s, items, i));
-        i += 1;
+    let per = per_chunk::<T>().max(1);
+    let mut rest = items;
+    while let Some((some, after)) = rest.split_at_checked(per) {
+        chunks.push(chunk(s, some));
+        rest = after;
     }
-    chunks.truncate(count);
+    if !rest.is_empty() {
+        chunks.push(chunk(s, rest));
+    }
+}
+
+/// The root of a list that comes in parts, each of which starts a chunk.
+fn items_root<T: Ssz>(s: &Spec, parts: &[&[T]], length: u64, shape: Shape) -> Root {
+    let mut chunks = Vec::with_capacity(chunk_count::<T>(length) as usize);
+    for part in parts {
+        add_chunks(s, part, &mut chunks);
+    }
     match shape {
         Shape::Vector(n) => merkleize(&chunks, chunk_count::<T>(n)),
         Shape::List(n) => mix_in_length(&merkleize(&chunks, chunk_count::<T>(n)), length),
@@ -320,7 +361,7 @@ impl<T: Ssz, C: Capacity> Ssz for Seq<T, C> {
     }
 
     fn write(&self, s: &Spec, out: &mut Vec<u8>) {
-        write_items(s, &self.items, out);
+        write_items(s, &[&self.items[..]], out);
     }
 
     fn read(s: &Spec, bytes: &[u8]) -> Result<Seq<T, C>, Fault> {
@@ -328,17 +369,30 @@ impl<T: Ssz, C: Capacity> Ssz for Seq<T, C> {
     }
 
     fn root(&self, s: &Spec) -> Root {
-        items_root(s, &self.items, C::shape(s))
+        let length = self.items.len() as u64;
+        items_root(s, &[&self.items[..]], length, C::shape(s))
     }
 
     fn compare(&self, other: &Self, s: &Spec, place: &str, found: &mut Vec<Difference>) {
-        compare_items(&self.items, &other.items, s, place, found);
+        let (left, right) = (each(&[&self.items[..]]), each(&[&other.items[..]]));
+        compare_items(&left, &right, s, place, found);
     }
 }
 
-/// A long list or vector that remembers its hash tree.
+/// How many elements are on a page, as a power of two. That is about a kilobyte, or more
+/// for large elements, and always whole chunks.
+fn page_shift<T: Ssz>() -> u32 {
+    match T::PACKED {
+        0 => 5,
+        8 => 7,
+        _ => 10,
+    }
+}
+
+/// A long list or vector that remembers its hash tree. Copies share all pages of both that
+/// are the same, so the states after two blocks take little more memory than one.
 pub struct Tracked<T, C> {
-    items: Vec<T>,
+    items: Pages<T>,
     tree: Tree,
     /// Chunks that have changed since the tree was brought up to date.
     stale: Vec<usize>,
@@ -346,8 +400,26 @@ pub struct Tracked<T, C> {
     shape: PhantomData<C>,
 }
 
-impl<T: Ssz, C: Capacity> Tracked<T, C> {
-    pub fn new(items: Vec<T>) -> Tracked<T, C> {
+/// The chunks of a list, for its tree.
+struct Chunks<'a, T> {
+    s: &'a Spec,
+    items: &'a Pages<T>,
+    /// All of them, if they were worked out together.
+    known: Vec<Root>,
+}
+
+impl<T: Ssz> Nodes for Chunks<'_, T> {
+    fn node(&self, place: usize) -> Root {
+        if let Some(root) = self.known.get(place) {
+            return *root;
+        }
+        let per = per_chunk::<T>();
+        chunk(self.s, self.items.run(place.saturating_mul(per), per))
+    }
+}
+
+impl<T, C> Tracked<T, C> {
+    fn of(items: Pages<T>) -> Tracked<T, C> {
         Tracked {
             items,
             tree: Tree::new(Form::Binary(0)),
@@ -357,9 +429,53 @@ impl<T: Ssz, C: Capacity> Tracked<T, C> {
         }
     }
 
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn get(&self, i: usize) -> Option<&T> {
+        self.items.get(i)
+    }
+
+    /// The elements in pages, one after the other. To go through all of them, this is
+    /// faster than `get`.
+    pub fn pages(&self) -> &[Arc<Vec<T>>] {
+        self.items.pages()
+    }
+
+    fn parts(&self) -> Vec<&[T]> {
+        let mut parts: Vec<&[T]> = Vec::with_capacity(self.pages().len());
+        for page in self.pages() {
+            parts.push(page);
+        }
+        parts
+    }
+}
+
+impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
+    pub fn new(items: Vec<T>) -> Tracked<T, C> {
+        Tracked::of(Pages::new(items, page_shift::<T>()))
+    }
+
+    /// The same element again and again, which takes hardly any memory.
+    pub fn repeat(item: T, count: usize) -> Tracked<T, C> {
+        Tracked::of(Pages::repeat(item, count, page_shift::<T>()))
+    }
+
+    pub fn to_vec(&self) -> Vec<T> {
+        self.items.to_vec()
+    }
+
     fn touch(&mut self, i: usize) {
+        self.touch_chunk(i / per_chunk::<T>().max(1));
+    }
+
+    fn touch_chunk(&mut self, chunk: usize) {
         if !self.is_all_stale {
-            let chunk = i / per_chunk::<T>().max(1);
             let count = self.stale.len();
             if count == 0 || self.stale[count - 1] != chunk {
                 self.stale.push(chunk);
@@ -371,10 +487,10 @@ impl<T: Ssz, C: Capacity> Tracked<T, C> {
         }
     }
 
-    /// Gives all elements, of which only the one at `i` may be changed.
-    pub fn open(&mut self, i: usize) -> &mut [T] {
+    /// Gives an element for changes.
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut T> {
         self.touch(i);
-        &mut self.items
+        self.items.get_mut(i)
     }
 
     pub fn push(&mut self, item: T) {
@@ -386,26 +502,37 @@ impl<T: Ssz, C: Capacity> Tracked<T, C> {
     pub fn pop(&mut self) -> Option<T> {
         let last = self.items.pop();
         // The chunk that it was in may have to change.
-        if !self.items.is_empty() {
-            self.touch(self.items.len() - 1);
+        if let Some(end) = self.items.len().checked_sub(1) {
+            self.touch(end);
         }
         last
     }
 
-    /// Replaces all elements.
+    /// Replaces all elements. Pages that stay the same are still shared, and only chunks
+    /// that differ are hashed again.
     pub fn replace(&mut self, items: Vec<T>) {
-        self.items = items;
-        self.is_all_stale = true;
-        self.stale.clear();
-    }
-
-    /// Takes all elements out.
-    pub fn take(&mut self) -> Vec<T> {
-        let mut items = Vec::new();
-        std::mem::swap(&mut items, &mut self.items);
-        self.is_all_stale = true;
-        self.stale.clear();
-        items
+        let mut items = Pages::new(items, page_shift::<T>());
+        let same = items.share(&self.items);
+        std::mem::swap(&mut self.items, &mut items);
+        if self.is_all_stale {
+            return;
+        }
+        let old = items;
+        let per = per_chunk::<T>();
+        let mut place = 0usize;
+        for is_same in same {
+            let first = place;
+            place = place.saturating_add(1usize.wrapping_shl(page_shift::<T>()) / per.max(1));
+            if is_same {
+                continue;
+            }
+            for chunk in first..place {
+                let i = chunk.saturating_mul(per);
+                if self.items.run(i, per) != old.run(i, per) {
+                    self.touch_chunk(chunk);
+                }
+            }
+        }
     }
 
     fn form(s: &Spec) -> Form {
@@ -416,42 +543,38 @@ impl<T: Ssz, C: Capacity> Tracked<T, C> {
     }
 
     fn is_fresh(&self, s: &Spec) -> bool {
-        !self.is_all_stale && self.stale.is_empty() && self.tree.form() == Self::form(s)
+        !self.is_all_stale
+            && self.stale.is_empty()
+            // A cut at the end of a chunk leaves the others as they were.
+            && self.tree.count() == self.count_chunks()
+            && self.tree.form() == Self::form(s)
     }
 
-    /// The chunks that have to be hashed again, in order.
-    fn changes(&mut self, s: &Spec, count: usize) -> Vec<(usize, Root)> {
+    /// How many chunks the elements take up.
+    fn count_chunks(&self) -> usize {
+        chunk_count::<T>(self.items.len() as u64) as usize
+    }
+
+    /// The places of the chunks that have to be hashed again, in order.
+    fn changes(&mut self, count: usize) -> Vec<usize> {
         let mut changes = Vec::new();
         if self.is_all_stale {
-            let mut chunks = Vec::with_capacity(count);
-            if T::PACKED == 0 {
-                roots_of(s, &self.items, &mut chunks);
-            }
-            let mut i = chunks.len();
-            while i < count {
-                chunks.push(chunk(s, &self.items, i));
-                i += 1;
-            }
-            chunks.truncate(count);
-            for chunk in chunks {
-                changes.push((changes.len(), chunk));
+            for place in 0..count {
+                changes.push(place);
             }
             return changes;
         }
         self.stale.sort();
-        let mut i = 0;
-        while i < self.stale.len() {
-            let place = self.stale[i];
-            if place < count && (i == 0 || self.stale[i - 1] != place) {
-                changes.push((place, chunk(s, &self.items, place)));
+        for place in &self.stale {
+            if *place < count && changes.last() != Some(place) {
+                changes.push(*place);
             }
-            i += 1;
         }
         changes
     }
 }
 
-impl<T: Clone, C> Clone for Tracked<T, C> {
+impl<T, C> Clone for Tracked<T, C> {
     fn clone(&self) -> Tracked<T, C> {
         Tracked {
             items: self.items.clone(),
@@ -469,17 +592,12 @@ impl<T: PartialEq, C> PartialEq for Tracked<T, C> {
     }
 }
 
-impl<T, C> Deref for Tracked<T, C> {
-    type Target = [T];
-
-    fn deref(&self) -> &[T] {
-        &self.items
-    }
-}
-
-impl<T: Ssz, C: Capacity> Ssz for Tracked<T, C> {
+impl<T: Ssz + Clone + PartialEq, C: Capacity> Ssz for Tracked<T, C> {
     fn zero(s: &Spec) -> Tracked<T, C> {
-        Tracked::new(zero_items::<T, C>(s))
+        match C::shape(s) {
+            Shape::Vector(length) => Tracked::repeat(T::zero(s), length as usize),
+            _ => Tracked::new(Vec::new()),
+        }
     }
 
     fn fixed_size(s: &Spec) -> Option<usize> {
@@ -487,21 +605,29 @@ impl<T: Ssz, C: Capacity> Ssz for Tracked<T, C> {
     }
 
     fn write(&self, s: &Spec, out: &mut Vec<u8>) {
-        write_items(s, &self.items, out);
+        write_items(s, &self.parts(), out);
     }
 
     fn read(s: &Spec, bytes: &[u8]) -> Result<Tracked<T, C>, Fault> {
-        Ok(Tracked::new(read_items::<T, C>(s, bytes)?))
+        let shape = C::shape(s);
+        match (shape, T::fixed_size(s)) {
+            (Shape::List(_) | Shape::Progressive(_), Some(size)) if !bytes.is_empty() => {
+                let count = list_count(bytes, size, shape.limit())?;
+                Ok(Tracked::of(read_pages(s, bytes, size, count)?))
+            }
+            _ => Ok(Tracked::new(read_items::<T, C>(s, bytes)?)),
+        }
     }
 
     fn root(&self, s: &Spec) -> Root {
         let shape = C::shape(s);
+        let length = self.items.len() as u64;
         if !self.is_fresh(s) {
-            return items_root(s, &self.items, shape);
+            return items_root(s, &self.parts(), length, shape);
         }
         match shape {
             Shape::Vector(_) => self.tree.root(),
-            _ => mix_in_length(&self.tree.root(), self.items.len() as u64),
+            _ => mix_in_length(&self.tree.root(), length),
         }
     }
 
@@ -513,35 +639,54 @@ impl<T: Ssz, C: Capacity> Ssz for Tracked<T, C> {
         if self.tree.form() != form {
             self.is_all_stale = true;
         }
+        let count = self.count_chunks();
+        let mut known = Vec::new();
         if self.is_all_stale {
             self.tree = Tree::new(form);
+            if T::PACKED == 0 {
+                for page in self.items.pages() {
+                    roots_of(s, page, &mut known);
+                }
+            }
         }
-        let count = chunk_count::<T>(self.items.len() as u64) as usize;
-        let changes = self.changes(s, count);
-        self.tree.update(count, &changes);
+        let changes = self.changes(count);
+        let chunks = Chunks {
+            s,
+            items: &self.items,
+            known,
+        };
+        self.tree.update(count, &changes, &chunks);
         self.stale.clear();
         self.is_all_stale = false;
     }
 
     fn compare(&self, other: &Self, s: &Spec, place: &str, found: &mut Vec<Difference>) {
-        compare_items(&self.items, &other.items, s, place, found);
+        let (left, right) = (each(&self.parts()), each(&other.parts()));
+        compare_items(&left, &right, s, place, found);
     }
 }
 
-/// A value that remembers its root.
-#[derive(Clone)]
+/// A value that remembers its root, and that copies share.
 pub struct Memo<T> {
-    value: T,
+    value: Arc<T>,
     root: Option<Root>,
 }
 
 impl<T> Memo<T> {
     pub fn new(value: T) -> Memo<T> {
-        Memo { value, root: None }
+        Memo {
+            value: Arc::new(value),
+            root: None,
+        }
     }
+}
 
-    pub fn into_inner(self) -> T {
-        self.value
+impl<T> Clone for Memo<T> {
+    fn clone(&self) -> Memo<T> {
+        Memo {
+            value: self.value.clone(),
+            root: self.root,
+        }
     }
 }
 

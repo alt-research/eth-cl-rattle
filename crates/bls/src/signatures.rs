@@ -1,7 +1,8 @@
 // The signatures of the IETF draft "BLS Signatures", with keys in G1 and
 // proofs of possession, and what Ethereum adds to them.
 //
-// Nothing here runs in constant time, which only matters for secret keys.
+// Only what `SecretKey` does with its key takes the same steps for each key.
+// The rest runs in variable time, and has no secrets.
 
 use crate::batch::{WORTH_TOGETHER, are_in_subgroup};
 use crate::curve::{Affine, Jacobian, to_affine_all};
@@ -15,6 +16,7 @@ use crate::hash_to_g2::{hash_to_g2, hash_to_g2_affine};
 use crate::limbs::read_limb;
 use crate::msm::{add_up, sum, sum_of_multiples};
 use crate::pairing::{PreparedG2, pairing_check};
+use crate::signing::mul_secret;
 use hashes::Hasher;
 
 const SUITE: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
@@ -191,8 +193,9 @@ impl Signature {
     }
 }
 
-/// For tests and tools. Its time and its memory accesses depend on the key,
-/// so it must not sign where others can measure that.
+/// `sign` and `public_key` take the same steps for every key, as `signing.rs`
+/// says, but no proof is about time. The key stays in memory until that is
+/// used for something else.
 #[derive(Clone)]
 pub struct SecretKey {
     scalar: Fr,
@@ -213,14 +216,14 @@ impl SecretKey {
     pub fn public_key(&self) -> PublicKey {
         let generator = Affine::<Fp>::generator().to_jacobian();
         PublicKey {
-            point: generator.mul_fr(&self.scalar).to_affine(),
+            point: mul_secret(&generator, &self.scalar.number()),
         }
     }
 
     pub fn sign(&self, message: &[u8]) -> Signature {
         let hash = hash_to_g2(message, SUITE);
         Signature {
-            point: hash.mul(&self.scalar.number()).to_affine(),
+            point: mul_secret(&hash, &self.scalar.number()),
         }
     }
 }

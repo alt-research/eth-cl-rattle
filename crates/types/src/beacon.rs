@@ -531,6 +531,9 @@ container! {
     }
 }
 
+/// All validators, by their index.
+pub type Validators = Tracked<Validator, shape::Registry>;
+
 /// The members of a payload timeliness committee.
 pub type Ptc = Seq<u64, shape::PtcSize>;
 
@@ -547,7 +550,7 @@ container! {
         eth1_data: Eth1Data [until Heze];
         eth1_data_votes: Tracked<Eth1Data, shape::Eth1DataVotes> [until Heze];
         eth1_deposit_index: u64 [until Heze];
-        validators: Tracked<Validator, shape::Registry>;
+        validators: Validators;
         balances: Tracked<u64, shape::Registry>;
         randao_mixes: Tracked<Root, shape::RandaoMixes>;
         slashings: Tracked<u64, shape::Slashings>;

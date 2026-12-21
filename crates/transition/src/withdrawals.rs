@@ -3,7 +3,7 @@
 
 use crate::constants::BUILDER_INDEX_FLAG;
 use crate::edit::Edit;
-use crate::math::{Invalid, Outcome, add, at, ensure, remainder, rest, subtract};
+use crate::math::{Invalid, Outcome, add, ensure, remainder, rest, subtract};
 use crate::step::Step;
 use crate::validators::{address_of, has_execution_credentials, max_effective_balance};
 use types::{Address, ExecutionPayload, FAR_FUTURE, Fork, Seq, Withdrawal};
@@ -77,10 +77,11 @@ impl<'a> Step<'a> {
     /// What builders owe to proposers.
     fn add_builder_payments(&self, expected: &mut Expected) -> Outcome {
         let limit = self.shared_places();
-        let payments = &self.state.builder_pending_withdrawals[..];
+        let payments = &self.state.builder_pending_withdrawals;
+        let count = payments.len();
         let mut done = 0;
-        while expected.withdrawals.len() < limit && done < payments.len() {
-            let payment = &payments[done];
+        while expected.withdrawals.len() < limit && done < count {
+            let payment = payments.at(done)?;
             expected.push(
                 payment.builder_index | BUILDER_INDEX_FLAG,
                 payment.fee_recipient,
@@ -98,16 +99,17 @@ impl<'a> Step<'a> {
         let most = self.s.max_pending_partials_per_withdrawals_sweep as usize;
         let most = expected.withdrawals.len().saturating_add(most);
         let limit = self.shared_places().min(most);
-        let requests = &self.state.pending_partial_withdrawals[..];
+        let requests = &self.state.pending_partial_withdrawals;
+        let count = requests.len();
         let mut done = 0;
-        while expected.withdrawals.len() < limit && done < requests.len() {
-            let request = &requests[done];
+        while expected.withdrawals.len() < limit && done < count {
+            let request = requests.at(done)?;
             if request.withdrawable_epoch > epoch {
                 break;
             }
             let index = request.validator_index;
             let validator = self.validator(index)?;
-            let balance = *at(&self.state.balances, index as usize)?;
+            let balance = *self.state.balances.at(index as usize)?;
             let balance = subtract(balance, expected.withdrawn(index)?)?;
             let least = self.s.min_activation_balance;
             if validator.exit_epoch == FAR_FUTURE
@@ -155,7 +157,7 @@ impl<'a> Step<'a> {
         let mut seen = 0;
         while seen < most && expected.withdrawals.len() < limit {
             let validator = self.validator(index)?;
-            let balance = *at(&self.state.balances, index as usize)?;
+            let balance = *self.state.balances.at(index as usize)?;
             let balance = subtract(balance, expected.withdrawn(index)?)?;
             if has_execution_credentials(&self.s, validator) {
                 let credentials = &validator.withdrawal_credentials;
@@ -189,13 +191,13 @@ impl<'a> Step<'a> {
         }
         self.state.next_withdrawal_index = expected.next_index;
         if expected.builder_payments > 0 {
-            let queue = self.state.builder_pending_withdrawals.take();
+            let queue = self.state.builder_pending_withdrawals.to_vec();
             self.state
                 .builder_pending_withdrawals
                 .replace(rest(queue, expected.builder_payments));
         }
         if expected.partials > 0 {
-            let queue = self.state.pending_partial_withdrawals.take();
+            let queue = self.state.pending_partial_withdrawals.to_vec();
             self.state
                 .pending_partial_withdrawals
                 .replace(rest(queue, expected.partials));

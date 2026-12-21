@@ -2,12 +2,12 @@
 
 use crate::constants::{BUILDER_WITHDRAWAL, SELF_BUILD, UNSET_DEPOSIT_REQUESTS_START};
 use crate::edit::Edit;
-use crate::math::{Invalid, Outcome, add, at, ensure, remainder};
+use crate::math::{Invalid, Outcome, add, ensure, remainder};
 use crate::step::Step;
 use crate::validators::{address_of, is_compounding};
 use types::{
     BeaconState, ExecutionPayloadBid, ExecutionPayloadHeader, ExecutionRequests, FAR_FUTURE, Fork,
-    ForkRecord, Memo, PendingDeposit, Seq, Ssz,
+    ForkRecord, Memo, PendingDeposit, Seq, Ssz, Tracked,
 };
 
 impl<'a> Step<'a> {
@@ -46,13 +46,12 @@ impl<'a> Step<'a> {
 
     fn upgrade_to_altair(&mut self) -> Outcome {
         let count = self.state.validators.len();
-        self.state
-            .current_epoch_participation
-            .replace(vec![0; count]);
-        self.state.inactivity_scores.replace(vec![0; count]);
-        self.state.current_epoch_attestations.take();
+        self.state.current_epoch_participation = Tracked::repeat(0, count);
+        self.state.inactivity_scores = Tracked::repeat(0, count);
+        self.state.current_epoch_attestations.replace(Vec::new());
         // What was attested in the previous epoch still has to count.
-        let pending = self.state.previous_epoch_attestations.take();
+        let pending = self.state.previous_epoch_attestations.to_vec();
+        self.state.previous_epoch_attestations.replace(Vec::new());
         let mut participation = vec![0u8; count];
         for attestation in &pending {
             let data = &attestation.data;
@@ -86,10 +85,10 @@ impl<'a> Step<'a> {
         let first = self.effective_epoch(self.current_epoch())?;
         let mut last = first;
         let mut waiting = Vec::new();
-        let validators = &self.state.validators[..];
+        let count = self.state.validators.len();
         let mut i = 0;
-        while i < validators.len() {
-            let validator = &validators[i];
+        while i < count {
+            let validator = self.state.validators.at(i)?;
             if validator.exit_epoch != FAR_FUTURE {
                 last = last.max(validator.exit_epoch);
             }
@@ -107,7 +106,7 @@ impl<'a> Step<'a> {
         // Those who aren't active yet go back to the queue of deposits.
         waiting.sort();
         for (_, place) in waiting {
-            let balance = *at(&self.state.balances, place)?;
+            let balance = *self.state.balances.at(place)?;
             self.state.balances.set(place, 0)?;
             let validator = self.state.validators.edit(place)?;
             validator.effective_balance = 0;
@@ -117,7 +116,7 @@ impl<'a> Step<'a> {
         let count = self.state.validators.len();
         i = 0;
         while i < count {
-            if is_compounding(&at(&self.state.validators, i)?.withdrawal_credentials) {
+            if is_compounding(&self.state.validators.at(i)?.withdrawal_credentials) {
                 self.queue_excess_balance(i)?;
             }
             i += 1;
@@ -171,10 +170,8 @@ impl<'a> Step<'a> {
 
         // Nobody asks for the committees of the epoch before.
         let slots = self.s.slots_per_epoch as usize;
-        let mut window = match empty.ptc_window.get(..slots) {
-            Some(none) => none.to_vec(),
-            None => return Err(Invalid::SHORT),
-        };
+        let mut window = empty.ptc_window.to_vec();
+        window.truncate(slots);
         let epochs = self.s.min_seed_lookahead.saturating_add(1);
         let mut i = 0;
         while i < epochs {
@@ -187,7 +184,7 @@ impl<'a> Step<'a> {
 
     /// Makes builders of those whose deposits say so.
     fn onboard_builders(&mut self) -> Outcome {
-        let deposits = self.state.pending_deposits.take();
+        let deposits = self.state.pending_deposits.to_vec();
         let mut kept: Vec<PendingDeposit> = Vec::new();
         for deposit in &deposits {
             if deposit.withdrawal_credentials[0] != BUILDER_WITHDRAWAL {

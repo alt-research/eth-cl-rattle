@@ -96,9 +96,11 @@ impl<'a> Step<'a> {
     pub fn process_eth1_data(&mut self, vote: &Eth1Data) {
         self.state.eth1_data_votes.push(*vote);
         let mut count: u64 = 0;
-        for other in self.state.eth1_data_votes.iter() {
-            if *other == *vote {
-                count = count.saturating_add(1);
+        for page in self.state.eth1_data_votes.pages() {
+            for other in page.iter() {
+                if *other == *vote {
+                    count = count.saturating_add(1);
+                }
             }
         }
         let slots = self.s.slots_per_epoch;

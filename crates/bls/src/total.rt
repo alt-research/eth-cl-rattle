@@ -22,6 +22,7 @@ mod limbs;
 mod msm;
 mod pairing;
 mod signatures;
+mod signing;
 
 pub use curve::{Affine, Jacobian, to_affine_all};
 pub use field::{Field, Ring, invert_all};

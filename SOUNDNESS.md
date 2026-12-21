@@ -34,7 +34,7 @@ none panics.* Three gaps lie between the two.
 
 ### What is covered
 
-Every crate, and every line of the programs `bin/beacon` and `tests/conformance`, with the
+Every crate, and every line of the programs `bin/beacon`, `bin/validator` and `tests/conformance`, with the
 parts of Rattle's library that they use. `tests/speed` is covered too. There are no
 unproved modules, no axioms, no foreign code and no `unsafe`. You can check that:
 
@@ -49,8 +49,9 @@ More is proved of the code that matters most:
 
 | Code | Claim | Where it is made |
 |---|---|---|
-| All 28 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
+| All 31 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
 | The program `bin/beacon` | It never panics, whatever its arguments and files are | `#![never_panics]` in `src/never_panics.rt` |
+| The program `bin/validator` | The same. That it never signs twice is tested, not proved. | `#![never_panics]` in `src/never_panics.rt` |
 | `crates/store/database`, which reads and writes the files of `crates/store` | It never panics. That it ends isn't proved, since a disk may never answer. | The same |
 
 These files are the roots that Bazel builds from. They only list the modules, which are the
@@ -59,14 +60,14 @@ same ones that Cargo builds. You can check that nothing is left out, which print
 ```bash
 grep -L '^#!\[total\]' crates/*/src/total.rt
 grep -L 'root = "src/total.rt"' crates/*/BUILD.bazel
-grep -L '^#!\[never_panics\]' bin/beacon/src/never_panics.rt crates/store/database/src/never_panics.rt
-grep -L 'root = "src/never_panics.rt"' bin/beacon/BUILD.bazel crates/store/database/BUILD.bazel
+grep -L '^#!\[never_panics\]' bin/{beacon,validator}/src/never_panics.rt crates/store/database/src/never_panics.rt
+grep -L 'root = "src/never_panics.rt"' bin/{beacon,validator}/BUILD.bazel crates/store/database/BUILD.bazel
 ```
 
 So the checks on a message from the network, the state transition, fork choice, light clients
 and the cryptography can't be stopped by an overflow, a bad index, a division by zero or an
 endless loop. If you break one of the checks behind that, the build names the line and stops:
-`tools/break_proofs.py` does it [127 times](docs/TESTS.md#broken-code).
+`tools/break_proofs.py` does it [140 times](docs/TESTS.md#broken-code).
 
 `proofs/` has what Rattle doesn't find by itself: the invariants of loops, the sizes by which
 recursion ends, and a few lemmas.
@@ -80,7 +81,7 @@ recursion ends, and a few lemmas.
 | It ends in good time | The crates' functions are proved to end, but not how soon. [Fuzzing](docs/TESTS.md#fuzzing) found nothing that takes much longer than usual. |
 | It has enough stack and memory | Recursion has a limit in all that reads input. Nothing else, so a program can still run out, which stops it. |
 | `tests/conformance` and `tests/speed` never panic | Nothing. Rattle proves only that they have no undefined behavior. |
-| It runs in constant time | Nothing, and it doesn't |
+| It runs in constant time | Nothing. Signing is written to take the same steps for every key, and nothing else is. |
 | What Cargo builds | Nothing. Those programs rely on `rustc`, like any Rust program. They also hash without vectors, with `crates/hashes/src/lanes.rs` in place of Rattle's, so Cargo's tests say nothing about those. And `beacon` starts its threads with `both` in `bin/beacon/src/main.rs`, in place of the `join` of Rattle's library. The official tests run on Rattle's build. |
 
 ### What is easy to read too much into
@@ -142,15 +143,15 @@ recursion ends, and a few lemmas.
 - `crates/table` finds keys by a hash that is no secret. Who could choose very many keys
   could make it slow, so only what costs something becomes a key: blocks, deposits and
   signed messages.
-- `bls::SecretKey` signs in variable time. It is there for the official tests.
-- `crates/keystore` works out public keys with it, so opening a keystore takes a time that
-  depends on the key. Secrets aren't wiped from memory either.
+- No proof is about time. `bls::SecretKey` is written to take the same steps for every key,
+  and [measuring it](crates/bls/tests/even_time.rs) shows no difference, which is less than a
+  proof. Secrets aren't wiped from memory.
 - Recovering a blob from its cells doesn't check that the cells belong together. Check
   their proofs first, as the gossip checks do.
 - The trusted setup of KZG is read from a file in the sources, and isn't checked to be the
   powers of one secret.
-- Slashing protection lives in memory. Whoever uses it has to store it before a signature
-  leaves the machine.
+- `crates/slashing_protection` lives in memory. `bin/validator` stores what it signs before a
+  signature leaves, which is tested with a program that is killed, but not proved.
 
 ## Gap B: does the real system behave like the model?
 

@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# e60b0e17b155e9d755294496359109da385f509d131c0d011f076922aca9a350
+# 9502a27ce2ce9cbb665541f34bea393c3e8dce6b50ddab6df56d9d27d3a6dfb8
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# e57ff5a7e5838de1f90ddb0e8a10e736a6ed1c36395f78a01b17166aac00b2ec
-# e615e3eb9c46258c2e2048bedf62231659733deca913cec0b466eb82f82423af
-# 2f6d2f9ea4ee3c36569e7d6289ff4450ed804574d82fc9ac97930bb6f2a8aee4
+# 99745c8fa6b719e2406e82fbd2e41d008100082d91ed94a095570d342dd63933
+# 5cac33e3169430c23b2335b875e6560bd2148dfe9129a54d98bc845fa1ff2744
+# 4aa3778bf788aee1ec32856951989f77d75b7f6622101c1441fde12836d2b20b
 ```
 
 ## The vectors
@@ -140,20 +140,20 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 127 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 140 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
-starts a loop one too far. Each crate has some, and so has `beacon`. The build has to refuse
+starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Three more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 127 | 127 | 0 |
+| Faults | 140 | 140 | 0 |
 | Harmless | 3 | 0 | 3 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 130 changes: 127 refused, 3 accepted, 0 not as expected
+# 143 changes: 140 refused, 3 accepted, 0 not as expected
 ```
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -178,6 +178,10 @@ tools/fuzz.sh bazel-bin/tests/conformance/conformance VECTORS/consensus/tests LO
 
 The two slow runs were chance: their cases ran again by themselves, 780 times, and none was
 slow.
+
+Those runs were before states shared their memory. After that came 306,396 more, half of them
+with changed states, without a crash. Two were slow, on a machine that others used as well.
+Their cases ran again, with those next to them, more than 6,000 times, and none was slow.
 
 It is proved that none of the crates can panic, as [SOUNDNESS.md](../SOUNDNESS.md#what-is-covered)
 says. So fuzzing is a check on those proofs, and on the test program around them, for which
@@ -273,6 +277,63 @@ the block within the run of all blocks. That run has one thread. `BEACON_THREADS
 front of the command gives it 32 for the public keys. Lighthouse's is the fastest of three runs of that
 one block, with its caches built before. Teku and Nimbus got two blocks of each network
 with their `transition` commands, as above, and reach the same states.
+
+## The states of many blocks
+
+`speed keep` applies saved blocks and keeps the state after each of them, as fork choice
+does while nothing is final. It prints the time of each block, and the memory of the whole
+process after it:
+
+```sh
+bazel-bin/tests/speed/speed keep sepolia/config.yaml sepolia/state.ssz sepolia/blocks/*.ssz
+bazel-bin/tests/speed/speed keep hoodi/config.yaml hoodi/state.ssz hoodi/blocks/*.ssz
+```
+
+On December 21, 2026, with the program before and after states shared their pages. The blocks
+of Hoodi are the 403 of [the README](../README.md#real-blocks), of which the old program
+got only 20, for want of memory:
+
+| | Before | After |
+|---|---|---|
+| Hoodi: memory for each more block | 435 MB | 6.9 MB |
+| Hoodi: 403 states | (175 GB) | 3.4 GB |
+| Sepolia: memory for each more block | 9.2 MB | 0.2 MB |
+| Sepolia: 81 states | 761 MB | 38 MB |
+| Hoodi: copying a state | 340 to 480 ms | below 0.1 ms |
+
+The number in parentheses is worked out and not measured. A block that begins an epoch needs
+more, about 50 MB on Hoodi, since all balances change.
+
+The states after the last blocks of both networks are the same as before, byte for byte. So are
+the states of a million validators [above](#against-other-clients), which Lighthouse, Teku and
+Nimbus gave too.
+
+Times of the old and the new program, side by side on a machine that others used as well. The
+rows are the best of three runs, for the blocks of the networks the best of three medians:
+
+| | Before | After |
+|---|---|---|
+| A million validators: a block whose committees are new | 216 ms | 232 ms |
+| A block whose committees were seen before | 73 ms | 68 ms |
+| The same, where one in a hundred didn't sign | 69 ms | 71 ms |
+| The end of an epoch | 177 ms | 171 ms |
+| The state's root after that | 45 ms | 39 ms |
+| Once: the root of the whole state | 1.7 s | 1.7 s |
+| Memory, at most | 0.9 GB | 0.7 GB |
+| Hoodi, a block | 66 ms | 60 ms |
+| Hoodi, the block that begins an epoch | 994 ms | 958 ms |
+| Sepolia, a block | 7 ms | 7 ms |
+
+The best runs hide that the end of an epoch is often slower with pages. For a million
+validators, the medians of six comparisons were 185 to 248 ms before and 186 to 339 ms after:
+one was even, and the others 15 to 37% slower. On Hoodi's blocks, where hashing takes most of
+an epoch's time, no such difference showed. Without huge pages from Linux, blocks with a
+million validators took about 35% longer too, such as 103 ms instead of 74 ms.
+
+The times don't have the copy that fork choice makes of a state before each block. Where memory is
+short, the new program can take longer the first time that it needs some: it asks for huge
+pages, for which Linux may have to move other memory first. With six programs at once, that
+made the root of the whole state take 12 s instead of 2.8 s.
 
 ## With execution clients
 
@@ -448,6 +509,19 @@ which the package needs rights over the machine.
 
 `beacon` uses the database, the requests and the Beacon API, as [above](#as-a-node-of-a-network).
 No program in `bin/` uses the keystore yet. Each has a README with the commands and the details.
+
+## Validators
+
+For seven epochs, `bin/validator` stood in for the validator clients of Lighthouse, Teku and
+Prysm in a private network of six clients, with 384 of the 768 validators. In a quiet epoch, all
+their votes, sync messages and blocks came into the chain. It was killed 74 times with
+`kill -9`, and lost its nodes for a while. Nothing slashable was signed.
+[Its README](../bin/validator/README.md#what-is-tested) has the numbers, and what went wrong.
+
+## The parts of a node
+
+`beacon follow` uses the database, as [above](#following-a-chain). `bin/validator`
+uses the keystores and the JSON. No program uses the server of the Beacon API or `reqresp` yet. Each has a README with the commands and the details.
 
 - **[`crates/store`](../crates/store/README.md), the database.** Its tests have a disk that
   loses power before, during and after each step, and loses, zeroes or cuts what wasn't

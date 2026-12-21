@@ -6,7 +6,7 @@ use crate::constants::{
     ETH1_WITHDRAWAL,
 };
 use crate::edit::Edit;
-use crate::math::{Outcome, add, at, ensure};
+use crate::math::{Outcome, add, ensure};
 use crate::signing;
 use crate::step::Step;
 use crate::validators::{credentials_for, is_active, is_slashable, is_slashable_data};
@@ -31,7 +31,7 @@ impl<'a> Step<'a> {
         )?;
         ensure(first.message != second.message, "two headers are the same")?;
         let place = self.place(first.message.proposer_index)?;
-        let validator = at(&self.state.validators, place)?;
+        let validator = self.state.validators.at(place)?;
         ensure(
             is_slashable(validator, self.current_epoch()),
             "a proposer can't be slashed",
@@ -76,7 +76,7 @@ impl<'a> Step<'a> {
                 k += 1;
             } else {
                 let place = self.place(ones[i])?;
-                if is_slashable(at(&self.state.validators, place)?, epoch) {
+                if is_slashable(self.state.validators.at(place)?, epoch) {
                     slashable.push(place);
                 }
                 i += 1;
@@ -108,7 +108,7 @@ impl<'a> Step<'a> {
     pub fn check_exit_now(&mut self, signed: &SignedVoluntaryExit) -> Outcome<usize> {
         let exit = &signed.message;
         let place = self.place(exit.validator_index)?;
-        let validator = at(&self.state.validators, place)?;
+        let validator = self.state.validators.at(place)?;
         let epoch = self.current_epoch();
         ensure(
             is_active(validator, epoch),
@@ -151,7 +151,7 @@ impl<'a> Step<'a> {
     ) -> Outcome<usize> {
         let change = &signed.message;
         let place = self.place(change.validator_index)?;
-        let credentials = &at(&self.state.validators, place)?.withdrawal_credentials;
+        let credentials = &self.state.validators.at(place)?.withdrawal_credentials;
         ensure(
             credentials[0] == BLS_WITHDRAWAL,
             "a validator has a withdrawal address already",

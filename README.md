@@ -49,7 +49,7 @@ it builds.
 | Claim | Basis |
 |---|---|
 | No run has undefined behavior, whatever its input | **Proved** by Rattle, for whole programs |
-| No message, block or file makes it panic or run forever | **Proved**, for [all 28 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
+| No message, block or file makes it panic or run forever | **Proved**, for [all 31 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
 | It follows Ethereum's rules | **Tested** with all 88,511 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
 
 ## Features
@@ -189,11 +189,11 @@ the function branches on the fork, so each rule is in one place.
 | 🟡 | Engine API | Payloads up to Fulu, and the head, safe and final blocks go to an execution client. Gloas's payloads come in envelopes, which `beacon` doesn't read yet. |
 | 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states and events. Nothing for validators yet. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. |
-| 🟡 | Validator client | Keystores, keys from a seed, and duties. It can't sign or make blocks yet. |
+| 🟡 | Making blocks | Pools for votes and operations, payloads from an execution client, and the columns that go with a block, up to Fulu. `beacon node` doesn't use this yet. |
+| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks for Electra and Fulu, through other nodes' Beacon API |
 
-So it can follow a small network by itself up to Fulu, but not mainnet: its states would take
-too much memory. It was run on blocks of the test networks Hoodi and
-Sepolia, but not yet on mainnet's own.
+So it can follow a small network by itself up to Fulu. It was run on blocks of the test
+networks Hoodi and Sepolia, but not yet on mainnet's own.
 
 ### To do
 
@@ -209,14 +209,11 @@ before:
 - [ ] **Sync.** Left to do: the blocks from before the first state, which other nodes may ask
   for, blobs from before Fulu, and proving columns on several threads. A node that keeps all
   128 groups now adds about three blocks a second.
-- [ ] **Memory.** The fork choice keeps a whole state for each block that isn't final. On a
-  small network that is 8 MB a block, but with Hoodi's 248 MB it would be hundreds. States
-  have to share what is the same in them before a node is of use on mainnet.
 - [ ] **Networking.** Left to do: the subnets of attestations and sync committees, which
   validators need, QUIC, and a try on a public network.
-- [ ] **Validator client.** Making blocks and attestations, and signing them without giving
-  the key away through time or caches. Keys, duties and slashing protection are there
-  already.
+- [ ] **Making blocks.** `beacon node` has to fill the pools from its gossip, and to make
+  blocks for validators. The parts for it are there.
+- [ ] **Validator client.** Left to do: Gloas, builders, remote signers and HTTPS.
 - [ ] **Mainnet.** Run all of it on mainnet's own blocks.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) says how to help.
@@ -245,7 +242,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 127 faults were put into the code, one at a time, and
+control, 140 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.
@@ -473,10 +470,14 @@ standard library, discv5-rattle and libp2p-rattle.
 | [`crates/peers`](crates/peers) | The other nodes: their scores, whom to dial, and whom to ask for which block or column |
 | [`crates/store`](crates/store) | The database: its files, the order of writing, recovery after a crash, pruning, and era files |
 | [`crates/keystore`](crates/keystore) | Validators' keystores, keys from a seed, and duties |
+| [`crates/validator_core`](crates/validator_core) | What a validator client does and when, and the journal of what it signed |
+| [`crates/pools`](crates/pools) | What came over the network for blocks, and the best choice of it |
+| [`crates/produce`](crates/produce) | Making blocks and the columns that go with them |
 | [`crates/slashing_protection`](crates/slashing_protection), [`crates/deposits`](crates/deposits) | EIP-3076 and EIP-4881 |
 | [`crates/config`](crates/config), [`crates/yaml`](crates/yaml), [`crates/json`](crates/json) | Files of networks and tests |
 | [`crates/snappy`](crates/snappy), [`crates/table`](crates/table) | Unpacks messages and files, also in Snappy's frames, and a hash map |
 | [`bin/beacon`](bin/beacon) | Looks at states, applies blocks, follows a chain, and joins a network |
+| [`bin/validator`](bin/validator) | The validator client |
 | [`tests/conformance`](tests/conformance) | Runs the official tests, and fuzzes with them |
 | [`tests/speed`](tests/speed) | Measures the state transition with a million validators |
 | [`tools/`](tools) | Scripts that run all suites, alter tests and break code as controls, fuzz, check a network, and build without proofs |
@@ -489,8 +490,9 @@ standard library, discv5-rattle and libp2p-rattle.
 the wrong head. It could take too long, or run out of memory. The proofs rule out none of
 these, so the tests and the fuzzing look for them.
 
-**Side channels.** Nothing here runs in constant time, signing included. Never use it with
-a key that matters.
+**Side channels.** No proof is about time. Signing takes the same steps for every key, and
+measurements show no difference, but nobody has audited it. Everything else runs in variable
+time. Never use it with a key that matters.
 
 **Reporting.** Please report security problems in private, as
 [SECURITY.md](SECURITY.md) says.

@@ -1,0 +1,18 @@
+[package]
+name = "validator_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+beacon_api = { path = "../beacon_api" }
+config = { path = "../config" }
+hashes = { path = "../hashes" }
+json = { path = "../json" }
+slashing_protection = { path = "../slashing_protection" }
+transition = { path = "../transition" }
+types = { path = "../types" }

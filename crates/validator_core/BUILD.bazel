@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "validator_core",
+    root = "src/total.rt",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//crates/beacon_api",
+        "//crates/config",
+        "//crates/hashes",
+        "//crates/json",
+        "//crates/slashing_protection",
+        "//crates/transition",
+        "//crates/types",
+    ],
+)

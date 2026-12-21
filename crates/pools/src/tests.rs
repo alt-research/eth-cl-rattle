@@ -363,7 +363,7 @@ fn sync_signatures() {
     message.slot = 10;
     message.beacon_block_root = root;
     message.validator_index = (0..64)
-        .find(|i| step.state.validators[*i].pubkey == member)
+        .find(|i| step.state.validators.get(*i).unwrap().pubkey == member)
         .unwrap() as u64;
     message.signature = signature(1).to_bytes();
     assert_eq!(pool.add_message(&step, &message, 1), Ok(true));

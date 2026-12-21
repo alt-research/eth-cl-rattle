@@ -2,7 +2,7 @@
 // never to panic, and a test that fails has to.
 
 use crate::compare::{Difference, MOST, compare_items};
-use crate::{Checkpoint, Fork, Spec, Ssz, Validator};
+use crate::{Capacity, Checkpoint, Fork, Root, Seq, Spec, Ssz, Tracked, Validator, encode, shape};
 
 fn places(found: &[Difference]) -> Vec<String> {
     found
@@ -43,10 +43,117 @@ fn stops_after_a_few_elements() {
     for validator in &mut right {
         validator.slashed = true;
     }
+    let left: Vec<&Validator> = left.iter().collect();
+    let right: Vec<&Validator> = right.iter().collect();
     compare_items(&left, &right, &s, "validators", &mut found);
     let places = places(&found);
     assert_eq!(places.len(), MOST + 2);
     assert_eq!(places[1], "validators[1].slashed: 0 1");
     assert_eq!(places[MOST], "validators, elements that differ: 29 29");
     assert_eq!(places[MOST + 1], "validators, length: 30 29");
+}
+
+/// Changes a list again and again, and compares it with a plain one, which hashes
+/// everything each time. Copies have to keep what they had.
+fn change<T, C: Capacity>(s: &Spec, count: usize, item: impl Fn(u64) -> T)
+where
+    T: Ssz + Clone + PartialEq,
+{
+    let mut plain: Vec<T> = (0..count as u64).map(&item).collect();
+    let mut list: Tracked<T, C> = Tracked::new(plain.clone());
+    let mut copies = Vec::new();
+    let mut random = 11u64;
+    for step in 0..400u64 {
+        random = random.wrapping_mul(6364136223846793005).wrapping_add(step);
+        let place = (random >> 40) as usize % (plain.len() + 2);
+        // A vector's length stays.
+        let can_grow = T::fixed_size(s).is_some() && list_can_grow::<C>(s);
+        match (random >> 33) % 10 {
+            0 if can_grow => {
+                list.push(item(step));
+                plain.push(item(step));
+            }
+            1 if can_grow => assert!(list.pop() == plain.pop()),
+            2 => {
+                let cut = if can_grow { place / 8 } else { 0 };
+                plain.drain(..cut.min(plain.len()));
+                if let Some(some) = plain.get_mut(place / 2) {
+                    *some = item(step);
+                }
+                list.replace(plain.clone());
+            }
+            // A cut alone, often at the end of a page, or of everything.
+            4 if can_grow => {
+                plain.truncate(if step % 2 == 0 {
+                    place / 128 * 128
+                } else {
+                    place
+                });
+                list.replace(plain.clone());
+            }
+            5 if can_grow => {
+                plain.extend((0..place as u64 + 100).map(&item));
+                list.replace(plain.clone());
+            }
+            3 if step % 9 == 0 => {
+                list = Tracked::repeat(item(step), plain.len());
+                plain = vec![item(step); plain.len()];
+            }
+            _ => {
+                assert!(list.get(place) == plain.get(place));
+                if let Some(some) = list.get_mut(place) {
+                    *some = item(step);
+                    plain[place] = item(step);
+                }
+            }
+        }
+        if step % 3 == 0 {
+            list.refresh(s);
+        }
+        assert_eq!(list.len(), plain.len());
+        let whole: Seq<T, C> = Seq::new(plain.clone());
+        assert_eq!(list.root(s), whole.root(s), "step {step}");
+        if step % 40 == 0 {
+            assert!(encode(s, &list) == encode(s, &whole));
+            copies.push((list.clone(), whole));
+        }
+    }
+    for (list, whole) in &mut copies {
+        list.refresh(s);
+        assert_eq!(list.root(s), whole.root(s));
+        assert!(list.to_vec() == whole[..]);
+    }
+}
+
+fn list_can_grow<C: Capacity>(s: &Spec) -> bool {
+    !matches!(C::shape(s), crate::Shape::Vector(_))
+}
+
+#[test]
+fn lists_remember_the_right_roots() {
+    for fork in [Fork::Deneb, Fork::Gloas] {
+        let s = Spec::minimal(fork);
+        let root = |i: u64| -> Root { [i as u8; 32] };
+        change::<u8, shape::Registry>(&s, 3000, |i| i as u8);
+        change::<u64, shape::Registry>(&s, 700, |i| i);
+        change::<Root, shape::HistoricalRootCount>(&s, 64, root);
+        change::<Root, shape::HistoricalRoots>(&s, 90, root);
+        change::<Validator, shape::Registry>(&s, 100, |i| Validator {
+            effective_balance: i,
+            ..Validator::zero(&s)
+        });
+    }
+}
+
+#[test]
+fn a_change_copies_little() {
+    let s = Spec::mainnet(Fork::Gloas);
+    let mut list: Tracked<u64, shape::Registry> = Tracked::new((0..100_000).collect());
+    list.refresh(&s);
+    let mut copy = list.clone();
+    *copy.get_mut(5000).unwrap() = 1;
+    copy.refresh(&s);
+    let shared = list.pages().iter().zip(copy.pages());
+    let shared = shared.filter(|(old, new)| std::sync::Arc::ptr_eq(old, new));
+    assert_eq!(shared.count(), list.pages().len() - 1);
 }

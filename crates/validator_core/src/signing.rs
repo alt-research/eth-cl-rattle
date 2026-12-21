@@ -1,0 +1,167 @@
+// What a validator signs.
+//
+// Two kinds of messages can get a validator slashed: blocks and votes. Their roots come as a
+// `Promise`, which slashing protection has to have on the disk before anyone signs it. The
+// roots of all others come as `Harmless`, which only this file can make. So a program that
+// signs nothing but these two types can't sign a vote or a block by mistake.
+
+use hashes::sha256;
+use slashing_protection::Pubkey;
+use transition::constants::{
+    DOMAIN_AGGREGATE_AND_PROOF, DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER,
+    DOMAIN_CONTRIBUTION_AND_PROOF, DOMAIN_RANDAO, DOMAIN_SELECTION_PROOF, DOMAIN_SYNC_COMMITTEE,
+    DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
+};
+use transition::signing::{domain, signing_root};
+use types::network::{AggregateAndProof, ContributionAndProof, SyncAggregatorSelectionData};
+use types::{AttestationData, BeaconBlock, Root, Signature, Spec, Ssz};
+
+/// `TARGET_AGGREGATORS_PER_COMMITTEE` of the consensus specs.
+const AGGREGATORS: u64 = 16;
+/// `TARGET_AGGREGATORS_PER_SYNC_SUBCOMMITTEE`.
+const SYNC_AGGREGATORS: u64 = 16;
+/// `SYNC_COMMITTEE_SUBNET_COUNT`.
+pub const SUBCOMMITTEES: u64 = 4;
+
+/// What a validator is about to say, as far as it could get slashed for it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Saying {
+    Block { slot: u64 },
+    Vote { source: u64, target: u64 },
+}
+
+/// A message that a validator can get slashed for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Promise {
+    pub pubkey: Pubkey,
+    pub saying: Saying,
+    pub signing_root: Root,
+}
+
+/// The signing root of a message that nobody gets slashed for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Harmless {
+    signing_root: Root,
+}
+
+impl Harmless {
+    pub fn signing_root(&self) -> &Root {
+        &self.signing_root
+    }
+}
+
+/// A network, whose forks and genesis are part of all that is signed.
+#[derive(Clone)]
+pub struct Chain {
+    pub spec: Spec,
+    pub genesis_validators_root: Root,
+}
+
+impl Chain {
+    pub fn epoch_of(&self, slot: u64) -> u64 {
+        slot.checked_div(self.spec.slots_per_epoch).unwrap_or(0)
+    }
+
+    /// The period whose sync committee signs in a slot. What is signed in a slot goes into the
+    /// block of the next one, so the last slot of a period belongs to the next committee.
+    pub fn sync_period(&self, slot: u64) -> u64 {
+        let epoch = self.epoch_of(slot.saturating_add(1));
+        let length = self.spec.epochs_per_sync_committee_period;
+        epoch.checked_div(length).unwrap_or(0)
+    }
+
+    /// The rules in a slot.
+    pub fn spec_at(&self, slot: u64) -> Spec {
+        self.spec.at(self.spec.fork_at(self.epoch_of(slot)))
+    }
+
+    fn domain(&self, purpose: [u8; 4], epoch: u64) -> Root {
+        let version = self.spec.version_of(self.spec.fork_at(epoch));
+        domain(&self.spec, purpose, version, self.genesis_validators_root)
+    }
+
+    fn root<T: Ssz>(&self, object: &T, purpose: [u8; 4], slot: u64) -> Root {
+        let domain = self.domain(purpose, self.epoch_of(slot));
+        signing_root(&self.spec_at(slot), object, &domain)
+    }
+
+    fn harmless<T: Ssz>(&self, object: &T, purpose: [u8; 4], slot: u64) -> Harmless {
+        Harmless {
+            signing_root: self.root(object, purpose, slot),
+        }
+    }
+
+    /// `block` has to be of the fork of its slot.
+    pub fn block(&self, pubkey: &Pubkey, block: &BeaconBlock) -> Promise {
+        Promise {
+            pubkey: *pubkey,
+            saying: Saying::Block { slot: block.slot },
+            signing_root: self.root(block, DOMAIN_BEACON_PROPOSER, block.slot),
+        }
+    }
+
+    pub fn vote(&self, pubkey: &Pubkey, data: &AttestationData) -> Promise {
+        let domain = self.domain(DOMAIN_BEACON_ATTESTER, data.target.epoch);
+        Promise {
+            pubkey: *pubkey,
+            saying: Saying::Vote {
+                source: data.source.epoch,
+                target: data.target.epoch,
+            },
+            signing_root: signing_root(&self.spec_at(data.slot), data, &domain),
+        }
+    }
+
+    pub fn randao(&self, slot: u64) -> Harmless {
+        self.harmless(&self.epoch_of(slot), DOMAIN_RANDAO, slot)
+    }
+
+    /// Its signature says who aggregates the votes of a committee.
+    pub fn selection(&self, slot: u64) -> Harmless {
+        self.harmless(&slot, DOMAIN_SELECTION_PROOF, slot)
+    }
+
+    pub fn aggregate(&self, message: &AggregateAndProof) -> Harmless {
+        let slot = message.aggregate.data.slot;
+        self.harmless(message, DOMAIN_AGGREGATE_AND_PROOF, slot)
+    }
+
+    /// A member of a sync committee signs the root of the head.
+    pub fn sync_message(&self, slot: u64, head: &Root) -> Harmless {
+        self.harmless(head, DOMAIN_SYNC_COMMITTEE, slot)
+    }
+
+    pub fn sync_selection(&self, slot: u64, subcommittee: u64) -> Harmless {
+        let data = SyncAggregatorSelectionData {
+            slot,
+            subcommittee_index: subcommittee,
+        };
+        self.harmless(&data, DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF, slot)
+    }
+
+    pub fn contribution(&self, message: &ContributionAndProof) -> Harmless {
+        let slot = message.contribution.slot;
+        self.harmless(message, DOMAIN_CONTRIBUTION_AND_PROOF, slot)
+    }
+}
+
+/// Whether the hash of a signature is one of `1 / modulo` of all.
+fn is_selected(proof: &Signature, modulo: u64) -> bool {
+    let hash = sha256(proof);
+    let mut first = [0; 8];
+    first.copy_from_slice(&hash[..8]);
+    u64::from_le_bytes(first).checked_rem(modulo.max(1)) == Some(0)
+}
+
+/// Whether the signature of `Chain::selection` makes someone an aggregator.
+pub fn is_aggregator(committee_length: u64, proof: &Signature) -> bool {
+    is_selected(proof, committee_length / AGGREGATORS)
+}
+
+/// The same for `Chain::sync_selection`.
+pub fn is_sync_aggregator(s: &Spec, proof: &Signature) -> bool {
+    is_selected(
+        proof,
+        s.sync_committee_size / SUBCOMMITTEES / SYNC_AGGREGATORS,
+    )
+}

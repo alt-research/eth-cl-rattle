@@ -4,6 +4,61 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+from Rattle.alloc.specs.Lemmas.Global use never_panics
 from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.ssz.crate.needs use
+    pages-impl-Pages-T-2-get_mut-make_mut-2-allowed-goal, pages-impl-Pages-T-2-pop-make_mut-allowed-goal,
+    pages-impl-Pages-T-2-push-make_mut-allowed-goal, pages-impl-Pages-T-2-put-make_mut-allowed-goal
+from RattleGenerated.Prelude use inl, inr
 
 pub ruleset default_tactic = (with_elements)
+
+-- `make_mut` may have to copy a page. That can panic only if an item's own `clone` or `drop` can.
+
+pub pages-impl-Pages-T-2-get_mut-make_mut-2-allowed {𝓁} : pages-impl-Pages-T-2-get_mut-make_mut-2-allowed-goal {𝓁}
+pages-impl-Pages-T-2-get_mut-make_mut-2-allowed _ _ cause = elim cause [
+    | inl copy ↦ elim copy.lower [
+        | inl it ↦ inl (inl (record { now = it.1 }, it.3))
+        | inr it ↦ absurd (never_panics it)
+    ]
+    | inr gone ↦ elim gone.lower [
+        | inl it ↦ inr (inl (inl (it.1, it.3)))
+        | inr more ↦ elim more [ inl it ↦ absurd (never_panics it) | inr it ↦ absurd it.1.lower ]
+    ]
+]
+
+pub pages-impl-Pages-T-2-put-make_mut-allowed {𝓁} : pages-impl-Pages-T-2-put-make_mut-allowed-goal {𝓁}
+pages-impl-Pages-T-2-put-make_mut-allowed _ _ cause = elim cause [
+    | inl copy ↦ elim copy.lower [
+        | inl it ↦ inl (inl (record { now = it.1 }, it.3))
+        | inr it ↦ absurd (never_panics it)
+    ]
+    | inr gone ↦ elim gone.lower [
+        | inl it ↦ inr (inl (inl (it.1, it.3)))
+        | inr more ↦ elim more [ inl it ↦ absurd (never_panics it) | inr it ↦ absurd it.1.lower ]
+    ]
+]
+
+pub pages-impl-Pages-T-2-push-make_mut-allowed {𝓁} : pages-impl-Pages-T-2-push-make_mut-allowed-goal {𝓁}
+pages-impl-Pages-T-2-push-make_mut-allowed _ _ cause = elim cause [
+    | inl copy ↦ elim copy.lower [
+        | inl it ↦ inl (inl (record { now = it.1 }, it.3))
+        | inr it ↦ absurd (never_panics it)
+    ]
+    | inr gone ↦ elim gone.lower [
+        | inl it ↦ inr (inl (inl (it.1, it.3)))
+        | inr more ↦ elim more [ inl it ↦ absurd (never_panics it) | inr it ↦ absurd it.1.lower ]
+    ]
+]
+
+pub pages-impl-Pages-T-2-pop-make_mut-allowed {𝓁} : pages-impl-Pages-T-2-pop-make_mut-allowed-goal {𝓁}
+pages-impl-Pages-T-2-pop-make_mut-allowed _ _ cause = elim cause [
+    | inl copy ↦ elim copy.lower [
+        | inl it ↦ inl (inl (record { now = it.1 }, it.3))
+        | inr it ↦ absurd (never_panics it)
+    ]
+    | inr gone ↦ elim gone.lower [
+        | inl it ↦ inr (inl (inl (it.1, it.3)))
+        | inr more ↦ elim more [ inl it ↦ absurd (never_panics it) | inr it ↦ absurd it.1.lower ]
+    ]
+]

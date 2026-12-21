@@ -472,6 +472,7 @@ name = "speed"
 version = "0.1.0"
 dependencies = [
  "bls",
+ "config",
  "transition",
  "types",
 ]
@@ -529,6 +530,34 @@ dependencies = [
  "hashes",
  "ssz",
  "ssz_read",
+]
+
+[[package]]
+name = "validator"
+version = "0.1.0"
+dependencies = [
+ "bls",
+ "config",
+ "http",
+ "json",
+ "keystore",
+ "slashing_protection",
+ "table",
+ "types",
+ "validator_core",
+]
+
+[[package]]
+name = "validator_core"
+version = "0.1.0"
+dependencies = [
+ "beacon_api",
+ "config",
+ "hashes",
+ "json",
+ "slashing_protection",
+ "transition",
+ "types",
 ]
 
 [[package]]

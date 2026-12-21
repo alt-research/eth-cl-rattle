@@ -75,7 +75,8 @@ fn published_files_come_back() {
         assert_eq!(state.slot, group.state.slot);
         for block in &group.blocks {
             let ssz = unframe(block.framed);
-            let wanted = state.block_roots[block.slot as usize % state.block_roots.len()];
+            let place = block.slot as usize % state.block_roots.len();
+            let wanted = *state.block_roots.get(place).unwrap();
             let (_, signed) =
                 read::<SignedBeaconBlock>(&ssz, |signed, s| signed.message.root(s) == wanted);
             assert_eq!(signed.message.slot, block.slot);

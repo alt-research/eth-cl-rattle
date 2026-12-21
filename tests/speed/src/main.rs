@@ -1,16 +1,21 @@
 // Measures the state transition on a made-up state as large as mainnet's:
 //
 //     speed [VALIDATORS [FOLDER]]
+//     speed keep CONFIG STATE BLOCK...
 //
 // With a folder, it also writes these there as SSZ files, so that other programs
 // can be measured on the same input and their results compared: the state, the
 // state one slot before it, the two blocks, and the states one slot before the
 // end of the epoch and after it.
 //
+// With `keep`, it applies saved blocks of a network instead and keeps all states, which
+// shows how much memory each takes.
+//
 // The validator with index i has the secret key i + 1, so that everyone's
 // signatures can be made quickly. The block is as full as a block can be.
 
 mod chain;
+mod keep;
 
 use std::env;
 use std::fs;
@@ -96,17 +101,19 @@ fn run(count: u64, folder: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+const USAGE: &str = "usage: speed [VALIDATORS [FOLDER]], of which there are at least 1000
+       speed keep CONFIG STATE BLOCK...";
+
 fn main() -> ExitCode {
-    let count = match env::args().nth(1) {
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    let count = match arguments.first() {
         None => Ok(1_000_000),
         Some(text) => text.parse(),
     };
-    let folder = env::args().nth(2);
     let outcome = match count {
-        Ok(count) if count >= 1000 => run(count, folder.as_deref()),
-        _ => {
-            Err("usage: speed [VALIDATORS [FOLDER]], of which there are at least 1000".to_string())
-        }
+        Ok(count) if count >= 1000 => run(count, arguments.get(1).map(String::as_str)),
+        Err(_) if arguments[0] == "keep" => keep::run(&arguments[1..]),
+        _ => Err(USAGE.to_string()),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

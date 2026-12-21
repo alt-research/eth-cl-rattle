@@ -33,6 +33,19 @@ FAULTS = [
         ("        while lane < 8 {\n            let block = &blocks[lane];", "        while lane <= 8 {\n            let block = &blocks[lane];")]),
     ("ssz", "tree.rs", "an overflow", [
         ("let left = parent.saturating_mul(2);", "let left = parent * 2;")]),
+    ("ssz", "tree.rs", "a loop without an end", [
+        ("            width = above;\n            height += 1;", "            width = above;")]),
+    ("ssz", "tree.rs", "an index past the end", [
+        ("if kept == 0 || changed[kept - 1] != parent {", "if changed[kept - 1] != parent {")]),
+    ("ssz", "pages.rs", "a shift by too much", [("1usize.wrapping_shl(shift)", "1usize << shift")]),
+    ("ssz", "pages.rs", "an overflow", [("self.length.saturating_add(1)", "self.length + 1")]),
+    ("types", "lists.rs", "an index past the end", [
+        ("if count == 0 || self.stale[count - 1] != chunk {", "if self.stale[count - 1] != chunk {")]),
+    ("types", "lists.rs", "a loop without an end", [
+        ("        chunks.push(chunk(s, some));\n        rest = after;", "        chunks.push(chunk(s, some));")]),
+    ("types", "lists.rs", "an underflow", [
+        ("if let Some(end) = self.items.len().checked_sub(1) {\n            self.touch(end);\n        }",
+         "self.touch(self.items.len() - 1);")]),
     ("types", "lists.rs", "a shift by too much", [
         ("width.checked_add(1usize.checked_shl(found as u32)?)?", "width.checked_add(1usize << found)?")]),
     ("transition", "shuffle.rs", "a loop without an end", [
@@ -261,6 +274,18 @@ FAULTS = [
         ("output.get(*sent..).unwrap_or(&[])", "&output[*sent..]")]),
     ("beacon", "server.rs", "an underflow", [
         ("now.saturating_sub(self.written)", "now - self.written")]),
+    ("bls", "signing.rs", "an underflow", [("for i in 0..16u32 {", "for i in 0..17u32 {")]),
+    ("validator_core", "clock.rs", "an overflow", [
+        ("self.slot_length.saturating_mul(parts) / PARTS", "self.slot_length * parts / PARTS")]),
+    ("validator_core", "journal.rs", "a slice of another length", [
+        ("out.copy_from_slice(&hash[..8]);", "out.copy_from_slice(&hash[..9]);")]),
+    ("validator_core", "checks.rs", "an overflow", [
+        ("bytes.get(start..start.checked_add(OFFSET)?)?", "bytes.get(start..start + OFFSET)?")]),
+    ("validator", "commands.rs", "a slice past the end", [
+        ("    match graffiti.get_mut(..text.len()) {\n        Some(start) => start.copy_from_slice(text.as_bytes()),\n        None => return Err(\"--graffiti has more than 32 bytes\".to_string()),\n    }\n",
+         "    graffiti[..text.len()].copy_from_slice(text.as_bytes());\n")]),
+    ("validator", "keeper.rs", "an overflow", [
+        ("self.length.saturating_add(bytes.len() as u64)", "self.length + bytes.len() as u64")]),
 ]
 
 HARMLESS = [
@@ -274,7 +299,7 @@ HARMLESS = [
 
 
 def folder_of(package):
-    return ("bin/" if package == "beacon" else "crates/") + package
+    return ("bin/" if package in ("beacon", "validator") else "crates/") + package
 
 
 def open_goals(package):

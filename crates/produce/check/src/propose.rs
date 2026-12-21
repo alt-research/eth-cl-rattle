@@ -444,7 +444,8 @@ pub fn run(arguments: &[String]) -> Done<()> {
             .and_then(|key| SecretKey::from_bytes(&key))
             .ok_or("there is no key")?;
         let pubkey = key.public_key().to_bytes();
-        let index = state.validators.iter().position(|v| v.pubkey == pubkey);
+        let mut validators = state.validators.pages().iter().flat_map(|page| page.iter());
+        let index = validators.position(|v| v.pubkey == pubkey);
         keys.push((index.ok_or("a key has no validator")? as u64, key));
     }
     let setup = String::from_utf8_lossy(&read(&option("--setup")?)?).to_string();
