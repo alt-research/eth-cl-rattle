@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "database",
+    root = "src/never_panics.rt",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crates/store",
+        "@rattle//library/std",
+    ],
+)

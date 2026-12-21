@@ -6,7 +6,23 @@
 #![targets("x86_64-linux")]
 
 mod commands;
+mod execution;
 mod files;
+
+/// The time. `main.rs` has a stand-in for Cargo's builds, whose library has no
+/// `try_elapsed`.
+mod clock {
+    use std::time::UNIX_EPOCH;
+
+    /// Seconds since 1970, or zero if Linux doesn't say. `elapsed` would panic
+    /// then.
+    pub fn seconds() -> u64 {
+        match UNIX_EPOCH.try_elapsed() {
+            Ok(time) => time.as_secs(),
+            Err(_) => 0,
+        }
+    }
+}
 
 /// Runs one closure on a new thread and one on this thread, and waits for both. `main.rs`
 /// has a stand-in for Cargo's builds.

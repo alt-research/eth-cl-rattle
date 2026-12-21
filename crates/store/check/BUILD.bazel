@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "store_check",
+    o3 = True,
+    whole_program = True,
+    deps = [
+        "//crates/config",
+        "//crates/store",
+        "//crates/store/database",
+        "//crates/types",
+        "@rattle//library/std",
+    ],
+)

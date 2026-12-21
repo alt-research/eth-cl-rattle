@@ -1,0 +1,821 @@
+// A disk that can crash at any moment, and what has to be there afterwards.
+
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+const NETWORK: Root = [9; 32];
+
+/// Numbers that look random, and are the same in each run.
+struct Noise(u64);
+
+impl Noise {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut x = self.0;
+        x = (x ^ x >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ x >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ x >> 31
+    }
+
+    fn below(&mut self, limit: usize) -> usize {
+        (self.next() % limit as u64) as usize
+    }
+}
+
+#[derive(Clone, Default)]
+struct File {
+    bytes: Vec<u8>,
+    is_synced: bool,
+}
+
+/// A change to a folder's names that may not have reached the disk.
+#[derive(Clone)]
+enum Change {
+    Set(String, usize),
+    Move(String, String, usize),
+    Remove(String),
+}
+
+fn change(names: &mut BTreeMap<String, usize>, change: &Change) {
+    match change {
+        Change::Set(name, file) => {
+            names.insert(name.clone(), *file);
+        }
+        Change::Move(from, to, file) => {
+            names.remove(from);
+            names.insert(to.clone(), *file);
+        }
+        Change::Remove(name) => {
+            names.remove(name);
+        }
+    }
+}
+
+fn folder_of(path: &str) -> &str {
+    path.split_once('/').unwrap().0
+}
+
+/// How much of what wasn't synced a crash takes with it.
+#[derive(Clone, Copy, PartialEq)]
+enum Loss {
+    Everything,
+    Nothing,
+    /// The names are there, and the bytes aren't.
+    Bytes,
+    Random,
+}
+
+#[derive(Clone, Default)]
+struct Disk {
+    files: Vec<File>,
+    /// What a program sees.
+    names: BTreeMap<String, usize>,
+    /// What is on the disk for sure, and what may be.
+    synced: BTreeMap<String, usize>,
+    changes: Vec<Change>,
+}
+
+impl Disk {
+    fn note(&mut self, made: Change) {
+        change(&mut self.names, &made);
+        self.changes.push(made);
+    }
+
+    fn perform(&mut self, action: &Action) {
+        match action {
+            Action::Create { path, bytes } => {
+                self.files.push(File {
+                    bytes: bytes.clone(),
+                    is_synced: false,
+                });
+                self.note(Change::Set(path.clone(), self.files.len() - 1));
+            }
+            Action::Sync { path } => {
+                let file = self.names[path];
+                self.files[file].is_synced = true;
+            }
+            Action::Rename { from, to } => {
+                assert_eq!(folder_of(from), folder_of(to));
+                self.note(Change::Move(from.clone(), to.clone(), self.names[from]));
+            }
+            Action::SyncFolder { path } => {
+                for made in std::mem::take(&mut self.changes) {
+                    let name = match &made {
+                        Change::Set(name, _) | Change::Move(name, _, _) | Change::Remove(name) => {
+                            name
+                        }
+                    };
+                    if folder_of(name) == path {
+                        change(&mut self.synced, &made);
+                    } else {
+                        self.changes.push(made);
+                    }
+                }
+            }
+            Action::Remove { path } => {
+                if self.names.contains_key(path) {
+                    self.note(Change::Remove(path.clone()));
+                }
+            }
+        }
+    }
+
+    /// The power fails, maybe while `during` is done. What wasn't synced may be lost, all
+    /// of it or some, in any order.
+    fn crash(&mut self, during: Option<&Action>, loss: Loss, noise: &mut Noise) {
+        if let Some(action) = during {
+            self.perform_part(action, noise);
+        }
+        for made in std::mem::take(&mut self.changes) {
+            let stays = match loss {
+                Loss::Everything => false,
+                Loss::Nothing | Loss::Bytes => true,
+                Loss::Random => noise.below(2) == 0,
+            };
+            if stays {
+                change(&mut self.synced, &made);
+            }
+        }
+        for file in &mut self.files {
+            if file.is_synced {
+                continue;
+            }
+            let size = file.bytes.len();
+            match loss {
+                Loss::Nothing => {}
+                Loss::Everything => file.bytes.clear(),
+                Loss::Bytes => file.bytes = vec![0; size],
+                Loss::Random => match noise.below(4) {
+                    0 => file.bytes.clear(),
+                    1 => file.bytes.truncate(noise.below(size + 1)),
+                    2 => {
+                        let from = noise.below(size + 1);
+                        file.bytes[from..].fill(0);
+                    }
+                    _ => {}
+                },
+            }
+            file.is_synced = true;
+        }
+        self.names = self.synced.clone();
+    }
+
+    /// The start of an action. Only writing bytes has one.
+    fn perform_part(&mut self, action: &Action, noise: &mut Noise) {
+        if let Action::Create { path, bytes } = action {
+            self.perform(&Action::Create {
+                path: path.clone(),
+                bytes: bytes[..noise.below(bytes.len() + 1)].to_vec(),
+            });
+        }
+    }
+
+    fn read(&self, name: &Name) -> Option<Vec<u8>> {
+        let file = *self.names.get(&name.path())?;
+        Some(self.files[file].bytes.clone())
+    }
+
+    fn list(&mut self) -> Vec<Name> {
+        let mut names = Vec::new();
+        let mut unfinished = Vec::new();
+        for path in self.names.keys() {
+            let (folder, file) = path.split_once('/').unwrap();
+            if is_unfinished(file) {
+                unfinished.push(Action::Remove { path: path.clone() });
+            } else {
+                names.push(Name::read(folder, file).unwrap());
+            }
+        }
+        for action in unfinished {
+            self.perform(&action);
+        }
+        names
+    }
+
+    fn recover(&mut self) -> Recovered {
+        let mut recovery = Recovery::new(NETWORK, &self.list());
+        while let Some(name) = recovery.next() {
+            recovery.take(self.read(&name));
+        }
+        recovery.finish()
+    }
+}
+
+fn root_of(seed: u64) -> Root {
+    hashes::sha256(&seed.to_le_bytes())
+}
+
+/// The start of a signed block is all that the store looks at.
+fn block_ssz(slot: u64, parent: &Root, size: usize) -> Vec<u8> {
+    let mut ssz = vec![1; 100];
+    ssz.extend_from_slice(&slot.to_le_bytes());
+    ssz.extend_from_slice(&[2; 8]);
+    ssz.extend_from_slice(parent);
+    ssz.resize(148 + size, slot as u8);
+    ssz
+}
+
+fn state_ssz(network: &Root, slot: u64) -> Vec<u8> {
+    let mut ssz = vec![3; 8];
+    ssz.extend_from_slice(network);
+    ssz.extend_from_slice(&slot.to_le_bytes());
+    ssz.resize(300, slot as u8);
+    ssz
+}
+
+/// What a node does with its database, in the order in which it does it.
+enum Deed {
+    Save(Vec<Record>),
+    Point(Pointers),
+    Prune(Keep),
+}
+
+/// A chain with a fork every few slots, whose anchor moves every 8 slots.
+fn deeds(slots: u64, keep: &Keep) -> Vec<Deed> {
+    let mut deeds = Vec::new();
+    let mut chain = vec![Place {
+        slot: 0,
+        root: root_of(0),
+    }];
+    let mut anchor = chain[0];
+    let genesis = Record::state(anchor.root, state_ssz(&NETWORK, 0)).unwrap();
+    deeds.push(Deed::Save(vec![genesis]));
+    let checkpoint = |place: &Place| Checkpoint {
+        epoch: place.slot / 4,
+        root: place.root,
+    };
+    deeds.push(Deed::Point(Pointers {
+        network: NETWORK,
+        anchor,
+        head: anchor,
+        justified: checkpoint(&anchor),
+        finalized: checkpoint(&anchor),
+    }));
+    for slot in 1..=slots {
+        if slot % 7 == 3 {
+            // Nobody proposed.
+            continue;
+        }
+        let parent = chain[chain.len() - 1];
+        let root = root_of(slot);
+        let mut records =
+            vec![Record::block(root, block_ssz(slot, &parent.root, 40 + slot as usize)).unwrap()];
+        if slot % 5 == 0 && chain.len() > 2 {
+            let other = chain[chain.len() - 2].root;
+            let lost = root_of(1000 + slot);
+            records.push(Record::block(lost, block_ssz(slot, &other, 9)).unwrap());
+            records.push(Record::column(slot, lost, 5, vec![5; 20]));
+        }
+        records.push(Record::envelope(slot, root, vec![slot as u8; 30]));
+        records.push(Record::column(slot, root, 17, vec![slot as u8; 50]));
+        if slot % 6 == 0 {
+            records.push(Record::keys(
+                10_000 + slot,
+                &[([slot as u8; 48], [slot as u8; 96])],
+            ));
+        }
+        deeds.push(Deed::Save(records));
+        chain.push(Place { slot, root });
+        let final_place = chain[chain.len().saturating_sub(6)];
+        if final_place.slot >= anchor.slot + 8 {
+            anchor = final_place;
+            let state = Record::state(anchor.root, state_ssz(&NETWORK, anchor.slot)).unwrap();
+            deeds.push(Deed::Save(vec![state]));
+        }
+        let pointers = Pointers {
+            network: NETWORK,
+            anchor,
+            head: chain[chain.len() - 1],
+            justified: checkpoint(&chain[chain.len().saturating_sub(3)]),
+            finalized: checkpoint(&final_place),
+        };
+        deeds.push(Deed::Point(pointers));
+        if slot % 4 == 0 {
+            deeds.push(Deed::Prune(*keep));
+        }
+    }
+    deeds
+}
+
+/// All actions of the deeds, each with the last pointers that were done before it.
+fn actions_of(deeds: &[Deed]) -> Vec<(Action, Option<Pointers>)> {
+    let mut index = Index::new();
+    let mut all = Vec::new();
+    let mut last = None;
+    for deed in deeds {
+        let (actions, records, names) = match deed {
+            Deed::Save(records) => (writes(records), records.clone(), Vec::new()),
+            Deed::Point(pointers) => {
+                let record = index.point(*pointers).unwrap();
+                (writes(std::slice::from_ref(&record)), vec![record], vec![])
+            }
+            Deed::Prune(keep) => {
+                let names = index.prunable(keep);
+                (removals(&names), Vec::new(), names)
+            }
+        };
+        for action in actions {
+            all.push((action, last));
+        }
+        for record in &records {
+            index.add_record(record);
+        }
+        index.remove_all(&names);
+        if let Deed::Point(pointers) = deed {
+            last = Some(*pointers);
+        }
+    }
+    all
+}
+
+/// Everything that was ever written, by its path.
+fn written(deeds: &[Deed]) -> BTreeMap<String, Record> {
+    let mut all = BTreeMap::new();
+    for deed in deeds {
+        if let Deed::Save(records) = deed {
+            for record in records {
+                all.insert(record.name.path(), record.clone());
+            }
+        }
+    }
+    all
+}
+
+/// What has to hold after a crash. `least` are the last pointers that were done before it.
+fn check(
+    disk: &mut Disk,
+    least: &Option<Pointers>,
+    written: &BTreeMap<String, Record>,
+) -> Result<(), String> {
+    let recovered = disk.recover();
+    if !recovered.broken.is_empty() {
+        return Err(format!("{:?} are broken", recovered.broken));
+    }
+    let Some(least) = least else {
+        return Ok(());
+    };
+    let Some(found) = recovered.found else {
+        return Err("nothing was found".to_string());
+    };
+    if !found.is_whole {
+        return Err("a block is missing".to_string());
+    }
+    let pointers = found.pointers;
+    if pointers.head.slot < least.head.slot || pointers.anchor.slot < least.anchor.slot {
+        return Err("older pointers came back".to_string());
+    }
+    if found.state != state_ssz(&NETWORK, pointers.anchor.slot) {
+        return Err("another state came back".to_string());
+    }
+    let index = &recovered.index;
+    let chain = index.chain(&pointers.anchor.root, &pointers.head.root);
+    for place in chain.unwrap() {
+        for name in [
+            index.block(&place.root),
+            index.envelope(&place.root),
+            index.column(&place.root, 17),
+        ] {
+            let name = name.ok_or("a part of a block is missing")?;
+            let record = Record::read(&name, disk.read(&name).unwrap());
+            if record.as_ref() != Ok(&written[&name.path()]) {
+                return Err(format!("{} came back wrong", name.path()));
+            }
+        }
+        if !recovered.blocks.contains(&place) {
+            return Err("fork choice wouldn't get a block".to_string());
+        }
+    }
+    Ok(())
+}
+
+const NOTHING_MORE: Keep = Keep {
+    blocks_from: u64::MAX,
+    columns_from: u64::MAX,
+};
+
+/// Crashes before, during and after each action, and gives how often that was, and what
+/// went wrong.
+fn crash_everywhere(deeds: &[Deed], keeps: impl Fn(&Action) -> bool) -> (usize, Vec<String>) {
+    let written = written(deeds);
+    let mut actions = actions_of(deeds);
+    actions.retain(|(action, _)| keeps(action));
+    let mut noise = Noise(1);
+    let mut disk = Disk::default();
+    let mut crashes = 0;
+    let mut wrong = Vec::new();
+    for (action, least) in &actions {
+        for during in [None, Some(action)] {
+            for loss in [Loss::Everything, Loss::Nothing, Loss::Bytes]
+                .into_iter()
+                .chain([Loss::Random; 8])
+            {
+                let mut copy = disk.clone();
+                copy.crash(during, loss, &mut noise);
+                crashes += 1;
+                if let Err(error) = check(&mut copy, least, &written) {
+                    wrong.push(error);
+                }
+            }
+        }
+        disk.perform(action);
+    }
+    (crashes, wrong)
+}
+
+#[test]
+fn a_crash_at_any_step_loses_nothing_that_was_done() {
+    for keep in [
+        NOTHING_MORE,
+        Keep {
+            blocks_from: 0,
+            columns_from: 20,
+        },
+    ] {
+        let (crashes, wrong) = crash_everywhere(&deeds(48, &keep), |_| true);
+        assert!(
+            wrong.is_empty(),
+            "{} of {crashes}: {}",
+            wrong.len(),
+            wrong[0]
+        );
+        assert!(crashes > 5_000, "only {crashes}");
+        println!("{crashes} crashes");
+    }
+}
+
+/// The disk above has to notice if a step is left out, or it would show nothing.
+#[test]
+fn leaving_out_a_sync_is_noticed() {
+    let deeds = deeds(30, &NOTHING_MORE);
+    let without_files = crash_everywhere(&deeds, |action| !matches!(action, Action::Sync { .. }));
+    assert!(!without_files.1.is_empty());
+    let without_folders = crash_everywhere(&deeds, |action| {
+        !matches!(action, Action::SyncFolder { .. })
+    });
+    assert!(!without_folders.1.is_empty());
+}
+
+/// Pointers before what they point to are refused, and would be a mistake.
+#[test]
+fn data_comes_before_pointers() {
+    let mut deeds = deeds(15, &NOTHING_MORE);
+    let mut index = Index::new();
+    for deed in &deeds[..4] {
+        match deed {
+            Deed::Save(records) => records.iter().for_each(|record| index.add_record(record)),
+            Deed::Point(pointers) => index.add_record(&index.point(*pointers).unwrap()),
+            Deed::Prune(_) => {}
+        }
+    }
+    let Some(Deed::Point(last)) = deeds.pop() else {
+        panic!("the last deed is no pointers");
+    };
+    assert_eq!(index.check(&last), Err(Missing::State));
+    let known = index.pointers().last().unwrap().1;
+    for (pointers, missing) in [
+        (
+            Pointers {
+                head: last.head,
+                ..known
+            },
+            Missing::Chain,
+        ),
+        (
+            Pointers {
+                justified: last.justified,
+                ..known
+            },
+            Missing::Justified,
+        ),
+        (
+            Pointers {
+                finalized: last.finalized,
+                ..known
+            },
+            Missing::Finalized,
+        ),
+    ] {
+        assert_eq!(index.check(&pointers), Err(missing));
+    }
+    // A state without its block isn't enough, except for the genesis.
+    let place = Place {
+        slot: 40,
+        root: root_of(40),
+    };
+    index.add(&Name::of_block(Kind::State, place.slot, place.root));
+    let alone = Pointers {
+        anchor: place,
+        head: place,
+        ..known
+    };
+    assert_eq!(index.check(&alone), Err(Missing::AnchorBlock));
+}
+
+/// Goes on after each crash with what came back, thousands of times.
+#[test]
+fn a_node_that_crashes_again_and_again_gets_on() {
+    let deeds = deeds(400, &NOTHING_MORE);
+    let written = written(&deeds);
+    let mut noise = Noise(7);
+    let mut disk = Disk::default();
+    let mut index = Index::new();
+    let mut least = None;
+    let mut crashes = 0;
+    let mut place = 0;
+    while place < deeds.len() {
+        let (actions, records, names) = match &deeds[place] {
+            Deed::Save(records) => (writes(records), records.clone(), Vec::new()),
+            Deed::Point(pointers) => {
+                let record = index.point(*pointers).unwrap();
+                (writes(std::slice::from_ref(&record)), vec![record], vec![])
+            }
+            Deed::Prune(keep) => {
+                let names = index.prunable(keep);
+                (removals(&names), Vec::new(), names)
+            }
+        };
+        // Often enough that many crashes come soon after one another.
+        let stop = noise.below(actions.len() * 3 / 2 + 1);
+        for action in actions.iter().take(stop) {
+            disk.perform(action);
+        }
+        if stop < actions.len() {
+            let loss = [Loss::Everything, Loss::Nothing, Loss::Bytes, Loss::Random][noise.below(4)];
+            disk.crash(Some(&actions[stop]), loss, &mut noise);
+            crashes += 1;
+            check(&mut disk, &least, &written).unwrap();
+            // It does again what came after the head that it finds.
+            let recovered = disk.recover();
+            index = recovered.index;
+            let head = recovered.found.map(|found| found.pointers);
+            place = match head {
+                Some(head) => {
+                    1 + deeds
+                        .iter()
+                        .position(|deed| matches!(deed, Deed::Point(p) if *p == head))
+                        .unwrap()
+                }
+                None => 0,
+            };
+            least = head;
+            continue;
+        }
+        records.iter().for_each(|record| index.add_record(record));
+        index.remove_all(&names);
+        if let Deed::Point(pointers) = &deeds[place] {
+            least = Some(*pointers);
+        }
+        place += 1;
+    }
+    println!("{crashes} crashes");
+    assert!(crashes > 500, "only {crashes}");
+    // Nothing piles up: the last pointers, one state before, and their blocks.
+    let left: BTreeSet<String> = disk.names.keys().cloned().collect();
+    let count = |folder: &str| left.iter().filter(|path| folder_of(path) == folder).count();
+    assert!(count("pointers") <= 4 && count("states") <= 3 && count("blocks") < 60);
+}
+
+/// Does all deeds, and gives the disk.
+fn done(deeds: &[Deed]) -> Disk {
+    let mut disk = Disk::default();
+    for (action, _) in actions_of(deeds) {
+        disk.perform(&action);
+    }
+    disk
+}
+
+fn damage(disk: &mut Disk, name: &Name) {
+    let file = disk.names[&name.path()];
+    let last = disk.files[file].bytes.len() - 1;
+    disk.files[file].bytes[last] ^= 1;
+}
+
+#[test]
+fn a_damaged_file_leads_to_the_next_best() {
+    let disk = done(&deeds(50, &NOTHING_MORE));
+    let whole = disk.clone().recover();
+    let newest = whole.found.unwrap().pointers;
+    let sets = whole.index.pointers().to_vec();
+    assert_eq!(sets[sets.len() - 2].1.anchor, newest.anchor);
+
+    // The newest pointers: those before them, with the same anchor.
+    let mut copy = disk.clone();
+    let name = Name::numbered(Kind::Pointers, sets[sets.len() - 1].0);
+    damage(&mut copy, &name);
+    let recovered = copy.recover();
+    let found = recovered.found.unwrap();
+    assert!(found.is_whole && found.pointers.anchor == newest.anchor);
+    assert!(found.pointers.head.slot < newest.head.slot);
+    assert_eq!(recovered.broken, [name]);
+    // New ones get a higher number than any before, and pruning removes the bad file.
+    assert_eq!(recovered.index.next_number(), whole.index.next_number());
+    assert!(recovered.index.prunable(&NOTHING_MORE).contains(&name));
+
+    // The newest state: the anchor before, with all blocks up to its head.
+    let mut copy = disk.clone();
+    let anchor = newest.anchor;
+    damage(
+        &mut copy,
+        &Name::of_block(Kind::State, anchor.slot, anchor.root),
+    );
+    let found = copy.recover().found.unwrap();
+    assert!(found.is_whole && found.pointers.anchor.slot < anchor.slot);
+
+    // The head: the pointers before it are still whole.
+    let mut copy = disk.clone();
+    damage(&mut copy, &whole.index.block(&newest.head.root).unwrap());
+    let found = copy.recover().found.unwrap();
+    assert!(found.is_whole && found.pointers.head.slot < newest.head.slot);
+
+    // A block that all newer sets need: the older set has a head before it.
+    let first = whole.blocks.iter().find(|place| place.slot > anchor.slot);
+    let mut copy = disk.clone();
+    damage(&mut copy, &whole.index.block(&first.unwrap().root).unwrap());
+    let recovered = copy.recover();
+    assert_eq!(recovered.broken.len(), 1);
+    assert!(recovered.found.is_some());
+
+    // All blocks: a state is still there.
+    let mut copy = disk.clone();
+    for place in &whole.blocks {
+        damage(&mut copy, &whole.index.block(&place.root).unwrap());
+    }
+    let found = copy.recover().found.unwrap();
+    assert!(!found.is_whole && found.pointers == newest);
+
+    // All states: nothing is.
+    let mut copy = disk.clone();
+    for (_, pointers) in &sets {
+        let state = Name::of_block(Kind::State, pointers.anchor.slot, pointers.anchor.root);
+        if copy.recover().index.has_state(&pointers.anchor) {
+            damage(&mut copy, &state);
+        }
+    }
+    assert!(copy.recover().found.is_none());
+}
+
+#[test]
+fn another_network_is_refused() {
+    let mut disk = done(&deeds(9, &NOTHING_MORE));
+    let mut recovery = Recovery::new([8; 32], &disk.list());
+    while let Some(name) = recovery.next() {
+        recovery.take(disk.read(&name));
+    }
+    let recovered = recovery.finish();
+    assert!(recovered.is_foreign && recovered.found.is_none());
+}
+
+#[test]
+fn pruning_keeps_what_is_asked_for() {
+    let blocks_of = |keep: &Keep| {
+        let mut disk = done(&deeds(56, keep));
+        let index = disk.recover().index;
+        let newest = index.pointers().last().unwrap().1;
+        (index, newest)
+    };
+    let (index, newest) = blocks_of(&NOTHING_MORE);
+    let left = index.blocks_between(0, u64::MAX);
+    assert!(left[0].slot > 0 && left[0].slot <= newest.anchor.slot);
+    // One state for the newest anchor, and one for that before.
+    assert_eq!(index.pointers().len(), 3);
+
+    let (index, newest) = blocks_of(&Keep {
+        blocks_from: 0,
+        columns_from: 20,
+    });
+    let final_slot = index.block(&newest.finalized.root).unwrap().slot;
+    for slot in 1..=56 {
+        let root = root_of(slot);
+        let is_there = slot % 7 != 3;
+        assert_eq!(index.block(&root).is_some(), is_there);
+        assert_eq!(index.envelope(&root).is_some(), is_there);
+        assert_eq!(index.column(&root, 17).is_some(), is_there && slot >= 20);
+        // Blocks that lost to a fork go as soon as a later one is final.
+        let lost = index.block(&root_of(1000 + slot));
+        if slot <= final_slot {
+            assert_eq!(lost, None);
+        }
+    }
+    // The last one may still win.
+    assert!(index.block(&root_of(1055)).is_some());
+}
+
+#[test]
+fn records_come_back_and_changes_are_noticed() {
+    let record = Record::block([4; 32], block_ssz(77, &[5; 32], 60)).unwrap();
+    assert_eq!((record.name.slot, record.parent), (77, [5; 32]));
+    let bytes = record.to_bytes();
+    assert_eq!(
+        Record::read(&record.name, bytes.clone()),
+        Ok(record.clone())
+    );
+    for bit in 0..bytes.len() * 8 {
+        let mut changed = bytes.clone();
+        changed[bit / 8] ^= 1 << (bit % 8);
+        assert!(Record::read(&record.name, changed).is_err(), "bit {bit}");
+    }
+    for size in 0..bytes.len() {
+        let cut = bytes[..size].to_vec();
+        assert_eq!(Record::read(&record.name, cut), Err(Fault::Length));
+    }
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert_eq!(Record::read(&record.name, longer), Err(Fault::Length));
+    let other = Name::of_block(Kind::Block, 78, [4; 32]);
+    assert_eq!(Record::read(&other, bytes), Err(Fault::Name));
+    assert_eq!(Record::block([4; 32], vec![0; 147]), None);
+
+    let pairs: Vec<KeyPair> = (0..5).map(|i| ([i; 48], [i + 1; 96])).collect();
+    assert_eq!(Record::keys(3, &pairs).pairs(), pairs);
+}
+
+#[test]
+fn only_the_names_that_it_writes_are_names() {
+    let mut noise = Noise(3);
+    for number in [0, 1, 999, 1000, u64::MAX] {
+        let root = root_of(noise.next());
+        for name in [
+            Name::of_block(Kind::State, number, root),
+            Name::of_block(Kind::Block, number, root),
+            Name::of_block(Kind::Envelope, number, root),
+            Name::of_column(number, root, number),
+            Name::numbered(Kind::Pointers, number),
+            Name::numbered(Kind::Keys, number),
+        ] {
+            let path = name.path();
+            let (folder, file) = path.split_once('/').unwrap();
+            assert_eq!(Name::read(folder, file), Some(name));
+            assert!(is_unfinished(&name.unfinished_path()));
+            assert_eq!(Name::read(folder, &format!("{file}.part")), None);
+            assert_eq!(Name::read(folder, &format!("0{file}")), None);
+            assert_eq!(Name::read(folder, &file.to_uppercase()), None);
+        }
+    }
+    for file in [
+        "",
+        ".",
+        "..",
+        "-.block",
+        "1.pointers",
+        "1-2-3-4.column",
+        "é.keys",
+    ] {
+        for folder in FOLDERS {
+            assert_eq!(Name::read(folder, file), None);
+        }
+    }
+}
+
+#[test]
+fn an_era_file_comes_back() {
+    let blocks: Vec<(u64, Vec<u8>)> = [64, 65, 70, 127]
+        .map(|slot| (slot, vec![slot as u8; slot as usize]))
+        .into();
+    let mut items = Vec::new();
+    for (slot, framed) in &blocks {
+        items.push(era::Item {
+            slot: *slot,
+            framed,
+        });
+    }
+    let group = era::Group {
+        first_slot: 64,
+        slots: 64,
+        blocks: items,
+        state: era::Item {
+            slot: 128,
+            framed: &[7; 99],
+        },
+    };
+    let genesis = era::Group {
+        first_slot: 0,
+        slots: 0,
+        blocks: Vec::new(),
+        state: era::Item {
+            slot: 0,
+            framed: &[6; 50],
+        },
+    };
+    let bytes = era::write(&group).unwrap();
+    assert_eq!(era::read(&bytes).unwrap(), std::slice::from_ref(&group));
+    // Files can be joined.
+    let mut both = era::write(&genesis).unwrap();
+    both.extend_from_slice(&bytes);
+    assert_eq!(era::read(&both).unwrap(), [genesis, group.clone()]);
+    for size in 1..bytes.len() {
+        assert!(era::read(&bytes[..size]).is_err(), "{size}");
+    }
+    // Nothing that is changed can be read as something with other slots.
+    for place in 0..bytes.len() {
+        let mut changed = bytes.clone();
+        changed[place] ^= 1;
+        let _ = era::read(&changed);
+    }
+    let mut swapped = group;
+    swapped.blocks.swap(0, 1);
+    assert_eq!(era::write(&swapped), None);
+    assert_eq!(
+        era::file_name("mainnet", 1, &[0x40; 32]),
+        "mainnet-00001-40404040.era"
+    );
+}

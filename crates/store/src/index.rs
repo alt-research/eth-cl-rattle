@@ -1,0 +1,429 @@
+// What is on the disk, by its names. The index changes only after the disk did, so it
+// never has what a failed write didn't bring there.
+
+use crate::names::{Kind, Name, Root};
+use crate::pointers::Pointers;
+use crate::record::Record;
+use table::{Set, Table};
+
+/// A block, or the state after it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Place {
+    pub slot: u64,
+    pub root: Root,
+}
+
+/// What the index knows of a block.
+#[derive(Clone, Copy)]
+struct Block {
+    slot: u64,
+    /// `None` if the file wasn't read since the start, as with those before the anchor.
+    parent: Option<Root>,
+}
+
+/// From which slots on things stay after they are final. What is needed for a restart
+/// stays in any case, so with `u64::MAX` for both, nothing else does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Keep {
+    /// For blocks and their payload envelopes.
+    pub blocks_from: u64,
+    pub columns_from: u64,
+}
+
+/// Why pointers can't be written: they would point to something that isn't there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Missing {
+    /// The anchor's state.
+    State,
+    /// The anchor's block. Only the genesis has none.
+    AnchorBlock,
+    /// A block between the anchor and the head.
+    Chain,
+    /// The justified checkpoint isn't between the anchor and the head.
+    Justified,
+    /// The finalized checkpoint isn't between the anchor and the head.
+    Finalized,
+}
+
+/// How many pointers with the newest anchor stay, in case that the last can't be read.
+const POINTERS_KEPT: usize = 2;
+
+const NO_ROOT: Root = [0; 32];
+
+#[derive(Default)]
+pub struct Index {
+    states: Vec<Place>,
+    blocks: Table<Root, Block>,
+    /// The slots of the envelopes, by the block.
+    envelopes: Table<Root, u64>,
+    /// The slots of the columns, by the block and the column.
+    columns: Table<(Root, u64), u64>,
+    /// The numbers of all files with pointers, whether they can be read or not.
+    pointer_files: Vec<u64>,
+    /// The pointers that were read or written, with the newest at the end.
+    pointers: Vec<(u64, Pointers)>,
+    keys: Vec<u64>,
+    /// Above the numbers of all pointers and keys so far.
+    next: u64,
+}
+
+fn by_slot(mut places: Vec<Place>) -> Vec<Place> {
+    places.sort_unstable_by_key(|place| (place.slot, place.root));
+    places
+}
+
+impl Index {
+    pub fn new() -> Index {
+        Index::default()
+    }
+
+    /// Notes something that is on the disk now.
+    pub fn add(&mut self, name: &Name) {
+        let place = Place {
+            slot: name.slot,
+            root: name.root,
+        };
+        match name.kind {
+            Kind::State => {
+                if !self.states.contains(&place) {
+                    self.states.push(place);
+                }
+            }
+            Kind::Block => {
+                let block = Block {
+                    slot: name.slot,
+                    parent: None,
+                };
+                self.blocks.insert(name.root, block);
+            }
+            Kind::Envelope => self.envelopes.insert(name.root, name.slot),
+            Kind::Column => self.columns.insert((name.root, name.number), name.slot),
+            Kind::Pointers => {
+                if !self.pointer_files.contains(&name.number) {
+                    self.pointer_files.push(name.number);
+                }
+                self.next = self.next.max(name.number.saturating_add(1));
+            }
+            Kind::Keys => {
+                if !self.keys.contains(&name.number) {
+                    self.keys.push(name.number);
+                }
+                self.next = self.next.max(name.number.saturating_add(1));
+            }
+        }
+    }
+
+    /// The same for a record whose content is known.
+    pub fn add_record(&mut self, record: &Record) {
+        self.add(&record.name);
+        match record.name.kind {
+            Kind::Block => {
+                if let Some(block) = self.blocks.get_mut(&record.name.root) {
+                    block.parent = Some(record.parent);
+                }
+            }
+            Kind::Pointers => {
+                if let Some(pointers) = Pointers::read(&record.content) {
+                    self.pointers.push((record.name.number, pointers));
+                    self.pointers.sort_by_key(|(number, _)| *number);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Notes that something isn't there any more, or can't be read.
+    pub fn remove(&mut self, name: &Name) {
+        self.remove_all(&[*name]);
+    }
+
+    /// The same for many. It looks at everything once, however many they are.
+    pub fn remove_all(&mut self, names: &[Name]) {
+        let mut blocks: Set<Root> = Set::new();
+        let mut envelopes: Set<Root> = Set::new();
+        let mut columns: Set<(Root, u64)> = Set::new();
+        for name in names {
+            match name.kind {
+                Kind::State => self
+                    .states
+                    .retain(|state| state.slot != name.slot || state.root != name.root),
+                Kind::Block => blocks.insert(name.root, ()),
+                Kind::Envelope => envelopes.insert(name.root, ()),
+                Kind::Column => columns.insert((name.root, name.number), ()),
+                Kind::Pointers => {
+                    self.pointer_files.retain(|number| *number != name.number);
+                    self.pointers.retain(|(number, _)| *number != name.number);
+                }
+                Kind::Keys => self.keys.retain(|number| *number != name.number),
+            }
+        }
+        if !blocks.is_empty() {
+            self.blocks.retain(|root, _| !blocks.contains(root));
+        }
+        if !envelopes.is_empty() {
+            self.envelopes.retain(|root, _| !envelopes.contains(root));
+        }
+        if !columns.is_empty() {
+            self.columns.retain(|column, _| !columns.contains(column));
+        }
+    }
+
+    pub fn block(&self, root: &Root) -> Option<Name> {
+        let slot = self.blocks.get(root)?.slot;
+        Some(Name::of_block(Kind::Block, slot, *root))
+    }
+
+    pub fn envelope(&self, block: &Root) -> Option<Name> {
+        let slot = *self.envelopes.get(block)?;
+        Some(Name::of_block(Kind::Envelope, slot, *block))
+    }
+
+    pub fn column(&self, block: &Root, column: u64) -> Option<Name> {
+        let slot = *self.columns.get(&(*block, column))?;
+        Some(Name::of_column(slot, *block, column))
+    }
+
+    /// Which columns of a block are there, out of some.
+    pub fn columns(&self, block: &Root, wanted: &[u64]) -> Vec<u64> {
+        let mut found = Vec::new();
+        for column in wanted {
+            if self.columns.contains(&(*block, *column)) {
+                found.push(*column);
+            }
+        }
+        found
+    }
+
+    /// The blocks from one slot up to another, in the order of their slots. Those that lost
+    /// to a fork are among them until something after them is final.
+    pub fn blocks_between(&self, first: u64, last: u64) -> Vec<Place> {
+        let mut places = Vec::new();
+        for (root, block) in self.blocks.entries() {
+            if first <= block.slot && block.slot <= last {
+                places.push(Place {
+                    slot: block.slot,
+                    root: *root,
+                });
+            }
+        }
+        by_slot(places)
+    }
+
+    pub fn has_state(&self, place: &Place) -> bool {
+        self.states.contains(place)
+    }
+
+    /// The slot that the blocks from an anchor on begin with. Its block may be older than
+    /// its state, if the slots in between have no block.
+    pub(crate) fn first_slot(&self, anchor: &Place) -> u64 {
+        match self.blocks.get(&anchor.root) {
+            Some(block) => block.slot.min(anchor.slot),
+            None => anchor.slot,
+        }
+    }
+
+    /// The names of all files with keys, the oldest first.
+    pub fn keys(&self) -> Vec<Name> {
+        let mut numbers = self.keys.clone();
+        numbers.sort_unstable();
+        let mut names = Vec::new();
+        for number in numbers {
+            names.push(Name::numbered(Kind::Keys, number));
+        }
+        names
+    }
+
+    /// The names of all files with pointers, the oldest first.
+    pub(crate) fn pointer_files(&self) -> Vec<Name> {
+        let mut numbers = self.pointer_files.clone();
+        numbers.sort_unstable();
+        let mut names = Vec::new();
+        for number in numbers {
+            names.push(Name::numbered(Kind::Pointers, number));
+        }
+        names
+    }
+
+    /// The pointers that can be read, with the newest at the end.
+    pub fn pointers(&self) -> &[(u64, Pointers)] {
+        &self.pointers
+    }
+
+    /// The next number for pointers or keys.
+    pub fn next_number(&self) -> u64 {
+        self.next
+    }
+
+    /// The blocks after the anchor up to the head, with the newest first. `None` if one of
+    /// them isn't there, or if they don't lead to the anchor.
+    pub fn chain(&self, anchor: &Root, head: &Root) -> Option<Vec<Place>> {
+        let mut places = Vec::new();
+        let mut root = *head;
+        let mut above = u64::MAX;
+        for _ in 0..self.blocks.len().saturating_add(1) {
+            if root == *anchor {
+                return Some(places);
+            }
+            let block = self.blocks.get(&root)?;
+            // A parent is always older.
+            if block.slot >= above {
+                return None;
+            }
+            above = block.slot;
+            places.push(Place {
+                slot: block.slot,
+                root,
+            });
+            root = block.parent?;
+        }
+        None
+    }
+
+    /// Whether all is there that pointers need, but not whether it can be read.
+    pub fn check(&self, pointers: &Pointers) -> Result<(), Missing> {
+        let anchor = &pointers.anchor;
+        if !self.has_state(anchor) {
+            return Err(Missing::State);
+        }
+        if anchor.slot != 0 && !self.blocks.contains(&anchor.root) {
+            return Err(Missing::AnchorBlock);
+        }
+        let Some(chain) = self.chain(&anchor.root, &pointers.head.root) else {
+            return Err(Missing::Chain);
+        };
+        let is_known = |root: &Root| {
+            // Before anything is justified, checkpoints have no root.
+            let mut is_known = *root == anchor.root || *root == NO_ROOT;
+            for place in &chain {
+                is_known = is_known || place.root == *root;
+            }
+            is_known
+        };
+        if !is_known(&pointers.justified.root) {
+            return Err(Missing::Justified);
+        }
+        if !is_known(&pointers.finalized.root) {
+            return Err(Missing::Finalized);
+        }
+        Ok(())
+    }
+
+    /// The record that makes these the newest pointers. What they point to has to be on the
+    /// disk already.
+    pub fn point(&self, pointers: Pointers) -> Result<Record, Missing> {
+        self.check(&pointers)?;
+        Ok(pointers.to_record(self.next))
+    }
+
+    /// The pointers that stay: the newest ones, and the newest of those with the anchor
+    /// before. So if the state of one can't be read, there is another.
+    fn kept_pointers(&self) -> Vec<(u64, Pointers)> {
+        let mut kept: Vec<(u64, Pointers)> = Vec::new();
+        let mut newest = None;
+        for (number, pointers) in self.pointers.iter().rev() {
+            match newest {
+                None => {
+                    newest = Some(pointers.anchor);
+                    kept.push((*number, *pointers));
+                }
+                Some(anchor) => {
+                    if pointers.anchor != anchor {
+                        kept.push((*number, *pointers));
+                        break;
+                    }
+                    if kept.len() < POINTERS_KEPT {
+                        kept.push((*number, *pointers));
+                    }
+                }
+            }
+        }
+        kept
+    }
+
+    /// The blocks that something final excludes. Those before the first block whose parent
+    /// isn't known were looked at when they were newer.
+    fn lost(&self, kept: &[(u64, Pointers)]) -> Set<Root> {
+        let mut lost = Set::new();
+        let Some((_, newest)) = kept.first() else {
+            return lost;
+        };
+        let Some(finalized) = self.blocks.get(&newest.finalized.root) else {
+            return lost;
+        };
+        let last = finalized.slot;
+        let mut first = last;
+        let mut chain: Set<Root> = Set::new();
+        let mut root = newest.finalized.root;
+        for _ in 0..self.blocks.len() {
+            let Some(block) = self.blocks.get(&root) else {
+                break;
+            };
+            if block.slot > first {
+                break;
+            }
+            first = block.slot;
+            chain.insert(root, ());
+            match block.parent {
+                Some(parent) => root = parent,
+                None => break,
+            }
+        }
+        // An older set of pointers may lead to a block that lost since.
+        for (_, pointers) in kept {
+            let older = self.chain(&pointers.anchor.root, &pointers.head.root);
+            for place in older.unwrap_or_default() {
+                chain.insert(place.root, ());
+            }
+        }
+        for (root, block) in self.blocks.entries() {
+            if first <= block.slot && block.slot <= last && !chain.contains(root) {
+                lost.insert(*root, ());
+            }
+        }
+        lost
+    }
+
+    /// What can go, now that something is final. It is all that the newest pointers and
+    /// those before them don't need, and that `keep` doesn't ask for.
+    pub fn prunable(&self, keep: &Keep) -> Vec<Name> {
+        let mut names = Vec::new();
+        let kept = self.kept_pointers();
+        if kept.is_empty() {
+            // Without pointers, nobody knows what is needed.
+            return names;
+        }
+        for number in &self.pointer_files {
+            if !kept.iter().any(|(kept, _)| kept == number) {
+                names.push(Name::numbered(Kind::Pointers, *number));
+            }
+        }
+        for state in &self.states {
+            if !kept.iter().any(|(_, pointers)| pointers.anchor == *state) {
+                names.push(Name::of_block(Kind::State, state.slot, state.root));
+            }
+        }
+        let mut needed_from = u64::MAX;
+        for (_, pointers) in &kept {
+            needed_from = needed_from.min(self.first_slot(&pointers.anchor));
+        }
+        let blocks_from = needed_from.min(keep.blocks_from);
+        let columns_from = needed_from.min(keep.columns_from);
+        let lost = self.lost(&kept);
+        for (root, block) in self.blocks.entries() {
+            if block.slot < blocks_from || lost.contains(root) {
+                names.push(Name::of_block(Kind::Block, block.slot, *root));
+            }
+        }
+        for (root, slot) in self.envelopes.entries() {
+            if *slot < blocks_from || lost.contains(root) {
+                names.push(Name::of_block(Kind::Envelope, *slot, *root));
+            }
+        }
+        for ((root, column), slot) in self.columns.entries() {
+            if *slot < columns_from || lost.contains(root) {
+                names.push(Name::of_column(*slot, *root, *column));
+            }
+        }
+        names
+    }
+}

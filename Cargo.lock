@@ -7,11 +7,23 @@ name = "beacon"
 version = "0.1.0"
 dependencies = [
  "config",
+ "engine",
  "json",
  "payload_hash",
  "snappy",
  "transition",
  "types",
+]
+
+[[package]]
+name = "beacon_api"
+version = "0.1.0"
+dependencies = [
+ "config",
+ "json",
+ "snappy",
+ "types",
+ "yaml",
 ]
 
 [[package]]
@@ -54,11 +66,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "database"
+version = "0.1.0"
+dependencies = [
+ "store",
+]
+
+[[package]]
 name = "deposits"
 version = "0.1.0"
 dependencies = [
  "hashes",
  "ssz",
+]
+
+[[package]]
+name = "engine"
+version = "0.1.0"
+dependencies = [
+ "hashes",
+ "json",
+ "payload_hash",
+ "transition",
+ "types",
 ]
 
 [[package]]
@@ -171,6 +201,25 @@ dependencies = [
 [[package]]
 name = "ssz_read"
 version = "0.1.0"
+
+[[package]]
+name = "store"
+version = "0.1.0"
+dependencies = [
+ "hashes",
+ "table",
+]
+
+[[package]]
+name = "store_check"
+version = "0.1.0"
+dependencies = [
+ "config",
+ "database",
+ "snappy",
+ "store",
+ "types",
+]
 
 [[package]]
 name = "table"

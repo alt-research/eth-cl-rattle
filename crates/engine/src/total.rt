@@ -1,0 +1,18 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod answers;
+mod calls;
+mod http;
+mod payloads;
+mod token;
+
+pub use answers::{EngineError, PayloadStatus, Status, read_forkchoice_status, read_payload_status};
+pub use calls::{exchange_capabilities, forkchoice_updated, new_payload, new_payload_version};
+pub use payloads::{read_new_payload, read_payload, read_requests};
+pub use http::{Address, Reading, post, read_response};
+pub use token::token;

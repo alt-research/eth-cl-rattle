@@ -1,7 +1,9 @@
 // The commands of `beacon`.
 
+use crate::execution::{Engine, word};
 use crate::files::{self, read_block, read_state};
 use crate::threads::both;
+use engine::Status;
 use json::to_hex;
 use payload_hash::block_hash;
 use std::env;
@@ -9,20 +11,26 @@ use std::io::{Write, stderr, stdout};
 use std::process::ExitCode;
 use std::thread::available_parallelism;
 use transition::{KeyBatch, Shared, Step};
-use types::{BeaconState, Fork, Pubkey, SignedBeaconBlock, Spec, Ssz, encode};
+use types::{BeaconState, Fork, NewPayloadRequest, Pubkey, SignedBeaconBlock, Spec, Ssz, encode};
 
 const USAGE: &str = "usage: beacon state [--config FILE] STATE
-       beacon blocks [--config FILE] [--out FILE] [--threads N] STATE BLOCK...
+       beacon blocks [--config FILE] [--out FILE] [--threads N]
+                     [--execution-endpoint URL --execution-jwt-secret FILE]
+                     STATE BLOCK...
        beacon diff [--config FILE] STATE STATE
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
-before them, and checks each one, but not what its transactions do. It stops at
-the first that isn't valid. --out gets the state after the last one. Before the
-first of four or more blocks, the public keys of the active validators are
-decompressed on N threads, or on as many as the machine has cores. With
---threads 1 there are no threads, and each key is decompressed when it is
-first used. `diff` says where
-two states differ.
+before them, and checks each one, but not what its transactions do unless
+--execution-endpoint is given. It stops at the first that isn't valid. --out
+gets the state after the last one. Before the first of four or more blocks, the
+public keys of the active validators are decompressed on N threads, or on as
+many as the machine has cores. With --threads 1 there are no threads, and each
+key is decompressed when it is first used.
+With --execution-endpoint, each payload up to Fulu goes to an execution client
+through the Engine API and becomes its head, and a block is valid only if the
+execution client says so. --execution-jwt-secret names the file with the secret
+that both share, in hexadecimal.
+`diff` says where two states differ.
 
 States and blocks are SSZ files, as the Beacon API gives them. Files that end in
 .ssz_snappy are compressed. Without --config, they are of mainnet.";
@@ -35,6 +43,8 @@ struct Options {
     spec: Spec,
     out: Option<String>,
     threads: usize,
+    engine: Option<String>,
+    jwt: Option<String>,
     paths: Vec<String>,
 }
 
@@ -63,16 +73,26 @@ fn options() -> Result<Options, String> {
         spec: Spec::mainnet(Fork::Phase0),
         out: None,
         threads: cores(),
+        engine: None,
+        jwt: None,
         paths: Vec::new(),
     };
     let mut arguments = arguments()?.into_iter();
     while let Some(argument) = arguments.next() {
-        if argument == "--config" || argument == "--out" {
+        if argument == "--config"
+            || argument == "--out"
+            || argument == "--execution-endpoint"
+            || argument == "--execution-jwt-secret"
+        {
             let Some(path) = arguments.next() else {
-                return Err(format!("{argument} needs a file"));
+                return Err(format!("{argument} needs a value"));
             };
             if argument == "--out" {
                 options.out = Some(path);
+            } else if argument == "--execution-endpoint" {
+                options.engine = Some(path);
+            } else if argument == "--execution-jwt-secret" {
+                options.jwt = Some(path);
             } else {
                 let text = files::read(&path)?;
                 options.spec = config::read(&text).map_err(|error| format!("{path}: {error}"))?;
@@ -236,6 +256,11 @@ fn blocks(options: &Options) -> Result<bool, String> {
     if paths.is_empty() {
         return Err("no blocks are given".to_string());
     }
+    let mut engine = match (&options.engine, &options.jwt) {
+        (Some(url), Some(jwt)) => Some(Engine::connect(url, jwt)?),
+        (None, None) => None,
+        _ => return Err("--execution-endpoint and --execution-jwt-secret go together".to_string()),
+    };
     let (s, mut state) = read_state(&options.spec, first)?;
     let mut shared = Shared::new();
     let mut step = Step::new(&s, &mut state, &mut shared);
@@ -243,18 +268,36 @@ fn blocks(options: &Options) -> Result<bool, String> {
     let mut is_valid = true;
     for path in paths {
         let (at, signed) = read_block(&options.spec, path)?;
+        // From Gloas on, a payload comes in an envelope of its own, which
+        // `blocks` doesn't read yet.
+        if engine.is_some() && at.has(Fork::Gloas) {
+            return Err(format!(
+                "{path}: --execution-endpoint can't hand over payloads of Gloas yet"
+            ));
+        }
         let root = to_hex(&signed.message.root(&at));
         let slot = signed.message.slot;
         // Without a clock, nothing else stops a slot that is far ahead.
         if slot > step.state.slot.saturating_add(MOST_SLOTS) {
             return Err(format!("{path}: slot {slot} is too far ahead"));
         }
-        let outcome = match step.apply(&signed) {
-            Ok(()) => check_payload_hash(&at, &signed),
-            Err(invalid) => Err(invalid.0),
+        let mut outcome = match step.apply(&signed) {
+            Ok(()) => check_payload_hash(&at, &signed).map_err(|reason| reason.to_string()),
+            Err(invalid) => Err(invalid.0.to_string()),
         };
+        let mut note = String::new();
+        if outcome.is_ok()
+            && let Some(engine) = &mut engine
+            && let Some(request) = step.payload_request.take()
+        {
+            match execute(engine, &at, &request)? {
+                Ok(None) => {}
+                Ok(Some(word)) => note = format!(", but the execution client says {word}"),
+                Err(word) => outcome = Err(format!("the execution client says {word}")),
+            }
+        }
         match outcome {
-            Ok(()) => print(&format!("{slot} {root} is valid\n"))?,
+            Ok(()) => print(&format!("{slot} {root} is valid{note}\n"))?,
             Err(reason) => {
                 // The state may be half changed, so nothing can come after this.
                 print(&format!("{slot} {root} isn't valid: {reason}\n"))?;
@@ -268,6 +311,30 @@ fn blocks(options: &Options) -> Result<bool, String> {
         files::write(path, &encode(&s, &state))?;
     }
     Ok(is_valid)
+}
+
+/// Hands a payload to the execution client and makes it the head. Gives
+/// nothing if the client says that it is valid, a word if it can't tell yet,
+/// and a word as an error if it isn't valid.
+fn execute(
+    engine: &mut Engine,
+    s: &Spec,
+    request: &NewPayloadRequest,
+) -> Result<Result<Option<String>, String>, String> {
+    let Some(status) = engine.new_payload(s, request)? else {
+        return Ok(Ok(None));
+    };
+    match status.status {
+        Status::Valid => {}
+        Status::Syncing | Status::Accepted => return Ok(Ok(Some(word(&status)))),
+        Status::Invalid | Status::InvalidBlockHash => return Ok(Err(word(&status))),
+    }
+    let head = engine.forkchoice(s, &request.execution_payload.block_hash)?;
+    Ok(match head.status {
+        Status::Valid => Ok(None),
+        Status::Syncing | Status::Accepted => Ok(Some(word(&head))),
+        Status::Invalid | Status::InvalidBlockHash => Err(word(&head)),
+    })
 }
 
 /// Checks that a payload has the hash that the block says. Only an execution

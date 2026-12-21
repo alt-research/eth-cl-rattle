@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 config = { path = "../../crates/config" }
+engine = { path = "../../crates/engine" }
 json = { path = "../../crates/json" }
 payload_hash = { path = "../../crates/payload_hash" }
 snappy = { path = "../../crates/snappy" }
