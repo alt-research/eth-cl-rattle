@@ -193,13 +193,12 @@ impl Payloads {
 }
 
 impl Execution for Payloads {
-    /// Without an answer, the block is refused, though that isn't its fault. `lacks_answer`
-    /// says so.
-    fn new_payload(&mut self, s: &Spec, request: &NewPayloadRequest) -> Verdict {
+    /// If there is no answer, `lacks_answer` says so afterwards, too.
+    fn new_payload(&mut self, s: &Spec, request: &NewPayloadRequest) -> Option<Verdict> {
         self.complaint = String::new();
         self.lacks_answer = false;
         let Some(engine) = &mut self.engine else {
-            return Verdict::Unknown;
+            return Some(Verdict::Unknown);
         };
         match engine.new_payload(s, request) {
             Ok(Some(status)) => {
@@ -208,13 +207,13 @@ impl Execution for Payloads {
                 if verdict != Verdict::Valid {
                     self.complaint = word(&status);
                 }
-                verdict
+                Some(verdict)
             }
-            Ok(None) => Verdict::Valid,
+            Ok(None) => Some(Verdict::Valid),
             Err(trouble) => {
                 self.fail(trouble);
                 self.lacks_answer = true;
-                Verdict::Invalid(None)
+                None
             }
         }
     }

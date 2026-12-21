@@ -3,6 +3,7 @@
 
 use crate::store::Store;
 use crate::tree::PayloadStatus;
+use transition::Invalid;
 use types::network::PowBlock;
 use types::{NewPayloadRequest, Root, Spec};
 
@@ -19,7 +20,9 @@ pub enum Verdict {
 
 /// The execution layer, as far as the fork choice needs it.
 pub trait Execution {
-    fn new_payload(&mut self, s: &Spec, request: &NewPayloadRequest) -> Verdict;
+    /// `None` if the execution layer has no answer. Then nothing changes, and the same block
+    /// or payload can come again.
+    fn new_payload(&mut self, s: &Spec, request: &NewPayloadRequest) -> Option<Verdict>;
 
     /// A block from before the merge.
     fn pow_block(&self, hash: &Root) -> Option<PowBlock>;
@@ -35,6 +38,9 @@ pub(crate) enum Payload {
     Valid,
     Invalid,
 }
+
+/// Says that a block or a payload can come again.
+pub(crate) const NO_ANSWER: Invalid = Invalid("the execution layer has no answer");
 
 impl Store {
     pub(crate) fn payload(&self, place: usize) -> Option<Payload> {

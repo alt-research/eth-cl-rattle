@@ -20,11 +20,9 @@ struct Told {
 }
 
 impl Execution for Told {
-    fn new_payload(&mut self, _: &Spec, request: &NewPayloadRequest) -> Verdict {
-        match self.verdicts.get(&request.execution_payload.block_hash) {
-            Some(verdict) => *verdict,
-            None => Verdict::Valid,
-        }
+    fn new_payload(&mut self, _: &Spec, request: &NewPayloadRequest) -> Option<Verdict> {
+        let verdict = self.verdicts.get(&request.execution_payload.block_hash);
+        Some(verdict.copied().unwrap_or(Verdict::Valid))
     }
 
     fn pow_block(&self, hash: &Root) -> Option<PowBlock> {

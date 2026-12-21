@@ -19,8 +19,8 @@ use types::*;
 struct Syncing;
 
 impl Execution for Syncing {
-    fn new_payload(&mut self, _: &Spec, _: &NewPayloadRequest) -> Verdict {
-        Verdict::Unknown
+    fn new_payload(&mut self, _: &Spec, _: &NewPayloadRequest) -> Option<Verdict> {
+        Some(Verdict::Unknown)
     }
 
     fn pow_block(&self, _: &Root) -> Option<PowBlock> {

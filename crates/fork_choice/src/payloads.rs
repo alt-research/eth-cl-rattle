@@ -2,7 +2,7 @@
 // whether they came in time.
 
 use crate::checkpoints::percent_of;
-use crate::execution::{Execution, Payload, Verdict};
+use crate::execution::{Execution, NO_ANSWER, Payload, Verdict};
 use crate::store::{PayloadVote, Store, UNKNOWN};
 use crate::tree::{PayloadStatus, Scores, score_of};
 use transition::{Invalid, Outcome, ensure, has_whole_transactions, versioned_hash};
@@ -207,7 +207,8 @@ impl Store {
         let Some(entry) = self.entries.get_mut(place) else {
             return Err(UNKNOWN);
         };
-        let verdict = execution.new_payload(&self.s.at(entry.fork), &request);
+        let s = self.s.at(entry.fork);
+        let verdict = execution.new_payload(&s, &request).ok_or(NO_ANSWER)?;
         entry.requests = Some(request.execution_requests);
         if verdict != Verdict::Unknown || entry.payload != Payload::Valid {
             entry.payload = Payload::Optimistic;

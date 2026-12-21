@@ -104,17 +104,17 @@ fn a_client_that_is_away_is_no_flaw_of_the_payload() {
     let s = Spec::minimal(Fork::Electra);
     let request = NewPayloadRequest::zero(&s);
     let mut payloads = Payloads::new(Some(client.connect(300)));
-    assert!(payloads.new_payload(&s, &request) == Verdict::Valid);
+    assert!(payloads.new_payload(&s, &request) == Some(Verdict::Valid));
     assert!(!payloads.lacks_answer && !payloads.is_away());
 
     // It is still there, so that other payloads can go on.
     client.be(Mood::Confused);
-    payloads.new_payload(&s, &request);
+    assert!(payloads.new_payload(&s, &request).is_none());
     assert!(payloads.lacks_answer && !payloads.is_away());
     assert!(payloads.complaint.is_empty());
 
     client.be(Mood::Gone);
-    payloads.new_payload(&s, &request);
+    assert!(payloads.new_payload(&s, &request).is_none());
     assert!(payloads.lacks_answer && payloads.is_away());
     assert!(!payloads.is_back() && payloads.is_away());
 
@@ -122,7 +122,7 @@ fn a_client_that_is_away_is_no_flaw_of_the_payload() {
     assert!(payloads.is_back() && !payloads.is_away());
     // It only comes back once.
     assert!(!payloads.is_back());
-    assert!(payloads.new_payload(&s, &request) == Verdict::Valid);
+    assert!(payloads.new_payload(&s, &request) == Some(Verdict::Valid));
     assert!(!payloads.lacks_answer);
 }
 
