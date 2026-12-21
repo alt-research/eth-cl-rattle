@@ -140,7 +140,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 114 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 121 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so has `beacon`. The build has to refuse
 each, and to name the place. Three more changes look alike but do no harm, since another check
@@ -148,12 +148,12 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 114 | 114 | 0 |
+| Faults | 121 | 121 | 0 |
 | Harmless | 3 | 0 | 3 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 117 changes: 114 refused, 3 accepted, 0 not as expected
+# 124 changes: 121 refused, 3 accepted, 0 not as expected
 ```
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -361,10 +361,51 @@ payloads invalid, some only after it called them valid. All 17 cases end as they
 
 [NETWORKS.md](NETWORKS.md#following-a-chain) says how to repeat this.
 
+## As a node of a network
+
+`beacon node` finds the other nodes and gets everything from them, but for the first state.
+On December 21, 2026, it joined three private networks. As above, `tools/check_follow.py` asked
+the other clients about each head and each final checkpoint that it had:
+
+| Network | Other clients | This node | Heads in the chain of all | Final checkpoints the same |
+|---|---|---|---|---|
+| [`node.yaml`](../devnet/node.yaml), Fulu | Lighthouse, Prysm, Teku | With eth-rattle | 130 of 130 | 1 of 1 |
+| | | With geth | 130 of 130 | 1 of 1 |
+| [`node-forks.yaml`](../devnet/node-forks.yaml), Electra to Fulu, and more blobs twice | Lighthouse, Prysm | With eth-rattle | 135 of 135 | 15 of 15 |
+| | | With geth | 179 of 179 | 17 of 17 |
+| | | With all 128 custody groups | 181 of 181 | 17 of 17 |
+| | | From slot 24 on, a final one | 138 of 138 | 16 of 16 |
+| [`follow.yaml`](../devnet/follow.yaml), Fulu | All six | With eth-rattle | 130 of 130 | 1 of 1 |
+| | | With geth, killed 20 times | 137 of 137 | 1 of 1 |
+
+In the last network, Nimbus, Lodestar and Teku offer only mplex over TCP. The node was connected
+with all six. Its execution clients called every payload valid.
+
+What else happened to them:
+
+- **Giving blocks to others:** a new Lighthouse that was connected with nothing but this node
+  got all 104 blocks from it, with their 128 columns each, in 12 seconds.
+- **Killed:** one node was stopped with `kill -9` 20 times, at random moments in its first
+  three seconds, and another 4 times later on. Each start went on with what was saved.
+- **Execution client frozen:** eth-rattle was stopped for 20 seconds. The node waited, and had
+  the others' head 5 seconds after it went on.
+- **Junk:** in 30 seconds, 6,667 connections with random bytes or nothing and 33,335 random
+  packets came from one address. The node went on with every block, and closed all 300
+  connections that had been left open.
+- **In time:** each new head was there within 0.6 seconds of the first client that said it had
+  it, as with the other clients. They were asked several times a second.
+
+These runs also found two mistakes, which are fixed: a node that had been held up didn't ask
+for columns of blocks newer than what others had last said of themselves, and one with all
+columns proved each by itself, which took too long.
+
+What wasn't tried: a public network, more than a few nodes, nodes that lie in clever ways, and
+a network that is split.
+
 ## The parts of a node
 
-`beacon follow` uses the database, as [above](#following-a-chain). No program in `bin/` uses
-the other three yet. Each has a README with the commands and the details.
+`beacon` uses the database and the requests, as [above](#as-a-node-of-a-network). No program
+in `bin/` uses the other two yet. Each has a README with the commands and the details.
 
 - **[`crates/store`](../crates/store/README.md), the database.** Its tests have a disk that
   loses power before, during and after each step, and loses, zeroes or cuts what wasn't
@@ -378,8 +419,7 @@ the other three yet. Each has a README with the commands and the details.
   that its README lists. 262 answers fit the schemas of beacon-APIs v5.0.0.
 - **[`crates/reqresp`](../crates/reqresp/README.md), requests between nodes**, with the
   frames in `crates/snappy`. They read Google's test files and messages from Lighthouse and
-  Lodestar, and streams cut at every byte. 4,000,000 damaged messages gave no panic. It
-  hasn't talked to another client yet.
+  Lodestar, and streams cut at every byte. 4,000,000 damaged messages gave no panic.
 - **[`crates/keystore`](../crates/keystore/README.md), keys and duties.** The examples in the
   EIPs, RFCs and NIST standards pass. 128 keystores of ethereum-package and 6 of Lighthouse
   open, and Lighthouse imports 4 of its own. For 69 states from Electra to Gloas, every duty

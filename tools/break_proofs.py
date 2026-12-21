@@ -232,6 +232,23 @@ FAULTS = [
         ("slot.checked_div(s.slots_per_epoch).unwrap_or(0)", "slot / s.slots_per_epoch")]),
     ("beacon_api", "request.rs", "a slice past the end", [
         ("bytes.get(..end).map(std::str::from_utf8)", "Some(std::str::from_utf8(&bytes[..end]))")]),
+    ("gossip", "topics.rs", "an overflow", [
+        ("                    .saturating_mul(10)\n                    .saturating_add((*digit - b'0') as u64)",
+         "                    * 10\n                    + (*digit - b'0') as u64")]),
+    ("peers", "pool.rs", "an underflow", [
+        ("if count == 0 || !is_old && waiting >= BUFFER {", "if !is_old && waiting >= BUFFER {")]),
+    ("peers", "pool.rs", "a loop without an end", [
+        ("        for _ in 0..BUFFER {\n", "        loop {\n")]),
+    ("peers", "book.rs", "an overflow", [
+        ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),
+    ("link", "link.rs", "a slice past the end", [
+        ("            input.get(used..).unwrap_or(&[]).to_vec()\n", "            input[used..].to_vec()\n")]),
+    ("beacon", "join.rs", "limits the wrong way around", [
+        ("""        .max(spec.samples_per_slot)
+        .min(spec.number_of_custody_groups);""",
+         "        .clamp(spec.samples_per_slot, spec.number_of_custody_groups);")]),
+    ("beacon", "network/discover.rs", "a slice past the end", [
+        ("self.buffer.get(..length).unwrap_or(&[]).to_vec()", "self.buffer[..length].to_vec()")]),
 ]
 
 HARMLESS = [

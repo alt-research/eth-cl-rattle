@@ -1,0 +1,424 @@
+// The crate's small tests. They are apart from the code, because all of that is proved
+// never to panic, and a test that fails has to.
+
+use crate::*;
+use follow::{Block, Place};
+use p2p_address::{PeerId, SecretKey};
+use reqresp::{Request, StatusV2, goodbye};
+use std::collections::{HashMap, HashSet};
+use types::{Fork, Root, SignedBeaconBlock, Spec, Ssz};
+
+const MINUTE: u64 = 60_000;
+
+fn name(seed: u8) -> PeerId {
+    let key = SecretKey::new(&[seed; 32], &[9; 32]).unwrap();
+    key.public().peer_id()
+}
+
+fn contact(seed: u8) -> Contact {
+    Contact {
+        name: name(seed),
+        ip: vec![10, 0, 0, seed],
+        port: 9000,
+    }
+}
+
+#[test]
+fn whom_to_dial() {
+    let mut book = Book::new();
+    for seed in 1..=3 {
+        book.meet(contact(seed), 0);
+        book.meet(contact(seed), 0);
+    }
+    assert_eq!(book.len(), 3);
+    assert_eq!(book.to_dial(0, 2).len(), 2);
+    assert!(book.to_dial(0, 5) == [contact(3)]);
+    assert!(book.to_dial(9_000, 5).is_empty());
+    assert_eq!(book.to_dial(10_000, 5).len(), 3);
+    // One is here, and is let in only once. Another can't be reached.
+    assert!(book.arrive(&name(1), 10_000));
+    assert!(!book.arrive(&name(1), 10_000));
+    book.miss(&name(2), 10_000);
+    assert!(book.to_dial(21_000, 5) == [contact(3)]);
+    assert!(book.to_dial(30_000, 5) == [contact(2)]);
+    for _ in 0..7 {
+        book.miss(&name(2), 40_000);
+    }
+    assert_eq!(book.len(), 2);
+    book.leave(&name(1), 50_000, 5 * MINUTE);
+    assert!(book.to_dial(5 * MINUTE, 5) == [contact(3)]);
+    assert!(book.to_dial(6 * MINUTE, 5).contains(&contact(1)));
+    // Whoever only called can't be dialed.
+    assert!(book.arrive(&name(9), 0));
+    book.leave(&name(9), 0, 0);
+    assert!(
+        !book
+            .to_dial(99 * MINUTE, 9)
+            .iter()
+            .any(|c| c.name == name(9))
+    );
+}
+
+#[test]
+fn scores() {
+    let mut book = Book::new();
+    book.meet(contact(1), 0);
+    assert!(book.arrive(&name(1), 0));
+    assert!(!book.blame(&name(1), Fault::Wrong, 0));
+    assert!(!book.blame(&name(1), Fault::Useless, 0));
+    assert_eq!(book.score(&name(1), 9 * MINUTE), -15);
+    assert_eq!(book.score(&name(1), 10 * MINUTE), -7);
+    assert_eq!(book.score(&name(1), 1000 * MINUTE), 0);
+    assert!(!book.blame(&name(1), Fault::Wrong, 1000 * MINUTE));
+    assert!(book.blame(&name(1), Fault::Wrong, 1000 * MINUTE));
+    book.leave(&name(1), 1000 * MINUTE, 0);
+    // That was too low, but it isn't kept out.
+    assert!(book.arrive(&name(1), 1001 * MINUTE));
+    assert!(book.blame(&name(1), Fault::Fatal, 1001 * MINUTE));
+    book.leave(&name(1), 1001 * MINUTE, 0);
+    assert!(!book.arrive(&name(1), 1030 * MINUTE));
+    assert!(book.to_dial(1030 * MINUTE, 1).is_empty());
+    assert!(book.arrive(&name(1), 1031 * MINUTE));
+}
+
+#[test]
+fn banned_nodes_are_not_forgotten() {
+    let mut book = Book::new();
+    book.meet(contact(1), 0);
+    book.blame(&name(1), Fault::Fatal, 0);
+    for i in 0..2500u32 {
+        let mut bytes = vec![0x12, 0x20];
+        bytes.extend_from_slice(&[0; 28]);
+        bytes.extend_from_slice(&i.to_be_bytes());
+        let name = PeerId::from_bytes(&bytes).unwrap();
+        let ip = vec![1, 2, 3, 4];
+        book.meet(Contact { name, ip, port: 1 }, 0);
+    }
+    assert_eq!(book.len(), 2000);
+    assert!(!book.arrive(&name(1), 1));
+}
+
+fn status(epoch: u64, slot: u64) -> StatusV2 {
+    StatusV2 {
+        fork_digest: [1; 4],
+        finalized_root: [epoch as u8; 32],
+        finalized_epoch: epoch,
+        head_root: root(slot, 0),
+        head_slot: slot,
+        earliest_available_slot: 0,
+    }
+}
+
+#[test]
+fn who_is_on_the_same_chain() {
+    let ours = status(5, 200);
+    let judged = |theirs: StatusV2| judge(&ours, &theirs, 210, 32);
+    let other = Err(goodbye::OTHER_NETWORK);
+    assert_eq!(judged(ours), Ok(()));
+    assert_eq!(judged(status(4, 170)), Ok(()));
+    assert_eq!(judged(status(6, 211)), Ok(()));
+    assert_eq!(judged(status(6, 212)), other);
+    assert_eq!(judged(status(7, 211)), other);
+    let mut theirs = ours;
+    theirs.fork_digest = [2; 4];
+    assert_eq!(judged(theirs), other);
+    theirs = ours;
+    theirs.finalized_root = [9; 32];
+    assert_eq!(judged(theirs), other);
+    // The genesis has two names.
+    let mut first = status(0, 0);
+    first.finalized_root = [7; 32];
+    assert_eq!(judge(&status(0, 0), &first, 3, 32), Ok(()));
+    assert!(is_ahead(&ours, &status(6, 100)) && is_ahead(&ours, &status(5, 201)));
+    assert!(!is_ahead(&ours, &ours));
+}
+
+/// The root of a made-up block, by its slot and its fork.
+fn root(slot: u64, fork: u8) -> Root {
+    let mut root = [fork; 32];
+    root[..8].copy_from_slice(&slot.to_le_bytes());
+    root[8] = 1;
+    root
+}
+
+fn block(slot: u64, fork: u8, parent: Root) -> Block {
+    let mut signed = SignedBeaconBlock::zero(&Spec::mainnet(Fork::Phase0));
+    signed.message.slot = slot;
+    signed.message.parent_root = parent;
+    let place = Place {
+        slot,
+        root: root(slot, fork),
+    };
+    let ssz = Vec::new();
+    Block { place, signed, ssz }
+}
+
+/// How a node behaves.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Honest,
+    /// It says that it has blocks, but gives none.
+    Empty,
+    /// It leaves out every third block of a range.
+    Gaps,
+    /// It never answers, so that its requests fail.
+    Silent,
+    /// It sends blocks that nobody asked for.
+    Wrong,
+    /// Its blocks fail when they are added.
+    BadCopies,
+}
+
+/// Some nodes with one chain, and this one, which has only its first block.
+struct World {
+    pool: Pool,
+    chain: Vec<(u64, u8, Root)>,
+    kinds: Vec<Kind>,
+    known: HashSet<Root>,
+    newest: u64,
+    now: u64,
+    asks: u64,
+    needs: Vec<u64>,
+    blames: HashMap<u64, u64>,
+}
+
+impl World {
+    /// A block in each slot up to `length`, but for some that are empty.
+    fn new(length: u64, finalized: u64, kinds: &[Kind], needs: &[u64]) -> World {
+        let mut chain = vec![(0, 0, [0; 32])];
+        for slot in 1..=length {
+            if slot % 7 != 3 || slot == length {
+                let parent = chain[chain.len() - 1];
+                chain.push((slot, 0, root(parent.0, parent.1)));
+            }
+        }
+        let mut world = World {
+            pool: Pool::new(0),
+            chain,
+            kinds: kinds.to_vec(),
+            known: HashSet::from([root(0, 0)]),
+            newest: 0,
+            now: 1,
+            asks: 0,
+            needs: needs.to_vec(),
+            blames: HashMap::new(),
+        };
+        for i in 0..kinds.len() {
+            let peer = i as u64 + 1;
+            // Each keeps all columns but one.
+            let columns = needs.iter().copied().filter(|c| c % 4 != peer % 4);
+            let status = status(finalized, length);
+            world.pool.update(peer, status, columns.collect());
+        }
+        world
+    }
+
+    fn answer(&mut self, ask: Ask) {
+        let kind = self.kinds[ask.peer as usize - 1];
+        if kind == Kind::Silent {
+            self.pool.end(ask.number, false, self.now);
+            return;
+        }
+        if let Request::ColumnsByRoot(ids) = &ask.request {
+            for id in ids.iter() {
+                for column in id.columns.iter() {
+                    if kind != Kind::Empty {
+                        self.pool.take_column(&id.block_root, *column, vec![1]);
+                    }
+                }
+            }
+            self.pool.end(ask.number, true, self.now);
+            return;
+        }
+        let chosen: Vec<_> = self
+            .chain
+            .iter()
+            .copied()
+            .filter(|(slot, fork, _)| match &ask.request {
+                Request::BlocksByRange(range) => {
+                    *fork == 0
+                        && *slot >= range.start_slot
+                        && *slot < range.start_slot + range.count
+                }
+                Request::BlocksByRoot(roots) => roots.contains(&root(*slot, *fork)),
+                _ => panic!(),
+            })
+            .collect();
+        let is_range = matches!(ask.request, Request::BlocksByRange(_));
+        for (i, (slot, fork, parent)) in chosen.into_iter().enumerate() {
+            if kind == Kind::Empty || kind == Kind::Gaps && is_range && i % 3 == 1 {
+                continue;
+            }
+            let slot = if kind == Kind::Wrong {
+                slot + 1000
+            } else {
+                slot
+            };
+            let mut block = block(slot, fork, parent);
+            block.signed.signature = [(kind == Kind::BadCopies) as u8; 96];
+            if self.known.contains(&block.place.root) {
+                continue;
+            }
+            let (number, needs) = (Some(ask.number), self.needs.clone());
+            self.pool
+                .take_block(number, ask.peer, block, needs, self.now);
+        }
+        self.pool.end(ask.number, true, self.now);
+    }
+
+    /// Goes on for so many rounds of 100 ms, or until the end of the chain is there.
+    fn run(&mut self, rounds: u64) -> bool {
+        let s = Spec::mainnet(Fork::Fulu);
+        let (last, fork, _) = self.chain[self.chain.len() - 1];
+        for _ in 0..rounds {
+            self.now += 100;
+            let known = self.known.clone();
+            let is_known = |root: &Root| known.contains(root);
+            for ask in self.pool.next(&s, self.now, self.newest, 0, &is_known) {
+                self.asks += 1;
+                self.answer(ask);
+            }
+            loop {
+                let known = self.known.clone();
+                let is_known = |root: &Root| known.contains(root);
+                let Some(ready) = self.pool.take_ready(&is_known) else {
+                    break;
+                };
+                assert!(self.known.contains(&ready.block.signed.message.parent_root));
+                assert_eq!(ready.columns.len(), self.needs.len());
+                let place = ready.block.place;
+                if ready.block.signed.signature[0] == 1 {
+                    self.pool.refuse(place.root, ready.from, Flaw::Signature);
+                    continue;
+                }
+                self.known.insert(place.root);
+                self.newest = self.newest.max(place.slot);
+            }
+            for (peer, _) in self.pool.take_blames() {
+                *self.blames.entry(peer).or_default() += 1;
+            }
+            if self.known.contains(&root(last, fork)) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[test]
+fn honest_nodes() {
+    for (length, finalized) in [(1, 0), (20, 0), (40, 0), (500, 0), (500, 13), (3000, 90)] {
+        let mut world = World::new(length, finalized, &[Kind::Honest; 3], &[1, 2, 3, 4]);
+        assert!(world.run(400), "{length} {finalized}");
+        assert!(world.pool.is_empty());
+        assert!(world.blames.is_empty());
+        assert_eq!(world.known.len(), world.chain.len());
+        // A request for each batch and its columns, and those for the end.
+        assert!(
+            world.asks < length / 32 * 4 + 90,
+            "{length}: {}",
+            world.asks
+        );
+    }
+}
+
+#[test]
+fn other_nodes() {
+    use Kind::*;
+    for kinds in [
+        [Honest, Empty, Honest],
+        [Honest, Gaps, Gaps],
+        [Honest, Silent, Honest],
+        [Honest, Wrong, Honest],
+        [Honest, BadCopies, Honest],
+        [Honest, BadCopies, BadCopies],
+    ] {
+        let mut world = World::new(900, 25, &kinds, &[1, 2, 3, 4]);
+        assert!(world.run(20_000), "{}", kinds[1] as u8);
+        assert!(!world.blames.contains_key(&1));
+        let is_blamed = world.blames.contains_key(&2);
+        assert_eq!(is_blamed, matches!(kinds[1], Wrong | BadCopies));
+    }
+}
+
+#[test]
+fn nobody_has_the_head() {
+    let mut world = World::new(20, 0, &[Kind::Empty; 3], &[]);
+    assert!(!world.run(1000));
+    // 100 seconds, with a pause of 10 after each time that all were asked.
+    assert!(world.asks <= 33, "{}", world.asks);
+    assert_eq!(world.blames.len(), 3);
+}
+
+#[test]
+fn a_fork_is_found_by_its_roots() {
+    let mut world = World::new(300, 8, &[Kind::Honest; 3], &[1, 2]);
+    // Another chain leaves this one at slot 250 and gets longer.
+    let mut parent = root(250, 0);
+    for slot in 251..=310 {
+        world.chain.push((slot, 5, parent));
+        parent = root(slot, 5);
+    }
+    let mut other = status(8, 310);
+    other.head_root = root(310, 5);
+    world.pool.update(3, other, vec![1, 2]);
+    assert!(world.run(3000));
+}
+
+#[test]
+fn gifts() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let mut pool = Pool::new(10);
+    pool.update(1, status(0, 10), vec![1, 2]);
+    let known = |other: &Root| *other == root(10, 0);
+    // A column that comes before its block, and one that comes after it.
+    pool.take_column(&root(11, 0), 2, vec![2]);
+    assert!(pool.take_block(None, 1, block(11, 0, root(10, 0)), vec![1, 2], 0));
+    assert!(!pool.take_block(None, 1, block(11, 0, root(10, 0)), vec![1, 2], 0));
+    assert!(pool.take_ready(&known).is_none());
+    assert!(pool.needs_column(&root(11, 0), 1) && !pool.needs_column(&root(11, 0), 2));
+    // Nobody is asked for a column that may still come by itself. After that, the node is
+    // asked, though its last status is from before the block.
+    assert!(pool.next(&s, 1000, 10, 0, &known).is_empty());
+    let asks = pool.next(&s, 1500, 10, 0, &known);
+    assert_eq!(asks.len(), 1);
+    assert!(matches!(asks[0].request, Request::ColumnsByRoot(_)));
+    pool.take_column(&root(11, 0), 1, vec![1]);
+    let ready = pool.take_ready(&known).unwrap();
+    assert!(ready.columns == [(2, vec![2]), (1, vec![1])]);
+    // One node can't fill the pool.
+    for slot in 100..200 {
+        pool.take_block(None, 1, block(slot, 0, root(slot, 9)), Vec::new(), 0);
+    }
+    assert_eq!(pool.len(), 16);
+}
+
+#[test]
+fn what_builds_on_a_bad_block() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let mut pool = Pool::new(10);
+    let known = |other: &Root| *other == root(10, 0);
+    for slot in 11..15 {
+        assert!(pool.take_block(None, 1, block(slot, 0, root(slot - 1, 0)), Vec::new(), 0));
+    }
+    let ready = pool.take_ready(&known).unwrap();
+    pool.refuse(ready.block.place.root, 1, Flaw::Payload);
+    for _ in 0..4 {
+        pool.next(&s, 1, 10, 0, &known);
+    }
+    assert!(pool.is_empty() && pool.is_bad(&root(14, 0)));
+    assert!(pool.take_blames().is_empty());
+}
+
+#[test]
+fn a_fork_from_before_the_final_block() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let mut pool = Pool::new(100);
+    let known = |other: &Root| *other == root(100, 0);
+    assert!(pool.take_block(None, 1, block(110, 5, root(90, 5)), Vec::new(), 0));
+    assert!(pool.take_block(None, 1, block(90, 5, root(80, 5)), Vec::new(), 0));
+    for _ in 0..3 {
+        assert!(pool.next(&s, 1, 100, 96, &known).is_empty());
+    }
+    assert!(pool.is_empty() && pool.is_bad(&root(110, 5)));
+}

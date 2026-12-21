@@ -15,6 +15,11 @@ mod payloads;
 mod seen;
 mod sidecars;
 mod sync;
+mod topics;
 
 pub use gate::{Gate, Refusal, Verdict};
 pub use seen::Seen;
+pub use topics::Topic;
+
+#[cfg(test)]
+mod tests;

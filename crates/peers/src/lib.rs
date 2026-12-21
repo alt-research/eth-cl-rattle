@@ -1,0 +1,15 @@
+// What a node knows of the others: whom to call and whom to leave alone (`Book`), which
+// of them are on the same chain (`judge`), and what to ask them for (`Pool`).
+//
+// There is no clock and no socket here. All times are in milliseconds.
+
+mod book;
+mod judge;
+mod pool;
+
+pub use book::{Book, Contact, Fault};
+pub use judge::{is_ahead, judge};
+pub use pool::{Ask, Blame, Flaw, Pool, Ready};
+
+#[cfg(test)]
+mod tests;

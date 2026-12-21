@@ -1,0 +1,15 @@
+[package]
+name = "peers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+follow = { path = "../follow" }
+p2p_address = { workspace = true }
+reqresp = { path = "../reqresp" }
+types = { path = "../types" }

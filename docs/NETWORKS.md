@@ -73,6 +73,8 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/splits.yaml`](../devnet/splits.yaml) | Four clients in a network that is split in halves three times, for 12, 24 and 40 slots |
 | [`devnet/engine.yaml`](../devnet/engine.yaml) | Three clients that stay at Fulu, with many transactions and blobs, for [execution clients](#with-an-execution-client) |
 | [`devnet/follow.yaml`](../devnet/follow.yaml) | All six clients at Fulu, for [following a chain](#following-a-chain) |
+| [`devnet/node.yaml`](../devnet/node.yaml) | Three clients at Fulu with detailed logs, for [a node](#as-a-node) that joins them |
+| [`devnet/node-forks.yaml`](../devnet/node-forks.yaml) | Three clients with the minimal preset that go from Electra to Fulu, and then allow more blobs twice, for the same |
 | [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
 
 ```sh
@@ -158,6 +160,25 @@ tools/follow_faults.py $B FOLDER        # config.yaml, genesis.ssz, and blocks/*
 
 [TESTS.md](TESTS.md#following-a-chain) has the results.
 
+### As a node
+
+`beacon node` joins the same network by itself. It has to know where the others are, and to
+say where it can be reached. In Docker that is the address at which the containers see it, the
+gateway of their network:
+
+```sh
+curl -s http://$(kurtosis port print follow cl-1-lighthouse-geth http)/eth/v1/node/identity   # its enr
+$B node --config gen/config.yaml --start genesis --data-dir data \
+    --checkpoint-sync-url $(kurtosis port print follow cl-1-lighthouse-geth http) \
+    --trusted-setup crates/kzg/trusted_setup_4096.json \
+    --bootnodes ENR,ENR --discovery.advertise-ip GATEWAY \
+    --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret jwt.hex | tee heads.txt
+```
+
+With another address it still works, but nodes that it hasn't called don't find it.
+`tools/check_follow.py` compares its heads as well. [TESTS.md](TESTS.md#as-a-node-of-a-network)
+has the results.
+
 ## Finding a mistake
 
 If `beacon` refuses a block that the network has, or takes one that the node calls invalid,
@@ -220,13 +241,12 @@ On `minimal.yaml`, a transaction of a playbook sometimes gets lost. Then start i
 
 ## Joining a network
 
-This is a core and not a node, so it can only look on. To take part in a private network as
-a client of its own, it would need:
+`beacon node` can join a private network that is there already. For `ethereum-package` to start
+it as a client of its own, with validators, it would need:
 
-- the peer-to-peer network: discovery, libp2p with gossipsub, and the requests for blocks
 - more of the Engine API: the payloads of Gloas, and new payloads for its own blocks
 - the Beacon API, for a validator client and for the tools above
-- a database, and a loop that brings these together with the clock
+- the subnets of attestations and sync committees
 
 In `ethereum-package`, a client is one file, `src/cl/NAME/NAME_launcher.star`, which says how
 to start its image. The one of `consensoor` is short and a good model.

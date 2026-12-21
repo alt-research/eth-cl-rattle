@@ -43,13 +43,13 @@ it builds.
 
 > [!WARNING]
 > This is a research project that nobody has audited, and Rattle is a research preview
-> with known holes. It is a core and not yet a node: it can't connect to the network.
-> Never run a validator with it.
+> with known holes. `beacon node` can join a network and follow it, but it was only tried
+> on small private ones. Never run a validator with it.
 
 | Claim | Basis |
 |---|---|
 | No run has undefined behavior, whatever its input | **Proved** by Rattle, for whole programs |
-| No message, block or file makes it panic or run forever | **Proved**, for [all 26 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
+| No message, block or file makes it panic or run forever | **Proved**, for [all 28 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
 | It follows Ethereum's rules | **Tested** with all 88,511 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
 
 ## Features
@@ -69,9 +69,13 @@ it builds.
 - 🔄 **Following a chain** up to Fulu through another node's Beacon API: `beacon follow`
   checks each block, hands its payload to an execution client, finds the head, and keeps
   all that in a database.
-- 🧱 **Parts of a node**, not yet put together: the server side of the Beacon API, and the
-  messages that nodes request from each other.
-- 📦 **No dependencies, `unsafe`, axioms or foreign code**: the proofs rest on Rattle alone.
+- 🌐 **Joining a network** up to Fulu: `beacon node` finds other nodes with discv5, talks to
+  them over libp2p, takes part in the gossip, proves the data columns that it has to keep,
+  and gives blocks and columns to others.
+- 🧱 **A part that isn't used yet**: the server side of the Beacon API.
+- 📦 **No `unsafe`, axioms or foreign code**: the proofs rest on Rattle alone. The networking is
+  from [discv5-rattle](https://github.com/jiayaoqijia/discv5-rattle) and
+  [libp2p-rattle](https://github.com/jiayaoqijia/libp2p-rattle), which have the same proofs.
 
 ## Quickstart
 
@@ -113,8 +117,18 @@ target/release/beacon follow --config config.yaml --data-dir data \
     --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret jwt.hex
 ```
 
-It works up to Fulu, and not yet with Gloas. [docs/NETWORKS.md](docs/NETWORKS.md#following-a-chain)
-shows it on a private network.
+`beacon node` does the same without that node. It joins the network and gets the blocks and
+their data columns from many others. It needs a Beacon API only for the first state:
+
+```sh
+target/release/beacon node --config config.yaml --data-dir data \
+    --checkpoint-sync-url http://127.0.0.1:5052 --bootnodes enr:... \
+    --trusted-setup crates/kzg/trusted_setup_4096.json --discovery.advertise-ip 192.0.2.1 \
+    --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret jwt.hex
+```
+
+Both work up to Fulu, and not yet with Gloas. [docs/NETWORKS.md](docs/NETWORKS.md#following-a-chain)
+shows them on a private network.
 
 What Cargo builds has no proof. For that, see [Checking the proofs](#checking-the-proofs).
 
@@ -166,16 +180,17 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Blobs, data columns, custody | Checks, proofs and recovery |
 | ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
 | ✅ | Hashes of payloads | Checked here. What the transactions do is up to an execution client. |
-| 🟡 | Requests between nodes | Their messages, limits and rates. Nothing carries them yet. |
-| 🟡 | Sync | `beacon follow` gets blocks up to Fulu from another node's Beacon API. It doesn't ask peers yet. |
-| ❌ | Networking: libp2p, discv5 | To do |
+| ✅ | Networking: discv5 and libp2p over TCP | `beacon node`, with yamux and mplex. Not QUIC, which is optional. |
+| ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks and columns by range and by root |
+| 🟡 | Sync | `beacon node` gets blocks and columns up to Fulu from other nodes, and `beacon follow` from one node's Beacon API. Neither gets blocks from before its first state. |
+| 🟡 | Gossip | Blocks, columns, aggregates, slashings, exits and more are checked, used and passed on. It isn't in the subnets of single attestations. |
 | 🟡 | Engine API | Payloads up to Fulu, and the head, safe and final blocks go to an execution client. Gloas's payloads come in envelopes, which `beacon` doesn't read yet. |
 | 🟡 | Beacon API | Node, config, headers, blocks, states and events. `beacon` doesn't serve it yet. |
-| 🟡 | Database | `beacon follow` keeps blocks and states on disk, and finds them again after a crash. |
+| 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. |
 | 🟡 | Validator client | Keystores, keys from a seed, and duties. It can't sign or make blocks yet. |
 
-So it can't follow mainnet by itself: it needs a node to follow, and doesn't know Gloas's
-envelopes yet. It was run on blocks of the test networks Hoodi and
+So it can follow a small network by itself up to Fulu, but not mainnet: its states would take
+too much memory. It was run on blocks of the test networks Hoodi and
 Sepolia, but not yet on mainnet's own.
 
 ### To do
@@ -183,19 +198,20 @@ Sepolia, but not yet on mainnet's own.
 What a node needs and the core doesn't have yet, in the order that each builds on the one
 before:
 
-- [ ] **Gloas.** `beacon follow` and `beacon blocks --execution-endpoint` stop there. The fork
+- [ ] **Gloas.** `beacon node`, `beacon follow` and `beacon blocks --execution-endpoint` stop there. The fork
   choice takes its envelopes already. Left to do: getting them and handing over their
   payloads.
 - [ ] **Beacon API.** `crates/beacon_api` answers for blocks, states and the head. Left to
   do: serving it from `beacon`, and the other endpoints.
 - [ ] **Database.** Left to do: starting with the decompressed public keys that it saved.
-- [ ] **Sync.** `beacon follow` follows a chain through another node's Beacon API. Left to do:
-  requests to peers, and checking for itself that blobs can be had.
+- [ ] **Sync.** Left to do: the blocks from before the first state, which other nodes may ask
+  for, blobs from before Fulu, and proving columns on several threads. A node that keeps all
+  128 groups now adds about three blocks a second.
 - [ ] **Memory.** The fork choice keeps a whole state for each block that isn't final. On a
   small network that is 8 MB a block, but with Hoodi's 248 MB it would be hundreds. States
-  have to share what is the same in them before `beacon follow` is of use on mainnet.
-- [ ] **Networking.** libp2p with gossipsub, and discv5 to find peers. The checks of gossip
-  and the messages of requests are there already.
+  have to share what is the same in them before a node is of use on mainnet.
+- [ ] **Networking.** Left to do: the subnets of attestations and sync committees, which
+  validators need, QUIC, and a try on a public network.
 - [ ] **Validator client.** Making blocks and attestations, and signing them without giving
   the key away through time or caches. Keys, duties and slashing protection are there
   already.
@@ -227,7 +243,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 114 faults were put into the code, one at a time, and
+control, 121 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.
@@ -410,6 +426,11 @@ flowchart TD
     beacon --> follow["follow<br/>another node's chain"] --> transition
     beacon --> choice
     beacon --> store["store<br/>database"]
+    beacon --> gossip
+    beacon --> peers["peers<br/>whom to ask for what"] --> requests
+    beacon --> link["link<br/>one connection"] --> requests
+    link --> libp2p["libp2p-rattle"]
+    beacon --> discv5["discv5-rattle"]
     conformance["tests/conformance"] --> gossip["gossip<br/>checks of messages"]
     conformance --> light["light<br/>light clients"] --> transition
     gossip --> choice["fork_choice"] --> transition["transition<br/>slots, epochs, blocks"]
@@ -427,8 +448,8 @@ flowchart TD
     conformance --> snappy
 ```
 
-The arrows show the main dependencies. Outside this repository there is only Rattle's
-standard library.
+The arrows show the main dependencies. Outside this repository there are only Rattle's
+standard library, discv5-rattle and libp2p-rattle.
 
 | Path | Contents |
 |---|---|
@@ -446,12 +467,14 @@ standard library.
 | [`crates/follow`](crates/follow) | Which block to ask another node for next, and what makes a checkpoint to start from |
 | [`crates/beacon_api`](crates/beacon_api) | The server side of the Beacon API, in JSON and SSZ |
 | [`crates/reqresp`](crates/reqresp) | Requests to other nodes and their answers, as bytes, and how long they have to wait |
+| [`crates/link`](crates/link) | A connection with another node: the streams on it, and what they are for |
+| [`crates/peers`](crates/peers) | The other nodes: their scores, whom to dial, and whom to ask for which block or column |
 | [`crates/store`](crates/store) | The database: its files, the order of writing, recovery after a crash, pruning, and era files |
 | [`crates/keystore`](crates/keystore) | Validators' keystores, keys from a seed, and duties |
 | [`crates/slashing_protection`](crates/slashing_protection), [`crates/deposits`](crates/deposits) | EIP-3076 and EIP-4881 |
 | [`crates/config`](crates/config), [`crates/yaml`](crates/yaml), [`crates/json`](crates/json) | Files of networks and tests |
 | [`crates/snappy`](crates/snappy), [`crates/table`](crates/table) | Unpacks messages and files, also in Snappy's frames, and a hash map |
-| [`bin/beacon`](bin/beacon) | Looks at states, applies blocks, and follows a chain |
+| [`bin/beacon`](bin/beacon) | Looks at states, applies blocks, follows a chain, and joins a network |
 | [`tests/conformance`](tests/conformance) | Runs the official tests, and fuzzes with them |
 | [`tests/speed`](tests/speed) | Measures the state transition with a million validators |
 | [`tools/`](tools) | Scripts that run all suites, alter tests and break code as controls, fuzz, check a network, and build without proofs |
@@ -504,9 +527,8 @@ No. With Cargo it builds and runs like any other Rust program, but without the p
 ### Is there an execution client like this?
 
 [eth-rattle](https://github.com/jiayaoqijia/eth-rattle) does the same for the execution
-layer. `beacon blocks --execution-endpoint` can hand payloads to it, and it agreed on
-[all 212 blocks of a private network](docs/TESTS.md#with-execution-clients). A node of the
-two still needs the networking.
+layer. The two together are a node: `beacon node --execution-endpoint` hands it each payload, and
+both [followed private networks](docs/TESTS.md#as-a-node-of-a-network) with the other clients.
 
 ## Contributing
 
