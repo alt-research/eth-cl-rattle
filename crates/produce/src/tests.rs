@@ -245,7 +245,7 @@ impl Network {
         let committee = step.sync_committee_of(slot).pubkeys.to_vec();
         let part = committee.len() / 4;
         for index in 0..COUNT {
-            let pubkey = step.state.validators[index as usize].pubkey;
+            let pubkey = step.state.validators.get(index as usize).unwrap().pubkey;
             for subnet in 0..4 {
                 if committee[subnet * part..][..part].contains(&pubkey) {
                     let signed = SyncCommitteeMessage {
@@ -348,8 +348,8 @@ fn a_chain_through_all_forks() {
     let size = net.s.sync_committee_size as usize;
     assert_eq!(count("sync"), (8 * slots) * size);
     assert_eq!(net.state.finalized_checkpoint.epoch, 7);
-    let flags = net.state.previous_epoch_participation.iter();
-    let full = flags.filter(|flags| **flags == 7).count() as u64;
+    let flags = net.state.previous_epoch_participation.to_vec();
+    let full = flags.iter().filter(|flags| **flags == 7).count() as u64;
     // One validator has left. The slashed one still votes until its turn comes.
     assert_eq!(full, COUNT - 1);
 

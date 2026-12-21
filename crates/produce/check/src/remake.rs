@@ -257,7 +257,8 @@ fn gain(step: &mut Step, attestations: &[Attestation], parent_slot: u64) -> Done
         for (i, (old, new)) in old.iter().zip(new).enumerate() {
             for (flag, weight) in FLAG_WEIGHTS.iter().enumerate() {
                 if (new & !old) >> flag & 1 == 1 {
-                    let balance = step.state.validators[i].effective_balance;
+                    let validator = step.state.validators.get(i);
+                    let balance = validator.ok_or("a validator is missing")?.effective_balance;
                     gain += weight * (balance / step.s.effective_balance_increment);
                 }
             }
@@ -300,7 +301,8 @@ pub fn network(config: &str, state: &str, folder: &str) -> Done<()> {
     );
 
     let mut shared = Shared::new();
-    let keys: Vec<Pubkey> = state.validators.iter().map(|v| v.pubkey).collect();
+    let validators = state.validators.pages().iter().flat_map(|page| page.iter());
+    let keys: Vec<Pubkey> = validators.map(|v| v.pubkey).collect();
     shared.learn_keys(&keys);
     let mut pool = Attestations::new();
     // How far the pool has seen the blocks.

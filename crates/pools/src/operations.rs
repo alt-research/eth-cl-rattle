@@ -208,7 +208,7 @@ impl Operations {
     /// ever need it again.
     pub fn prune(&mut self, finalized: &Step) {
         let epoch = finalized.current_epoch();
-        let validators = &finalized.state.validators[..];
+        let validators = &finalized.state.validators;
         self.exits.retain(|index, _| {
             // A validator that isn't there yet has nothing done.
             match validators.get(*index as usize) {
