@@ -324,7 +324,13 @@ rows are the best of three runs, for the blocks of the networks the best of thre
 | Hoodi, the block that begins an epoch | 994 ms | 958 ms |
 | Sepolia, a block | 7 ms | 7 ms |
 
-They don't have the copy that fork choice makes of a state before each block. Where memory is
+The best runs hide that the end of an epoch is often slower with pages. For a million
+validators, the medians of six comparisons were 185 to 248 ms before and 186 to 339 ms after:
+one was even, and the others 15 to 37% slower. On Hoodi's blocks, where hashing takes most of
+an epoch's time, no such difference showed. Without huge pages from Linux, blocks with a
+million validators took about 35% longer too, such as 103 ms instead of 74 ms.
+
+The times don't have the copy that fork choice makes of a state before each block. Where memory is
 short, the new program can take longer the first time that it needs some: it asks for huge
 pages, for which Linux may have to move other memory first. With six programs at once, that
 made the root of the whole state take 12 s instead of 2.8 s.
