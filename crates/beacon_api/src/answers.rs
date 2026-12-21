@@ -95,6 +95,29 @@ pub(crate) fn answer<N: Node + Validating>(node: &mut N, request: &Request) -> A
         ["eth", "v2", "validator", "duties", "proposer", epoch] => {
             either(duties::blocks(node, epoch, 2))
         }
+        ["eth", "v1", "validator", "payload_attestation_data"] => {
+            let s = node.spec().clone();
+            either(duties::payload_data(node, &s, &target, kind))
+        }
+        [
+            "eth",
+            "v1",
+            "validator",
+            "execution_payload_envelopes",
+            slot,
+            root,
+        ] => {
+            let s = node.spec().clone();
+            either(duties::new_envelope(node, &s, slot, root, kind))
+        }
+        ["eth", "v1", "beacon", "pool", "payload_attestations"] => {
+            let s = node.spec().clone();
+            either(duties::payload_votes(node, &s, &target, kind))
+        }
+        ["eth", "v1", "beacon", "proposer_preferences"] => {
+            let s = node.spec().clone();
+            either(duties::preferences(node, &s, &target, kind))
+        }
         ["eth", "v1", "validator", "attestation_data"] => {
             let s = node.spec().clone();
             either(duties::vote_data(node, &s, &target, kind))
@@ -152,7 +175,22 @@ fn has_ssz(parts: &[&str]) -> bool {
         ["eth", "v2", "beacon", "blocks", _]
             | ["eth", "v1", "beacon", "execution_payload_envelopes", _]
             | ["eth", "v2", "debug", "beacon", "states", _]
-            | ["eth", "v1", "validator", "attestation_data"]
+            | [
+                "eth",
+                "v1",
+                "validator",
+                "attestation_data" | "payload_attestation_data"
+            ]
+            | [
+                "eth",
+                "v1",
+                "validator",
+                "execution_payload_envelopes",
+                _,
+                _
+            ]
+            | ["eth", "v1", "beacon", "pool", "payload_attestations"]
+            | ["eth", "v1", "beacon", "proposer_preferences"]
             | ["eth", "v2", "validator", "aggregate_attestation"]
             | ["eth", "v3", "validator", "blocks", _]
     )

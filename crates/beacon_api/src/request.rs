@@ -7,7 +7,7 @@ const MOST_UNUSED: usize = 64 << 10;
 /// The longest body of most requests that have one: the numbers or keys of some ten
 /// thousand validators, or what they sign in a slot.
 const MOST_BODY: usize = 8 << 20;
-/// The longest body with a block. Twenty blobs take 3 MiB as SSZ, and twice as much as
+/// The longest body with a block or a payload. Twenty blobs take 3 MiB as SSZ, and twice as much as
 /// JSON, and a payload has at most 10 MiB.
 const MOST_BLOCK: usize = 32 << 20;
 
@@ -22,6 +22,8 @@ pub struct Request {
     pub content_type: Option<String>,
     /// The fork that the body is of, as the header `Eth-Consensus-Version` names it.
     pub version: Option<String>,
+    /// Whether the blobs are in the body, as the header `Eth-Blob-Data-Included` says.
+    pub has_blobs: Option<bool>,
     /// Whether another request may follow on the same connection.
     pub keeps_alive: bool,
     pub body: Vec<u8>,
@@ -91,7 +93,9 @@ fn most_body(method: &str, target: &str) -> usize {
         None => target,
     };
     match path {
-        "/eth/v1/beacon/blocks" | "/eth/v2/beacon/blocks" => MOST_BLOCK,
+        "/eth/v1/beacon/blocks"
+        | "/eth/v2/beacon/blocks"
+        | "/eth/v1/beacon/execution_payload_envelopes" => MOST_BLOCK,
         _ => MOST_BODY,
     }
 }
@@ -169,6 +173,7 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
         accept: None,
         content_type: None,
         version: None,
+        has_blobs: None,
         keeps_alive: is_newer,
         body: Vec::new(),
     };
@@ -234,6 +239,17 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
                 return Err((400, "there are two versions"));
             }
             request.version = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("eth-blob-data-included") {
+            if request.has_blobs.is_some() {
+                return Err((400, "it is said twice whether there are blobs"));
+            }
+            request.has_blobs = if value.eq_ignore_ascii_case("true") {
+                Some(true)
+            } else if value.eq_ignore_ascii_case("false") {
+                Some(false)
+            } else {
+                return Err((400, "Eth-Blob-Data-Included is neither true nor false"));
+            };
         } else if name.eq_ignore_ascii_case("connection") {
             if has_word(value, "close") {
                 request.keeps_alive = false;

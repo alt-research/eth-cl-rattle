@@ -1,10 +1,12 @@
 // What validators ask of a node, and what they hand in.
 
+use types::network::{PayloadAttestationMessage, SignedProposerPreferences};
 use types::network::{SignedAggregateAndProof, SignedContributionAndProof, SingleAttestation};
 use types::network::{SyncCommitteeContribution, SyncCommitteeMessage};
 use types::{
-    Address, Attestation, AttestationData, BeaconBlock, Fork, Pubkey, Root, Signature,
-    SignedBeaconBlock, SignedVoluntaryExit,
+    Address, Attestation, AttestationData, BeaconBlock, ExecutionPayloadEnvelope, Fork,
+    PayloadAttestation, PayloadAttestationData, Pubkey, Root, Signature, SignedBeaconBlock,
+    SignedExecutionPayloadEnvelope, SignedVoluntaryExit,
 };
 
 /// Why a node doesn't do what it's asked for.
@@ -60,6 +62,14 @@ pub struct SyncDuty {
     pub positions: Vec<u64>,
 }
 
+/// A slot in which someone has to say whether the block's payload is there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PayloadDuty {
+    pub pubkey: Pubkey,
+    pub validator_index: u64,
+    pub slot: u64,
+}
+
 /// A committee that a validator will vote in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CommitteeWish {
@@ -90,6 +100,8 @@ pub struct NewBlock {
     pub blobs: Vec<Vec<u8>>,
     /// What the fee recipient gets, in wei, with the highest byte first.
     pub payload_value: [u8; 32],
+    /// The payload, which is signed on its own. From Gloas on.
+    pub envelope: Option<ExecutionPayloadEnvelope>,
 }
 
 /// A signed block and its blobs.
@@ -101,7 +113,16 @@ pub struct SignedContents {
     pub blobs: Vec<Vec<u8>>,
 }
 
-/// What a validator has signed besides blocks.
+/// A signed payload.
+#[derive(Clone, PartialEq)]
+pub struct SignedEnvelope {
+    pub fork: Fork,
+    pub signed: SignedExecutionPayloadEnvelope,
+    /// The proofs and the blobs. `None` if the node that made the block shall have them.
+    pub blobs: Option<(Vec<Pubkey>, Vec<Vec<u8>>)>,
+}
+
+/// What a validator has signed besides blocks and payloads.
 #[derive(Clone, PartialEq)]
 pub enum Handed {
     Vote(SingleAttestation),
@@ -109,6 +130,8 @@ pub enum Handed {
     SyncMessage(SyncCommitteeMessage),
     Contribution(SignedContributionAndProof),
     Exit(SignedVoluntaryExit),
+    PayloadVote(PayloadAttestationMessage),
+    Preferences(SignedProposerPreferences),
 }
 
 /// What a node does for validators. A node that serves none leaves all of this out.
@@ -125,6 +148,49 @@ pub trait Validating {
 
     /// They depend on no block that matters.
     fn sync_duties(&mut self, _epoch: u64, _indices: &[u64]) -> Result<Duties<SyncDuty>, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// The places in the payload committees, from Gloas on.
+    fn payload_duties(
+        &mut self,
+        _epoch: u64,
+        _indices: &[u64],
+    ) -> Result<Duties<PayloadDuty>, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// What the payload committee of a slot should say now. `None` if there is no block to
+    /// say it of, and then nobody signs anything.
+    fn payload_data(&mut self, _slot: u64) -> Result<Option<PayloadAttestationData>, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// What payload committees have said, of one slot or of all that are known.
+    fn payload_votes(&mut self, _slot: Option<u64>) -> Result<Vec<PayloadAttestation>, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// What proposers want from builders, for one slot, one dependent root, or all.
+    fn preferences(
+        &mut self,
+        _slot: Option<u64>,
+        _dependent_root: Option<&Root>,
+    ) -> Result<Vec<SignedProposerPreferences>, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// The payload of a block that was made here, to sign it.
+    fn new_envelope(
+        &mut self,
+        _slot: u64,
+        _block_root: &Root,
+    ) -> Result<ExecutionPayloadEnvelope, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// Publishes a payload. `false` is as with `take_block`.
+    fn take_envelope(&mut self, _envelope: SignedEnvelope) -> Result<bool, Refusal> {
         Err(Refusal::Missing)
     }
 

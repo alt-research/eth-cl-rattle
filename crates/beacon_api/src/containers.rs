@@ -1,6 +1,6 @@
 // The members of all containers that the API shows, in the order of the specs.
 
-use crate::contents::{BlockContents, SignedBlockContents};
+use crate::contents::{BlockContents, EnvelopeContents, LateBlockContents, SignedBlockContents};
 use crate::reading::{FromJson, Misread};
 use crate::text::Object;
 use crate::values::ToJson;
@@ -460,6 +460,17 @@ members! {
     }
     BlockContents {
         block;
+        kzg_proofs;
+        blobs;
+    }
+    LateBlockContents {
+        block;
+        execution_payload_envelope;
+        kzg_proofs;
+        blobs;
+    }
+    EnvelopeContents {
+        signed_execution_payload_envelope;
         kzg_proofs;
         blobs;
     }
