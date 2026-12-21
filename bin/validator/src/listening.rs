@@ -1,4 +1,4 @@
-// Hears from a node when it has a new head.
+// Hears from a node when it has a new head, or the payload of a block.
 //
 // A vote needn't wait then until it's due, and duties that have changed are noticed at once.
 // Without this, all goes by the clock.
@@ -9,8 +9,9 @@ use crate::connection::connect;
 use http::{Response, get};
 use std::io::{ErrorKind, Read, Write};
 use std::time::Duration;
-use validator_core::bodies::EVENTS;
-use validator_core::events::Events;
+use types::{FAR_FUTURE, Fork};
+use validator_core::bodies::{EVENTS, LATE_EVENTS};
+use validator_core::events::{Event, Events};
 
 /// How long to wait before the next try.
 const PAUSE_MS: u64 = 2000;
@@ -48,8 +49,11 @@ fn listen(board: &Board, place: usize) -> Result<(), String> {
     let mut stream = connect(address, now().saturating_add(CONNECT_MS))?;
     let _ = stream.set_write_timeout(Some(Duration::from_millis(CONNECT_MS)));
     let _ = stream.set_read_timeout(Some(Duration::from_millis(LOOK_MS)));
+    // A node that has never heard of Gloas may refuse the second one as a whole.
+    let has_gloas = board.chain.spec.start_of(Fork::Gloas) != FAR_FUTURE;
+    let path = if has_gloas { LATE_EVENTS } else { EVENTS };
     stream
-        .write_all(&get(address, EVENTS, "text/event-stream"))
+        .write_all(&get(address, path, "text/event-stream"))
         .map_err(told)?;
     let mut response = Response::new(MOST_BODY);
     let mut events = Events::new();
@@ -84,12 +88,17 @@ fn listen(board: &Board, place: usize) -> Result<(), String> {
             return Err(format!("{host} answered {}", response.status));
         }
         let body = std::mem::take(&mut response.body);
-        if let Some(head) = events.take(&body) {
-            let epoch = board.chain.epoch_of(head.slot);
+        for event in events.take(&body) {
             let mut facts = board.facts.lock();
-            facts.head = Some(head);
-            if facts.duties.take_head(&head, epoch) {
-                facts.is_stale = true;
+            match event {
+                Event::Head(head) => {
+                    let epoch = board.chain.epoch_of(head.slot);
+                    facts.head = Some(head);
+                    if facts.duties.take_head(&head, epoch) {
+                        facts.is_stale = true;
+                    }
+                }
+                Event::Payload(payload) => facts.payload = Some(payload),
             }
         }
         if is_done {

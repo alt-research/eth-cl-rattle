@@ -145,11 +145,22 @@ impl<'a> Nodes<'a> {
         end: u64,
     ) -> Result<T, String> {
         let fields = [("Content-Type", JSON), ("Accept", JSON)];
-        self.ask_any(
-            |address| post_to(address, path, &fields, body),
-            |response| read(&response.body).ok_or_else(|| format!("{what} can't be read")),
-            end,
-        )
+        let read = |response: &Response| {
+            read(&response.body).ok_or_else(|| format!("{what} can't be read"))
+        };
+        self.post(path, &fields, body, read, end)
+    }
+
+    /// Asks with a body and fields in the head of the request.
+    pub fn post<T>(
+        &mut self,
+        path: &str,
+        fields: &[(&str, &str)],
+        body: &[u8],
+        read: impl Fn(&Response) -> Result<T, String>,
+        end: u64,
+    ) -> Result<T, String> {
+        self.ask_any(|address| post_to(address, path, fields, body), read, end)
     }
 
     /// Hands something over, and gives the status of the first node that takes it. The same
@@ -167,11 +178,7 @@ impl<'a> Nodes<'a> {
             ("Accept", JSON),
             ("Eth-Consensus-Version", fork),
         ];
-        self.ask_any(
-            |address| post_to(address, path, &fields, body),
-            |response| Ok(response.status),
-            end,
-        )
+        self.post(path, &fields, body, |response| Ok(response.status), end)
     }
 
     /// Tells all nodes that answer something that each has to know. Gives the last error.

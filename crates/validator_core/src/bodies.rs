@@ -5,7 +5,8 @@ use beacon_api::to_json;
 use json::to_hex;
 use slashing_protection::Pubkey;
 use types::network::{
-    SignedAggregateAndProof, SignedContributionAndProof, SingleAttestation, SyncCommitteeMessage,
+    PayloadAttestationMessage, SignedAggregateAndProof, SignedContributionAndProof,
+    SingleAttestation, SyncCommitteeMessage,
 };
 use types::{Address, Root, Seq, Signature, Spec};
 
@@ -15,11 +16,15 @@ pub const SYNCING: &str = "/eth/v1/node/syncing";
 pub const HEAD_ROOT: &str = "/eth/v1/beacon/blocks/head/root";
 pub const VALIDATORS: &str = "/eth/v1/beacon/states/head/validators";
 pub const EVENTS: &str = "/eth/v1/events?topics=head";
+/// The same with the news of payloads, which only nodes with Gloas know.
+pub const LATE_EVENTS: &str = "/eth/v1/events?topics=head,execution_payload_available";
 pub const VOTES: &str = "/eth/v2/beacon/pool/attestations";
 pub const AGGREGATES: &str = "/eth/v2/validator/aggregate_and_proofs";
 pub const SYNC_MESSAGES: &str = "/eth/v1/beacon/pool/sync_committees";
 pub const CONTRIBUTIONS: &str = "/eth/v1/validator/contribution_and_proofs";
 pub const BLOCKS: &str = "/eth/v2/beacon/blocks";
+pub const PAYLOADS: &str = "/eth/v1/beacon/execution_payload_envelopes";
+pub const PAYLOAD_VOTES: &str = "/eth/v1/beacon/pool/payload_attestations";
 pub const SUBSCRIPTIONS: &str = "/eth/v1/validator/beacon_committee_subscriptions";
 pub const SYNC_SUBSCRIPTIONS: &str = "/eth/v1/validator/sync_committee_subscriptions";
 pub const PREPARATIONS: &str = "/eth/v1/validator/prepare_beacon_proposer";
@@ -30,6 +35,10 @@ pub fn vote_duties(epoch: u64) -> String {
 
 pub fn block_duties(epoch: u64) -> String {
     format!("/eth/v1/validator/duties/proposer/{epoch}")
+}
+
+pub fn payload_duties(epoch: u64) -> String {
+    format!("/eth/v1/validator/duties/ptc/{epoch}")
 }
 
 pub fn sync_duties(epoch: u64) -> String {
@@ -43,6 +52,10 @@ pub fn liveness(epoch: u64) -> String {
 /// From Electra on, all committees of a slot vote for the same.
 pub fn vote_data(slot: u64) -> String {
     format!("/eth/v1/validator/attestation_data?slot={slot}&committee_index=0")
+}
+
+pub fn payload_vote_data(slot: u64) -> String {
+    format!("/eth/v1/validator/payload_attestation_data?slot={slot}")
 }
 
 pub fn aggregate(data: &Root, slot: u64, committee: u64) -> String {
@@ -70,6 +83,21 @@ pub fn new_block(slot: u64, randao: &Signature, graffiti: &Root) -> String {
          ?randao_reveal={randao}&graffiti={graffiti}&builder_boost_factor=0"
     )
 }
+
+/// The same from Gloas on, with the payload and its blobs, so that they can be published
+/// through any node.
+pub fn new_late_block(slot: u64, randao: &Signature, graffiti: &Root) -> String {
+    let (randao, graffiti) = (to_hex(randao), to_hex(graffiti));
+    format!(
+        "/eth/v4/validator/blocks/{slot}\
+         ?randao_reveal={randao}&graffiti={graffiti}&include_payload=true"
+    )
+}
+
+/// Goes with it: no builder is asked, and the bids of others are only for when there is no
+/// payload of the node's own.
+pub const NO_BUILDERS: &[u8] =
+    b"{\"min_bid\":\"0\",\"builder_boost_factor\":\"0\",\"builders\":[]}";
 
 /// Joins texts into a list.
 fn list(items: &[String]) -> Vec<u8> {
@@ -167,6 +195,10 @@ pub fn aggregates(s: &Spec, aggregates: Vec<SignedAggregateAndProof>) -> Vec<u8>
 }
 
 pub fn sync_messages(s: &Spec, messages: Vec<SyncCommitteeMessage>) -> Vec<u8> {
+    to_json(s, &Seq::<_, Any>::new(messages))
+}
+
+pub fn payload_votes(s: &Spec, messages: Vec<PayloadAttestationMessage>) -> Vec<u8> {
     to_json(s, &Seq::<_, Any>::new(messages))
 }
 

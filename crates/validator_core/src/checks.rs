@@ -5,22 +5,31 @@
 
 use crate::answers::BlockDuty;
 use slashing_protection::Root;
+use transition::constants::SELF_BUILD;
 use types::network::SyncCommitteeContribution;
-use types::{Address, Attestation, AttestationData, BeaconBlock, Fork, Signature, Spec, Ssz};
+use types::{
+    Address, Attestation, AttestationData, BeaconBlock, ExecutionPayloadEnvelope, Fork,
+    PayloadAttestationData, Signature, Spec, Ssz,
+};
 
-/// Where an offset in SSZ ends, and three of them.
+/// How long an offset in SSZ is.
 const OFFSET: usize = 4;
-const OFFSETS: usize = 3 * OFFSET;
-/// A signed block in SSZ starts with the place of the block, and the signature.
+/// Something signed in SSZ starts with its place, and the signature.
 const SIGNED_HEAD: usize = OFFSET + 96;
 
-/// Whether a vote is for this slot, and has the form that all votes have since Electra.
-pub fn check_vote(data: &AttestationData, slot: u64, epoch: u64) -> Result<(), &'static str> {
+/// Whether a vote is for this slot, and has the form that all votes have since Electra. From
+/// Gloas on, the index says whether the block's payload is in the chain.
+pub fn check_vote(
+    s: &Spec,
+    data: &AttestationData,
+    slot: u64,
+    epoch: u64,
+) -> Result<(), &'static str> {
     if data.slot != slot {
         return Err("the vote is for another slot");
     }
-    if data.index != 0 {
-        return Err("the vote names a committee");
+    if data.index > s.has(Fork::Gloas) as u64 {
+        return Err("the vote has a wrong index");
     }
     if data.target.epoch != epoch {
         return Err("the vote's target isn't the slot's epoch");
@@ -31,6 +40,15 @@ pub fn check_vote(data: &AttestationData, slot: u64, epoch: u64) -> Result<(), &
     }
     if data.source.epoch > data.target.epoch {
         return Err("the vote's source is after its target");
+    }
+    Ok(())
+}
+
+/// Whether what a payload committee is asked to sign is about this slot. Of the rest, only the
+/// node can know.
+pub fn check_payload_vote(data: &PayloadAttestationData, slot: u64) -> Result<(), &'static str> {
+    if data.slot != slot {
+        return Err("it is about the payload of another slot");
     }
     Ok(())
 }
@@ -75,9 +93,14 @@ pub fn check_contribution(
 pub struct Contents<'a> {
     pub block: BeaconBlock,
     block_bytes: &'a [u8],
+    /// The payload, which is signed on its own from Gloas on.
+    pub envelope: Option<ExecutionPayloadEnvelope>,
+    envelope_bytes: &'a [u8],
     proofs: &'a [u8],
     blobs: &'a [u8],
 }
+
+const CUT: &str = "the node's block is cut short";
 
 fn offset(bytes: &[u8], i: usize) -> Option<usize> {
     let start = i.checked_mul(OFFSET)?;
@@ -86,54 +109,123 @@ fn offset(bytes: &[u8], i: usize) -> Option<usize> {
     Some(u32::from_le_bytes(bytes) as usize)
 }
 
+/// Something signed in SSZ, of which the bytes are known.
+fn signed(message: &[u8], signature: &Signature) -> Vec<u8> {
+    let mut out = Vec::with_capacity(SIGNED_HEAD.saturating_add(message.len()));
+    out.extend_from_slice(&(SIGNED_HEAD as u32).to_le_bytes());
+    out.extend_from_slice(signature);
+    out.extend_from_slice(message);
+    out
+}
+
 impl<'a> Contents<'a> {
-    /// Reads a block, the proofs for its blobs, and the blobs, as they are since Deneb. The
-    /// proofs and the blobs aren't looked at, since the node just wants them back.
+    /// Reads a block, from Gloas on its payload, the proofs for its blobs, and the blobs, as
+    /// they are since Deneb. The proofs and the blobs aren't looked at, since the node just
+    /// wants them back.
     pub fn read(s: &Spec, bytes: &'a [u8]) -> Result<Contents<'a>, &'static str> {
-        const CUT: &str = "the node's block is cut short";
+        let is_late = s.has(Fork::Gloas);
+        let count = if is_late { 4 } else { 3 };
         let block = offset(bytes, 0).ok_or(CUT)?;
-        let proofs = offset(bytes, 1).ok_or(CUT)?;
-        let blobs = offset(bytes, 2).ok_or(CUT)?;
-        if block != OFFSETS {
+        if block != OFFSET.saturating_mul(count) {
             return Err("the node's block starts at a wrong place");
         }
-        let block_bytes = bytes.get(block..proofs).ok_or(CUT)?;
+        let blobs = offset(bytes, count.saturating_sub(1)).ok_or(CUT)?;
+        let proofs = offset(bytes, count.saturating_sub(2)).ok_or(CUT)?;
+        let after = if is_late {
+            offset(bytes, 1).ok_or(CUT)?
+        } else {
+            proofs
+        };
+        let block_bytes = bytes.get(block..after).ok_or(CUT)?;
+        let envelope_bytes = bytes.get(after..proofs).ok_or(CUT)?;
         let block = BeaconBlock::read(s, block_bytes).map_err(|fault| fault.name())?;
+        let envelope = if is_late {
+            let read = ExecutionPayloadEnvelope::read(s, envelope_bytes);
+            Some(read.map_err(|fault| fault.name())?)
+        } else {
+            None
+        };
         Ok(Contents {
             block,
             block_bytes,
+            envelope,
+            envelope_bytes,
             proofs: bytes.get(proofs..blobs).ok_or(CUT)?,
             blobs: bytes.get(blobs..).ok_or(CUT)?,
         })
     }
 
-    /// The same with the signature, as it is published.
-    pub fn signed(&self, signature: &Signature) -> Vec<u8> {
-        let proofs = OFFSETS
-            .saturating_add(SIGNED_HEAD)
-            .saturating_add(self.block_bytes.len());
+    /// Something signed with the proofs and the blobs after it, as it is published.
+    fn with_blobs(&self, signed: &[u8]) -> Vec<u8> {
+        let start = OFFSET.saturating_mul(3);
+        let proofs = start.saturating_add(signed.len());
         let blobs = proofs.saturating_add(self.proofs.len());
         let mut out = Vec::with_capacity(blobs.saturating_add(self.blobs.len()));
-        for place in [OFFSETS, proofs, blobs] {
+        for place in [start, proofs, blobs] {
             out.extend_from_slice(&(place as u32).to_le_bytes());
         }
-        out.extend_from_slice(&(SIGNED_HEAD as u32).to_le_bytes());
-        out.extend_from_slice(signature);
-        out.extend_from_slice(self.block_bytes);
+        out.extend_from_slice(signed);
         out.extend_from_slice(self.proofs);
         out.extend_from_slice(self.blobs);
         out
     }
+
+    /// The block with its signature, as it is published. Its blobs go with it, or from Gloas
+    /// on with the payload.
+    pub fn signed(&self, signature: &Signature) -> Vec<u8> {
+        let signed = signed(self.block_bytes, signature);
+        if self.envelope.is_some() {
+            signed
+        } else {
+            self.with_blobs(&signed)
+        }
+    }
+
+    /// The payload with its signature and its blobs, as it is published from Gloas on.
+    pub fn signed_payload(&self, signature: &Signature) -> Vec<u8> {
+        self.with_blobs(&signed(self.envelope_bytes, signature))
+    }
+}
+
+/// Whether the payload is the one that a block promises, and pays whom it should. It has to be
+/// the node's own: that of a builder is for the builder to publish.
+fn check_payload(
+    s: &Spec,
+    block: &BeaconBlock,
+    envelope: &ExecutionPayloadEnvelope,
+    fee_recipient: &Address,
+) -> Result<(), &'static str> {
+    let bid = &block.body.signed_execution_payload_bid.message;
+    if bid.builder_index != SELF_BUILD || envelope.builder_index != SELF_BUILD {
+        return Err("the block's payload is a builder's");
+    }
+    if bid.value != 0 {
+        return Err("the block pays for its own payload");
+    }
+    let payload = &envelope.payload;
+    if payload.fee_recipient != *fee_recipient {
+        return Err("the block's fees go to someone else");
+    }
+    if envelope.beacon_block_root != block.root(s)
+        || envelope.parent_beacon_block_root != block.parent_root
+        || payload.slot_number != block.slot
+        || payload.block_hash != bid.block_hash
+        || envelope.execution_requests.root(s) != bid.execution_requests_root
+    {
+        return Err("the payload isn't the block's");
+    }
+    Ok(())
 }
 
 /// Whether a block is the one that was asked for, and pays whom it should.
 pub fn check_block(
     s: &Spec,
-    block: &BeaconBlock,
+    contents: &Contents,
     duty: &BlockDuty,
     randao: &Signature,
     fee_recipient: &Address,
 ) -> Result<(), &'static str> {
+    let block = &contents.block;
     if block.slot != duty.slot {
         return Err("the block is for another slot");
     }
@@ -142,6 +234,12 @@ pub fn check_block(
     }
     if block.body.randao_reveal != *randao {
         return Err("the block has another randao reveal");
+    }
+    if s.has(Fork::Gloas) {
+        return match &contents.envelope {
+            Some(envelope) => check_payload(s, block, envelope, fee_recipient),
+            None => Err("the block came without its payload"),
+        };
     }
     if s.has(Fork::Bellatrix) && block.body.execution_payload.fee_recipient != *fee_recipient {
         return Err("the block's fees go to someone else");

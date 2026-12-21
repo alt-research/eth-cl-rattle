@@ -1,15 +1,15 @@
 // Starts everything, and ends it when there is a reason to.
 
-use crate::board::{Board, Facts, log};
+use crate::board::{Board, Facts, NEWEST, log};
 use crate::clock::{now, pause};
 use crate::connection::Connection;
 use crate::keeper::{Keeper, Start};
 use crate::keys::Keys;
 use crate::locks::Mutex;
 use crate::threads::both;
-use crate::{listening, planning, proposing, sync_committee, voting};
+use crate::{listening, payload_committee, planning, proposing, sync_committee, voting};
 use http::{Address, get};
-use types::{Fork, Root, Spec};
+use types::{FAR_FUTURE, FORKS, Root, Spec};
 use validator_core::answers::{Genesis, read_genesis, read_spec};
 use validator_core::bodies;
 use validator_core::clock::Clock;
@@ -129,12 +129,14 @@ pub fn run(settings: &Settings) -> Result<String, String> {
     } else {
         Lookout::off()
     };
-    if let Some(gloas) = spec.epochs.get(Fork::Gloas as usize)
-        && *gloas != u64::MAX
-    {
-        log(&format!(
-            "this program ends at the fork Gloas, in epoch {gloas}"
-        ));
+    for fork in FORKS {
+        let epoch = spec.start_of(fork);
+        if fork > NEWEST && epoch != FAR_FUTURE {
+            let name = fork.name();
+            log(&format!(
+                "this program ends at the fork {name}, in epoch {epoch}"
+            ));
+        }
     }
     let count = nodes.len();
     let board = Board {
@@ -152,7 +154,17 @@ pub fn run(settings: &Settings) -> Result<String, String> {
         first_slot,
     };
     let _ = both(
-        || both(|| voting::run(&board), || sync_committee::run(&board)),
+        || {
+            both(
+                || voting::run(&board),
+                || {
+                    both(
+                        || sync_committee::run(&board),
+                        || payload_committee::run(&board),
+                    )
+                },
+            )
+        },
         || {
             both(
                 || proposing::run(&board),

@@ -14,12 +14,12 @@ use std::time::{Duration, UNIX_EPOCH};
 use types::{BeaconBlock, Fork, Spec, Ssz, encode};
 
 /// In milliseconds. A slot is short, so that the test is too.
-const SLOT: u64 = 700;
-const SLOTS_PER_EPOCH: u64 = 8;
+pub const SLOT: u64 = 700;
+pub const SLOTS_PER_EPOCH: u64 = 8;
 /// The genesis was this many slots ago.
-const AGE: u64 = 80;
-const OURS: [u8; 20] = [1; 20];
-const THEIRS: [u8; 20] = [2; 20];
+pub const AGE: u64 = 80;
+pub const OURS: [u8; 20] = [1; 20];
+pub const THEIRS: [u8; 20] = [2; 20];
 
 #[derive(Default)]
 struct Seen {
@@ -27,10 +27,11 @@ struct Seen {
     sent: Vec<(String, Vec<u8>, u16)>,
 }
 
-type Node = Arc<dyn Fn(&str, &[u8]) -> (u16, Vec<u8>) + Send + Sync>;
+/// Takes a path, a body, and the whole head of the request.
+pub type Node = Arc<dyn Fn(&str, &[u8], &str) -> (u16, Vec<u8>) + Send + Sync>;
 
 /// Serves a node on a port of its own, which it gives.
-fn serve(node: Node) -> u16 {
+pub fn serve(node: Node) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -45,6 +46,7 @@ fn serve(node: Node) -> u16 {
                     }
                     let path = line.split(' ').nth(1).unwrap().to_string();
                     let mut length = 0;
+                    let mut head = line.clone();
                     loop {
                         let mut field = String::new();
                         reader.read_line(&mut field).unwrap();
@@ -54,10 +56,11 @@ fn serve(node: Node) -> u16 {
                         if let Some(value) = field.strip_prefix("Content-Length: ") {
                             length = value.trim().parse().unwrap();
                         }
+                        head.push_str(&field);
                     }
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body).unwrap();
-                    let (status, answer) = node(&path, &body);
+                    let (status, answer) = node(&path, &body, &head);
                     let head = format!(
                         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n",
                         answer.len()
@@ -71,16 +74,16 @@ fn serve(node: Node) -> u16 {
 }
 
 /// The value of a name in a path's query.
-fn query(path: &str, name: &str) -> String {
+pub fn query(path: &str, name: &str) -> String {
     let start = path.find(&format!("{name}=")).unwrap() + name.len() + 1;
     path[start..].split('&').next().unwrap().to_string()
 }
 
-fn bytes<const N: usize>(text: &str) -> [u8; N] {
+pub fn bytes<const N: usize>(text: &str) -> [u8; N] {
     json::hex(text).unwrap().try_into().unwrap()
 }
 
-fn vote_data(slot: u64, source: u64, target: u64, root: u8) -> String {
+pub fn vote_data(slot: u64, source: u64, target: u64, root: u8) -> String {
     let root = to_hex(&[root; 32]);
     format!(
         r#"{{"data":{{"slot":"{slot}","index":"0","beacon_block_root":"{root}",
@@ -109,7 +112,7 @@ fn vote_for(slot: u64) -> String {
 }
 
 /// A block and nothing beside it, as the node hands it over. Some are wrong.
-fn new_block(path: &str) -> Vec<u8> {
+pub fn new_block(path: &str) -> Vec<u8> {
     let slot: u64 = path.split(['/', '?']).nth(5).unwrap().parse().unwrap();
     let s = Spec::minimal(Fork::Fulu);
     let mut block = BeaconBlock::zero(&s);
@@ -136,7 +139,7 @@ fn new_block(path: &str) -> Vec<u8> {
     out
 }
 
-fn write_keystore(path: &str, passwords: &str) -> String {
+pub fn write_keystore(path: &str, passwords: &str) -> String {
     let mut secret = [0; 32];
     secret[31] = 77;
     let derivation = Derivation::Pbkdf2 {
@@ -182,14 +185,14 @@ fn a_hostile_node_gets_nothing_slashable() {
     }
     };
 
-    let broken = serve(Arc::new(move |path, _| match introduce(path) {
+    let broken = serve(Arc::new(move |path, _, _| match introduce(path) {
         Some(text) => (200, text.into_bytes()),
         None => (500, b"{\"code\":500,\"message\":\"out of order\"}".to_vec()),
     }));
 
     let seen = Arc::new(Mutex::new(Seen::default()));
     let record = seen.clone();
-    let hostile = serve(Arc::new(move |path, body| {
+    let hostile = serve(Arc::new(move |path, body, _| {
         if let Some(text) = introduce(path) {
             return (200, text.into_bytes());
         }

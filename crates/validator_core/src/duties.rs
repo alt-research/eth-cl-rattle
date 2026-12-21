@@ -1,6 +1,6 @@
 // What our validators have to do, as far as it is known.
 
-use crate::answers::{BlockDuty, SyncDuty, VoteDuty};
+use crate::answers::{BlockDuty, PayloadDuty, SyncDuty, VoteDuty};
 use crate::events::NewHead;
 use slashing_protection::Root;
 use types::Signature;
@@ -30,6 +30,15 @@ struct Blocks {
     blocks: Vec<BlockDuty>,
 }
 
+/// Who is in the payload committees of an epoch.
+struct Payloads {
+    epoch: u64,
+    /// The block that fixed them.
+    root: Root,
+    asked: usize,
+    duties: Vec<PayloadDuty>,
+}
+
 struct Period {
     period: u64,
     asked: usize,
@@ -41,6 +50,7 @@ struct Period {
 pub struct Duties {
     votes: Vec<Votes>,
     blocks: Vec<Blocks>,
+    payloads: Vec<Payloads>,
     periods: Vec<Period>,
 }
 
@@ -156,6 +166,40 @@ impl Duties {
         None
     }
 
+    /// Whether the payload committees of an epoch have to be asked for, as in `needs_votes`.
+    pub fn needs_payloads(&self, epoch: u64, asked: usize, root: Option<&Root>) -> bool {
+        for known in &self.payloads {
+            if known.epoch == epoch {
+                return known.asked != asked || matches!(root, Some(root) if *root != known.root);
+            }
+        }
+        true
+    }
+
+    pub fn set_payloads(&mut self, epoch: u64, root: Root, asked: usize, duties: Vec<PayloadDuty>) {
+        self.payloads.retain(|old| old.epoch != epoch);
+        self.payloads.push(Payloads {
+            epoch,
+            root,
+            asked,
+            duties,
+        });
+    }
+
+    /// Who of ours is in the payload committee of a slot. Someone can have more than one place
+    /// in it, but signs once.
+    pub fn payloads_at(&self, slot: u64) -> Vec<PayloadDuty> {
+        let mut found: Vec<PayloadDuty> = Vec::new();
+        for known in &self.payloads {
+            for duty in &known.duties {
+                if duty.slot == slot && !found.contains(duty) {
+                    found.push(*duty);
+                }
+            }
+        }
+        found
+    }
+
     pub fn needs_period(&self, period: u64, asked: usize) -> bool {
         for known in &self.periods {
             if known.period == period {
@@ -187,6 +231,7 @@ impl Duties {
     pub fn forget_before(&mut self, epoch: u64, period: u64) {
         self.votes.retain(|old| old.epoch >= epoch);
         self.blocks.retain(|old| old.epoch >= epoch);
+        self.payloads.retain(|old| old.epoch >= epoch);
         self.periods.retain(|old| old.period >= period);
     }
 }
