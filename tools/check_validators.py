@@ -23,7 +23,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 
-def ask(url, path, body=None):
+def ask(url, path, body=None, *, required=False):
     """The data of an answer, or None if there is none."""
     data = None if body is None else json.dumps(body).encode()
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -31,9 +31,15 @@ def ask(url, path, body=None):
         with urllib.request.urlopen(urllib.request.Request(url + path, data, headers), timeout=30) as answer:
             return json.load(answer)["data"]
     except urllib.error.HTTPError as error:
-        if error.code == 404:
+        if error.code != 404:
+            raise
+        if not required:
             return None
-        raise
+        try:
+            reason = json.load(error).get("message")
+        except (ValueError, AttributeError):
+            reason = None
+        sys.exit(f"{path}: {reason or 'the node has no data for this request'}")
 
 
 def percent(part, whole):
@@ -71,10 +77,11 @@ def rates(url, first, last, size, names):
     per_epoch, per_period = int(spec["SLOTS_PER_EPOCH"]), int(spec["EPOCHS_PER_SYNC_COMMITTEE_PERIOD"])
     epochs = range(first, last + 1)
     with ThreadPoolExecutor(8) as pool:
-        rewards = pool.map(lambda epoch: ask(url, "/eth/v1/beacon/rewards/attestations/%d" % epoch, []), epochs)
-        for epoch, answer in zip(epochs, rewards):
-            if answer is None:
-                sys.exit("the rewards of epoch %d aren't known before epoch %d" % (epoch, epoch + 2))
+        # A 404 can mean that the node pruned an old state or that the epoch is too recent.
+        def rewards(epoch):
+            return ask(url, f"/eth/v1/beacon/rewards/attestations/{epoch}", [], required=True)
+
+        for answer in pool.map(rewards, epochs):
             for one in answer["total_rewards"]:
                 row = votes[int(one["validator_index"]) // size]
                 row[3] += 1
