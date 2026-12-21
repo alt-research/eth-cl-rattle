@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Serves the blocks and states of a folder, to compare with another client.
+rattle_binary(
+    name = "folder",
+    root = "src/never_panics.rt",
+    o3 = True,
+    whole_program = True,
+    deps = [
+        "//crates/beacon_api",
+        "//crates/config",
+        "//crates/json",
+        "//crates/types",
+        "//crates/yaml",
+        "@rattle//library/std",
+    ],
+)

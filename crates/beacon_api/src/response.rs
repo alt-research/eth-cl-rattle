@@ -1,0 +1,117 @@
+// Answers of HTTP/1.1.
+
+use crate::text::{Object, put_digits};
+use types::Fork;
+
+/// The form of an answer's body.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Json,
+    Ssz,
+    /// Server-sent events, which go on until one side closes the connection.
+    Events,
+}
+
+impl Kind {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Kind::Json => "application/json",
+            Kind::Ssz => "application/octet-stream",
+            Kind::Events => "text/event-stream",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Response {
+    pub status: u16,
+    /// `None` if there is no body.
+    pub kind: Option<Kind>,
+    /// The fork that the data is of, for the header `Eth-Consensus-Version`.
+    pub version: Option<Fork>,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    pub(crate) fn json(body: Vec<u8>) -> Response {
+        Response {
+            status: 200,
+            kind: Some(Kind::Json),
+            version: None,
+            body,
+        }
+    }
+
+    /// Only a status.
+    pub(crate) fn empty(status: u16) -> Response {
+        Response {
+            status,
+            kind: None,
+            version: None,
+            body: Vec::new(),
+        }
+    }
+
+    /// An error, as the API shows them.
+    pub(crate) fn error(status: u16, message: &str) -> Response {
+        let mut body = Vec::new();
+        let mut object = Object::open(&mut body);
+        object.name(&mut body, "code");
+        put_digits(&mut body, status as u64);
+        object.text(&mut body, "message", message);
+        object.close(&mut body);
+        Response {
+            status,
+            ..Response::json(body)
+        }
+    }
+
+    /// Whether HTTP rules out a body and its length for this status.
+    pub(crate) fn has_no_length(&self) -> bool {
+        self.status < 200 || self.status == 204 || self.status == 304
+    }
+
+    /// The lines before the body.
+    pub(crate) fn head(&self, keeps_alive: bool) -> Vec<u8> {
+        let mut head = format!("HTTP/1.1 {} {}\r\n", self.status, reason(self.status));
+        if let Some(kind) = self.kind {
+            head.push_str(&format!("Content-Type: {}\r\n", kind.name()));
+        }
+        if let Some(fork) = self.version {
+            head.push_str(&format!("Eth-Consensus-Version: {}\r\n", fork.name()));
+        }
+        if self.status == 405 {
+            head.push_str("Allow: GET, HEAD\r\n");
+        }
+        if self.kind == Some(Kind::Events) {
+            // Proxies shall neither keep nor hold back events.
+            head.push_str("Cache-Control: no-store\r\nX-Accel-Buffering: no\r\n");
+        } else if !self.has_no_length() {
+            head.push_str(&format!("Content-Length: {}\r\n", self.body.len()));
+        }
+        if !keeps_alive {
+            head.push_str("Connection: close\r\n");
+        }
+        head.push_str("\r\n");
+        head.into_bytes()
+    }
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        206 => "Partial Content",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        413 => "Content Too Large",
+        417 => "Expectation Failed",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        503 => "Service Unavailable",
+        505 => "HTTP Version Not Supported",
+        _ => "Status",
+    }
+}

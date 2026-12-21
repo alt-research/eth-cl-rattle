@@ -16,6 +16,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "beacon_api"
+version = "0.1.0"
+dependencies = [
+ "config",
+ "json",
+ "snappy",
+ "types",
+ "yaml",
+]
+
+[[package]]
 name = "bls"
 version = "0.1.0"
 dependencies = [

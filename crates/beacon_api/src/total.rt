@@ -1,0 +1,29 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod accept;
+mod answers;
+mod connection;
+#[macro_use]
+mod values;
+mod containers;
+mod events;
+mod ids;
+mod node;
+mod request;
+mod response;
+mod settings;
+mod text;
+mod uri;
+
+pub use connection::Connection;
+pub use events::{Event, HeadChange, Reorg, Topic, Topics};
+pub use ids::Id;
+pub use node::{BlockPlace, Genesis, Identity, MetaData, Node, StatePlace, Stored, Syncing};
+pub use request::{Parsed, Request, parse_request};
+pub use response::{Kind, Response};
+pub use values::{ToJson, to_json};
