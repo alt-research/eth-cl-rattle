@@ -13,8 +13,8 @@ use transition::math::divide;
 use transition::{Outcome, Step, versioned_hash};
 use types::network::DataColumnSidecar;
 use types::{
-    AttesterSlashing, Fork, ProposerSlashing, Root, SignedBeaconBlock, SignedBlsToExecutionChange,
-    SignedVoluntaryExit, Ssz, encode,
+    Attestation, AttesterSlashing, Fork, ProposerSlashing, Root, SignedBeaconBlock,
+    SignedBlsToExecutionChange, SignedVoluntaryExit, Ssz, encode,
 };
 
 /// For what a state doesn't say, such as something far ahead.
@@ -246,6 +246,16 @@ impl Exploring for Api<'_, '_> {
             }
         }
         Ok(found)
+    }
+
+    fn pooled_votes(
+        &mut self,
+        slot: Option<u64>,
+        committee: Option<u64>,
+    ) -> Result<(Fork, Vec<Attestation>), Refusal> {
+        let s = self.node.spec_at(self.node.store.current_slot());
+        let votes = &self.desk.pools.attestations;
+        Ok((s.fork, votes.list(&s, slot, committee)))
     }
 
     fn pooled_attester_slashings(&self) -> Result<Vec<AttesterSlashing>, Refusal> {

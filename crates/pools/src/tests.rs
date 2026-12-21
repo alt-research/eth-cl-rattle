@@ -186,6 +186,13 @@ fn votes_of_all_committees_go_together() {
     assert_eq!(text(&aggregate.committee_bits)[..4], *"0100");
     assert!(pool.aggregate(&step, &root, 2).is_none());
     assert!(pool.aggregate(&step, &[7; 32], 1).is_none());
+    // Someone who wants to see them all gets one for each committee.
+    assert!(pool.list(&s, Some(9), Some(1)) == [aggregate.clone()]);
+    let all = pool.list(&s, None, None);
+    assert!(all.len() == 2 && all.contains(&aggregate));
+    assert_eq!(pool.list(&s, None, Some(0)).len(), 1);
+    assert!(pool.list(&s, Some(8), None).is_empty());
+    assert!(pool.list(&s, None, Some(2)).is_empty());
     // What it makes can be added too, but says nothing new to a pool that has it all.
     let mut other = Attestations::new();
     assert_eq!(other.add(&mut step, &aggregate), Ok(true));

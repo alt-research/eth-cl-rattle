@@ -7,7 +7,7 @@ use transition::constants::FLAG_WEIGHTS;
 use transition::math::{divide, remainder};
 use transition::{Invalid, Outcome, Step, ensure};
 use types::network::SingleAttestation;
-use types::{Attestation, AttestationData, Bits, Fork, Root, Ssz, shape};
+use types::{Attestation, AttestationData, Bits, Fork, Root, Spec, Ssz, shape};
 
 /// How many different votes are kept for a slot. Honest validators have few
 /// reasons to disagree, so this is far more than what is needed.
@@ -86,6 +86,17 @@ fn decompress(signature: &types::Signature) -> Outcome<Signature> {
         Some(signature) => Ok(signature),
         None => Err(Invalid("a signature is no valid point")),
     }
+}
+
+/// Most votes of a committee as one attestation.
+fn together(s: &Spec, data: &AttestationData, index: u64, group: &Votes) -> Option<Attestation> {
+    let choice = group.most()?;
+    let mut attestation = Attestation::zero(s);
+    attestation.committee_bits.set(index as usize, true);
+    attestation.data = *data;
+    attestation.signature = choice.signature();
+    attestation.aggregation_bits = choice.bits;
+    Some(attestation)
 }
 
 /// The flags that new votes for this data earn in a block for the state's slot, as
@@ -398,16 +409,29 @@ impl Attestations {
         let entry = self.entries.get(data_root)?;
         for (known, group) in &entry.committees {
             if *known == index {
-                let choice = group.most()?;
-                let mut attestation = Attestation::zero(&step.s);
-                attestation.committee_bits.set(index as usize, true);
-                attestation.data = entry.data;
-                attestation.signature = choice.signature();
-                attestation.aggregation_bits = choice.bits;
-                return Some(attestation);
+                return together(&step.s, &entry.data, index, group);
             }
         }
         None
+    }
+
+    /// The same for all committees and all data, or only for those of a slot or with one
+    /// index. For whoever wants to look at the votes.
+    pub fn list(&self, s: &Spec, slot: Option<u64>, committee: Option<u64>) -> Vec<Attestation> {
+        let mut found = Vec::new();
+        for (_, entry) in self.entries.entries() {
+            if slot.is_some_and(|slot| slot != entry.data.slot) {
+                continue;
+            }
+            for (index, group) in &entry.committees {
+                if committee.is_none_or(|committee| committee == *index)
+                    && let Some(attestation) = together(s, &entry.data, *index, group)
+                {
+                    found.push(attestation);
+                }
+            }
+        }
+        found
     }
 
     /// The attestations that give a block for the state's slot the most. The
