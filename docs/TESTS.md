@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# adbbc6aa5e14d02b8c866fddddf2fa5f1e1d29d85949c795d9b5b537ea00ee8d
+# 032ec665c2c4ab00096c2c735ee89915ab91656dad4507890eb385f30a9bdaad
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# 93cad4675d5e7f7834c0aa94ae55dda9265cfedf9b81962c5106ccb159943586
-# 370538d2b442e76464fca8f5461295923b7d67b11db50cb0ca9542cfa15a8626
+# e9a1a4e02bd3f3b127fba814c04aca1c4b921560874998307b2ac6a8072199df
+# 4180d90257aa33cb0ec6ce889405986108dfcb70f910da3c26be6f8c229912cd
 # 3f16e3259d06a6ef5b46a7f3ef5a85fdd81df7b4526db7e86d9ce1a2e9c9219c
 ```
 
@@ -541,9 +541,10 @@ in blocks:
   in that time. The fourth was due as the node came back, and nobody had told it yet who gets the
   fees. Our validator client now says that before it asks for a block.
 - **Without an execution client** for 30 seconds, the node answered nothing at all, as its one
-  thread waited. Other clients go on answering.
+  thread waited.
 - **Slashings:** a [script](../tools/check_validators.py) that listened to the nodes heard nothing
-  slashable. No validator was slashed, and the chain stayed final.
+  slashable. No validator was slashed, and the chain went on
+  becoming final.
 
 The machine was shared. Not tried: a public network, the mainnet preset with validators on this
 node, and more than 32 validators for each node.
