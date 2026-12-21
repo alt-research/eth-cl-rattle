@@ -1,0 +1,13 @@
+participants:
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lighthouse
+    cl_image: sigp/lighthouse:v8.4.0-rc.2
+    supernode: true
+    count: 2
+network_params:
+  preset: mainnet
+  fulu_fork_epoch: 0
+  gloas_fork_epoch: 1
+  genesis_delay: 40
+additional_services: []

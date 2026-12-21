@@ -1,0 +1,29 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod aes;
+mod derive;
+mod duties;
+mod hmac;
+mod keystore;
+mod nfkd_tables;
+mod password;
+mod path;
+mod scrypt;
+
+pub use aes::aes128_ctr;
+pub use derive::{Secret, child_key, key_at, master_key};
+pub use duties::{
+    AttesterDuty, ProposerDuty, PtcDuty, SyncDuty, attester_duties, dependent_root,
+    proposer_dependent_root, proposer_duties, ptc_dependent_root, ptc_duties, sync_duties,
+    upcoming_proposals,
+};
+pub use hmac::{Hmac, hkdf_expand, hkdf_extract, hmac_sha256, pbkdf2};
+pub use keystore::{BadKeystore, Derivation, Keystore, Random, USUAL_COST, USUAL_ROUNDS};
+pub use password::normalize;
+pub use path::Path;
+pub use scrypt::{Cost, scrypt};

@@ -1,0 +1,19 @@
+[package]
+name = "keystore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bls = { path = "../bls" }
+hashes = { path = "../hashes" }
+json = { path = "../json" }
+transition = { path = "../transition" }
+types = { path = "../types" }
+
+[dev-dependencies]
+config = { path = "../config" }

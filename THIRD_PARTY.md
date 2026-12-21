@@ -10,6 +10,7 @@ into them.
 | The rules of cells and KZG proofs, in `crates/kzg` | The same, and the [cryptography specs](https://github.com/ethereum/cryptography-specs) | CC0 |
 | The trusted setup, `crates/kzg/trusted_setup_4096.json`, unchanged | The [KZG ceremony](https://github.com/ethereum/kzg-ceremony), as in the consensus specs | CC0 |
 | The map to the curve's second group and its isogeny, in `crates/bls` | [RFC 9380](https://www.rfc-editor.org/rfc/rfc9380), sections 8.8 and E.3 | The [IETF Trust's terms](https://trustee.ietf.org/license-info/) |
+| How characters decompose, `crates/keystore/src/nfkd_tables.rs` | The [Unicode Character Database](https://www.unicode.org/Public/17.0.0/ucd/), version 17.0.0 | [Unicode License v3](crates/keystore/LICENSE-UNICODE) |
 
 `crates/bls/tools/constants.py` derives the other constants of the curve from its
 parameter, and checks them.
