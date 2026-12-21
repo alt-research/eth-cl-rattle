@@ -7,7 +7,9 @@ use crate::desk::{Desk, LetterKind};
 use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
-use beacon_api::{Handed, Identity, MetaData, Refusal, SignedContents, SignedEnvelope, Validating};
+use beacon_api::{
+    Connection, Handed, Identity, MetaData, Refusal, SignedContents, SignedEnvelope, Validating,
+};
 use bls::SecretKey;
 use follow::Genesis;
 use gossip::{Seen, Topic};
@@ -28,6 +30,10 @@ use types::{
     Fork, Memo, NewPayloadRequest, Root, Signature, SignedBeaconBlock,
     SignedExecutionPayloadEnvelope, Spec, Ssz, Validator, WithdrawalRequest, encode,
 };
+use validator_core::answers::{BlockDuty, read_payload_duties, read_payload_vote};
+use validator_core::bodies;
+use validator_core::checks::{Contents, check_block};
+use validator_core::signing::Harmless;
 
 const SLOT_MS: u64 = 2000;
 const HEADER_HASH: Root = [0xee; 32];
@@ -267,6 +273,46 @@ impl Chain<'_> {
         key(index).sign(&message).to_bytes()
     }
 
+    /// Asks over the Beacon API, as a program with the keys would.
+    fn ask(&mut self, request: &[u8]) -> http::Response {
+        let mut connection = Connection::new();
+        connection.receive(request);
+        self.api(|api| connection.serve(api));
+        let mut response = http::Response::new(1 << 24);
+        let mut is_done = false;
+        while !is_done {
+            let bytes = connection.to_send().to_vec();
+            assert!(!bytes.is_empty());
+            is_done = response.take(&bytes).unwrap();
+            connection.sent(bytes.len());
+        }
+        if response.status != 200 {
+            println!("{}", String::from_utf8_lossy(&response.body));
+        }
+        response
+    }
+
+    fn post(&mut self, path: &str, format: &str, blobs: &str, body: &[u8]) -> http::Response {
+        let address = http::Address::parse("http://127.0.0.1", 5052).unwrap();
+        let fields = [
+            ("Content-Type", format),
+            ("Accept", "application/octet-stream, application/json;q=0.5"),
+            ("Eth-Consensus-Version", "gloas"),
+            ("Eth-Blob-Data-Included", blobs),
+        ];
+        self.ask(&http::post_to(&address, path, &fields, body))
+    }
+
+    /// Adds the block that was just published.
+    fn add_own(&mut self) {
+        for own in std::mem::take(&mut self.desk.blocks) {
+            assert!(own.columns.is_empty());
+            assert_eq!(self.node.try_to_add(&own.block.signed), Ok(true));
+            self.node.save(own.block, own.columns).unwrap();
+        }
+        self.node.settle().unwrap();
+    }
+
     /// Has a block made, signed and published, and adds it. Gives the payload to sign.
     fn propose(&mut self, slot: u64) -> (Root, SignedBeaconBlock, ExecutionPayloadEnvelope) {
         let epoch = slot / 8;
@@ -300,12 +346,7 @@ impl Chain<'_> {
                 ..
             }
         ));
-        for own in std::mem::take(&mut self.desk.blocks) {
-            assert!(own.columns.is_empty());
-            assert_eq!(self.node.try_to_add(&own.block.signed), Ok(true));
-            self.node.save(own.block, own.columns).unwrap();
-        }
-        self.node.settle().unwrap();
+        self.add_own();
         assert_eq!(self.node.head, root);
         // The same as without asking for it apart.
         let envelope = self.api(|api| api.new_envelope(slot, &root)).unwrap();
@@ -569,10 +610,75 @@ fn validators_go_into_gloas() {
     assert_eq!((bid.gas_limit, bid.fee_recipient), (36_000_000, [8; 20]));
     assert!(body.parent_execution_requests.withdrawals.is_empty());
 
+    // The last slot, all in the bytes that our own validator client sends and reads.
+    let slot = FIRST + 4;
+    chain.wait_for(slot);
+    let (json, ssz) = ("application/json", "application/octet-stream");
+    let keys = validator_core::signing::Chain {
+        spec: spec.clone(),
+        genesis_validators_root: chain.node.store.genesis_validators_root,
+    };
+    let sign = |index: u64, message: &Harmless| key(index).sign(message.signing_root()).to_bytes();
+    let randao = sign(0, &keys.randao(slot));
+    let path = bodies::new_late_block(slot, &randao, &[3; 32]);
+    let answer = chain.post(&path, json, "false", bodies::NO_BUILDERS);
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.field("Eth-Execution-Payload-Included"), Some("true"));
+    let s = keys.spec_at(slot);
+    let contents = Contents::read(&s, &answer.body).unwrap();
+    let duty = BlockDuty {
+        pubkey: key(0).public_key().to_bytes(),
+        validator_index: 0,
+        slot,
+    };
+    let checked = check_block(&s, &contents, &duty, &randao, &[7; 20]);
+    assert_eq!(checked, Ok(()));
+    let promise = keys.block(&duty.pubkey, &contents.block);
+    let signature = key(0).sign(&promise.signing_root).to_bytes();
+    let envelope = contents.envelope.as_ref().unwrap();
+    let signed_payload = contents.signed_payload(&sign(0, &keys.payload(envelope)));
+    // The node can't use a payload before its block, so the client has to send it again.
+    let answer = chain.post(bodies::PAYLOADS, ssz, "true", &signed_payload);
+    assert_eq!(answer.status, 500);
+    let answer = chain.post(bodies::BLOCKS, ssz, "false", &contents.signed(&signature));
+    assert_eq!(answer.status, 200);
+    chain.add_own();
+    let answer = chain.post(bodies::PAYLOADS, ssz, "true", &signed_payload);
+    assert_eq!(answer.status, 200);
+    assert_eq!(chain.letters(LetterKind::Payload).len(), 1);
+
+    let everyone: Vec<u64> = (0..64).collect();
+    let body = bodies::indices(&everyone);
+    let answer = chain.post(&bodies::payload_duties(1), json, "false", &body);
+    let (_, duties) = read_payload_duties(&answer.body).unwrap();
+    let address = http::Address::parse("http://127.0.0.1", 5052).unwrap();
+    let answer = chain.ask(&http::get(&address, &bodies::payload_vote_data(slot), json));
+    let data = read_payload_vote(&answer.body).unwrap();
+    assert!(data.payload_present && data.blob_data_available && data.slot == slot);
+    let mut messages = Vec::new();
+    for duty in duties.iter().filter(|duty| duty.slot == slot) {
+        messages.push(PayloadAttestationMessage {
+            validator_index: duty.validator_index,
+            data,
+            signature: sign(duty.validator_index, &keys.payload_vote(&data)),
+        });
+    }
+    let count = messages.len();
+    assert!(count > 1);
+    let body = bodies::payload_votes(&s, messages);
+    let answer = chain.post(bodies::PAYLOAD_VOTES, json, "false", &body);
+    assert_eq!(
+        answer.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    assert_eq!(chain.letters(LetterKind::PayloadVote).len(), count);
+
     // It gave the execution client the orders that the Engine API has for this fork.
     let asked = std::mem::take(&mut building.lock().unwrap().asked);
     let count = |name: &str| asked.iter().filter(|asked| *asked == name).count();
-    assert_eq!(count("engine_getPayloadV6"), 3);
+    assert_eq!(count("engine_getPayloadV6"), 4);
     assert_eq!(count("engine_newPayloadV5"), 1);
     std::fs::remove_dir_all(&folder).unwrap();
 }

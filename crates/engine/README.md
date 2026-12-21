@@ -1,7 +1,6 @@
 # engine
 
-The consensus layer's side of the Engine API, up to Gloas for payloads that others built and
-up to Fulu for building them. It writes the calls and reads the answers, and the program that
+The consensus layer's side of the Engine API, up to Gloas. It writes the calls and reads the answers, and the program that
 uses it sends them. The code is written anew from the
 [Engine API's specs](https://github.com/ethereum/execution-apis/tree/main/src/engine).
 
@@ -9,8 +8,9 @@ uses it sends them. The code is written anew from the
 |---|---|---|
 | `engine_newPayload` | `new_payload`, `read_payload_status` | 1 to 5, Bellatrix to Heze |
 | `engine_forkchoiceUpdated` | `forkchoice_updated`, `read_forkchoice_status` | 1 to 4 |
-| The same with payload attributes | `forkchoice_updated_with`, `read_forkchoice_answer` | 1 to 3, up to Fulu |
-| `engine_getPayload` | `get_payload`, `read_built_payload` | 1 to 5, up to Fulu |
+| The same with payload attributes | `forkchoice_updated_with`, `read_forkchoice_answer` | 1 to 4 |
+| The same with the columns that the node keeps, which version 4 can have | `forkchoice_call` | 4 |
+| `engine_getPayload` | `get_payload`, `read_built_payload` | 1 to 6 |
 | `engine_exchangeCapabilities` | `exchange_capabilities` | |
 | The token that each call needs | `token` | |
 

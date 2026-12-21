@@ -13,6 +13,7 @@ clients, as [listed below](#what-was-learned-from-whom).
 | | Withdrawal addresses, by validator | 16,384 | When the final state has the address |
 | | Proposer slashings, by validator | 1,024 | When the final state can't slash the validator any more |
 | | Attester slashings | 64 | When it can slash nobody in them any more |
+| `payloads` | What the payload committees say, by slot and block, from Gloas on | 64 different data for a slot | After 2 slots |
 | `contents` | All of them together, and what they give for a block | | |
 
 A full pool takes nothing new until there is room again. Only an aggregate can push out
@@ -59,8 +60,9 @@ have a wrong signature after all.
 - Signatures that cancel out, so that their sum is infinity, are left out: other clients
   refuse such a sum.
 
-This also works on states from Gloas on, but for the votes about payloads (EIP-7732), which
-aren't kept yet.
+From Gloas on, a block also has what the payload committee of the slot before said about its parent
+(EIP-7732). These messages are all worth the same, so those with the most signatures come first.
+`choose` then needs a state to which the parent's payload was applied, if the block builds on that.
 
 ## What is proved
 
@@ -76,7 +78,7 @@ It fails unless every proof checks.
 
 ## What is tested
 
-`cargo test --release -p pools` has 10 tests: joining and limits, votes for the wrong
+`cargo test --release -p pools` has 11 tests: joining and limits, votes for the wrong
 target, head, fork or branch, all forks from Phase 0 to Electra, the order of choice, and that
 what is chosen is accepted by the state transition and then worth nothing any more.
 [`produce`](../produce/README.md#what-is-tested) tests whole chains.

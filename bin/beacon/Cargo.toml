@@ -43,3 +43,4 @@ yaml = { path = "../../crates/yaml" }
 
 [dev-dependencies]
 bls = { path = "../../crates/bls" }
+validator_core = { path = "../../crates/validator_core" }

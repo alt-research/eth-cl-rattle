@@ -37,6 +37,7 @@ dependencies = [
  "table",
  "transition",
  "types",
+ "validator_core",
  "yaml",
 ]
 

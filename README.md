@@ -189,8 +189,8 @@ the function branches on the fork, so each rule is in one place.
 | 🟡 | Engine API | Payloads up to Fulu, and the head, safe and final blocks go to an execution client. Gloas's payloads come in envelopes, which `beacon` doesn't read yet. |
 | 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, and what validators need up to Fulu. The validator clients of Lighthouse and Teku work with it, too. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. |
-| 🟡 | Making blocks | `beacon node` makes blocks for validators, with votes and operations from its pools, payloads from its execution client, and the columns that go with a block. Only up to Fulu, and blobs only from Fulu on. |
-| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks for Electra and Fulu, through the Beacon API of `beacon node` or of other clients |
+| 🟡 | Making blocks | `beacon node` makes blocks for validators, with votes and operations from its pools, payloads from its execution client, and the columns that go with a block. Blobs only from Fulu on. From Gloas on, only tested with made-up execution clients, and without the bids of builders. |
+| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks from Electra to Gloas, through the Beacon API of `beacon node` or of other clients. For Gloas, that is only tested with a made-up node yet. |
 
 So it can follow a small network by itself up to Fulu, with validators of its own. It was run on blocks of the test
 networks Hoodi and Sepolia, but not yet on mainnet's own.
@@ -213,7 +213,7 @@ before:
   public network.
 - [ ] **Serving validators.** Left to do: keeping more columns for more validators, as the specs
   want, building on the parent of a block that came late, and builders.
-- [ ] **Validator client.** Left to do: Gloas, builders, remote signers and HTTPS.
+- [ ] **Validator client.** Left to do: Gloas in a real network, builders, remote signers and HTTPS.
 - [ ] **Mainnet.** Run all of it on mainnet's own blocks.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) says how to help.
