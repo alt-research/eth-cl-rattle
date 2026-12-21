@@ -2,6 +2,7 @@
 
 use crate::answers::answer;
 use crate::events::{Event, Topics};
+use crate::exploring::Exploring;
 use crate::node::Node;
 use crate::request::{Head, Request, find_head, parse_head};
 use crate::response::Response;
@@ -61,7 +62,7 @@ impl Connection {
     }
 
     /// Answers the next request, if all of it is there and the one before is done.
-    pub fn serve<N: Node + Validating>(&mut self, node: &mut N) {
+    pub fn serve<N: Node + Validating + Exploring>(&mut self, node: &mut N) {
         if !self.wants_input() || self.topics.is_some() {
             return;
         }

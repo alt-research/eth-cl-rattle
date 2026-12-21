@@ -7,7 +7,7 @@ use crate::queue::Queue;
 use beacon_api::{
     BlockPlace, Event, Genesis, HeadChange, Id, Identity, Peer, Reorg, StatePlace, Stored, Syncing,
 };
-use fork_choice::Entry;
+use fork_choice::{Entry, Verdict};
 use gossip::Seen;
 use json::Json;
 use kzg::Setup;
@@ -44,7 +44,7 @@ impl Api<'_, '_> {
     }
 
     /// The last slot of what is final.
-    fn final_slot(&self) -> u64 {
+    pub fn final_slot(&self) -> u64 {
         let per_epoch = self.node.settings.spec.slots_per_epoch;
         self.node.store.finalized.epoch.saturating_mul(per_epoch)
     }
@@ -295,9 +295,15 @@ impl beacon_api::Node for Api<'_, '_> {
         Some(Stored::Encoded(self.node.database.block(root).ok()??))
     }
 
-    /// There are none before Gloas, where this node stops.
-    fn envelope(&self, _root: &Root) -> Option<(Stored<'_, SignedExecutionPayloadEnvelope>, bool)> {
-        None
+    fn envelope(&self, root: &Root) -> Option<(Stored<'_, SignedExecutionPayloadEnvelope>, bool)> {
+        let ssz = self.node.database.envelope(root).ok()??;
+        let store = &self.node.store;
+        // What the fork choice has forgotten is final.
+        let verdict = store
+            .find(root)
+            .and_then(|place| store.payload_verdict(place));
+        let is_optimistic = matches!(verdict, Some(Verdict::Unknown));
+        Some((Stored::Encoded(ssz), is_optimistic))
     }
 
     /// Only states that aren't final. That of an empty slot is found by its slot, not by its
@@ -331,6 +337,14 @@ impl beacon_api::Node for Api<'_, '_> {
             let entry = store.entries.get(store.find(&block)?)?;
             return Some(Stored::Value(entry.state()));
         }
+        let (s, state) = self.state_of_empty_slot(place)?;
+        Some(Stored::Encoded(encode(&s, &state)))
+    }
+}
+
+impl Api<'_, '_> {
+    /// The state at a slot that had no block.
+    fn state_of_empty_slot(&self, place: &StatePlace) -> Option<(Spec, BeaconState)> {
         // A justified block may be outside of the head's chain.
         let mut blocks = Vec::new();
         for is_final in [true, false] {
@@ -348,10 +362,29 @@ impl beacon_api::Node for Api<'_, '_> {
             if let Some((s, state)) = self.advanced(block, place.slot)
                 && state.root(&s) == place.root
             {
-                return Some(Stored::Encoded(encode(&s, &state)));
+                return Some((s, state));
             }
         }
         None
+    }
+
+    /// Looks at any state that this node has, with the rules of its fork.
+    pub fn at_state<T>(
+        &mut self,
+        place: &StatePlace,
+        look: impl FnOnce(&mut Step) -> T,
+    ) -> Option<T> {
+        if let Some(block) = self.node.block_of_state(&place.root) {
+            let store = &mut self.node.store;
+            let place = store.find(&block)?;
+            return store.at_block(place, look).ok();
+        }
+        let (s, mut state) = self.state_of_empty_slot(place)?;
+        Some(look(&mut Step::new(
+            &s,
+            &mut state,
+            &mut self.node.store.shared,
+        )))
     }
 }
 

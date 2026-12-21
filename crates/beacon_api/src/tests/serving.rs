@@ -29,7 +29,7 @@ pub struct Serving {
 }
 
 impl Small {
-    fn hears(&mut self, asked: String) -> Result<(), Refusal> {
+    pub fn hears(&mut self, asked: String) -> Result<(), Refusal> {
         self.serving.asked.push(asked);
         match &self.serving.refusal {
             Some(refusal) if self.serving.only.is_empty() => Err(refusal.clone()),
@@ -198,7 +198,7 @@ fn data() -> AttestationData {
     }
 }
 
-fn attestation(s: &Spec) -> Attestation {
+pub fn attestation(s: &Spec) -> Attestation {
     Attestation {
         aggregation_bits: bits(s, 13),
         data: data(),
@@ -253,7 +253,7 @@ fn contribution(s: &Spec) -> SignedContributionAndProof {
     }
 }
 
-fn exit() -> SignedVoluntaryExit {
+pub fn exit() -> SignedVoluntaryExit {
     SignedVoluntaryExit {
         message: types::VoluntaryExit {
             epoch: 1,
@@ -264,7 +264,7 @@ fn exit() -> SignedVoluntaryExit {
 }
 
 /// A block with something in each of its lists, as far as its fork has them.
-fn signed_block(s: &Spec) -> SignedBeaconBlock {
+pub fn signed_block(s: &Spec) -> SignedBeaconBlock {
     let mut signed = SignedBeaconBlock::zero(s);
     signed.signature = [0xb; 96];
     let block = &mut signed.message;
@@ -357,7 +357,7 @@ fn contents_as_json(s: &Spec, contents: &SignedContents) -> Vec<u8> {
 }
 
 /// A request with a body. `fields` are more lines for the head.
-fn posted(path: &str, fields: &str, body: &[u8]) -> Vec<u8> {
+pub fn posted(path: &str, fields: &str, body: &[u8]) -> Vec<u8> {
     let length = body.len();
     let head =
         format!("POST {path} HTTP/1.1\r\nHost: a\r\n{fields}Content-Length: {length}\r\n\r\n");
@@ -366,42 +366,42 @@ fn posted(path: &str, fields: &str, body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn post_as(node: &mut Small, path: &str, fields: &str, body: &[u8]) -> (u16, String) {
+pub fn post_as(node: &mut Small, path: &str, fields: &str, body: &[u8]) -> (u16, String) {
     let (status, _, body) = split(&exchange(node, &posted(path, fields, body)).0);
     (status, String::from_utf8(body).unwrap())
 }
 
-fn post(node: &mut Small, path: &str, body: &str) -> (u16, String) {
+pub fn post(node: &mut Small, path: &str, body: &str) -> (u16, String) {
     let fields = "Content-Type: application/json; charset=utf-8\r\n";
     post_as(node, path, fields, body.as_bytes())
 }
 
 /// With the header that names the fork.
-fn post_versioned(node: &mut Small, path: &str, form: &str, body: &[u8]) -> (u16, String) {
+pub fn post_versioned(node: &mut Small, path: &str, form: &str, body: &[u8]) -> (u16, String) {
     let fork = node.spec.fork.name();
     let fields = format!("Content-Type: {form}\r\nEth-Consensus-Version: {fork}\r\n");
     post_as(node, path, &fields, body)
 }
 
-fn error(status: u16, message: &str) -> (u16, String) {
+pub fn error(status: u16, message: &str) -> (u16, String) {
     let body = format!(r#"{{"code":{status},"message":"{message}"}}"#);
     (status, body)
 }
 
-fn empty(status: u16) -> (u16, String) {
+pub fn empty(status: u16) -> (u16, String) {
     (status, String::new())
 }
 
 /// Stands for a list without a limit.
 #[derive(Clone, Copy, PartialEq)]
-struct Any;
+pub struct Any;
 
-fn list<T: ToJson>(s: &Spec, items: Vec<T>) -> String {
+pub fn list<T: ToJson>(s: &Spec, items: Vec<T>) -> String {
     String::from_utf8(to_json(s, &Seq::<_, Any>::new(items))).unwrap()
 }
 
 /// Reads what was written, and compares both the value and the text.
-fn round_trip<T: ToJson + FromJson + Ssz>(s: &Spec, value: &T) {
+pub fn round_trip<T: ToJson + FromJson + Ssz>(s: &Spec, value: &T) {
     let text = to_json(s, value);
     let back = T::from_json(s, &json::parse(&text).unwrap()).unwrap();
     assert!(to_json(s, &back) == text);
@@ -1076,7 +1076,7 @@ fn roots_and_forks() {
 }
 
 /// A state in epoch 1 with one validator of each kind, and many more.
-fn crowded() -> Small {
+pub fn crowded() -> Small {
     let mut node = small(Fork::Fulu);
     let far = FAR_FUTURE;
     // Eligible, active, out and withdrawable, slashed, and with a balance.

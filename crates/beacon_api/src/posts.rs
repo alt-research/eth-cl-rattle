@@ -4,6 +4,8 @@ use crate::accept::choose;
 use crate::answers::{spec_at, validators};
 use crate::contents::{contents_from_json, contents_from_ssz, slot_in_json, slot_in_ssz};
 use crate::duties::{self, Answered, bad, either, epoch, put_list, reason, refused};
+use crate::explorer;
+use crate::exploring::Exploring;
 use crate::node::Node;
 use crate::reading::{FromJson, Misread, fixed, number};
 use crate::registry::Wanted;
@@ -45,6 +47,7 @@ pub(crate) fn is_post(parts: &[&str]) -> bool {
                     | "prepare_beacon_proposer"
             ]
     ) || takes_ssz(parts)
+        || explorer::is_post(parts)
 }
 
 /// Whether the body may be SSZ, too.
@@ -69,7 +72,7 @@ fn has_data(parts: &[&str]) -> bool {
 
 /// The form of the body. Web pages can send some types without asking first, and none, so
 /// one that isn't named doesn't count as JSON.
-fn form(request: &Request, takes_ssz: bool) -> Option<Kind> {
+pub(crate) fn form(request: &Request, takes_ssz: bool) -> Option<Kind> {
     let named = request.content_type.as_deref()?;
     let name = match named.split_once(';') {
         Some((name, _)) => name.trim(),
@@ -85,14 +88,17 @@ fn form(request: &Request, takes_ssz: bool) -> Option<Kind> {
 }
 
 /// Answers a request with a body, at one of the endpoints of `is_post`.
-pub(crate) fn post<N: Node + Validating>(
+pub(crate) fn post<N: Node + Validating + Exploring>(
     node: &mut N,
     parts: &[&str],
     target: &Target,
     request: &Request,
 ) -> Response {
+    if explorer::is_post(parts) {
+        return either(explorer::post(node, parts, request));
+    }
     let Some(form) = form(request, takes_ssz(parts)) else {
-        return Response::error(415, "Cannot read the supplied content type.");
+        return unsupported();
     };
     if has_data(parts) && choose(request.accept.as_deref(), &[Kind::Json]).is_none() {
         return Response::error(406, "Accepted media type not supported");
@@ -112,11 +118,15 @@ pub(crate) fn post<N: Node + Validating>(
     })
 }
 
-fn no_json(error: json::JsonError) -> Response {
+pub(crate) fn unsupported() -> Response {
+    Response::error(415, "Cannot read the supplied content type.")
+}
+
+pub(crate) fn no_json(error: json::JsonError) -> Response {
     bad(&format!("the body is no JSON at byte {}", error.0))
 }
 
-fn misread(Misread(place): Misread) -> Response {
+pub(crate) fn misread(Misread(place): Misread) -> Response {
     bad(&format!("the body{place} can't be read"))
 }
 
@@ -138,11 +148,15 @@ fn post_json<N: Node + Validating>(node: &mut N, parts: &[&str], body: &Json) ->
         }
         ["eth", "v1", "beacon", "pool", "sync_committees"] => {
             let s = node.spec().clone();
-            hand_in(node, read_list(&s, body)?, Handed::SyncMessage)
+            hand_in(node, read_list(&s, body)?, |node, message| {
+                node.take(Handed::SyncMessage(message))
+            })
         }
         ["eth", "v1", "validator", "contribution_and_proofs"] => {
             let s = node.spec().clone();
-            hand_in(node, read_list(&s, body)?, Handed::Contribution)
+            hand_in(node, read_list(&s, body)?, |node, signed| {
+                node.take(Handed::Contribution(signed))
+            })
         }
         ["eth", "v1", "beacon", "pool", "voluntary_exits"] => {
             let exit = FromJson::from_json(node.spec(), body).map_err(misread)?;
@@ -164,7 +178,7 @@ fn post_json<N: Node + Validating>(node: &mut N, parts: &[&str], body: &Json) ->
     }
 }
 
-fn done(result: Result<(), Refusal>) -> Answered {
+pub(crate) fn done(result: Result<(), Refusal>) -> Answered {
     match result {
         Ok(()) => Ok(Response::empty(200)),
         Err(refusal) => Err(refused(refusal)),
@@ -248,7 +262,7 @@ fn liveness<N: Validating>(node: &mut N, epoch: u64, indices: &[u64]) -> Answere
 /// others from being used.
 type Items<T> = Vec<Result<T, String>>;
 
-fn read_list<T: FromJson>(s: &Spec, body: &Json) -> Result<Items<T>, Response> {
+pub(crate) fn read_list<T: FromJson>(s: &Spec, body: &Json) -> Result<Items<T>, Response> {
     let items = list(body)?;
     let mut found = Vec::with_capacity(items.len());
     for item in items {
@@ -289,7 +303,7 @@ fn read_versioned<T: FromJson + Ssz>(
 }
 
 /// The fork that a request names in a header, which some endpoints ask for.
-fn version(request: &Request) -> Result<Fork, Response> {
+pub(crate) fn version(request: &Request) -> Result<Fork, Response> {
     let Some(name) = &request.version else {
         return Err(bad("the header Eth-Consensus-Version is missing"));
     };
@@ -303,27 +317,31 @@ fn votes<N: Node + Validating>(node: &mut N, request: &Request, form: Kind) -> A
         return Err(bad("votes are only taken as they are since Electra"));
     }
     let s = node.spec().at(fork);
-    hand_in(node, read_versioned(&s, request, form)?, Handed::Vote)
+    hand_in(node, read_versioned(&s, request, form)?, |node, vote| {
+        node.take(Handed::Vote(vote))
+    })
 }
 
 fn aggregates<N: Node + Validating>(node: &mut N, request: &Request, form: Kind) -> Answered {
     let s = node.spec().at(version(request)?);
-    hand_in(node, read_versioned(&s, request, form)?, Handed::Aggregate)
+    hand_in(node, read_versioned(&s, request, form)?, |node, signed| {
+        node.take(Handed::Aggregate(signed))
+    })
 }
 
 /// Hands in one item after the other, and names those that fail. If the node can't take
 /// any at the moment, the rest isn't tried.
-fn hand_in<N: Validating, T>(
+pub(crate) fn hand_in<N, T>(
     node: &mut N,
     items: Items<T>,
-    wrap: impl Fn(T) -> Handed,
+    take: impl Fn(&mut N, T) -> Result<(), Refusal>,
 ) -> Answered {
     let mut failures = Vec::new();
     let mut code = 400;
     let mut at = 0u64;
     for item in items {
         let failure = match item {
-            Ok(item) => match node.take(wrap(item)) {
+            Ok(item) => match take(node, item) {
                 Ok(()) => None,
                 Err(Refusal::Missing) => return Err(refused(Refusal::Missing)),
                 Err(Refusal::Behind) => return Err(refused(Refusal::Behind)),

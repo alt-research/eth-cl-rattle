@@ -68,20 +68,48 @@ fn texts<'a>(value: &'a Json, name: &str) -> Result<Vec<&'a str>, String> {
     Ok(found)
 }
 
+/// Reads how a request names some validators or builders.
+pub(crate) fn read_who(ids: &[&str]) -> Result<Vec<Who>, String> {
+    let mut found = Vec::with_capacity(ids.len());
+    for id in ids {
+        match Who::read(id) {
+            Some(who) => found.push(who),
+            None => return Err(format!("Invalid validator ID: {}", short(id))),
+        }
+    }
+    Ok(found)
+}
+
+/// The same for a body that is a list of them, or missing.
+pub(crate) fn who_list(body: &Json) -> Result<Vec<Who>, String> {
+    let items = match body {
+        Json::Null => return Ok(Vec::new()),
+        Json::List(items) => items,
+        _ => return Err("the body is no list".to_string()),
+    };
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        match item.text() {
+            Some(text) => ids.push(text),
+            None => return Err("the body has something else than texts".to_string()),
+        }
+    }
+    read_who(&ids)
+}
+
 impl Wanted {
     pub fn new(ids: &[&str], statuses: &[&str]) -> Result<Wanted, String> {
+        Wanted::of(ids, statuses, &STATUSES)
+    }
+
+    /// `known` are the statuses that there are.
+    fn of(ids: &[&str], statuses: &[&str], known: &[&str]) -> Result<Wanted, String> {
         let mut wanted = Wanted {
-            who: Vec::with_capacity(ids.len()),
+            who: read_who(ids)?,
             statuses: Vec::new(),
         };
-        for id in ids {
-            match Who::read(id) {
-                Some(who) => wanted.who.push(who),
-                None => return Err(format!("Invalid validator ID: {}", short(id))),
-            }
-        }
         for status in statuses {
-            if !STATUSES.contains(status) {
+            if !known.contains(status) {
                 return Err(format!("Invalid validator status: {}", short(status)));
             }
             if !wanted.has_status(status) {
@@ -99,6 +127,15 @@ impl Wanted {
         Wanted::new(&texts(value, "ids")?, &texts(value, "statuses")?)
     }
 
+    /// The same for builders, where the body may be missing.
+    pub fn builders(value: &Json) -> Result<Wanted, String> {
+        if !matches!(value, Json::Object(_) | Json::Null) {
+            return Err("the body is no object".to_string());
+        }
+        let (ids, statuses) = (texts(value, "ids")?, texts(value, "statuses")?);
+        Wanted::of(&ids, &statuses, &["pending", "active", "exited"])
+    }
+
     fn has_status(&self, status: &str) -> bool {
         for wish in &self.statuses {
             if wish == status {
@@ -108,12 +145,42 @@ impl Wanted {
         false
     }
 
-    fn takes(&self, status: &str) -> bool {
+    pub fn takes(&self, status: &str) -> bool {
         let group = match status.split_once('_') {
             Some((group, _)) => group,
             None => status,
         };
         self.statuses.is_empty() || self.has_status(status) || self.has_status(group)
+    }
+}
+
+/// Those whom a request names, in order, to look someone up.
+pub(crate) struct Names {
+    indices: Vec<u64>,
+    keys: Vec<Pubkey>,
+    is_everyone: bool,
+}
+
+impl Names {
+    pub fn new(wanted: &Wanted) -> Names {
+        let mut names = Names {
+            indices: Vec::new(),
+            keys: Vec::new(),
+            is_everyone: wanted.who.is_empty(),
+        };
+        for who in &wanted.who {
+            match who {
+                Who::Index(index) => names.indices.push(*index),
+                Who::Key(key) => names.keys.push(*key),
+            }
+        }
+        names.indices.sort_unstable();
+        names.keys.sort_unstable();
+        names
+    }
+
+    pub fn has(&self, index: u64, key: &Pubkey) -> bool {
+        self.is_everyone || has_index(&self.indices, index) || has_key(&self.keys, key)
     }
 }
 
@@ -170,9 +237,27 @@ fn has_key(sorted: &[Pubkey], key: &Pubkey) -> bool {
     false
 }
 
+/// The same for indices.
+pub(crate) fn has_index(sorted: &[u64], index: u64) -> bool {
+    let mut rest = sorted;
+    for _ in 0..=64 {
+        let Some((low, high)) = rest.split_at_checked(rest.len() / 2) else {
+            return false;
+        };
+        let Some((middle, high)) = high.split_first() else {
+            return false;
+        };
+        if index == *middle {
+            return true;
+        }
+        rest = if index < *middle { low } else { high };
+    }
+    false
+}
+
 /// The places in the registry of the validators that a request names, in order and each
 /// once. Those that the state doesn't know are left out.
-fn places(state: &BeaconState, who: &[Who]) -> Vec<usize> {
+pub(crate) fn places(state: &BeaconState, who: &[Who]) -> Vec<usize> {
     let count = state.validators.len();
     let mut places = Vec::new();
     let mut keys = Vec::new();

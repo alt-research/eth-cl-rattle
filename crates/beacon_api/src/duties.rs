@@ -48,7 +48,7 @@ pub(crate) fn epoch(text: &str) -> Result<u64, Response> {
 }
 
 /// A number in the query, which may be missing.
-fn asked(target: &Target, name: &str) -> Result<Option<u64>, Response> {
+pub(crate) fn asked(target: &Target, name: &str) -> Result<Option<u64>, Response> {
     match target.value(name) {
         Some(text) => match number(text) {
             Some(value) => Ok(Some(value)),
@@ -56,6 +56,30 @@ fn asked(target: &Target, name: &str) -> Result<Option<u64>, Response> {
         },
         None => Ok(None),
     }
+}
+
+/// Some numbers in the query, or `None` if it has none.
+pub(crate) fn asked_numbers(target: &Target, name: &str) -> Result<Option<Vec<u64>>, Response> {
+    asked_list(target, name, number)
+}
+
+pub(crate) fn asked_roots(target: &Target, name: &str) -> Result<Option<Vec<Root>>, Response> {
+    asked_list(target, name, root)
+}
+
+fn asked_list<T>(
+    target: &Target,
+    name: &str,
+    read: impl Fn(&str) -> Option<T>,
+) -> Result<Option<Vec<T>>, Response> {
+    let mut found = Vec::new();
+    for text in target.values(name) {
+        match read(text) {
+            Some(value) => found.push(value),
+            None => return Err(bad(&format!("Invalid {name}: {text}"))),
+        }
+    }
+    Ok(if found.is_empty() { None } else { Some(found) })
 }
 
 fn missing(name: &str) -> Response {

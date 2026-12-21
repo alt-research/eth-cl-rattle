@@ -3,4 +3,5 @@
 
 mod desk;
 mod execution;
+mod explorer;
 mod network;

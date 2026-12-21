@@ -3,8 +3,10 @@
 use crate::accept::choose;
 use crate::duties::{self, either};
 use crate::events::Topics;
+use crate::explorer;
+use crate::exploring::Exploring;
 use crate::ids::{Id, number, root};
-use crate::node::{BlockPlace, Identity, Node, Peer, Stored};
+use crate::node::{BlockPlace, Identity, Node, Peer, StatePlace, Stored};
 use crate::posts::{is_post, post};
 use crate::registry::{Wanted, Who, put_one, put_validators};
 use crate::request::Request;
@@ -35,7 +37,7 @@ const JSON: &[Kind] = &[Kind::Json];
 const JSON_OR_SSZ: &[Kind] = &[Kind::Json, Kind::Ssz];
 
 /// Answers a request.
-pub(crate) fn answer<N: Node + Validating>(node: &mut N, request: &Request) -> Answer {
+pub(crate) fn answer<N: Node + Validating + Exploring>(node: &mut N, request: &Request) -> Answer {
     let Some(target) = Target::parse(&request.target) else {
         return Response::error(400, "the address can't be read").into();
     };
@@ -111,7 +113,7 @@ pub(crate) fn answer<N: Node + Validating>(node: &mut N, request: &Request) -> A
             let s = node.spec().clone();
             either(duties::new_block(node, &s, slot, &target, kind))
         }
-        _ => Response::error(404, "there is no such endpoint"),
+        _ => either(explorer::get(node, &parts, &target, kind)),
     }
     .into()
 }
@@ -141,7 +143,7 @@ fn is_path(parts: &[&str]) -> bool {
         ["eth", "v1", "beacon", "states", _, "validators", _] => true,
         ["eth", "v1" | "v2", "validator", "duties", "proposer", _] => true,
         ["eth", "v1", "validator", "sync_committee_contribution"] => true,
-        _ => has_ssz(parts),
+        _ => has_ssz(parts) || explorer::is_path(parts),
     }
 }
 
@@ -155,7 +157,7 @@ fn has_ssz(parts: &[&str]) -> bool {
             | ["eth", "v1", "validator", "attestation_data"]
             | ["eth", "v2", "validator", "aggregate_attestation"]
             | ["eth", "v3", "validator", "blocks", _]
-    )
+    ) || explorer::has_ssz(parts)
 }
 
 /// Only a status, for load balancers and for what starts networks.
@@ -198,7 +200,7 @@ fn events(request: &Request, target: &Target) -> Answer {
 }
 
 /// `{"data":` with what `put` adds, and `}`.
-fn data(put: impl FnOnce(&mut Vec<u8>)) -> Response {
+pub(crate) fn data(put: impl FnOnce(&mut Vec<u8>)) -> Response {
     let mut body = Vec::new();
     let mut object = Object::open(&mut body);
     object.name(&mut body, "data");
@@ -379,7 +381,7 @@ pub(crate) fn spec_at<N: Node>(node: &N, slot: u64) -> Spec {
 }
 
 /// Starts an answer about a block or a state.
-fn open_data(
+pub(crate) fn open_data(
     out: &mut Vec<u8>,
     version: Option<Fork>,
     is_optimistic: bool,
@@ -396,7 +398,7 @@ fn open_data(
 }
 
 /// What a request for a value gets.
-fn versioned<T: Ssz + ToJson>(
+pub(crate) fn versioned<T: Ssz + ToJson>(
     s: &Spec,
     stored: Stored<'_, T>,
     is_optimistic: bool,
@@ -605,16 +607,43 @@ fn of_state<N: Node>(
     id: &str,
     put: impl FnOnce(&Spec, &BeaconState, &mut Vec<u8>) -> Result<(), Response>,
 ) -> Response {
+    let place = match find_state(node, id) {
+        Ok(place) => place,
+        Err(response) => return response,
+    };
+    either(look_at(node, &place, |s, state| {
+        let mut body = Vec::new();
+        let object = open_data(&mut body, None, place.is_optimistic, place.is_finalized);
+        put(s, state, &mut body)?;
+        object.close(&mut body);
+        Ok(Response::json(body))
+    }))
+}
+
+/// Where the state is that a path names.
+pub(crate) fn find_state<N: Node>(node: &N, id: &str) -> Result<StatePlace, Response> {
     let Some(id) = Id::of_state(id) else {
-        return bad_state_id(id);
+        return Err(bad_state_id(id));
     };
-    let Some(place) = node.find_state(&id) else {
-        return no_state();
+    node.find_state(&id).ok_or_else(no_state)
+}
+
+/// Where the block is that a path names.
+pub(crate) fn find_block<N: Node>(node: &N, id: &str) -> Result<BlockPlace, Response> {
+    let Some(id) = Id::of_block(id) else {
+        return Err(bad_block_id(id));
     };
+    node.find_block(&id).ok_or_else(no_block)
+}
+
+/// Looks at a state, whichever way the node has it.
+pub(crate) fn look_at<N: Node, T>(
+    node: &N,
+    place: &StatePlace,
+    look: impl FnOnce(&Spec, &BeaconState) -> Result<T, Response>,
+) -> Result<T, Response> {
     let s = spec_at(node, place.slot);
-    let Some(stored) = node.state(&place) else {
-        return no_state();
-    };
+    let stored = node.state(place).ok_or_else(no_state)?;
     let read;
     let state = match &stored {
         Stored::Value(state) => *state,
@@ -623,16 +652,10 @@ fn of_state<N: Node>(
                 read = value;
                 &read
             }
-            Err(_) => return Response::error(500, "the stored data can't be read"),
+            Err(_) => return Err(Response::error(500, "the stored data can't be read")),
         },
     };
-    let mut body = Vec::new();
-    let object = open_data(&mut body, None, place.is_optimistic, place.is_finalized);
-    if let Err(response) = put(&s, state, &mut body) {
-        return response;
-    }
-    object.close(&mut body);
-    Response::json(body)
+    look(&s, state)
 }
 
 fn checkpoints<N: Node>(node: &N, id: &str) -> Response {

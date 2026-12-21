@@ -12,20 +12,29 @@ mod containers;
 mod contents;
 mod duties;
 mod events;
+mod explorer;
+mod exploring;
 mod ids;
 mod node;
+mod pools;
 mod posts;
 mod reading;
 mod registry;
 mod request;
 mod response;
+mod rewards;
 mod settings;
+mod state_parts;
 mod text;
 mod uri;
 mod validating;
 
 pub use connection::Connection;
 pub use events::{Event, HeadChange, Reorg, Topic, Topics};
+pub use exploring::{
+    AttestationReward, AttestationRewards, BlockRewards, Committee, Exploring, IdealReward, Leaf,
+    Operation,
+};
 pub use ids::Id;
 pub use node::{BlockPlace, Genesis, Identity, MetaData, Node, Peer, StatePlace, Stored, Syncing};
 pub use reading::{FromJson, Misread};
