@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 5c88af3904b994962cc3dc3fea95c5c1a25415ac7471838e09964d2909e19641
+# e60b0e17b155e9d755294496359109da385f509d131c0d011f076922aca9a350
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# 07828a5f7065f387d5926b350e7662ebbbc67130a34e19902cfe54020903e619
-# f510cbf5d6dcdfcb1c10289b90c4c3bb02c78f5430578d4db904597435a99e2a
+# e57ff5a7e5838de1f90ddb0e8a10e736a6ed1c36395f78a01b17166aac00b2ec
+# e615e3eb9c46258c2e2048bedf62231659733deca913cec0b466eb82f82423af
 # 2f6d2f9ea4ee3c36569e7d6289ff4450ed804574d82fc9ac97930bb6f2a8aee4
 ```
 
@@ -140,7 +140,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 105 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 114 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so has `beacon`. The build has to refuse
 each, and to name the place. Three more changes look alike but do no harm, since another check
@@ -148,12 +148,12 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 105 | 105 | 0 |
+| Faults | 114 | 114 | 0 |
 | Harmless | 3 | 0 | 3 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 108 changes: 105 refused, 3 accepted, 0 not as expected
+# 117 changes: 114 refused, 3 accepted, 0 not as expected
 ```
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -174,7 +174,10 @@ tools/fuzz.sh bazel-bin/tests/conformance/conformance VECTORS/consensus/tests LO
 | Changes to | Runs | Crashes | Slow runs |
 |---|---|---|---|
 | Blocks, operations and messages | 471,200 | 0 | 0 |
-| States (an odd `SEED`) | 282,720 | 0 | 0 |
+| States (an odd `SEED`) | 282,720 | 0 | 2 |
+
+The two slow runs were chance: their cases ran again by themselves, 780 times, and none was
+slow.
 
 It is proved that none of the crates can panic, as [SOUNDNESS.md](../SOUNDNESS.md#what-is-covered)
 says. So fuzzing is a check on those proofs, and on the test program around them, for which
@@ -311,10 +314,57 @@ tools/engine_fixtures.py fixtures/blockchain_tests_engine > payloads.jsonl
 ENGINE_FIXTURES=$PWD/payloads.jsonl cargo test --release -p engine all_calls -- --nocapture
 ```
 
+## Following a chain
+
+`beacon follow` gets a chain from another client's Beacon API and checks every block itself.
+On December 21, 2026, it followed a network of [`devnet/follow.yaml`](../devnet/follow.yaml),
+which has Lighthouse, Prysm, Teku, Nimbus, Lodestar and Grandine at Fulu, with transactions
+and blobs. Six runs started from genesis, each with another of the six clients as its source,
+and two from a final block.
+
+`tools/check_follow.py` then asked all six clients about every head that a run had, and about
+every final checkpoint. When epoch 5 was final:
+
+| Source | Execution client | Started from | Heads in the chain of all six | Final checkpoints the same |
+|---|---|---|---|---|
+| Lighthouse | eth-rattle | Genesis | 206 of 206 | 4 of 4 |
+| Teku | geth | Genesis | 205 of 205 | 4 of 4 |
+| Prysm | None | Genesis | 184 of 184 | 4 of 4 |
+| Nimbus | None | Genesis | 199 of 199, and 16 dropped | 4 of 4 |
+| Lodestar | None | Genesis | 173 of 173, and 16 dropped | 4 of 4 |
+| Grandine | None | Genesis | 171 of 171, and 16 dropped | 4 of 4 |
+| Prysm | geth | Slot 64 | 104 of 104 | 3 of 3 |
+| Grandine | eth-rattle | Slot 64 | 91 of 91, and 16 dropped | 3 of 3 |
+
+The dropped ones are of the split below.
+
+What else happened to them:
+
+- **Killed:** two more runs, with Lighthouse and Nimbus, were stopped with `kill -9` 20 times
+  each, at random moments in their first three seconds. Every start worked with what the one
+  before had saved, and in the end both had the same heads and final checkpoints as the
+  clients.
+- **Left alone:** eth-rattle was away for 30 seconds, and Teku was paused for 40. Both runs
+  waited, and caught up.
+- **From a checkpoint:** the two runs from slot 64 had a new geth and a new eth-rattle. Those
+  got the older blocks from their peers, and then said that each payload was valid.
+- **Split:** for five minutes, no packets went between two halves of the network, so that it
+  had two chains. The four runs whose source was on the losing side, one of them with
+  eth-rattle, had taken 16 blocks that then weren't in the chain any more. They went over to
+  the other side's when their source did. All eight runs then had the same head as all six
+  clients.
+
+`tools/follow_faults.py` plays a node and an execution client that misbehave. The node cuts
+its answers or says 503, and sends blocks with a wrong signature, another state root or
+nothing in them, or a state of another network. The execution client is late, fails, or finds
+payloads invalid, some only after it called them valid. All 17 cases end as they should.
+
+[NETWORKS.md](NETWORKS.md#following-a-chain) says how to repeat this.
+
 ## The parts of a node
 
-No program in `bin/` uses these crates yet. Each has a README with the commands and the
-details.
+`beacon follow` uses the database, as [above](#following-a-chain). No program in `bin/` uses
+the other three yet. Each has a README with the commands and the details.
 
 - **[`crates/store`](../crates/store/README.md), the database.** Its tests have a disk that
   loses power before, during and after each step, and loses, zeroes or cuts what wasn't

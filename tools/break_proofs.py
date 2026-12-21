@@ -149,17 +149,37 @@ FAULTS = [
     ("slashing_protection", "file.rs", "an overflow", [("number.checked_mul(10)", "Some(number * 10)")]),
     ("slashing_protection", "file.rs", "an overflow", [
         ("number.checked_add((digit - b'0') as u64)", "Some(number + (digit - b'0') as u64)")]),
-    ("engine", "http.rs", "a slice past the end", [
-        ("            bytes.get(data..after),\n", "            Some(&bytes[data..after]),\n")]),
+    ("http", "response.rs", "a slice past the end", [
+        ("    match bytes.split_at_checked(count) {\n        Some(parts) => parts,\n        None => (bytes, &[]),\n    }",
+         "    bytes.split_at(count)")]),
+    ("http", "response.rs", "an overflow", [
+        ("self.head = self.head.saturating_add(part.len());", "self.head += part.len();")]),
+    ("http", "response.rs", "an underflow", [
+        ("self.most_body.saturating_sub(self.body.len())", "self.most_body - self.body.len()")]),
+    ("follow", "planner.rs", "an overflow", [
+        ("Ask::BlockAt(slot) => self.next_slot = slot.saturating_add(1),", "Ask::BlockAt(slot) => self.next_slot = slot + 1,")]),
+    ("follow", "planner.rs", "an index into an empty list", [
+        ("if let Some(block) = self.waiting.last() {\n            return", "if let block = &self.waiting[0] {\n            return")]),
+    ("fork_choice", "attestations.rs", "a loop without an end", [
+        ("                i += 1;\n                k += 1;\n", "")]),
     ("engine", "payloads.rs", "an index past the end", [
         ("digits.len() > 64 || ", ""),
         ("*payload.base_fee_per_gas.get_mut(place)? = *byte;", "payload.base_fee_per_gas[place] = *byte;")]),
     ("engine", "token.rs", "a subtraction below zero", [
         ("match bytes.len().saturating_sub(at) {", "match at - bytes.len() {")]),
-    ("beacon", "execution.rs", "a slice past the end", [
+    ("beacon", "connection.rs", "a slice past the end", [
         ("buffer.get(..count).unwrap_or(&[])", "&buffer[..count + 1]")]),
     ("beacon", "never_panics.rt", "a clock that may panic", [
         ("UNIX_EPOCH.try_elapsed()", "UNIX_EPOCH.elapsed()")]),
+    ("beacon", "never_panics.rt", "a pause that may panic", [
+        ("let _ = std::thread::try_sleep(", "std::thread::sleep(")]),
+    ("beacon", "node.rs", "an index past the end", [
+        ("        let Some(entry) = self.store.entries.get(place) else {\n            return Ok(());\n        };\n        let s",
+         "        let entry = &self.store.entries[place];\n        let s")]),
+    ("beacon", "node.rs", "a division by zero", [
+        ("self.anchor.slot.checked_div(per_epoch).unwrap_or(0)", "self.anchor.slot / per_epoch")]),
+    ("beacon", "source.rs", "a slice past the end", [
+        ("answer.get(..answer.len().min(200)).unwrap_or(answer)", "&answer[..200]")]),
     ("beacon", "files.rs", "a division by zero", [
         ("slot.checked_div(spec.slots_per_epoch).unwrap_or(0)", "slot / spec.slots_per_epoch")]),
     ("beacon", "commands.rs", "a slice past the end, on two threads", [

@@ -162,63 +162,6 @@ fn statuses() {
     assert!(read_payload_status(short).is_err());
 }
 
-#[test]
-fn http() {
-    let address = Address::parse("http://localhost:8551").unwrap();
-    assert_eq!(
-        (address.host.as_str(), address.path.as_str()),
-        ("localhost:8551", "/")
-    );
-    assert_eq!(Address::parse("http://el/x").unwrap().host, "el:8551");
-    assert_eq!(Address::parse("http://[::1]").unwrap().host, "[::1]:8551");
-    assert!(Address::parse("https://el").is_none());
-    assert!(Address::parse("http://user@el").is_none());
-
-    let request = String::from_utf8(post(&address, "T", "{}")).unwrap();
-    assert!(request.starts_with("POST / HTTP/1.1\r\nHost: localhost:8551\r\n"));
-    assert!(request.contains("Authorization: Bearer T\r\n"));
-    assert!(request.ends_with("Content-Length: 2\r\n\r\n{}"));
-
-    let answer =
-        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\ncontent-length: 5\r\n\r\nhelloNEXT";
-    for end in 0..answer.len() - 4 {
-        assert_eq!(read_response(&answer[..end]), Reading::More, "{end}");
-    }
-    assert_eq!(
-        read_response(answer),
-        Reading::Done {
-            status: 200,
-            body: b"hello".to_vec(),
-            used: answer.len() - 4
-        }
-    );
-    let chunked = b"HTTP/1.1 401 Unauthorized\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\na;x=y\r\n0123456789\r\n0\r\n\r\n";
-    for end in 0..chunked.len() {
-        assert_eq!(read_response(&chunked[..end]), Reading::More, "{end}");
-    }
-    assert_eq!(
-        read_response(chunked),
-        Reading::Done {
-            status: 401,
-            body: b"abc0123456789".to_vec(),
-            used: chunked.len()
-        }
-    );
-    for bad in [
-        &b"SPDY/3 200 OK\r\n\r\n"[..],
-        b"HTTP/1.1 200 OK\r\n\r\n",
-        b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n",
-        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabc\r\n",
-        b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\n\r\n",
-    ] {
-        assert!(
-            matches!(read_response(bad), Reading::Bad(_)),
-            "{}",
-            String::from_utf8_lossy(bad)
-        );
-    }
-}
-
 /// The fork of a network as the execution specs' tests name them.
 fn fork_of(network: &str) -> Option<Fork> {
     Some(match network {

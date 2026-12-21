@@ -139,13 +139,7 @@ impl<'a> Chain<'a> {
             if outcome.is_ok() {
                 self.accepted.insert(root);
                 // A block also tells the store what is in it.
-                for slashing in signed.message.body.attester_slashings.iter() {
-                    let _ = self.store.on_attester_slashing(slashing);
-                }
-                for attestation in signed.message.body.attestations.iter() {
-                    // Those that this store can't count don't matter.
-                    let _ = self.store.on_attestation(attestation, true);
-                }
+                self.store.take_votes(&signed.message);
             }
             return Ok(outcome);
         }

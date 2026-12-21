@@ -1,0 +1,14 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod answers;
+mod checkpoint;
+mod planner;
+
+pub use answers::{Genesis, read_genesis, read_head};
+pub use checkpoint::{check_checkpoint, genesis_block, last_block};
+pub use planner::{Ask, Block, Place, Planner};

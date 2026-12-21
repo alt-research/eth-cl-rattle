@@ -2,7 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.fork_choice.crate.given use
-    attestations-impl-Store-on_attester_slashing-given, blocks-has_reached-given,
+    attestations-impl-Store-stop_counting-given, blocks-has_reached-given,
     confirmation-impl-View-a-committee_place-given, confirmation-impl-View-a-honest_target_support-given,
     head-impl-Store-leaves-given, head-impl-Store-viable_nodes-given,
     payloads-impl-Store-count_payload_vote-given, payloads-impl-Store-count_payload_votes-given,
@@ -48,8 +48,8 @@ confirmation-impl-View-a-committee_place = record {
   loop-i-measure = λ now. length now.self.committees - now.i;
 }
 
-abbrev pub attestations-impl-Store-on_attester_slashing {𝓁} : attestations-impl-Store-on_attester_slashing-given {𝓁, _}
-attestations-impl-Store-on_attester_slashing = record {
+abbrev pub attestations-impl-Store-stop_counting {𝓁} : attestations-impl-Store-stop_counting-given {𝓁, _}
+attestations-impl-Store-stop_counting = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. (length now.ones - now.i) + (length now.others - now.k);
 }
