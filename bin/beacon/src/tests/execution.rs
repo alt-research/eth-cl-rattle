@@ -172,7 +172,7 @@ fn the_head_is_told_again_when_the_client_is_back() {
         let first = client.heads.load(SeqCst);
         assert_eq!(first, 1);
         client.be(Mood::Gone);
-        node.told = u64::MAX;
+        node.told = None;
         // The node goes on, and says the truth about it.
         node.settle().unwrap();
         assert!(node.is_engine_away());

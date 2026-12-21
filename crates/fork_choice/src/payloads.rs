@@ -157,7 +157,9 @@ impl Store {
             return Err(Invalid("a payload's block isn't known"));
         };
         ensure(is_data_available, "a payload's blobs aren't available")?;
-        let parent_root = self.entry(place)?.parent_root;
+        // The state after the first block may have gone through empty slots since.
+        let entry = self.entry(place)?;
+        let (parent_root, slot) = (entry.parent_root, entry.slot);
         let request = self.at_block(place, |step| {
             let state = &step.state;
             let bid = &state.latest_execution_payload_bid;
@@ -170,7 +172,7 @@ impl Store {
                 "a payload isn't what its bid says",
             )?;
             ensure(
-                payload.slot_number == state.slot
+                payload.slot_number == slot
                     && payload.parent_hash == state.latest_block_hash
                     && envelope.parent_beacon_block_root == parent_root,
                 "a payload is for another place",
@@ -180,7 +182,7 @@ impl Store {
                 "a payload's requests aren't those of its bid",
             )?;
             ensure(
-                payload.timestamp == step.time_at(state.slot)?,
+                payload.timestamp == step.time_at(slot)?,
                 "a payload has the wrong time",
             )?;
             ensure(

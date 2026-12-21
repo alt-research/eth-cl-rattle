@@ -82,6 +82,13 @@ impl Source {
         self.block(spec, &to_hex(root))
     }
 
+    /// The envelope with the payload of a block, in SSZ, if the node has it.
+    pub fn envelope_of(&mut self, root: &Root) -> Result<Option<Vec<u8>>, String> {
+        let name = to_hex(root);
+        let path = format!("/eth/v1/beacon/execution_payload_envelopes/{name}");
+        self.get(&path, SSZ)
+    }
+
     fn block(&mut self, spec: &Spec, name: &str) -> Result<Option<Block>, String> {
         let path = format!("/eth/v2/beacon/blocks/{name}");
         let Some(ssz) = self.get(&path, SSZ)? else {

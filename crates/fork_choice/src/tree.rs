@@ -70,7 +70,7 @@ impl Entry {
     }
 
     /// Whether the payload comes apart from the block.
-    pub(crate) fn has_late_payload(&self) -> bool {
+    pub fn has_late_payload(&self) -> bool {
         self.fork >= Fork::Gloas
     }
 }
