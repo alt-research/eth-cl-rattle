@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 9502a27ce2ce9cbb665541f34bea393c3e8dce6b50ddab6df56d9d27d3a6dfb8
+# adbbc6aa5e14d02b8c866fddddf2fa5f1e1d29d85949c795d9b5b537ea00ee8d
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# 99745c8fa6b719e2406e82fbd2e41d008100082d91ed94a095570d342dd63933
-# 5cac33e3169430c23b2335b875e6560bd2148dfe9129a54d98bc845fa1ff2744
-# 4aa3778bf788aee1ec32856951989f77d75b7f6622101c1441fde12836d2b20b
+# 93cad4675d5e7f7834c0aa94ae55dda9265cfedf9b81962c5106ccb159943586
+# 370538d2b442e76464fca8f5461295923b7d67b11db50cb0ca9542cfa15a8626
+# 3f16e3259d06a6ef5b46a7f3ef5a85fdd81df7b4526db7e86d9ce1a2e9c9219c
 ```
 
 ## The vectors
