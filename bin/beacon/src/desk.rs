@@ -32,14 +32,14 @@ pub struct Own {
 }
 
 /// The state that a block starts from, which is that of its parent, moved on to its slot.
-struct Ready {
+pub struct Ready {
     slot: u64,
     head: Root,
     s: Spec,
     state: BeaconState,
     proposer: u64,
     /// `None` if nobody has said who gets the fees.
-    errand: Option<Errand>,
+    pub errand: Option<Errand>,
     built: Option<BuiltPayload>,
 }
 
@@ -54,7 +54,7 @@ pub struct Desk {
     sync_until: Vec<u64>,
     /// What the network was last told of the subnets.
     subnets: (u64, u8),
-    ready: Option<Ready>,
+    pub ready: Option<Ready>,
     /// The slot and the head for which it makes no sense to try again.
     failed: Option<(u64, Root)>,
     /// The last block that was made here, whose blobs need no check.
@@ -217,7 +217,7 @@ impl Desk {
     }
 
     /// Moves the head's state on to a slot, unless that is done.
-    fn make_ready(&mut self, node: &mut Node, slot: u64) -> Result<(), String> {
+    pub fn make_ready(&mut self, node: &mut Node, slot: u64) -> Result<(), String> {
         if let Some(ready) = &self.ready
             && ready.slot == slot
             && ready.head == node.head
@@ -225,6 +225,7 @@ impl Desk {
             return Ok(());
         }
         self.ready = None;
+        let start = start_of(node, slot);
         let store = &mut node.store;
         let Some(entry) = store.find(&node.head).and_then(|i| store.entries.get(i)) else {
             return Err("there is no head".to_string());
@@ -232,7 +233,6 @@ impl Desk {
         if entry.slot >= slot {
             return Err("the head isn't older than the block".to_string());
         }
-        let parent_hash = entry.block_hash;
         let mut state = entry.state().clone();
         let s = store.s.at(entry.fork);
         let mut step = Step::new(&s, &mut state, &mut store.shared);
@@ -245,9 +245,9 @@ impl Desk {
             Some(recipient) => {
                 let attributes =
                     payload_attributes(&step, recipient).map_err(|e| e.0.to_string())?;
-                let start = start_of(node, slot);
                 Some(Errand::new(
-                    parent_hash,
+                    // Not from the block, since that of the genesis doesn't say it.
+                    step.state.latest_execution_payload_header.block_hash,
                     attributes,
                     start,
                     s.slot_duration_ms,

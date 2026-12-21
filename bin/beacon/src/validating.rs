@@ -141,6 +141,21 @@ impl Api<'_, '_> {
     }
 }
 
+/// What a vote for a block has to name as justified, in an epoch that starts with this slot.
+/// Only the state knows it: the fork choice takes the first block itself as justified.
+pub fn justified_at(gate: &mut Gate, place: usize, start: u64) -> Verdict<Checkpoint> {
+    let look = |step: &mut Step| Ok(step.state.current_justified_checkpoint);
+    if gate
+        .store
+        .entries
+        .get(place)
+        .is_some_and(|entry| entry.slot >= start)
+    {
+        return known(gate.store.at_block(place, look))?;
+    }
+    gate.at_later_slot(place, start, look)
+}
+
 impl Validating for Api<'_, '_> {
     fn vote_duties(&mut self, epoch: u64, indices: &[u64]) -> Result<Duties<VoteDuty>, Refusal> {
         self.expect_near(epoch)?;
@@ -227,21 +242,13 @@ impl Validating for Api<'_, '_> {
         self.expect_near(epoch)?;
         let s = self.node.spec_at(slot);
         let start = epoch.saturating_mul(s.slots_per_epoch);
-        let store = &self.node.store;
         let (Some(root), Some(target)) = (self.last_until(slot), self.last_until(start)) else {
             return Err(failed("the block isn't known any more"));
         };
-        let entry = store.find(&root).and_then(|place| store.entries.get(place));
-        let Some(entry) = entry else {
+        let Some(place) = self.node.store.find(&root) else {
             return Err(failed("the block isn't known any more"));
         };
-        // No votes come between the block and the epoch, so what its epoch would have
-        // justified is what the state has then.
-        let source = if self.epoch_of(entry.slot) == epoch {
-            entry.justified
-        } else {
-            entry.unrealized_justified
-        };
+        let source = answered(justified_at(&mut self.gate(), place, start))?;
         Ok(AttestationData {
             slot,
             // From Electra on, all committees of a slot vote for the same.

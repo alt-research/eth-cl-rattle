@@ -1,8 +1,13 @@
 // The desk's small tests, apart from the code as in the crates.
 
+use crate::clock::milliseconds;
 use crate::desk::Desk;
+use crate::node::{Node, Origin, Settings, open};
+use crate::validating::justified_at;
 use beacon_api::SyncWish;
-use types::{Fork, Spec};
+use follow::Genesis;
+use gossip::{Gate, Seen};
+use types::{BeaconState, Checkpoint, FORKS, Fork, Spec, Ssz, Validator, encode};
 
 #[test]
 fn subnets_are_joined_in_time_and_left_after_their_slot() {
@@ -55,4 +60,94 @@ fn a_subnet_of_the_sync_committee_is_kept_until_its_epoch() {
         assert_eq!(desk.new_subnets(0, 4), None);
         assert_eq!(desk.new_subnets(0, 5), Some((0, 0)));
     }
+}
+
+/// A node that starts from a genesis, whose block says nothing of the payload before it.
+fn with_new_chain(name: &str, look: impl FnOnce(&mut Node)) {
+    let mut spec = Spec::minimal(Fork::Electra);
+    for fork in FORKS {
+        spec.epochs[fork.index()] = if fork <= Fork::Electra {
+            0
+        } else {
+            types::FAR_FUTURE
+        };
+    }
+    let mut state = BeaconState::zero(&spec);
+    state.genesis_time = milliseconds() / 1000;
+    state.fork.current_version = spec.version_of(Fork::Electra);
+    state.fork.previous_version = state.fork.current_version;
+    state.latest_execution_payload_header.block_hash = [0xee; 32];
+    state.latest_block_header.body_root = types::BeaconBlockBody::zero(&spec).root(&spec);
+    for index in 0..64 {
+        state.validators.push(Validator {
+            pubkey: [index; 48],
+            withdrawal_credentials: [1; 32],
+            effective_balance: 32_000_000_000,
+            slashed: false,
+            activation_eligibility_epoch: 0,
+            activation_epoch: 0,
+            exit_epoch: types::FAR_FUTURE,
+            withdrawable_epoch: types::FAR_FUTURE,
+        });
+        state.balances.push(32_000_000_000);
+        state.previous_epoch_participation.push(0);
+        state.current_epoch_participation.push(0);
+        state.inactivity_scores.push(0);
+    }
+    state.genesis_validators_root = state.validators.root(&spec);
+    let folder = std::env::temp_dir().join(format!("beacon-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("genesis.ssz");
+    std::fs::write(&file, encode(&spec, &state)).unwrap();
+    let data = folder.join("data");
+    let settings = Settings {
+        spec: &spec,
+        folder: data.to_str().unwrap(),
+        start: "",
+        engine: None,
+        threads: 1,
+    };
+    let genesis = Genesis {
+        time: state.genesis_time,
+        validators_root: state.genesis_validators_root,
+    };
+    let origin = Origin::File(file.to_str().unwrap());
+    look(&mut open(&settings, genesis, origin).unwrap());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn the_first_payload_builds_on_that_of_the_genesis() {
+    with_new_chain("payload", |node| {
+        let mut desk = Desk::new();
+        for validator in 0..64 {
+            desk.pay(validator, [7; 20]);
+        }
+        // Also if the first block is missing.
+        for slot in [1, 2, 9] {
+            desk.make_ready(node, slot).unwrap();
+            let ready = desk.ready.as_ref().unwrap();
+            let errand = ready.errand.as_ref().unwrap();
+            assert_eq!(errand.parent_hash, [0xee; 32]);
+        }
+    });
+}
+
+#[test]
+fn the_first_votes_name_no_justified_block() {
+    with_new_chain("votes", |node| {
+        let none = Checkpoint {
+            epoch: 0,
+            root: [0; 32],
+        };
+        // The fork choice has the genesis there.
+        assert_ne!(node.store.justified, none);
+        let mut seen = Seen::new();
+        let mut gate = Gate::new(&mut node.store, &mut seen, milliseconds());
+        // In the first epoch, and in the next one if it has no block.
+        for start in [0, 8] {
+            assert!(justified_at(&mut gate, 0, start) == Ok(none));
+        }
+    });
 }
