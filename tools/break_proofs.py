@@ -286,6 +286,23 @@ FAULTS = [
          "    graffiti[..text.len()].copy_from_slice(text.as_bytes());\n")]),
     ("validator", "keeper.rs", "an overflow", [
         ("self.length.saturating_add(bytes.len() as u64)", "self.length + bytes.len() as u64")]),
+    ("pools", "votes.rs", "an index past the end", [
+        ("            if place >= kept.len() {\n                return false;\n            }\n", "")]),
+    ("pools", "votes.rs", "an overflow", [("i = i.saturating_add(1);", "i += 1 << 62;")]),
+    ("pools", "contents.rs", "an underflow", [("if s.has(Fork::Altair) && slot > 0 {", "if s.has(Fork::Altair) {")]),
+    ("pools", "attestations.rs", "an overflow", [
+        ("tries.saturating_mul(most as usize)", "tries * most as usize")]),
+    ("pools", "attestations.rs", "an index past the end", [
+        ("let Some(candidate) = candidates.get_mut(place) else {\n                break;\n            };",
+         "let candidate = &mut candidates[place];")]),
+    ("produce", "blobs.rs", "an index past the end", [
+        ("Seq::new(of_blob.get(index)?.clone())", "Seq::new(of_blob[index].clone())")]),
+    ("produce", "blobs.rs", "an overflow", [("cells.len().checked_mul(columns)", "Some(cells.len() * columns)")]),
+    ("produce", "errand.rs", "an overflow", [("start.saturating_add(duration / 6)", "start + duration / 6")]),
+    ("produce", "errand.rs", "a loop without an end", [
+        ("for _ in 0..doublings {\n            pause = pause.saturating_mul(2);\n        }",
+         "while pause < 25 << doublings {\n            pause = pause.saturating_mul(1);\n        }")]),
+    ("engine", "built.rs", "an overflow", [("count.checked_mul(per_blob)", "Some(count * per_blob)")]),
 ]
 
 HARMLESS = [
@@ -295,6 +312,9 @@ HARMLESS = [
         ("while i < self.bits.len() && i < others.bits.len() {", "while i < self.bits.len() {")]),
     ("beacon_api", "uri.rs", "it was checked to be above zero", [
         ("missing = missing.saturating_sub(1);", "missing -= 1;")]),
+    ("produce", "errand.rs", "it was checked to be later", [("from.saturating_sub(now)", "from - now")]),
+    ("pools", "contents.rs", "it was checked to be above zero", [
+        ("let root = step.block_root_at(slot - 1)?;", "let root = step.block_root_at(slot - 1)?;\n            let _ = 7 / slot;")]),
 ]
 
 

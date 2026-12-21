@@ -159,7 +159,8 @@ fn rest_after(code: u64) -> u64 {
         goodbye::SHUTDOWN => 10 * MINUTE,
         goodbye::TOO_MANY_PEERS => 5 * MINUTE,
         goodbye::OTHER_NETWORK | goodbye::CANT_VERIFY_NETWORK => 24 * HOUR,
-        goodbye::BAD_SCORE | goodbye::BANNED | goodbye::BANNED_ADDRESS => 2 * HOUR,
+        goodbye::BANNED | goodbye::BANNED_ADDRESS => 2 * HOUR,
+        // A bad score may only mean that the network was cut between the two for a while.
         _ => 10 * MINUTE,
     }
 }

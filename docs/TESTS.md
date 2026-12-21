@@ -140,20 +140,20 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 140 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 150 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
-each, and to name the place. Three more changes look alike but do no harm, since another check
+each, and to name the place. Five more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 140 | 140 | 0 |
-| Harmless | 3 | 0 | 3 |
+| Faults | 150 | 150 | 0 |
+| Harmless | 5 | 0 | 5 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 143 changes: 140 refused, 3 accepted, 0 not as expected
+# 155 changes: 150 refused, 5 accepted, 0 not as expected
 ```
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -502,13 +502,15 @@ Earlier runs of this network found four mistakes, which are fixed:
 - It learned how many columns another node keeps only if they met after the fork, so it asked too
   few nodes for them.
 
-What wasn't tried: validators on this node, since it can't serve them, and a split network, for
-which the package needs rights over the machine.
+**Split:** in another run, on a machine of its own, Assertoor cut the network into two halves of
+four for 24 slots, with one of this node in each. Both followed their own half. 18 seconds after
+the halves were joined again, the one on the losing side had changed to the other chain, and after
+28 seconds all eight nodes had the same head. The chain became final again, and Assertoor's test
+passed. The node and Lodestar, on opposite sides, had left each other for unanswered pings, and
+weren't connected again when the test ended. A node left like that is now dialed again after 10
+minutes and not after two hours. That change came after the run.
 
-## The parts of a node
-
-`beacon` uses the database, the requests and the Beacon API, as [above](#as-a-node-of-a-network).
-No program in `bin/` uses the keystore yet. Each has a README with the commands and the details.
+What wasn't tried: validators on this node, since it can't serve them.
 
 ## Validators
 
@@ -520,8 +522,9 @@ their votes, sync messages and blocks came into the chain. It was killed 74 time
 
 ## The parts of a node
 
-`beacon follow` uses the database, as [above](#following-a-chain). `bin/validator`
-uses the keystores and the JSON. No program uses the server of the Beacon API or `reqresp` yet. Each has a README with the commands and the details.
+`beacon` uses the database, the requests and the Beacon API, as [above](#as-a-node-of-a-network),
+and `validator` uses the keystores. No program uses `crates/pools` and `crates/produce` yet. Each
+has a README with the commands and the details.
 
 - **[`crates/store`](../crates/store/README.md), the database.** Its tests have a disk that
   loses power before, during and after each step, and loses, zeroes or cuts what wasn't
@@ -533,6 +536,11 @@ uses the keystores and the JSON. No program uses the server of the Beacon API or
   `ssz_static` values, of all forks and both presets, is as it should be. On a Kurtosis
   network, 1,167 answers matched those of Lighthouse v8.4.0-rc.2, apart from the differences
   that its README lists. 262 answers fit the schemas of beacon-APIs v5.0.0.
+- **[`crates/produce`](../crates/produce/README.md), making blocks.** 6,038 blocks of the official
+  tests and 212 of a private network come out the same, byte for byte, when they are made again
+  from their parts. In a private network, 19 blocks of ours, with payloads from eth-rattle and geth,
+  came into the chains of all six other clients. [Its README](../crates/produce/README.md#what-is-tested)
+  has the details, and [that of the pools](../crates/pools/README.md#what-is-tested) has theirs.
 - **[`crates/reqresp`](../crates/reqresp/README.md), requests between nodes**, with the
   frames in `crates/snappy`. They read Google's test files and messages from Lighthouse and
   Lodestar, and streams cut at every byte. 4,000,000 damaged messages gave no panic.
