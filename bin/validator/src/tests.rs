@@ -35,8 +35,22 @@ fn block(key: u8, slot: u64, root: u8) -> Promise {
     }
 }
 
+/// Opens a folder. Another test may be starting a program right now, which has all open
+/// files for a moment, so a lock can outlast its keeper by a little.
+fn open_for(path: &str, network: &Root, start: Start) -> Result<(Keeper, bool), String> {
+    let begin = Instant::now();
+    loop {
+        let opened = Keeper::open(path, Some(network), start);
+        let is_locked = opened.as_ref().is_err_and(|error| error.contains("in use"));
+        if !is_locked || begin.elapsed() > Duration::from_millis(500) {
+            return opened;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn open(path: &str, start: Start) -> Result<(Keeper, bool), String> {
-    Keeper::open(path, Some(&NETWORK), start)
+    open_for(path, &NETWORK, start)
 }
 
 /// Whether one message may be signed.
@@ -85,7 +99,7 @@ fn a_folder_has_one_program_and_one_network() {
     assert!(error_of(&path, Start::Old).contains("in use"));
     assert!(error_of(&path, Start::OldOrNew).contains("in use"));
     drop(keeper);
-    let other = Keeper::open(&path, Some(&[8; 32]), Start::OldOrNew);
+    let other = open_for(&path, &[8; 32], Start::OldOrNew);
     assert!(other.is_err_and(|error| error.contains("another network")));
     // A folder without a journal isn't an old one, whatever else is in it.
     fs::remove_file(format!("{path}/signed.journal")).unwrap();
