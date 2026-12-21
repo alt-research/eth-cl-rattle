@@ -12,3 +12,18 @@ local_path_override(
     module_name = "rattle",
     path = "../rattle/rattle",
 )
+
+# Node discovery and libp2p, at the commits that Cargo.toml names too.
+bazel_dep(name = "discv5_rattle")
+git_override(
+    module_name = "discv5_rattle",
+    commit = "2ad3f67a1a4fff5af8e98690dda6ec81a1850826",
+    remote = "https://github.com/jiayaoqijia/discv5-rattle.git",
+)
+
+bazel_dep(name = "libp2p_rattle")
+git_override(
+    module_name = "libp2p_rattle",
+    commit = "9b53203615abbc38ba9a11ba11617dfcac3a2acb",
+    remote = "https://github.com/jiayaoqijia/libp2p-rattle.git",
+)

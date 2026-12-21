@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "peers",
+    root = "src/total.rt",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crates/follow",
+        "//crates/reqresp",
+        "//crates/types",
+        "@libp2p_rattle//crates/p2p_address",
+        "@rattle//library/std",
+    ],
+)

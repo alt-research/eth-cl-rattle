@@ -5,7 +5,7 @@
 mod checks;
 
 pub use checks::{
-    are_blobs_proved, are_columns_available, columns_of_group, custody_groups, is_blob_included,
-    is_blob_proved, is_column_included, is_column_proved, is_column_whole, is_header_included,
-    is_partial_column_proved,
+    are_blobs_proved, are_columns_available, are_columns_proved, columns_of_group, custody_groups,
+    is_blob_included, is_blob_proved, is_column_included, is_column_proved, is_column_whole,
+    is_header_included, is_partial_column_proved,
 };

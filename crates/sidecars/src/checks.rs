@@ -105,6 +105,27 @@ pub fn is_column_proved(
     )
 }
 
+/// The same for many columns at once, which takes much less time than one after another.
+pub fn are_columns_proved(setup: &Setup, sidecars: &[DataColumnSidecar]) -> bool {
+    let mut commitments = Vec::new();
+    let mut indices = Vec::new();
+    let mut cells: Vec<&[u8]> = Vec::new();
+    let mut proofs = Vec::new();
+    for sidecar in sidecars {
+        for commitment in sidecar.kzg_commitments.iter() {
+            commitments.push(*commitment);
+        }
+        for cell in sidecar.column.iter() {
+            indices.push(sidecar.index);
+            cells.push(cell);
+        }
+        for proof in sidecar.kzg_proofs.iter() {
+            proofs.push(*proof);
+        }
+    }
+    setup.verify_cell_kzg_proof_batch(&commitments, &indices, &cells, &proofs) == Ok(true)
+}
+
 fn are_cells_proved(
     setup: &Setup,
     column: u64,

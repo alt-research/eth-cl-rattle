@@ -67,6 +67,16 @@ impl<'a> Gate<'a> {
         self.at_later_slot(parent, slot, |step| must(step.proposer_at(slot)))
     }
 
+    /// Whether the proposer that a block names has signed it. This can be asked about any
+    /// block, also if its parent isn't known.
+    pub fn is_signed(&mut self, signed: &SignedBeaconBlock) -> bool {
+        let block = &signed.message;
+        let epoch = self.store.epoch_of(block.slot);
+        let message = self.message(block, DOMAIN_BEACON_PROPOSER, epoch);
+        self.check_signer(block.proposer_index, &[(message, signed.signature)])
+            .is_ok()
+    }
+
     /// Whether a block of a slot can be of use.
     fn check_age(&self, slot: u64) -> Verdict {
         or_ignore(!self.is_future(slot), "a block is from the future")?;

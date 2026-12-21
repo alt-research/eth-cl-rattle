@@ -1,0 +1,59 @@
+// What the thread with the network and the thread with the chain tell each other. The
+// network never waits for the chain, which may wait for the execution client.
+
+use gossip::Topic;
+use gossipsub::{MessageId, Verdict};
+use peers::{Ask, Fault};
+use reqresp::{Answer, Request, StatusV2};
+use types::Fork;
+
+/// What has happened on the network. Nodes go by numbers, and each connection has a new
+/// one.
+pub enum Event {
+    /// What a node on the same chain has, and which columns it keeps.
+    Status(u64, StatusV2, Vec<u64>),
+    Gone(u64),
+    /// A message of gossip, which waits for a verdict.
+    Message {
+        id: MessageId,
+        topic: Topic,
+        /// The fork that the topic is for.
+        fork: Fork,
+        /// The number of the node that sent it, or zero if that is gone.
+        from: u64,
+        data: Vec<u8>,
+    },
+    /// A part of the answer to a request.
+    Part {
+        number: u64,
+        from: u64,
+        answer: Answer,
+    },
+    /// The end of an answer, and whether it went well.
+    End(u64, bool),
+    /// A node wants blocks or columns. The stream is where the answer goes.
+    Asked {
+        peer: u64,
+        stream: u32,
+        request: Request,
+    },
+    /// The network has stopped.
+    Failed(String),
+}
+
+/// What the network has to do.
+pub enum Order {
+    /// What this node has. The network fills in the digest of the fork.
+    Status(StatusV2),
+    /// Whether to join the topics.
+    Follow(bool),
+    Ask(Ask),
+    Verdict(MessageId, Verdict),
+    Blame(u64, Fault),
+    /// A whole answer, as chunks.
+    Answer {
+        peer: u64,
+        stream: u32,
+        chunks: Vec<Vec<u8>>,
+    },
+}

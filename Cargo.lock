@@ -8,12 +8,25 @@ version = "0.1.0"
 dependencies = [
  "config",
  "database",
+ "discv5",
+ "discv5_secp256k1",
  "engine",
+ "enr",
  "follow",
  "fork_choice",
+ "gossip",
+ "gossipsub",
+ "hashes",
  "http",
  "json",
+ "kzg",
+ "link",
+ "noise",
+ "p2p_address",
  "payload_hash",
+ "peers",
+ "reqresp",
+ "sidecars",
  "snappy",
  "store",
  "transition",
@@ -37,6 +50,11 @@ version = "0.1.0"
 dependencies = [
  "hashes",
 ]
+
+[[package]]
+name = "chacha20_poly1305"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
 
 [[package]]
 name = "config"
@@ -86,6 +104,71 @@ dependencies = [
 ]
 
 [[package]]
+name = "discv5"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+dependencies = [
+ "discv5_sessions",
+ "discv5_table",
+ "discv5_wire",
+ "enr",
+]
+
+[[package]]
+name = "discv5_aes"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+
+[[package]]
+name = "discv5_hashes"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+
+[[package]]
+name = "discv5_rlp"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+
+[[package]]
+name = "discv5_secp256k1"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+dependencies = [
+ "discv5_hashes",
+]
+
+[[package]]
+name = "discv5_sessions"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+dependencies = [
+ "discv5_hashes",
+ "discv5_secp256k1",
+ "discv5_wire",
+ "enr",
+]
+
+[[package]]
+name = "discv5_table"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+dependencies = [
+ "enr",
+]
+
+[[package]]
+name = "discv5_wire"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+dependencies = [
+ "discv5_aes",
+ "discv5_hashes",
+ "discv5_rlp",
+ "discv5_secp256k1",
+ "enr",
+]
+
+[[package]]
 name = "engine"
 version = "0.1.0"
 dependencies = [
@@ -94,6 +177,16 @@ dependencies = [
  "payload_hash",
  "transition",
  "types",
+]
+
+[[package]]
+name = "enr"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+dependencies = [
+ "discv5_hashes",
+ "discv5_rlp",
+ "discv5_secp256k1",
 ]
 
 [[package]]
@@ -130,12 +223,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "gossipsub"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
+dependencies = [
+ "p2p_address",
+ "p2p_sha256",
+ "p2p_table",
+ "p2p_wire",
+]
+
+[[package]]
 name = "hashes"
 version = "0.1.0"
 
 [[package]]
 name = "http"
 version = "0.1.0"
+
+[[package]]
+name = "identify"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
+dependencies = [
+ "p2p_address",
+ "p2p_wire",
+]
 
 [[package]]
 name = "json"
@@ -172,11 +285,106 @@ dependencies = [
 ]
 
 [[package]]
+name = "link"
+version = "0.1.0"
+dependencies = [
+ "gossipsub",
+ "identify",
+ "noise",
+ "p2p_address",
+ "p2p_connection",
+ "p2p_wire",
+ "reqresp",
+ "types",
+ "yamux",
+]
+
+[[package]]
+name = "mplex"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
+dependencies = [
+ "p2p_wire",
+]
+
+[[package]]
+name = "multistream"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
+dependencies = [
+ "p2p_wire",
+]
+
+[[package]]
+name = "noise"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
+dependencies = [
+ "chacha20_poly1305",
+ "p2p_address",
+ "p2p_sha256",
+ "p2p_wire",
+ "x25519",
+]
+
+[[package]]
+name = "p2p_address"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
+dependencies = [
+ "p2p_secp256k1",
+ "p2p_sha256",
+ "p2p_wire",
+]
+
+[[package]]
+name = "p2p_connection"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
+dependencies = [
+ "mplex",
+ "multistream",
+ "noise",
+ "p2p_address",
+ "yamux",
+]
+
+[[package]]
+name = "p2p_secp256k1"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
+
+[[package]]
+name = "p2p_sha256"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
+
+[[package]]
+name = "p2p_table"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
+
+[[package]]
+name = "p2p_wire"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
+
+[[package]]
 name = "payload_hash"
 version = "0.1.0"
 dependencies = [
  "hashes",
  "transition",
+ "types",
+]
+
+[[package]]
+name = "peers"
+version = "0.1.0"
+dependencies = [
+ "follow",
+ "p2p_address",
+ "reqresp",
  "types",
 ]
 
@@ -276,8 +484,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "x25519"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
+
+[[package]]
 name = "yaml"
 version = "0.1.0"
 dependencies = [
  "json",
 ]
+
+[[package]]
+name = "yamux"
+version = "0.1.0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
