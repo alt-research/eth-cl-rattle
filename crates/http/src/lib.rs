@@ -4,7 +4,7 @@
 mod request;
 mod response;
 
-pub use request::{Address, get, post};
+pub use request::{Address, get, post, post_to};
 pub use response::Response;
 
 #[cfg(test)]

@@ -1,0 +1,66 @@
+# A private network that stays at Fulu, for a test of `bin/validator`: it takes the place of
+# the first three nodes' validator clients, and what its validators do is compared with what
+# the others' do. See docs/NETWORKS.md.
+
+participants:
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lighthouse
+    cl_image: sigp/lighthouse:latest
+    use_separate_vc: true
+    vc_type: lighthouse
+    vc_image: sigp/lighthouse:latest
+    supernode: true
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: teku
+    cl_image: consensys/teku:latest
+    use_separate_vc: true
+    vc_type: teku
+    vc_image: consensys/teku:latest
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: prysm
+    cl_image: offchainlabs/prysm-beacon-chain:stable
+    use_separate_vc: true
+    vc_type: prysm
+    vc_image: offchainlabs/prysm-validator:stable
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: nimbus
+    cl_image: ethpandaops/nimbus-eth2:unstable
+    use_separate_vc: true
+    vc_type: nimbus
+    vc_image: statusim/nimbus-validator-client:multiarch-latest
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lodestar
+    cl_image: chainsafe/lodestar:latest
+    use_separate_vc: true
+    vc_type: lodestar
+    vc_image: chainsafe/lodestar:latest
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: grandine
+    cl_image: sifrai/grandine:stable
+    use_separate_vc: true
+    vc_type: lighthouse
+    vc_image: sigp/lighthouse:latest
+
+network_params:
+  preset: mainnet
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 0
+  genesis_delay: 240
+
+additional_services:
+  - spamoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 20
+    - scenario: blob-combined
+      config:
+        throughput: 2

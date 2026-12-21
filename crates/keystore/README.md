@@ -166,13 +166,10 @@ Ideas only. The commits are those that were read.
 
 ## What is missing
 
-- **Signing where others can measure it.** The time and the memory accesses of
-  `bls::SecretKey` depend on the key, as its own comment says. Opening a keystore has the
-  same problem, since it works out the public key.
 - Secrets aren't wiped from memory after use.
 - Words (BIP-39) aren't turned into a seed, which takes HMAC-SHA512.
 - Characters that Unicode adds after 17.0.0 stay as they are in a password.
-- The validator client itself: asking a beacon node, signing in time, and sending.
+- The validator client itself is [bin/validator](../../bin/validator).
 
 ## License
 

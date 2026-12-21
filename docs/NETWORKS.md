@@ -158,6 +158,28 @@ tools/follow_faults.py $B FOLDER        # config.yaml, genesis.ssz, and blocks/*
 
 [TESTS.md](TESTS.md#following-a-chain) has the results.
 
+## Validators
+
+`bin/validator` can take the place of any validator client. Here it does that for the first
+three of six nodes, each with 128 keys. The keys of these networks are public:
+
+```sh
+kurtosis run --enclave validator github.com/ethpandaops/ethereum-package --args-file devnet/validator.yaml
+# at once, since the network starts four minutes after its genesis was made
+kurtosis service stop validator vc-1-geth-lighthouse
+kurtosis files download validator 1-lighthouse-geth-0-127 keys-1
+validator run --beacon-nodes $(kurtosis port print validator cl-1-lighthouse-geth http) \
+    --data-dir data-1 --validators-dir keys-1/keys --secrets-dir keys-1/secrets \
+    --suggested-fee-recipient 0x0000000000000000000000000000000000000001 --init-slashing-protection
+# the same for nodes 2 and 3, and then
+tools/check_validators.py watch heard.json URL1 URL2 URL3 &
+tools/check_validators.py rates URL6 1 3 128 ours-1 ours-2 ours-3 nimbus lodestar lighthouse
+```
+
+If the old validator client has already signed something, export its slashing protection and
+import that first. [The README of `bin/validator`](../bin/validator/README.md#what-is-tested)
+has the results.
+
 ## Finding a mistake
 
 If `beacon` refuses a block that the network has, or takes one that the node calls invalid,

@@ -1,0 +1,420 @@
+// Finds out in each slot how the nodes are and what there is to do, and tells the nodes what
+// they have to know about our validators.
+
+use crate::board::{Board, log};
+use crate::clock::{now, pause};
+use crate::nodes::Nodes;
+use types::Fork;
+use validator_core::answers::{
+    VoteDuty, read_block_duties, read_genesis, read_liveness, read_sync_duties, read_syncing,
+    read_validators, read_vote_duties,
+};
+use validator_core::bodies;
+use validator_core::doppelganger::Verdict;
+use validator_core::duties::Vote;
+use validator_core::health::{Health, health};
+use validator_core::signing::is_aggregator;
+
+/// How long to wait before the next look at the clock.
+const LOOK_MS: u64 = 10;
+/// How long a node has to say how it is.
+const SHORT_MS: u64 = 1000;
+/// How long each node has to take what it's told.
+const LONG_MS: u64 = 2000;
+/// How many epochs before a sync committee's first the nodes look for its subnets.
+const EPOCHS_AHEAD: u64 = 2;
+/// The part of a slot's epoch, in quarters, after which other programs are looked out for.
+const LATE_QUARTER: u64 = 3;
+
+pub struct Planner<'a> {
+    board: &'a Board,
+    nodes: Nodes<'a>,
+    /// The epoch in which all this was last done.
+    epoch: Option<u64>,
+    /// Which epoch's lookout has been done.
+    looked: Option<u64>,
+    /// The nodes don't know of some committees yet.
+    has_news: bool,
+}
+
+pub fn run(board: &Board) {
+    let mut planner = Planner {
+        board,
+        nodes: Nodes::new(board),
+        epoch: None,
+        looked: None,
+        has_news: false,
+    };
+    let mut done = None;
+    let mut next = 0;
+    while !board.is_over() {
+        let slot = board.slot();
+        // Before the genesis, once in the length of a slot.
+        let is_due = match slot {
+            Some(slot) => done != Some(slot),
+            None => now() >= next,
+        };
+        if is_due || board.facts.lock().is_stale {
+            done = slot;
+            next = now().saturating_add(board.clock.slot_length);
+            planner.plan(slot.unwrap_or(0), slot.is_none());
+        }
+        pause(LOOK_MS);
+    }
+}
+
+/// Says that something couldn't be found out.
+fn told<T>(slot: u64, what: &str, result: Result<T, String>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(reason) => {
+            log(&format!("slot {slot}: {what}: {reason}"));
+            None
+        }
+    }
+}
+
+impl Planner<'_> {
+    fn plan(&mut self, slot: u64, is_before: bool) {
+        let board = self.board;
+        let epoch = board.chain.epoch_of(slot);
+        if board.chain.spec_at(slot).fork >= Fork::Gloas {
+            board.stop("this program doesn't know the rules of Gloas".to_string());
+            return;
+        }
+        board.facts.lock().is_stale = false;
+        self.look_at_nodes();
+        let is_new = is_before || self.epoch != Some(epoch);
+        if is_new {
+            self.find_indices(slot);
+        }
+        let indices = self.indices();
+        if indices.is_empty() {
+            return;
+        }
+        // First what is due soonest.
+        self.find_blocks(slot, epoch);
+        for epoch in [epoch, epoch.saturating_add(1)] {
+            if let Err(reason) = self.find_votes(slot, epoch, &indices) {
+                log(&format!(
+                    "slot {slot}: no duties to vote in epoch {epoch}: {reason}"
+                ));
+            }
+        }
+        self.find_sync_duties(slot, is_new, &indices);
+        let preparations = bodies::preparations(&indices, &board.fee_recipient);
+        let sent = self
+            .nodes
+            .tell_all(bodies::PREPARATIONS, &preparations, LONG_MS);
+        told(slot, "a node doesn't know who gets the fees", sent);
+        if is_new || self.has_news {
+            self.has_news = !self.subscribe(slot, epoch);
+        }
+        self.look_out(slot, epoch, &indices);
+        self.epoch = Some(epoch);
+        let period = self.period(epoch);
+        board.facts.lock().duties.forget_before(epoch, period);
+    }
+
+    /// How long to wait for an answer that begins now. If there is none by then, the next slot
+    /// asks again, and until then whatever comes after it still gets its turn.
+    fn end(&self) -> u64 {
+        now().saturating_add(self.board.clock.slot_length / 4)
+    }
+
+    fn period(&self, epoch: u64) -> u64 {
+        epoch
+            .checked_div(self.board.chain.spec.epochs_per_sync_committee_period)
+            .unwrap_or(0)
+    }
+
+    fn indices(&self) -> Vec<u64> {
+        let facts = self.board.facts.lock();
+        let mut indices = Vec::with_capacity(facts.indices.len());
+        for (_, index) in &facts.indices {
+            indices.push(*index);
+        }
+        indices
+    }
+
+    /// Asks each node how it is. One that hasn't answered before has to be of our network.
+    fn look_at_nodes(&mut self) {
+        let board = self.board;
+        for place in 0..board.nodes.len() {
+            let Some(address) = board.nodes.get(place) else {
+                continue;
+            };
+            let host = &address.host;
+            let (before, is_ours) = {
+                let facts = board.facts.lock();
+                (
+                    facts.health.get(place).copied(),
+                    facts.is_ours.get(place).copied() == Some(true),
+                )
+            };
+            if !is_ours {
+                let genesis = self
+                    .nodes
+                    .get_from(place, bodies::GENESIS, read_genesis, SHORT_MS);
+                let Ok(genesis) = genesis else {
+                    board.is_gone(place);
+                    continue;
+                };
+                if genesis.validators_root != board.chain.genesis_validators_root {
+                    board.stop(format!("{host} is of another network"));
+                    return;
+                }
+                if let Some(is_ours) = board.facts.lock().is_ours.get_mut(place) {
+                    *is_ours = true;
+                }
+            }
+            let answer = self
+                .nodes
+                .get_from(place, bodies::SYNCING, read_syncing, SHORT_MS);
+            let (health, note) = match &answer {
+                Ok(syncing) => (health(syncing), String::new()),
+                Err(reason) => (Health::Gone, format!(": {reason}")),
+            };
+            if let Some(known) = board.facts.lock().health.get_mut(place) {
+                *known = health;
+            }
+            if before != Some(health) {
+                log(&format!("{host} is {health:?}{note}"));
+                // It may have started again, and then it knows nothing of us.
+                if before == Some(Health::Gone) {
+                    self.has_news = true;
+                }
+            }
+        }
+    }
+
+    /// Asks which of our validators the chain knows, if some are missing.
+    fn find_indices(&mut self, slot: u64) {
+        let board = self.board;
+        let count = board.facts.lock().indices.len();
+        if count == board.keys.len() {
+            return;
+        }
+        let body = bodies::who(&board.keys.pubkeys());
+        let end = self.end();
+        let answer = self.nodes.post_json(
+            bodies::VALIDATORS,
+            &body,
+            read_validators,
+            "the list of validators",
+            end,
+        );
+        let Some(known) = told(slot, "our validators can't be found", answer) else {
+            return;
+        };
+        let mut indices = Vec::with_capacity(known.len());
+        for one in &known {
+            if board.keys.has(&one.pubkey) {
+                indices.push((one.pubkey, one.index));
+            }
+        }
+        if indices.len() != count || count == 0 {
+            log(&format!(
+                "the chain knows {} of our {} validators",
+                indices.len(),
+                board.keys.len()
+            ));
+        }
+        board.facts.lock().indices = indices;
+    }
+
+    /// Asks who makes the blocks of this epoch, and of the next as soon as that is fixed.
+    fn find_blocks(&mut self, slot: u64, epoch: u64) {
+        let mut epochs = vec![epoch];
+        if self.board.chain.spec_at(slot).fork >= Fork::Fulu {
+            epochs.push(epoch.saturating_add(1));
+        }
+        for epoch in epochs {
+            let path = bodies::block_duties(epoch);
+            let end = self.end();
+            let answer = self
+                .nodes
+                .get_json(&path, read_block_duties, "the list of blocks", end);
+            if let Some((_, duties)) = told(slot, "no duties to make blocks", answer) {
+                self.board.facts.lock().duties.set_blocks(epoch, duties);
+            }
+        }
+    }
+
+    fn ask_votes(
+        &mut self,
+        epoch: u64,
+        indices: &[u64],
+    ) -> Result<(types::Root, Vec<VoteDuty>), String> {
+        let body = bodies::indices(indices);
+        let path = bodies::vote_duties(epoch);
+        let end = self.end();
+        let what = "the list of votes";
+        self.nodes
+            .post_json(&path, &body, read_vote_duties, what, end)
+    }
+
+    /// Asks in which slot and committee our validators vote. If that is known, then only one
+    /// is asked for, to see whether the chain has changed since.
+    fn find_votes(&mut self, slot: u64, epoch: u64, indices: &[u64]) -> Result<(), String> {
+        let board = self.board;
+        let count = indices.len();
+        if !board.facts.lock().duties.needs_votes(epoch, count, None) {
+            let first = indices.get(..1).unwrap_or(&[]);
+            let (root, _) = self.ask_votes(epoch, first)?;
+            if !board
+                .facts
+                .lock()
+                .duties
+                .needs_votes(epoch, count, Some(&root))
+            {
+                return Ok(());
+            }
+            log(&format!(
+                "slot {slot}: the committees of epoch {epoch} have changed"
+            ));
+        }
+        let (root, duties) = self.ask_votes(epoch, indices)?;
+        let mut votes = Vec::with_capacity(duties.len());
+        for duty in duties {
+            if board.chain.epoch_of(duty.slot) != epoch {
+                return Err("it has a slot of another epoch".to_string());
+            }
+            let harmless = board.chain.selection(duty.slot);
+            let Some(proof) = board.keys.sign_harmless(&duty.pubkey, &harmless) else {
+                continue;
+            };
+            let aggregates = if is_aggregator(duty.committee_length, &proof) {
+                Some(proof)
+            } else {
+                None
+            };
+            votes.push(Vote { duty, aggregates });
+        }
+        let mut facts = board.facts.lock();
+        facts.duties.set_votes(epoch, root, count, votes);
+        self.has_news = true;
+        Ok(())
+    }
+
+    /// Asks who is in the sync committees of this period and the next, once in an epoch.
+    fn find_sync_duties(&mut self, slot: u64, is_new: bool, indices: &[u64]) {
+        let board = self.board;
+        let count = indices.len();
+        let length = board.chain.spec.epochs_per_sync_committee_period;
+        // What is signed in the last slot of an epoch belongs to the next one.
+        let epoch = board.chain.epoch_of(slot.saturating_add(1));
+        let this = self.period(epoch);
+        let next = this.saturating_add(1);
+        for (period, epoch) in [(this, epoch), (next, next.saturating_mul(length))] {
+            if !is_new && !board.facts.lock().duties.needs_period(period, count) {
+                continue;
+            }
+            let path = bodies::sync_duties(epoch);
+            let body = bodies::indices(indices);
+            let what = "the list of the sync committee";
+            let end = self.end();
+            let answer = self
+                .nodes
+                .post_json(&path, &body, read_sync_duties, what, end);
+            if let Some(duties) = told(slot, "no duties of sync committees", answer) {
+                let mut ours = Vec::with_capacity(duties.len());
+                for duty in duties {
+                    if board.keys.has(&duty.pubkey) {
+                        ours.push(duty);
+                    }
+                }
+                let mut facts = board.facts.lock();
+                if facts.duties.needs_period(period, count) {
+                    self.has_news = true;
+                    log(&format!(
+                        "{} of our validators are in the sync committee of period {period}",
+                        ours.len()
+                    ));
+                }
+                facts.duties.set_period(period, count, ours);
+            }
+        }
+    }
+
+    /// Tells all nodes in which committees we are, so that they are there in time to hear and
+    /// to pass on their votes. Gives whether all know.
+    fn subscribe(&mut self, slot: u64, epoch: u64) -> bool {
+        let board = self.board;
+        let mut is_done = true;
+        let mut bodies_of = Vec::new();
+        {
+            let facts = board.facts.lock();
+            let mut duties = facts.duties.subscriptions(epoch, slot);
+            duties.extend(facts.duties.subscriptions(epoch.saturating_add(1), slot));
+            if !duties.is_empty() {
+                bodies_of.push((bodies::SUBSCRIPTIONS, bodies::subscriptions(&duties)));
+            }
+            let length = board.chain.spec.epochs_per_sync_committee_period;
+            let this = self.period(board.chain.epoch_of(slot.saturating_add(1)));
+            for period in [this, this.saturating_add(1)] {
+                let start = period.saturating_mul(length);
+                let until = start.saturating_add(length);
+                let duties = facts.duties.sync_duties(period);
+                if !duties.is_empty() && start <= epoch.saturating_add(EPOCHS_AHEAD) {
+                    let body = bodies::sync_subscriptions(duties, until);
+                    bodies_of.push((bodies::SYNC_SUBSCRIPTIONS, body));
+                }
+            }
+        }
+        for (path, body) in &bodies_of {
+            let sent = self.nodes.tell_all(path, body, LONG_MS);
+            is_done &= told(slot, "a node doesn't know our committees", sent).is_some();
+        }
+        is_done
+    }
+
+    /// Near the end of an epoch, asks whether anyone else signs with our keys, until it's
+    /// clear that nobody does.
+    fn look_out(&mut self, slot: u64, epoch: u64, indices: &[u64]) {
+        let board = self.board;
+        let is_waiting = matches!(board.facts.lock().lookout.verdict(), Verdict::Wait(_));
+        let length = board.clock.slots_per_epoch;
+        let part = slot.saturating_sub(board.clock.first_slot(epoch));
+        let is_late = part.saturating_mul(4) >= length.saturating_mul(LATE_QUARTER);
+        if !is_waiting || !is_late || self.looked == Some(epoch) {
+            return;
+        }
+        let body = bodies::indices(indices);
+        let mut is_complete = true;
+        for asked in [epoch, epoch.saturating_sub(1)] {
+            let path = bodies::liveness(asked);
+            let what = "who was live";
+            let end = self.end();
+            let answer = self.nodes.post_json(&path, &body, read_liveness, what, end);
+            let Some(seen) = told(slot, "can't look out for others", answer) else {
+                // Silence about this epoch says nothing, so the one before can't end the
+                // wait either.
+                is_complete = false;
+                break;
+            };
+            let verdict = {
+                let mut facts = board.facts.lock();
+                facts.lookout.take(epoch, asked, indices, &seen);
+                facts.lookout.verdict()
+            };
+            match verdict {
+                Verdict::Seen(index) => {
+                    board.stop(format!(
+                        "someone else signs for validator {index}. Never run two programs with \
+                         the same keys"
+                    ));
+                    return;
+                }
+                Verdict::Free => log("nobody else signs with our keys, so now we do"),
+                Verdict::Wait(until) if asked == epoch => log(&format!(
+                    "looking out for others with our keys until near the end of epoch {until}"
+                )),
+                Verdict::Wait(_) => {}
+            }
+        }
+        if is_complete {
+            self.looked = Some(epoch);
+        }
+    }
+}

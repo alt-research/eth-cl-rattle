@@ -397,6 +397,21 @@ members! {
         aggregation_bits;
         signature;
     }
+    AggregateAndProof {
+        aggregator_index;
+        aggregate;
+        selection_proof;
+    }
+    SignedAggregateAndProof {
+        message;
+        signature;
+    }
+    SyncCommitteeMessage {
+        slot;
+        beacon_block_root;
+        validator_index;
+        signature;
+    }
     ContributionAndProof {
         aggregator_index;
         contribution;

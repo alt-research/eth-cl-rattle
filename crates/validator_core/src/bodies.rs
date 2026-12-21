@@ -1,0 +1,175 @@
+// What a node is sent: paths, and bodies in JSON.
+
+use crate::answers::{SyncDuty, VoteDuty};
+use beacon_api::to_json;
+use json::to_hex;
+use slashing_protection::Pubkey;
+use types::network::{
+    SignedAggregateAndProof, SignedContributionAndProof, SingleAttestation, SyncCommitteeMessage,
+};
+use types::{Address, Root, Seq, Signature, Spec};
+
+pub const GENESIS: &str = "/eth/v1/beacon/genesis";
+pub const SPEC: &str = "/eth/v1/config/spec";
+pub const SYNCING: &str = "/eth/v1/node/syncing";
+pub const HEAD_ROOT: &str = "/eth/v1/beacon/blocks/head/root";
+pub const VALIDATORS: &str = "/eth/v1/beacon/states/head/validators";
+pub const EVENTS: &str = "/eth/v1/events?topics=head";
+pub const VOTES: &str = "/eth/v2/beacon/pool/attestations";
+pub const AGGREGATES: &str = "/eth/v2/validator/aggregate_and_proofs";
+pub const SYNC_MESSAGES: &str = "/eth/v1/beacon/pool/sync_committees";
+pub const CONTRIBUTIONS: &str = "/eth/v1/validator/contribution_and_proofs";
+pub const BLOCKS: &str = "/eth/v2/beacon/blocks";
+pub const SUBSCRIPTIONS: &str = "/eth/v1/validator/beacon_committee_subscriptions";
+pub const SYNC_SUBSCRIPTIONS: &str = "/eth/v1/validator/sync_committee_subscriptions";
+pub const PREPARATIONS: &str = "/eth/v1/validator/prepare_beacon_proposer";
+
+pub fn vote_duties(epoch: u64) -> String {
+    format!("/eth/v1/validator/duties/attester/{epoch}")
+}
+
+pub fn block_duties(epoch: u64) -> String {
+    format!("/eth/v1/validator/duties/proposer/{epoch}")
+}
+
+pub fn sync_duties(epoch: u64) -> String {
+    format!("/eth/v1/validator/duties/sync/{epoch}")
+}
+
+pub fn liveness(epoch: u64) -> String {
+    format!("/eth/v1/validator/liveness/{epoch}")
+}
+
+/// From Electra on, all committees of a slot vote for the same.
+pub fn vote_data(slot: u64) -> String {
+    format!("/eth/v1/validator/attestation_data?slot={slot}&committee_index=0")
+}
+
+pub fn aggregate(data: &Root, slot: u64, committee: u64) -> String {
+    let root = to_hex(data);
+    format!(
+        "/eth/v2/validator/aggregate_attestation\
+         ?attestation_data_root={root}&slot={slot}&committee_index={committee}"
+    )
+}
+
+pub fn contribution(slot: u64, subcommittee: u64, head: &Root) -> String {
+    let root = to_hex(head);
+    format!(
+        "/eth/v1/validator/sync_committee_contribution\
+         ?slot={slot}&subcommittee_index={subcommittee}&beacon_block_root={root}"
+    )
+}
+
+/// Asks for a block with the execution client's own payload. A boost of zero means that a
+/// builder's payload is only for when there is no other.
+pub fn new_block(slot: u64, randao: &Signature, graffiti: &Root) -> String {
+    let (randao, graffiti) = (to_hex(randao), to_hex(graffiti));
+    format!(
+        "/eth/v3/validator/blocks/{slot}\
+         ?randao_reveal={randao}&graffiti={graffiti}&builder_boost_factor=0"
+    )
+}
+
+/// Joins texts into a list.
+fn list(items: &[String]) -> Vec<u8> {
+    let mut out = String::from("[");
+    let mut is_first = true;
+    for item in items {
+        if !is_first {
+            out.push(',');
+        }
+        is_first = false;
+        out.push_str(item);
+    }
+    out.push(']');
+    out.into_bytes()
+}
+
+fn wrapped(before: &[u8], inner: &[u8], after: &[u8]) -> Vec<u8> {
+    let mut out = before.to_vec();
+    out.extend_from_slice(inner);
+    out.extend_from_slice(after);
+    out
+}
+
+/// Asks who some validators are. An empty list would ask for all there are.
+pub fn who(pubkeys: &[Pubkey]) -> Vec<u8> {
+    let mut items = Vec::new();
+    for pubkey in pubkeys {
+        items.push(format!("\"{}\"", to_hex(pubkey)));
+    }
+    wrapped(b"{\"ids\":", &list(&items), b"}")
+}
+
+/// Indices of validators, for their duties or whether they live.
+pub fn indices(indices: &[u64]) -> Vec<u8> {
+    let mut items = Vec::new();
+    for index in indices {
+        items.push(format!("\"{index}\""));
+    }
+    list(&items)
+}
+
+/// Tells the node which committees matter, and who aggregates.
+pub fn subscriptions(duties: &[(VoteDuty, bool)]) -> Vec<u8> {
+    let mut items = Vec::new();
+    for (duty, is_aggregator) in duties {
+        items.push(format!(
+            "{{\"validator_index\":\"{}\",\"committee_index\":\"{}\",\
+             \"committees_at_slot\":\"{}\",\"slot\":\"{}\",\"is_aggregator\":{is_aggregator}}}",
+            duty.validator_index, duty.committee_index, duty.committees_at_slot, duty.slot
+        ));
+    }
+    list(&items)
+}
+
+/// The same for sync committees, up to an epoch, which isn't counted.
+pub fn sync_subscriptions(duties: &[SyncDuty], until: u64) -> Vec<u8> {
+    let mut items = Vec::new();
+    for duty in duties {
+        let mut places = Vec::new();
+        for position in &duty.positions {
+            places.push(format!("\"{position}\""));
+        }
+        let places = String::from_utf8_lossy(&list(&places)).into_owned();
+        items.push(format!(
+            "{{\"validator_index\":\"{}\",\"sync_committee_indices\":{places},\
+             \"until_epoch\":\"{until}\"}}",
+            duty.validator_index
+        ));
+    }
+    list(&items)
+}
+
+/// Says who gets the fees of the blocks of some validators.
+pub fn preparations(indices: &[u64], fee_recipient: &Address) -> Vec<u8> {
+    let recipient = to_hex(fee_recipient);
+    let mut items = Vec::new();
+    for index in indices {
+        items.push(format!(
+            "{{\"validator_index\":\"{index}\",\"fee_recipient\":\"{recipient}\"}}"
+        ));
+    }
+    list(&items)
+}
+
+/// Stands for a list without a limit of its own.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Any;
+
+pub fn votes(s: &Spec, votes: Vec<SingleAttestation>) -> Vec<u8> {
+    to_json(s, &Seq::<_, Any>::new(votes))
+}
+
+pub fn aggregates(s: &Spec, aggregates: Vec<SignedAggregateAndProof>) -> Vec<u8> {
+    to_json(s, &Seq::<_, Any>::new(aggregates))
+}
+
+pub fn sync_messages(s: &Spec, messages: Vec<SyncCommitteeMessage>) -> Vec<u8> {
+    to_json(s, &Seq::<_, Any>::new(messages))
+}
+
+pub fn contributions(s: &Spec, contributions: Vec<SignedContributionAndProof>) -> Vec<u8> {
+    to_json(s, &Seq::<_, Any>::new(contributions))
+}

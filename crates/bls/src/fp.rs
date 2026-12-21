@@ -36,16 +36,18 @@ pub fn raw_sub(a: &[u64; 6], b: &[u64; 6]) -> ([u64; 6], bool) {
     ([d0, d1, d2, d3, d4, d5], c)
 }
 
-/// One of two numbers. Limb by limb, so that it needs no branch.
+/// One of two numbers. With a mask instead of `if`, of which a compiler may make a jump, whose
+/// time would say something about a secret key.
 #[inline(always)]
 fn pick(first: bool, a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
+    let mask = 0u64.wrapping_sub(first as u64);
     [
-        if first { a[0] } else { b[0] },
-        if first { a[1] } else { b[1] },
-        if first { a[2] } else { b[2] },
-        if first { a[3] } else { b[3] },
-        if first { a[4] } else { b[4] },
-        if first { a[5] } else { b[5] },
+        b[0] ^ mask & (a[0] ^ b[0]),
+        b[1] ^ mask & (a[1] ^ b[1]),
+        b[2] ^ mask & (a[2] ^ b[2]),
+        b[3] ^ mask & (a[3] ^ b[3]),
+        b[4] ^ mask & (a[4] ^ b[4]),
+        b[5] ^ mask & (a[5] ^ b[5]),
     ]
 }
 
