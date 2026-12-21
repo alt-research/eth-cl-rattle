@@ -262,6 +262,12 @@ impl Shelf {
         was_missing
     }
 
+    /// Whether the block was seen, and nothing is missing of the columns that it promised.
+    pub fn has_columns(&self, root: &Root) -> bool {
+        self.get(root)
+            .is_some_and(|parcel| parcel.is_expected && parcel.missing.is_empty())
+    }
+
     pub fn needs_column(&self, root: &Root, index: u64) -> bool {
         self.get(root)
             .is_some_and(|parcel| parcel.missing.contains(&index))

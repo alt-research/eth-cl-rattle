@@ -30,6 +30,16 @@ members! {
         exit_epoch;
         withdrawable_epoch;
     }
+    DataColumnSidecar {
+        index;
+        column;
+        kzg_commitments [until Gloas];
+        kzg_proofs;
+        signed_block_header [until Gloas];
+        kzg_commitments_inclusion_proof [until Gloas];
+        slot [from Gloas];
+        beacon_block_root [from Gloas];
+    }
     AttestationData {
         slot;
         index;

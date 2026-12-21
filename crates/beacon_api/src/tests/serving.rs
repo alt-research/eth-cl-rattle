@@ -253,7 +253,7 @@ fn data() -> AttestationData {
     }
 }
 
-fn attestation(s: &Spec) -> Attestation {
+pub fn attestation(s: &Spec) -> Attestation {
     Attestation {
         aggregation_bits: bits(s, 13),
         data: data(),
@@ -308,7 +308,7 @@ fn contribution(s: &Spec) -> SignedContributionAndProof {
     }
 }
 
-fn exit() -> SignedVoluntaryExit {
+pub fn exit() -> SignedVoluntaryExit {
     SignedVoluntaryExit {
         message: types::VoluntaryExit {
             epoch: 1,
@@ -412,7 +412,7 @@ fn contents_as_json(s: &Spec, contents: &SignedContents) -> Vec<u8> {
 }
 
 /// A request with a body. `fields` are more lines for the head.
-fn posted(path: &str, fields: &str, body: &[u8]) -> Vec<u8> {
+pub fn posted(path: &str, fields: &str, body: &[u8]) -> Vec<u8> {
     let length = body.len();
     let head =
         format!("POST {path} HTTP/1.1\r\nHost: a\r\n{fields}Content-Length: {length}\r\n\r\n");
@@ -449,7 +449,7 @@ pub fn empty(status: u16) -> (u16, String) {
 
 /// Stands for a list without a limit.
 #[derive(Clone, Copy, PartialEq)]
-struct Any;
+pub struct Any;
 
 pub fn list<T: ToJson>(s: &Spec, items: Vec<T>) -> String {
     String::from_utf8(to_json(s, &Seq::<_, Any>::new(items))).unwrap()
@@ -1137,7 +1137,7 @@ fn roots_and_forks() {
 }
 
 /// A state in epoch 1 with one validator of each kind, and many more.
-fn crowded() -> Small {
+pub fn crowded() -> Small {
     let mut node = small(Fork::Fulu);
     let far = FAR_FUTURE;
     // Eligible, active, out and withdrawable, slashed, and with a balance.

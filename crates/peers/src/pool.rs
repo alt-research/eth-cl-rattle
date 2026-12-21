@@ -553,6 +553,11 @@ impl Pool {
         });
     }
 
+    /// Whether all columns of a payload are here that this node keeps.
+    pub fn has_columns(&self, root: &Root) -> bool {
+        self.shelf.has_columns(root)
+    }
+
     /// Whether a block that waits here lacks a column, or a payload.
     pub fn needs_column(&self, root: &Root, index: u64) -> bool {
         if self.shelf.needs_column(root, index) {

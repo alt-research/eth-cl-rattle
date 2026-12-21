@@ -1,7 +1,7 @@
 // The sockets of the Beacon API, on one thread that never waits for a client.
 
 use crate::chain::Chain;
-use beacon_api::{Connection, Event, Node, Validating};
+use beacon_api::{Connection, Event, Exploring, Node, Validating};
 use std::env;
 use std::io::{ErrorKind, Read, Write, stderr, stdout};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -56,7 +56,7 @@ impl Server {
     }
 
     /// Does what can be done without waiting, and says whether that was anything.
-    pub fn round<N: Node + Validating>(&mut self, node: &mut N, now: u64) -> bool {
+    pub fn round<N: Node + Validating + Exploring>(&mut self, node: &mut N, now: u64) -> bool {
         let mut is_busy = false;
         if self.clients.len() < MOST_CLIENTS {
             if let Ok((stream, _)) = self.listener.accept() {
@@ -82,7 +82,12 @@ impl Server {
 }
 
 impl Client {
-    fn round<N: Node + Validating>(&mut self, node: &mut N, now: u64, buffer: &mut [u8]) -> bool {
+    fn round<N: Node + Validating + Exploring>(
+        &mut self,
+        node: &mut N,
+        now: u64,
+        buffer: &mut [u8],
+    ) -> bool {
         let mut is_busy = false;
         if self.is_shut || self.connection.wants_input() {
             match self.stream.read(buffer) {

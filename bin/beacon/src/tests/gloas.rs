@@ -3,7 +3,7 @@
 
 use crate::api::Api;
 use crate::clock::{milliseconds, pause};
-use crate::desk::{Desk, LetterKind};
+use crate::desk::Desk;
 use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
@@ -390,11 +390,17 @@ impl Chain<'_> {
         count
     }
 
-    fn letters(&mut self, kind: LetterKind) -> Vec<Vec<u8>> {
+    /// Takes out what was published for a topic.
+    fn letters(&mut self, wanted: Topic) -> Vec<Vec<u8>> {
         let mut found = Vec::new();
-        for letter in std::mem::take(&mut self.desk.letters) {
-            assert_eq!((letter.kind, letter.epoch), (kind, 1));
-            found.push(letter.ssz);
+        for order in self.published.take() {
+            match order {
+                Order::Publish { topic, epoch, data } if topic == wanted => {
+                    assert_eq!(epoch, 1);
+                    found.push(data);
+                }
+                order => self.published.put(order),
+            }
         }
         found
     }
@@ -521,14 +527,14 @@ fn validators_go_into_gloas() {
         refused,
         Err(Refusal::Bad("the blobs aren't the block's".to_string()))
     );
-    assert!(chain.desk.letters.is_empty() && chain.published.take().is_empty());
+    assert!(chain.published.take().is_empty());
     let own = chain.envelope(FIRST + 1, envelope);
     for _ in 0..2 {
         assert_eq!(chain.api(|api| api.take_envelope(own.clone())), Ok(true));
     }
     let s = chain.node.spec_at(FIRST + 1);
     let ssz = encode(&s, &own.signed);
-    assert!(chain.letters(LetterKind::Payload) == [ssz.clone()]);
+    assert!(chain.letters(Topic::Payload) == [ssz.clone()]);
     let mut subnets = Vec::new();
     for order in chain.published.take() {
         match order {
@@ -557,7 +563,7 @@ fn validators_go_into_gloas() {
     assert!(data.payload_present && data.blob_data_available);
     let count = chain.judge(FIRST + 1);
     assert!(count > 1);
-    assert_eq!(chain.letters(LetterKind::PayloadVote).len(), count);
+    assert_eq!(chain.letters(Topic::PayloadVote).len(), count);
     let known = chain.api(|api| api.payload_votes(Some(FIRST + 1))).unwrap();
     assert!(known.len() == 1 && known[0].data == data);
 
@@ -576,7 +582,7 @@ fn validators_go_into_gloas() {
     };
     let handed = Handed::Preferences(wish.clone());
     assert_eq!(chain.api(|api| api.take(handed)), Ok(()));
-    assert_eq!(chain.letters(LetterKind::Preferences).len(), 1);
+    assert_eq!(chain.letters(Topic::Preferences).len(), 1);
     let known = chain.api(|api| api.preferences(None, Some(&genesis_root)));
     assert!(known.unwrap() == [wish]);
     let known = chain.api(|api| api.preferences(Some(FIRST), None));
@@ -645,7 +651,7 @@ fn validators_go_into_gloas() {
     chain.add_own();
     let answer = chain.post(bodies::PAYLOADS, ssz, "true", &signed_payload);
     assert_eq!(answer.status, 200);
-    assert_eq!(chain.letters(LetterKind::Payload).len(), 1);
+    assert_eq!(chain.letters(Topic::Payload).len(), 1);
 
     let everyone: Vec<u64> = (0..64).collect();
     let body = bodies::indices(&everyone);
@@ -673,7 +679,7 @@ fn validators_go_into_gloas() {
         "{}",
         String::from_utf8_lossy(&answer.body)
     );
-    assert_eq!(chain.letters(LetterKind::PayloadVote).len(), count);
+    assert_eq!(chain.letters(Topic::PayloadVote).len(), count);
 
     // It gave the execution client the orders that the Engine API has for this fork.
     let asked = std::mem::take(&mut building.lock().unwrap().asked);

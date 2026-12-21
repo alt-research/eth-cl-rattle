@@ -5,7 +5,7 @@ use crate::constants::{
     WEIGHT_DENOMINATOR,
 };
 use crate::edit::Edit;
-use crate::math::{Invalid, Outcome, add, at, divide, multiply, scale, subtract};
+use crate::math::{Invalid, Outcome, add, at, divide, ensure, multiply, scale, subtract};
 use crate::step::Step;
 use crate::validators::is_active;
 use types::{Fork, Validator};
@@ -55,10 +55,63 @@ const IN_PREVIOUS: u8 = 2;
 /// The same for the current epoch.
 const IN_CURRENT: u8 = 4;
 
+/// How many ideal rewards there are at most. Electra has 2048 effective balances.
+const MOST_IDEALS: u64 = 1 << 12;
+
 fn mark(members: &mut [bool], i: usize, holds: bool) {
     if let Some(member) = members.get_mut(i) {
         *member |= holds;
     }
+}
+
+/// What the reward for one duty depends on, besides the validator.
+struct Duty {
+    /// The duty's part of all rewards. Before Altair, each has a whole base reward.
+    weight: u64,
+    /// The balance of those who did it, and what it's compared with.
+    participating: u64,
+    most: u64,
+    is_leaking: bool,
+}
+
+impl Duty {
+    /// The reward from Altair on, for a base reward times the weight.
+    fn reward(&self, share: u64) -> Outcome<u64> {
+        if self.is_leaking {
+            return Ok(0);
+        }
+        Ok(divide(multiply(share, self.participating)?, self.most))
+    }
+
+    /// The reward before Altair, for a base reward.
+    fn component_reward(&self, base: u64) -> Outcome<u64> {
+        if self.is_leaking {
+            // The inactivity penalty takes it back.
+            return Ok(base);
+        }
+        self.reward(base)
+    }
+}
+
+/// What someone with some effective balance gets who does everything right.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct IdealReward {
+    pub effective_balance: u64,
+    pub source: u64,
+    pub target: u64,
+    pub head: u64,
+    /// For an inclusion in the next slot, before Altair.
+    pub inclusion: Option<u64>,
+}
+
+/// What validators get for their attestations of an epoch.
+pub struct AttestationRewards {
+    /// By the effective balance.
+    pub ideal: Vec<IdealReward>,
+    /// As from `reward_parts`, but without what proposers get for the inclusion.
+    pub parts: Vec<Deltas>,
+    /// Whether a validator can get rewards and penalties for the epoch at all.
+    pub is_eligible: Vec<bool>,
 }
 
 /// Puts a value in its place.
@@ -235,14 +288,22 @@ impl<'a> Step<'a> {
         Ok(attesters)
     }
 
+    /// One of the three parts of an attestation, before Altair.
+    fn component(&mut self, attesters: &[bool]) -> Duty {
+        let increment = self.s.effective_balance_increment;
+        Duty {
+            weight: 1,
+            participating: divide(self.balance_of(attesters), increment),
+            most: divide(self.active().balance, increment),
+            is_leaking: self.is_leaking(),
+        }
+    }
+
     /// Rewards for one of the three parts of an attestation, before Altair.
     fn component_deltas(&mut self, attesters: &[bool]) -> Outcome<Deltas> {
         let count = self.state.validators.len();
         let mut deltas = Deltas::new(count);
-        let increment = self.s.effective_balance_increment;
-        let total = divide(self.active().balance, increment);
-        let attesting = divide(self.balance_of(attesters), increment);
-        let is_leaking = self.is_leaking();
+        let duty = self.component(attesters);
         let mut i = 0;
         while i < count {
             let validator = self.state.validators.at(i)?;
@@ -250,12 +311,8 @@ impl<'a> Step<'a> {
                 let reward = self.base_reward(validator.effective_balance)?;
                 if !*at(attesters, i)? {
                     put(&mut deltas.penalties, i, reward);
-                } else if is_leaking {
-                    // The inactivity penalty takes it back.
-                    put(&mut deltas.rewards, i, reward);
                 } else {
-                    let part = divide(multiply(reward, attesting)?, total);
-                    put(&mut deltas.rewards, i, part);
+                    put(&mut deltas.rewards, i, duty.component_reward(reward)?);
                 }
             }
             i += 1;
@@ -263,8 +320,9 @@ impl<'a> Step<'a> {
         Ok(deltas)
     }
 
-    /// Rewards for attestations that were included soon, before Altair.
-    fn inclusion_deltas(&mut self, attesters: &Attesters) -> Outcome<Deltas> {
+    /// Rewards for attestations that were included soon, before Altair. Those of the
+    /// proposers who included them can be left out.
+    fn inclusion_deltas(&mut self, attesters: &Attesters, with_proposers: bool) -> Outcome<Deltas> {
         let count = self.state.validators.len();
         let mut deltas = Deltas::new(count);
         let mut i = 0;
@@ -273,9 +331,11 @@ impl<'a> Step<'a> {
                 let balance = self.state.validators.at(i)?.effective_balance;
                 let reward = self.base_reward(balance)?;
                 let proposer_part = divide(reward, self.s.proposer_reward_quotient);
-                let proposer = self.place(proposer)?;
-                let sum = add(*at(&deltas.rewards, proposer)?, proposer_part)?;
-                put(&mut deltas.rewards, proposer, sum);
+                if with_proposers {
+                    let proposer = self.place(proposer)?;
+                    let sum = add(*at(&deltas.rewards, proposer)?, proposer_part)?;
+                    put(&mut deltas.rewards, proposer, sum);
+                }
                 // A pending attestation's delay is at least one.
                 let own_part = reward.saturating_sub(proposer_part) / delay.max(1);
                 let sum = add(*at(&deltas.rewards, i)?, own_part)?;
@@ -313,16 +373,23 @@ impl<'a> Step<'a> {
         Ok(deltas)
     }
 
+    /// The duty of one flag, from Altair on.
+    fn duty(&mut self, brief: &Brief, flag: u32) -> Outcome<Duty> {
+        let increment = self.s.effective_balance_increment;
+        let active = divide(self.active().balance, increment);
+        Ok(Duty {
+            weight: *at(&FLAG_WEIGHTS, flag as usize)?,
+            participating: divide(self.participating_balance(brief, flag, true)?, increment),
+            most: multiply(active, WEIGHT_DENOMINATOR)?,
+            is_leaking: self.is_leaking(),
+        })
+    }
+
     /// Rewards for one flag, from Altair on.
     fn flag_deltas(&mut self, brief: &Brief, flag: u32) -> Outcome<Deltas> {
         let count = brief.kinds.len();
         let mut deltas = Deltas::new(count);
-        let increment = self.s.effective_balance_increment;
-        let weight = *at(&FLAG_WEIGHTS, flag as usize)?;
-        let participating = divide(self.participating_balance(brief, flag, true)?, increment);
-        let active = divide(self.active().balance, increment);
-        let most = multiply(active, WEIGHT_DENOMINATOR)?;
-        let is_leaking = self.is_leaking();
+        let duty = self.duty(brief, flag)?;
         // Most validators have the same balance as the one before, and so the same share.
         let mut last = None;
         let mut i = 0;
@@ -331,14 +398,11 @@ impl<'a> Step<'a> {
                 let balance = *at(&brief.effective_balances, i)?;
                 let share = match last {
                     Some((of, share)) if of == balance => share,
-                    _ => multiply(self.base_reward(balance)?, weight)?,
+                    _ => multiply(self.base_reward(balance)?, duty.weight)?,
                 };
                 last = Some((balance, share));
                 if self.has_participated(brief, i, flag, true)? {
-                    if !is_leaking {
-                        let reward = divide(multiply(share, participating)?, most);
-                        put(&mut deltas.rewards, i, reward);
-                    }
+                    put(&mut deltas.rewards, i, duty.reward(share)?);
                 } else if flag as usize != TIMELY_HEAD {
                     put(&mut deltas.penalties, i, share / WEIGHT_DENOMINATOR);
                 }
@@ -389,12 +453,95 @@ impl<'a> Step<'a> {
             ]);
         }
         let attesters = self.attesters_of(self.previous_epoch())?;
+        self.component_parts(&attesters, true)
+    }
+
+    /// What someone gets who does everything right, for each effective balance that a
+    /// validator can have.
+    fn ideal_rewards(&mut self, duties: &[Duty; 3]) -> Outcome<Vec<IdealReward>> {
+        let has_flags = self.s.has(Fork::Altair);
+        let increment = self.s.effective_balance_increment;
+        let most = if self.s.has(Fork::Electra) {
+            self.s.max_effective_balance_electra
+        } else {
+            self.s.max_effective_balance
+        };
+        let steps = divide(most, increment).min(MOST_IDEALS);
+        let mut list = Vec::new();
+        for step in 1..steps.saturating_add(1) {
+            let effective_balance = multiply(step, increment)?;
+            let base = self.base_reward(effective_balance)?;
+            let mut parts = [0; 3];
+            for (part, duty) in parts.iter_mut().zip(duties.iter()) {
+                *part = if has_flags {
+                    duty.reward(multiply(base, duty.weight)?)?
+                } else {
+                    duty.component_reward(base)?
+                };
+            }
+            let [source, target, head] = parts;
+            let proposer_part = divide(base, self.s.proposer_reward_quotient);
+            list.push(IdealReward {
+                effective_balance,
+                source,
+                target,
+                head,
+                inclusion: (!has_flags).then_some(base.saturating_sub(proposer_part)),
+            });
+        }
+        Ok(list)
+    }
+
+    /// The rewards for the attestations of the previous epoch. They are fixed at the end of
+    /// the current one, so the state has to be that of its last slot. As the end of an
+    /// epoch does, this first looks at what is final.
+    pub fn attestation_rewards(&mut self) -> Outcome<AttestationRewards> {
+        ensure(
+            self.current_epoch() > GENESIS_EPOCH,
+            "nobody had a duty before the first epoch",
+        )?;
+        let brief = self.brief();
+        self.justify(&brief)?;
+        let mut is_eligible = Vec::with_capacity(brief.kinds.len());
+        for kind in &brief.kinds {
+            is_eligible.push(*kind & ELIGIBLE != 0);
+        }
+        let (duties, parts) = if self.s.has(Fork::Altair) {
+            self.update_inactivity(&brief)?;
+            let duties = [
+                self.duty(&brief, 0)?,
+                self.duty(&brief, 1)?,
+                self.duty(&brief, 2)?,
+            ];
+            (duties, self.reward_parts_of(&brief)?)
+        } else {
+            let attesters = self.attesters_of(self.previous_epoch())?;
+            let duties = [
+                self.component(&attesters.source),
+                self.component(&attesters.target),
+                self.component(&attesters.head),
+            ];
+            (duties, self.component_parts(&attesters, false)?)
+        };
+        Ok(AttestationRewards {
+            ideal: self.ideal_rewards(&duties)?,
+            parts,
+            is_eligible,
+        })
+    }
+
+    /// The parts before Altair.
+    fn component_parts(
+        &mut self,
+        attesters: &Attesters,
+        with_proposers: bool,
+    ) -> Outcome<Vec<Deltas>> {
         Ok(vec![
             self.component_deltas(&attesters.source)?,
             self.component_deltas(&attesters.target)?,
             self.component_deltas(&attesters.head)?,
-            self.inclusion_deltas(&attesters)?,
-            self.leak_deltas(&attesters)?,
+            self.inclusion_deltas(attesters, with_proposers)?,
+            self.leak_deltas(attesters)?,
         ])
     }
 

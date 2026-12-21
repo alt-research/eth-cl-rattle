@@ -49,9 +49,6 @@ const NOTED_SLOTS: u64 = 4;
 /// of their slots can have other ones in another branch.
 const MOST_PREFERENCES: usize = 256;
 
-/// So many messages wait for the network at most.
-const MOST_LETTERS: usize = 4096;
-
 /// A block of this node's validators, which has to get into the chain here, too.
 pub struct Own {
     pub block: Block,
@@ -67,25 +64,6 @@ pub struct OwnPayload {
     pub ssz: Vec<u8>,
     /// The columns that this node keeps.
     pub columns: Vec<(u64, Vec<u8>)>,
-}
-
-/// What a message that waits for the network is, by the name of its topic.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LetterKind {
-    /// `execution_payload`
-    Payload,
-    /// `payload_attestation_message`
-    PayloadVote,
-    /// `proposer_preferences`
-    Preferences,
-}
-
-/// A message of this node's validators that has passed all checks and has to be published.
-pub struct Letter {
-    pub kind: LetterKind,
-    /// The epoch decides about the topic's fork.
-    pub epoch: u64,
-    pub ssz: Vec<u8>,
 }
 
 /// A payload that was built here, and whose block is or will be signed.
@@ -144,8 +122,6 @@ pub struct Desk {
     pub blocks: Vec<Own>,
     /// The same for payloads.
     pub payloads: Vec<OwnPayload>,
-    /// What has to be published, and isn't handed to the network yet.
-    pub letters: Vec<Letter>,
     drafts: Vec<Draft>,
     arrivals: Table<Root, Arrival>,
     /// By the slot and the root that they depend on.
@@ -169,7 +145,6 @@ impl Desk {
             published: None,
             blocks: Vec::new(),
             payloads: Vec::new(),
-            letters: Vec::new(),
             drafts: Vec::new(),
             arrivals: Table::new(),
             preferences: Table::new(),
@@ -295,18 +270,6 @@ impl Desk {
         if self.is_open {
             let _ = self.pools.sync.add_contribution(s, contribution);
         }
-    }
-
-    /// Has a message published. If nobody takes them, the oldest go.
-    pub fn post(&mut self, letter: Letter) {
-        if self.letters.len() >= MOST_LETTERS {
-            let old = self.letters.remove(0);
-            let (kind, epoch, bytes) = (old.kind, old.epoch, old.ssz.len());
-            log(&format!(
-                "A message of {bytes} bytes of epoch {epoch} was never published: {kind:?}"
-            ));
-        }
-        self.letters.push(letter);
     }
 
     pub fn keep_payload_vote(&mut self, gate: &mut Gate, message: &PayloadAttestationMessage) {

@@ -35,6 +35,19 @@ impl<'a> Step<'a> {
         }
     }
 
+    /// What each member of the committee gets for its signature, and the proposer for
+    /// including it. A share of the rewards of the slot is for the committee.
+    pub(crate) fn sync_rewards(&mut self) -> Outcome<(u64, u64)> {
+        let increments = divide(self.active().balance, self.s.effective_balance_increment);
+        let rewards = multiply(self.base_reward_per_increment()?, increments)?;
+        let of_epoch = multiply(rewards, SYNC_REWARD_WEIGHT)? / WEIGHT_DENOMINATOR;
+        let of_slot = divide(of_epoch, self.s.slots_per_epoch);
+        let reward = divide(of_slot, self.s.sync_committee_size);
+        let proposer_reward =
+            multiply(reward, PROPOSER_WEIGHT)? / (WEIGHT_DENOMINATOR - PROPOSER_WEIGHT);
+        Ok((reward, proposer_reward))
+    }
+
     pub fn process_sync_aggregate(&mut self, aggregate: &SyncAggregate) -> Outcome {
         let committee = self.state.current_sync_committee.pubkeys.to_vec();
         let bits = &aggregate.sync_committee_bits;
@@ -52,14 +65,7 @@ impl<'a> Step<'a> {
         let message = signing::signing_root(&self.s, &root, &domain);
         self.expect_signature_of_any(&participants, &message, &aggregate.sync_committee_signature)?;
 
-        // A share of the rewards of the slot is for the committee.
-        let increments = divide(self.active().balance, self.s.effective_balance_increment);
-        let rewards = multiply(self.base_reward_per_increment()?, increments)?;
-        let of_epoch = multiply(rewards, SYNC_REWARD_WEIGHT)? / WEIGHT_DENOMINATOR;
-        let of_slot = divide(of_epoch, self.s.slots_per_epoch);
-        let reward = divide(of_slot, self.s.sync_committee_size);
-        let proposer_reward =
-            multiply(reward, PROPOSER_WEIGHT)? / (WEIGHT_DENOMINATOR - PROPOSER_WEIGHT);
+        let (reward, proposer_reward) = self.sync_rewards()?;
         let places = self.shared.places(&self.state.validators, &committee)?;
         let proposer = self.proposer()? as usize;
         i = 0;

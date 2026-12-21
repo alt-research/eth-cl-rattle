@@ -276,6 +276,8 @@ impl Chain {
 
 impl beacon_api::Validating for Chain {}
 
+impl beacon_api::Exploring for Chain {}
+
 impl Node for Chain {
     fn spec(&self) -> &Spec {
         &self.spec

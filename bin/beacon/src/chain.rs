@@ -7,7 +7,7 @@
 
 use crate::api::{Api, Told};
 use crate::clock::{milliseconds, pause, seconds};
-use crate::desk::{Desk, Own};
+use crate::desk::{Desk, Own, OwnPayload};
 use crate::files::parse_block;
 use crate::network::{Event, Order};
 use crate::node::{NO_ROOT, Node, log};
@@ -239,6 +239,22 @@ impl<'a> Chain<'a> {
                 self.pool.take_column(&root, column, ssz);
             }
         }
+        for own in std::mem::take(&mut self.desk.payloads) {
+            let OwnPayload {
+                slot,
+                root,
+                ssz,
+                columns,
+            } = own;
+            self.expect(&root);
+            if self.pool.expects_payload(&root) {
+                for (column, ssz) in columns {
+                    self.pool.take_column(&root, column, ssz);
+                }
+                self.pool
+                    .take_payload(&root, slot, 0, ssz, true, milliseconds());
+            }
+        }
         if self.follows {
             self.desk.prepare(&mut self.node);
         }
@@ -374,6 +390,8 @@ impl<'a> Chain<'a> {
                 self.gate().payload_attestation(&message)?;
                 // It was checked, so it counts.
                 let _ = self.node.store.on_payload_attestation_message(&message);
+                let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
+                self.desk.keep_payload_vote(&mut gate, &message);
                 Ok(())
             }
             Topic::Bid => {
@@ -382,7 +400,9 @@ impl<'a> Chain<'a> {
             }
             Topic::Preferences => {
                 let preferences: SignedProposerPreferences = read(&s, &data)?;
-                self.gate().proposer_preferences(&preferences)
+                self.gate().proposer_preferences(&preferences)?;
+                self.desk.keep_preferences(&preferences);
+                Ok(())
             }
             Topic::Aggregate => {
                 let signed: SignedAggregateAndProof = read(&s, &data)?;
@@ -580,6 +600,7 @@ impl<'a> Chain<'a> {
         let is_checked = result.is_ok();
         if is_checked {
             self.expect(&root);
+            self.desk.see_payload(slot, &root, milliseconds());
         }
         let is_early = matches!(result, Err(Refusal::Ignore(_)))
             && self.node.store.find(&root).is_none()
@@ -916,6 +937,8 @@ impl<'a> Chain<'a> {
             }
             Ok(true) => {
                 self.pool.forget_payload(&root);
+                self.desk.see_payload(slot, &root, milliseconds());
+                self.desk.see_blobs(slot, &root);
                 self.publish(&beacon_api::Event::execution_payload_available(slot, &root));
                 return self.node.save_payload(&root, ready.ssz, ready.columns);
             }
@@ -961,6 +984,9 @@ impl<'a> Chain<'a> {
         self.expect(&root);
         let store = &self.node.store;
         if let Some(entry) = store.find(&root).and_then(|place| store.entries.get(place)) {
+            if self.pool.has_columns(&root) {
+                self.desk.see_blobs(entry.slot, &root);
+            }
             let s = &store.s;
             let due = store
                 .genesis_time_ms

@@ -77,6 +77,16 @@ pub(crate) fn put_number(out: &mut Vec<u8>, value: u64) {
     out.push(b'"');
 }
 
+/// The same for a number that can be negative.
+pub(crate) fn put_signed(out: &mut Vec<u8>, value: i64) {
+    out.push(b'"');
+    if value < 0 {
+        out.push(b'-');
+    }
+    put_digits(out, value.unsigned_abs());
+    out.push(b'"');
+}
+
 /// A number of 256 bits, which is stored little-endian.
 pub(crate) fn put_wide_number(out: &mut Vec<u8>, value: &[u8; 32]) {
     out.push(b'"');
@@ -142,6 +152,11 @@ impl Object {
     pub(crate) fn number(&mut self, out: &mut Vec<u8>, name: &str, value: u64) {
         self.name(out, name);
         put_number(out, value);
+    }
+
+    pub(crate) fn signed(&mut self, out: &mut Vec<u8>, name: &str, value: i64) {
+        self.name(out, name);
+        put_signed(out, value);
     }
 
     pub(crate) fn hex(&mut self, out: &mut Vec<u8>, name: &str, value: &[u8]) {

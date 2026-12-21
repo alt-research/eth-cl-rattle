@@ -2,7 +2,7 @@
 
 use crate::api::Api;
 use crate::clock::milliseconds;
-use crate::desk::{Letter, LetterKind, Own, OwnPayload, head_node, start_of};
+use crate::desk::{Own, OwnPayload, head_node, start_of};
 use crate::network::Order;
 use crate::node::NO_ROOT;
 use beacon_api::{
@@ -122,11 +122,6 @@ impl Api<'_, '_> {
 
     fn publish(&self, topic: Topic, epoch: u64, data: Vec<u8>) {
         self.orders.put(Order::Publish { topic, epoch, data });
-    }
-
-    /// Has a message published whose topic the network doesn't know yet.
-    fn post(&mut self, kind: LetterKind, epoch: u64, ssz: Vec<u8>) {
-        self.desk.post(Letter { kind, epoch, ssz });
     }
 
     /// Publishes the columns of a block or of its payload. Gives those that this node keeps.
@@ -438,7 +433,7 @@ impl Validating for Api<'_, '_> {
         let epoch = self.epoch_of(slot);
         let ssz = encode(&s, &signed);
         // It goes first, since the columns take longer.
-        self.post(LetterKind::Payload, epoch, ssz.clone());
+        self.publish(Topic::Payload, epoch, ssz.clone());
         self.desk.see_payload(slot, &root, milliseconds());
         let cells = self.cells(&bundle.blobs)?;
         let sidecars = late_column_sidecars(&s, slot, &root, &cells, &bundle.proofs)
@@ -668,7 +663,7 @@ impl Validating for Api<'_, '_> {
                 }
                 let slot = message.data.slot;
                 let (s, epoch) = (self.node.spec_at(slot), self.epoch_of(slot));
-                self.post(LetterKind::PayloadVote, epoch, encode(&s, &message));
+                self.publish(Topic::PayloadVote, epoch, encode(&s, &message));
                 // It was checked, so it counts.
                 let _ = self.node.store.on_payload_attestation_message(&message);
                 let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
@@ -681,7 +676,7 @@ impl Validating for Api<'_, '_> {
                 self.desk.keep_preferences(&signed);
                 let s = self.node.spec_at(signed.message.proposal_slot);
                 let epoch = self.node.store.current_epoch();
-                self.post(LetterKind::Preferences, epoch, encode(&s, &signed));
+                self.publish(Topic::Preferences, epoch, encode(&s, &signed));
             }
         }
         Ok(())
