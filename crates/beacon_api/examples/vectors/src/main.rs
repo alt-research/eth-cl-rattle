@@ -1,11 +1,11 @@
-// Writes every container of the official consensus tests as JSON and compares it with
-// the value that the test says it has:
+// Writes every container of the official consensus tests as JSON, compares it with the
+// value that the test says it has, and reads it back:
 //
 //     vectors FOLDER PRESET/FORK..
 //
 // FOLDER is `tests` of ethereum/consensus-specs' release.
 
-use beacon_api::{ToJson, to_json};
+use beacon_api::{FromJson, ToJson, to_json};
 use json::Json;
 use std::env;
 use std::fs;
@@ -117,13 +117,17 @@ fn run(name: &str, s: &Spec, folder: &str) -> Option<Result<(), String>> {
     })
 }
 
-fn check<T: Ssz + ToJson>(s: &Spec, folder: &str) -> Result<(), String> {
+fn check<T: Ssz + ToJson + FromJson>(s: &Spec, folder: &str) -> Result<(), String> {
     let read =
         |name: &str| fs::read(format!("{folder}/{name}")).map_err(|e| format!("{name}: {e}"));
     let packed = read("serialized.ssz_snappy")?;
     let bytes = snappy::decompress(&packed, 1 << 30).map_err(|e| format!("{e:?}"))?;
     let value = T::read(s, &bytes).map_err(|fault| fault.name().to_string())?;
     let ours = json::parse(&to_json(s, &value)).map_err(|_| "no JSON".to_string())?;
+    let back = T::from_json(s, &ours).map_err(|place| format!("{} isn't read", place.0))?;
+    if encode(s, &back) != bytes {
+        return Err("another value is read".to_string());
+    }
     let theirs = yaml::parse(&read("value.yaml")?).map_err(|e| format!("YAML at {}", e.0))?;
     compare(&theirs, &ours)
 }

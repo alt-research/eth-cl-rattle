@@ -8,6 +8,8 @@ use json::Json;
 use types::{BeaconState, FORKS, Fork, Root, SignedBeaconBlock, Spec, Ssz};
 use types::{SignedExecutionPayloadEnvelope, encode};
 
+mod serving;
+
 /// A node with one block and one state, both empty, in slot 8.
 struct Small {
     spec: Spec,
@@ -19,6 +21,7 @@ struct Small {
     has_genesis: bool,
     has_bad_data: bool,
     peers: Vec<Peer>,
+    serving: serving::Serving,
 }
 
 const BLOCK: Root = [1; 32];
@@ -65,10 +68,9 @@ fn small(fork: Fork) -> Small {
         ],
         has_genesis: true,
         has_bad_data: false,
+        serving: serving::Serving::default(),
     }
 }
-
-impl crate::Validating for Small {}
 
 impl Node for Small {
     fn spec(&self) -> &Spec {
@@ -345,7 +347,15 @@ fn requests() {
     assert_eq!(with("X: a\0"), 400);
     assert_eq!(with("Host: b"), 400);
     assert_eq!(with("Transfer-Encoding: chunked"), 501);
-    assert_eq!(with("Expect: 100-continue"), 417);
+    assert_eq!(with("Expect: 100-continue"), 200);
+    assert_eq!(with("Expect: more"), 417);
+    assert_eq!(with("Content-Encoding: gzip"), 415);
+    assert_eq!(with("Content-Type: a\r\nContent-Type: a"), 400);
+    assert_eq!(
+        with("Eth-Consensus-Version: a\r\neth-consensus-version: a"),
+        400
+    );
+    assert_eq!(with("Content-Length: 65536"), 0);
     assert_eq!(with("Content-Length: 65537"), 413);
     assert_eq!(status_of("GET /a HTTP/1.1\r\n\r\n"), 400);
     assert_eq!(status_of("GET /a HTTP/1.0\r\n\r\n"), 200);
@@ -501,7 +511,7 @@ fn blocks_and_states() {
         let block = "/eth/v2/beacon/blocks/head";
         let (status, head, body) = get_as(&mut node, block, ssz);
         assert!(status == 200 && head.contains(&version) && head.contains(ssz));
-        assert_eq!(body, encode(&mut node.spec, &node.block));
+        assert_eq!(body, encode(&node.spec, &node.block));
         let (status, head, body) = get_as(&mut node, block, "*/*");
         assert!(status == 200 && head.contains(&version) && head.contains("application/json"));
         let text = json::parse(&body).unwrap();
@@ -511,7 +521,7 @@ fn blocks_and_states() {
         let state = "/eth/v2/debug/beacon/states/8";
         let (_, head, body) = get_as(&mut node, state, ssz);
         assert!(head.contains(&version));
-        assert_eq!(body, encode(&mut node.spec, &node.state));
+        assert_eq!(body, encode(&node.spec, &node.state));
         let body = json::parse(get(&mut node, state).1.as_bytes()).unwrap();
         assert_eq!(
             body.get("data").unwrap().get("slot").unwrap().text(),
@@ -521,10 +531,7 @@ fn blocks_and_states() {
         let envelope = "/eth/v1/beacon/execution_payload_envelopes/finalized";
         let (status, _, body) = get_as(&mut node, envelope, ssz);
         if fork >= Fork::Gloas {
-            assert_eq!(
-                (status, body),
-                (200, encode(&mut node.spec, &node.envelope))
-            );
+            assert_eq!((status, body), (200, encode(&node.spec, &node.envelope)));
             let body = get(&mut node, envelope).1;
             assert!(body.contains(r#""execution_optimistic":true,"finalized":true"#));
         } else {
@@ -542,7 +549,7 @@ fn block_headers() {
     let message = data.get("header").unwrap().get("message").unwrap();
     assert_eq!(status, 200);
     assert_eq!(data.get("root").unwrap().bytes().unwrap(), BLOCK);
-    let root = node.block.message.body.root(&mut node.spec);
+    let root = node.block.message.body.root(&node.spec);
     assert_eq!(message.get("body_root").unwrap().bytes().unwrap(), root);
     let mut count = |query: &str| {
         let (status, body) = get(&mut node, &format!("/eth/v1/beacon/headers{query}"));
@@ -606,6 +613,8 @@ fn errors() {
         "/",
         "/eth",
         "/eth/v1/beacon/blocks/head",
+        "/eth/v1/beacon/blocks/head/roots",
+        "/eth/v1/validator/duties/attester",
         "/eth/v1/node/health/a",
         "//eth",
     ] {

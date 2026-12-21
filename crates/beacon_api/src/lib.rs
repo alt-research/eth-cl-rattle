@@ -9,9 +9,14 @@ mod connection;
 #[macro_use]
 mod values;
 mod containers;
+mod contents;
+mod duties;
 mod events;
 mod ids;
 mod node;
+mod posts;
+mod reading;
+mod registry;
 mod request;
 mod response;
 mod settings;
@@ -23,6 +28,7 @@ pub use connection::Connection;
 pub use events::{Event, HeadChange, Reorg, Topic, Topics};
 pub use ids::Id;
 pub use node::{BlockPlace, Genesis, Identity, MetaData, Node, Peer, StatePlace, Stored, Syncing};
+pub use reading::{FromJson, Misread};
 pub use request::{Parsed, Request, parse_request};
 pub use response::{Kind, Response};
 pub use validating::{

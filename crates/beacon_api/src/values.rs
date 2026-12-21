@@ -132,6 +132,16 @@ macro_rules! put_member {
     };
 }
 
+/// Reads one member's value.
+macro_rules! read_member {
+    ($s:expr, $object:expr, $name:expr, $place:expr) => {
+        $crate::reading::member($s, $object, $name, $place)
+    };
+    ($s:expr, $object:expr, $name:expr, $place:expr, wide_number) => {
+        $crate::reading::wide_member($object, $name, $place)
+    };
+}
+
 /// How many members an object has.
 #[cfg(test)]
 pub(crate) fn count_members(text: &[u8]) -> usize {
@@ -168,6 +178,19 @@ macro_rules! members {
                         }
                     )*
                     object.close(out);
+                }
+            }
+
+            impl FromJson for $name {
+                fn from_json(s: &Spec, value: &Json) -> Result<$name, Misread> {
+                    let mut found = <$name as types::Ssz>::zero(s);
+                    $(
+                        if types::presence!(s $(, $($when)*)?) == types::Presence::Here {
+                            let place = &mut found.$field;
+                            read_member!(s, value, stringify!($field), place $(, $how)?)?;
+                        }
+                    )*
+                    Ok(found)
                 }
             }
         )*
