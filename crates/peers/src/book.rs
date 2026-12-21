@@ -61,6 +61,10 @@ pub struct Contact {
     /// The bytes of its address. There are none if only it has ever called.
     pub ip: Vec<u8>,
     pub port: u16,
+    /// The subnets that it says to be in, with one bit for each: those of votes, and those
+    /// of the sync committee.
+    pub votes: u64,
+    pub sync: u8,
 }
 
 struct Entry {
@@ -136,17 +140,23 @@ impl Book {
     pub fn meet(&mut self, contact: Contact, now: u64) {
         match self.find(&contact.name) {
             Some(entry) => {
-                if entry.contact != contact {
-                    entry.contact = contact;
+                if entry.contact.ip != contact.ip || entry.contact.port != contact.port {
                     entry.failures = 0;
                 }
+                entry.contact = contact;
             }
             None => self.add(contact, now),
         }
     }
 
-    /// Up to `count` nodes to dial now. Whoever wasn't tried for longest comes first.
-    pub fn to_dial(&mut self, now: u64, count: usize) -> Vec<Contact> {
+    /// Up to `count` nodes to dial now that suit. Whoever wasn't tried for longest comes
+    /// first.
+    pub fn to_dial(
+        &mut self,
+        now: u64,
+        count: usize,
+        suits: &impl Fn(&Contact) -> bool,
+    ) -> Vec<Contact> {
         let mut chosen = Vec::new();
         for _ in 0..count {
             let mut best: Option<&mut Entry> = None;
@@ -154,7 +164,8 @@ impl Book {
                 let is_free = !entry.is_here
                     && !entry.contact.ip.is_empty()
                     && entry.wait_until <= now
-                    && entry.banned_until <= now;
+                    && entry.banned_until <= now
+                    && suits(&entry.contact);
                 let is_better = match &best {
                     Some(best) => entry.wait_until < best.wait_until,
                     None => true,
@@ -208,6 +219,8 @@ impl Book {
                 name: *name,
                 ip: Vec::new(),
                 port: 0,
+                votes: 0,
+                sync: 0,
             };
             self.add(contact, now);
         }

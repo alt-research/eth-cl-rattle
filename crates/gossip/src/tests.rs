@@ -16,6 +16,8 @@ fn names_are_read_back() {
     ];
     for subnet in [0, 9, 10, 127] {
         topics.push(Topic::Column(subnet));
+        topics.push(Topic::Vote(subnet));
+        topics.push(Topic::SyncMessage(subnet));
     }
     for topic in topics {
         assert_eq!(Topic::read(&topic.name(digest)), Some((digest, topic)));
@@ -23,6 +25,14 @@ fn names_are_read_back() {
     assert_eq!(
         Topic::Column(120).name(digest),
         b"/eth2/6a95a109/data_column_sidecar_120/ssz_snappy"
+    );
+    assert_eq!(
+        Topic::Vote(63).name(digest),
+        b"/eth2/6a95a109/beacon_attestation_63/ssz_snappy"
+    );
+    assert_eq!(
+        Topic::SyncMessage(3).name(digest),
+        b"/eth2/6a95a109/sync_committee_3/ssz_snappy"
     );
 }
 

@@ -1,9 +1,9 @@
 // The beacon chain's rules for gossip messages.
 
 use gossip::Topic;
-use gossipsub::{MessageId, Rules};
+use gossipsub::{Clock, MessageId, Rules, TopicConfig};
 use hashes::sha256;
-use snappy::decompress;
+use snappy::{compress, decompress};
 
 /// `MAX_PAYLOAD_SIZE` of the consensus specs.
 const MOST: usize = 10 * 1024 * 1024;
@@ -13,24 +13,32 @@ pub fn unpack(data: &[u8]) -> Option<Vec<u8>> {
     decompress(data, MOST).ok()
 }
 
+/// A message of this node: its bytes on the network, and its id.
+pub fn pack(topic: &[u8], data: &[u8]) -> (Vec<u8>, MessageId) {
+    (compress(data), name_of(topic, 1, data))
+}
+
+/// The id of a message. The domain is 1 if it could be unpacked, and 0 if not.
+fn name_of(topic: &[u8], domain: u8, text: &[u8]) -> MessageId {
+    let mut input = vec![domain, 0, 0, 0];
+    input.extend_from_slice(&(topic.len() as u64).to_le_bytes());
+    input.extend_from_slice(topic);
+    input.extend_from_slice(text);
+    let mut id = [0; 20];
+    for (place, byte) in id.iter_mut().zip(sha256(&input)) {
+        *place = byte;
+    }
+    id
+}
+
 pub struct Beacon;
 
 impl Rules for Beacon {
     fn message_id(&self, topic: &[u8], data: &[u8]) -> MessageId {
-        let unpacked = unpack(data);
-        let (domain, text) = match &unpacked {
-            Some(text) => (1, text.as_slice()),
-            None => (0, data),
-        };
-        let mut input = vec![domain, 0, 0, 0];
-        input.extend_from_slice(&(topic.len() as u64).to_le_bytes());
-        input.extend_from_slice(topic);
-        input.extend_from_slice(text);
-        let mut id = [0; 20];
-        for (place, byte) in id.iter_mut().zip(sha256(&input)) {
-            *place = byte;
+        match unpack(data) {
+            Some(text) => name_of(topic, 1, &text),
+            None => name_of(topic, 0, data),
         }
-        id
     }
 
     fn is_topic(&self, topic: &[u8]) -> bool {
@@ -59,4 +67,20 @@ pub fn topics(has_columns: bool, columns: &[u64], subnets: u64) -> Vec<Topic> {
         }
     }
     topics
+}
+
+/// What the messages on a topic are worth. Those that break the rules cost the same
+/// everywhere, whatever the weight.
+pub fn rating(topic: Topic, clock: &Clock) -> TopicConfig {
+    match topic {
+        Topic::Block => TopicConfig::beacon_block(clock),
+        // All 64 subnets together have the weight 1, as in Lighthouse, Teku and Prysm. Once
+        // there are enough validators, each has a committee of 128 or more in every slot.
+        // With fewer, its messages come in bursts, so they count for some epochs.
+        Topic::Vote(_) => TopicConfig::ethereum(clock, 1.0 / 64.0, 128.0, 4.0),
+        // A quarter of the sync committee, in every slot. Prysm gives all four 0.4.
+        Topic::SyncMessage(_) => TopicConfig::ethereum(clock, 0.1, 128.0, 1.0),
+        // These have little influence but for messages that break the rules.
+        _ => TopicConfig::ethereum(clock, 0.05, 1.0, 20.0),
+    }
 }

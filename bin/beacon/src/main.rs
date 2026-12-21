@@ -15,6 +15,9 @@ mod serve;
 mod server;
 mod source;
 
+#[cfg(test)]
+mod tests;
+
 /// The time. `never_panics.rt` has this with calls that Rust's library doesn't
 /// have.
 mod clock {
