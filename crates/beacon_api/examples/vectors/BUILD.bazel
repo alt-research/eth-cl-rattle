@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Compares the JSON of all containers with the official consensus tests.
+rattle_binary(
+    name = "vectors",
+    o3 = True,
+    whole_program = True,
+    deps = [
+        "//crates/beacon_api",
+        "//crates/json",
+        "//crates/snappy",
+        "//crates/types",
+        "//crates/yaml",
+        "@rattle//library/std",
+    ],
+)

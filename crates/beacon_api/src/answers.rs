@@ -1,0 +1,469 @@
+// What the server answers to each request.
+
+use crate::accept::choose;
+use crate::events::Topics;
+use crate::ids::{Id, number, root};
+use crate::node::{BlockPlace, Identity, Node, Stored};
+use crate::request::Request;
+use crate::response::{Kind, Response};
+use crate::settings::put_settings;
+use crate::text::{Object, put_text};
+use crate::uri::Target;
+use crate::values::ToJson;
+use types::{Fork, Spec, Ssz};
+
+/// An answer, and the topics if events follow it.
+pub(crate) struct Answer {
+    pub response: Response,
+    pub topics: Option<Topics>,
+}
+
+impl From<Response> for Answer {
+    fn from(response: Response) -> Answer {
+        Answer {
+            response,
+            topics: None,
+        }
+    }
+}
+
+const JSON: &[Kind] = &[Kind::Json];
+const JSON_OR_SSZ: &[Kind] = &[Kind::Json, Kind::Ssz];
+
+/// Answers a request.
+pub(crate) fn answer<N: Node>(node: &N, request: &Request) -> Answer {
+    let Some(target) = Target::parse(&request.target) else {
+        return Response::error(400, "the address can't be read").into();
+    };
+    let mut parts = Vec::new();
+    for part in &target.parts {
+        parts.push(part.as_str());
+    }
+    if !is_path(&parts) {
+        return Response::error(404, "there is no such endpoint").into();
+    }
+    if request.method != "GET" && request.method != "HEAD" {
+        return Response::error(405, "this endpoint only takes GET").into();
+    }
+    if let ["eth", "v1", "node", "health"] = parts.as_slice() {
+        return health(node, &target).into();
+    }
+    if let ["eth", "v1", "events"] = parts.as_slice() {
+        return events(request, &target);
+    }
+    let on_offer = if has_ssz(&parts) { JSON_OR_SSZ } else { JSON };
+    let Some(kind) = choose(request.accept.as_deref(), on_offer) else {
+        return Response::error(406, "Accepted media type not supported").into();
+    };
+    match parts.as_slice() {
+        ["eth", "v1", "node", "version"] => version(node),
+        ["eth", "v1", "node", "syncing"] => syncing(node),
+        ["eth", "v1", "node", "identity"] => identity(&node.identity()),
+        ["eth", "v1", "config", "spec"] => spec(node),
+        ["eth", "v1", "beacon", "genesis"] => genesis(node),
+        ["eth", "v1", "beacon", "headers"] => headers(node, &target),
+        ["eth", "v1", "beacon", "headers", id] => header(node, id),
+        ["eth", "v2", "beacon", "blocks", id] => block(node, id, kind),
+        ["eth", "v1", "beacon", "execution_payload_envelopes", id] => envelope(node, id, kind),
+        ["eth", "v1", "beacon", "states", id, "finality_checkpoints"] => checkpoints(node, id),
+        ["eth", "v2", "debug", "beacon", "states", id] => state(node, id, kind),
+        _ => Response::error(404, "there is no such endpoint"),
+    }
+    .into()
+}
+
+fn is_path(parts: &[&str]) -> bool {
+    match parts {
+        [
+            "eth",
+            "v1",
+            "node",
+            "health" | "version" | "syncing" | "identity",
+        ] => true,
+        ["eth", "v1", "config", "spec"] => true,
+        ["eth", "v1", "events"] => true,
+        ["eth", "v1", "beacon", "genesis" | "headers"] => true,
+        ["eth", "v1", "beacon", "headers", _] => true,
+        ["eth", "v1", "beacon", "states", _, "finality_checkpoints"] => true,
+        _ => has_ssz(parts),
+    }
+}
+
+/// Whether an endpoint offers its data as SSZ, too.
+fn has_ssz(parts: &[&str]) -> bool {
+    matches!(
+        parts,
+        ["eth", "v2", "beacon", "blocks", _]
+            | ["eth", "v1", "beacon", "execution_payload_envelopes", _]
+            | ["eth", "v2", "debug", "beacon", "states", _]
+    )
+}
+
+/// Only a status, for load balancers and for what starts networks.
+fn health<N: Node>(node: &N, target: &Target) -> Response {
+    let mut when_behind = 206;
+    if let Some(wish) = target.value("syncing_status") {
+        match number(wish) {
+            Some(status) if status >= 100 && status <= 599 => when_behind = status as u16,
+            _ => return Response::error(400, "Invalid syncing status code"),
+        }
+    }
+    if node.genesis().is_none() {
+        return Response::empty(503);
+    }
+    let syncing = node.syncing();
+    if syncing.is_syncing || syncing.is_optimistic || syncing.is_execution_offline {
+        return Response::empty(when_behind);
+    }
+    Response::empty(200)
+}
+
+fn events(request: &Request, target: &Target) -> Answer {
+    let Some(kind) = choose(request.accept.as_deref(), &[Kind::Events]) else {
+        return Response::error(406, "Accepted media type not supported").into();
+    };
+    match Topics::parse(&target.values("topics")) {
+        Ok(topics) => Answer {
+            response: Response {
+                status: 200,
+                kind: Some(kind),
+                version: None,
+                body: Vec::new(),
+            },
+            topics: Some(topics),
+        },
+        Err(name) if name.is_empty() => Response::error(400, "there are no topics").into(),
+        Err(name) => Response::error(400, &format!("Invalid topic: {name}")).into(),
+    }
+}
+
+/// `{"data":` with what `put` adds, and `}`.
+fn data(put: impl FnOnce(&mut Vec<u8>)) -> Response {
+    let mut body = Vec::new();
+    let mut object = Object::open(&mut body);
+    object.name(&mut body, "data");
+    put(&mut body);
+    object.close(&mut body);
+    Response::json(body)
+}
+
+fn version<N: Node>(node: &N) -> Response {
+    let version = node.version();
+    data(|out| {
+        let mut object = Object::open(out);
+        object.text(out, "version", version);
+        object.close(out);
+    })
+}
+
+fn syncing<N: Node>(node: &N) -> Response {
+    let syncing = node.syncing();
+    data(|out| {
+        let mut object = Object::open(out);
+        object.number(out, "head_slot", syncing.head_slot);
+        object.number(out, "sync_distance", syncing.distance);
+        object.bool(out, "is_syncing", syncing.is_syncing);
+        object.bool(out, "is_optimistic", syncing.is_optimistic);
+        object.bool(out, "el_offline", syncing.is_execution_offline);
+        object.close(out);
+    })
+}
+
+fn put_texts(out: &mut Vec<u8>, texts: &[String]) {
+    out.push(b'[');
+    let mut is_first = true;
+    for text in texts {
+        if !is_first {
+            out.push(b',');
+        }
+        is_first = false;
+        put_text(out, text);
+    }
+    out.push(b']');
+}
+
+fn identity(identity: &Identity) -> Response {
+    data(|out| {
+        let mut object = Object::open(out);
+        object.text(out, "peer_id", &identity.peer_id);
+        object.text(out, "enr", &identity.enr);
+        object.name(out, "p2p_addresses");
+        put_texts(out, &identity.p2p_addresses);
+        object.name(out, "discovery_addresses");
+        put_texts(out, &identity.discovery_addresses);
+        object.name(out, "metadata");
+        let metadata = &identity.metadata;
+        let mut inner = Object::open(out);
+        inner.number(out, "seq_number", metadata.sequence_number);
+        inner.hex(out, "attnets", &metadata.attestation_subnets);
+        inner.hex(out, "syncnets", &[metadata.sync_subnets]);
+        inner.number(out, "custody_group_count", metadata.custody_group_count);
+        inner.close(out);
+        object.close(out);
+    })
+}
+
+fn spec<N: Node>(node: &N) -> Response {
+    let (s, config) = (node.spec(), node.config());
+    data(|out| put_settings(s, config, out))
+}
+
+fn genesis<N: Node>(node: &N) -> Response {
+    let Some(genesis) = node.genesis() else {
+        return Response::error(404, "Chain genesis info is not yet known");
+    };
+    let version = node.spec().version_of(Fork::Phase0);
+    data(|out| {
+        let mut object = Object::open(out);
+        object.number(out, "genesis_time", genesis.time);
+        object.hex(out, "genesis_validators_root", &genesis.validators_root);
+        object.hex(out, "genesis_fork_version", &version);
+        object.close(out);
+    })
+}
+
+/// The settings with the fork that is active at a slot.
+fn spec_at<N: Node>(node: &N, slot: u64) -> Spec {
+    let s = node.spec();
+    s.at(s.fork_at(slot.checked_div(s.slots_per_epoch).unwrap_or(0)))
+}
+
+/// Starts an answer about a block or a state.
+fn open_data(
+    out: &mut Vec<u8>,
+    version: Option<Fork>,
+    is_optimistic: bool,
+    is_finalized: bool,
+) -> Object {
+    let mut object = Object::open(out);
+    if let Some(fork) = version {
+        object.text(out, "version", fork.name());
+    }
+    object.bool(out, "execution_optimistic", is_optimistic);
+    object.bool(out, "finalized", is_finalized);
+    object.name(out, "data");
+    object
+}
+
+/// What a request for a value gets.
+fn versioned<T: Ssz + ToJson>(
+    s: &Spec,
+    stored: Stored<'_, T>,
+    is_optimistic: bool,
+    is_finalized: bool,
+    kind: Kind,
+) -> Response {
+    let mut body = Vec::new();
+    if kind == Kind::Ssz {
+        match stored {
+            Stored::Value(value) => value.write(s, &mut body),
+            Stored::Encoded(bytes) => body = bytes,
+        }
+    } else {
+        let object = open_data(&mut body, Some(s.fork), is_optimistic, is_finalized);
+        match stored {
+            Stored::Value(value) => value.put_json(s, &mut body),
+            Stored::Encoded(bytes) => match T::read(s, &bytes) {
+                Ok(value) => value.put_json(s, &mut body),
+                Err(_) => return Response::error(500, "the stored data can't be read"),
+            },
+        }
+        object.close(&mut body);
+    }
+    Response {
+        status: 200,
+        kind: Some(kind),
+        version: Some(s.fork),
+        body,
+    }
+}
+
+fn no_block() -> Response {
+    Response::error(404, "Block not found")
+}
+
+fn bad_block_id(id: &str) -> Response {
+    Response::error(400, &format!("Invalid block ID: {id}"))
+}
+
+fn block<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
+    let Some(id) = Id::of_block(id) else {
+        return bad_block_id(id);
+    };
+    let Some(place) = node.find_block(&id) else {
+        return no_block();
+    };
+    let Some(block) = node.block(&place.root) else {
+        return no_block();
+    };
+    let s = spec_at(node, place.slot);
+    versioned(&s, block, place.is_optimistic, place.is_finalized, kind)
+}
+
+fn envelope<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
+    let Some(id) = Id::of_block(id) else {
+        return bad_block_id(id);
+    };
+    let Some(place) = node.find_block(&id) else {
+        return no_block();
+    };
+    let Some((envelope, is_optimistic)) = node.envelope(&place.root) else {
+        return Response::error(404, "Execution payload envelope not found");
+    };
+    let s = spec_at(node, place.slot);
+    versioned(&s, envelope, is_optimistic, place.is_finalized, kind)
+}
+
+/// Adds the signed header of a block. `None` if the node doesn't have the block.
+fn put_header<N: Node>(node: &N, place: &BlockPlace, out: &mut Vec<u8>) -> Option<()> {
+    let s = spec_at(node, place.slot);
+    let stored = node.block(&place.root)?;
+    let read;
+    let block = match &stored {
+        Stored::Value(block) => *block,
+        Stored::Encoded(bytes) => {
+            read = types::SignedBeaconBlock::read(&s, bytes).ok()?;
+            &read
+        }
+    };
+    let message = &block.message;
+    let header = types::SignedBeaconBlockHeader {
+        message: types::BeaconBlockHeader {
+            slot: message.slot,
+            proposer_index: message.proposer_index,
+            parent_root: message.parent_root,
+            state_root: message.state_root,
+            body_root: message.body.root(&s),
+        },
+        signature: block.signature,
+    };
+    let mut object = Object::open(out);
+    object.hex(out, "root", &place.root);
+    object.bool(out, "canonical", place.is_canonical);
+    object.name(out, "header");
+    header.put_json(&s, out);
+    object.close(out);
+    Some(())
+}
+
+fn header<N: Node>(node: &N, id: &str) -> Response {
+    let Some(id) = Id::of_block(id) else {
+        return bad_block_id(id);
+    };
+    let Some(place) = node.find_block(&id) else {
+        return no_block();
+    };
+    let mut body = Vec::new();
+    let object = open_data(&mut body, None, place.is_optimistic, place.is_finalized);
+    if put_header(node, &place, &mut body).is_none() {
+        return no_block();
+    }
+    object.close(&mut body);
+    Response::json(body)
+}
+
+/// The headers of a slot or with a parent. Without either, it is the head's.
+fn headers<N: Node>(node: &N, target: &Target) -> Response {
+    let slot = match target.value("slot") {
+        Some(text) => match number(text) {
+            Some(slot) => Some(slot),
+            None => return Response::error(400, &format!("Invalid slot: {text}")),
+        },
+        None => None,
+    };
+    let parent = match target.value("parent_root") {
+        Some(text) => match root(text) {
+            Some(root) => Some(root),
+            None => return Response::error(400, &format!("Invalid parent root: {text}")),
+        },
+        None => None,
+    };
+    let places = if slot.is_none() && parent.is_none() {
+        match node.find_block(&Id::Head) {
+            Some(place) => vec![place],
+            None => Vec::new(),
+        }
+    } else {
+        node.find_blocks(slot, parent.as_ref())
+    };
+    let mut is_optimistic = false;
+    let mut is_finalized = !places.is_empty();
+    for place in &places {
+        is_optimistic |= place.is_optimistic;
+        is_finalized &= place.is_finalized;
+    }
+    let mut body = Vec::new();
+    let object = open_data(&mut body, None, is_optimistic, is_finalized);
+    body.push(b'[');
+    let mut is_first = true;
+    for place in &places {
+        if !is_first {
+            body.push(b',');
+        }
+        is_first = false;
+        if put_header(node, place, &mut body).is_none() {
+            return no_block();
+        }
+    }
+    body.push(b']');
+    object.close(&mut body);
+    Response::json(body)
+}
+
+fn no_state() -> Response {
+    Response::error(404, "State not found")
+}
+
+fn bad_state_id(id: &str) -> Response {
+    Response::error(400, &format!("Invalid state ID: {id}"))
+}
+
+fn state<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
+    let Some(id) = Id::of_state(id) else {
+        return bad_state_id(id);
+    };
+    let Some(place) = node.find_state(&id) else {
+        return no_state();
+    };
+    let Some(state) = node.state(&place.root) else {
+        return no_state();
+    };
+    let s = spec_at(node, place.slot);
+    versioned(&s, state, place.is_optimistic, place.is_finalized, kind)
+}
+
+fn checkpoints<N: Node>(node: &N, id: &str) -> Response {
+    let Some(id) = Id::of_state(id) else {
+        return bad_state_id(id);
+    };
+    let Some(place) = node.find_state(&id) else {
+        return no_state();
+    };
+    let s = spec_at(node, place.slot);
+    let Some(stored) = node.state(&place.root) else {
+        return no_state();
+    };
+    let read;
+    let state = match &stored {
+        Stored::Value(state) => *state,
+        Stored::Encoded(bytes) => match types::BeaconState::read(&s, bytes) {
+            Ok(value) => {
+                read = value;
+                &read
+            }
+            Err(_) => return Response::error(500, "the stored data can't be read"),
+        },
+    };
+    let mut body = Vec::new();
+    let outer = open_data(&mut body, None, place.is_optimistic, place.is_finalized);
+    let mut object = Object::open(&mut body);
+    object.name(&mut body, "previous_justified");
+    state.previous_justified_checkpoint.put_json(&s, &mut body);
+    object.name(&mut body, "current_justified");
+    state.current_justified_checkpoint.put_json(&s, &mut body);
+    object.name(&mut body, "finalized");
+    state.finalized_checkpoint.put_json(&s, &mut body);
+    object.close(&mut body);
+    outer.close(&mut body);
+    Response::json(body)
+}

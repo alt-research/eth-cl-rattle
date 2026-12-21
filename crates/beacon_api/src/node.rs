@@ -1,0 +1,110 @@
+// What the API needs to know from the node.
+
+use crate::ids::Id;
+use json::Json;
+use types::{BeaconState, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec};
+
+/// A value that the node has in memory, or its SSZ from a database. SSZ is sent
+/// on as it is.
+pub enum Stored<'a, T> {
+    Value(&'a T),
+    Encoded(Vec<u8>),
+}
+
+/// Where a block is, as fork choice sees it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BlockPlace {
+    pub root: Root,
+    pub slot: u64,
+    /// Whether it is an ancestor of the head, or the head itself.
+    pub is_canonical: bool,
+    pub is_finalized: bool,
+    /// Whether an execution client still has to check a payload that it builds on.
+    pub is_optimistic: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StatePlace {
+    pub root: Root,
+    pub slot: u64,
+    pub is_finalized: bool,
+    pub is_optimistic: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Genesis {
+    pub time: u64,
+    pub validators_root: Root,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Syncing {
+    pub head_slot: u64,
+    /// How many slots the head is behind the clock.
+    pub distance: u64,
+    pub is_syncing: bool,
+    pub is_optimistic: bool,
+    /// Whether the execution client doesn't answer.
+    pub is_execution_offline: bool,
+}
+
+/// How the node is known in the network.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Identity {
+    /// In base 58.
+    pub peer_id: String,
+    /// `enr:` and base 64.
+    pub enr: String,
+    /// Such as `/ip4/1.2.3.4/tcp/9000/p2p/PEER_ID`.
+    pub p2p_addresses: Vec<String>,
+    pub discovery_addresses: Vec<String>,
+    pub metadata: MetaData,
+}
+
+/// What the node tells its peers about itself.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MetaData {
+    pub sequence_number: u64,
+    /// One bit for each subnet of attestations.
+    pub attestation_subnets: [u8; 8],
+    /// One bit for each of the four subnets of sync committees.
+    pub sync_subnets: u8,
+    pub custody_group_count: u64,
+}
+
+/// The node behind the API. Whatever it says is taken as it is.
+pub trait Node {
+    /// The network's settings. Its fork doesn't matter.
+    fn spec(&self) -> &Spec;
+
+    /// The network's configuration file.
+    fn config(&self) -> &Json;
+
+    /// Name, version and platform.
+    fn version(&self) -> &str;
+
+    fn identity(&self) -> Identity;
+
+    fn syncing(&self) -> Syncing;
+
+    /// `None` as long as the chain's start isn't known.
+    fn genesis(&self) -> Option<Genesis>;
+
+    /// `Finalized` is the block at slot 0 until another one is final.
+    fn find_block(&self, id: &Id) -> Option<BlockPlace>;
+
+    /// The blocks of a slot, with a parent, or both. All that are known count, not
+    /// only canonical ones.
+    fn find_blocks(&self, slot: Option<u64>, parent: Option<&Root>) -> Vec<BlockPlace>;
+
+    fn block(&self, root: &Root) -> Option<Stored<'_, SignedBeaconBlock>>;
+
+    /// The payload of a block since Gloas, and whether an execution client still
+    /// has to check it.
+    fn envelope(&self, root: &Root) -> Option<(Stored<'_, SignedExecutionPayloadEnvelope>, bool)>;
+
+    /// `Finalized` and `Justified` are the states at the start of these epochs.
+    fn find_state(&self, id: &Id) -> Option<StatePlace>;
+
+    fn state(&self, root: &Root) -> Option<Stored<'_, BeaconState>>;
+}
