@@ -33,7 +33,7 @@ pub struct Planner<'a> {
     epoch: Option<u64>,
     /// Which epoch's lookout has been done.
     looked: Option<u64>,
-    /// The nodes don't know of some committees yet.
+    /// A node may have just started, or doesn't know of some committees yet.
     has_news: bool,
 }
 
@@ -92,10 +92,10 @@ impl Planner<'_> {
         if indices.is_empty() {
             return;
         }
-        // First what is due soonest. But a node makes no block before it knows who gets the
-        // fees, and one can be due at once.
-        let is_first = self.epoch.is_none();
-        if is_first {
+        // First what is due soonest. But a node that has just started makes no block before it
+        // knows who gets the fees, and one can be due at once.
+        let is_told = self.has_news;
+        if is_told {
             self.tell_fees(slot, &indices);
         }
         self.find_blocks(slot, epoch);
@@ -107,7 +107,7 @@ impl Planner<'_> {
             }
         }
         self.find_sync_duties(slot, is_new, &indices);
-        if !is_first {
+        if !is_told {
             self.tell_fees(slot, &indices);
         }
         if is_new || self.has_news {
