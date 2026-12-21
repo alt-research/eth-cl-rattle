@@ -95,12 +95,9 @@ impl Store {
     /// The weight of each node. A block that came in time counts as much as a
     /// part of a slot's votes.
     fn weights(&mut self) -> Outcome<Scores> {
-        let balances = self.balances()?;
-        let boost = percent_of(balances.per_slot, self.s.proposer_score_boost);
-        let mut weights = match &self.balances {
-            Some(balances) => self.attestation_scores(&balances.each),
-            None => Vec::new(),
-        };
+        let per_slot = self.balances()?.per_slot;
+        let boost = percent_of(per_slot, self.s.proposer_score_boost);
+        let mut weights = self.justified_scores()?;
         if let Some(boosted) = self.boosted
             && self.should_boost(boosted, &weights)?
         {

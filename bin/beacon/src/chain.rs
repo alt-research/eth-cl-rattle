@@ -37,6 +37,9 @@ use types::{
 /// How long to wait for news, in milliseconds.
 const REST: u64 = 5;
 
+/// How long news are taken in before others get their answers, in milliseconds.
+const TURN: u64 = 50;
+
 /// How many blocks are added before the head is looked for and saved, while others are far
 /// ahead.
 const BATCH: usize = 32;
@@ -92,6 +95,8 @@ pub struct Chain<'a> {
     /// The slot from which on it has all blocks and their columns.
     earliest: u64,
     events: Queue<Event>,
+    /// News that came out of the queue and still have to be looked at, the newest first.
+    news: Vec<Event>,
     orders: Queue<Order>,
     unproved: Vec<Unproved>,
     /// Columns that came before their blocks, and who sent them.
@@ -151,6 +156,7 @@ impl<'a> Chain<'a> {
             columns,
             earliest,
             events,
+            news: Vec::new(),
             orders,
             unproved: Vec::new(),
             strange: Vec::new(),
@@ -249,18 +255,27 @@ impl<'a> Chain<'a> {
         }
     }
 
-    /// Takes in all news.
+    /// Takes in news, for a while at most.
     fn hear(&mut self) -> Result<(), String> {
-        let is_alone = self.events.is_alone();
-        let events = self.events.take();
-        if events.is_empty() {
-            if is_alone {
-                return Err("the network has stopped".to_string());
+        if self.news.is_empty() {
+            let is_alone = self.events.is_alone();
+            self.news = self.events.take();
+            self.news.reverse();
+            if self.news.is_empty() {
+                if is_alone {
+                    return Err("the network has stopped".to_string());
+                }
+                pause(REST);
             }
-            pause(REST);
         }
-        for event in events {
-            self.take(event)?;
+        let end = milliseconds().saturating_add(TURN);
+        for _ in 0..self.news.len() {
+            if let Some(event) = self.news.pop() {
+                self.take(event)?;
+            }
+            if milliseconds() >= end {
+                break;
+            }
         }
         Ok(())
     }

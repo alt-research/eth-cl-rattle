@@ -66,11 +66,7 @@ impl Store {
         let Some(parent) = self.parent_node(head.place) else {
             return Err(Invalid("the head's parent isn't known"));
         };
-        let scores = {
-            let (each, _) = self.justified_balances()?;
-            let each = each.to_vec();
-            self.attestation_scores(&each)
-        };
+        let scores = self.justified_scores()?;
         let is_head_weak = self.is_weak(head.place, &scores)?;
         let (_, per_slot) = self.justified_balances()?;
         let strength = percent_of(per_slot, self.s.reorg_parent_weight_threshold);
