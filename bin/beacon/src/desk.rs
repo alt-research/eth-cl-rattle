@@ -295,6 +295,12 @@ impl Desk {
         let Some(built) = &ready.built else {
             return Err(Refusal::Failed("there is no payload".to_string()));
         };
+        if !ready.s.has(Fork::Fulu) && !built.blobs.blobs.is_empty() {
+            // Said before anything is signed, so that the client can ask another node.
+            return Err(Refusal::Failed(
+                "blobs from before Fulu aren't published here".to_string(),
+            ));
+        }
         let failed = |invalid: transition::Invalid| Refusal::Failed(invalid.0.to_string());
         let shared = &mut node.store.shared;
         let mut step = Step::new(&ready.s, &mut ready.state, shared);
