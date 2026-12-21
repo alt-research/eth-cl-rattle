@@ -54,6 +54,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "database"
+version = "0.1.0"
+dependencies = [
+ "store",
+]
+
+[[package]]
 name = "deposits"
 version = "0.1.0"
 dependencies = [
@@ -162,6 +169,25 @@ dependencies = [
 [[package]]
 name = "ssz_read"
 version = "0.1.0"
+
+[[package]]
+name = "store"
+version = "0.1.0"
+dependencies = [
+ "hashes",
+ "table",
+]
+
+[[package]]
+name = "store_check"
+version = "0.1.0"
+dependencies = [
+ "config",
+ "database",
+ "snappy",
+ "store",
+ "types",
+]
 
 [[package]]
 name = "table"

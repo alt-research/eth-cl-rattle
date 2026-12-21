@@ -1,0 +1,21 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod actions;
+pub mod era;
+mod index;
+mod names;
+mod pointers;
+mod record;
+mod recovery;
+
+pub use actions::{Action, removals, writes};
+pub use index::{Index, Keep, Missing, Place};
+pub use names::{FOLDERS, Kind, Name, Root, is_unfinished};
+pub use pointers::{Checkpoint, Pointers};
+pub use record::{Fault, KeyPair, Record};
+pub use recovery::{Found, Recovered, Recovery};
