@@ -69,12 +69,22 @@ fn with_new_chain(name: &str, look: impl FnOnce(&mut Node)) {
 
 /// The same with an execution client.
 pub fn with_engine(name: &str, engine: Option<(&str, &str)>, look: impl FnOnce(&mut Node)) {
+    with_gloas(name, engine, types::FAR_FUTURE, look);
+}
+
+/// The same, with Fulu and Gloas from an epoch on.
+pub fn with_gloas(
+    name: &str,
+    engine: Option<(&str, &str)>,
+    epoch: u64,
+    look: impl FnOnce(&mut Node),
+) {
     let mut spec = Spec::minimal(Fork::Electra);
     for fork in FORKS {
-        spec.epochs[fork.index()] = if fork <= Fork::Electra {
-            0
-        } else {
-            types::FAR_FUTURE
+        spec.epochs[fork.index()] = match fork {
+            Fork::Fulu | Fork::Gloas => epoch,
+            _ if fork < Fork::Fulu => 0,
+            _ => types::FAR_FUTURE,
         };
     }
     let mut state = BeaconState::zero(&spec);
