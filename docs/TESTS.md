@@ -670,6 +670,33 @@ the chain stopped becoming final after epoch 7, and many slots had no block.
   `engine_forkchoiceUpdatedV4`. Neither refused a call, and 74 to 88 payloads were valid on each
   of our nodes.
 
+**Searches by subnet on Hoodi:** on December 22, 2026, main (before) and this branch (after)
+joined Hoodi at the same time on the same machine, without validators, from the same final state
+and with an address that nobody could dial, for two hours. Each minute,
+`check_custody.py subnets` read the number of peers in each subnet. The after node began a minute
+later. Minutes from the first sample until no subnet had fewer than 3 peers:
+
+| Subnets | Before | After |
+|---|---|---|
+| 64 for votes | 11 | 5 |
+| 4 for sync messages | 8 | 4 |
+| 128 for columns | 4 | 1 |
+
+In the medians of 20 minutes, with the smallest number of peers in a subnet, then the median:
+
+| Subnets | | 0 to 20 | 20 to 40 | 40 to 60 | 60 to 120 |
+|---|---|---|---|---|---|
+| Votes | before | 1.5, 4 | 4, 7 | 7, 10 | 5 to 7, 9 to 10 |
+| | after | 3, 5 | 6, 10 | 5, 9 | 7 to 8, 10 to 11 |
+| Sync messages | before | 2.5, 4 | 7, 9 | 9, 11 | 7 to 8, 10 to 11 |
+| | after | 5, 8 | 11, 13 | 11, 12 | 11 to 12, 12 |
+| Columns | before | 12, 13 | 27.5, 30 | 36, 39.5 | 35 to 38, 37 to 40 |
+| | after | 21.5, 24 | 32, 35 | 35, 39 | 35 to 37, 39 to 40 |
+
+So the searches help most in the first half hour. After that, Hoodi has enough nodes that random
+lookups find them as well. Each node had a subnet for votes with fewer than 3 peers again in 4 of
+about 110 later samples. Sepolia wasn't measured.
+
 ## The parts of a node
 
 `beacon` uses the database, the requests, the Beacon API, as [above](#as-a-node-of-a-network),
