@@ -351,7 +351,8 @@ kurtosis run --enclave dvt github.com/ethpandaops/ethereum-package@676b35b7ba294
 devnet/charon.sh up dvt dvt-files
 devnet/charon.sh stop dvt c2 3      # an operator of a cluster stops, and later
 devnet/charon.sh start dvt c2 3
-devnet/charon.sh down dvt           # the clusters go, and then the enclave
+devnet/charon.sh down dvt           # the clusters go
+kurtosis enclave rm -f dvt
 ```
 
 `tools/check_validators.py rates` and `watch` work as above, with the names `lighthouse teku lodestar
