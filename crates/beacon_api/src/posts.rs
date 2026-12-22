@@ -61,8 +61,23 @@ pub(crate) fn is_post(parts: &[&str]) -> bool {
                     | "sync_committee_subscriptions"
                     | "prepare_beacon_proposer"
             ]
-    ) || takes_ssz(parts)
+    ) || is_selection(parts)
+        || takes_ssz(parts)
         || explorer::is_post(parts)
+}
+
+/// Whether an endpoint combines the selection proofs of distributed validators. Only their
+/// middleware can, which stands between validator clients and a node.
+fn is_selection(parts: &[&str]) -> bool {
+    matches!(
+        parts,
+        [
+            "eth",
+            "v1",
+            "validator",
+            "beacon_committee_selections" | "sync_committee_selections"
+        ]
+    )
 }
 
 /// Whether the body may be SSZ, too.
@@ -115,6 +130,13 @@ pub(crate) fn post<N: Node + Validating + Exploring>(
 ) -> Response {
     if explorer::is_post(parts) {
         return either(explorer::post(node, parts, request));
+    }
+    if is_selection(parts) {
+        // As other nodes do, and as the Beacon API allows.
+        return Response::error(
+            501,
+            "Only the middleware of distributed validators combines selection proofs",
+        );
     }
     let Some(form) = form(request, takes_ssz(parts)) else {
         return unsupported();

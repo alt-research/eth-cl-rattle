@@ -21,7 +21,7 @@ const USAGE: &str = "usage: validator run --beacon-nodes URL[,URL...] --data-dir
                      [--validators-external-signer-public-keys KEY[,KEY...]|external-signer]
                      [--validators-external-signer-timeout MS]
                      [--http] [--http-address IP] [--http-port PORT] [--http-token-path FILE]
-                     [--builder-proposals [--builder-boost-factor N]]
+                     [--builder-proposals [--builder-boost-factor N]] [--distributed]
        validator import --data-dir FOLDER FILE
        validator export --data-dir FOLDER FILE
 
@@ -58,6 +58,10 @@ has --validators-external-signer-timeout milliseconds for each signature (5000).
 (5062). Each request needs the token in --http-token-path, which is made if it isn't
 there (FOLDER/api-token.txt in --data-dir).
 
+With --distributed, the keys are shares of distributed validators, and --beacon-nodes
+is middleware such as Charon. Who aggregates is decided by the selection proofs that it
+combines from the shares. It can't be used with --enable-doppelganger-protection.
+
 Without --config, the node says what the network's settings are. `import` and `export`
 read and write the file of EIP-3076.";
 
@@ -83,6 +87,7 @@ struct Options {
     token_path: Option<String>,
     wants_builders: bool,
     boost_factor: Option<String>,
+    distributed: bool,
     paths: Vec<String>,
 }
 
@@ -151,6 +156,7 @@ fn options() -> Result<Options, String> {
         token_path: None,
         wants_builders: false,
         boost_factor: None,
+        distributed: false,
         paths: Vec::new(),
     };
     let mut arguments = arguments()?.into_iter();
@@ -160,6 +166,7 @@ fn options() -> Result<Options, String> {
             && let "--enable-doppelganger-protection"
             | "--init-slashing-protection"
             | "--builder-proposals"
+            | "--distributed"
             | "--http" = argument.as_str()
         {
             return Err(format!("{argument} takes no value"));
@@ -199,6 +206,10 @@ fn options() -> Result<Options, String> {
             "--builder-boost-factor" => &mut options.boost_factor,
             "--builder-proposals" => {
                 options.wants_builders = true;
+                continue;
+            }
+            "--distributed" => {
+                options.distributed = true;
                 continue;
             }
             "--enable-doppelganger-protection" => {
@@ -343,6 +354,7 @@ fn run(options: &Options) -> Result<(), String> {
         builders: builders(options)?,
         may_be_new: options.may_be_new,
         threads: options.threads,
+        distributed: options.distributed,
     })?;
     Err(reason)
 }

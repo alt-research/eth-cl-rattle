@@ -269,6 +269,7 @@ fn remote_keys_that_are_good_slow_wrong_or_away() {
             looks_out: false,
             may_be_new: true,
             threads: 1,
+            distributed: false,
         });
         eprintln!("it has ended: {ended:?}");
     });

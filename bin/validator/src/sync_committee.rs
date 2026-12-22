@@ -3,6 +3,7 @@
 
 use crate::board::{Board, log};
 use crate::clock::now;
+use crate::distributed::combine_sync;
 use crate::keys::Job;
 use crate::nodes::{JSON, Nodes};
 use crate::voting::{next_slot, wait_until};
@@ -154,7 +155,14 @@ fn contribute(
         jobs.push(Job::harmless(&duty.pubkey, harmless));
     }
     let due = board.clock.due(&s, slot, Moment::Contribution);
-    let proofs = board.keys.sign_all(chain, &jobs, due);
+    let mut proofs = board.keys.sign_all(chain, &jobs, due);
+    if board.distributed {
+        let mut places = Vec::with_capacity(asked.len());
+        for (subcommittee, duty, _) in &asked {
+            places.push((duty.validator_index, *subcommittee));
+        }
+        proofs = combine_sync(board, slot, &places, &proofs, due);
+    }
     let mut chosen = Vec::new();
     for ((subcommittee, duty, _), proof) in asked.iter().zip(proofs) {
         if let Some(proof) = proof

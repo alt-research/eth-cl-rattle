@@ -4,9 +4,10 @@ use crate::reading::{FromJson, Misread, number};
 use crate::validating::{NewBlock, SignedContents, SignedEnvelope};
 use json::Json;
 use types::Shape::List;
+use types::builder::BlindedBeaconBlock;
 use types::{
     BeaconBlock, ExecutionPayloadEnvelope, Fork, Pubkey, Seq, SignedBeaconBlock,
-    SignedExecutionPayloadEnvelope, Spec, Ssz,
+    SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
 };
 use types::{container, shape, shapes};
 
@@ -94,6 +95,23 @@ impl LateBlockContents {
             blobs: Seq::new(blobs),
         })
     }
+}
+
+/// A new block that a node gives in JSON, as the `data` of `/eth/v3/validator/blocks` or
+/// `/eth/v4/validator/blocks`, in the SSZ that it would give otherwise: a blinded block, or
+/// the block with its proofs and blobs since Deneb, and with its payload from Gloas on.
+/// Middleware of distributed validators gives blocks only in JSON.
+pub fn new_block_in_ssz(s: &Spec, data: &Json, is_blinded: bool) -> Result<Vec<u8>, Misread> {
+    if is_blinded {
+        return Ok(encode(s, &BlindedBeaconBlock::from_json(s, data)?));
+    }
+    if has_blobs(s.fork) {
+        return Ok(encode(s, &BlockContents::from_json(s, data)?));
+    }
+    if s.has(Fork::Gloas) {
+        return Ok(encode(s, &LateBlockContents::from_json(s, data)?));
+    }
+    Ok(encode(s, &BeaconBlock::from_json(s, data)?))
 }
 
 fn signed_contents(s: &Spec, contents: SignedBlockContents) -> SignedContents {

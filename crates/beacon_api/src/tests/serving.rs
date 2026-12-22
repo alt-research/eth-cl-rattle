@@ -797,6 +797,7 @@ fn new_blocks() {
             "/eth/v3/validator/blocks/9?randao_reveal={randao}&graffiti=0x{graffiti}&builder_boost_factor=0"
         );
         let (status, head, body) = get_as(&mut node, &path, SSZ);
+        let ssz = body.clone();
         assert_eq!(status, 200);
         for field in [
             format!("Eth-Consensus-Version: {}", fork.name()),
@@ -839,6 +840,8 @@ fn new_blocks() {
         } else {
             assert!(BeaconBlock::from_json(&s, data).unwrap() == block);
         }
+        // What a validator client makes of the JSON, as middleware gives only that.
+        assert!(crate::new_block_in_ssz(&s, data, false).unwrap() == ssz);
         assert_eq!(
             node.serving.asked,
             ["new block 9 15 12 0 0", "new block 9 15 0 100 0"]
@@ -1520,4 +1523,19 @@ fn contents_as_containers() {
     let names = members.iter().map(|(name, _)| name.as_str());
     let wanted = ["signed_block", "kzg_proofs", "blobs"];
     assert_eq!(names.collect::<Vec<_>>(), wanted);
+}
+
+#[test]
+fn only_middleware_combines_selection_proofs() {
+    let mut node = small(Fork::Fulu);
+    let message = "Only the middleware of distributed validators combines selection proofs";
+    for path in [
+        "/eth/v1/validator/beacon_committee_selections",
+        "/eth/v1/validator/sync_committee_selections",
+    ] {
+        let body = r#"[{"validator_index":"1","slot":"2","selection_proof":"0x00"}]"#;
+        assert_eq!(post(&mut node, path, body), error(501, message), "{path}");
+        assert_eq!(get(&mut node, path).0, 405, "{path}");
+    }
+    assert!(node.serving.asked.is_empty());
 }

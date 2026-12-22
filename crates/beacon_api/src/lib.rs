@@ -33,6 +33,7 @@ mod uri;
 mod validating;
 
 pub use connection::Connection;
+pub use contents::new_block_in_ssz;
 pub use events::{Event, HeadChange, Reorg, Topic, Topics};
 pub use exploring::{
     AttestationReward, AttestationRewards, BlockRewards, ChoiceNode, Committee, Exploring,

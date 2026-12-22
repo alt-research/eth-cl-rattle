@@ -8,6 +8,7 @@ mod aggregating;
 mod board;
 mod commands;
 mod connection;
+mod distributed;
 mod files;
 mod keeper;
 mod keymanager;

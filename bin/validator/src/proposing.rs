@@ -9,6 +9,7 @@
 
 use crate::board::{Board, log};
 use crate::clock::{now, pause};
+use crate::distributed::{block_bytes, randao_of};
 use crate::keeper::Approved;
 use crate::keys::Job;
 use crate::nodes::{JSON, Nodes, SSZ};
@@ -96,10 +97,11 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
             if board.builders.is_none() || s.has(Fork::Gloas) {
                 return Err("the block's payload is a builder's".to_string());
             }
-            let block =
-                BlindedBeaconBlock::read(&s, &response.body).map_err(|fault| fault.name())?;
+            let bytes = block_bytes(board, &s, response, true)?;
+            let block = BlindedBeaconBlock::read(&s, &bytes).map_err(|fault| fault.name())?;
+            let randao = randao_of(board, &randao, &block.body.randao_reveal);
             check_blinded(&s, &block, duty, &randao)?;
-            return Ok((Made::Blinded, response.body.clone()));
+            return Ok((Made::Blinded, bytes));
         }
         if s.has(Fork::Gloas)
             && let Some(included) = response.field(INCLUDED)
@@ -115,19 +117,24 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
                 .message
                 .fee_recipient;
             let recipient = board.fee_recipient_in(slot, &duty.pubkey, found);
+            let randao = randao_of(board, &randao, &block.body.randao_reveal);
             check_bid_block(&s, &block, duty, &randao, &recipient)?;
             return Ok((Made::Bid, response.body.clone()));
         }
-        let contents = Contents::read(&s, &response.body)?;
-        let body = &contents.block.body;
-        let found = if s.has(Fork::Gloas) {
-            &body.signed_execution_payload_bid.message.fee_recipient
-        } else {
-            &body.execution_payload.fee_recipient
-        };
-        let recipient = board.fee_recipient_in(slot, &duty.pubkey, found);
-        check_block(&s, &contents, duty, &randao, &recipient)?;
-        Ok((Made::Own, response.body.clone()))
+        let bytes = block_bytes(board, &s, response, false)?;
+        {
+            let contents = Contents::read(&s, &bytes)?;
+            let body = &contents.block.body;
+            let found = if s.has(Fork::Gloas) {
+                &body.signed_execution_payload_bid.message.fee_recipient
+            } else {
+                &body.execution_payload.fee_recipient
+            };
+            let recipient = board.fee_recipient_in(slot, &duty.pubkey, found);
+            let randao = randao_of(board, &randao, &body.randao_reveal);
+            check_block(&s, &contents, duty, &randao, &recipient)?;
+        }
+        Ok((Made::Own, bytes))
     };
     let (whose, bytes) = if s.has(Fork::Gloas) {
         let path = bodies::new_late_block(slot, &randao, &graffiti);
