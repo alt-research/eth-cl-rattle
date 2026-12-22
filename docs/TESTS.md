@@ -145,7 +145,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 227 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 237 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Nine more changes look alike but do no harm, since another check
@@ -153,22 +153,15 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 227 | 227 | 0 |
+| Faults | 237 | 237 | 0 |
 | Harmless | 9 | 0 | 9 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 236 changes: 227 refused, 9 accepted, 0 not as expected
+# 246 changes: 237 refused, 9 accepted, 0 not as expected
 ```
 
-The complete list was run on December 22, 2026 (UTC), on the sources named above, in five parts,
-before the six faults of `validator exit` were added. Those, with the other 14 of `validator` and
-`validator_core`, were run on the same day after that: 20 of 20 refused.
-
-Six more faults, in the code of HTTPS, were added later: three in `http`, `beacon` and `validator`
-where they read and seal, and three where they serve with TLS. Run alone, with the proofs of
-December 22, 2026, all six were refused. The full list, now of 221 faults, hasn't been run
-since they came.
+The complete list was run on December 22, 2026 (UTC), on the sources named above, in four parts.
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -1135,6 +1128,75 @@ found two faults of quic-rattle:
 - **Builds:** these were Cargo builds, which have no proofs. The fourth run had the sources that are
   named above.
 
+## Over QUIC
+
+On December 22, 2026 (UTC), in the private network of [`devnet/quic.yaml`](../devnet/quic.yaml):
+Lighthouse, Prysm, Teku, Nimbus, Lodestar, Grandine and ethlambda, each with geth, and two of this
+node with eth-rattle. Lighthouse and our first node keep all columns. The network has the mainnet
+preset, Fulu from the start, and spamoor's transactions and blobs all along. All nine nodes ran on
+one machine, which was busy with other work too. [NETWORKS.md](NETWORKS.md#over-quic) says how to
+start it.
+
+The programs were built with proofs by Rattle 3237c14, with quic-rattle 77abb89 and tls-rattle
+43f523e. That was before two changes of quic-rattle in 66c0d72. Since then, our connections put
+ChaCha20-Poly1305 first, where AES-128-GCM could win before, and it is about 75 times slower here.
+And an acknowledgement no longer moves all the bytes that wait to be sent. In [another
+network](#hegota-over-quic), the old code made our nodes miss blocks and send their own late. So the times
+below are those of the old code, and they haven't been measured again:
+
+| Runs | Commit | Hash of the sources, as above | `beacon` |
+|---|---|---|---|
+| C, D, E, and Hoodi | 8ce51db | `6e1880c2069dc0e71037c0b8eb2d2f84e6c58e6fb21e9d1fc9ca5b69060ac714` | `8310583952fa211cf67c7f2425da32ff218ca17aee6594fac419bd567e324629` |
+| H, I, G | 326e9df | `16d2a52326dd0ecf8feaaf96ae131b97314eee651b2ef8656d82c766eced8ab9` | `c03e38c82323c6ad1dd691defe0c56929dfe33f339e3f8f57c1e0d1b0cc1f73a` |
+
+Each run lasted 15 minutes, 75 slots. The first time is from the start of a slot until the node
+had imported its block, and so had its columns too. The second is from the start of a slot until
+the block of one of our nodes reached each of the seven other clients.
+
+| Run | Our nodes speak | Our blocks, p50 / p90 | The others', p50 | Our blocks at the others, p50 / p90 | CPU, mean | Memory, most |
+|---|---|---|---|---|---|---|
+| C | QUIC | 3,355 / 4,434 and 3,208 / 4,107 ms | 410 to 933 ms | 540 / 835 and 576 / 844 ms | 67 and 68 % | 306 and 305 MiB |
+| D | TCP | 2,770 / 3,997 and 2,877 / 4,631 ms | 484 to 1,014 ms | 717 / 3,180 and 676 / 977 ms | 71 and 69 % | 305 and 277 MiB |
+| H | QUIC | 2,436 / 3,191 and 2,455 / 3,070 ms | 367 to 898 ms | 595 / 879 and 582 / 915 ms | 65 and 55 % | 328 and 355 MiB |
+| I | TCP | 2,841 / 3,803 and 2,753 / 3,949 ms | 547 to 1,220 ms | 764 / 1,474 and 697 / 1,424 ms | 66 and 60 % | 344 and 342 MiB |
+
+- **Over either transport**, our blocks reach the others in the median as fast as theirs reach each other.
+  The p50 of the others' blocks was 522 to 1,217 ms in C, 556 to 1,581 in D, 552 to 1,180 in H
+  and 718 to 1,336 in I. But our nodes import a block two to three seconds after the others do.
+  eth-rattle checks the payloads in 57 to 256 ms, so the rest is in this node: the busiest of
+  its threads spends most of its time in the arithmetic of BLS.
+- **QUIC against TCP.** QUIC was the slower of C and D, and the faster of H and I, where the
+  others were slower over TCP as well. So these runs show no difference that is due to the
+  transport.
+- **Datagrams dropped in the socket.** In C to E, the network's own thread read the UDP socket,
+  which holds about 90 datagrams. From the start of E until 14 minutes later, our nodes dropped
+  3.9 and 4.0 datagrams for each 100 that they read, because it was full. Since 326e9df a thread
+  of its own reads them. Over 90 seconds just before H, with its program, 1.1 and 2.0 were dropped for each 100, and 0.0
+  and 1.4 over 90 seconds of a run with a Cargo build of that commit. Linux counts them in
+  `/proc/net/udp` and `/proc/net/snmp`, in the node's namespace.
+- **Memory and CPU**: about the same over both, a mean of 55 to 71 % of one core and at most 355 MiB.
+- **With TCP refused**, in G: the TCP port of our first node refused every connection, and that
+  node could send no QUIC datagram that opened a flow, so others could only reach it by dialing it
+  over QUIC. Our second node could only dial out, also over QUIC. For 12 minutes, all peers of both
+  were over QUIC. Lighthouse, Teku, Nimbus, Lodestar, Grandine and our second node dialed the first,
+  and the second dialed Lighthouse, Teku, Nimbus, Lodestar, Grandine, ethlambda and the first.
+  Nimbus dials over TCP first, and went on to QUIC.
+- **Not seen**: ethlambda or Prysm dialing us over QUIC. In G, our first node was connected with
+  ethlambda, but as the one that dialed, after ethlambda's datagrams had opened the flow, since both
+  send from port 9001. Before E, both of our nodes had dialed Prysm over QUIC. At the start of E,
+  after our nodes' fifth restart, Prysm sent both a goodbye that said they were banned, and from
+  then on a goodbye for a fault each time that they dialed it again, every ten minutes, over TCP
+  in I as well. Why is not known yet. Prysm was restarted before G, and found no peers after it,
+  since its execution client answered "Too deep reorg".
+
+### Hoodi
+
+From 13:17 to 14:55 the same day, the `beacon` of 8ce51db above followed Hoodi from a recent final
+state, without an execution client. Its record had an address that nobody can reach, so all its
+peers were those that it dialed. It had 64 peers, its most, from 13:48 on. Over the
+whole run, 66 % of them were over QUIC, and so the rest over TCP. In each quarter of an hour that
+share was between 59 and 76 %, and it rose over the second hour.
+
 ## Mainnet
 
 On December 22, 2026, `beacon node` followed mainnet from a recent final state, on Fulu, with an
@@ -1248,6 +1310,8 @@ has a README with the commands and the details.
 - **The files that a user gives**, such as a network's settings. They weren't fuzzed. That
   they can't stop the program is proved, but not that odd settings are read as meant.
 - **The next forks' final rules.** Heze is a draft, and Gloas isn't live on mainnet yet.
+- **QUIC over IPv6**, which this node doesn't speak yet, and [ethlambda and Prysm](#over-quic)
+  dialing it over QUIC.
 
 ## Other tests
 

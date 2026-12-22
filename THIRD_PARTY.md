@@ -26,7 +26,7 @@ parameter, and checks them.
 | [discv5-rattle](https://github.com/jiayaoqijia/discv5-rattle) | Finding nodes | GPL-3.0-only |
 | [libp2p-rattle](https://github.com/jiayaoqijia/libp2p-rattle) | Talking to nodes | GPL-3.0-only |
 | [quic-rattle](https://github.com/jiayaoqijia/quic-rattle) | Talking to nodes over QUIC | GPL-3.0-only |
-| [tls-rattle](https://github.com/jiayaoqijia/tls-rattle) | TLS 1.3 and the checks of certificates, for `https://` | GPL-3.0-only |
+| [tls-rattle](https://github.com/jiayaoqijia/tls-rattle) | TLS 1.3 and the checks of certificates, for HTTPS and QUIC | GPL-3.0-only |
 
 They are written in Rattle. quic-rattle and tls-rattle name what went into them in their own
 THIRD_PARTY.md.

@@ -184,7 +184,7 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Blobs, data columns, custody | Checks, proofs and recovery |
 | ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
 | ✅ | Hashes of payloads | Checked here. What the transactions do is up to an execution client. |
-| ✅ | Networking: discv5, and libp2p over TCP and QUIC | `beacon node`, with yamux and mplex over TCP. It dials over QUIC first when a node's record has `quic`, and over TCP after. |
+| ✅ | Networking: discv5, and libp2p over TCP and QUIC | `beacon node`, with yamux and mplex over TCP. It dials over QUIC first when a node's record has `quic`, and over TCP after. It has [spoken QUIC](docs/TESTS.md#over-quic) with Lighthouse, Prysm, Teku, Nimbus, Lodestar, Grandine and ethlambda, and with all of them but Prysm while TCP was refused. Two thirds of its peers on Hoodi were over QUIC. |
 | ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads, blobs and columns by range and by root |
 | 🟡 | Sync | `beacon node` gets blocks, payloads, blobs and columns from other nodes, also those from before its first state, as far back as the specs want them kept. `beacon follow` gets blocks from one node's Beacon API, and none from before its first state. |
 | ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits, Gloas's payloads and more are checked, used and passed on |
@@ -243,7 +243,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 215 faults were put into the code, one at a time, and
+control, 237 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.

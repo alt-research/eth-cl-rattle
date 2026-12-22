@@ -78,6 +78,9 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Checking the proposer's signature before keeping a block whose parent isn't known, since the root doesn't say which signature is with it | Teku, Prysm |
 | Waiting a little for columns by gossip before asking for them | Teku |
 | Proving all columns of a block together | Lighthouse |
+| QUIC on the UDP port of the same number as TCP's, `--quic-port` for another one, and `--disable-quic` | ethlambda and Prysm for the number; Lighthouse, Grandine and Nimbus for the option of the port; Lighthouse, Prysm and Grandine for the other |
+| Dialing a node over QUIC when its record has `quic`, and over TCP if QUIC gives no answer | Lighthouse, which waits 250 ms before it also tries TCP; Lodestar and ethlambda |
+| Counting peers by direction and transport, in `libp2p_peers_multi` | Lighthouse, Grandine |
 | A block counts once the columns that this node keeps are here and proved | All clients |
 | Answering `status/2` and `metadata/3` before Fulu as well, since Nimbus asks for no others | Lighthouse |
 | Asking for the number of custody groups as soon as Fulu is scheduled | Lighthouse |
