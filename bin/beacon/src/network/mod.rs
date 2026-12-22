@@ -10,6 +10,7 @@ pub mod listen;
 pub mod mapping;
 mod messages;
 pub mod place;
+pub mod prune;
 pub mod rules;
 pub mod subnets;
 mod udp;
@@ -88,6 +89,13 @@ const HEARTBEAT: u64 = 700;
 
 /// How often the chain hears how many nodes are in each subnet.
 const COUNT_TIME: u64 = 10 * SECOND;
+
+/// How often to say goodbye to nodes if there are too many, as Lighthouse and Lodestar do;
+/// how long a node is here before it may have to go; and how long it isn't dialed again
+/// then, as in Prysm and Lodestar.
+const PRUNE_TIME: u64 = 30 * SECOND;
+const GRACE: u64 = MINUTE;
+const PRUNED_REST: u64 = 5 * MINUTE;
 
 /// How many messages may wait for a verdict. Others are dropped then.
 const MOST_PENDING: usize = 2048;
@@ -454,6 +462,7 @@ impl Network {
         let mut next_beat = start;
         let mut next_second = start;
         let mut next_count = start;
+        let mut next_prune = start.saturating_add(PRUNE_TIME);
         loop {
             now = now.max(milliseconds());
             let Some(count) = self.take_orders(now) else {
@@ -499,6 +508,10 @@ impl Network {
                 self.look_for_nodes(now);
                 self.take_outside();
                 self.check_ip6(now);
+                if now >= next_prune {
+                    next_prune = now.saturating_add(PRUNE_TIME);
+                    self.prune(now);
+                }
                 if now >= next_count {
                     next_count = now.saturating_add(COUNT_TIME);
                     self.count_subnet_peers();
@@ -1028,6 +1041,47 @@ impl Network {
             let card = self.place.card(&self.clock, self.epoch);
             self.finder.change(&card);
             self.tell(Event::MetaData(self.place.metadata()));
+        }
+    }
+
+    /// Says goodbye to nodes beyond the target, but keeps the last ones of each subnet that
+    /// this node needs. Only once it follows the chain: before, more nodes give more blocks.
+    fn prune(&mut self, now: u64) {
+        if !self.follows {
+            return;
+        }
+        let digest = self.clock.digest(self.epoch);
+        let mut places = Vec::new();
+        let mut peers = Vec::new();
+        for (place, call) in self.calls.iter().enumerate() {
+            let Some(name) = call.name else {
+                continue;
+            };
+            if call.status.is_none() || call.closes_at.is_some() {
+                continue;
+            }
+            places.push(place);
+            peers.push(prune::Peer {
+                subnets: call.joined.at(digest),
+                score: self.book.score(&name, now),
+                is_dialed: call.dialed.is_some(),
+                since: call.since,
+                is_new: now.saturating_sub(call.since) < GRACE,
+            });
+        }
+        let pruned = prune::to_prune(&peers, self.wanted(), self.target);
+        if pruned.is_empty() {
+            return;
+        }
+        log(&format!(
+            "Says goodbye to {} of {} nodes, and keeps the last ones of each subnet",
+            pruned.len(),
+            peers.len()
+        ));
+        for index in pruned {
+            if let Some(place) = places.get(index) {
+                self.say_goodbye(*place, goodbye::TOO_MANY_PEERS, PRUNED_REST, now);
+            }
         }
     }
 

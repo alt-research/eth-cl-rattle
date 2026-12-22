@@ -13,6 +13,7 @@ mod light;
 mod mapping;
 mod network;
 mod news;
+mod prune;
 mod secure;
 mod serve;
 mod trusted;

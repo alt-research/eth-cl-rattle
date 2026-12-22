@@ -78,11 +78,13 @@ of --listen-address, and 0.0.0.0 there is IPv4 alone. Others reach it at the
 addresses of --discovery.advertise-ip, one of each family, or at what they see and
 at this machine's public IPv6 address. Behind a home router, it asks the router to
 pass the ports of IPv4 on, with UPnP or NAT-PMP, unless --disable-upnp. It wants to
-be connected with 64 nodes. It keeps the columns of 8 custody groups, or of up to 128 with --custody-group-count, and more if its
-validators have more than 256 ETH: one for each 32 ETH. Its key is in FOLDER,
-unless --node-key names another file. With --api-port it serves a part of the Beacon
-API, and with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless
---http-address says otherwise. Whoever can reach the API can ask for whole states.
+be connected with 64 nodes, and says goodbye to more, but keeps the last ones of
+each subnet that it needs. It keeps the columns of 8 custody groups, or of up to 128
+with --custody-group-count, and more if its validators have more than 256 ETH: one
+for each 32 ETH. Its key is in FOLDER, unless --node-key names another file. With
+--api-port it serves a part of the Beacon API, and with --metrics-port numbers for
+Prometheus, both on 127.0.0.1 unless --http-address says otherwise. Whoever can
+reach the API can ask for whole states.
 With --http-tls-cert and --http-tls-key, PEM files of a certificate and its key (P-256
 or Ed25519, where P-256 works with more clients), the API has TLS 1.3, and the metrics
 don't.
