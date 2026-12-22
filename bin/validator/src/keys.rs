@@ -9,7 +9,7 @@
 // threads of its own. What it answers is used only if it is a signature of the right root by
 // the right key, and only if the key is still here.
 
-use crate::clock::now;
+use crate::clock::{now, pause};
 use crate::connection::Connection;
 use crate::keeper::{Approved, lock};
 use crate::locks::Mutex;
@@ -32,6 +32,8 @@ const WAYS: usize = 8;
 const MOST_KEPT: usize = 64;
 /// The longest answer of a signer.
 const MOST_BODY: usize = 64 << 10;
+/// How often the signatures that came from signers are handed over, in milliseconds.
+const LOOK_MS: u64 = 5;
 
 /// Where a key is.
 #[derive(Clone)]
@@ -116,6 +118,13 @@ struct Asked {
     place: usize,
     remote: Remote,
     number: u64,
+}
+
+/// What the signers have answered so far.
+struct Ready {
+    signed: Vec<(usize, Signature)>,
+    failed: Vec<(usize, String)>,
+    is_done: bool,
 }
 
 /// A keystore and its password. Neither is ever printed.
@@ -404,15 +413,16 @@ impl Keys {
         }
     }
 
-    /// Asks the signers, each on threads of its own, and keeps what comes for keys that are
-    /// still here.
+    /// Asks the signers, each on threads of its own, and puts what comes for keys that are still
+    /// here into `ready` at once.
     fn sign_remote(
         &self,
         chain: &Chain,
         jobs: &[Job],
         asked: Vec<Asked>,
         end: u64,
-    ) -> Vec<(usize, Result<Signature, String>)> {
+        ready: &Mutex<Ready>,
+    ) {
         // Those of each signer together.
         let mut groups: Vec<Vec<Asked>> = Vec::new();
         for one in asked {
@@ -431,39 +441,35 @@ impl Keys {
         let timeout = self.timeout_ms;
         let work = |one: &Asked| {
             let Some(job) = jobs.get(one.place) else {
-                return Err("there is no such job".to_string());
+                return;
             };
             let end = end.min(now().saturating_add(timeout));
             let mut connection = self.connection(&one.remote.signer);
-            let signed = ask(&mut connection, chain, job, &one.remote, end);
+            let answer = ask(&mut connection, chain, job, &one.remote, end);
             self.give_back(connection);
-            signed
+            // A key that was removed or added once more meanwhile signs nothing more.
+            let set = self.set.lock();
+            let is_here = match set.keys.get(&job.pubkey) {
+                Some(entry) => entry.number == one.number,
+                None => false,
+            };
+            let mut ready = ready.lock();
+            match answer {
+                Ok(_) if !is_here => ready
+                    .failed
+                    .push((one.place, "the key has been removed".to_string())),
+                Ok(signature) => ready.signed.push((one.place, signature)),
+                Err(reason) => ready.failed.push((one.place, reason)),
+            }
         };
         let each = |group: &Vec<Asked>| parallel(group, WAYS, &work);
-        let answers = parallel(&groups, groups.len(), &each);
-        let set = self.set.lock();
-        let mut done = Vec::new();
-        for (group, answers) in groups.iter().zip(answers) {
-            for (one, answer) in group.iter().zip(answers) {
-                let pubkey = jobs.get(one.place).map(|job| job.pubkey);
-                let is_here = match pubkey.and_then(|pubkey| set.keys.get(&pubkey)) {
-                    Some(entry) => entry.number == one.number,
-                    None => false,
-                };
-                let answer = match answer {
-                    Ok(_) if !is_here => Err("the key has been removed".to_string()),
-                    other => other,
-                };
-                done.push((one.place, answer));
-            }
-        }
-        done
+        parallel(&groups, groups.len(), &each);
     }
 
-    /// Signs jobs, and hands the signatures over in two turns: first those of the local keys,
-    /// then those of the remote ones, which have until `end`. Gives the places of the jobs that
-    /// weren't signed by a key that is here, and why. Jobs whose keys aren't here are left
-    /// out.
+    /// Signs jobs, and hands the signatures over in turns: first those of all local keys
+    /// together, then those of the remote ones as they come, until `end` at the latest. So no
+    /// key waits for a signer that is slow. Gives the places of the jobs that weren't signed by
+    /// a key that is here, and why. Jobs whose keys aren't here are left out.
     pub fn sign_in_turns(
         &self,
         chain: &Chain,
@@ -478,18 +484,32 @@ impl Keys {
         if asked.is_empty() {
             return Vec::new();
         }
-        let mut signed = Vec::new();
-        let mut failed = Vec::new();
-        for (place, answer) in self.sign_remote(chain, jobs, asked, end) {
-            match answer {
-                Ok(signature) => signed.push((place, signature)),
-                Err(reason) => failed.push((place, reason)),
+        let ready = Mutex::new(Ready {
+            signed: Vec::new(),
+            failed: Vec::new(),
+            is_done: false,
+        });
+        let ask_all = || {
+            self.sign_remote(chain, jobs, asked, end, &ready);
+            ready.lock().is_done = true;
+        };
+        let hand_over = || loop {
+            pause(LOOK_MS);
+            let (signed, is_done) = {
+                let mut ready = ready.lock();
+                let signed = std::mem::take(&mut ready.signed);
+                (signed, ready.is_done)
+            };
+            if !signed.is_empty() {
+                take(signed);
             }
-        }
-        if !signed.is_empty() {
-            take(signed);
-        }
-        failed
+            if is_done {
+                break;
+            }
+        };
+        both(ask_all, hand_over);
+        let mut ready = ready.lock();
+        std::mem::take(&mut ready.failed)
     }
 
     /// Signs one job.

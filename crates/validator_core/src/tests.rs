@@ -803,3 +803,416 @@ fn nodes() {
     ];
     assert_eq!(order(&nodes), [1, 4, 3, 2, 0]);
 }
+
+/// A member of some JSON, by its path.
+fn at<'a>(value: &'a json::Json, path: &[&str]) -> &'a json::Json {
+    let mut here = value;
+    for name in path {
+        here = here
+            .get(name)
+            .unwrap_or_else(|| panic!("no {name} in {path:?}"));
+    }
+    here
+}
+
+fn text_at(value: &json::Json, path: &[&str]) -> String {
+    at(value, path).text().unwrap().to_string()
+}
+
+#[test]
+fn requests_to_a_remote_signer() {
+    use crate::remote::{read_public_keys, read_signature, request, sign_path};
+    use crate::signing::Message;
+    let chain = chain();
+    let electra = 15 * 32 + 3;
+    let fulu = 20 * 32 + 1;
+    let s = chain.spec_at(electra);
+    let root = [5; 32];
+    let parse = |message: &Message| json::parse(&request(&chain, message, &root)).unwrap();
+
+    let vote = parse(&Message::Vote(data(electra, 14, 15)));
+    assert_eq!(text_at(&vote, &["type"]), "ATTESTATION");
+    assert_eq!(text_at(&vote, &["signingRoot"]), json::to_hex(&root));
+    assert_eq!(
+        text_at(&vote, &["attestation", "slot"]),
+        electra.to_string()
+    );
+    assert_eq!(text_at(&vote, &["attestation", "target", "epoch"]), "15");
+    let fork = |value: &json::Json, name: &str| text_at(value, &["fork_info", "fork", name]);
+    assert_eq!(fork(&vote, "current_version"), "0x05000000");
+    assert_eq!(fork(&vote, "previous_version"), "0x04000000");
+    assert_eq!(fork(&vote, "epoch"), "10");
+    assert_eq!(
+        text_at(&vote, &["fork_info", "genesis_validators_root"]),
+        json::to_hex(&NETWORK)
+    );
+    // A vote is of the fork of its target.
+    let late = parse(&Message::Vote(data(20 * 32 - 1, 18, 20)));
+    assert_eq!(fork(&late, "current_version"), "0x06000000");
+
+    let mut new = BeaconBlock::zero(&chain.spec_at(fulu));
+    new.slot = fulu;
+    new.proposer_index = 7;
+    let block = parse(&Message::block(&chain.spec_at(fulu), &new));
+    assert_eq!(text_at(&block, &["type"]), "BLOCK_V2");
+    assert_eq!(text_at(&block, &["beacon_block", "version"]), "FULU");
+    let header = at(&block, &["beacon_block", "block_header"]);
+    assert_eq!(text_at(header, &["proposer_index"]), "7");
+    assert_eq!(
+        text_at(header, &["body_root"]),
+        json::to_hex(&new.body.root(&chain.spec_at(fulu)))
+    );
+    assert_eq!(fork(&block, "current_version"), "0x06000000");
+    assert_eq!(fork(&block, "previous_version"), "0x05000000");
+
+    let randao = parse(&chain.randao(electra).message().clone());
+    assert_eq!(text_at(&randao, &["type"]), "RANDAO_REVEAL");
+    assert_eq!(text_at(&randao, &["randao_reveal", "epoch"]), "15");
+    let selection = parse(chain.selection(electra).message());
+    assert_eq!(
+        text_at(&selection, &["aggregation_slot", "slot"]),
+        electra.to_string()
+    );
+    let mut aggregate = AggregateAndProof::zero(&s);
+    aggregate.aggregate.data.slot = electra;
+    aggregate.aggregator_index = 3;
+    let sent = parse(chain.aggregate(&aggregate).message());
+    assert_eq!(text_at(&sent, &["type"]), "AGGREGATE_AND_PROOF_V2");
+    assert_eq!(
+        text_at(&sent, &["aggregate_and_proof", "version"]),
+        "ELECTRA"
+    );
+    assert_eq!(
+        text_at(&sent, &["aggregate_and_proof", "data", "aggregator_index"]),
+        "3"
+    );
+    // From Electra on, an aggregate says which committees it has.
+    at(
+        &sent,
+        &["aggregate_and_proof", "data", "aggregate", "committee_bits"],
+    );
+    let message = parse(chain.sync_message(electra, &[9; 32]).message());
+    assert_eq!(
+        text_at(&message, &["sync_committee_message", "beacon_block_root"]),
+        json::to_hex(&[9; 32])
+    );
+    let selection = parse(chain.sync_selection(electra, 3).message());
+    assert_eq!(
+        text_at(&selection, &["type"]),
+        "SYNC_COMMITTEE_SELECTION_PROOF"
+    );
+    assert_eq!(
+        text_at(
+            &selection,
+            &["sync_aggregator_selection_data", "subcommittee_index"]
+        ),
+        "3"
+    );
+    let mut contribution = ContributionAndProof::zero(&s);
+    contribution.contribution.slot = electra;
+    let sent = parse(chain.contribution(&contribution).message());
+    assert_eq!(
+        text_at(&sent, &["type"]),
+        "SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF"
+    );
+    at(
+        &sent,
+        &["contribution_and_proof", "contribution", "aggregation_bits"],
+    );
+
+    // From Gloas on, payloads and what payload committees saw.
+    let mut gloas = super::tests::chain();
+    gloas.spec.epochs[Fork::Gloas.index()] = 30;
+    let slot = 30 * 32 + 2;
+    let g = gloas.spec_at(slot);
+    let mut envelope = ExecutionPayloadEnvelope::zero(&g);
+    envelope.payload.slot_number = slot;
+    let sent = json::parse(&request(&gloas, gloas.payload(&envelope).message(), &root)).unwrap();
+    assert_eq!(text_at(&sent, &["type"]), "EXECUTION_PAYLOAD_ENVELOPE");
+    assert_eq!(
+        text_at(&sent, &["execution_payload_envelope", "version"]),
+        "GLOAS"
+    );
+    at(
+        &sent,
+        &[
+            "execution_payload_envelope",
+            "data",
+            "payload",
+            "transactions",
+        ],
+    );
+    assert_eq!(fork(&sent, "current_version"), "0x07000000");
+    let seen = PayloadAttestationData {
+        beacon_block_root: [4; 32],
+        slot,
+        payload_present: true,
+        blob_data_available: false,
+    };
+    let sent = json::parse(&request(&gloas, gloas.payload_vote(&seen).message(), &root)).unwrap();
+    assert_eq!(text_at(&sent, &["type"]), "PAYLOAD_ATTESTATION_MESSAGE");
+    let data = at(&sent, &["payload_attestation_message", "data"]);
+    assert!(at(data, &["payload_present"]).is_true());
+    assert!(!at(data, &["blob_data_available"]).is_true());
+    assert_eq!(text_at(data, &["slot"]), slot.to_string());
+
+    // The answers: JSON, a JSON text, or only the hexadecimal.
+    let signature = json::to_hex(&[3; 96]);
+    for answer in [
+        format!(r#"{{"signature":"{signature}"}}"#),
+        format!(r#""{signature}""#),
+        format!("{signature}\n"),
+    ] {
+        assert_eq!(read_signature(answer.as_bytes()), Some([3; 96]));
+    }
+    for bad in ["", "{}", "0x1234", r#"{"signature":1}"#, "[]"] {
+        assert_eq!(read_signature(bad.as_bytes()), None, "{bad}");
+    }
+    let keys = format!(
+        r#"["{}","{}"]"#,
+        json::to_hex(&[1; 48]),
+        json::to_hex(&[2; 48])
+    );
+    assert_eq!(
+        read_public_keys(keys.as_bytes()),
+        Some(vec![[1; 48], [2; 48]])
+    );
+    assert_eq!(read_public_keys(b"[\"0x12\"]"), None);
+    assert_eq!(
+        sign_path(&[0xab; 48]),
+        format!("/api/v1/eth2/sign/0x{}", "ab".repeat(48))
+    );
+}
+
+#[test]
+fn key_manager_requests() {
+    use crate::keymanager::*;
+    let key = json::to_hex(&[1; 48]);
+    let path = |name: &str| format!("/eth/v1/validator/{key}/{name}");
+    assert_eq!(
+        read_request("GET", "/eth/v1/keystores", b""),
+        Ok(Asked::Keystores)
+    );
+    assert_eq!(
+        read_request("GET", "/eth/v1/remotekeys?x=1", b""),
+        Ok(Asked::RemoteKeys)
+    );
+    let import =
+        br#"{"keystores":["{}","{\"a\":1}"],"passwords":["x","y"],"slashing_protection":"{}"}"#;
+    assert_eq!(
+        read_request("POST", "/eth/v1/keystores", import),
+        Ok(Asked::ImportKeystores(Import {
+            keystores: vec!["{}".to_string(), "{\"a\":1}".to_string()],
+            passwords: vec!["x".to_string(), "y".to_string()],
+            slashing_protection: Some("{}".to_string()),
+        }))
+    );
+    let to_delete = format!(r#"{{"pubkeys":["{key}","{key}"]}}"#);
+    assert_eq!(
+        read_request("DELETE", "/eth/v1/keystores", to_delete.as_bytes()),
+        Ok(Asked::DeleteKeystores(vec![[1; 48], [1; 48]]))
+    );
+    let remote = format!(
+        r#"{{"remote_keys":[{{"pubkey":"{key}","url":"http://a:9"}},{{"pubkey":"{key}"}}]}}"#
+    );
+    assert_eq!(
+        read_request("POST", "/eth/v1/remotekeys", remote.as_bytes()),
+        Ok(Asked::ImportRemoteKeys(vec![
+            ([1; 48], Some("http://a:9".to_string())),
+            ([1; 48], None)
+        ]))
+    );
+    let address = json::to_hex(&[2; 20]);
+    let body = format!(r#"{{"ethaddress":"{address}"}}"#);
+    assert_eq!(
+        read_request("POST", &path("feerecipient"), body.as_bytes()),
+        Ok(Asked::Set([1; 48], Value::FeeRecipient([2; 20])))
+    );
+    assert_eq!(
+        read_request("POST", &path("gas_limit"), br#"{"gas_limit":"30000000"}"#),
+        Ok(Asked::Set([1; 48], Value::GasLimit(30_000_000)))
+    );
+    let mut graffiti = [0; 32];
+    graffiti[..5].copy_from_slice(b"hello");
+    assert_eq!(
+        read_request("POST", &path("graffiti"), br#"{"graffiti":"hello"}"#),
+        Ok(Asked::Set([1; 48], Value::Graffiti(graffiti)))
+    );
+    assert_eq!(
+        read_request("DELETE", &path("graffiti"), b""),
+        Ok(Asked::Forget(Setting::Graffiti, [1; 48]))
+    );
+    assert_eq!(
+        read_request("GET", &path("gas_limit"), b""),
+        Ok(Asked::Get(Setting::GasLimit, [1; 48]))
+    );
+
+    // What is refused, and how.
+    let status = |method: &str, target: &str, body: &[u8]| {
+        read_request(method, target, body)
+            .err()
+            .map(|(status, _)| status)
+    };
+    assert_eq!(status("GET", "/eth/v1/keystore", b""), Some(404));
+    assert_eq!(
+        status("GET", "/eth/v1/validator/0x12/graffiti", b""),
+        Some(400)
+    );
+    assert_eq!(status("PUT", &path("graffiti"), b""), Some(405));
+    assert_eq!(
+        status(
+            "POST",
+            "/eth/v1/keystores",
+            br#"{"keystores":["{}"],"passwords":[]}"#
+        ),
+        Some(400)
+    );
+    assert_eq!(status("POST", "/eth/v1/keystores", b"no"), Some(400));
+    let zero = format!(r#"{{"ethaddress":"{}"}}"#, json::to_hex(&[0; 20]));
+    assert_eq!(
+        status("POST", &path("feerecipient"), zero.as_bytes()),
+        Some(400)
+    );
+    assert_eq!(
+        status("POST", &path("gas_limit"), br#"{"gas_limit":"0"}"#),
+        Some(400)
+    );
+    let long = format!(r#"{{"graffiti":"{}"}}"#, "x".repeat(33));
+    assert_eq!(
+        status("POST", &path("graffiti"), long.as_bytes()),
+        Some(400)
+    );
+
+    // The token.
+    let token = "0123abcd";
+    let code = |field: Option<&str>| check_token(field, token).err().map(|(status, _)| status);
+    assert_eq!(code(Some("Bearer 0123abcd")), None);
+    assert_eq!(code(Some(" Bearer 0123abcd ")), None);
+    assert_eq!(code(None), Some(401));
+    assert_eq!(code(Some("Basic 0123abcd")), Some(401));
+    // An empty token is none.
+    assert_eq!(code(Some("Bearer ")), Some(401));
+    for wrong in [
+        "Bearer 0123abce",
+        "Bearer 0123abc",
+        "Bearer 0123abcdd",
+        "Bearer x",
+    ] {
+        assert_eq!(code(Some(wrong)), Some(403), "{wrong}");
+    }
+
+    // The answers.
+    let list = keystores(&[([1; 48], "m/12381/3600/0/0/0".to_string(), false)]);
+    assert_eq!(
+        String::from_utf8(list).unwrap(),
+        format!(
+            r#"{{"data":[{{"validating_pubkey":"{key}","derivation_path":"m/12381/3600/0/0/0","readonly":false}}]}}"#
+        )
+    );
+    let done = statuses(&[Status::Imported, Status::Error("no".to_string())]);
+    assert_eq!(
+        done,
+        br#"{"data":[{"status":"imported"},{"status":"error","message":"no"}]}"#
+    );
+    let gone = deleted(
+        &[Status::Deleted, Status::NotActive, Status::NotFound],
+        "{}",
+    );
+    assert_eq!(
+        gone,
+        br#"{"data":[{"status":"deleted"},{"status":"not_active"},{"status":"not_found"}],"slashing_protection":"{}"}"#
+    );
+    assert_eq!(
+        String::from_utf8(setting(&[1; 48], &Value::Graffiti(graffiti))).unwrap(),
+        format!(r#"{{"data":{{"pubkey":"{key}","graffiti":"hello"}}}}"#)
+    );
+    assert_eq!(
+        String::from_utf8(setting(&[1; 48], &Value::GasLimit(5))).unwrap(),
+        format!(r#"{{"data":{{"pubkey":"{key}","gas_limit":"5"}}}}"#)
+    );
+    let files = remote_file(&[([1; 48], "http://a:9".to_string())]);
+    assert_eq!(
+        read_remote_file(files.as_bytes()),
+        Some(vec![([1; 48], "http://a:9".to_string())])
+    );
+}
+
+#[test]
+fn slashing_protection_of_some_keys() {
+    use crate::keymanager::only;
+    let mut protection = Protection::new(NETWORK);
+    for promise in [vote(1, 2, 3), vote(2, 2, 3), block(3, 9)] {
+        note(&mut protection, &promise).unwrap();
+    }
+    let all = protection.export();
+    let (text, known) = only(all.as_bytes(), &[[3; 48], [4; 48], [1; 48], [3; 48]]).unwrap();
+    assert_eq!(known, [true, false, true, true]);
+    let mut other = Protection::new(NETWORK);
+    other.import(text.as_bytes()).unwrap();
+    // It knows what keys 1 and 3 have signed, and nothing of key 2.
+    assert!(note(&mut other, &vote(1, 2, 3)).is_ok());
+    assert!(
+        note(
+            &mut other,
+            &Promise {
+                signing_root: [9; 32],
+                ..vote(1, 2, 3)
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        note(
+            &mut other,
+            &Promise {
+                signing_root: [8; 32],
+                ..block(3, 9)
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        note(
+            &mut other,
+            &Promise {
+                signing_root: [9; 32],
+                ..vote(2, 2, 3)
+            }
+        )
+        .is_ok()
+    );
+    let (none, known) = only(all.as_bytes(), &[]).unwrap();
+    assert!(known.is_empty());
+    assert!(none.contains(r#""data":[]"#), "{none}");
+    assert!(only(b"[]", &[[1; 48]]).is_none());
+}
+
+#[test]
+fn choices_for_single_keys() {
+    use crate::per_key::{Choices, Defaults, PerKey, graffiti_of, graffiti_text};
+    let defaults = Defaults {
+        fee_recipient: [1; 20],
+        gas_limit: 60_000_000,
+        graffiti: [0; 32],
+    };
+    let mut per_key = PerKey::new(defaults);
+    let chosen = Choices {
+        fee_recipient: Some([2; 20]),
+        gas_limit: None,
+        graffiti: graffiti_of("ours"),
+    };
+    per_key.set(&[7; 48], chosen);
+    assert_eq!(per_key.fee_recipient(&[7; 48]), [2; 20]);
+    assert_eq!(per_key.fee_recipient(&[8; 48]), [1; 20]);
+    assert_eq!(per_key.gas_limit(&[7; 48]), 60_000_000);
+    assert_eq!(graffiti_text(&per_key.graffiti(&[7; 48])), "ours");
+    let text = per_key.to_json();
+    let mut again = PerKey::new(defaults);
+    again.read(text.as_bytes()).unwrap();
+    assert_eq!(again.get(&[7; 48]), chosen);
+    assert!(again.read(b"[{\"pubkey\":\"0x12\"}]").is_none());
+    assert_eq!(again.get(&[7; 48]), chosen);
+    again.set(&[7; 48], Choices::default());
+    assert_eq!(again.to_json(), "[]");
+    assert_eq!(graffiti_text(&[0xff; 32]), json::to_hex(&[0xff; 32]));
+}
