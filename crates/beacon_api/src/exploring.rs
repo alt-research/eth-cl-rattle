@@ -3,10 +3,13 @@
 
 use crate::node::{BlockPlace, StatePlace};
 use crate::validating::Refusal;
+use types::light::{
+    LightClientBootstrap, LightClientFinalityUpdate, LightClientOptimisticUpdate, LightClientUpdate,
+};
 use types::network::DataColumnSidecar;
 use types::{
-    Attestation, AttesterSlashing, Fork, ProposerSlashing, Root, SignedBlsToExecutionChange,
-    SignedVoluntaryExit,
+    Attestation, AttesterSlashing, Checkpoint, Fork, ProposerSlashing, Root,
+    SignedBlsToExecutionChange, SignedVoluntaryExit,
 };
 
 /// What someone with some effective balance gets for an epoch who does everything right.
@@ -74,6 +77,65 @@ pub enum Operation {
     AttesterSlashing(AttesterSlashing),
     ProposerSlashing(ProposerSlashing),
     CredentialsChange(SignedBlsToExecutionChange),
+}
+
+/// The best update of a period for light clients, with its fork and the digest of the
+/// rules at its attested header.
+#[derive(Clone, PartialEq)]
+pub struct LightUpdate {
+    pub fork: Fork,
+    pub digest: [u8; 4],
+    pub update: LightClientUpdate,
+}
+
+/// Which of a block's nodes in the fork choice: from Gloas on, a block has one with its
+/// payload and one without, and one above both. Before, there is one, which is full.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PayloadState {
+    Pending,
+    Empty,
+    Full,
+}
+
+/// What the execution client says of the payloads up to a node.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Validity {
+    Valid,
+    Invalid,
+    Optimistic,
+}
+
+/// A node of the fork choice.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ChoiceNode {
+    pub slot: u64,
+    pub root: Root,
+    pub state: PayloadState,
+    /// For a Gloas block's nodes with and without the payload, the block itself.
+    pub parent_root: Root,
+    /// `None` if the parent isn't in the fork choice any more.
+    pub parent_state: Option<PayloadState>,
+    pub justified: Checkpoint,
+    pub finalized: Checkpoint,
+    pub weight: u64,
+    pub validity: Validity,
+    /// For the nodes of a Gloas block without its payload, that of the parent.
+    pub execution_block_hash: Root,
+    /// That of the block's own payload, which version 1 shows for all.
+    pub block_hash: Root,
+    /// Of the payload committee: how many places have voted, how many say that the
+    /// payload came in time, and how many that its blobs are there.
+    pub payload_votes: u64,
+    pub payload_present: u64,
+    pub payload_available: u64,
+}
+
+/// All that the fork choice knows.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ForkChoice {
+    pub justified: Checkpoint,
+    pub finalized: Checkpoint,
+    pub nodes: Vec<ChoiceNode>,
 }
 
 /// What a node shows of the chain besides blocks and states. A node can leave out what it
@@ -163,6 +225,28 @@ pub trait Exploring {
 
     /// Checks an operation, publishes it and keeps it for a block.
     fn take_operation(&mut self, _operation: Operation) -> Result<(), Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// Where a light client can start: at a final block.
+    fn light_bootstrap(&mut self, _block: &Root) -> Result<(Fork, LightClientBootstrap), Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// The best updates of some periods in a row, as far as the node has them.
+    fn light_updates(&mut self, _start: u64, _count: u64) -> Result<Vec<LightUpdate>, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    fn light_finality_update(&mut self) -> Result<(Fork, LightClientFinalityUpdate), Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    fn light_optimistic_update(&mut self) -> Result<(Fork, LightClientOptimisticUpdate), Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    fn fork_choice(&mut self) -> Result<ForkChoice, Refusal> {
         Err(Refusal::Missing)
     }
 }

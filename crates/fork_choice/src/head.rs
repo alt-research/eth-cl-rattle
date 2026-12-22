@@ -116,6 +116,12 @@ impl Store {
         Ok(weights)
     }
 
+    /// The weight of each node, by the block's place and the number of the status, as the
+    /// head is chosen with them.
+    pub fn node_weights(&mut self) -> Outcome<Vec<[u64; 3]>> {
+        self.weights()
+    }
+
     fn weight(&self, weights: &Scores, node: Node) -> u64 {
         if self.is_last_payload_decision(node) {
             0

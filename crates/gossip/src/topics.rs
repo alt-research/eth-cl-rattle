@@ -19,6 +19,10 @@ pub enum Topic {
     Bid,
     /// What a proposer wants from builders.
     Preferences,
+    /// The latest header that the sync committee signed, for light clients, and what was
+    /// final then.
+    LightFinality,
+    LightOptimistic,
     /// The columns of one subnet.
     Column(u64),
     /// The single votes of one subnet.
@@ -28,7 +32,7 @@ pub enum Topic {
 }
 
 /// All topics that have no subnets.
-const SINGLE: [Topic; 11] = [
+const SINGLE: [Topic; 13] = [
     Topic::Block,
     Topic::Aggregate,
     Topic::Exit,
@@ -40,6 +44,8 @@ const SINGLE: [Topic; 11] = [
     Topic::PayloadVote,
     Topic::Bid,
     Topic::Preferences,
+    Topic::LightFinality,
+    Topic::LightOptimistic,
 ];
 
 const COLUMN: &str = "data_column_sidecar_";
@@ -61,6 +67,8 @@ impl Topic {
             Topic::PayloadVote => "payload_attestation_message",
             Topic::Bid => "execution_payload_bid",
             Topic::Preferences => "proposer_preferences",
+            Topic::LightFinality => "light_client_finality_update",
+            Topic::LightOptimistic => "light_client_optimistic_update",
             Topic::Column(_) => COLUMN,
             Topic::Vote(_) => VOTE,
             Topic::SyncMessage(_) => SYNC_MESSAGE,

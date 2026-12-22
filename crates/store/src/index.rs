@@ -30,6 +30,8 @@ pub struct Keep {
     pub blocks_from: u64,
     /// For data columns, and for the blobs of the forks before them.
     pub columns_from: u64,
+    /// The first period of the sync committee whose data for light clients stays.
+    pub periods_from: u64,
 }
 
 /// Why pointers can't be written: they would point to something that isn't there.
@@ -72,6 +74,10 @@ pub struct Index {
     /// The pointers that were read or written, with the newest at the end.
     pointers: Vec<(u64, Pointers)>,
     keys: Vec<u64>,
+    /// The slots of what light clients get to know of blocks, by the block.
+    light: Table<Root, u64>,
+    /// The periods with data for light clients.
+    periods: Vec<u64>,
     /// Above the numbers of all pointers and keys so far.
     next: u64,
 }
@@ -126,6 +132,12 @@ impl Index {
                 }
                 self.next = self.next.max(name.number.saturating_add(1));
             }
+            Kind::Light => self.light.insert(name.root, name.slot),
+            Kind::Period => {
+                if !self.periods.contains(&name.number) {
+                    self.periods.push(name.number);
+                }
+            }
         }
     }
 
@@ -168,6 +180,7 @@ impl Index {
         let mut envelopes: Set<Root> = Set::new();
         let mut columns: Set<(Root, u64)> = Set::new();
         let mut blobs: Set<(Root, u64)> = Set::new();
+        let mut light: Set<Root> = Set::new();
         for name in names {
             match name.kind {
                 Kind::State => self
@@ -191,7 +204,12 @@ impl Index {
                         self.history = None;
                     }
                 }
+                Kind::Light => light.insert(name.root, ()),
+                Kind::Period => self.periods.retain(|number| *number != name.number),
             }
+        }
+        if !light.is_empty() {
+            self.light.retain(|root, _| !light.contains(root));
         }
         if !blocks.is_empty() {
             self.blocks.retain(|root, _| !blocks.contains(root));
@@ -225,6 +243,26 @@ impl Index {
     pub fn blob(&self, block: &Root, index: u64) -> Option<Name> {
         let slot = *self.blobs.get(&(*block, index))?;
         Some(Name::of_blob(slot, *block, index))
+    }
+
+    /// What a light client gets to know of a block, if it was saved.
+    pub fn light(&self, block: &Root) -> Option<Name> {
+        let slot = *self.light.get(block)?;
+        Some(Name::of_block(Kind::Light, slot, *block))
+    }
+
+    /// The data of light clients for a period, if it was saved.
+    pub fn period(&self, period: u64) -> Option<Name> {
+        self.periods
+            .contains(&period)
+            .then(|| Name::numbered(Kind::Period, period))
+    }
+
+    /// The periods with data for light clients.
+    pub fn periods(&self) -> Vec<u64> {
+        let mut periods = self.periods.clone();
+        periods.sort_unstable();
+        periods
     }
 
     /// Which columns of a block are there, out of some.
@@ -498,6 +536,17 @@ impl Index {
         }
         for name in self.history_files().into_iter().skip(POINTERS_KEPT) {
             names.push(name);
+        }
+        // Only final blocks have these, so none is lost.
+        for (root, slot) in self.light.entries() {
+            if *slot < keep.blocks_from {
+                names.push(Name::of_block(Kind::Light, *slot, *root));
+            }
+        }
+        for period in &self.periods {
+            if *period < keep.periods_from {
+                names.push(Name::numbered(Kind::Period, *period));
+            }
         }
         names
     }

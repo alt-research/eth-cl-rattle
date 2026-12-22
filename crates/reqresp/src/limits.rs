@@ -1,10 +1,14 @@
 // How long requests and answers can be, so that nobody waits for more, or for less.
 
 use crate::messages::{
-    BlocksByHead, BlocksByRange, ColumnsByRange, MetaDataV2, MetaDataV3, RequestedBlobs,
-    RequestedBlocks, RequestedColumns, RequestedPayloads, SlotRange, StatusV1, StatusV2,
+    BlocksByHead, BlocksByRange, ColumnsByRange, LightUpdatesByRange, MetaDataV2, MetaDataV3,
+    RequestedBlobs, RequestedBlocks, RequestedColumns, RequestedPayloads, SlotRange, StatusV1,
+    StatusV2,
 };
 use crate::protocol::Protocol;
+use types::light::{
+    LightClientBootstrap, LightClientFinalityUpdate, LightClientOptimisticUpdate, LightClientUpdate,
+};
 use types::network::{
     BlobIdentifier, BlobSidecar, Cell, DataColumnSidecar, DataColumnsByRootIdentifier,
 };
@@ -68,7 +72,12 @@ pub fn request_limits(s: &Spec, protocol: Protocol) -> Limits {
         Protocol::StatusV1 => fixed::<StatusV1>(s),
         Protocol::StatusV2 => fixed::<StatusV2>(s),
         Protocol::Goodbye | Protocol::Ping => fixed::<u64>(s),
-        Protocol::MetaDataV2 | Protocol::MetaDataV3 => Limits::exactly(0),
+        Protocol::MetaDataV2
+        | Protocol::MetaDataV3
+        | Protocol::LightFinality
+        | Protocol::LightOptimistic => Limits::exactly(0),
+        Protocol::LightBootstrap => Limits::exactly(root),
+        Protocol::LightUpdates => fixed::<LightUpdatesByRange>(s),
         Protocol::BlocksByRange => fixed::<BlocksByRange>(s),
         Protocol::BlocksByHead => fixed::<BlocksByHead>(s),
         Protocol::BlobsByRange | Protocol::PayloadsByRange => fixed::<SlotRange>(s),
@@ -126,8 +135,27 @@ pub fn answer_limits(s: &Spec, protocol: Protocol) -> Option<Limits> {
                 most: s.max_payload_size,
             }
         }
+        Protocol::LightBootstrap => light::<LightClientBootstrap>(s)?,
+        Protocol::LightUpdates => light::<LightClientUpdate>(s)?,
+        Protocol::LightFinality => light::<LightClientFinalityUpdate>(s)?,
+        Protocol::LightOptimistic => light::<LightClientOptimisticUpdate>(s)?,
     };
     Some(capped(s, limits))
+}
+
+/// What light clients get. Its headers have the extra data of a payload, which can be as
+/// long as the Engine API lets it be, from Capella on until Gloas.
+fn light<T: Ssz>(s: &Spec) -> Option<Limits> {
+    if !s.has(Fork::Altair) {
+        return None;
+    }
+    let least = shortest::<T>(s);
+    let most = if s.has(Fork::Capella) && !s.has(Fork::Gloas) {
+        least.saturating_add(s.max_extra_data_bytes.saturating_mul(2))
+    } else {
+        least
+    };
+    Some(Limits { least, most })
 }
 
 fn capped(s: &Spec, limits: Limits) -> Limits {

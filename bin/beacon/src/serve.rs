@@ -1,4 +1,5 @@
-// Answers other nodes' requests for blocks, payloads, blobs and columns from the database.
+// Answers other nodes' requests for blocks, payloads, blobs and columns from the database,
+// and those of light clients.
 
 use crate::files::{parse_block, parse_envelope};
 use crate::node::Node;
@@ -101,6 +102,38 @@ impl Library<'_, '_> {
                         self.put_payload(signed, &mut chunks);
                     }
                 }
+            }
+            Request::LightBootstrap(root) => {
+                let light = self.node.light.as_ref();
+                match light.map(|light| light.bootstrap(root, &self.node.database)) {
+                    Some(Ok(Some((_, bootstrap)))) => {
+                        chunks.push(self.write(&Answer::LightBootstrap(bootstrap)));
+                    }
+                    Some(Err(reason)) => return Err(reason),
+                    _ => return Ok(vec![unavailable()]),
+                }
+            }
+            Request::LightUpdates(range) => {
+                let Some(light) = &self.node.light else {
+                    return Ok(vec![unavailable()]);
+                };
+                for (_, update) in light.updates(range.start_period, range.count) {
+                    chunks.push(self.write(&Answer::LightUpdate(update)));
+                }
+            }
+            Request::LightFinality => {
+                let light = self.node.light.as_ref();
+                let Some((_, update)) = light.and_then(|light| light.finality()) else {
+                    return Ok(vec![unavailable()]);
+                };
+                chunks.push(self.write(&Answer::LightFinality(update.clone())));
+            }
+            Request::LightOptimistic => {
+                let light = self.node.light.as_ref();
+                let Some((_, update)) = light.and_then(|light| light.optimistic()) else {
+                    return Ok(vec![unavailable()]);
+                };
+                chunks.push(self.write(&Answer::LightOptimistic(update.clone())));
             }
             _ => return Ok(vec![unavailable()]),
         }

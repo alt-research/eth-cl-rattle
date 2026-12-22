@@ -18,7 +18,8 @@ pub use limiter::{Limiter, quota};
 pub use limits::{Limits, answer_limits, request_limits};
 pub use messages::{
     Answer, BlobIds, BlocksByHead, BlocksByRange, BlocksByRoot, ColumnIds, ColumnsByRange,
-    MetaDataV2, MetaDataV3, PayloadsByRoot, Request, SlotRange, StatusV1, StatusV2, goodbye,
+    LightUpdatesByRange, MOST_LIGHT_UPDATES, MetaDataV2, MetaDataV3, PayloadsByRoot, Request,
+    SlotRange, StatusV1, StatusV2, goodbye,
 };
 pub use payload::Malformed;
 pub use protocol::{PROTOCOLS, Protocol};

@@ -10,6 +10,7 @@ mod attestations;
 mod blocks;
 mod clock;
 mod gate;
+mod light;
 mod operations;
 mod payloads;
 mod seen;
@@ -18,6 +19,7 @@ mod sync;
 mod topics;
 
 pub use gate::{Gate, Refusal, Verdict};
+pub use light::{LightSent, has_most_signers};
 pub use seen::Seen;
 pub use topics::Topic;
 

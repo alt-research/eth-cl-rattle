@@ -102,6 +102,7 @@ fn a_restart_finds_what_was_saved() {
     let keep = Keep {
         blocks_from: u64::MAX,
         columns_from: u64::MAX,
+        periods_from: u64::MAX,
     };
     for anchor in [8, 16] {
         let record = Record::state([anchor; 32], state(anchor as u64)).unwrap();
@@ -232,6 +233,7 @@ fn a_history_of_older_blocks_comes_back() {
     let keep = Keep {
         blocks_from: 0,
         columns_from: 8,
+        periods_from: 0,
     };
     database.prune(&keep).unwrap();
     assert_eq!(database.blob(&[7; 32], 0).unwrap(), None);

@@ -5,6 +5,7 @@
 
 mod accept;
 mod answers;
+mod choice;
 mod connection;
 #[macro_use]
 mod values;
@@ -15,6 +16,7 @@ mod events;
 mod explorer;
 mod exploring;
 mod ids;
+mod light;
 mod node;
 mod pools;
 mod posts;
@@ -32,8 +34,8 @@ mod validating;
 pub use connection::Connection;
 pub use events::{Event, HeadChange, Reorg, Topic, Topics};
 pub use exploring::{
-    AttestationReward, AttestationRewards, BlockRewards, Committee, Exploring, IdealReward, Leaf,
-    Operation,
+    AttestationReward, AttestationRewards, BlockRewards, ChoiceNode, Committee, Exploring,
+    ForkChoice, IdealReward, Leaf, LightUpdate, Operation, PayloadState, Validity,
 };
 pub use ids::Id;
 pub use node::{BlockPlace, Genesis, Identity, MetaData, Node, Peer, StatePlace, Stored, Syncing};

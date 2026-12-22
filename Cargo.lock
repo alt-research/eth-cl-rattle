@@ -23,6 +23,7 @@ dependencies = [
  "json",
  "keystore",
  "kzg",
+ "light",
  "link",
  "noise",
  "p2p_address",
@@ -479,6 +480,7 @@ version = "0.1.0"
 dependencies = [
  "bls",
  "config",
+ "light",
  "transition",
  "types",
 ]

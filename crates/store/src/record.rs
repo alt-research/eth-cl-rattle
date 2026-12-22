@@ -114,6 +114,17 @@ impl Record {
         history.to_record(number)
     }
 
+    /// What a light client gets to know of a block, with the block's slot and root.
+    pub fn light(slot: u64, block: Root, content: Vec<u8>) -> Record {
+        Record::plain(Name::of_block(Kind::Light, slot, block), content)
+    }
+
+    /// What light clients get for a period of the sync committee. A newer record of the
+    /// same period takes the place of the old one.
+    pub fn period(period: u64, content: Vec<u8>) -> Record {
+        Record::plain(Name::numbered(Kind::Period, period), content)
+    }
+
     /// Public keys that were decompressed.
     pub fn keys(number: u64, pairs: &[KeyPair]) -> Record {
         let mut content = Vec::with_capacity(pairs.len().saturating_mul(PAIR));

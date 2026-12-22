@@ -106,6 +106,7 @@ pub fn with_client(
         start: "",
         engine,
         threads: 1,
+        light: true,
     };
     let genesis = Genesis {
         time: state.genesis_time,
@@ -119,7 +120,7 @@ pub fn with_client(
 }
 
 /// Everything else that the API needs.
-struct Rest {
+pub(super) struct Rest {
     seen: Seen,
     desk: Desk,
     votes: Vec<Attestation>,
@@ -129,7 +130,7 @@ struct Rest {
 }
 
 impl Rest {
-    fn new() -> Rest {
+    pub(super) fn new() -> Rest {
         Rest {
             seen: Seen::new(),
             desk: Desk::new(),
@@ -151,7 +152,7 @@ impl Rest {
         }
     }
 
-    fn api<'n, 'a>(&'n mut self, node: &'n mut Node<'a>) -> Api<'n, 'a> {
+    pub(super) fn api<'n, 'a>(&'n mut self, node: &'n mut Node<'a>) -> Api<'n, 'a> {
         Api {
             node,
             seen: &mut self.seen,
@@ -168,7 +169,7 @@ impl Rest {
     }
 
     /// The topics and the data that were published since the last call.
-    fn published(&self) -> Vec<(Topic, Vec<u8>)> {
+    pub(super) fn published(&self) -> Vec<(Topic, Vec<u8>)> {
         let mut found = Vec::new();
         for order in self.orders.take() {
             if let Order::Publish { topic, data, .. } = order {
@@ -181,7 +182,7 @@ impl Rest {
 
 /// Adds a block on the head, with the votes of the slot before it. In the first half of an
 /// epoch, one validator stays away. So do some of the sync committee.
-fn extend(node: &mut Node, slot: u64) -> Root {
+pub(super) fn extend(node: &mut Node, slot: u64) -> Root {
     let s = node.spec_at(slot);
     let head = node.store.find(&node.head).unwrap();
     let mut state = node.store.state(head).unwrap().clone();

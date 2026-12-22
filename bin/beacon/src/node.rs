@@ -8,6 +8,7 @@ use crate::clock::{milliseconds, pause};
 use crate::commands::{check_payload_hash, learn_keys, print};
 use crate::execution::{Engine, Trouble, Watcher, word};
 use crate::files::{parse_block, parse_envelope, parse_state, read};
+use crate::light::{Light, period_of};
 use crate::queue::Queue;
 use crate::source::Source;
 use database::Database;
@@ -49,6 +50,8 @@ pub struct Settings<'a> {
     /// The execution client's address and the file with the secret.
     pub engine: Option<(&'a str, &'a str)>,
     pub threads: usize,
+    /// Whether it keeps what light clients need, and serves them.
+    pub light: bool,
 }
 
 pub fn log(text: &str) {
@@ -272,6 +275,8 @@ pub struct Node<'a> {
     pub first_block: Option<FirstBlock>,
     /// The roots of blocks and of the states after them, for all in the fork choice.
     state_roots: Vec<(Root, Root)>,
+    /// What light clients need, if they are served.
+    pub light: Option<Light>,
 }
 
 /// Opens the folder, and goes on from what is in it. If that is nothing, the first state
@@ -336,6 +341,14 @@ pub fn open<'a>(
     });
     let store = Store::new(settings.spec, state, &block.message)
         .map_err(|invalid| format!("can't start: {}", invalid.0))?;
+    let mut light = settings
+        .light
+        .then(|| Light::open(settings.spec, &database));
+    if let Some(light) = &mut light
+        && let Some(entry) = store.entries.first()
+    {
+        light.start(&block.message, entry.state());
+    }
     let mut node = Node {
         settings,
         genesis,
@@ -351,6 +364,7 @@ pub fn open<'a>(
         final_epoch: 0,
         first_block,
         state_roots: vec![(anchor.root, state_root)],
+        light,
     };
     let _ = node
         .store
@@ -559,6 +573,12 @@ impl Node<'_> {
         }
         self.store.take_votes(&signed.message);
         let root = signed.message.root(&s);
+        if let Some(light) = &mut self.light
+            && let Some(place) = self.store.find(&root)
+            && let Some(entry) = self.store.entries.get(place)
+        {
+            light.on_block(&signed.message, entry.state());
+        }
         self.state_roots.push((root, signed.message.state_root));
         Ok(true)
     }
@@ -896,6 +916,9 @@ impl Node<'_> {
         }
         self.head = head.root;
         self.is_full = is_full;
+        if let Some(light) = &mut self.light {
+            light.on_head(&head.root, &mut self.database)?;
+        }
         let is_new = self.store.finalized.epoch > self.final_epoch;
         if is_new {
             self.move_anchor()?;
@@ -946,9 +969,15 @@ impl Node<'_> {
                     .saturating_sub(kept)
                     .saturating_mul(spec.slots_per_epoch)
             };
+            let blocks_from = start_of(kept_epochs(spec, epoch));
+            let periods_from = period_of(spec, blocks_from);
+            if let Some(light) = &mut self.light {
+                light.prune(periods_from);
+            }
             self.database.prune(&Keep {
-                blocks_from: start_of(kept_epochs(spec, epoch)),
+                blocks_from,
                 columns_from: start_of(spec.min_epochs_for_data_column_sidecars_requests),
+                periods_from,
             })?;
         }
         Ok(())

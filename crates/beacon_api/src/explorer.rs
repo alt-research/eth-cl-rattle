@@ -11,7 +11,7 @@ use crate::response::{Kind, Response};
 use crate::text::{Object, put_hex};
 use crate::uri::Target;
 use crate::values::ToJson;
-use crate::{pools, rewards, state_parts};
+use crate::{choice, light, pools, rewards, state_parts};
 use json::Json;
 use types::Shape::List;
 use types::network::DataColumnSidecar;
@@ -46,7 +46,7 @@ pub(crate) fn is_path(parts: &[&str]) -> bool {
             _,
             "root" | "committees" | "sync_committees" | "randao",
         ] => true,
-        _ => has_ssz(parts),
+        _ => has_ssz(parts) || choice::is_path(parts),
     }
 }
 
@@ -64,7 +64,7 @@ pub(crate) fn has_ssz(parts: &[&str]) -> bool {
             "validator_balances" | "ptc",
         ] => true,
         ["eth", "v1", "beacon", "states", _, part] => state_parts::is_list(part),
-        _ => false,
+        _ => light::is_path(parts),
     }
 }
 
@@ -124,6 +124,8 @@ pub(crate) fn get<N: Node + Exploring>(
             columns(node, id, target, kind)
         }
         ["eth", version, "beacon", "pool", pool] => pools::get(node, version, pool, target),
+        ["eth", _, "beacon", "light_client", ..] => light::get(node, parts, target, kind),
+        ["eth", version, "debug", "fork_choice"] => choice::get(node, version),
         ["eth", "v1", "beacon", "states", id, part] => {
             state_parts::get(node, id, part, target, kind)
         }

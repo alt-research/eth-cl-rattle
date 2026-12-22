@@ -11,6 +11,7 @@ mod explorer;
 mod files;
 mod follow;
 mod join;
+mod light;
 mod network;
 mod node;
 mod queue;

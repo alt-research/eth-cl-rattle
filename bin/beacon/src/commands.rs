@@ -35,7 +35,7 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                    [--bootnodes ENR,...] [--node-key FILE] [--gossipsub-port PORT]
                    [--discovery.port PORT] [--discovery.advertise-ip IP]
                    [--discovery.target-peers N] [--custody-group-count N]
-                   [--threads N]
+                   [--threads N] [--light-client-server true|false]
                    [--http-address IP] [--api-port PORT] [--metrics-port PORT]
                    [--execution-endpoint URL --execution-jwt-secret FILE]
 
@@ -68,6 +68,8 @@ custody groups, or of up to 128 with --custody-group-count. Its key is in FOLDER
 unless --node-key names another file. With --api-port it serves a part of the Beacon
 API, and with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless
 --http-address says otherwise. Whoever can reach the API can ask for whole states.
+It serves light clients too, on the network and on the API, unless
+--light-client-server is false.
 
 An option's value can also come after an equals sign, as in --threads=4.
 
@@ -103,6 +105,7 @@ struct Options {
     api: Option<u16>,
     metrics: Option<u16>,
     paths: Vec<String>,
+    light: bool,
 }
 
 /// Prints a text. Unlike `println!`, this doesn't panic if nobody reads it.
@@ -167,6 +170,11 @@ impl Options {
             "node-key" => self.key = Some(value),
             "trusted-setup" => self.setup = Some(value),
             "threads" => self.threads = number(name, &value)?,
+            "light-client-server" => match value.as_str() {
+                "true" => self.light = true,
+                "false" => self.light = false,
+                _ => return Err("--light-client-server is true or false".to_string()),
+            },
             "gossipsub-port" => self.tcp = number(name, &value)?,
             "discovery.port" => self.udp = number(name, &value)?,
             "discovery.target-peers" => self.target = number(name, &value)?,
@@ -215,6 +223,7 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         api: None,
         metrics: None,
         paths: Vec::new(),
+        light: true,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -407,6 +416,7 @@ fn follow_node(options: &Options) -> Result<bool, String> {
         start: start(options)?,
         engine: engine_options(options)?,
         threads: options.threads,
+        light: false,
     };
     follow(&settings, url)
 }
@@ -435,6 +445,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         start: start(&options)?,
         engine: engine_options(&options)?,
         threads: options.threads,
+        light: options.light,
     };
     let place = Place {
         key: options.key.as_deref(),

@@ -1,6 +1,9 @@
 // What requests and answers hold.
 
 use crate::protocol::Protocol;
+use types::light::{
+    LightClientBootstrap, LightClientFinalityUpdate, LightClientOptimisticUpdate, LightClientUpdate,
+};
 use types::lists::Shape::{List, Vector};
 use types::network::{BlobIdentifier, BlobSidecar, DataColumnSidecar, DataColumnsByRootIdentifier};
 use types::{
@@ -122,6 +125,15 @@ container! {
 }
 
 container! {
+    /// The periods of sync committees from one on.
+    #[derive(Copy)]
+    LightUpdatesByRange {
+        start_period: u64;
+        count: u64;
+    }
+}
+
+container! {
     ColumnsByRange {
         start_slot: u64;
         count: u64;
@@ -153,7 +165,15 @@ pub enum Request {
     ColumnsByRoot(ColumnIds),
     PayloadsByRange(SlotRange),
     PayloadsByRoot(PayloadsByRoot),
+    /// The root of a block.
+    LightBootstrap(Root),
+    LightUpdates(LightUpdatesByRange),
+    LightFinality,
+    LightOptimistic,
 }
+
+/// `MAX_REQUEST_LIGHT_CLIENT_UPDATES` of the consensus specs.
+pub const MOST_LIGHT_UPDATES: u64 = 128;
 
 impl Request {
     pub fn protocol(&self) -> Protocol {
@@ -173,6 +193,10 @@ impl Request {
             Request::ColumnsByRoot(_) => Protocol::ColumnsByRoot,
             Request::PayloadsByRange(_) => Protocol::PayloadsByRange,
             Request::PayloadsByRoot(_) => Protocol::PayloadsByRoot,
+            Request::LightBootstrap(_) => Protocol::LightBootstrap,
+            Request::LightUpdates(_) => Protocol::LightUpdates,
+            Request::LightFinality => Protocol::LightFinality,
+            Request::LightOptimistic => Protocol::LightOptimistic,
         }
     }
 
@@ -183,7 +207,10 @@ impl Request {
             Request::StatusV2(status) => status.write(s, out),
             Request::Goodbye(reason) => reason.write(s, out),
             Request::Ping(number) => number.write(s, out),
-            Request::MetaDataV2 | Request::MetaDataV3 => {}
+            Request::MetaDataV2
+            | Request::MetaDataV3
+            | Request::LightFinality
+            | Request::LightOptimistic => {}
             Request::BlocksByRange(range) => range.write(s, out),
             Request::BlocksByRoot(roots) => roots.write(s, out),
             Request::BlocksByHead(head) => head.write(s, out),
@@ -193,6 +220,8 @@ impl Request {
             Request::ColumnsByRoot(ids) => ids.write(s, out),
             Request::PayloadsByRange(range) => range.write(s, out),
             Request::PayloadsByRoot(roots) => roots.write(s, out),
+            Request::LightBootstrap(root) => root.write(s, out),
+            Request::LightUpdates(range) => range.write(s, out),
         }
     }
 
@@ -202,7 +231,12 @@ impl Request {
             Protocol::StatusV2 => Request::StatusV2(Ssz::read(s, ssz)?),
             Protocol::Goodbye => Request::Goodbye(Ssz::read(s, ssz)?),
             Protocol::Ping => Request::Ping(Ssz::read(s, ssz)?),
-            Protocol::MetaDataV2 | Protocol::MetaDataV3 if !ssz.is_empty() => {
+            Protocol::MetaDataV2
+            | Protocol::MetaDataV3
+            | Protocol::LightFinality
+            | Protocol::LightOptimistic
+                if !ssz.is_empty() =>
+            {
                 return Err(Fault::Scope);
             }
             Protocol::MetaDataV2 => Request::MetaDataV2,
@@ -216,6 +250,10 @@ impl Request {
             Protocol::ColumnsByRoot => Request::ColumnsByRoot(Ssz::read(s, ssz)?),
             Protocol::PayloadsByRange => Request::PayloadsByRange(Ssz::read(s, ssz)?),
             Protocol::PayloadsByRoot => Request::PayloadsByRoot(Ssz::read(s, ssz)?),
+            Protocol::LightBootstrap => Request::LightBootstrap(Ssz::read(s, ssz)?),
+            Protocol::LightUpdates => Request::LightUpdates(Ssz::read(s, ssz)?),
+            Protocol::LightFinality => Request::LightFinality,
+            Protocol::LightOptimistic => Request::LightOptimistic,
         })
     }
 
@@ -245,6 +283,7 @@ impl Request {
             }
             Request::PayloadsByRange(range) => range.count.min(s.max_request_payloads),
             Request::PayloadsByRoot(roots) => roots.len() as u64,
+            Request::LightUpdates(range) => range.count.min(MOST_LIGHT_UPDATES),
             _ => 1,
         }
     }
@@ -263,6 +302,10 @@ pub enum Answer {
     Blob(BlobSidecar),
     Column(DataColumnSidecar),
     Payload(SignedExecutionPayloadEnvelope),
+    LightBootstrap(LightClientBootstrap),
+    LightUpdate(LightClientUpdate),
+    LightFinality(LightClientFinalityUpdate),
+    LightOptimistic(LightClientOptimisticUpdate),
 }
 
 impl Answer {
@@ -278,6 +321,10 @@ impl Answer {
             Answer::Blob(blob) => blob.write(s, out),
             Answer::Column(column) => column.write(s, out),
             Answer::Payload(payload) => payload.write(s, out),
+            Answer::LightBootstrap(bootstrap) => bootstrap.write(s, out),
+            Answer::LightUpdate(update) => update.write(s, out),
+            Answer::LightFinality(update) => update.write(s, out),
+            Answer::LightOptimistic(update) => update.write(s, out),
         }
     }
 
@@ -300,6 +347,10 @@ impl Answer {
             Protocol::PayloadsByRange | Protocol::PayloadsByRoot => {
                 Answer::Payload(Ssz::read(s, ssz)?)
             }
+            Protocol::LightBootstrap => Answer::LightBootstrap(Ssz::read(s, ssz)?),
+            Protocol::LightUpdates => Answer::LightUpdate(Ssz::read(s, ssz)?),
+            Protocol::LightFinality => Answer::LightFinality(Ssz::read(s, ssz)?),
+            Protocol::LightOptimistic => Answer::LightOptimistic(Ssz::read(s, ssz)?),
         })
     }
 
@@ -328,6 +379,10 @@ impl Answer {
                     Protocol::PayloadsByRange | Protocol::PayloadsByRoot
                 )
             }
+            Answer::LightBootstrap(_) => protocol == Protocol::LightBootstrap,
+            Answer::LightUpdate(_) => protocol == Protocol::LightUpdates,
+            Answer::LightFinality(_) => protocol == Protocol::LightFinality,
+            Answer::LightOptimistic(_) => protocol == Protocol::LightOptimistic,
         }
     }
 
@@ -341,6 +396,12 @@ impl Answer {
                 Some(column.slot.max(column.signed_block_header.message.slot))
             }
             Answer::Payload(payload) => Some(payload.message.payload.slot_number),
+            // Their fork is that of the header that they are about, which may be older than
+            // that of the signatures.
+            Answer::LightBootstrap(bootstrap) => Some(bootstrap.header.beacon.slot),
+            Answer::LightUpdate(update) => Some(update.attested_header.beacon.slot),
+            Answer::LightFinality(update) => Some(update.attested_header.beacon.slot),
+            Answer::LightOptimistic(update) => Some(update.attested_header.beacon.slot),
             _ => None,
         }
     }

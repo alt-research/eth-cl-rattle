@@ -7,5 +7,6 @@ mod execution;
 mod explorer;
 mod gloas;
 mod late;
+mod light;
 mod network;
 mod serve;

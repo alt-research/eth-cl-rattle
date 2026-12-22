@@ -142,6 +142,18 @@ FAULTS = [
     ("light", "collector.rs", "an index past the end", [
         ("let mut i = self.entries.len();", "let mut i = self.entries.len().saturating_add(1);")]),
     ("light", "places.rs", "an underflow", [("depth_of(index).saturating_sub(branch.len())", "depth_of(index) - branch.len()")]),
+    ("gossip", "light.rs", "an overflow", [
+        ("bits.count().saturating_mul(3) >= bits.len().saturating_mul(2)", "bits.count() * 3 >= bits.len() * 2")]),
+    ("beacon_api", "light.rs", "an index past the end", [
+        ("let Some(block) = root(id) else {", "let Some(block) = root(parts[6]) else {")]),
+    ("beacon", "light.rs", "an index past the end", [
+        ("    FORKS.get(byte as usize).copied()", "    Some(FORKS[byte as usize])")]),
+    ("beacon", "light.rs", "a slice past the end", [
+        ("let (committee, rest) = rest.split_at_checked(length)?;", "let (committee, rest) = rest.split_at(length);")]),
+    ("beacon", "light.rs", "a division by zero", [
+        ("        .checked_div(s.epochs_per_sync_committee_period)\n        .unwrap_or(0)", "        / s.epochs_per_sync_committee_period")]),
+    ("beacon", "light.rs", "an overflow", [
+        ("start..start.saturating_add(count.min(MOST_LIGHT_UPDATES))", "start..start + count.min(MOST_LIGHT_UPDATES)")]),
     ("json", "read.rs", "a recursion without a visible end", [
         ("            Some(inner) => inner,\n", "            Some(_) => levels,\n")]),
     ("json", "read.rs", "an index past the end", [
@@ -405,6 +417,8 @@ FAULTS = [
 ]
 
 HARMLESS = [
+    ("beacon_api", "light.rs", "a length is far below 2^64, so adding 4 can't overflow", [
+        ("(ssz.len() as u64).saturating_add(4)", "ssz.len() as u64 + 4")]),
     ("bls", "signatures.rs", "both lists were checked to be as long", [
         ("while i < keys.len() && i < messages.len() {", "while i < keys.len() {")]),
     ("gossip", "seen.rs", "both lists were checked to be as long", [

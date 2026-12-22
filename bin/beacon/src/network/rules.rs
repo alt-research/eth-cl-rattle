@@ -93,6 +93,10 @@ pub fn topics(fork: Fork, columns: &[u64], subnets: u64) -> Vec<Topic> {
         Topic::CredentialsChange,
         Topic::Contribution,
     ];
+    if fork >= Fork::Altair {
+        topics.push(Topic::LightFinality);
+        topics.push(Topic::LightOptimistic);
+    }
     if fork >= Fork::Gloas {
         topics.push(Topic::Payload);
         topics.push(Topic::PayloadVote);
