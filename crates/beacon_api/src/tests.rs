@@ -352,7 +352,54 @@ fn requests() {
     assert_eq!(with("X: a\nContent-Length: 1"), 400);
     assert_eq!(with("X: a\0"), 400);
     assert_eq!(with("Host: b"), 400);
-    assert_eq!(with("Transfer-Encoding: chunked"), 501);
+    // Chunks, but only one coding, and not with a length too.
+    assert_eq!(with("Transfer-Encoding: chunked"), 0);
+    assert_eq!(with("Transfer-Encoding: gzip"), 501);
+    assert_eq!(with("Transfer-Encoding: gzip, chunked"), 501);
+    assert_eq!(
+        with("Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked"),
+        400
+    );
+    assert_eq!(with("Transfer-Encoding: chunked\r\nContent-Length: 0"), 400);
+    assert_eq!(with("Content-Length: 0\r\nTransfer-Encoding: chunked"), 400);
+    assert_eq!(
+        status_of("GET /a HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+        400
+    );
+    let chunks = |body: &str| {
+        status_of(&format!(
+            "GET /a HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: Chunked\r\n\r\n{body}"
+        ))
+    };
+    assert_eq!(chunks("0"), 0);
+    assert_eq!(chunks("0\r\n"), 0);
+    assert_eq!(chunks("0\r\n\r\n"), 200);
+    assert_eq!(chunks("3\r\nabc\r\n0\r\n\r\n"), 200);
+    assert_eq!(chunks("3;a=b\r\nabc\r\n0\r\nX: y\r\n\r\n"), 200);
+    assert_eq!(chunks("3\r\nabc\r\n0\r\nX: y\r\n"), 0);
+    assert_eq!(chunks("3\r\nab"), 0);
+    assert_eq!(chunks("3\r\nabc"), 0);
+    assert_eq!(chunks("3\r\nabcd\r\n0\r\n\r\n"), 400);
+    assert_eq!(chunks("+3\r\nabc\r\n0\r\n\r\n"), 400);
+    assert_eq!(chunks("0x3\r\nabc\r\n0\r\n\r\n"), 400);
+    assert_eq!(chunks("\r\nabc\r\n0\r\n\r\n"), 400);
+    assert_eq!(chunks("1000000000000000\r\n"), 400);
+    assert_eq!(chunks(&format!("{}\r\n", "0".repeat(5000))), 400);
+    assert_eq!(chunks(&"0".repeat(5000)), 400);
+    // A request without a body may have 64 KiB of it, in chunks as in one piece.
+    assert_eq!(chunks("10000\r\n"), 0);
+    assert_eq!(chunks("10001\r\n"), 413);
+    let half = format!("8000\r\n{}\r\n", "a".repeat(0x8000));
+    assert_eq!(chunks(&format!("{half}{half}0\r\n\r\n")), 200);
+    assert_eq!(chunks(&format!("{half}{half}1\r\n")), 413);
+    let whole = "GET /a HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\nGET";
+    let Parsed::Done { request, used } = parse_request(whole.as_bytes()) else {
+        panic!();
+    };
+    assert_eq!(
+        (request.body.as_slice(), used),
+        (&b"abc"[..], whole.len() - 3)
+    );
     assert_eq!(with("Expect: 100-continue"), 200);
     assert_eq!(with("Expect: more"), 417);
     assert_eq!(with("Content-Encoding: gzip"), 415);

@@ -1463,6 +1463,78 @@ fn a_body_in_pieces() {
     assert!(out == exchange(&mut node, &request).0);
 }
 
+/// A body in chunks, as proxies pass a body on while it comes.
+fn in_chunks(path: &str, fields: &str, body: &[u8], size: usize) -> Vec<u8> {
+    let head =
+        format!("POST {path} HTTP/1.1\r\nHost: a\r\n{fields}Transfer-Encoding: chunked\r\n\r\n");
+    let mut bytes = head.into_bytes();
+    for (at, chunk) in body.chunks(size).enumerate() {
+        // Extensions mean nothing.
+        let extension = if at == 1 { ";a=b" } else { "" };
+        bytes.extend_from_slice(format!("{:X}{extension}\r\n", chunk.len()).as_bytes());
+        bytes.extend_from_slice(chunk);
+        bytes.extend_from_slice(b"\r\n");
+    }
+    bytes.extend_from_slice(b"0\r\nX-Trailer: a\r\n\r\n");
+    bytes
+}
+
+#[test]
+fn bodies_in_chunks() {
+    let mut node = small(Fork::Fulu);
+    let s = node.spec.clone();
+    let mut contents = signed_contents(&s);
+    contents.blobs = vec![vec![7; 131_072]; 21];
+    let ssz = contents_as_ssz(&s, &contents);
+    let fields = format!("Content-Type: {SSZ}\r\nEth-Consensus-Version: fulu\r\n");
+    let request = in_chunks("/eth/v2/beacon/blocks", &fields, &ssz, 32 << 10);
+    let next = b"GET /eth/v1/node/version HTTP/1.1\r\nHost: a\r\n\r\n";
+    let both = [request.as_slice(), next].concat();
+    for size in [1000, 65_536, both.len()] {
+        let out = String::from_utf8(in_pieces(&mut node, &both, size)).unwrap();
+        assert_eq!(out.matches("HTTP/1.1 200 OK").count(), 2, "{size}");
+        assert!(out.ends_with("}}"));
+    }
+    assert_eq!(node.serving.blocks.len(), 3);
+    for taken in &node.serving.blocks {
+        assert!(*taken == contents);
+    }
+    // As the middleware of distributed validators sends a subscription: the same answer as
+    // with the length, also byte by byte.
+    let fields = "Content-Type: application/json\r\n";
+    let body = b"[\"1\"]";
+    let chunked = in_chunks("/eth/v1/validator/liveness/1", fields, body, 2);
+    let plain = posted("/eth/v1/validator/liveness/1", fields, body);
+    assert!(in_pieces(&mut node, &chunked, 1) == exchange(&mut node, &plain).0);
+    // Who waits is told to go on.
+    let announced = format!("{fields}Expect: 100-continue\r\n");
+    let chunked = in_chunks("/eth/v1/validator/liveness/1", &announced, body, 2);
+    let end = chunked.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let mut connection = Connection::new();
+    connection.receive(&chunked[..end]);
+    connection.serve(&mut node);
+    assert_eq!(connection.to_send(), b"HTTP/1.1 100 Continue\r\n\r\n");
+    // Limits count while the chunks come, and nothing after a bad chunk is read.
+    let long = in_chunks(
+        "/eth/v2/beacon/pool/attestations",
+        fields,
+        &vec![b' '; (8 << 20) + 1],
+        1 << 20,
+    );
+    let (out, is_over) = exchange(&mut node, &long);
+    assert!(out.starts_with(b"HTTP/1.1 413 ") && is_over);
+    let mut bad = in_chunks("/eth/v1/validator/liveness/1", fields, body, 2);
+    bad.extend_from_slice(next);
+    let at = bad.windows(3).position(|w| w == b"2\r\n").unwrap();
+    bad[at] = b'3';
+    let (out, is_over) = exchange(&mut node, &bad);
+    assert!(out.starts_with(b"HTTP/1.1 400 ") && is_over);
+    assert_eq!(
+        String::from_utf8(out).unwrap().matches("HTTP/1.1").count(),
+        1
+    );
+}
+
 #[test]
 fn bodies_that_are_announced() {
     let mut node = small(Fork::Fulu);

@@ -6,6 +6,7 @@
 mod accept;
 mod answers;
 mod choice;
+mod chunks;
 mod connection;
 #[macro_use]
 mod values;
