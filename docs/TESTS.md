@@ -644,18 +644,23 @@ node, and more than 32 validators for each node.
 On December 22, 2026, blocks were made to come late in the same kind of network, with Fulu from
 the start and Gloas from epoch 14 on. In 49 slots, the validator client of another client's
 proposer was paused until the votes were due. Teku's and Nimbus's blocks came in time anyway, so
-32 blocks were late. The slot after each was due to:
+32 blocks were late. One of them had to stay, since its votes were the first to justify an epoch,
+and Lodestar kept it. The slot after each of the others was due to:
 
 | Next proposer | Before Gloas | From Gloas on |
 |---|---|---|
 | Our node, with our validator client or those of Lighthouse and Teku | 3 of 3 replaced | 4 of 4 |
 | Lighthouse | 2 of 2 | 3 of 3 |
 | Teku | 1 of 1 | 4 of 4 |
-| Lodestar | 3 of 3 | 3 of 4 |
+| Lodestar | 3 of 3 | 3 of 3 |
 | Prysm | 3 of 3 | 2 of 2 |
 | Nimbus | 0 of 1 | 0 of 2 |
 
 - **The 17 blocks that came in time** were all kept.
+- **In ten more epochs of Gloas,** 11 blocks were late. Five were replaced, by Lighthouse,
+  Teku, Lodestar and Prysm. Four had to stay for the same reason, and did, one of them before a
+  slot of ours.
+  Nimbus kept the other two.
 - **Execution clients:** ours were geth and Reth. Each built on the older payload.
 - **The chain** went on becoming final, and all of our 24 blocks and payloads in epochs 15 to 22
   are in it.

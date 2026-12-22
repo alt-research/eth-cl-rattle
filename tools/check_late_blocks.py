@@ -7,6 +7,8 @@ The network is one of ethereum-package on this machine, as in docs/NETWORKS.md. 
 Beacon API of a node, and the names are those of the nodes in their order, each with
 KEYS_PER_NODE validators. Before a slot begins, the validator client of its proposer is
 paused, and it goes on once the votes are due. So its block comes late, and few vote for it.
+A late block whose votes are the first to justify an epoch has to stay, and is counted apart.
+That takes a node that serves the states of the last blocks, such as Teku.
 Nodes whose name begins with `ours` are never paused. A client whose validators are part of
 its node has nothing to pause, and its blocks stay in time.
 """
@@ -35,7 +37,7 @@ class Network:
 
     def get(self, path):
         try:
-            with urllib.request.urlopen(self.url + path, timeout=4) as answer:
+            with urllib.request.urlopen(self.url + path, timeout=20) as answer:
                 return json.load(answer)["data"]
         except (OSError, ValueError, KeyError):
             return None
@@ -61,6 +63,20 @@ class Network:
         """A third of the slot, or a quarter from Gloas on."""
         return self.slot_time * (1 / 4 if slot // self.per_epoch >= self.gloas else 1 / 3)
 
+    def share_of_target(self, slot):
+        """How much of the stake has voted for the epoch's target, after the block of a slot."""
+        state = self.get(f"/eth/v2/debug/beacon/states/{slot}")
+        if not state:
+            return None
+        balances = [int(validator["effective_balance"]) for validator in state["validators"]]
+        flags = state["current_epoch_participation"]
+        voted = sum(balance for balance, flag in zip(balances, flags) if int(flag) & 2)
+        return voted / sum(balances)
+
+    def justifies(self, slot):
+        before, after = self.share_of_target(slot - 1), self.share_of_target(slot)
+        return None not in (before, after) and before < 2 / 3 <= after
+
     def judge(self, slot):
         """What became of the block of a slot, two slots later, and when it came."""
         time.sleep(max(0, self.start_of(slot + 2) + 1 - time.time()))
@@ -74,6 +90,8 @@ class Network:
         if not after:
             return "nothing after it", late
         is_kept = after["header"]["message"]["parent_root"] in blocks
+        if is_kept and slot % self.per_epoch != 0 and self.justifies(slot):
+            return "kept since it justifies an epoch", late
         return "kept" if is_kept else "replaced", late
 
 
@@ -92,7 +110,7 @@ def main():
         fate, late = network.judge(slot)
         when = "" if late is None else f", {late:.1f} s into the slot"
         print(f"slot {slot}: {names[proposer]}'s block{when}; next is {names[after]}: {fate}", flush=True)
-        if fate in ("kept", "replaced"):
+        if fate.startswith("kept") or fate == "replaced":
             is_gloas = slot // network.per_epoch >= network.gloas
             count[names[after], "Gloas" if is_gloas else "before Gloas", fate] += 1
 
