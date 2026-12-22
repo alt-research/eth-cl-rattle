@@ -1133,6 +1133,8 @@ impl Network {
                     name != self.key.public().peer_id() && self.book.arrive(&name, now);
                 if !call.has_arrived {
                     call.fail("it is here already, or isn't let in");
+                } else if let Some(suite) = call.link.suite() {
+                    log(&format!("{} is here over QUIC, with {suite}", name.text()));
                 }
             }
             News::Ready => {
@@ -1594,6 +1596,17 @@ impl Network {
 
     /// Takes out the connections that have ended.
     fn clean(&mut self, now: u64) {
+        // Most turns end no call, and moving them all would cost each turn of a busy node.
+        let mut has_ended = false;
+        for call in self.calls.iter() {
+            if call.error.is_some() {
+                has_ended = true;
+                break;
+            }
+        }
+        if !has_ended {
+            return;
+        }
         let calls = std::mem::take(&mut self.calls);
         for mut call in calls {
             if call.error.is_none() {

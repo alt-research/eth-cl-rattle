@@ -2,8 +2,8 @@
 
 use crate::folder::Folder;
 use store::{
-    Found, History, Index, Keep, KeyPair, Name, Place, Pointers, Record, Recovery, Root, removals,
-    writes,
+    Found, History, Index, Keep, KeyPair, Kind, Name, Part, Place, Pointers, Record, Recovery,
+    Root, removals, writes,
 };
 
 /// With more files of keys than this, they become one.
@@ -131,7 +131,23 @@ impl Database {
 
     /// A data column of a block, in SSZ.
     pub fn column(&self, block: &Root, column: u64) -> Result<Option<Vec<u8>>, String> {
-        self.content(self.index.column(block, column))
+        let Some(name) = self.index.column(block, column) else {
+            return Ok(None);
+        };
+        if name.kind != Kind::Columns {
+            return self.content(Some(name));
+        }
+        // The file has other columns, too, which needn't be read.
+        let Some(start) = self.folder.read_part(&name, 0, Part::start(&name))? else {
+            return Ok(None);
+        };
+        let Ok(part) = Part::find(&name, &start, column) else {
+            return Ok(None);
+        };
+        match self.folder.read_part(&name, part.offset, part.size)? {
+            Some(bytes) if part.is_whole(&bytes) => Ok(Some(bytes)),
+            _ => Ok(None),
+        }
     }
 
     /// What a light client gets to know of a block.

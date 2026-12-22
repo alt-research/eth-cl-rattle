@@ -1,7 +1,8 @@
 // Votes of validators for blocks, alone and put together.
 
-use crate::gate::{Gate, Refusal, Verdict, must, or_ignore, or_known, or_reject, should};
-use crate::seen::{Votes, chosen, has_all, note};
+use crate::gate::{Gate, Refusal, Verdict, must, or_ignore, or_reject, should};
+use crate::seen::{Votes, chosen};
+use crate::signed::{Note, Unsettled};
 use hashes::{low_word, sha256};
 use transition::Step;
 use transition::constants::{
@@ -98,26 +99,32 @@ impl<'a> Gate<'a> {
         })
     }
 
-    /// Notes the vote of a validator.
-    fn accept_vote(
+    /// The vote of one validator, all but whether it's signed.
+    fn vote_unsettled(
         &mut self,
         data: &AttestationData,
         attester: u64,
         signature: &Signature,
-    ) -> Verdict {
-        let key = (data.target.epoch, attester);
-        or_known(
-            !self.seen.attesters.contains(&key),
-            "a validator has attested already",
-        )?;
+    ) -> Verdict<Unsettled> {
+        let note = Note::Vote((data.target.epoch, attester));
+        self.expect_new(&note)?;
         let message = self.message(data, DOMAIN_BEACON_ATTESTER, data.target.epoch);
-        self.check_signer(attester, &[(message, *signature)])?;
-        self.seen.attesters.insert(key, ());
-        Ok(())
+        let sets = self.signature_of(attester, &message, signature)?;
+        Ok(Unsettled { sets, note })
     }
 
     /// `beacon_attestation_{subnet}` until Deneb
     pub fn attestation(&mut self, attestation: &Attestation, subnet: u64) -> Verdict {
+        let message = self.attestation_unsettled(attestation, subnet)?;
+        self.settle_alone(message)
+    }
+
+    /// The first part of `attestation`: all but whether it's signed.
+    pub fn attestation_unsettled(
+        &mut self,
+        attestation: &Attestation,
+        subnet: u64,
+    ) -> Verdict<Unsettled> {
         let data = &attestation.data;
         let s = self.rules_at(data.slot);
         self.check_vote(&s, data)?;
@@ -127,19 +134,24 @@ impl<'a> Gate<'a> {
             bits.len() == members.len(),
             "an attestation's bits don't fit its committee",
         )?;
-        let attesters = chosen(&members, bits);
-        or_reject(
-            attesters.len() == 1,
-            "an attestation isn't from one validator",
-        )?;
-        for attester in attesters {
-            self.accept_vote(data, attester, &attestation.signature)?;
+        match chosen(&members, bits).as_slice() {
+            [attester] => self.vote_unsettled(data, *attester, &attestation.signature),
+            _ => Err(Refusal::Reject("an attestation isn't from one validator")),
         }
-        Ok(())
     }
 
     /// `beacon_attestation_{subnet}` from Electra on
     pub fn single_attestation(&mut self, attestation: &SingleAttestation, subnet: u64) -> Verdict {
+        let message = self.single_attestation_unsettled(attestation, subnet)?;
+        self.settle_alone(message)
+    }
+
+    /// The first part of `single_attestation`: all but whether it's signed.
+    pub fn single_attestation_unsettled(
+        &mut self,
+        attestation: &SingleAttestation,
+        subnet: u64,
+    ) -> Verdict<Unsettled> {
         let data = &attestation.data;
         let s = self.rules_at(data.slot);
         self.check_vote(&s, data)?;
@@ -148,11 +160,17 @@ impl<'a> Gate<'a> {
             members.contains(&attestation.attester_index),
             "an attester isn't in the committee",
         )?;
-        self.accept_vote(data, attestation.attester_index, &attestation.signature)
+        self.vote_unsettled(data, attestation.attester_index, &attestation.signature)
     }
 
     /// `beacon_aggregate_and_proof`
     pub fn aggregate(&mut self, signed: &SignedAggregateAndProof) -> Verdict {
+        let message = self.aggregate_unsettled(signed)?;
+        self.settle_alone(message)
+    }
+
+    /// The first part of `aggregate`: all but whether it's signed.
+    pub fn aggregate_unsettled(&mut self, signed: &SignedAggregateAndProof) -> Verdict<Unsettled> {
         let proof = &signed.message;
         let aggregate = &proof.aggregate;
         let data = &aggregate.data;
@@ -178,15 +196,9 @@ impl<'a> Gate<'a> {
             length: bits.len(),
         };
         let key = (data.slot, data.root(&s), index);
-        or_known(
-            !has_all(self.seen.aggregates.get(&key), &votes),
-            "an aggregate's votes are known already",
-        )?;
         let aggregator = (data.target.epoch, proof.aggregator_index);
-        or_known(
-            !self.seen.aggregators.contains(&aggregator),
-            "an aggregator has sent another aggregate",
-        )?;
+        let note = Note::Aggregate(aggregator, key, votes);
+        self.expect_new(&note)?;
         self.check_vote(&s, data)?;
 
         let epoch = data.target.epoch;
@@ -195,7 +207,7 @@ impl<'a> Gate<'a> {
             self.message(proof, DOMAIN_AGGREGATE_AND_PROOF, epoch),
             self.message(data, DOMAIN_BEACON_ATTESTER, epoch),
         ];
-        self.at_duties(epoch, |step| {
+        let sets = self.at_duties(epoch, |step| {
             let (members, _) = committee(step, data.slot, index)?;
             or_reject(
                 bits.len() == members.len(),
@@ -221,10 +233,8 @@ impl<'a> Gate<'a> {
             must(step.expect_signature(&key, &messages[0], &proof.selection_proof))?;
             must(step.expect_signature(&key, &messages[1], &signed.signature))?;
             must(step.expect_signature(&pubkeys, &messages[2], &aggregate.signature))?;
-            must(step.settle())
+            Ok(step.take_signatures())
         })?;
-        self.seen.aggregators.insert(aggregator, ());
-        note(&mut self.seen.aggregates, key, votes);
-        Ok(())
+        Ok(Unsettled { sets, note })
     }
 }

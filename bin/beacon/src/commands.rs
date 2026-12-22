@@ -7,6 +7,7 @@ use crate::follow::follow;
 use crate::join::{Place, Shows, join};
 use crate::node::Settings;
 use crate::threads::both;
+use crate::trusted::read_checkpoint;
 use engine::Status;
 use enr::Record;
 use json::{Json, to_hex};
@@ -18,7 +19,8 @@ use std::process::ExitCode;
 use std::thread::available_parallelism;
 use transition::{KeyBatch, Shared, Step};
 use types::{
-    BeaconState, Fork, NewPayloadRequest, Pubkey, Root, SignedBeaconBlock, Spec, Ssz, encode,
+    BeaconState, Checkpoint, Fork, NewPayloadRequest, Pubkey, Root, SignedBeaconBlock, Spec, Ssz,
+    encode,
 };
 
 const USAGE: &str = "usage: beacon state [--config FILE] STATE
@@ -29,11 +31,13 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
        beacon follow [--config FILE] --checkpoint-sync-url URL --data-dir FOLDER
                      [--checkpoint-sync-tls-certs FILE]
                      [--start finalized|genesis] [--threads N]
+                     [--wss-checkpoint ROOT:EPOCH] [--ignore-ws-check]
                      [--execution-endpoint URL --execution-jwt-secret FILE]
        beacon node [--network FOLDER | --config FILE]
                    --data-dir FOLDER --trusted-setup FILE
                    [--checkpoint-sync-url URL [--checkpoint-sync-tls-certs FILE]]
                    [--start finalized|genesis]
+                   [--wss-checkpoint ROOT:EPOCH] [--ignore-ws-check]
                    [--bootnodes ENR,...] [--node-key FILE] [--gossipsub-port PORT]
                    [--discovery.port PORT] [--discovery.advertise-ip IP]
                    [--discovery.target-peers N] [--custody-group-count N]
@@ -81,6 +85,10 @@ It serves light clients too, on the network and on the API, unless
 --light-client-server is false.
 With --builder, up to Fulu, it asks a relay or MEV-Boost at URL for payloads, as
 http://HOST:PORT or http://0xKEY@HOST:PORT with the key that signs the bids.
+
+Both refuse to go on from a state that is so old that another chain could have been made
+up since then, unless --ignore-ws-check is given. With --wss-checkpoint, they stop if
+the final chain doesn't have the block ROOT at the start of EPOCH.
 
 The node of --checkpoint-sync-url, the builder and the execution client can be at
 https:// addresses, with TLS 1.3. Their certificates are always checked: against the
@@ -132,6 +140,8 @@ struct Options {
     api_key: Option<String>,
     paths: Vec<String>,
     light: bool,
+    ignores_age: bool,
+    trusted: Option<Checkpoint>,
 }
 
 /// Prints a text. Unlike `println!`, this doesn't panic if nobody reads it.
@@ -165,12 +175,14 @@ fn number<T: std::str::FromStr + PartialOrd + From<u8>>(
 }
 
 /// The options that take no value.
-const FLAGS: [&str; 1] = ["disable-quic"];
+const FLAGS: [&str; 2] = ["disable-quic", "ignore-ws-check"];
 
 impl Options {
     fn set_flag(&mut self, name: &str) {
-        if name == "disable-quic" {
-            self.no_quic = true;
+        match name {
+            "disable-quic" => self.no_quic = true,
+            "ignore-ws-check" => self.ignores_age = true,
+            _ => {}
         }
     }
 
@@ -217,6 +229,10 @@ impl Options {
             "checkpoint-sync-tls-certs" => self.source_roots = Some(value),
             "data-dir" => self.folder = Some(value),
             "start" => self.start = Some(value),
+            "wss-checkpoint" => match read_checkpoint(&value) {
+                Some(checkpoint) => self.trusted = Some(checkpoint),
+                None => return Err(format!("{value} isn't ROOT:EPOCH")),
+            },
             "node-key" => self.key = Some(value),
             "trusted-setup" => self.setup = Some(value),
             "threads" => self.threads = number(name, &value)?,
@@ -282,6 +298,8 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         api_key: None,
         paths: Vec::new(),
         light: true,
+        ignores_age: false,
+        trusted: None,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -479,6 +497,8 @@ fn follow_node(options: &Options) -> Result<bool, String> {
         engine: engine_options(options)?,
         threads: options.threads,
         light: false,
+        ignores_age: options.ignores_age,
+        trusted: options.trusted,
     };
     follow(&settings, url, options.source_roots.as_deref())
 }
@@ -517,6 +537,8 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         engine: engine_options(&options)?,
         threads: options.threads,
         light: options.light,
+        ignores_age: options.ignores_age,
+        trusted: options.trusted,
     };
     let place = Place {
         key: options.key.as_deref(),

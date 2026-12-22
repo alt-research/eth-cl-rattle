@@ -11,5 +11,7 @@ mod join;
 mod late;
 mod light;
 mod network;
+mod news;
 mod secure;
 mod serve;
+mod trusted;

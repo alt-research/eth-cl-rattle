@@ -277,8 +277,9 @@ fn run(chain: &str, folder: &str) -> Result<(), String> {
         if let Some(envelope) = &block.envelope {
             records.push(Record::envelope(slot, root, envelope.clone()));
         }
-        for (column, ssz) in &block.columns {
-            records.push(Record::column(slot, root, *column, ssz.clone()));
+        if !block.columns.is_empty() {
+            let columns = Record::columns(slot, root, block.columns.clone());
+            records.push(columns.ok_or("the columns can't all be of one block")?);
         }
         saved += records.len();
         database.save(&records)?;

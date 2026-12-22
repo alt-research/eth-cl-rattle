@@ -41,6 +41,7 @@ socket:
 |---|---|
 | `/v1/node/health` | 200, 206 or 503, and `?syncing_status=` instead of 206 |
 | `/v1/node/identity`, `/v1/node/syncing`, `/v1/node/version` | JSON |
+| `/v2/node/version` | JSON, with the execution client if the node knows it |
 | `/v1/node/peers`, with `?state=` and `?direction=`, `/v1/node/peers/{peer_id}`, `/v1/node/peer_count` | JSON. Only connected nodes are known. |
 | `/v1/config/spec` | JSON: configuration, preset and constants |
 | `/v1/beacon/genesis` | JSON |
@@ -48,6 +49,7 @@ socket:
 | `/v1/beacon/headers/{block_id}` | JSON |
 | `/v1/beacon/blocks/{block_id}/root` | JSON |
 | `/v2/beacon/blocks/{block_id}` | JSON or SSZ |
+| `/v1/beacon/blinded_blocks/{block_id}` | JSON or SSZ, up to Fulu |
 | `/v1/beacon/execution_payload_envelopes/{block_id}` | JSON or SSZ |
 | `/v2/debug/beacon/states/{state_id}` | JSON or SSZ |
 | `/v1/beacon/states/{state_id}/finality_checkpoints`, `/v1/beacon/states/{state_id}/fork` | JSON |
@@ -107,6 +109,7 @@ And these are POST requests:
 | `/v1/validator/beacon_committee_subscriptions`, `/v1/validator/sync_committee_subscriptions` | JSON | A status |
 | `/v1/validator/prepare_beacon_proposer` | JSON | A status |
 | `/v1/validator/register_validator` | JSON or SSZ, a list | 200, or 400 if one can't be read or is refused. The node hands them on to its builder. |
+| `/v1/beacon/execution_payload_bids`, from Gloas on | JSON or SSZ, with `Eth-Consensus-Version` | 200 once the bid is published, or 400 if it fails the checks of gossip |
 | `/v2/beacon/blinded_blocks`, `/v1/beacon/blinded_blocks`, from Bellatrix to Fulu | JSON or SSZ; v2 needs `Eth-Consensus-Version` | 200 once the block is published, by the node or from Fulu on by the builder, or 202 as for blocks |
 
 `Accept` chooses between JSON and SSZ, and JSON wins if both are equally welcome. Where
@@ -115,6 +118,11 @@ nothing on offer is accepted, the answer is 406.
 `Content-Type` has to say what a body is, or the answer is 415. This also keeps web pages
 from sending anything here, since a browser doesn't let them say `application/json` to
 another server without asking it first.
+
+`?broadcast_validation=` says what the node has to check of a block or a payload before it
+publishes it: what gossip needs, everything that can be checked without an execution client, or
+also that the proposer hasn't signed another block of the slot, as far as the node knows. A block
+that a builder publishes from Fulu on is left to the builder.
 
 If some items of a list fail, the others are used all the same. The answer is then 400 and
 names the bad ones, or 500 if the node itself is at fault for one of them, so that the
@@ -189,15 +197,9 @@ unusual requests, such as 404 instead of 400 for the ID `0x12`.
 
 ## What is missing
 
-- `/v1/debug/fork_choice` and `/v2/debug/fork_choice`, for which `fork_choice` would have to
-  show the weights of all blocks, and `/v1/beacon/light_client`, since the node keeps no
-  updates.
-- `/v2/node/version`, since the node doesn't know the version of the execution client.
 - Selections, which only middleware for distributed validators has to answer.
 - Rewards of single blocks in Phase 0, where a proposer gets them at the end of an epoch.
-- `broadcast_validation` has to have one of its three values, but the node isn't told it. It
-  decides what it checks before it publishes a block. `skip_randao_verification` isn't
-  looked at either.
+- `/v1/validator/builder_preferences`, which tells builders what a proposer wants of them.
 - `Access-Control-Allow-Origin`, so web pages can't use the API.
 - Any check of `Host`, which matters if a browser runs on the same machine.
 - Compressed answers. A state of mainnet has several hundred megabytes, and the whole

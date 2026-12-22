@@ -60,6 +60,17 @@ fn pointers(anchor: u8, head: u8) -> Pointers {
     }
 }
 
+/// Each block has the columns 3 and 5, in one file, or alone as older versions saved them.
+fn columns(slot: u8) -> Record {
+    let (at, root) = (slot as u64, [slot; 32]);
+    if slot % 2 == 0 {
+        Record::column(at, root, 3, vec![slot; 80])
+    } else {
+        let columns = vec![(5, vec![slot; 90]), (3, vec![slot; 80])];
+        Record::columns(at, root, columns).unwrap()
+    }
+}
+
 fn fill(database: &mut Database) {
     let genesis = Record::state([0; 32], state(0)).unwrap();
     database.save(&[genesis]).unwrap();
@@ -68,7 +79,7 @@ fn fill(database: &mut Database) {
             .save(&[
                 Record::block([slot; 32], block(slot)).unwrap(),
                 Record::envelope(slot as u64, [slot; 32], vec![slot; 70]),
-                Record::column(slot as u64, [slot; 32], 3, vec![slot; 80]),
+                columns(slot),
             ])
             .unwrap();
         database.point(pointers(0, slot)).unwrap();
@@ -96,6 +107,8 @@ fn a_restart_finds_what_was_saved() {
         assert_eq!(database.envelope(&root).unwrap(), Some(vec![slot; 70]));
         assert_eq!(database.column(&root, 3).unwrap(), Some(vec![slot; 80]));
         assert_eq!(database.column(&root, 4).unwrap(), None);
+        let fifth = (slot % 2 == 1).then(|| vec![slot; 90]);
+        assert_eq!(database.column(&root, 5).unwrap(), fifth);
     }
 
     // Finality moves the anchor twice, and then the first one's blocks go.
@@ -172,6 +185,27 @@ fn keys_come_back_and_their_files_are_joined() {
     let first = format!("{}/{}", scratch.0, database.index().keys()[0].path());
     fs::write(first, "nothing").unwrap();
     assert_eq!(database.keys().unwrap(), [([50; 48], [51; 96])]);
+}
+
+#[test]
+fn a_damaged_column_counts_as_missing() {
+    let scratch = Scratch::new("columns");
+    let mut database = Database::open(&scratch.0, NETWORK).unwrap().database;
+    let record = columns(1);
+    let path = format!("{}/{}", scratch.0, record.name.path());
+    database.save(&[record]).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let mut changed = bytes.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, &changed).unwrap();
+    assert_eq!(database.column(&[1; 32], 3).unwrap(), Some(vec![1; 80]));
+    assert_eq!(database.column(&[1; 32], 5).unwrap(), None);
+    for size in [bytes.len() - 1, 200, 10, 0] {
+        std::fs::write(&path, &bytes[..size]).unwrap();
+        assert_eq!(database.column(&[1; 32], 5).unwrap(), None);
+    }
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(database.column(&[1; 32], 3).unwrap(), None);
 }
 
 #[test]

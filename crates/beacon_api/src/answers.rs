@@ -6,7 +6,7 @@ use crate::events::Topics;
 use crate::explorer;
 use crate::exploring::Exploring;
 use crate::ids::{Id, number, root};
-use crate::node::{BlockPlace, Identity, Node, Peer, StatePlace, Stored};
+use crate::node::{BlockPlace, ClientVersion, Identity, Node, Peer, StatePlace, Stored};
 use crate::posts::{is_post, post};
 use crate::registry::{Wanted, Who, put_one, put_validators};
 use crate::request::Request;
@@ -16,7 +16,8 @@ use crate::text::{Object, put_text};
 use crate::uri::Target;
 use crate::validating::Validating;
 use crate::values::ToJson;
-use types::{BeaconState, Fork, Spec, Ssz};
+use types::builder::blind_signed;
+use types::{BeaconState, Fork, SignedBeaconBlock, Spec, Ssz};
 
 /// An answer, and the topics if events follow it.
 pub(crate) struct Answer {
@@ -80,6 +81,7 @@ pub(crate) fn answer<N: Node + Validating + Exploring>(node: &mut N, request: &R
         ["eth", "v1", "beacon", "headers", id] => header(node, id),
         ["eth", "v1", "beacon", "blocks", id, "root"] => block_root(node, id),
         ["eth", "v2", "beacon", "blocks", id] => block(node, id, kind),
+        ["eth", "v1", "beacon", "blinded_blocks", id] => blinded_block(node, id, kind),
         ["eth", "v1", "beacon", "execution_payload_envelopes", id] => envelope(node, id, kind),
         ["eth", "v1", "beacon", "states", id, "finality_checkpoints"] => checkpoints(node, id),
         ["eth", "v1", "beacon", "states", id, "fork"] => fork(node, id),
@@ -177,7 +179,13 @@ fn has_ssz(parts: &[&str]) -> bool {
     matches!(
         parts,
         ["eth", "v2", "beacon", "blocks", _]
-            | ["eth", "v1", "beacon", "execution_payload_envelopes", _]
+            | [
+                "eth",
+                "v1",
+                "beacon",
+                "blinded_blocks" | "execution_payload_envelopes",
+                _
+            ]
             | ["eth", "v2", "debug", "beacon", "states", _]
             | [
                 "eth",
@@ -258,22 +266,35 @@ fn version<N: Node>(node: &N) -> Response {
     })
 }
 
-/// The name and version of this node, as the Engine API has them. Its code isn't taken by
-/// another client. Without the commit, that is zeros.
+fn put_client(out: &mut Vec<u8>, client: &ClientVersion) {
+    let mut object = Object::open(out);
+    object.text(out, "code", &client.code);
+    object.text(out, "name", &client.name);
+    object.text(out, "version", &client.version);
+    object.text(out, "commit", &client.commit);
+    object.close(out);
+}
+
+/// The names and versions of this node and its execution client, as the Engine API has them.
+/// Its code isn't taken by another client. Without the commit, that is zeros.
 fn version_v2<N: Node>(node: &N) -> Response {
     let text = node.version();
     let mut parts = text.split('/');
-    let name = parts.next().unwrap_or(text);
-    let number = parts.next().unwrap_or("");
+    let own = ClientVersion {
+        code: "RC".to_string(),
+        name: parts.next().unwrap_or(text).to_string(),
+        version: parts.next().unwrap_or("").to_string(),
+        commit: "0x00000000".to_string(),
+    };
+    let client = node.execution_client();
     data(|out| {
         let mut object = Object::open(out);
         object.name(out, "beacon_node");
-        let mut client = Object::open(out);
-        client.text(out, "code", "RC");
-        client.text(out, "name", name);
-        client.text(out, "version", number);
-        client.text(out, "commit", "0x00000000");
-        client.close(out);
+        put_client(out, &own);
+        if let Some(client) = &client {
+            object.name(out, "execution_client");
+            put_client(out, client);
+        }
         object.close(out);
     })
 }
@@ -527,6 +548,30 @@ fn block<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
     };
     let s = spec_at(node, place.slot);
     versioned(&s, block, place.is_optimistic, place.is_finalized, kind)
+}
+
+/// A block with the header of its payload instead of the payload, up to Fulu.
+fn blinded_block<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
+    let Some(id) = Id::of_block(id) else {
+        return bad_block_id(id);
+    };
+    let Some(place) = node.find_block(&id) else {
+        return no_block();
+    };
+    let s = spec_at(node, place.slot);
+    if s.has(Fork::Gloas) {
+        return Response::error(400, "Blocks since Gloas have no blinded form");
+    }
+    let blinded = match node.block(&place.root) {
+        None => return no_block(),
+        Some(Stored::Value(signed)) => blind_signed(&s, signed),
+        Some(Stored::Encoded(bytes)) => match SignedBeaconBlock::read(&s, &bytes) {
+            Ok(signed) => blind_signed(&s, &signed),
+            Err(_) => return Response::error(500, "the stored data can't be read"),
+        },
+    };
+    let blinded = Stored::Value(&blinded);
+    versioned(&s, blinded, place.is_optimistic, place.is_finalized, kind)
 }
 
 fn envelope<N: Node>(node: &N, id: &str, kind: Kind) -> Response {

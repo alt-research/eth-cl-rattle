@@ -555,20 +555,28 @@ fn killed_while_keys_come_and_go() {
     let (mut rounds, mut answered) = (0, [0, 0]);
     let begin = Instant::now();
     while rounds < 60 && begin.elapsed() < Duration::from_secs(90) {
-        let port = free_port();
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "tests::manager::program_that_is_killed",
-                "--nocapture",
-            ])
-            .env("VALIDATOR_TEST_MANAGER", format!("{node},{base},{port}"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut port = free_port();
+        let run = |port: u16| {
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::manager::program_that_is_killed",
+                    "--nocapture",
+                ])
+                .env("VALIDATOR_TEST_MANAGER", format!("{node},{base},{port}"))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let mut child = run(port);
         let wait = Instant::now();
         while call(port, "GET", "/eth/v1/keystores", Some("token"), "").is_none() {
+            // Another test can take the port before the program does, which then ends.
+            if child.try_wait().unwrap().is_some() {
+                port = free_port();
+                child = run(port);
+            }
             assert!(wait.elapsed() < Duration::from_secs(20), "no key manager");
             std::thread::sleep(Duration::from_millis(10));
         }

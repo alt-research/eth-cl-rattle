@@ -1,8 +1,9 @@
 // Signatures of the sync committee, alone and put together.
 
 use crate::attestations::is_picked;
-use crate::gate::{Gate, Verdict, must, or_ignore, or_known, or_reject};
-use crate::seen::{Votes, chosen, has_all, note};
+use crate::gate::{Gate, Verdict, must, or_ignore, or_reject};
+use crate::seen::{Votes, chosen};
+use crate::signed::{Note, Unsettled};
 use transition::constants::{
     DOMAIN_CONTRIBUTION_AND_PROOF, DOMAIN_SYNC_COMMITTEE, DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
     SYNC_COMMITTEE_SUBNET_COUNT, TARGET_AGGREGATORS_PER_SYNC_SUBCOMMITTEE,
@@ -30,12 +31,19 @@ impl<'a> Gate<'a> {
 
     /// `sync_committee_{subnet}`
     pub fn sync_message(&mut self, signed: &SyncCommitteeMessage, subnet: u64) -> Verdict {
+        let message = self.sync_message_unsettled(signed, subnet)?;
+        self.settle_alone(message)
+    }
+
+    /// The first part of `sync_message`: all but whether it's signed.
+    pub fn sync_message_unsettled(
+        &mut self,
+        signed: &SyncCommitteeMessage,
+        subnet: u64,
+    ) -> Verdict<Unsettled> {
         let index = signed.validator_index;
-        let key = (signed.slot, index, subnet);
-        or_known(
-            !self.seen.sync_messages.contains(&key),
-            "a validator has signed the block already",
-        )?;
+        let note = Note::SyncMessage((signed.slot, index, subnet));
+        self.expect_new(&note)?;
         or_ignore(
             self.is_now(signed.slot),
             "a sync message isn't for this slot",
@@ -48,13 +56,21 @@ impl<'a> Gate<'a> {
         )?;
         let epoch = self.store.epoch_of(signed.slot);
         let message = self.message(&signed.beacon_block_root, DOMAIN_SYNC_COMMITTEE, epoch);
-        self.check_signer(index, &[(message, signed.signature)])?;
-        self.seen.sync_messages.insert(key, ());
-        Ok(())
+        let sets = self.signature_of(index, &message, &signed.signature)?;
+        Ok(Unsettled { sets, note })
     }
 
     /// `sync_committee_contribution_and_proof`
     pub fn contribution(&mut self, signed: &SignedContributionAndProof) -> Verdict {
+        let message = self.contribution_unsettled(signed)?;
+        self.settle_alone(message)
+    }
+
+    /// The first part of `contribution`: all but whether it's signed.
+    pub fn contribution_unsettled(
+        &mut self,
+        signed: &SignedContributionAndProof,
+    ) -> Verdict<Unsettled> {
         let proof = &signed.message;
         let contribution = &proof.contribution;
         let (slot, subnet) = (contribution.slot, contribution.subcommittee_index);
@@ -64,15 +80,9 @@ impl<'a> Gate<'a> {
             length: bits.len(),
         };
         let key = (slot, contribution.beacon_block_root, subnet);
-        or_known(
-            !has_all(self.seen.contributions.get(&key), &votes),
-            "a contribution's signers are known already",
-        )?;
         let contributor = (slot, proof.aggregator_index, subnet);
-        or_known(
-            !self.seen.contributors.contains(&contributor),
-            "an aggregator has sent another contribution",
-        )?;
+        let note = Note::Contribution(contributor, key, votes);
+        self.expect_new(&note)?;
         or_ignore(self.is_now(slot), "a contribution isn't for this slot")?;
         or_reject(bits.count() > 0, "a contribution has no signers")?;
         let members = self.subcommittee(slot, subnet)?;
@@ -99,7 +109,7 @@ impl<'a> Gate<'a> {
                 epoch,
             ),
         ];
-        self.at_head(|step| {
+        let sets = self.at_head(|step| {
             let key = [must(step.validator(proof.aggregator_index))?.pubkey];
             or_reject(
                 members.contains(&key[0]),
@@ -109,10 +119,8 @@ impl<'a> Gate<'a> {
             must(step.expect_signature(&key, &messages[0], &proof.selection_proof))?;
             must(step.expect_signature(&key, &messages[1], &signed.signature))?;
             must(step.expect_signature(&signers, &messages[2], &contribution.signature))?;
-            must(step.settle())
+            Ok(step.take_signatures())
         })?;
-        self.seen.contributors.insert(contributor, ());
-        note(&mut self.seen.contributions, key, votes);
-        Ok(())
+        Ok(Unsettled { sets, note })
     }
 }

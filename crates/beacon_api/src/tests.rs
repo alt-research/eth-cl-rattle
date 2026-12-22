@@ -5,6 +5,7 @@ use crate::text::put_wide_number;
 use crate::uri::Target;
 use crate::*;
 use json::Json;
+use types::builder::SignedBlindedBeaconBlock;
 use types::{BeaconState, FORKS, Fork, Root, SignedBeaconBlock, Spec, Ssz};
 use types::{SignedExecutionPayloadEnvelope, encode};
 
@@ -21,6 +22,7 @@ struct Small {
     state: BeaconState,
     envelope: SignedExecutionPayloadEnvelope,
     syncing: Syncing,
+    client: Option<ClientVersion>,
     has_genesis: bool,
     has_bad_data: bool,
     peers: Vec<Peer>,
@@ -69,6 +71,7 @@ fn small(fork: Fork) -> Small {
                 is_inbound: true,
             },
         ],
+        client: None,
         has_genesis: true,
         has_bad_data: false,
         serving: serving::Serving::default(),
@@ -86,6 +89,10 @@ impl Node for Small {
 
     fn version(&self) -> &str {
         "test/\"1\""
+    }
+
+    fn execution_client(&self) -> Option<ClientVersion> {
+        self.client.clone()
     }
 
     fn identity(&self) -> Identity {
@@ -571,6 +578,21 @@ fn blocks_and_states() {
         assert_eq!(text.get("version").unwrap().text(), Some(fork.name()));
         assert_eq!(text.members().len(), 4);
 
+        let blinded = "/eth/v1/beacon/blinded_blocks/head";
+        let (status, head, body) = get_as(&mut node, blinded, ssz);
+        if fork < Fork::Gloas {
+            assert!(status == 200 && head.contains(&version));
+            let whole = encode(&node.spec, &node.block);
+            assert_eq!(body == whole, fork < Fork::Bellatrix);
+            let read = SignedBlindedBeaconBlock::read(&node.spec, &body).unwrap();
+            assert_eq!(read.root(&node.spec), node.block.root(&node.spec));
+            let text = json::parse(get(&mut node, blinded).1.as_bytes()).unwrap();
+            let data = text.get("data").unwrap();
+            assert!(SignedBlindedBeaconBlock::from_json(&node.spec, data).unwrap() == read);
+        } else {
+            assert_eq!(status, 400);
+        }
+
         let state = "/eth/v2/debug/beacon/states/8";
         let (_, head, body) = get_as(&mut node, state, ssz);
         assert!(head.contains(&version));
@@ -655,6 +677,8 @@ fn errors() {
     }
     assert_eq!(status(&mut node, "/eth/v2/beacon/blocks/justified"), 400);
     assert_eq!(status(&mut node, "/eth/v2/beacon/blocks/9"), 404);
+    assert_eq!(status(&mut node, "/eth/v1/beacon/blinded_blocks/9"), 404);
+    assert_eq!(status(&mut node, "/eth/v1/beacon/blinded_blocks/a"), 400);
     assert_eq!(status(&mut node, "/eth/v2/beacon/blocks/genesis"), 404);
     assert_eq!(status(&mut node, "/eth/v2/debug/beacon/states/1"), 404);
     assert_eq!(status(&mut node, "/eth/v2/debug/beacon/states/a"), 400);

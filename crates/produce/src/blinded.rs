@@ -6,7 +6,7 @@ use crate::block::{Produced, Wish, make};
 use engine::{BlobsBundle, BuiltPayload};
 use pools::Contents;
 use transition::{Outcome, Shared, Step, ensure};
-use types::builder::{BlindedBeaconBlock, BlindedBeaconBlockBody, SignedBlindedBeaconBlock};
+use types::builder::{BlindedBeaconBlock, SignedBlindedBeaconBlock, blind, header_of};
 use types::{
     BeaconBlock, BeaconState, ExecutionPayload, ExecutionPayloadHeader, ExecutionRequests, Fork,
     Pubkey, Seq, SignedBeaconBlock, Spec, Ssz,
@@ -19,63 +19,6 @@ pub struct Offer {
     pub commitments: Vec<Pubkey>,
     /// From Electra on.
     pub requests: ExecutionRequests,
-}
-
-/// The header of a payload.
-pub fn header_of(s: &Spec, payload: &ExecutionPayload) -> ExecutionPayloadHeader {
-    ExecutionPayloadHeader {
-        parent_hash: payload.parent_hash,
-        fee_recipient: payload.fee_recipient,
-        state_root: payload.state_root,
-        receipts_root: payload.receipts_root,
-        logs_bloom: payload.logs_bloom,
-        prev_randao: payload.prev_randao,
-        block_number: payload.block_number,
-        gas_limit: payload.gas_limit,
-        gas_used: payload.gas_used,
-        timestamp: payload.timestamp,
-        extra_data: payload.extra_data.clone(),
-        base_fee_per_gas: payload.base_fee_per_gas,
-        block_hash: payload.block_hash,
-        transactions_root: payload.transactions.root(s),
-        withdrawals_root: if s.has(Fork::Capella) {
-            payload.withdrawals.root(s)
-        } else {
-            [0; 32]
-        },
-        blob_gas_used: payload.blob_gas_used,
-        excess_blob_gas: payload.excess_blob_gas,
-    }
-}
-
-/// A block with the header of its payload instead of the payload.
-pub fn blind(s: &Spec, block: &BeaconBlock, header: &ExecutionPayloadHeader) -> BlindedBeaconBlock {
-    let body = &block.body;
-    BlindedBeaconBlock {
-        slot: block.slot,
-        proposer_index: block.proposer_index,
-        parent_root: block.parent_root,
-        state_root: block.state_root,
-        body: BlindedBeaconBlockBody {
-            randao_reveal: body.randao_reveal,
-            eth1_data: body.eth1_data,
-            graffiti: body.graffiti,
-            proposer_slashings: body.proposer_slashings.clone(),
-            attester_slashings: body.attester_slashings.clone(),
-            attestations: body.attestations.clone(),
-            deposits: body.deposits.clone(),
-            voluntary_exits: body.voluntary_exits.clone(),
-            sync_aggregate: body.sync_aggregate.clone(),
-            execution_payload_header: if s.has(Fork::Bellatrix) {
-                header.clone()
-            } else {
-                ExecutionPayloadHeader::zero(s)
-            },
-            bls_to_execution_changes: body.bls_to_execution_changes.clone(),
-            blob_kzg_commitments: body.blob_kzg_commitments.clone(),
-            execution_requests: body.execution_requests.clone(),
-        },
-    }
 }
 
 /// The signed block with the payload that a builder gave. `None` unless that is the payload

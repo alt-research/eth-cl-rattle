@@ -204,12 +204,13 @@ What a node needs and the core doesn't have yet, in the order that each builds o
 before:
 
 - [ ] **Gloas.** Left to do: asking builders for bids directly.
-- [ ] **Beacon API.** Left to do: the execution client in `node/version` v2, and serving it
-  from `beacon follow`.
+- [ ] **Beacon API.** Left to do: `builder_preferences`, and serving the API from
+  `beacon follow`.
 - [ ] **Database.** Left to do: starting with the decompressed public keys that it saved.
-- [ ] **Sync.** Left to do: proving columns on several threads, the columns of older blocks
+- [ ] **Sync.** Left to do: the columns of older blocks
   after a node keeps more of them, blobs by gossip, and older blocks for `beacon follow`.
-  A node that keeps all 128 groups now adds about three blocks a second.
+  A node that keeps all 128 groups added about three blocks a second before its columns were
+  proved on several threads. That hasn't been measured again.
 - [ ] **Networking.** Left to do: UPnP, QUIC over IPv6, keeping the nodes of rare subnets when
   there are too many, and runs of days on public networks.
 - [ ] **Serving validators.** Left to do: fetching the older columns of the groups that it
@@ -243,7 +244,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 237 faults were put into the code, one at a time, and
+control, 255 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.

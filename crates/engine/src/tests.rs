@@ -576,3 +576,124 @@ fn built_payloads() {
         ))
     );
 }
+
+#[test]
+fn versions_of_clients() {
+    let own = ClientVersion {
+        code: "RC".to_string(),
+        name: "eth-cl-rattle".to_string(),
+        version: "v1".to_string(),
+        commit: "0x00000000".to_string(),
+    };
+    let asked = get_client_version(&own, 7);
+    assert_eq!(
+        asked,
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"engine_getClientVersionV1\",\"params\":\
+         [{\"code\":\"RC\",\"name\":\"eth-cl-rattle\",\"version\":\"v1\",\"commit\":\"0x00000000\"}]}"
+    );
+    let read = |clients: &str| {
+        read_client_version(
+            format!("{{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{clients}}}").as_bytes(),
+        )
+    };
+    let client = |code: &str, name: &str, commit: &str| {
+        format!(
+            "{{\"code\":\"{code}\",\"name\":\"{name}\",\"version\":\"1\",\"commit\":\"{commit}\"}}"
+        )
+    };
+    // The first of several. A commit can lack the 0x, or be whole.
+    let (geth, besu) = (
+        client("GE", "geth", "fa4ff922"),
+        client("BU", "besu", "0x1234567890"),
+    );
+    let first = read(&format!("[{geth},{besu}]")).unwrap();
+    assert_eq!(
+        (first.name.as_str(), first.commit.as_str()),
+        ("geth", "0xfa4ff922")
+    );
+    assert_eq!(read(&format!("[{besu}]")).unwrap().commit, "0x12345678");
+    for wrong in [
+        "[]".to_string(),
+        "null".to_string(),
+        "[7]".to_string(),
+        geth.clone(),
+        format!("[{}]", client("GETH", "geth", "0xfa4ff922")),
+        format!("[{}]", client("\u{e9}", "geth", "0xfa4ff922")),
+        format!("[{}]", client("GE", "geth", "0xfa4f")),
+        format!("[{}]", client("GE", "geth", "unknown!")),
+        format!("[{}]", client("GE", &"g".repeat(129), "0xfa4ff922")),
+        geth.replace("version", "number"),
+    ] {
+        assert!(read(&wrong).is_err(), "{wrong}");
+    }
+    let error = br#"{"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"no such method"}}"#;
+    assert!(matches!(
+        read_client_version(error),
+        Err(EngineError::Call(..))
+    ));
+}
+
+#[test]
+fn blobs_of_the_pool() {
+    let commitments = [[0xc0; 48], [0x80; 48]];
+    let (method, call) = {
+        let text = get_blobs(&commitments, 7);
+        let call = parse(text.as_bytes()).unwrap();
+        (
+            call.get("method").unwrap().text().unwrap().to_string(),
+            call,
+        )
+    };
+    assert_eq!(method, GET_BLOBS);
+    assert!(exchange_capabilities(1).contains(GET_BLOBS));
+    let params = call.get("params").unwrap().items();
+    assert_eq!(params.len(), 1);
+    let hashes = params[0].items();
+    assert_eq!(hashes.len(), 2);
+    for (hash, commitment) in hashes.iter().zip(&commitments) {
+        let hash = hash.bytes().unwrap();
+        assert_eq!(hash[0], 1);
+        assert_eq!(hash[1..], hashes::sha256(commitment)[1..]);
+    }
+
+    // Blobs of 32 bytes, so that the test stays small.
+    let mut s = Spec::mainnet(Fork::Gloas);
+    s.field_elements_per_blob = 1;
+    let item = |blob: u8, proofs: usize| {
+        let proof = format!(r#""0x{}""#, format!("{:02x}", blob + 1).repeat(48));
+        let proofs = vec![proof.as_str(); proofs].join(",");
+        let blob = format!("{blob:02x}").repeat(32);
+        format!(r#"{{"blob":"0x{blob}","proofs":[{proofs}]}}"#)
+    };
+    let read = |result: &str| {
+        let text = format!(r#"{{"jsonrpc":"2.0","id":7,"result":{result}}}"#);
+        read_blobs(&s, &commitments, text.as_bytes())
+    };
+    let (first, second) = (item(3, 128), item(5, 128));
+    let bundle = read(&format!("[{first},{second}]")).unwrap().unwrap();
+    assert!(bundle.has_right_counts(&s));
+    assert_eq!(bundle.commitments, commitments);
+    assert_eq!(bundle.blobs, [vec![3; 32], vec![5; 32]]);
+    assert_eq!((bundle.proofs[127], bundle.proofs[128]), ([4; 48], [6; 48]));
+    // The client lacks all, or one.
+    assert!(read("null").unwrap().is_none());
+    assert!(read(&format!("[{first},null]")).unwrap().is_none());
+    for wrong in [
+        "[]".to_string(),
+        "{}".to_string(),
+        format!("[{first}]"),
+        format!("[{first},{second},{second}]"),
+        format!("[{first},{}]", item(5, 127)),
+        format!("[{first},{}]", second.replace("0505", "05")),
+        format!("[{first},{}]", second.replace("0x05", "0x0g")),
+        format!("[{first},{}]", second.replace("proofs", "proof")),
+        format!("[{first},7]"),
+    ] {
+        assert!(read(&wrong).is_err(), "{}", &wrong[..wrong.len().min(80)]);
+    }
+    let error = br#"{"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"no such method"}}"#;
+    assert!(matches!(
+        read_blobs(&s, &commitments, error),
+        Err(EngineError::Call(..))
+    ));
+}

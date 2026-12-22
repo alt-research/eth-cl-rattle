@@ -105,6 +105,8 @@ fn with_nodes(name: &str, count: usize, look: impl FnOnce(&mut [Node])) {
             engine: None,
             threads: 1,
             light: true,
+            ignores_age: true,
+            trusted: None,
         })
         .collect();
     let genesis = Genesis {

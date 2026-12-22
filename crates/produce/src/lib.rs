@@ -10,7 +10,7 @@ mod blobs;
 mod block;
 mod errand;
 
-pub use blinded::{Offer, blind, header_of, make_blinded_block, unblind};
+pub use blinded::{Offer, make_blinded_block, unblind};
 pub use blobs::{
     blob_sidecars, column_sidecars, is_bundle_proved, late_column_sidecars, signed_header,
 };

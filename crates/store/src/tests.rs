@@ -267,7 +267,13 @@ fn deeds(slots: u64, keep: &Keep) -> Vec<Deed> {
             records.push(Record::column(slot, lost, 5, vec![5; 20]));
         }
         records.push(Record::envelope(slot, root, vec![slot as u8; 30]));
-        records.push(Record::column(slot, root, 17, vec![slot as u8; 50]));
+        // Older versions gave each column a file.
+        if slot % 2 == 0 {
+            let columns = vec![(17, vec![slot as u8; 50]), (3, vec![slot as u8; 40])];
+            records.push(Record::columns(slot, root, columns).unwrap());
+        } else {
+            records.push(Record::column(slot, root, 17, vec![slot as u8; 50]));
+        }
         if slot % 6 == 0 {
             records.push(Record::keys(
                 10_000 + slot,
@@ -732,6 +738,99 @@ fn records_come_back_and_changes_are_noticed() {
     assert_eq!(Record::keys(3, &pairs).pairs(), pairs);
 }
 
+/// Takes one column out of a file, as `Database` does it.
+fn one_column(name: &Name, bytes: &[u8], column: u64) -> Option<Vec<u8>> {
+    let start = bytes.get(..Part::start(name) as usize)?;
+    let part = Part::find(name, start, column).ok()?;
+    let bytes = bytes.get(part.offset as usize..(part.offset + part.size) as usize)?;
+    part.is_whole(bytes).then(|| bytes.to_vec())
+}
+
+#[test]
+fn each_column_can_be_read_without_the_others() {
+    let root = root_of(6);
+    let columns = vec![
+        (127, vec![7; 9]),
+        (0, vec![1; 12]),
+        (64, Vec::new()),
+        (63, vec![3; 11]),
+    ];
+    let record = Record::columns(77, root, columns.clone()).unwrap();
+    let name = record.name;
+    assert_eq!(name.columns, 1 | 1 << 63 | 1 << 64 | 1 << 127);
+    let bytes = record.to_bytes();
+    assert_eq!(Record::read(&name, bytes.clone()), Ok(record));
+    for (column, ssz) in &columns {
+        assert_eq!(one_column(&name, &bytes, *column).as_ref(), Some(ssz));
+    }
+    for column in [1, 62, 128, 192, u64::MAX] {
+        assert_eq!(one_column(&name, &bytes, column), None);
+    }
+
+    // A changed bit spoils the column that it is in, and no other one gets wrong bytes. In the
+    // file's head and its table, it spoils all.
+    let start = Part::start(&name) as usize;
+    for bit in 0..bytes.len() * 8 {
+        let mut changed = bytes.clone();
+        changed[bit / 8] ^= 1 << (bit % 8);
+        assert!(Record::read(&name, changed.clone()).is_err(), "bit {bit}");
+        let mut spoiled = 0;
+        for (column, ssz) in &columns {
+            match one_column(&name, &changed, *column) {
+                Some(found) => assert_eq!(found, *ssz, "bit {bit}"),
+                None => spoiled += 1,
+            }
+        }
+        let wanted = if bit / 8 < start { 4 } else { 1 };
+        assert_eq!(spoiled, wanted, "bit {bit}");
+    }
+    for size in 0..bytes.len() {
+        let cut = bytes[..size].to_vec();
+        assert_eq!(Record::read(&name, cut), Err(Fault::Length));
+    }
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert_eq!(Record::read(&name, longer), Err(Fault::Length));
+    for other in [
+        Name::of_columns(78, root, name.columns),
+        Name::of_columns(77, root_of(7), name.columns),
+        Name::of_columns(77, root, name.columns ^ 2),
+        Name::of_columns(77, root, name.columns ^ 1),
+    ] {
+        assert!(Record::read(&other, bytes.clone()).is_err());
+        assert_eq!(one_column(&other, &bytes, 127), None);
+    }
+
+    for wrong in [vec![], vec![128], vec![u64::MAX, 1], vec![5, 6, 5]] {
+        let columns = wrong.iter().map(|column| (*column, vec![1])).collect();
+        assert_eq!(Record::columns(77, root, columns), None, "{wrong:?}");
+    }
+}
+
+#[test]
+fn the_index_knows_the_columns_of_all_files() {
+    let (root, other) = (root_of(1), root_of(2));
+    let mut index = Index::new();
+    index.add(&Name::of_column(5, root, 9));
+    let first = Name::of_columns(5, root, 0b110);
+    let second = Name::of_columns(5, root, 1 << 100);
+    for name in [first, second, first, Name::of_columns(6, other, 0b1)] {
+        index.add(&name);
+    }
+    assert_eq!(
+        index.columns(&root, &[0, 1, 2, 9, 100, 128, 129]),
+        [1, 2, 9, 100]
+    );
+    assert_eq!(index.column(&root, 2), Some(first));
+    assert_eq!(index.column(&root, 100), Some(second));
+    assert_eq!(index.column(&root, 9), Some(Name::of_column(5, root, 9)));
+    index.remove(&first);
+    assert_eq!(index.columns(&root, &[1, 2, 9, 100]), [9, 100]);
+    index.remove(&second);
+    assert_eq!(index.columns(&root, &[1, 2, 9, 100]), [9]);
+    assert_eq!(index.columns(&other, &[0, 1]), [0]);
+}
+
 #[test]
 fn only_the_names_that_it_writes_are_names() {
     let mut noise = Noise(3);
@@ -743,6 +842,7 @@ fn only_the_names_that_it_writes_are_names() {
             Name::of_block(Kind::Envelope, number, root),
             Name::of_column(number, root, number),
             Name::of_blob(number, root, number),
+            Name::of_columns(number, root, noise.next() as u128 * noise.next() as u128),
             Name::numbered(Kind::Pointers, number),
             Name::numbered(Kind::Keys, number),
             Name::numbered(Kind::History, number),
@@ -765,6 +865,7 @@ fn only_the_names_that_it_writes_are_names() {
         "-.block",
         "1.pointers",
         "1-2-3-4.column",
+        "1-2-3.columns",
         "é.keys",
     ] {
         for folder in FOLDERS {

@@ -4,10 +4,10 @@
 use ssz::merkle::number_chunk;
 use ssz::proof::{depth_of, join, progressive_index, root_from_branch, root_from_padded_branch};
 use transition::math::divide;
+use types::builder;
 use types::light::{LightClientBootstrap, LightClientHeader, LightClientUpdate};
 use types::{
-    BeaconBlock, BeaconBlockHeader, BeaconState, ExecutionPayload, ExecutionPayloadHeader, Fork,
-    Root, Seq, Spec, Ssz,
+    BeaconBlock, BeaconBlockHeader, BeaconState, ExecutionPayloadHeader, Fork, Root, Seq, Spec, Ssz,
 };
 
 /// Places of fields in a state. They are the same in all forks.
@@ -90,28 +90,6 @@ pub(crate) fn is_proved(leaf: &Root, branch: &[Root], index: u128, root: &Root) 
     root_from_padded_branch(leaf, branch, index) == Some(*root)
 }
 
-fn payload_header(s: &Spec, payload: &ExecutionPayload) -> ExecutionPayloadHeader {
-    ExecutionPayloadHeader {
-        parent_hash: payload.parent_hash,
-        fee_recipient: payload.fee_recipient,
-        state_root: payload.state_root,
-        receipts_root: payload.receipts_root,
-        logs_bloom: payload.logs_bloom,
-        prev_randao: payload.prev_randao,
-        block_number: payload.block_number,
-        gas_limit: payload.gas_limit,
-        gas_used: payload.gas_used,
-        timestamp: payload.timestamp,
-        extra_data: payload.extra_data.clone(),
-        base_fee_per_gas: payload.base_fee_per_gas,
-        block_hash: payload.block_hash,
-        transactions_root: payload.transactions.root(s),
-        withdrawals_root: payload.withdrawals.root(s),
-        blob_gas_used: payload.blob_gas_used,
-        excess_blob_gas: payload.excess_blob_gas,
-    }
-}
-
 /// What a light client gets to know of a block. `s` has the block's fork.
 pub fn header_of(s: &Spec, block: &BeaconBlock) -> LightClientHeader {
     let body = block.body.leaves(s);
@@ -132,7 +110,7 @@ pub fn header_of(s: &Spec, block: &BeaconBlock) -> LightClientHeader {
         branch.extend_from_slice(&body.branch(PAYLOAD_BID));
         header.execution_branch = Seq::new(branch);
     } else if s.has(Fork::Capella) {
-        header.execution = payload_header(s, &block.body.execution_payload);
+        header.execution = builder::header_of(s, &block.body.execution_payload);
         header.execution_branch = Seq::new(body.branch(PAYLOAD));
     }
     header

@@ -85,6 +85,7 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/builders.yaml`](../devnet/builders.yaml) | Two of this node beside Lighthouse and Teku, from Electra to Fulu, with a builder and a relay, for [builders](#with-a-builder) |
 | [`devnet/hegota.yaml`](../devnet/hegota.yaml) | Four pairs of this node and eth-rattle alone, from Gloas to Heze at epoch 4, for [Hegota](#hegota) |
 | [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml) | Six other consensus clients and four of this node, with five execution clients, for the same |
+| [`devnet/hegota-times.yaml`](../devnet/hegota-times.yaml) | Five nodes of four other consensus clients and four of this one, with the mainnet preset, for how soon each has a payload |
 | [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
 
 ```sh
@@ -203,6 +204,16 @@ tools/follow_faults.py $B FOLDER        # config.yaml, genesis.ssz, and blocks/*
 ```
 
 [TESTS.md](TESTS.md#following-a-chain) has the results.
+
+### A start that is safe
+
+Validators that have left can sign another chain without losing anything, and nothing in that
+chain shows it to a node that was away too long. So `follow` and `node` don't go on from a last
+block, or start from a state, that is older than the specification's
+[weak subjectivity period](https://github.com/ethereum/consensus-specs/blob/master/specs/gloas/weak-subjectivity.md).
+`--ignore-ws-check` takes that risk, as in Lighthouse, for example for old private networks.
+`--wss-checkpoint ROOT:EPOCH` names a block that you trust. Once its epoch is final, the program
+stops if the chain has another one there.
 
 ### As a node
 
@@ -541,6 +552,8 @@ same labels as Teku's, and `tools/check_custody.py subnets URL...` sums them up 
 "$B" node --config hoodi/config.yaml --data-dir data --checkpoint-sync-url "$URL" \
     --bootnodes "$ENRS" --metrics-port 5054
 tools/check_custody.py subnets http://127.0.0.1:5054
+```
+
 ### With a builder
 
 `beacon node --builder URL` asks a builder, or an MEV-Boost in front of relays, for payloads up
@@ -598,18 +611,22 @@ Hegota is Heze and Bogota together. [`devnet/hegota.yaml`](../devnet/hegota.yaml
 eth-rattle and eth-cl-rattle, and [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml)
 puts them beside other clients. Both have the rules of `hegota-devnet-1`, which are those of
 v1.7.0. ethereum-package doesn't know eth-rattle, so its `tools/devnet/package.py` adds it to a
-copy of the package. For this node, the list of names in its `tools/devnet/start.py` also needs
-`ethlambda`:
+copy of the package. eth-rattle has to be at d9e87e6 or later, which also knows the name `ethlambda`
+that this node goes by there:
 
 ```sh
-# the image as above, with the name eth-cl-rattle:hegota, and in a copy of eth-rattle:
-sed -i 's/^CONSENSUS = "/&ethlambda /' tools/devnet/start.py
+# the image as above, with the name eth-cl-rattle:hegota, and in eth-rattle:
 tools/devnet/up.sh CLIENT hegota ../eth-cl-rattle/devnet/hegota.yaml
 tools/check_validators.py rates $(kurtosis port print hegota cl-03-teku-besu http) 5 14 32 NAME...
 ```
 
 `CLIENT` is eth-rattle's program, built from a version with the rules of `hegota-devnet-1`.
 [TESTS.md](TESTS.md#hegota) has the results.
+
+[`devnet/hegota-times.yaml`](../devnet/hegota-times.yaml) starts in the same way.
+`tools/time_payloads.py SECONDS NAME=URL...` then listens to all Beacon APIs and prints how late in
+its slot each node had the blocks and their payloads. In the first epoch, Teku can [say goodbye to its
+peers](TESTS.md#how-soon-a-payload-is-there) for the genesis block, so look at its peers before.
 
 ### Voluntary exits
 

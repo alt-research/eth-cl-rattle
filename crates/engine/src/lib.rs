@@ -3,15 +3,18 @@
 // program that uses this crate does that.
 
 mod answers;
+mod blobs;
 mod built;
 mod calls;
 mod payloads;
 mod token;
+mod version;
 
 pub use answers::{
     EngineError, ForkchoiceAnswer, PayloadStatus, Status, read_forkchoice_answer,
     read_forkchoice_status, read_payload_status,
 };
+pub use blobs::{GET_BLOBS, get_blobs, read_blobs};
 pub use built::{BlobsBundle, BuiltPayload, read_built_payload};
 pub use calls::{
     CustodyColumns, Forkchoice, PayloadAttributes, PayloadId, custody_columns,
@@ -20,6 +23,7 @@ pub use calls::{
 };
 pub use payloads::{read_new_payload, read_payload, read_requests};
 pub use token::token;
+pub use version::{ClientVersion, get_client_version, read_client_version};
 
 #[cfg(test)]
 mod tests;

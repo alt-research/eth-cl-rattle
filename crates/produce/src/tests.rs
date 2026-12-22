@@ -527,6 +527,11 @@ fn bad_contents_cost_no_block() {
     let refused = |made: transition::Outcome<Produced>| made.err().unwrap().0;
     let reason = refused(make(&s, &other, &contents, built.as_ref()));
     assert_eq!(reason, "the RANDAO reveal is wrong");
+    // Without any there is, for a client that only wants to see it.
+    other.randao_reveal = transition::constants::INFINITY_SIGNATURE;
+    let made = make(&s, &other, &contents, built.as_ref()).ok().unwrap();
+    assert_eq!(made.block.body.randao_reveal, other.randao_reveal);
+    assert_eq!(made.block.body.attestations.len(), 1);
     let mut late = built.clone().unwrap();
     late.payload.timestamp += 1;
     let reason = refused(make(&s, &wish, &contents, Some(&late)));
@@ -913,7 +918,7 @@ impl Network {
         );
         let full = full.unwrap();
         let offer = Offer {
-            header: header_of(&s, &built.payload),
+            header: types::builder::header_of(&s, &built.payload),
             commitments: built.blobs.commitments.clone(),
             requests: built.requests.clone(),
         };

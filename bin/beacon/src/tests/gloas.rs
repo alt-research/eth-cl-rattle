@@ -8,7 +8,8 @@ use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
 use beacon_api::{
-    Connection, Handed, Identity, MetaData, Refusal, SignedContents, SignedEnvelope, Validating,
+    Connection, Handed, Identity, Level, MetaData, Refusal, SignedContents, SignedEnvelope,
+    Validating,
 };
 use bls::SecretKey;
 use follow::Genesis;
@@ -23,14 +24,16 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use transition::constants::{
     DOMAIN_BEACON_BUILDER, DOMAIN_BEACON_PROPOSER, DOMAIN_PROPOSER_PREFERENCES,
-    DOMAIN_PTC_ATTESTER, DOMAIN_RANDAO, SELF_BUILD, UNSET_DEPOSIT_REQUESTS_START,
+    DOMAIN_PTC_ATTESTER, DOMAIN_RANDAO, PAYLOAD_BUILDER_VERSION, SELF_BUILD,
+    UNSET_DEPOSIT_REQUESTS_START,
 };
 use transition::{Shared, Step, signing};
 use types::network::{PayloadAttestationMessage, ProposerPreferences, SignedProposerPreferences};
 use types::{
-    BeaconState, ExecutionPayload, ExecutionPayloadEnvelope, ExecutionRequests, FAR_FUTURE, FORKS,
-    Fork, Memo, NewPayloadRequest, Root, Signature, SignedBeaconBlock,
-    SignedExecutionPayloadEnvelope, Spec, Ssz, Validator, WithdrawalRequest, encode,
+    BeaconState, Builder, ExecutionPayload, ExecutionPayloadEnvelope, ExecutionRequests,
+    FAR_FUTURE, FORKS, Fork, Memo, NewPayloadRequest, Root, Signature, SignedBeaconBlock,
+    SignedExecutionPayloadBid, SignedExecutionPayloadEnvelope, Spec, Ssz, Validator,
+    WithdrawalRequest, encode,
 };
 use validator_core::answers::{BlockDuty, read_payload_duties, read_payload_vote};
 use validator_core::bodies;
@@ -92,6 +95,9 @@ impl Building {
                 } else {
                     status.to_string()
                 }
+            }
+            "engine_getClientVersionV1" => {
+                r#"[{"code":"XX","name":"building","version":"1","commit":"01020304"}]"#.to_string()
             }
             other => panic!("{other} isn't expected"),
         };
@@ -187,7 +193,7 @@ fn serve(mut stream: TcpStream, building: Arc<Mutex<Building>>) {
 }
 
 /// A genesis in Fulu, whose first epoch had no blocks. Gloas begins now.
-fn genesis(s: &Spec) -> BeaconState {
+pub(super) fn genesis(s: &Spec) -> BeaconState {
     let mut state = BeaconState::zero(s);
     // The next full second is the start of the first slot of Gloas.
     state.genesis_time = milliseconds() / 1000 + 1 - FIRST * SLOT_MS / 1000;
@@ -220,6 +226,16 @@ fn genesis(s: &Spec) -> BeaconState {
     step.state.current_sync_committee = Memo::new(committee.clone());
     step.state.next_sync_committee = Memo::new(committee);
     state
+}
+
+/// A block of Gloas, as it is handed in.
+fn alone(signed: &SignedBeaconBlock) -> SignedContents {
+    SignedContents {
+        fork: Fork::Gloas,
+        signed: signed.clone(),
+        proofs: Vec::new(),
+        blobs: Vec::new(),
+    }
 }
 
 /// What the chain's thread has, and does.
@@ -260,6 +276,7 @@ impl Chain<'_> {
             identity: &identity,
             peers: &[],
             subnet_peers: &[],
+            blobs: None,
             is_syncing: false,
         })
     }
@@ -354,13 +371,18 @@ impl Chain<'_> {
             signature,
         };
         self.wait_for(slot);
-        let contents = SignedContents {
-            fork: s.fork,
-            signed: signed.clone(),
-            proofs: Vec::new(),
-            blobs: Vec::new(),
-        };
-        assert_eq!(self.api(|api| api.take_block(contents)), Ok(true));
+        // A block with a wrong state passes gossip, but not a stricter check.
+        let mut wrong = signed.clone();
+        wrong.message.state_root = [1; 32];
+        wrong.signature = self.sign(0, &wrong.message, DOMAIN_BEACON_PROPOSER, slot);
+        let refused = self.api(|api| api.take_block(alone(&wrong), Level::Consensus));
+        assert!(matches!(refused, Err(Refusal::Bad(_))));
+        assert!(self.published.take().is_empty());
+        let strict = Level::ConsensusAndEquivocation;
+        assert_eq!(
+            self.api(|api| api.take_block(alone(&signed), strict)),
+            Ok(true)
+        );
         let published = self.published.take();
         assert_eq!(published.len(), 1);
         assert!(matches!(
@@ -430,6 +452,67 @@ impl Chain<'_> {
     }
 }
 
+/// A builder bids for the slot after the last block, over the Beacon API.
+fn builder_hands_in_a_bid(chain: &mut Chain, slot: u64, decider: &Root) {
+    for payload in std::mem::take(&mut chain.desk.payloads) {
+        chain.node.add_payload(&payload.root, payload.ssz).unwrap();
+    }
+    chain.node.settle().unwrap();
+    let preferences = ProposerPreferences {
+        dependent_root: *decider,
+        proposal_slot: slot + 1,
+        validator_index: 0,
+        fee_recipient: [8; 20],
+        target_gas_limit: 36_000_000,
+    };
+    let wish = SignedProposerPreferences {
+        message: preferences.clone(),
+        signature: chain.sign(0, &preferences, DOMAIN_PROPOSER_PREFERENCES, slot + 1),
+    };
+    let handed = Handed::Preferences(wish);
+    assert_eq!(chain.api(|api| api.take(handed)), Ok(()));
+    let head = chain.node.head;
+    let place = chain.node.store.find(&head).unwrap();
+    let mut signed = SignedExecutionPayloadBid::zero(&chain.node.spec_at(slot));
+    let bid = &mut signed.message;
+    chain
+        .node
+        .store
+        .at_block(place, |step| {
+            step.state.builders.push(Builder {
+                pubkey: key(100).public_key().to_bytes(),
+                version: PAYLOAD_BUILDER_VERSION,
+                execution_address: [0xbb; 20],
+                balance: 100_000_000_000,
+                deposit_epoch: 0,
+                withdrawable_epoch: FAR_FUTURE,
+            });
+            step.state.finalized_checkpoint.epoch = 1;
+            let last = &step.state.latest_execution_payload_bid;
+            bid.parent_block_hash = last.block_hash;
+            bid.gas_limit = last.gas_limit;
+            bid.prev_randao = step.randao_mix(1).unwrap();
+        })
+        .unwrap();
+    bid.parent_block_root = head;
+    bid.block_hash = [0xcc; 32];
+    bid.fee_recipient = [8; 20];
+    bid.slot = slot + 1;
+    bid.value = 5;
+    chain.wait_for(slot + 1);
+    let kept = chain.desk.pools.bids.len();
+    for (signer, status) in [(101, 400), (100, 200)] {
+        signed.signature = chain.sign(signer, &signed.message, DOMAIN_BEACON_BUILDER, slot + 1);
+        let ssz = encode(&chain.node.spec_at(slot), &signed);
+        let path = "/eth/v1/beacon/execution_payload_bids";
+        let answer = chain.post(path, "application/octet-stream", "false", &ssz);
+        assert_eq!(answer.status, status);
+        let is_taken = status == 200;
+        assert_eq!(chain.letters(Topic::Bid).len(), is_taken as usize);
+        assert_eq!(chain.desk.pools.bids.len(), kept + is_taken as usize);
+    }
+}
+
 #[test]
 fn validators_go_into_gloas() {
     let mut spec = Spec::minimal(Fork::Fulu);
@@ -480,6 +563,8 @@ fn validators_go_into_gloas() {
         engine: Some((&url, &jwt)),
         threads: 1,
         light: true,
+        ignores_age: true,
+        trusted: None,
     };
     let genesis = Genesis {
         time: state.genesis_time,
@@ -545,19 +630,47 @@ fn validators_go_into_gloas() {
     // The payload, with a wrong signature at first.
     let mut forged = chain.envelope(FIRST + 1, envelope.clone());
     forged.signed.signature = chain.sign(1, &envelope, DOMAIN_BEACON_BUILDER, FIRST + 1);
-    let refused = chain.api(|api| api.take_envelope(forged));
+    let refused = chain.api(|api| api.take_envelope(forged, Level::Gossip));
     assert!(matches!(refused, Err(Refusal::Bad(_))));
     let mut other = chain.envelope(FIRST + 1, envelope.clone());
     other.blobs = Some((Vec::new(), Vec::new()));
-    let refused = chain.api(|api| api.take_envelope(other));
+    let refused = chain.api(|api| api.take_envelope(other, Level::Gossip));
     assert_eq!(
         refused,
         Err(Refusal::Bad("the blobs aren't the block's".to_string()))
     );
-    assert!(chain.published.take().is_empty());
+    // Gossip doesn't look at everything. What a stricter check refuses doesn't count as seen.
+    let mut late = envelope.clone();
+    late.payload.timestamp += 1;
+    let late = chain.envelope(FIRST + 1, late);
+    let refused = chain.api(|api| api.take_envelope(late, Level::Consensus));
+    let reason = "a payload has the wrong time".to_string();
+    assert_eq!(refused, Err(Refusal::Bad(reason)));
     let own = chain.envelope(FIRST + 1, envelope);
-    for _ in 0..2 {
-        assert_eq!(chain.api(|api| api.take_envelope(own.clone())), Ok(true));
+
+    // The proposer signs a second block. That counts only if the signature is right.
+    let mut double = signed.clone();
+    double.message.body.graffiti = [8; 32];
+    let refused = chain.api(|api| api.take_block(alone(&double), Level::Consensus));
+    assert!(matches!(refused, Err(Refusal::Bad(_))));
+    for (signer, is_noted) in [(1, false), (0, true)] {
+        double.signature = chain.sign(signer, &double.message, DOMAIN_BEACON_PROPOSER, FIRST + 1);
+        let mut gate = Gate::new(&mut chain.node.store, &mut chain.seen, milliseconds());
+        let verdict = gate.block(&double);
+        assert!(matches!(verdict, Err(gossip::Refusal::Ignore(_))));
+        assert_eq!(gate.has_other_block(FIRST + 1, 0, &first), is_noted);
+        assert!(!gate.has_other_block(FIRST + 1, 1, &first));
+    }
+    let strict = Level::ConsensusAndEquivocation;
+    let refused = chain.api(|api| api.take_envelope(own.clone(), strict));
+    let reason = "the proposer has signed another block of the slot".to_string();
+    assert_eq!(refused, Err(Refusal::Bad(reason)));
+    assert!(chain.published.take().is_empty());
+    for level in [Level::Consensus, Level::Gossip] {
+        assert_eq!(
+            chain.api(|api| api.take_envelope(own.clone(), level)),
+            Ok(true)
+        );
     }
     let s = chain.node.spec_at(FIRST + 1);
     let ssz = encode(&s, &own.signed);
@@ -757,6 +870,7 @@ fn validators_go_into_gloas() {
     let count = |name: &str| asked.iter().filter(|asked| *asked == name).count();
     assert_eq!(count("engine_getPayloadV6"), 4);
     assert_eq!(count("engine_newPayloadV5"), 1);
+    builder_hands_in_a_bid(&mut chain, slot, &genesis_root);
 
     // Replay the same chain from Fulu. Only slots 9 and 11 have payloads.
     let mut config = format!("PRESET_BASE: minimal\nSLOT_DURATION_MS: {SLOT_MS}\n");

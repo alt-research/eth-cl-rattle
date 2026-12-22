@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 17b057a0600e6fd6262153bd89d95cae53f0f317bc2323b2b33230bacaec788b
+# f63cd827334a7fad0ae33d8863e1015703aad5727f62fea87a5bd2bb018f348c
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# 857f58fef4e69da04152b2b927ecc8ef985d3e59f5ccc0859bce38dcaaa864d6
-# da00cee448e7adad5749d13a6b3135e3572efd5213461312ded929d5fd7636c8
-# b24fd4217c04efde732d98f5a19858aed2fcf5d7a57d31105669ee03d8833157
+# 30b65828acf001bb65cb75af9bff5e96c90d79394455061db00d6f96b0887d32
+# 111af737b2584134263d2d0e4348902d21a3a9c8e099b1282f27fd8ab339d9b7
+# e9e3117e8300273c73a96db8309c6f0b938d2a720db9b2e48411e50fc3eb9595
 ```
 
 ## The vectors
@@ -145,25 +145,29 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 237 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 255 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
-each, and to name the place. Nine more changes look alike but do no harm, since another check
+each, and to name the place. Twelve more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 237 | 237 | 0 |
-| Harmless | 9 | 0 | 9 |
+| Faults | 255 | 255 | 0 |
+| Harmless | 12 | 0 | 12 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 246 changes: 237 refused, 9 accepted, 0 not as expected
+# 267 changes: 255 refused, 12 accepted, 0 not as expected
 ```
 
-The complete list was run on December 22, 2026 (UTC), on the sources named above, in four parts.
+The complete list, which had 254 changes then, was run on December 22, 2026 (UTC), on the sources of
+commit 542b1b8. After that, the changes to each crate were run again when its code had changed:
+`gossip`, `transition`, `produce` and `beacon_api` on 1003553, `engine`, `sidecars` and `beacon` on
+17eb9fa, and `store` on the sources named above, with those to the two files of `beacon` that had
+changed since.
 
-Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
+Four of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
 ## Fuzzing
 
@@ -1097,7 +1101,7 @@ says how to start the first two.
 - **Transactions:** 27,349 and 3,291 blobs in the first network, and 20,320 and 2,154 in the second.
 - **The public devnet:** in 204 comparisons over 44 minutes, the heads were the same in 177. In 22, ours was
   one slot older, and in 5 two slots. eth-rattle's answers left no payload unchecked.
-- **Builds:** the second network ran the programs with proofs that are named above. The first ran a
+- **Builds:** the second network ran the programs with proofs of commit 0e556d1. The first ran a
   Cargo build of nearly the same code, and the third one with
   [`heze-beta6.patch`](../devnet/heze-beta6.patch). Neither of those two has proofs.
 
@@ -1125,8 +1129,56 @@ found two faults of quic-rattle:
   of its slot. In the third, the worst was 6 seconds.
 - **Transport:** at the end of the fourth run, each of our nodes had nine connections, and 34 of these 36
   were over QUIC, with all six other clients among them. Lighthouse had dialed two of our nodes over TCP.
-- **Builds:** these were Cargo builds, which have no proofs. The fourth run had the sources that are
-  named above.
+- **Builds:** these were Cargo builds, which have no proofs. The fourth run had the sources of
+  commit b7a47db.
+
+### How soon a payload is there
+
+From Gloas on, a block comes without its payload. A node can vote for the payload once it has it and
+its columns and has checked both. The Beacon API tells of that with the event
+`execution_payload_available`. This is how many seconds after the start of the slot it came, as the
+median and as the time that nine of ten blocks had, in networks of
+[`hegota-times.yaml`](../devnet/hegota-times.yaml) on December 22, 2026:
+
+| Node | A, 35 blocks | B, 28 blocks | C, 35 blocks |
+|---|---|---|---|
+| ethlambda, all columns | 0.71 / 0.87 | 0.81 / 1.25 | 0.51 / 1.00 |
+| Lighthouse, all columns | 0.66 / 0.86 | 0.76 / 1.20 | 0.42 / 0.77 |
+| Lighthouse | 0.60 / 0.74 | 0.67 / 1.23 | 0.38 / 0.75 |
+| Teku | 0.46 / 0.71 | – | 0.32 / 0.67 |
+| Lodestar | 0.53 / 0.67 | 0.66 / 0.87 | 0.37 / 0.65 |
+| This node, all columns, with eth-rattle | 1.22 / 1.53 | 0.76 / 1.10 | 0.49 / 0.94 |
+| This node, all columns, with ethrex | 1.17 / 1.50 | 0.74 / 0.98 | 0.46 / 0.89 |
+| This node, with Nethermind | 0.95 / 1.21 | 0.63 / 0.92 | 0.40 / 0.85 |
+| An older version of this node, with eth-rattle | 1.07 / 1.31 | 0.90 / 1.13 | 0.63 / 0.99 |
+
+- **Versions:** the first three of our nodes had bd058ec in A, and 4da2ee5 in B and C. The older one was
+  1003553 in A, and bd058ec in B and C. In A they were Cargo builds, and in B and C Rattle's, with
+  proofs. The first three also logged when each step was done, which the committed code doesn't.
+- **What made the difference:** in A, the payloads had been run at 0.61 to 0.64 seconds, and then each
+  column was written to a file of its own, one after the other. Since 4da2ee5, all columns of a
+  block [are one file](../crates/store/README.md). On this machine's disk, 128 columns took 347 ms
+  before and 11 ms after (medians of nine).
+- **Blobs from the execution client:** since 52b17dd, the node asks for them with
+  `engine_getBlobsV2`, as the others do, and makes the columns itself. In A, eth-rattle and
+  Nethermind answered 59 of 59 requests each, and ethrex 61 of 61.
+- **CPU** over the seven minutes of B, in percent of one core: our nodes 17 to 19, the others 32 and 33, without
+  Teku, which had no peers.
+- **Runs differ:** the blocks themselves came later in B than in C, so compare within a run.
+- **Validators in C:** in epochs 1 and 2, the votes and sync messages of all nine nodes' validators
+  counted in full, with the validator clients of ethlambda, Lighthouse, Teku and Lodestar and our own.
+  No block was missing in slots 1 to 131, all nine nodes and execution clients had the same head,
+  and epoch 2 was final.
+- **Teku lost all its peers** by slot 15 of B. In the first epoch, a vote's target is the genesis
+  block. If such a vote comes before its block, Teku asks a peer for both, and takes the genesis block
+  for a wrong one since nobody has signed it. One such answer is enough for a goodbye. Its log
+  showed that for each of the three nodes that it dropped in two more networks: Lighthouse twice, and
+  ours once. In one of them, our nodes had 1003553. After the first epoch, votes have other
+  targets.
+
+```sh
+tools/time_payloads.py 420 cl-1=$(kurtosis port print times cl-1-ethlambda-ethrex http) NAME=URL...
+```
 
 ## Over QUIC
 

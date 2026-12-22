@@ -3,8 +3,8 @@
 What a node keeps on disk so that a restart doesn't start over: a finalized state, the
 blocks after it with their payload envelopes and data columns (or before Fulu their blobs),
 the blocks before it that were fetched later, the decompressed public keys, and pointers to
-the head and the checkpoints. It is a folder of plain files, one for
-each record. There is no B-tree, no log and no transactions.
+the head and the checkpoints. It is a folder of plain files, one for each record, where the
+columns of a block are one record. There is no B-tree, no log and no transactions.
 
 | Part | What it does | What is proved |
 |---|---|---|
@@ -24,6 +24,7 @@ database.save(&[Record::block(root, ssz)?, Record::envelope(slot, root, ssz)])?;
 database.save(&[Record::state(anchor.root, ssz)?])?;
 database.point(Pointers { network, anchor, head, justified, finalized })?;
 database.prune(&Keep { blocks_from, columns_from })?;
+database.save(&[Record::columns(slot, root, vec![(17, ssz), (42, ssz)])?])?;
 database.save(&[Record::blob(slot, root, index, ssz), Record::block(root, ssz)?])?;
 database.save_history(&History { oldest, parent })?;   // older blocks, once they are saved
 ```
@@ -50,6 +51,7 @@ beacon-db/lock
 beacon-db/states/000011841536-<block root>.state
 beacon-db/blocks/000011841537-<block root>.block
 beacon-db/envelopes/000011841537-<block root>.envelope
+beacon-db/column_sets/000011841537-<block root>-<which columns, in hex>.columns
 beacon-db/columns/000011841537-<block root>-017.column
 beacon-db/blobs/000010000001-<block root>-002.blob
 beacon-db/pointers/00000000000000000068.pointers
@@ -62,9 +64,21 @@ that all after it are there, with their data, and the root of its parent, which 
 to fetch. It is written after the blocks that it names, so a crash leaves an older one, and
 the newest two stay. Blobs go when columns of the same slot would.
 
+**Columns** of a block that are saved together are one file, whose name has a bit for each of
+them. So a listing says which columns are there. A table after the head has the size and the
+SHA-256 of each column, and one can be read without the others. Columns that come later, such
+as those of new custody groups, make another file. Older versions gave each column a file in
+`columns`, which this one still reads. They don't know the new files, so with an older version
+those columns count as missing.
+
+One file is also faster. On a virtual machine's disk, saving 128 columns of 29 KB took 347 ms
+with a file for each and 11 ms with one for all (medians of nine), since each file has to be
+synced. A node can do nothing else with its chain meanwhile.
+
 Each has a head of 136 bytes, which [`record.rs`](src/record.rs) describes, and then the
-SSZ as it came. The head repeats the name and has a SHA-256 of everything, so a file that
-was cut short, changed or swapped is noticed, and counts as missing.
+SSZ as it came. The head repeats the name and has a SHA-256 of everything, or for columns of
+their table, so a file that was cut short, changed or swapped is noticed, and counts as
+missing.
 
 **Writing** goes in this order: all bytes to `NAME.part`, sync, rename to `NAME`, sync the
 folder. Pointers come in a second round, after all that they point to. So each crash leaves
@@ -86,6 +100,7 @@ The code is written anew. These ideas were known before:
 | A version and a head of fixed size in each file | Prysm and Lodestar, for data columns |
 | An anchor, from which the hot blocks are applied again. History is a choice. | Teku (`ANCHOR_CHECKPOINT`, `StateStorageMode`), Grandine |
 | Decompressed public keys on disk | Lighthouse, Grandine, Nimbus |
+| One file for the columns of a block | Prysm and Lodestar. Theirs grows when another column comes. Here each file is written once. |
 | Era files for history | Nimbus, which made the format |
 
 What was left out, and why:
@@ -95,10 +110,6 @@ What was left out, and why:
   needs another kind of record once that is worth it.
 - **Differences between states**, as in Lighthouse's hierarchy. They pay off for a node
   that answers questions about old states. This one keeps one or two.
-- **One file for all columns of a block**, as in Lodestar and Prysm. It means fewer files,
-  but adding a column rewrites the file or changes it in place. Here each file is written
-  once. A node that keeps 64 columns for 18 days gets millions of files, so this has to
-  change before then.
 
 ## Era files
 

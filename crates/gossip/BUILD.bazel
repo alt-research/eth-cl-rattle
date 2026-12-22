@@ -6,6 +6,7 @@ rattle_library(
     visibility = ["//visibility:public"],
     deps = [
         "@rattle//library/std",
+        "//crates/bls",
         "//crates/fork_choice",
         "//crates/hashes",
         "//crates/kzg",

@@ -7,7 +7,7 @@ use crate::*;
 use types::network::*;
 use types::{
     BeaconBlock, ExecutionPayloadEnvelope, Fork, PayloadAttestation, PayloadAttestationData, Seq,
-    SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
+    SignedExecutionPayloadBid, SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
 };
 
 const BUILDERS: &str = r#"{"min_bid":"0","builder_boost_factor":"100","builders":[]}"#;
@@ -344,4 +344,30 @@ fn what_is_known() {
             "preferences None None"
         ]
     );
+}
+
+#[test]
+fn bids_of_builders() {
+    let mut node = small(Fork::Gloas);
+    let s = node.spec.clone();
+    let path = "/eth/v1/beacon/execution_payload_bids";
+    let mut bid = SignedExecutionPayloadBid::zero(&s);
+    bid.message.value = 7;
+    bid.message.blob_kzg_commitments.push([1; 48]);
+    let (ssz, json) = (encode(&s, &bid), to_json(&s, &bid));
+    assert_eq!(post_versioned(&mut node, path, SSZ, &ssz), empty(200));
+    assert_eq!(post_versioned(&mut node, path, JSON, &json), empty(200));
+    assert!(node.serving.handed == [Handed::Bid(bid.clone()), Handed::Bid(bid)]);
+    assert_eq!(post_versioned(&mut node, path, SSZ, &ssz[1..]).0, 400);
+    assert_eq!(post_versioned(&mut node, path, JSON, b"[]").0, 400);
+    let field = format!("Content-Type: {SSZ}\r\n");
+    let message = "the header Eth-Consensus-Version is missing";
+    assert_eq!(post_as(&mut node, path, &field, &ssz), error(400, message));
+    // A bid of another fork than the header's could be read wrongly.
+    let field = format!("{field}Eth-Consensus-Version: heze\r\n");
+    assert_eq!(post_as(&mut node, path, &field, &ssz).0, 400);
+    node.serving.refusal = Some(Refusal::Bad("no".to_string()));
+    assert_eq!(post_versioned(&mut node, path, SSZ, &ssz), error(400, "no"));
+    let mut old = small(Fork::Fulu);
+    assert_eq!(post_versioned(&mut old, path, SSZ, &ssz).0, 400);
 }

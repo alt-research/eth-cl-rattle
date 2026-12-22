@@ -5,7 +5,8 @@ use crate::network::Order;
 use crate::node::{NO_ROOT, Node};
 use crate::queue::Queue;
 use beacon_api::{
-    BlockPlace, Event, Genesis, HeadChange, Id, Identity, Peer, Reorg, StatePlace, Stored, Syncing,
+    BlockPlace, ClientVersion, Event, Genesis, HeadChange, Id, Identity, Peer, Reorg, StatePlace,
+    Stored, Syncing,
 };
 use fork_choice::{Entry, Verdict};
 use gossip::{Seen, Topic};
@@ -39,6 +40,8 @@ pub struct Api<'n, 'a> {
     pub peers: &'n [Peer],
     /// How many of them are in each subnet.
     pub subnet_peers: &'n [(Topic, usize)],
+    /// How often the execution client was asked for blobs, and how often it had them.
+    pub blobs: Option<(u64, u64)>,
     pub is_syncing: bool,
 }
 
@@ -234,6 +237,13 @@ impl Api<'_, '_> {
             };
             text += &format!("{name}{{subnet=\"{subnet}\"}} {count}\n");
         }
+        // As the other clients name them.
+        if let Some((asked, found)) = self.blobs {
+            for (what, count) in [("requests", asked), ("responses", found)] {
+                let name = format!("beacon_engine_getBlobsV2_{what}_total");
+                text += &format!("# TYPE {name} counter\n{name} {count}\n");
+            }
+        }
         text
     }
 }
@@ -249,6 +259,16 @@ impl beacon_api::Node for Api<'_, '_> {
 
     fn version(&self) -> &str {
         VERSION
+    }
+
+    fn execution_client(&self) -> Option<ClientVersion> {
+        let client = self.node.payloads.client.clone()?;
+        Some(ClientVersion {
+            code: client.code,
+            name: client.name,
+            version: client.version,
+            commit: client.commit,
+        })
     }
 
     fn identity(&self) -> Identity {

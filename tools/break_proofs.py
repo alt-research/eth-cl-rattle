@@ -125,6 +125,10 @@ FAULTS = [
     ("sidecars", "custody.rs", "a division by zero", [
         (".checked_div(s.balance_per_additional_custody_group)\n        .unwrap_or(0)", " / s.balance_per_additional_custody_group")]),
     ("sidecars", "custody.rs", "an overflow", [("total = total.saturating_add(*balance);", "total += *balance;")]),
+    ("gossip", "signed.rs", "groups of no messages", [
+        ("messages.chunks(GROUP)", "messages.chunks(GROUP.saturating_sub(messages.len()))")]),
+    ("sidecars", "checks.rs", "groups of no columns", [
+        ("sidecars.chunks(GROUP)", "sidecars.chunks(GROUP.saturating_sub(sidecars.len()))")]),
     ("deposits", "tree.rs", "an underflow", [
         ("index.checked_sub(first_kept(self.finalized_count, height))?", "index - first_kept(self.finalized_count, height)")]),
     ("deposits", "tree.rs", "a loop without an end", [
@@ -201,6 +205,20 @@ FAULTS = [
         ("UNIX_EPOCH.try_elapsed()", "UNIX_EPOCH.elapsed()")]),
     ("beacon", "never_panics.rt", "a pause that may panic", [
         ("let _ = std::thread::try_sleep(", "std::thread::sleep(")]),
+    ("beacon", "news.rs", "an index past the end", [
+        ("            let Some(event) = self.columns.next() else {\n                break;\n            };\n            out.push(event);",
+         "            out.push(self.columns.front.remove(0));")]),
+    ("transition", "trust.rs", "a division by zero", [
+        ("divide(balance, churn.saturating_mul(200))", "balance / churn.saturating_mul(200)")]),
+    ("engine", "version.rs", "an index into an empty list", [
+        ("    let Some(client) = list.items().first() else {\n        return Err(EngineError::Answer(\"there is no client\"));\n    };",
+         "    let client = &list.items()[0];")]),
+    ("beacon", "validating.rs", "an index past the end", [
+        ("        let entry = store.entries.get(store.find(root)?)?;\n        Some(entry.state().latest_block_header",
+         "        let entry = &store.entries[store.find(root)?];\n        Some(entry.state().latest_block_header")]),
+    ("beacon", "chain.rs", "a missing column", [
+        ("        for ((message, sidecar), is_proved) in messages.into_iter().zip(&sidecars).zip(proved) {",
+         "        for (i, (message, is_proved)) in messages.into_iter().zip(proved).enumerate() {\n            let sidecar = &sidecars[i];")]),
     ("beacon", "node.rs", "an index past the end", [
         ("        let Some(entry) = self.store.entries.get(place) else {\n            return Ok(());\n        };\n        let s",
          "        let entry = &self.store.entries[place];\n        let s")]),
@@ -230,6 +248,12 @@ FAULTS = [
     ("store", "era.rs", "a loop without an end", [
         ("        rest = after;\n        if (place == 0)", "        if (place == 0)")]),
     ("store", "recovery.rs", "a loop without an end", [("            self.candidates.pop();\n", "")]),
+    ("store", "columns.rs", "a shift by too much", [
+        ("1u128.wrapping_shl(column as u32)", "1u128 << (column as u32 + 1)")]),
+    ("store", "columns.rs", "a slice past the end", [
+        ("content.get(..size).unwrap_or(content)", "&content[..size]")]),
+    ("store", "columns.rs", "an underflow", [
+        ("part.offset.saturating_sub(HEAD as u64)", "(part.offset - HEAD as u64)")]),
     ("store", "names.rs", "an overflow", [
         ("number.checked_mul(10)?.checked_add(digit as u64)?", "number * 10 + digit as u64")]),
     ("store", "names.rs", "an index past the end", [("*text.get(place)?", "text[place]")]),
@@ -313,6 +337,20 @@ FAULTS = [
         ("        checkpoint.epoch.saturating_mul(per_epoch)\n", "        checkpoint.epoch * per_epoch\n")]),
     ("beacon", "api.rs", "a division by zero", [
         ("entry.slot.checked_div(per_epoch).unwrap_or(0)", "entry.slot / per_epoch")]),
+    ("engine", "blobs.rs", "an overflow", [
+        ("s.field_elements_per_blob.checked_mul(32)", "Some(s.field_elements_per_blob * 32)")]),
+    ("beacon", "proving.rs", "a slice past the end, on two threads", [
+        ("(blobs.get(..half), blobs.get(half..))", "(Some(&blobs[..half + 2]), blobs.get(half..))")]),
+    ("beacon", "proving.rs", "an underflow", [
+        ("(setup, right, commitments, threads - threads / 2)", "(setup, right, commitments, threads / 2 - threads)")]),
+    ("beacon", "fetcher.rs", "an overflow", [("now.saturating_add(ASK_AGAIN)", "now + ASK_AGAIN")]),
+    ("beacon", "chain.rs", "a rotation past the end", [("made.rotate_left(start);", "made.rotate_left(now as usize);")]),
+    ("beacon", "chain.rs", "a division by zero", [
+        ("(now as usize).checked_rem(made.len()).unwrap_or(0)", "now as usize % made.len()")]),
+    ("beacon", "chain.rs", "a removal one past the place that was found", [
+        ("self.made.swap_remove(place);", "self.made.swap_remove(place + 1);")]),
+    ("beacon", "network/discover.rs", "an underflow", [
+        ("&& now.saturating_sub(self.last_lookup) >= APART", "&& now - self.last_lookup >= APART")]),
     ("beacon", "chain.rs", "a removal past the end", [
         ("\n                    && place < front.peers.len()\n", "\n")]),
     ("beacon", "server.rs", "a slice past the end", [
@@ -488,10 +526,15 @@ FAULTS = [
 ]
 
 HARMLESS = [
+    ("beacon", "chain.rs", "a place that was found is inside the list", [
+        ("Some(place) if place < self.made.len() => {", "Some(place) => {")]),
     ("beacon_api", "light.rs", "a length is far below 2^64, so adding 4 can't overflow", [
         ("(ssz.len() as u64).saturating_add(4)", "ssz.len() as u64 + 4")]),
     ("bls", "signatures.rs", "both lists were checked to be as long", [
         ("while i < keys.len() && i < messages.len() {", "while i < keys.len() {")]),
+    ("gossip", "blocks.rs", "it was checked to be small", [("count.saturating_add(1)", "count + 1")]),
+    ("beacon", "trusted.rs", "it was checked not to be zero", [
+        ("slot.checked_rem(kept).unwrap_or(0)", "(slot % kept)")]),
     ("gossip", "seen.rs", "both lists were checked to be as long", [
         ("while i < self.bits.len() && i < others.bits.len() {", "while i < self.bits.len() {")]),
     ("beacon_api", "uri.rs", "it was checked to be above zero", [

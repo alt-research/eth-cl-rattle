@@ -12,7 +12,10 @@
 //     96  8  how many bytes of content there are
 //    104 32  the SHA-256 of the 104 bytes before, followed by that of the content
 //    136     the content
+//
+// `columns.rs` says what is different for the columns of a block.
 
+use crate::columns::{check_columns, table};
 use crate::history::History;
 use crate::names::{Kind, Name, Root};
 use hashes::{Hasher, sha256};
@@ -20,7 +23,7 @@ use hashes::{Hasher, sha256};
 const MAGIC: &[u8; 8] = b"ethstore";
 const VERSION: u8 = 1;
 const CHECKED: usize = 104;
-const HEAD: usize = 136;
+pub(crate) const HEAD: usize = 136;
 
 /// A public key as it is in the state, and its two coordinates, each with the highest byte
 /// first.
@@ -50,7 +53,7 @@ pub struct Record {
     pub content: Vec<u8>,
 }
 
-fn root_at(bytes: &[u8], place: usize) -> Option<Root> {
+pub(crate) fn root_at(bytes: &[u8], place: usize) -> Option<Root> {
     let (root, _) = bytes.get(place..)?.split_first_chunk::<32>()?;
     Some(*root)
 }
@@ -99,7 +102,8 @@ impl Record {
         Record::plain(Name::of_block(Kind::Envelope, slot, block), ssz)
     }
 
-    /// A data column in SSZ, with the slot and the root of its block.
+    /// A data column in SSZ, with the slot and the root of its block, as older versions saved
+    /// it. `Record::columns` has all of a block.
     pub fn column(slot: u64, block: Root, column: u64, ssz: Vec<u8>) -> Record {
         Record::plain(Name::of_column(slot, block, column), ssz)
     }
@@ -171,7 +175,7 @@ impl Record {
         bytes.extend_from_slice(&self.parent);
         bytes.extend_from_slice(&self.name.number.to_le_bytes());
         bytes.extend_from_slice(&(self.content.len() as u64).to_le_bytes());
-        let sum = checksum(&bytes, &self.content);
+        let sum = checksum(&bytes, checked_part(self.name.kind, &self.content));
         bytes.extend_from_slice(&sum);
         bytes.extend_from_slice(&self.content);
         bytes
@@ -182,26 +186,16 @@ impl Record {
         let Some((head, content)) = bytes.split_first_chunk::<HEAD>() else {
             return Err(Fault::Length);
         };
-        let (checked, sum) = head.split_at(CHECKED);
         let parent = match root_at(head, 56) {
             Some(parent) => parent,
             None => return Err(Fault::Length),
         };
-        if !checked.starts_with(MAGIC) || checked.get(8) != Some(&VERSION) {
-            return Err(Fault::Format);
-        }
         if number_at(head, 96) != Some(content.len() as u64) {
             return Err(Fault::Length);
         }
-        let is_named = checked.get(9) == Some(&name.kind.number())
-            && number_at(head, 16) == Some(name.slot)
-            && root_at(head, 24) == Some(name.root)
-            && number_at(head, 88) == Some(name.number);
-        if !is_named {
-            return Err(Fault::Name);
-        }
-        if checksum(checked, content)[..] != *sum {
-            return Err(Fault::Checksum);
+        check_head(name, head, checked_part(name.kind, content))?;
+        if name.kind == Kind::Columns {
+            check_columns(name, content)?;
         }
         // The content moves to the front, so that a large state isn't there twice.
         bytes.drain(..HEAD);
@@ -211,6 +205,35 @@ impl Record {
             content: bytes,
         })
     }
+}
+
+/// The part of a record's content that the checksum in its head is of.
+fn checked_part(kind: Kind, content: &[u8]) -> &[u8] {
+    if kind == Kind::Columns {
+        table(content)
+    } else {
+        content
+    }
+}
+
+/// Checks that a head goes with a name and with the part of the content that it has the
+/// checksum of.
+pub(crate) fn check_head(name: &Name, head: &[u8; HEAD], part: &[u8]) -> Result<(), Fault> {
+    let (checked, sum) = head.split_at(CHECKED);
+    if !checked.starts_with(MAGIC) || checked.get(8) != Some(&VERSION) {
+        return Err(Fault::Format);
+    }
+    let is_named = checked.get(9) == Some(&name.kind.number())
+        && number_at(head, 16) == Some(name.slot)
+        && root_at(head, 24) == Some(name.root)
+        && number_at(head, 88) == Some(name.number);
+    if !is_named {
+        return Err(Fault::Name);
+    }
+    if checksum(checked, part)[..] != *sum {
+        return Err(Fault::Checksum);
+    }
+    Ok(())
 }
 
 fn checksum(head: &[u8], content: &[u8]) -> [u8; 32] {

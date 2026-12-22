@@ -27,6 +27,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
+use std::sync::Arc;
 use types::Root;
 
 /// How many connections can be opened at once.
@@ -357,8 +358,14 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         }
         None => (None, None),
     };
+    let setup = Arc::new(setup);
+    let (fetcher, fetching) = match node.fetcher(&setup) {
+        Some((fetcher, fetching)) => (Some(fetcher), Some(fetching)),
+        None => (None, None),
+    };
     let mut chain = Chain::new(node, front, setup, columns, earliest, events, orders);
     chain.set_builders(builders);
+    chain.set_fetching(fetching);
     let (_, outcome) = both(
         move || {
             both(
@@ -366,9 +373,18 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
                 move || {
                     both(
                         move || {
-                            if let Some(watcher) = watcher {
-                                watcher.run();
-                            }
+                            both(
+                                move || {
+                                    if let Some(watcher) = watcher {
+                                        watcher.run();
+                                    }
+                                },
+                                move || {
+                                    if let Some(fetcher) = fetcher {
+                                        fetcher.run();
+                                    }
+                                },
+                            )
                         },
                         move || {
                             if let Some((fast, slow)) = couriers {

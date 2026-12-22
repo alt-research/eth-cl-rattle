@@ -125,6 +125,21 @@ fn bad_answers() {
     }
 }
 
+/// The lines between chunks don't count as its head, however many there are.
+#[test]
+fn many_small_chunks() {
+    let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let chunks = b"1\r\nx\r\n".repeat(50_000);
+    let answer = [&head[..], &chunks, b"0\r\nA: b\r\n\r\n"].concat();
+    for size in [1, 1000, answer.len()] {
+        assert_eq!(read(&answer, size).unwrap().body, [b'x'; 50_000]);
+    }
+    // What comes after the last chunk does count.
+    let trailer = b"A: b\r\n".repeat(20_000);
+    let answer = [&head[..], b"0\r\n", &trailer, b"\r\n"].concat();
+    assert_eq!(read(&answer, 1000).err(), Some("its head is too long"));
+}
+
 #[test]
 fn secure_addresses() {
     let address = Address::parse("https://node.example/x", 5052).unwrap();

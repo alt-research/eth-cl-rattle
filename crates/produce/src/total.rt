@@ -10,7 +10,7 @@ mod block;
 mod blobs;
 mod errand;
 
-pub use blinded::{Offer, blind, header_of, make_blinded_block, unblind};
+pub use blinded::{Offer, make_blinded_block, unblind};
 pub use block::{
     Kept, Produced, Wish, make_block, make_block_with_bid, parent_hash, payload_attributes,
 };

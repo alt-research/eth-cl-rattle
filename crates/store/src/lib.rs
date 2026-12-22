@@ -3,6 +3,7 @@
 // itself. `database` does what this says.
 
 mod actions;
+mod columns;
 pub mod era;
 mod history;
 mod index;
@@ -12,6 +13,7 @@ mod record;
 mod recovery;
 
 pub use actions::{Action, removals, writes};
+pub use columns::Part;
 pub use history::History;
 pub use index::{Index, Keep, Missing, Place};
 pub use names::{FOLDERS, Kind, Name, Root, is_unfinished};

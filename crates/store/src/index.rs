@@ -1,6 +1,7 @@
 // What is on the disk, by its names. The index changes only after the disk did, so it
 // never has what a failed write didn't bring there.
 
+use crate::columns::bit_of;
 use crate::history::History;
 use crate::names::{Kind, Name, Root};
 use crate::pointers::Pointers;
@@ -61,8 +62,10 @@ pub struct Index {
     blocks: Table<Root, Block>,
     /// The slots of the envelopes, by the block.
     envelopes: Table<Root, u64>,
-    /// The slots of the columns, by the block and the column.
+    /// The slots of the columns that have a file of their own, by the block and the column.
     columns: Table<(Root, u64), u64>,
+    /// The slots and the columns of the files that have several, by the block.
+    column_sets: Table<Root, Vec<(u64, u128)>>,
     /// The slots of the blobs, by the block and the blob's index.
     blobs: Table<(Root, u64), u64>,
     /// The numbers of all files with histories, and the newest history that was read or
@@ -113,6 +116,17 @@ impl Index {
             }
             Kind::Envelope => self.envelopes.insert(name.root, name.slot),
             Kind::Column => self.columns.insert((name.root, name.number), name.slot),
+            Kind::Columns => {
+                let set = (name.slot, name.columns);
+                match self.column_sets.get_mut(&name.root) {
+                    Some(sets) => {
+                        if !sets.contains(&set) {
+                            sets.push(set);
+                        }
+                    }
+                    None => self.column_sets.insert(name.root, vec![set]),
+                }
+            }
             Kind::Pointers => {
                 if !self.pointer_files.contains(&name.number) {
                     self.pointer_files.push(name.number);
@@ -181,6 +195,7 @@ impl Index {
         let mut columns: Set<(Root, u64)> = Set::new();
         let mut blobs: Set<(Root, u64)> = Set::new();
         let mut light: Set<Root> = Set::new();
+        let mut has_empty_sets = false;
         for name in names {
             match name.kind {
                 Kind::State => self
@@ -189,6 +204,12 @@ impl Index {
                 Kind::Block => blocks.insert(name.root, ()),
                 Kind::Envelope => envelopes.insert(name.root, ()),
                 Kind::Column => columns.insert((name.root, name.number), ()),
+                Kind::Columns => {
+                    if let Some(sets) = self.column_sets.get_mut(&name.root) {
+                        sets.retain(|(_, columns)| *columns != name.columns);
+                        has_empty_sets = has_empty_sets || sets.is_empty();
+                    }
+                }
                 Kind::Pointers => {
                     self.pointer_files.retain(|number| *number != name.number);
                     self.pointers.retain(|(number, _)| *number != name.number);
@@ -220,6 +241,9 @@ impl Index {
         if !columns.is_empty() {
             self.columns.retain(|column, _| !columns.contains(column));
         }
+        if has_empty_sets {
+            self.column_sets.retain(|_, sets| !sets.is_empty());
+        }
         if !blobs.is_empty() {
             self.blobs.retain(|blob, _| !blobs.contains(blob));
         }
@@ -235,7 +259,15 @@ impl Index {
         Some(Name::of_block(Kind::Envelope, slot, *block))
     }
 
+    /// The file that has a column of a block, alone or with others.
     pub fn column(&self, block: &Root, column: u64) -> Option<Name> {
+        if let Some(sets) = self.column_sets.get(block) {
+            for (slot, columns) in sets {
+                if columns & bit_of(column) != 0 {
+                    return Some(Name::of_columns(*slot, *block, *columns));
+                }
+            }
+        }
         let slot = *self.columns.get(&(*block, column))?;
         Some(Name::of_column(slot, *block, column))
     }
@@ -269,7 +301,7 @@ impl Index {
     pub fn columns(&self, block: &Root, wanted: &[u64]) -> Vec<u64> {
         let mut found = Vec::new();
         for column in wanted {
-            if self.columns.contains(&(*block, *column)) {
+            if self.column(block, *column).is_some() {
                 found.push(*column);
             }
         }
@@ -527,6 +559,13 @@ impl Index {
         for ((root, column), slot) in self.columns.entries() {
             if *slot < columns_from || lost.contains(root) {
                 names.push(Name::of_column(*slot, *root, *column));
+            }
+        }
+        for (root, sets) in self.column_sets.entries() {
+            for (slot, columns) in sets {
+                if *slot < columns_from || lost.contains(root) {
+                    names.push(Name::of_columns(*slot, *root, *columns));
+                }
             }
         }
         for ((root, index), slot) in self.blobs.entries() {

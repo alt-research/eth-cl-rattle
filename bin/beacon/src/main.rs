@@ -9,19 +9,24 @@ mod connection;
 mod desk;
 mod execution;
 mod explorer;
+mod fetcher;
 mod files;
 mod follow;
 mod join;
 mod light;
 mod network;
+mod news;
 mod node;
+mod proving;
 mod queue;
 mod rewards;
 mod secure;
 mod serve;
 mod server;
 mod source;
+mod trusted;
 mod validating;
+mod votes;
 
 #[cfg(test)]
 mod tests;
