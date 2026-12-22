@@ -204,6 +204,16 @@ tools/follow_faults.py $B FOLDER        # config.yaml, genesis.ssz, and blocks/*
 
 [TESTS.md](TESTS.md#following-a-chain) has the results.
 
+### A start that is safe
+
+Validators that have left can sign another chain without losing anything, and nothing in that
+chain shows it to a node that was away too long. So `follow` and `node` don't go on from a last
+block, or start from a state, that is older than the specification's
+[weak subjectivity period](https://github.com/ethereum/consensus-specs/blob/master/specs/gloas/weak-subjectivity.md).
+`--ignore-ws-check` takes that risk, as in Lighthouse, for example for old private networks.
+`--wss-checkpoint ROOT:EPOCH` names a block that you trust. Once its epoch is final, the program
+stops if the chain has another one there.
+
 ### As a node
 
 `beacon node` joins the same network by itself. It has to know where the others are, and to
@@ -541,6 +551,8 @@ same labels as Teku's, and `tools/check_custody.py subnets URL...` sums them up 
 "$B" node --config hoodi/config.yaml --data-dir data --checkpoint-sync-url "$URL" \
     --bootnodes "$ENRS" --metrics-port 5054
 tools/check_custody.py subnets http://127.0.0.1:5054
+```
+
 ### With a builder
 
 `beacon node --builder URL` asks a builder, or an MEV-Boost in front of relays, for payloads up

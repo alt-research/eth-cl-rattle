@@ -125,6 +125,8 @@ FAULTS = [
     ("sidecars", "custody.rs", "a division by zero", [
         (".checked_div(s.balance_per_additional_custody_group)\n        .unwrap_or(0)", " / s.balance_per_additional_custody_group")]),
     ("sidecars", "custody.rs", "an overflow", [("total = total.saturating_add(*balance);", "total += *balance;")]),
+    ("sidecars", "checks.rs", "groups of no columns", [
+        ("sidecars.chunks(GROUP)", "sidecars.chunks(GROUP.saturating_sub(sidecars.len()))")]),
     ("deposits", "tree.rs", "an underflow", [
         ("index.checked_sub(first_kept(self.finalized_count, height))?", "index - first_kept(self.finalized_count, height)")]),
     ("deposits", "tree.rs", "a loop without an end", [
@@ -201,6 +203,22 @@ FAULTS = [
         ("UNIX_EPOCH.try_elapsed()", "UNIX_EPOCH.elapsed()")]),
     ("beacon", "never_panics.rt", "a pause that may panic", [
         ("let _ = std::thread::try_sleep(", "std::thread::sleep(")]),
+    ("beacon", "news.rs", "an index past the end", [
+        ("            let Some(event) = self.columns.next() else {\n                break;\n            };\n            out.push(event);",
+         "            out.push(self.columns.front.remove(0));")]),
+    ("transition", "trust.rs", "a division by zero", [
+        ("divide(balance, churn.saturating_mul(200))", "balance / churn.saturating_mul(200)")]),
+    ("engine", "version.rs", "an index into an empty list", [
+        ("    let Some(client) = list.items().first() else {\n        return Err(EngineError::Answer(\"there is no client\"));\n    };",
+         "    let client = &list.items()[0];")]),
+    ("beacon", "trusted.rs", "a division by zero", [
+        ("slot.checked_rem(kept).unwrap_or(0)", "(slot % kept)")]),
+    ("beacon", "validating.rs", "an index past the end", [
+        ("        let entry = store.entries.get(store.find(root)?)?;\n        Some(entry.state().latest_block_header",
+         "        let entry = &store.entries[store.find(root)?];\n        Some(entry.state().latest_block_header")]),
+    ("beacon", "chain.rs", "a missing column", [
+        ("        for ((message, sidecar), is_proved) in messages.into_iter().zip(&sidecars).zip(proved) {",
+         "        for (i, (message, is_proved)) in messages.into_iter().zip(proved).enumerate() {\n            let sidecar = &sidecars[i];")]),
     ("beacon", "node.rs", "an index past the end", [
         ("        let Some(entry) = self.store.entries.get(place) else {\n            return Ok(());\n        };\n        let s",
          "        let entry = &self.store.entries[place];\n        let s")]),
@@ -492,6 +510,7 @@ HARMLESS = [
         ("(ssz.len() as u64).saturating_add(4)", "ssz.len() as u64 + 4")]),
     ("bls", "signatures.rs", "both lists were checked to be as long", [
         ("while i < keys.len() && i < messages.len() {", "while i < keys.len() {")]),
+    ("gossip", "blocks.rs", "it was checked to be small", [("count.saturating_add(1)", "count + 1")]),
     ("gossip", "seen.rs", "both lists were checked to be as long", [
         ("while i < self.bits.len() && i < others.bits.len() {", "while i < self.bits.len() {")]),
     ("beacon_api", "uri.rs", "it was checked to be above zero", [
