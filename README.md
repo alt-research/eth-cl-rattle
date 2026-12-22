@@ -74,7 +74,7 @@ it builds.
   and gives blocks, payloads and columns to others.
 - 🔎 **A Beacon API** for blocks, states, peers and events, and metrics for Prometheus:
   `beacon node` serves them, so that ethpandaops' `ethereum-package` can start it like any
-  other client.
+  other client. The API can have TLS 1.3, and so can the validator client's key manager.
 - 📦 **No `unsafe`, axioms or foreign code**: the proofs rest on Rattle alone. The networking is
   from [discv5-rattle](https://github.com/jiayaoqijia/discv5-rattle) and
   [libp2p-rattle](https://github.com/jiayaoqijia/libp2p-rattle), which have the same proofs, and
