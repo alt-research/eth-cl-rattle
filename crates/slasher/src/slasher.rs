@@ -200,11 +200,15 @@ pub struct Slasher {
 
 /// Whether a vote has a validator. Its indices go up.
 fn contains(vote: &IndexedAttestation, validator: u64) -> bool {
-    let indices = &vote.attesting_indices[..];
+    let indices: &[u64] = &vote.attesting_indices;
     let mut low = 0;
     let mut high = indices.len();
-    while low < high {
-        let middle = low + (high - low) / 2;
+    // Each round halves what is left, so no list has more rounds.
+    for _ in 0..usize::BITS {
+        if low >= high {
+            return false;
+        }
+        let middle = low.saturating_add(high.saturating_sub(low) / 2);
         let Some(index) = indices.get(middle) else {
             return false;
         };
@@ -212,7 +216,7 @@ fn contains(vote: &IndexedAttestation, validator: u64) -> bool {
             return true;
         }
         if *index < validator {
-            low = middle + 1;
+            low = middle.saturating_add(1);
         } else {
             high = middle;
         }
@@ -369,8 +373,9 @@ impl Slasher {
             if target.epoch == epoch {
                 return at;
             }
-            at += 1;
+            at = at.saturating_add(1);
         }
+        let at = self.targets.len();
         self.targets.push(Target::new(epoch));
         at
     }
@@ -656,13 +661,13 @@ impl Slasher {
             .sort_by_key(|input| usize::MAX - input.vote.attesting_indices.len());
         let waiting = std::mem::take(&mut self.waiting);
         let mut early = 0;
-        let mut due = 0;
+        let mut due: u64 = 0;
         for input in waiting {
             if !self.is_wanted(&input.vote) {
                 self.counts.dropped = self.counts.dropped.saturating_add(1);
             } else if input.vote.data.target.epoch > self.epoch {
                 if early < MOST_EARLY {
-                    early += 1;
+                    early = early.saturating_add(1);
                     self.waiting.push(input);
                 } else {
                     self.counts.dropped = self.counts.dropped.saturating_add(1);
@@ -670,7 +675,7 @@ impl Slasher {
             } else if self.is_ready(&input.vote) {
                 self.check(input);
             } else {
-                due += 1;
+                due = due.saturating_add(1);
                 self.waiting.push(input);
             }
         }

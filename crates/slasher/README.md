@@ -125,7 +125,8 @@ the votes of one step need more. There are also the votes of the last two epochs
 estimates 4.56 GB × (history / 256) × (validators / 250,000) for its own database, and
 asks for 16 GB of memory.
 
-[`docs/NETWORKS.md`](../../docs/NETWORKS.md) has what was measured on a private network.
+[`docs/TESTS.md`](../../docs/TESTS.md#slasher) has what was measured on a private network,
+and [`docs/NETWORKS.md`](../../docs/NETWORKS.md#slashings) how to run it.
 
 ## What it learns from other clients
 
@@ -160,12 +161,12 @@ writing makes any crash safe.
 
 `cargo test --release -p slasher` (about 40 s):
 
-- 300 random histories, with up to 32 validators, several setups, and first epochs near 0
-  and near the round of the window wrapping. Each is compared with a slow checker that
+- 300 random histories of 24 validators, with files of 1 to 32 validators and 1 to 4
+  epochs, and first epochs near 0 and near the round of the window wrapping. Each is compared with a slow checker that
   compares every vote with all others. They find the same validators, every finding is
   slashable and made of given votes, and the files stay within their bounds.
-- A restart after each step loses nothing that was written.
-- A crash at each action of 40 histories, over 1000 crashes, with renames applied or not
+- In 300 more, restarts at random steps lose nothing that was written.
+- A crash at each action of 40 histories, 22,437 crashes, with renames applied or not
   and unsynced bytes cut. No validator is accused that the slow checker doesn't find, and
   it finds all that the slow checker finds with what was written before the crash.
 - Bits flipped in files, and made-up files with a right checksum: misses, never false

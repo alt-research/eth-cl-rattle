@@ -201,6 +201,26 @@ FAULTS = [
         ("match bytes.len().saturating_sub(at) {", "match at - bytes.len() {")]),
     ("beacon", "connection.rs", "a slice past the end", [
         ("buffer.get(..count).unwrap_or(&[])", "&buffer[..count + 1]")]),
+    ("slasher", "files.rs", "a loop without an end", [
+        ("    for _ in 0..content.len() {\n        let Some((one, after)) = vote(rest)", "    loop {\n        let Some((one, after)) = vote(rest)"),
+        ("        rest = after;\n    }\n    votes", "    }\n    votes")]),
+    ("slasher", "slasher.rs", "a loop without an end", [
+        ("    for _ in 0..usize::BITS {\n        if low >= high {", "    loop {\n        if low >= high {"),
+        ("            low = middle.saturating_add(1);", "            low = middle;")]),
+    ("slasher", "cells.rs", "a division by zero", [
+        ("let row = validator.checked_div(self.validators).unwrap_or(0);\n        let turn",
+         "let row = validator / self.validators;\n        let turn")]),
+    ("slasher", "cells.rs", "an overflow", [
+        ("let at = across.saturating_mul(self.epochs).saturating_add(down);", "let at = across * self.epochs + down;")]),
+    ("slasher", "cells.rs", "an index past the end", [
+        ("        match self.cells.get(at) {\n            Some(cell) => *cell,\n            None => 0,\n        }",
+         "        self.cells[at]")]),
+    ("slasher", "config.rs", "an overflow", [
+        ("let cells = self.epochs.saturating_mul(self.validators);", "let cells = self.epochs * self.validators;")]),
+    ("beacon", "slashing.rs", "an underflow", [
+        ("let rounds = now.saturating_sub(first).checked_div(period)", "let rounds = (now - first).checked_div(period)")]),
+    ("beacon", "slashing.rs", "a division by zero", [
+        (".checked_div(self.slot_ms)\n            .unwrap_or(0);", "/ self.slot_ms;")]),
     ("beacon", "never_panics.rt", "a clock that may panic", [
         ("UNIX_EPOCH.try_elapsed()", "UNIX_EPOCH.elapsed()")]),
     ("beacon", "never_panics.rt", "a pause that may panic", [
@@ -542,6 +562,8 @@ HARMLESS = [
         ("let root = step.block_root_at(slot - 1)?;", "let root = step.block_root_at(slot - 1)?;\n            let _ = 7 / slot;")]),
     ("pools", "payloads.rs", "no number is above the largest", [
         ("usize::MAX.saturating_sub(*count)", "usize::MAX - *count")]),
+    ("gossip", "seen.rs", "it was checked to be below the most", [
+        ("self.known_checks = self.known_checks.saturating_add(1);", "self.known_checks += 1;")]),
     ("peers", "book.rs", "the loop ends before it could be too many", [
         ("count = count.saturating_add(1);", "count += 1;")]),
     ("beacon", "builders.rs", "it was checked to be later", [

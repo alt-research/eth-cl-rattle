@@ -93,6 +93,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "conflicts"
+version = "0.1.0"
+dependencies = [
+ "bls",
+ "config",
+ "json",
+ "keystore",
+ "types",
+ "validator_core",
+]
+
+[[package]]
 name = "conformance"
 version = "0.1.0"
 dependencies = [

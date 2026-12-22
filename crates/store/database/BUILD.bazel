@@ -3,6 +3,8 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 rattle_library(
     name = "database",
     root = "src/never_panics.rt",
+    # The slasher's folders are a constant of the store's.
+    const_eval = True,
     visibility = ["//visibility:public"],
     deps = [
         "//crates/store",

@@ -49,7 +49,7 @@ More is proved of the code that matters most:
 
 | Code | Claim | Where it is made |
 |---|---|---|
-| All 32 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
+| All 33 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
 | The program `bin/beacon` | It never panics, whatever its arguments and files are | `#![never_panics]` in `src/never_panics.rt` |
 | The program `bin/validator` | The same. That it never signs twice is tested, not proved. | `#![never_panics]` in `src/never_panics.rt` |
 | `crates/store/database`, which reads and writes the files of `crates/store` | It never panics. That it ends isn't proved, since a disk may never answer. | The same |

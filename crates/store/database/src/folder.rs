@@ -3,7 +3,7 @@
 use crate::disk::sync;
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-use store::{Action, FOLDERS, Name, is_unfinished};
+use store::{Action, FOLDERS, Name, SLASHER_FOLDERS, is_unfinished};
 
 /// While it's locked, no other program that asks can use the folder.
 const LOCK: &str = "lock";
@@ -21,6 +21,11 @@ impl Folder {
     /// Opens a folder, and makes it if it's new.
     pub fn open(path: &str) -> Result<Folder, String> {
         Folder::open_with(path, &FOLDERS)
+    }
+
+    /// Opens the slasher's folder, and makes it if it's new.
+    pub fn open_slasher(path: &str) -> Result<Folder, String> {
+        Folder::open_with(path, &SLASHER_FOLDERS)
     }
 
     /// The same for a folder with other folders in it, such as the slasher's.

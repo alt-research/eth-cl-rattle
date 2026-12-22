@@ -13,7 +13,6 @@ use database::Folder;
 use fork_choice::Store;
 use gossip::{Gate, Refusal, Seen, Signed, Topic};
 use slasher::{Config, Counts, Finding, MOST_CHUNKS, Slasher, Way};
-use store::SLASHER_FOLDERS;
 use types::{
     AttesterSlashing, IndexedAttestation, SignedBeaconBlock, SignedBeaconBlockHeader, Ssz, encode,
 };
@@ -164,7 +163,7 @@ pub fn start(options: Options, genesis_time: u64, slot_ms: u64) -> Result<(Worke
         .config
         .check()
         .map_err(|why| format!("--slasher: {why}"))?;
-    let folder = Folder::open_with(&options.folder, &SLASHER_FOLDERS)?;
+    let folder = Folder::open_slasher(&options.folder)?;
     let slasher = recover(&folder, options.config)?;
     let config = options.config;
     log(&format!(
@@ -207,8 +206,11 @@ impl Worker {
     }
 
     fn epoch_at(&self, now: u64) -> u64 {
-        let slots = self.options.config.slots.max(1);
-        now.saturating_sub(self.genesis_ms) / self.slot_ms / slots
+        let slot = now
+            .saturating_sub(self.genesis_ms)
+            .checked_div(self.slot_ms)
+            .unwrap_or(0);
+        slot.checked_div(self.options.config.slots).unwrap_or(0)
     }
 
     /// Compares what came until the chain stops, and then writes what changed.
@@ -217,7 +219,7 @@ impl Worker {
         while !self.inputs.is_alone() {
             let now = milliseconds();
             if now < next {
-                pause(REST.min(next - now));
+                pause(REST.min(next.saturating_sub(now)));
                 continue;
             }
             next = self.next_round(now);

@@ -118,9 +118,12 @@ pub(crate) fn read_votes(config: Config, content: &[u8]) -> Vec<(u32, IndexedAtt
     if theirs != config {
         return votes;
     }
-    while let Some((one, after)) = vote(rest) {
+    // Each one takes some bytes, so there are fewer than bytes.
+    for _ in 0..content.len() {
+        let Some((one, after)) = vote(rest) else {
+            break;
+        };
         votes.push(one);
-        // Each one takes some bytes, so this ends.
         if after.len() >= rest.len() {
             break;
         }
