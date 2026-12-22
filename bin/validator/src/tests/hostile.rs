@@ -260,6 +260,7 @@ fn a_hostile_node_gets_nothing_slashable() {
             passwords: &passwords,
             fee_recipient: OURS,
             graffiti: [6; 32],
+            builders: None,
             spec: None,
             looks_out: false,
             may_be_new: true,

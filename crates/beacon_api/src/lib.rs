@@ -8,6 +8,7 @@ mod answers;
 mod connection;
 #[macro_use]
 mod values;
+mod blinded;
 mod containers;
 mod contents;
 mod duties;
@@ -41,8 +42,8 @@ pub use reading::{FromJson, Misread};
 pub use request::{Parsed, Request, parse_request};
 pub use response::{Kind, Response};
 pub use validating::{
-    BlockDuty, CommitteeWish, Duties, Handed, NewBlock, PayloadDuty, Refusal, SignedContents,
-    SignedEnvelope, SyncDuty, SyncWish, Validating, VoteDuty,
+    BlockDuty, CommitteeWish, Duties, Handed, NewBlock, PayloadDuty, Refusal, SignedBlinded,
+    SignedContents, SignedEnvelope, SyncDuty, SyncWish, Validating, VoteDuty, Wishes,
 };
 pub use values::{ToJson, to_json};
 

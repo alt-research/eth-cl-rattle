@@ -5,10 +5,12 @@
 // Nothing here has a clock or opens a connection. `Errand` says when to ask the
 // execution client for what, and the program that uses this crate does it.
 
+mod blinded;
 mod blobs;
 mod block;
 mod errand;
 
+pub use blinded::{Offer, blind, header_of, make_blinded_block, unblind};
 pub use blobs::{
     blob_sidecars, column_sidecars, is_bundle_proved, late_column_sidecars, signed_header,
 };

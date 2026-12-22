@@ -171,6 +171,10 @@ impl<'a> Chain<'a> {
         }
     }
 
+    pub fn set_builders(&mut self, builders: Option<crate::builders::Builders>) {
+        self.desk.builders = builders;
+    }
+
     /// Goes on until something is wrong with this node, or the network has failed.
     pub fn run(mut self) -> Result<bool, String> {
         loop {

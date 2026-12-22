@@ -5,6 +5,7 @@ use crate::board::{Board, NEWEST, log};
 use crate::clock::{now, pause};
 use crate::nodes::Nodes;
 use types::Fork;
+use types::builder::{SignedValidatorRegistration, ValidatorRegistration};
 use validator_core::answers::{
     VoteDuty, read_block_duties, read_genesis, read_liveness, read_payload_duties,
     read_sync_duties, read_syncing, read_validators, read_vote_duties,
@@ -35,6 +36,11 @@ pub struct Planner<'a> {
     looked: Option<u64>,
     /// A node may have just started, or doesn't know of some committees yet.
     has_news: bool,
+    /// What our validators have told builders. Each is signed once, so that builders see the
+    /// same registration again.
+    registrations: Vec<SignedValidatorRegistration>,
+    /// The epoch in which the nodes last took them.
+    registered: Option<u64>,
 }
 
 pub fn run(board: &Board) {
@@ -44,6 +50,8 @@ pub fn run(board: &Board) {
         epoch: None,
         looked: None,
         has_news: false,
+        registrations: Vec::new(),
+        registered: None,
     };
     let mut done = None;
     let mut next = 0;
@@ -121,6 +129,9 @@ impl Planner<'_> {
         if !is_told {
             self.tell_fees(slot, &indices);
         }
+        if fork >= Fork::Bellatrix && fork < Fork::Gloas && self.registered != Some(epoch) {
+            self.register(slot, epoch);
+        }
         if is_new || self.has_news {
             self.has_news = !self.subscribe(slot, epoch);
         }
@@ -137,6 +148,59 @@ impl Planner<'_> {
             .nodes
             .tell_all(bodies::PREPARATIONS, &preparations, LONG_MS);
         told(slot, "a node doesn't know who gets the fees", sent);
+    }
+
+    /// Tells the nodes, once in each epoch, what our validators want of builders.
+    fn register(&mut self, slot: u64, epoch: u64) {
+        let board = self.board;
+        let Some(builders) = board.builders else {
+            return;
+        };
+        let pubkeys: Vec<_> = board
+            .facts
+            .lock()
+            .indices
+            .iter()
+            .map(|(pubkey, _)| *pubkey)
+            .collect();
+        let mut signed = Vec::new();
+        for pubkey in pubkeys {
+            let known = self
+                .registrations
+                .iter()
+                .find(|registration| registration.message.pubkey == pubkey);
+            if let Some(known) = known {
+                signed.push(*known);
+                continue;
+            }
+            let message = ValidatorRegistration {
+                fee_recipient: board.fee_recipient,
+                gas_limit: builders.gas_limit,
+                timestamp: now() / 1000,
+                pubkey,
+            };
+            let root = board.chain.registration(&message);
+            let Some(signature) = board.keys.sign_harmless(&pubkey, &root) else {
+                continue;
+            };
+            let registration = SignedValidatorRegistration { message, signature };
+            self.registrations.push(registration);
+            signed.push(registration);
+        }
+        if signed.is_empty() {
+            return;
+        }
+        let body = bodies::registrations(&board.chain.spec, signed);
+        let sent = self.nodes.tell_all(bodies::REGISTRATIONS, &body, LONG_MS);
+        if told(
+            slot,
+            "a node didn't take the registrations for builders",
+            sent,
+        )
+        .is_some()
+        {
+            self.registered = Some(epoch);
+        }
     }
 
     /// How long to wait for an answer that begins now. If there is none by then, the next slot

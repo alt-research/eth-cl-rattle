@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "beacon_api",
  "bls",
+ "builder",
  "config",
  "database",
  "discv5",
@@ -57,6 +58,18 @@ name = "bls"
 version = "0.1.0"
 dependencies = [
  "hashes",
+]
+
+[[package]]
+name = "builder"
+version = "0.1.0"
+dependencies = [
+ "beacon_api",
+ "bls",
+ "json",
+ "table",
+ "transition",
+ "types",
 ]
 
 [[package]]

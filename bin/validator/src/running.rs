@@ -1,6 +1,6 @@
 // Starts everything, and ends it when there is a reason to.
 
-use crate::board::{Board, Facts, NEWEST, log};
+use crate::board::{Board, Builders, Facts, NEWEST, log};
 use crate::clock::{now, pause};
 use crate::connection::Connection;
 use crate::keeper::{Keeper, Start};
@@ -35,6 +35,7 @@ pub struct Settings<'a> {
     /// `None` takes what the node says.
     pub spec: Option<Spec>,
     pub looks_out: bool,
+    pub builders: Option<Builders>,
     /// The folder may be new.
     pub may_be_new: bool,
     pub threads: usize,
@@ -148,6 +149,7 @@ pub fn run(settings: &Settings) -> Result<String, String> {
         nodes,
         fee_recipient: settings.fee_recipient,
         graffiti: settings.graffiti,
+        builders: settings.builders,
         keys,
         keeper: Mutex::new(keeper),
         facts: Mutex::new(Facts::new(count, lookout)),

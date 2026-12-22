@@ -4,6 +4,7 @@ use crate::answers::{SyncDuty, VoteDuty};
 use beacon_api::to_json;
 use json::to_hex;
 use slashing_protection::Pubkey;
+use types::builder::SignedValidatorRegistration;
 use types::network::{
     PayloadAttestationMessage, SignedAggregateAndProof, SignedContributionAndProof,
     SingleAttestation, SyncCommitteeMessage,
@@ -28,6 +29,8 @@ pub const PAYLOAD_VOTES: &str = "/eth/v1/beacon/pool/payload_attestations";
 pub const SUBSCRIPTIONS: &str = "/eth/v1/validator/beacon_committee_subscriptions";
 pub const SYNC_SUBSCRIPTIONS: &str = "/eth/v1/validator/sync_committee_subscriptions";
 pub const PREPARATIONS: &str = "/eth/v1/validator/prepare_beacon_proposer";
+pub const REGISTRATIONS: &str = "/eth/v1/validator/register_validator";
+pub const BLINDED_BLOCKS: &str = "/eth/v2/beacon/blinded_blocks";
 
 pub fn vote_duties(epoch: u64) -> String {
     format!("/eth/v1/validator/duties/attester/{epoch}")
@@ -74,13 +77,13 @@ pub fn contribution(slot: u64, subcommittee: u64, head: &Root) -> String {
     )
 }
 
-/// Asks for a block with the execution client's own payload. A boost of zero means that a
-/// builder's payload is only for when there is no other.
-pub fn new_block(slot: u64, randao: &Signature, graffiti: &Root) -> String {
+/// Asks for a block. A boost of zero means the execution client's own payload, and 100 that
+/// of a builder if it pays more.
+pub fn new_block(slot: u64, randao: &Signature, graffiti: &Root, boost: u64) -> String {
     let (randao, graffiti) = (to_hex(randao), to_hex(graffiti));
     format!(
         "/eth/v3/validator/blocks/{slot}\
-         ?randao_reveal={randao}&graffiti={graffiti}&builder_boost_factor=0"
+         ?randao_reveal={randao}&graffiti={graffiti}&builder_boost_factor={boost}"
     )
 }
 
@@ -200,6 +203,10 @@ pub fn sync_messages(s: &Spec, messages: Vec<SyncCommitteeMessage>) -> Vec<u8> {
 
 pub fn payload_votes(s: &Spec, messages: Vec<PayloadAttestationMessage>) -> Vec<u8> {
     to_json(s, &Seq::<_, Any>::new(messages))
+}
+
+pub fn registrations(s: &Spec, registrations: Vec<SignedValidatorRegistration>) -> Vec<u8> {
+    to_json(s, &Seq::<_, Any>::new(registrations))
 }
 
 pub fn contributions(s: &Spec, contributions: Vec<SignedContributionAndProof>) -> Vec<u8> {

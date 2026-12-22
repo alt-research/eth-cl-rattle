@@ -41,7 +41,7 @@ const HEADER_HASH: Root = [0xee; 32];
 /// The first slot of Gloas.
 const FIRST: u64 = 8;
 
-fn key(index: u64) -> SecretKey {
+pub(super) fn key(index: u64) -> SecretKey {
     let mut secret = [0; 32];
     secret[24..].copy_from_slice(&(index + 1).to_be_bytes());
     SecretKey::from_bytes(&secret).unwrap()
@@ -221,17 +221,17 @@ fn genesis(s: &Spec) -> BeaconState {
 }
 
 /// What the chain's thread has, and does.
-struct Chain<'a> {
-    node: Node<'a>,
-    seen: Seen,
-    desk: Desk,
-    setup: Setup,
-    orders: Queue<Order>,
-    published: Queue<Order>,
+pub(super) struct Chain<'a> {
+    pub(super) node: Node<'a>,
+    pub(super) seen: Seen,
+    pub(super) desk: Desk,
+    pub(super) setup: Setup,
+    pub(super) orders: Queue<Order>,
+    pub(super) published: Queue<Order>,
 }
 
 impl Chain<'_> {
-    fn api<T>(&mut self, act: impl FnOnce(&mut Api) -> T) -> T {
+    pub(super) fn api<T>(&mut self, act: impl FnOnce(&mut Api) -> T) -> T {
         let identity = Identity {
             peer_id: String::new(),
             enr: String::new(),
@@ -259,8 +259,9 @@ impl Chain<'_> {
         })
     }
 
-    fn wait_for(&mut self, slot: u64) {
-        let start = self.node.store.genesis_time_ms + slot * SLOT_MS;
+    pub(super) fn wait_for(&mut self, slot: u64) {
+        let start =
+            self.node.store.genesis_time_ms + slot * self.node.settings.spec.slot_duration_ms;
         while milliseconds() < start {
             self.node.tick();
             self.desk.prepare(&mut self.node);
@@ -313,7 +314,7 @@ impl Chain<'_> {
     }
 
     /// Adds the block that was just published.
-    fn add_own(&mut self) {
+    pub(super) fn add_own(&mut self) {
         for own in std::mem::take(&mut self.desk.blocks) {
             assert!(own.columns.is_empty());
             assert_eq!(self.node.try_to_add(&own.block.signed), Ok(true));
@@ -327,7 +328,7 @@ impl Chain<'_> {
         let epoch = slot / 8;
         let randao = self.sign(0, &epoch, DOMAIN_RANDAO, slot);
         let new = self
-            .api(|api| api.new_block(slot, &randao, &[9; 32]))
+            .api(|api| api.new_block(slot, &randao, &[9; 32], &beacon_api::Wishes::NONE))
             .unwrap();
         assert!(new.fork == Fork::Gloas && new.blobs.len() == 1);
         assert_eq!(new.payload_value[31], 5);

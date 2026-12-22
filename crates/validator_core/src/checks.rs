@@ -6,6 +6,7 @@
 use crate::answers::BlockDuty;
 use slashing_protection::Root;
 use transition::constants::SELF_BUILD;
+use types::builder::BlindedBeaconBlock;
 use types::network::SyncCommitteeContribution;
 use types::{
     Address, Attestation, AttestationData, BeaconBlock, ExecutionPayloadEnvelope, Fork,
@@ -243,6 +244,32 @@ pub fn check_block(
     }
     if s.has(Fork::Bellatrix) && block.body.execution_payload.fee_recipient != *fee_recipient {
         return Err("the block's fees go to someone else");
+    }
+    Ok(())
+}
+
+/// Whether a block with a builder's payload is the one that was asked for. What the builder
+/// pays, and to whom, only the builder knows, up to Fulu.
+pub fn check_blinded(
+    s: &Spec,
+    block: &BlindedBeaconBlock,
+    duty: &BlockDuty,
+    randao: &Signature,
+) -> Result<(), &'static str> {
+    if !s.has(Fork::Bellatrix) || s.has(Fork::Gloas) {
+        return Err("blocks are blinded only from Bellatrix until Fulu");
+    }
+    if block.slot != duty.slot {
+        return Err("the block is for another slot");
+    }
+    if block.proposer_index != duty.validator_index {
+        return Err("the block is another validator's");
+    }
+    if block.body.randao_reveal != *randao {
+        return Err("the block has another randao reveal");
+    }
+    if block.body.execution_payload_header.block_hash == [0; 32] {
+        return Err("the block's payload has no hash");
     }
     Ok(())
 }

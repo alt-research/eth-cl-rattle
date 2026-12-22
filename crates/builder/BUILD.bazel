@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "builder",
+    root = "src/total.rt",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//crates/beacon_api",
+        "//crates/bls",
+        "//crates/json",
+        "//crates/table",
+        "//crates/transition",
+        "//crates/types",
+    ],
+)

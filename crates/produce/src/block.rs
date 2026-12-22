@@ -1,14 +1,15 @@
 // A block from its parts. From Gloas on, its payload comes apart from it (EIP-7732): the
 // block only has a bid for it, here always the proposer's own one.
 
+use crate::blinded::blind;
 use engine::{BuiltPayload, PayloadAttributes};
 use pools::Contents;
 use transition::constants::{DOMAIN_RANDAO, INFINITY_SIGNATURE, SELF_BUILD};
 use transition::{Outcome, Shared, Step, ensure, has_whole_transactions};
 use types::{
     Address, BeaconBlock, BeaconState, Deposit, Eth1Data, ExecutionPayloadBid,
-    ExecutionPayloadEnvelope, ExecutionRequests, Fork, Root, Seq, Signature,
-    SignedExecutionPayloadBid, Spec, Ssz,
+    ExecutionPayloadEnvelope, ExecutionPayloadHeader, ExecutionRequests, Fork, Root, Seq,
+    Signature, SignedExecutionPayloadBid, Spec, Ssz,
 };
 
 /// What the proposer has to say, and what isn't in the pools.
@@ -189,7 +190,9 @@ fn assemble(
     block
 }
 
-/// Applies the block to a copy of the state, and fills in the root of the result.
+/// Applies the block to a copy of the state, and fills in the root of the result. With a
+/// header, the block's payload only stands in for the one that the header is of, and the
+/// state is made what that one would give.
 fn finish(
     s: &Spec,
     state: &BeaconState,
@@ -197,10 +200,15 @@ fn finish(
     mut block: BeaconBlock,
     kept: Kept,
     built: Option<&BuiltPayload>,
+    header: Option<&ExecutionPayloadHeader>,
 ) -> Outcome<Produced> {
     let mut state = state.clone();
     let mut step = Step::new(s, &mut state, shared);
     step.process_block(&block)?;
+    if let Some(header) = header {
+        step.state.latest_execution_payload_header = header.clone();
+        step.state.latest_block_header.body_root = blind(s, &block, header).body.root(s);
+    }
     step.settle()?;
     block.state_root = step.state_root();
     let envelope = match built {
@@ -230,6 +238,19 @@ pub fn make_block(
     contents: Contents,
     built: Option<&BuiltPayload>,
 ) -> Outcome<Produced> {
+    make(s, state, shared, wish, contents, built, None)
+}
+
+/// The same, where `header` is of the payload that `built` stands in for.
+pub(crate) fn make(
+    s: &Spec,
+    state: &BeaconState,
+    shared: &mut Shared,
+    wish: &Wish,
+    contents: Contents,
+    built: Option<&BuiltPayload>,
+    header: Option<&ExecutionPayloadHeader>,
+) -> Outcome<Produced> {
     // These steps only look, but need a state that they could change.
     let mut looked_at = state.clone();
     let mut step = Step::new(s, &mut looked_at, shared);
@@ -251,7 +272,7 @@ pub fn make_block(
     }
 
     let block = assemble(s, state, proposer, wish, contents.clone(), built);
-    if let Ok(produced) = finish(s, state, step.shared, block, Kept::All, built) {
+    if let Ok(produced) = finish(s, state, step.shared, block, Kept::All, built, header) {
         return Ok(produced);
     }
     let empty = Contents::empty(s);
@@ -259,10 +280,10 @@ pub fn make_block(
         let mut signed = contents;
         signed.keep_signed(&mut step);
         let block = assemble(s, state, proposer, wish, signed, built);
-        if let Ok(produced) = finish(s, state, step.shared, block, Kept::Signed, built) {
+        if let Ok(produced) = finish(s, state, step.shared, block, Kept::Signed, built, header) {
             return Ok(produced);
         }
     }
     let block = assemble(s, state, proposer, wish, empty, built);
-    finish(s, state, step.shared, block, Kept::Nothing, built)
+    finish(s, state, step.shared, block, Kept::Nothing, built, header)
 }

@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 beacon_api = { path = "../../crates/beacon_api" }
+builder = { path = "../../crates/builder" }
 config = { path = "../../crates/config" }
 database = { path = "../../crates/store/database" }
 discv5 = { workspace = true }

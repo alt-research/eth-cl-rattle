@@ -22,6 +22,15 @@ use validator_core::signing::Chain;
 /// The last fork whose rules this program knows.
 pub const NEWEST: Fork = Fork::Gloas;
 
+/// What our validators want of builders, up to Fulu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Builders {
+    /// How much a builder's payload counts against the node's own, in percent.
+    pub boost_factor: u64,
+    /// The gas limit that builders' payloads should come closer to.
+    pub gas_limit: u64,
+}
+
 /// What changes while the program runs.
 pub struct Facts {
     pub duties: Duties,
@@ -47,6 +56,8 @@ pub struct Board {
     pub nodes: Vec<Address>,
     pub fee_recipient: types::Address,
     pub graffiti: Root,
+    /// `None` if builders' payloads aren't wanted.
+    pub builders: Option<Builders>,
     pub keys: Keys,
     pub keeper: Mutex<Keeper>,
     pub facts: Mutex<Facts>,

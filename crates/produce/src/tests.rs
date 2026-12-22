@@ -877,3 +877,86 @@ fn errands() {
         .push(Withdrawal::zero(&Spec::minimal(Fork::Fulu)));
     assert!(!errand.is_for(&[3; 32], &other));
 }
+
+impl Network {
+    /// Makes the next block twice, once with its payload and once blinded with only the
+    /// payload's header, and finds both the same.
+    fn blinded_is_the_same(&mut self) {
+        let (s, state, wish, built) = self.start();
+        let Some(mut built) = built else {
+            return;
+        };
+        // The roots of transactions have to be right too.
+        built.payload.transactions = Seq::new(vec![Seq::new(vec![2, 0xf8, 1])]);
+        let contents = {
+            let mut state = state.clone();
+            let mut step = Step::new(&s, &mut state, &mut self.shared);
+            self.pools.choose(&mut step).unwrap()
+        };
+        let full = make_block(
+            &s,
+            &state,
+            &mut self.shared,
+            &wish,
+            contents.clone(),
+            Some(&built),
+        );
+        let full = full.unwrap();
+        let offer = Offer {
+            header: header_of(&s, &built.payload),
+            commitments: built.blobs.commitments.clone(),
+            requests: built.requests.clone(),
+        };
+        let made = make_blinded_block(
+            &s,
+            &state,
+            &mut self.shared,
+            &wish,
+            contents.clone(),
+            &offer,
+        );
+        let (blinded, made) = made.unwrap();
+        assert!(
+            blinded.root(&s) == full.block.root(&s),
+            "slot {}",
+            state.slot
+        );
+        assert!(blinded.state_root == full.block.state_root);
+        assert!(encode(&s, &made.state) == encode(&s, &full.state));
+        let signed = builder::SignedBlindedBeaconBlock {
+            message: blinded,
+            signature: [7; 96],
+        };
+        let unblinded = unblind(&s, &signed, &built.payload).unwrap();
+        assert!(unblinded.message == full.block);
+        assert!(unblinded.signature == signed.signature);
+        // Another payload isn't the one that was signed.
+        let mut other = built.payload.clone();
+        other.transactions.push(Seq::new(vec![1]));
+        assert!(unblind(&s, &signed, &other).is_none());
+        // A builder that pays out other withdrawals gets no block.
+        if s.has(Fork::Capella) {
+            let mut wrong = offer.clone();
+            wrong.header.withdrawals_root = [1; 32];
+            let made = make_blinded_block(&s, &state, &mut self.shared, &wish, contents, &wrong);
+            assert!(made.is_err());
+        }
+    }
+}
+
+#[test]
+fn blinded_blocks_are_the_full_ones() {
+    let mut net = network();
+    let mut checked = 0;
+    while net.state.slot < 7 * net.s.slots_per_epoch {
+        let (s, _) = net.at_next();
+        if s.has(Fork::Bellatrix) {
+            net.blinded_is_the_same();
+            checked += 1;
+        }
+        assert_eq!(net.next(), Kept::All);
+        net.vote();
+    }
+    assert_eq!(net.s.fork, Fork::Fulu);
+    assert!(checked > 4 * net.s.slots_per_epoch);
+}

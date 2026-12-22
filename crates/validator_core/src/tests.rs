@@ -597,8 +597,9 @@ fn requests() {
     ] {
         assert!(json::parse(&body).is_ok());
     }
-    let path = bodies::new_block(4, &[1; 96], &[2; 32]);
+    let path = bodies::new_block(4, &[1; 96], &[2; 32], 0);
     assert!(path.starts_with("/eth/v3/validator/blocks/4?randao_reveal=0x0101"));
+    assert!(path.ends_with("&builder_boost_factor=0"));
     assert!(!path.contains(' '));
     let path = bodies::new_late_block(4, &[1; 96], &[2; 32]);
     assert!(path.starts_with("/eth/v4/validator/blocks/4?randao_reveal=0x0101"));

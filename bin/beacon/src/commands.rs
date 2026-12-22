@@ -38,6 +38,7 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                    [--threads N]
                    [--http-address IP] [--api-port PORT] [--metrics-port PORT]
                    [--execution-endpoint URL --execution-jwt-secret FILE]
+                   [--builder URL]
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
 before them, and checks each one, but not what its transactions do unless
@@ -68,6 +69,8 @@ custody groups, or of up to 128 with --custody-group-count. Its key is in FOLDER
 unless --node-key names another file. With --api-port it serves a part of the Beacon
 API, and with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless
 --http-address says otherwise. Whoever can reach the API can ask for whole states.
+With --builder, up to Fulu, it asks a relay or MEV-Boost at URL for payloads, as
+http://HOST:PORT or http://0xKEY@HOST:PORT with the key that signs the bids.
 
 An option's value can also come after an equals sign, as in --threads=4.
 
@@ -102,6 +105,7 @@ struct Options {
     http: String,
     api: Option<u16>,
     metrics: Option<u16>,
+    builder: Option<String>,
     paths: Vec<String>,
 }
 
@@ -161,6 +165,7 @@ impl Options {
             "payload-dir" => self.payload_dir = Some(value),
             "execution-endpoint" => self.engine = Some(value),
             "execution-jwt-secret" => self.jwt = Some(value),
+            "builder" => self.builder = Some(value),
             "checkpoint-sync-url" => self.source = Some(value),
             "data-dir" => self.folder = Some(value),
             "start" => self.start = Some(value),
@@ -214,6 +219,7 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         http: "127.0.0.1".to_string(),
         api: None,
         metrics: None,
+        builder: None,
         paths: Vec::new(),
     };
     let mut arguments = arguments.into_iter();
@@ -447,6 +453,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         groups: options.groups,
         genesis: options.genesis.clone(),
         shows,
+        builder: options.builder.clone(),
     };
     join(&settings, options.source.as_deref(), place)
 }

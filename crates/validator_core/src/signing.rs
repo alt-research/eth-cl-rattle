@@ -13,11 +13,15 @@ use transition::constants::{
     DOMAIN_SELECTION_PROOF, DOMAIN_SYNC_COMMITTEE, DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
 };
 use transition::signing::{domain, signing_root};
+use types::builder::{BlindedBeaconBlock, ValidatorRegistration};
 use types::network::{AggregateAndProof, ContributionAndProof, SyncAggregatorSelectionData};
 use types::{
-    AttestationData, BeaconBlock, ExecutionPayloadEnvelope, PayloadAttestationData, Root,
+    AttestationData, BeaconBlock, ExecutionPayloadEnvelope, Fork, PayloadAttestationData, Root,
     Signature, Spec, Ssz,
 };
+
+/// `DOMAIN_APPLICATION_BUILDER` of the builder specs.
+const DOMAIN_APPLICATION_BUILDER: [u8; 4] = [0, 0, 0, 1];
 
 /// `TARGET_AGGREGATORS_PER_COMMITTEE` of the consensus specs.
 const AGGREGATORS: u64 = 16;
@@ -100,6 +104,25 @@ impl Chain {
             pubkey: *pubkey,
             saying: Saying::Block { slot: block.slot },
             signing_root: self.root(block, DOMAIN_BEACON_PROPOSER, block.slot),
+        }
+    }
+
+    /// The same block with only the header of a builder's payload. It has the same root, so
+    /// slashing protection sees it as the same block.
+    pub fn blinded_block(&self, pubkey: &Pubkey, block: &BlindedBeaconBlock) -> Promise {
+        Promise {
+            pubkey: *pubkey,
+            saying: Saying::Block { slot: block.slot },
+            signing_root: self.root(block, DOMAIN_BEACON_PROPOSER, block.slot),
+        }
+    }
+
+    /// What a validator tells builders. It is signed for the network, but not for a fork.
+    pub fn registration(&self, registration: &ValidatorRegistration) -> Harmless {
+        let version = self.spec.version_of(Fork::Phase0);
+        let domain = domain(&self.spec, DOMAIN_APPLICATION_BUILDER, version, [0; 32]);
+        Harmless {
+            signing_root: signing_root(&self.spec, registration, &domain),
         }
     }
 

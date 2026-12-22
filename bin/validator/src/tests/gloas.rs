@@ -206,6 +206,7 @@ fn a_validator_goes_into_gloas() {
             passwords: &passwords,
             fee_recipient: OURS,
             graffiti: [6; 32],
+            builders: None,
             spec: None,
             looks_out: false,
             may_be_new: true,

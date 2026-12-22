@@ -11,6 +11,7 @@ mod connection;
 #[macro_use]
 mod values;
 mod containers;
+mod blinded;
 mod contents;
 mod duties;
 mod events;
@@ -44,6 +45,6 @@ pub use request::{Parsed, Request, parse_request};
 pub use response::{Kind, Response};
 pub use validating::{
     BlockDuty, CommitteeWish, Duties, Handed, NewBlock, PayloadDuty, Refusal, SignedContents,
-    SignedEnvelope, SyncDuty, SyncWish, Validating, VoteDuty,
+    SignedBlinded, SignedEnvelope, SyncDuty, SyncWish, Validating, VoteDuty, Wishes,
 };
 pub use values::{ToJson, to_json};

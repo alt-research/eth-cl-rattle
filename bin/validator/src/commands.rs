@@ -1,5 +1,6 @@
 // The commands of `validator`.
 
+use crate::board::Builders;
 use crate::keeper::{Keeper, Start};
 use crate::running::{self, Settings};
 use json::hex;
@@ -15,6 +16,7 @@ const USAGE: &str = "usage: validator run --beacon-nodes URL[,URL...] --data-dir
                      --suggested-fee-recipient ADDRESS [--graffiti TEXT]
                      [--init-slashing-protection] [--enable-doppelganger-protection]
                      [--config FILE] [--threads N]
+                     [--builder-proposals [--builder-boost-factor N] [--gas-limit N]]
        validator import --data-dir FOLDER FILE
        validator export --data-dir FOLDER FILE
 
@@ -30,6 +32,13 @@ this folder is lost, then nothing says what must not be signed any more, so `run
 wants a folder that is there, unless --init-slashing-protection is given. Never run
 two programs with the same keys. To move keys from another client, stop it for good,
 export its slashing protection (EIP-3076), and import that here.
+
+With --builder-proposals, up to Fulu, the validators register with the builders of the
+nodes, and a builder's payload goes into their blocks if it pays more than the node's
+own, in percent of --builder-boost-factor (100 unless given). Their payloads should
+come closer to a gas limit of --gas-limit (60000000 unless given). Only the builder
+can publish such a block: if it doesn't, the slot is lost, since no other block may be
+signed for it.
 
 With --enable-doppelganger-protection, nothing is signed for two to three epochs, and
 the program ends if it sees anyone else sign with one of its keys.
@@ -49,6 +58,9 @@ struct Options {
     looks_out: bool,
     may_be_new: bool,
     threads: usize,
+    wants_builders: bool,
+    boost_factor: Option<String>,
+    gas_limit: Option<String>,
     paths: Vec<String>,
 }
 
@@ -94,14 +106,18 @@ fn options() -> Result<Options, String> {
         looks_out: false,
         may_be_new: false,
         threads: cores(),
+        wants_builders: false,
+        boost_factor: None,
+        gas_limit: None,
         paths: Vec::new(),
     };
     let mut arguments = arguments()?.into_iter();
     while let Some(argument) = arguments.next() {
         let (argument, joined) = parted(argument);
         if joined.is_some()
-            && let "--enable-doppelganger-protection" | "--init-slashing-protection" =
-                argument.as_str()
+            && let "--enable-doppelganger-protection"
+            | "--init-slashing-protection"
+            | "--builder-proposals" = argument.as_str()
         {
             return Err(format!("{argument} takes no value"));
         }
@@ -113,6 +129,12 @@ fn options() -> Result<Options, String> {
             "--suggested-fee-recipient" => &mut options.fee_recipient,
             "--graffiti" => &mut options.graffiti,
             "--config" => &mut options.config,
+            "--builder-boost-factor" => &mut options.boost_factor,
+            "--gas-limit" => &mut options.gas_limit,
+            "--builder-proposals" => {
+                options.wants_builders = true;
+                continue;
+            }
             "--enable-doppelganger-protection" => {
                 options.looks_out = true;
                 continue;
@@ -171,6 +193,29 @@ fn graffiti(text: &str) -> Result<Root, String> {
     Ok(graffiti)
 }
 
+/// A whole number, or the default.
+fn whole(value: &Option<String>, name: &str, default: u64) -> Result<u64, String> {
+    match value {
+        None => Ok(default),
+        Some(text) => text
+            .parse()
+            .map_err(|_| format!("{name} needs a whole number")),
+    }
+}
+
+/// What the validators want of builders.
+fn builders(options: &Options) -> Result<Option<Builders>, String> {
+    let boost_factor = whole(&options.boost_factor, "--builder-boost-factor", 100)?;
+    let gas_limit = whole(&options.gas_limit, "--gas-limit", 60_000_000)?;
+    if !options.wants_builders {
+        return Ok(None);
+    }
+    Ok(Some(Builders {
+        boost_factor,
+        gas_limit,
+    }))
+}
+
 fn read(path: &str) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|error| format!("{path}: {error}"))
 }
@@ -196,6 +241,7 @@ fn run(options: &Options) -> Result<(), String> {
         graffiti: graffiti(options.graffiti.as_deref().unwrap_or(""))?,
         spec,
         looks_out: options.looks_out,
+        builders: builders(options)?,
         may_be_new: options.may_be_new,
         threads: options.threads,
     })?;
