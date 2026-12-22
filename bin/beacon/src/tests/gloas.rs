@@ -255,6 +255,7 @@ impl Chain<'_> {
             config: &Json::Null,
             identity: &identity,
             peers: &[],
+            subnet_peers: &[],
             is_syncing: false,
         })
     }

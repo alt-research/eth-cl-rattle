@@ -164,6 +164,7 @@ impl Rest {
             config: &self.config,
             identity: &self.identity,
             peers: &[],
+            subnet_peers: &[],
             is_syncing: false,
         }
     }

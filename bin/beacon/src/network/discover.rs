@@ -1,11 +1,13 @@
 // Finds other nodes with discv5, and tells them where this one is.
 
+use crate::network::custody_columns;
 use crate::network::subnets::Subnets;
 use discv5::{Discovery, Family, Found, Settings};
-use enr::{Address, Builder, Endpoint, ForkId, Record, fork_id};
+use enr::{Address, Builder, Endpoint, ForkId, Record, count, fork_id};
 use p2p_address::{PeerId, PublicKey};
 use peers::Contact;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
+use types::Spec;
 
 /// How many milliseconds there are between two lookups if nodes are missing, if only some
 /// subnets lack them, and if none are missing. Small networks never have enough nodes for
@@ -58,8 +60,17 @@ fn peer_id(record: &Record) -> Option<PeerId> {
     Some(PublicKey::from_short(&short)?.peer_id())
 }
 
-/// Where a node can be dialed, if it is on this fork and takes connections over TCP.
-pub fn contact(record: &Record, digest: [u8; 4]) -> Option<Contact> {
+/// How many custody groups a node keeps, by its record. Without `cgc` it keeps as few as
+/// any node may.
+pub fn groups_of(s: &Spec, record: &Record) -> u64 {
+    let most = s.number_of_custody_groups;
+    let least = s.custody_requirement.min(most);
+    count(record, b"cgc").unwrap_or(least).clamp(least, most)
+}
+
+/// Where a node can be dialed, if it is on this fork and takes connections over TCP. The
+/// subnets of its columns are only those of forks from Fulu on, which `s` has the rules of.
+pub fn contact(s: &Spec, record: &Record, digest: [u8; 4]) -> Option<Contact> {
     if fork_id(record)?.digest != digest {
         return None;
     }
@@ -72,12 +83,18 @@ pub fn contact(record: &Record, digest: [u8; 4]) -> Option<Contact> {
     }
     let votes = record.bytes(b"attnets").and_then(|bits| bits.first_chunk());
     let sync = record.bytes(b"syncnets").and_then(|bits| bits.first());
+    let mut columns = 0;
+    if s.has(types::Fork::Fulu) {
+        let kept = custody_columns(s, record.id(), groups_of(s, record));
+        columns = Subnets::of_columns(&kept, s.data_column_sidecar_subnet_count).columns;
+    }
     Some(Contact {
         name: peer_id(record)?,
         ip: ip.to_vec(),
         port,
         votes: u64::from_le_bytes(votes.copied().unwrap_or([0; 8])),
         sync: sync.copied().unwrap_or(0),
+        columns,
     })
 }
 
@@ -154,8 +171,9 @@ impl Finder {
     }
 
     /// Goes on with everything that is to do, and gives the records that were found. There
-    /// is `wait` between two lookups.
-    pub fn run(&mut self, now: u64, wait: u64) -> Vec<Record> {
+    /// is `wait` between two lookups, but while nodes of some subnets are searched for,
+    /// there are `searches` at once.
+    pub fn run(&mut self, now: u64, wait: u64, searches: usize) -> Vec<Record> {
         for _ in 0..READS {
             let Ok((length, from)) = self.socket.recv_from(&mut self.buffer) else {
                 break;
@@ -170,6 +188,13 @@ impl Finder {
             self.discovery.tick(now);
         }
         if now.saturating_sub(self.last_lookup) >= wait && self.discovery.lookup_count() == 0 {
+            self.last_lookup = now;
+            self.discovery.random_lookup(now);
+        }
+        for _ in 0..searches {
+            if self.discovery.lookup_count() >= searches {
+                break;
+            }
             self.last_lookup = now;
             self.discovery.random_lookup(now);
         }

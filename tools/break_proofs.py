@@ -122,6 +122,9 @@ FAULTS = [
     ("sidecars", "checks.rs", "a division by zero", [
         ("slot.checked_div(s.slots_per_epoch).unwrap_or(0)", "slot / s.slots_per_epoch")]),
     ("sidecars", "checks.rs", "a loop without an end", [("        tries -= 1;\n", "")]),
+    ("sidecars", "custody.rs", "a division by zero", [
+        (".checked_div(s.balance_per_additional_custody_group)\n        .unwrap_or(0)", " / s.balance_per_additional_custody_group")]),
+    ("sidecars", "custody.rs", "an overflow", [("total = total.saturating_add(*balance);", "total += *balance;")]),
     ("deposits", "tree.rs", "an underflow", [
         ("index.checked_sub(first_kept(self.finalized_count, height))?", "index - first_kept(self.finalized_count, height)")]),
     ("deposits", "tree.rs", "a loop without an end", [
@@ -282,6 +285,7 @@ FAULTS = [
     ("beacon", "backfill.rs", "an underflow", [
         ("    epoch\n        .saturating_sub(epochs)\n        .saturating_mul(s.slots_per_epoch)",
          "    (epoch - epochs) * s.slots_per_epoch")]),
+    ("peers", "search.rs", "an overflow", [("self.pause.saturating_mul(2)", "(self.pause * 2)")]),
     ("peers", "book.rs", "an overflow", [
         ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),
     ("link", "link.rs", "a slice past the end", [
@@ -414,6 +418,12 @@ FAULTS = [
         ("bytes.get(block..after).ok_or(CUT)?", "&bytes[block..after]")]),
     ("beacon", "rewards.rs", "an overflow", [
         ("epoch\n            .checked_add(2)", "Some(epoch + 2)")]),
+    ("beacon", "network/subnets.rs", "a shift by too much", [
+        ("Topic::Column(subnet) if subnet < 128 =>", "Topic::Column(subnet) =>")]),
+    ("beacon", "chain.rs", "a division by zero", [
+        ("(columns.len() as u64).checked_div(per_group.unwrap_or(1).max(1))", "Some(columns.len() as u64 / per_group.unwrap_or(1))")]),
+    ("beacon", "network/mod.rs", "an index past the end", [
+        ("    words.truncate(8);\n", "    words.truncate(8);\n    let _ = &words[7];\n")]),
 ]
 
 HARMLESS = [
@@ -430,6 +440,8 @@ HARMLESS = [
         ("let root = step.block_root_at(slot - 1)?;", "let root = step.block_root_at(slot - 1)?;\n            let _ = 7 / slot;")]),
     ("pools", "payloads.rs", "no number is above the largest", [
         ("usize::MAX.saturating_sub(*count)", "usize::MAX - *count")]),
+    ("peers", "book.rs", "the loop ends before it could be too many", [
+        ("count = count.saturating_add(1);", "count += 1;")]),
 ]
 
 

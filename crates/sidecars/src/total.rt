@@ -6,9 +6,11 @@
 #![targets("x86_64-linux")]
 
 mod checks;
+mod custody;
 
 pub use checks::{
     are_blobs_proved, are_columns_available, columns_of_group, custody_groups, is_blob_included,
     are_columns_proved, is_blob_proved, is_column_included, is_column_proved, is_column_whole, is_header_included,
     is_partial_column_proved,
 };
+pub use custody::{Custody, validators_custody_requirement};

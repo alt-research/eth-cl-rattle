@@ -167,3 +167,16 @@ fn the_first_votes_name_no_justified_block() {
         }
     });
 }
+
+#[test]
+fn validators_count_for_custody_for_three_epochs() {
+    let mut desk = Desk::new();
+    desk.attach(5, 10);
+    desk.attach(6, 11);
+    assert_eq!(desk.custody.validators(12), [5, 6]);
+    assert_eq!(desk.custody.validators(13), [6]);
+    // Who says it again counts for longer.
+    desk.attach(6, 12);
+    assert_eq!(desk.custody.validators(14), [6]);
+    assert!(desk.custody.validators(15).is_empty());
+}

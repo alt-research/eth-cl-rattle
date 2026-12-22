@@ -15,6 +15,7 @@ use gossip::Gate;
 use payload_hash::block_hash;
 use pools::Pools;
 use produce::{Errand, Next, Wish, make_block, parent_hash, payload_attributes};
+use sidecars::Custody;
 use table::Table;
 use transition::Step;
 use transition::constants::SYNC_COMMITTEE_SUBNET_COUNT;
@@ -29,6 +30,10 @@ use types::{
 
 /// For how many slots before a vote its subnet is joined, so that others know it by then.
 const EARLY_SLOTS: u64 = 2;
+
+/// For how many epochs a validator counts for custody after it was last heard of. Validator
+/// clients say who they are in each epoch.
+const ATTACHED_EPOCHS: u64 = 3;
 
 /// How many subnets of how many slots are noted at most, which is two epochs of them.
 const MOST_WISHES: usize = 64 * 64;
@@ -103,6 +108,8 @@ pub struct Ready {
 
 pub struct Desk {
     pub pools: Pools,
+    /// The validators that work through this node, for the custody of columns.
+    pub custody: Custody,
     /// Whether any validator works through this node. If not, nothing is collected.
     is_open: bool,
     recipients: Table<u64, Address>,
@@ -137,6 +144,7 @@ impl Desk {
     pub fn new() -> Desk {
         Desk {
             pools: Pools::new(),
+            custody: Custody::new(0),
             is_open: false,
             recipients: Table::new(),
             wishes: Vec::new(),
@@ -161,6 +169,13 @@ impl Desk {
             self.is_open = true;
             log("Validators work through this node now");
         }
+    }
+
+    /// Notes that a validator works through this node in an epoch. It counts for the custody
+    /// of columns for a while after.
+    pub fn attach(&mut self, validator: u64, epoch: u64) {
+        self.custody
+            .attach(validator, epoch.saturating_add(ATTACHED_EPOCHS));
     }
 
     /// Notes who gets the fees of a validator's blocks.

@@ -8,7 +8,7 @@ use beacon_api::{
     BlockPlace, Event, Genesis, HeadChange, Id, Identity, Peer, Reorg, StatePlace, Stored, Syncing,
 };
 use fork_choice::{Entry, Verdict};
-use gossip::Seen;
+use gossip::{Seen, Topic};
 use json::Json;
 use kzg::Setup;
 use transition::{Shared, Step};
@@ -34,6 +34,8 @@ pub struct Api<'n, 'a> {
     pub config: &'n Json,
     pub identity: &'n Identity,
     pub peers: &'n [Peer],
+    /// How many of them are in each subnet.
+    pub subnet_peers: &'n [(Topic, usize)],
     pub is_syncing: bool,
 }
 
@@ -197,6 +199,20 @@ impl Api<'_, '_> {
             ("libp2p_peers", self.peers.len() as u64),
         ] {
             text += &format!("# TYPE {name} gauge\n{name} {value}\n");
+        }
+        // As Teku names them.
+        let name = "network_subnet_peer_count";
+        if !self.subnet_peers.is_empty() {
+            text += &format!("# TYPE {name} gauge\n");
+        }
+        for (topic, count) in self.subnet_peers {
+            let subnet = match topic {
+                Topic::Vote(subnet) => format!("attestation_{subnet}"),
+                Topic::SyncMessage(subnet) => format!("sync_committee_{subnet}"),
+                Topic::Column(subnet) => format!("data_column_sidecar_{subnet}"),
+                _ => continue,
+            };
+            text += &format!("{name}{{subnet=\"{subnet}\"}} {count}\n");
         }
         text
     }

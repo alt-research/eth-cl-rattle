@@ -6,6 +6,7 @@ mod desk;
 mod execution;
 mod explorer;
 mod gloas;
+mod join;
 mod late;
 mod light;
 mod network;

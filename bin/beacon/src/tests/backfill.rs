@@ -399,6 +399,13 @@ fn a_restart_goes_on_from_the_history() {
         again.update(1, status(), Vec::new());
         run(nodes, &[Way::Honest], &mut again, 200, &mut blames);
         assert_eq!(again.earliest(&nodes[0]), 0);
+
+        // Once validators have it keep more columns, only later slots have all of them,
+        // however far back the blocks go, and however often this is asked.
+        again.keep_columns(vec![0, 1, 2, 3], ANCHOR + 9);
+        assert_eq!(again.earliest(&nodes[0]), ANCHOR + 9);
+        again.keep_columns(vec![0, 1, 2, 3, 4], ANCHOR + 5);
+        assert_eq!(again.earliest(&nodes[0]), ANCHOR + 9);
         check(&nodes[0], &made);
     });
 }

@@ -5,7 +5,7 @@ use crate::network::discover::contact;
 use crate::network::place::Place;
 use crate::network::rules::{Beacon, pack, rating, unpack};
 use crate::network::subnets::{Joined, Subnets, long_lived};
-use crate::network::{Clock, Event, Order, Queues, Settings, run};
+use crate::network::{Clock, Event, Order, Queues, Settings, custody_columns, run};
 use crate::queue::Queue;
 use crate::threads::both;
 use beacon_api::MetaData;
@@ -139,6 +139,7 @@ fn sets_of_subnets() {
     let all = Subnets {
         votes: votes(&[0, 5, 63]),
         sync: 0b1001,
+        columns: 1 << 127,
     };
     assert_eq!(
         all.topics(),
@@ -148,9 +149,15 @@ fn sets_of_subnets() {
             Topic::Vote(63),
             Topic::SyncMessage(0),
             Topic::SyncMessage(3),
+            Topic::Column(127),
         ]
     );
-    for topic in [Topic::Block, Topic::Vote(64), Topic::SyncMessage(4)] {
+    for topic in [
+        Topic::Block,
+        Topic::Vote(64),
+        Topic::SyncMessage(4),
+        Topic::Column(128),
+    ] {
         assert!(Subnets::of(topic).is_empty());
     }
     let five = Subnets::of(Topic::Vote(5));
@@ -171,8 +178,13 @@ fn others_subnets_are_kept_for_each_digest() {
         joined.note(digest, Topic::Block, true);
     }
     joined.note(old, Topic::Vote(3), false);
-    assert_eq!(joined.at(old), Subnets { votes: 0, sync: 2 });
-    assert_eq!(joined.at(new), Subnets { votes: 8, sync: 2 });
+    let at = |votes, sync| Subnets {
+        votes,
+        sync,
+        columns: 0,
+    };
+    assert_eq!(joined.at(old), at(0, 2));
+    assert_eq!(joined.at(new), at(8, 2));
     assert!(joined.at([3; 4]).is_empty());
 }
 
@@ -248,6 +260,7 @@ fn place() -> Place {
         subnets: Subnets {
             votes: votes(&[8, 9]),
             sync: 0,
+            columns: 0,
         },
         groups: 4,
         ip: Some(IpAddr::from([8, 8, 8, 8])),
@@ -265,6 +278,7 @@ fn metadata_has_a_new_number_after_each_change() {
     let new = Subnets {
         votes: votes(&[63, 0]),
         sync: 0b0101,
+        columns: 0,
     };
     assert!(place.change(new));
     assert_eq!(
@@ -311,15 +325,35 @@ fn records_name_the_subnets() {
     card.write(&mut builder);
     let record = builder.sign(&[5; 32], &[6; 32]).unwrap();
     assert!(enr::has_bit(&record, b"attnets", 8) && enr::has_bit(&record, b"attnets", 9));
-    let found = contact(&record, card.fork.digest).unwrap();
+    let s = Spec::mainnet(Fork::Fulu);
+    let found = contact(&s, &record, card.fork.digest).unwrap();
     assert_eq!((found.votes, found.sync), (votes(&[8, 9]), 0b0010));
-    assert!(contact(&record, [0; 4]).is_none());
+    // The record's four groups have a column each, in subnets of their own.
+    let columns = custody_columns(&s, record.id(), 4);
+    assert_eq!(found.columns, Subnets::of_columns(&columns, 128).columns);
+    assert_eq!(found.columns.count_ones(), 4);
+    assert_eq!(
+        contact(&Spec::mainnet(Fork::Electra), &record, card.fork.digest)
+            .unwrap()
+            .columns,
+        0
+    );
+    assert!(contact(&s, &record, [0; 4]).is_none());
     // A record without these entries, or with ones that are too short.
     builder.set(b"attnets", &[1]);
     builder.remove(b"syncnets");
+    builder.remove(b"cgc");
     let record = builder.sign(&[5; 32], &[6; 32]).unwrap();
-    let found = contact(&record, card.fork.digest).unwrap();
+    let found = contact(&s, &record, card.fork.digest).unwrap();
     assert_eq!((found.votes, found.sync), (0, 0));
+    assert_eq!(found.columns.count_ones(), 4);
+    // More groups than there are mean all.
+    builder.set_number(b"cgc", 1000);
+    let record = builder.sign(&[5; 32], &[6; 32]).unwrap();
+    assert_eq!(
+        contact(&s, &record, card.fork.digest).unwrap().columns,
+        u128::MAX
+    );
 }
 
 /// The ends that the chain's thread has.
@@ -426,6 +460,7 @@ fn talk(ours: &Ends, theirs: &Ends, port: u16) {
         port,
         votes: 0,
         sync: 0,
+        columns: 0,
     };
     let socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
     ours.dialed.put((contact, Some(socket)));
@@ -549,4 +584,62 @@ fn a_hostile_node_leaves_room_for_topics() {
     let name = Topic::Vote(7).name(clock().digest(0));
     gossip.subscribe(&name, rating(Topic::Vote(7), &times), 1);
     assert!(gossip.is_subscribed(&name));
+}
+
+/// What a node says of itself, from the newest event of each kind, once both say `groups`.
+fn told(ends: &Ends, groups: u64) -> (MetaData, Option<Vec<u64>>) {
+    let (mut metadata, mut columns, mut record) = (None, None, None);
+    for _ in 0..1000 {
+        for event in ends.events.take() {
+            match event {
+                Event::MetaData(told) => metadata = Some(told),
+                Event::Record(text) => record = Some(enr::Record::from_text(&text).unwrap()),
+                Event::Columns(told) => columns = Some(told),
+                Event::Failed(reason) => panic!("{reason}"),
+                _ => {}
+            }
+        }
+        let cgc = record
+            .as_ref()
+            .and_then(|record| enr::count(record, b"cgc"));
+        if let Some(told) = &metadata
+            && told.custody_group_count == groups
+            && cgc == Some(groups)
+        {
+            return (*told, columns);
+        }
+        pause(10);
+    }
+    panic!("the node didn't say that it keeps {groups} groups");
+}
+
+/// A node that keeps more groups for its validators says so, and joins the topics of their
+/// columns. It never keeps fewer.
+fn grow(ends: &Ends, name: &Root) {
+    let (first, _) = told(ends, 4);
+    ends.orders.put(Order::Custody(32));
+    let (second, columns) = told(ends, 32);
+    assert_eq!(second.sequence_number, first.sequence_number + 1);
+    let columns = columns.unwrap();
+    assert_eq!(columns, custody_columns(&clock().spec, name, 32));
+    assert_eq!(columns.len(), 32);
+    // Fewer, or as many, change nothing.
+    ends.orders.put(Order::Custody(16));
+    ends.orders.put(Order::Custody(32));
+    pause(1500);
+    for event in ends.events.take() {
+        assert!(!matches!(event, Event::MetaData(_) | Event::Columns(_)));
+    }
+    // More than all are all.
+    ends.orders.put(Order::Custody(1000));
+    let (all, columns) = told(ends, 128);
+    assert_eq!(all.sequence_number, first.sequence_number + 2);
+    assert_eq!(columns.unwrap().len(), 128);
+}
+
+#[test]
+fn more_custody_groups_are_told() {
+    let (settings, queues, ends) = node(3, free_port());
+    let name = crate::network::custody_name(&peer_name(3)).unwrap();
+    both(move || run(settings, queues), move || grow(&ends, &name));
 }

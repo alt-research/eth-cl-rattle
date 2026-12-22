@@ -3,7 +3,10 @@
 use crate::clock::{milliseconds, pause};
 use crate::connection::Connection;
 use crate::queue::Queue;
-use engine::{BuiltPayload, ForkchoiceAnswer, PayloadAttributes, PayloadId, PayloadStatus, Status};
+use engine::{
+    BuiltPayload, CustodyColumns, Forkchoice, ForkchoiceAnswer, PayloadAttributes, PayloadId,
+    PayloadStatus, Status,
+};
 use http::{Address, post};
 use types::{NewPayloadRequest, Root, Spec};
 
@@ -42,6 +45,10 @@ pub struct Engine {
     wait_ms: u64,
     secret: [u8; 32],
     next_id: u64,
+    /// The columns that the node keeps, which the client hears of from Gloas on (EIP-8070),
+    /// so that it fetches their cells of new blobs itself. Only a node that keeps columns
+    /// has them.
+    pub custody: Option<CustodyColumns>,
 }
 
 impl Engine {
@@ -60,6 +67,7 @@ impl Engine {
             wait_ms,
             secret,
             next_id: 1,
+            custody: None,
         };
         engine.probe().map_err(Trouble::reason)?;
         Ok(engine)
@@ -72,6 +80,7 @@ impl Engine {
             wait_ms: self.wait_ms,
             secret: self.secret,
             next_id: 1,
+            custody: self.custody,
         }
     }
 
@@ -136,7 +145,14 @@ impl Engine {
         finalized: &Root,
     ) -> Result<PayloadStatus, Trouble> {
         let id = self.id();
-        let body = engine::forkchoice_updated(s, head, safe, finalized, id);
+        let forkchoice = Forkchoice {
+            head: *head,
+            safe: *safe,
+            finalized: *finalized,
+        };
+        let custody = self.custody.as_ref();
+        // There is always such a call without attributes.
+        let body = engine::forkchoice_call(s, &forkchoice, None, custody, id).unwrap_or_default();
         let answer = self.call(&body, self.wait_ms)?;
         engine::read_forkchoice_status(&answer).map_err(|error| Trouble::Call(format!("{error:?}")))
     }
@@ -151,7 +167,13 @@ impl Engine {
     ) -> Result<ForkchoiceAnswer, Trouble> {
         let id = self.id();
         let [head, safe, finalized] = heads;
-        let body = engine::forkchoice_updated_with(s, head, safe, finalized, attributes, id)
+        let forkchoice = Forkchoice {
+            head: *head,
+            safe: *safe,
+            finalized: *finalized,
+        };
+        let custody = self.custody.as_ref();
+        let body = engine::forkchoice_call(s, &forkchoice, Some(attributes), custody, id)
             .ok_or_else(|| Trouble::Call("the fork has no such call".to_string()))?;
         let answer = self.call(&body, self.wait_ms)?;
         engine::read_forkchoice_answer(&answer).map_err(|error| Trouble::Call(format!("{error:?}")))

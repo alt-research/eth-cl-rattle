@@ -44,11 +44,11 @@ January 26, 2027. Heze has no date, and its EIPs are drafts that can still chang
 | [2333](https://eips.ethereum.org/EIPS/eip-2333), [2334](https://eips.ethereum.org/EIPS/eip-2334), [2335](https://eips.ethereum.org/EIPS/eip-2335) | Deriving and storing validators' keys | [derive.rs](../crates/keystore/src/derive.rs), [path.rs](../crates/keystore/src/path.rs), [keystore.rs](../crates/keystore/src/keystore.rs) |
 | [3076](https://eips.ethereum.org/EIPS/eip-3076) | Files for slashing protection | [slashing_protection](../crates/slashing_protection/src) |
 | [4881](https://eips.ethereum.org/EIPS/eip-4881) | Snapshots of the deposit tree | [deposits](../crates/deposits/src) |
+| [8070](https://eips.ethereum.org/EIPS/eip-8070) | Blobs in the transaction pool. From Gloas on, the execution client hears which columns the node keeps, in `engine_forkchoiceUpdatedV4` | [calls.rs](../crates/engine/src/calls.rs), [execution.rs](../bin/beacon/src/execution.rs) |
 
 ## Not here
 
 | EIP | What it is about | Why |
 |---|---|---|
 | [7805](https://eips.ethereum.org/EIPS/eip-7805), [8025](https://eips.ethereum.org/EIPS/eip-8025) and others in `specs/_features` | Not planned for a fork yet, as of v1.7.0 | The fork choice of the specs may still change for them |
-| [8070](https://eips.ethereum.org/EIPS/eip-8070) | Blobs in the transaction pool | For consensus clients, it only adds an argument to a call of the Engine API, which `crates/engine` doesn't send |
 | [8148](https://github.com/ethereum/EIPs/blob/fdb2d92d73d8118920889f6d0afa47169879a06f/EIPS/eip-8148.md), [8205](https://github.com/ethereum/EIPs/blob/26eb9245919439fad389fc6802a34f9589aa1929/EIPS/eip-8205.md), [8530](https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md) and others in `specs/izar` | The fork after Heze | Its specification is a draft, and there are no official tests for it |

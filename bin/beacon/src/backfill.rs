@@ -190,6 +190,13 @@ impl Backfiller {
         earliest.max(blocks_from)
     }
 
+    /// The node keeps more columns, from a slot on. Those of older blocks aren't fetched, so
+    /// `earliest` says that only later slots have all.
+    pub fn keep_columns(&mut self, columns: Vec<u64>, from: u64) {
+        self.columns = columns;
+        self.custody_from = self.custody_from.max(from);
+    }
+
     fn windows(node: &Node) -> Windows {
         let s = node.settings.spec;
         let epoch = node.store.current_epoch();

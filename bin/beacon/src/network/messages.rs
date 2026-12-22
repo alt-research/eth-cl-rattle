@@ -44,6 +44,11 @@ pub enum Event {
         stream: u32,
         request: Request,
     },
+    /// How many nodes here are in each subnet of votes, of the sync committee and of
+    /// columns.
+    SubnetPeers(Vec<(Topic, usize)>),
+    /// The columns that this node keeps now, after it has said that it keeps more groups.
+    Columns(Vec<u64>),
     /// The network has stopped.
     Failed(String),
 }
@@ -70,6 +75,8 @@ pub enum Order {
         votes: u64,
         sync: u8,
     },
+    /// The validators here need so many custody groups, which is more than before.
+    Custody(u64),
     /// A whole answer, as chunks.
     Answer {
         peer: u64,

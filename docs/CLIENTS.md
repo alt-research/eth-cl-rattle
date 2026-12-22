@@ -115,6 +115,13 @@ code here is written anew.
 | From Gloas on, a payload only if the bid of the block after it builds on it, checked against the bid and its hash | The consensus specs, Lighthouse, Prysm, Teku |
 | A payload's signature only where the key is known: the proposer's own, or a builder that was in the registry before | The consensus specs, Prysm (`DepositEpoch`), Lighthouse checks only the proposer's own |
 | Neither the execution client nor the fork choice hears of older blocks | All clients |
+| Keeping more custody groups for the effective balances of validators in the last final state, counted from those that registered in the last few epochs, never fewer, and as many after a restart | The consensus specs, Lighthouse, Teku, Lodestar, Prysm, Grandine |
+| Saying so at once, in the record and the metadata, and that only later slots have all columns | The consensus specs, Teku, Lodestar, Grandine |
+| The subnets of a node's columns from its record's name and `cgc` | All clients |
+| Lookups of random nodes that keep the records of subnets that lack nodes, four at once | Lighthouse, Prysm, Nimbus, Lodestar |
+| Pauses between searches that find nothing, as small networks never have all subnets | Lighthouse, which tries three times |
+| The number of nodes in each subnet as `network_subnet_peer_count` | Teku |
+| Telling the execution client the columns that are kept, with the lowest bit first | Lighthouse, Prysm, Geth, Reth |
 
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),
