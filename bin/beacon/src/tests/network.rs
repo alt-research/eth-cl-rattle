@@ -15,7 +15,7 @@ use gossipsub::{Gossipsub, Rules, Verdict};
 use p2p_address::{PeerId, SecretKey};
 use peers::Contact;
 use reqresp::StatusV2;
-use std::net::{IpAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use types::{Fork, Root, Spec};
 
 /// From hexadecimal digits.
@@ -266,6 +266,7 @@ fn place() -> Place {
         ip: Some(IpAddr::from([8, 8, 8, 8])),
         tcp: 9000,
         udp: 9000,
+        quic: None,
     }
 }
 
@@ -393,6 +394,7 @@ fn node(secret: u8, port: u16) -> (Settings, Queues, Ends) {
         sequence: 1000,
         tcp: port,
         udp: 0,
+        quic: None,
         ip: None,
         bootnodes: Vec::new(),
         target: 10,
@@ -458,6 +460,7 @@ fn talk(ours: &Ends, theirs: &Ends, port: u16) {
         name: peer_name(2),
         ip: vec![127, 0, 0, 1],
         port,
+        quic: 0,
         votes: 0,
         sync: 0,
         columns: 0,
@@ -474,7 +477,7 @@ fn talk(ours: &Ends, theirs: &Ends, port: u16) {
     for (topic, text) in [
         (Topic::Vote(subnet), b"a vote".to_vec()),
         (Topic::SyncMessage(2), b"a signature".to_vec()),
-        (Topic::Block, vec![3; 100_000]),
+        (Topic::Block, vec![3; 300_000]),
     ] {
         // The second time does nothing.
         for _ in 0..2 {
@@ -642,4 +645,165 @@ fn more_custody_groups_are_told() {
     let (settings, queues, ends) = node(3, free_port());
     let name = crate::network::custody_name(&peer_name(3)).unwrap();
     both(move || run(settings, queues), move || grow(&ends, &name));
+}
+
+fn free_udp_port() -> u16 {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.local_addr().unwrap().port()
+}
+
+/// The record of the node with this secret, at 127.0.0.1.
+fn record_of(secret: u8, tcp: u16, quic: Option<u16>) -> enr::Record {
+    let place = Place {
+        ip: Some(IpAddr::from([127, 0, 0, 1])),
+        tcp,
+        udp: free_udp_port(),
+        quic,
+        ..place()
+    };
+    let clock = clock();
+    let card = place.card(&clock, clock.epoch(milliseconds()));
+    let mut builder = Builder::new(1);
+    card.write(&mut builder);
+    builder.sign(&[secret; 32], &[6; 32]).unwrap()
+}
+
+fn genesis_status() -> Order {
+    Order::Status(StatusV2 {
+        fork_digest: [0; 4],
+        finalized_root: [0; 32],
+        finalized_epoch: 0,
+        head_root: [0; 32],
+        head_slot: 0,
+        earliest_available_slot: 0,
+    })
+}
+
+/// Waits until a node has met another and has its status, and gives what it knows of it.
+fn meet(ends: &Ends) -> beacon_api::Peer {
+    let mut peer = None;
+    let mut has_status = false;
+    for _ in 0..1000 {
+        for event in ends.events.take() {
+            match event {
+                Event::Failed(reason) => panic!("{reason}"),
+                Event::Met(_, met) => peer = Some(met),
+                Event::Status(..) => has_status = true,
+                _ => {}
+            }
+        }
+        if has_status && let Some(peer) = peer.take() {
+            return peer;
+        }
+        pause(10);
+    }
+    panic!("no node was met");
+}
+
+/// A node that dials the other one from its record alone. It is handed the contacts that
+/// it wants to dial over TCP.
+fn dialing_node(
+    secret: u8,
+    quic: Option<u16>,
+    other: enr::Record,
+) -> (Settings, Queues, Ends, Queue<Contact>) {
+    let (mut settings, mut queues, ends) = node(secret, free_port());
+    settings.quic = quic;
+    settings.bootnodes = vec![other];
+    let contacts = Queue::new();
+    queues.contacts = vec![contacts.other_end()];
+    (settings, queues, ends, contacts)
+}
+
+#[test]
+fn nodes_talk_over_quic() {
+    let (tcp, quic) = (free_port(), free_udp_port());
+    let (mut other_settings, other_queues, theirs) = node(2, tcp);
+    other_settings.quic = Some(quic);
+    let (settings, queues, ours, contacts) =
+        dialing_node(1, Some(free_udp_port()), record_of(2, tcp, Some(quic)));
+    both(
+        move || run(settings, queues),
+        move || {
+            both(
+                move || run(other_settings, other_queues),
+                move || {
+                    for ends in [&ours, &theirs] {
+                        ends.orders.put(genesis_status());
+                        ends.orders.put(Order::Follow(true));
+                    }
+                    let peer = meet(&ours);
+                    assert_eq!(peer.address, format!("/ip4/127.0.0.1/udp/{quic}/quic-v1"));
+                    assert!(!peer.is_inbound);
+                    let peer = meet(&theirs);
+                    assert!(peer.address.ends_with("/quic-v1") && peer.is_inbound);
+                    pause(500);
+                    // Gossip goes both ways, and a block is many datagrams.
+                    for (from, to, data) in [
+                        (&ours, &theirs, vec![3; 300_000]),
+                        (&theirs, &ours, vec![4; 300_000]),
+                    ] {
+                        from.orders.put(Order::Publish {
+                            topic: Topic::Block,
+                            epoch: 2,
+                            data: data.clone(),
+                        });
+                        let got = to.wait("a block", |event| match event {
+                            Event::Message { topic, data, .. } => Some((topic, data)),
+                            _ => None,
+                        });
+                        assert!(got.0 == Topic::Block && got.1 == data);
+                    }
+                    // Nothing was dialed over TCP.
+                    assert!(contacts.take().is_empty());
+                    for ends in [&ours, &theirs] {
+                        for event in ends.events.take() {
+                            assert!(!matches!(event, Event::Gone(_)));
+                        }
+                    }
+                },
+            )
+        },
+    );
+}
+
+#[test]
+fn a_node_without_quic_is_dialed_over_tcp() {
+    // Its record names a port for QUIC, but nothing answers there.
+    let tcp = free_port();
+    let (other_settings, other_queues, theirs) = node(2, tcp);
+    let silent = free_udp_port();
+    let (settings, queues, ours, contacts) =
+        dialing_node(1, Some(free_udp_port()), record_of(2, tcp, Some(silent)));
+    both(
+        move || run(settings, queues),
+        move || {
+            both(
+                move || run(other_settings, other_queues),
+                move || {
+                    for ends in [&ours, &theirs] {
+                        ends.orders.put(genesis_status());
+                    }
+                    let start = milliseconds();
+                    let mut tried = None;
+                    for _ in 0..1000 {
+                        if let Some(contact) = contacts.take().pop() {
+                            tried = Some(contact);
+                            break;
+                        }
+                        pause(10);
+                    }
+                    let contact = tried.expect("no TCP dial");
+                    let waited = milliseconds() - start;
+                    assert!(waited < 5000, "{waited} ms");
+                    assert_eq!((contact.port, contact.quic), (tcp, silent));
+                    let socket = TcpStream::connect(("127.0.0.1", tcp)).unwrap();
+                    ours.dialed.put((contact, Some(socket)));
+                    let peer = meet(&ours);
+                    assert_eq!(peer.address, format!("/ip4/127.0.0.1/tcp/{tcp}"));
+                    meet(&theirs);
+                },
+            )
+        },
+    );
 }

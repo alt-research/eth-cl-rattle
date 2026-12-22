@@ -42,6 +42,14 @@ mod clock {
         }
     }
 
+    /// Microseconds since 1970, or zero if Linux doesn't say.
+    pub fn microseconds() -> u64 {
+        match UNIX_EPOCH.elapsed() {
+            Ok(time) => time.as_micros() as u64,
+            Err(_) => 0,
+        }
+    }
+
     /// Seconds since 1970, or zero if Linux doesn't say.
     pub fn seconds() -> u64 {
         match UNIX_EPOCH.elapsed() {

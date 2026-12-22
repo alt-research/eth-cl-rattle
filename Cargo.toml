@@ -22,6 +22,11 @@ p2p_address = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "9b5
 p2p_connection = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "9b53203615abbc38ba9a11ba11617dfcac3a2acb" }
 p2p_wire = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "9b53203615abbc38ba9a11ba11617dfcac3a2acb" }
 yamux = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "9b53203615abbc38ba9a11ba11617dfcac3a2acb" }
+# TLS 1.3 and QUIC, from checkouts of tls-rattle and quic-rattle next to this repository (they
+# have no public home yet). MODULE.bazel names the same folders.
+tls = { path = "../tls-rattle/crates/tls" }
+quic = { path = "../quic-rattle/crates/quic" }
+p2p_quic = { path = "../quic-rattle/crates/p2p_quic" }
 
 [profile.release]
 overflow-checks = true

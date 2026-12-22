@@ -28,15 +28,18 @@ dependencies = [
  "link",
  "noise",
  "p2p_address",
+ "p2p_quic",
  "payload_hash",
  "peers",
  "pools",
  "produce",
+ "quic",
  "reqresp",
  "sidecars",
  "snappy",
  "store",
  "table",
+ "tls",
  "transition",
  "types",
  "validator_core",
@@ -315,8 +318,11 @@ dependencies = [
  "noise",
  "p2p_address",
  "p2p_connection",
+ "p2p_quic",
  "p2p_wire",
+ "quic",
  "reqresp",
+ "tls",
  "types",
  "yamux",
 ]
@@ -369,6 +375,18 @@ dependencies = [
  "noise",
  "p2p_address",
  "yamux",
+]
+
+[[package]]
+name = "p2p_quic"
+version = "0.1.0"
+dependencies = [
+ "multistream",
+ "p2p_address",
+ "p2p_connection",
+ "quic",
+ "tls",
+ "tls_x509",
 ]
 
 [[package]]
@@ -457,6 +475,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "quic"
+version = "0.1.0"
+dependencies = [
+ "quic_crypto",
+ "quic_wire",
+]
+
+[[package]]
+name = "quic_crypto"
+version = "0.1.0"
+dependencies = [
+ "tls_aes_core",
+ "tls_aes_gcm",
+ "tls_chacha",
+ "tls_chacha20_poly1305",
+ "tls_hkdf",
+ "tls_hmac",
+]
+
+[[package]]
+name = "quic_wire"
+version = "0.1.0"
+
+[[package]]
 name = "reqresp"
 version = "0.1.0"
 dependencies = [
@@ -532,6 +574,91 @@ dependencies = [
 [[package]]
 name = "table"
 version = "0.1.0"
+
+[[package]]
+name = "tls"
+version = "0.1.0"
+dependencies = [
+ "tls_crypto",
+ "tls_signatures",
+ "tls_x25519",
+ "tls_x509",
+]
+
+[[package]]
+name = "tls_aes_core"
+version = "0.1.0"
+
+[[package]]
+name = "tls_aes_gcm"
+version = "0.1.0"
+dependencies = [
+ "tls_aes_core",
+]
+
+[[package]]
+name = "tls_chacha"
+version = "0.1.0"
+
+[[package]]
+name = "tls_chacha20_poly1305"
+version = "0.1.0"
+
+[[package]]
+name = "tls_crypto"
+version = "0.1.0"
+dependencies = [
+ "tls_aes_core",
+ "tls_aes_gcm",
+ "tls_chacha",
+ "tls_chacha20_poly1305",
+ "tls_hkdf",
+ "tls_hmac",
+ "tls_sha256",
+ "tls_sha512",
+]
+
+[[package]]
+name = "tls_hkdf"
+version = "0.1.0"
+dependencies = [
+ "tls_hmac",
+]
+
+[[package]]
+name = "tls_hmac"
+version = "0.1.0"
+dependencies = [
+ "tls_sha256",
+ "tls_sha512",
+]
+
+[[package]]
+name = "tls_sha256"
+version = "0.1.0"
+
+[[package]]
+name = "tls_sha512"
+version = "0.1.0"
+
+[[package]]
+name = "tls_signatures"
+version = "0.1.0"
+dependencies = [
+ "tls_sha256",
+ "tls_sha512",
+]
+
+[[package]]
+name = "tls_x25519"
+version = "0.1.0"
+
+[[package]]
+name = "tls_x509"
+version = "0.1.0"
+dependencies = [
+ "tls_signatures",
+]
 
 [[package]]
 name = "transition"
