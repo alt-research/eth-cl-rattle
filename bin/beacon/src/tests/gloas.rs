@@ -278,6 +278,7 @@ impl Chain<'_> {
             subnet_peers: &[],
             blobs: None,
             is_syncing: false,
+            archive: None,
         })
     }
 

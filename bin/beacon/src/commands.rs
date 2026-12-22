@@ -1,5 +1,6 @@
 // The commands of `beacon`.
 
+use crate::archive::{EXPONENTS, Layers};
 use crate::connection::LONG_MS;
 use crate::execution::{Engine, Trouble, word};
 use crate::files::{self, read_block, read_state};
@@ -46,6 +47,7 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                    [--http-tls-cert FILE --http-tls-key FILE]
                    [--execution-endpoint URL --execution-jwt-secret FILE]
                    [--builder URL [--builder-tls-certs FILE]]
+                   [--archive [--hierarchy-exponents A,B]]
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
 before them, and checks each one, but not what its transactions do unless
@@ -85,6 +87,12 @@ It serves light clients too, on the network and on the API, unless
 --light-client-server is false.
 With --builder, up to Fulu, it asks a relay or MEV-Boost at URL for payloads, as
 http://HOST:PORT or http://0xKEY@HOST:PORT with the key that signs the bids.
+With --archive, its API also answers with each state since its first one, once it is
+final: the node then keeps all blocks, a whole state for each 2^B slots and how the
+state differs from that one every 2^A slots, with 8 and 15 unless
+--hierarchy-exponents gives others. On mainnet, that is every 8 epochs and every 1,024.
+An old state is made from these and the blocks after them, which can take some seconds
+or more; the answer waits for it.
 
 Both refuse to go on from a state that is so old that another chain could have been made
 up since then, unless --ignore-ws-check is given. With --wss-checkpoint, they stop if
@@ -104,7 +112,7 @@ States and blocks are SSZ files, as the Beacon API gives them. Files that end in
 /// How many slots in a row can be without a block: about two weeks on mainnet.
 const MOST_SLOTS: u64 = 100_000;
 
-struct Options {
+pub(crate) struct Options {
     command: String,
     spec: Spec,
     out: Option<String>,
@@ -123,6 +131,9 @@ struct Options {
     /// is off.
     quic: Option<u16>,
     no_quic: bool,
+    archive: bool,
+    /// The exponents of the archive's layers, if --hierarchy-exponents gives them.
+    exponents: Option<(u32, u32)>,
     ip: Option<IpAddr>,
     bootnodes: Vec<Record>,
     target: usize,
@@ -175,13 +186,14 @@ fn number<T: std::str::FromStr + PartialOrd + From<u8>>(
 }
 
 /// The options that take no value.
-const FLAGS: [&str; 2] = ["disable-quic", "ignore-ws-check"];
+const FLAGS: [&str; 3] = ["archive", "disable-quic", "ignore-ws-check"];
 
 impl Options {
     fn set_flag(&mut self, name: &str) {
         match name {
             "disable-quic" => self.no_quic = true,
             "ignore-ws-check" => self.ignores_age = true,
+            "archive" => self.archive = true,
             _ => {}
         }
     }
@@ -246,6 +258,18 @@ impl Options {
             "quic-port" => self.quic = Some(number(name, &value)?),
             "discovery.target-peers" => self.target = number(name, &value)?,
             "custody-group-count" => self.groups = number(name, &value)?,
+            "hierarchy-exponents" => {
+                let wrong = || format!("--{name} needs two numbers, such as 8,15");
+                let (first, second) = value.split_once(',').ok_or_else(wrong)?;
+                let first = first.parse().map_err(|_| wrong())?;
+                let second = second.parse().map_err(|_| wrong())?;
+                if Layers::of(first, second).is_none() {
+                    return Err(format!(
+                        "--{name} needs a lower number before a higher one, from 5 to 32"
+                    ));
+                }
+                self.exponents = Some((first, second));
+            }
             "discovery.advertise-ip" => match value.parse::<Ipv4Addr>() {
                 Ok(ip) => self.ip = Some(IpAddr::V4(ip)),
                 Err(_) => return Err(format!("{value} isn't an IPv4 address")),
@@ -264,7 +288,7 @@ impl Options {
     }
 }
 
-fn options(arguments: Vec<String>) -> Result<Options, String> {
+pub(crate) fn options(arguments: Vec<String>) -> Result<Options, String> {
     let mut options = Options {
         command: String::new(),
         spec: Spec::mainnet(Fork::Phase0),
@@ -282,6 +306,8 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         udp: 9000,
         quic: None,
         no_quic: false,
+        archive: false,
+        exponents: None,
         ip: None,
         bootnodes: Vec::new(),
         target: 64,
@@ -555,8 +581,21 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         builder: options.builder.clone(),
         builder_roots: options.builder_roots.clone(),
         source_roots: options.source_roots.clone(),
+        archive: archive_layers(&options)?,
     };
     join(&settings, options.source.as_deref(), place)
+}
+
+/// The layers of the archive, with --archive.
+pub(crate) fn archive_layers(options: &Options) -> Result<Option<Layers>, String> {
+    if !options.archive {
+        return match options.exponents {
+            Some(_) => Err("--hierarchy-exponents needs --archive".to_string()),
+            None => Ok(None),
+        };
+    }
+    let (first, second) = options.exponents.unwrap_or(EXPONENTS);
+    Ok(Layers::of(first, second))
 }
 
 fn blocks(options: &Options) -> Result<bool, String> {

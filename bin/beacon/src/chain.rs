@@ -6,6 +6,7 @@
 // its block, so it can't be judged before that is here.
 
 use crate::api::{Api, Told};
+use crate::archive::Archive;
 use crate::backfill::Backfiller;
 use crate::clock::{milliseconds, pause, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
@@ -174,6 +175,7 @@ pub struct Chain<'a> {
     subnet_peers: Vec<(Topic, usize)>,
     /// The epoch and the number of validators for which the custody was last counted.
     custody_counted: (u64, usize),
+    archive: Option<Archive>,
 }
 
 fn verdict(result: &Result<(), Refusal>) -> Verdict {
@@ -245,6 +247,7 @@ impl<'a> Chain<'a> {
             backfill,
             subnet_peers: Vec::new(),
             custody_counted: (u64::MAX, 0),
+            archive: None,
         }
     }
 
@@ -254,6 +257,10 @@ impl<'a> Chain<'a> {
 
     pub fn set_fetching(&mut self, fetching: Option<Fetching>) {
         self.fetching = fetching;
+    }
+
+    pub fn set_archive(&mut self, archive: Option<Archive>) {
+        self.archive = archive;
     }
 
     /// Goes on until something is wrong with this node, or the network has failed.
@@ -272,6 +279,9 @@ impl<'a> Chain<'a> {
             self.backfill
                 .run(&mut self.node, &self.orders, now, may_ask);
             self.earliest = self.backfill.earliest(&self.node);
+            if let Some(archive) = &mut self.archive {
+                archive.run(&mut self.node);
+            }
             self.show();
             self.publish_light(now);
             self.serve_validators();
@@ -325,6 +335,7 @@ impl<'a> Chain<'a> {
                 .as_ref()
                 .map(|fetching| (fetching.asked, fetching.found)),
             is_syncing,
+            archive: self.archive.as_ref(),
         };
         front
             .server

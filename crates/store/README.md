@@ -49,6 +49,7 @@ database.save_history(&History { oldest, parent })?;   // older blocks, once the
 ```text
 beacon-db/lock
 beacon-db/states/000011841536-<block root>.state
+beacon-db/diffs/000011841792-<block root>.diff
 beacon-db/blocks/000011841537-<block root>.block
 beacon-db/envelopes/000011841537-<block root>.envelope
 beacon-db/column_sets/000011841537-<block root>-<which columns, in hex>.columns
@@ -89,8 +90,17 @@ enough. A damaged file counts as missing, so its keys are decompressed again, an
 key that the registry doesn't have is left out. More than 16 files, or one that is damaged,
 become one file.
 
+**Diffs** are only there with `beacon node --archive`. One says how the state after its block
+differs from an older whole state: that state's slot (8 bytes) and its block's root (32), then
+what [`state_diff.rs`](../../bin/beacon/src/state_diff.rs) makes. The archive keeps all
+blocks, the oldest state of each window of 2^15 slots and a diff every 2^8 slots, and a state
+in between is made from the diff before it and the blocks after that. The root of each state
+on the way is checked against its block, so a damaged diff leads to the whole state before it
+instead. Older versions don't know the folder, and leave it alone. A start without
+`--archive` removes the diffs and the blocks and states that only the archive needs.
+
 Each has a head of 136 bytes, which [`record.rs`](src/record.rs) describes, and then the
-SSZ as it came. The head repeats the name and has a SHA-256 of everything, or for columns of
+SSZ as it came, or for diffs what the archive writes. The head repeats the name and has a SHA-256 of everything, or for columns of
 their table, so a file that was cut short, changed or swapped is noticed, and counts as
 missing.
 
@@ -114,6 +124,7 @@ The code is written anew. These ideas were known before:
 | A version and a head of fixed size in each file | Prysm and Lodestar, for data columns |
 | An anchor, from which the hot blocks are applied again. History is a choice. | Teku (`ANCHOR_CHECKPOINT`, `StateStorageMode`), Grandine |
 | Decompressed public keys on disk | Lighthouse, Grandine, Nimbus |
+| An archive of old states as diffs against whole states, in layers whose sizes are powers of two, with the balances apart from the rest. Here there are two layers, and the rest is a delta of the state's own making. | Lighthouse (`--archive`, `--hierarchy-exponents`) |
 | One file for the columns of a block | Prysm and Lodestar. Theirs grows when another column comes. Here each file is written once. |
 | Era files for history | Nimbus, which made the format |
 
@@ -122,8 +133,13 @@ What was left out, and why:
 - **Blocks as Snappy frames.** Nimbus stores the bytes of a response to a peer, so that
   serving a block is a copy. The content here is whatever the caller gives, so this only
   needs another kind of record once that is worth it.
-- **Differences between states**, as in Lighthouse's hierarchy. They pay off for a node
-  that answers questions about old states. This one keeps one or two.
+- **Snapshots and replay**, as Teku, Prysm, Lodestar and Nimbus keep them for old states.
+  On Hoodi, a whole state takes 150 MB with Snappy, and a diff from a state 13 epochs older 3
+  MB. So for the same time to make a state, a whole state every 8 epochs would take about 19
+  GB for each 1,024 epochs, and the diffs about 1 GB.
+  [`docs/TESTS.md`](../../docs/TESTS.md#old-states) has the numbers.
+- **More than two layers.** Lighthouse has seven. Two make a diff against a state up to
+  1,024 epochs older, which on Hoodi took 5.5 MB for 326 epochs.
 
 ## Era files
 

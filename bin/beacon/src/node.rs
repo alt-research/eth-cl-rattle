@@ -307,6 +307,17 @@ pub fn open<'a>(
     genesis: Genesis,
     origin: Origin,
 ) -> Result<Node<'a>, String> {
+    open_with(settings, genesis, origin, None)
+}
+
+/// The same for a node whose database keeps an archive with windows of so many slots. It
+/// has to know that before the blocks of the last run come again, which prunes.
+pub fn open_with<'a>(
+    settings: &'a Settings<'a>,
+    genesis: Genesis,
+    origin: Origin,
+    archive: Option<u64>,
+) -> Result<Node<'a>, String> {
     let engine = settings
         .engine
         .map(|(url, jwt)| insist(|| Engine::connect(url, jwt, EXECUTION_MS)));
@@ -328,6 +339,9 @@ pub fn open<'a>(
         log(&format!("{} can't be read", name.path()));
     }
     let mut database = restart.database;
+    if let Some(window) = archive {
+        database.keep_archive(window);
+    }
     let mut again = Vec::new();
     let mut old_head = None;
     let (state, block, anchor) = match (restart.found, origin) {

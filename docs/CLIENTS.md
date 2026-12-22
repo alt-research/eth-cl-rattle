@@ -126,6 +126,18 @@ code here is written anew.
 | The number of nodes in each subnet as `network_subnet_peer_count` | Teku |
 | Telling the execution client the columns that are kept, with the lowest bit first | Lighthouse, Prysm, Geth, Reth |
 
+For old states, in [archive.rs](../bin/beacon/src/archive.rs) and
+[state_diff.rs](../bin/beacon/src/state_diff.rs) of `beacon` and the [index](../crates/store/src/index.rs)
+of `store`. The code is written anew; the choices were measured as
+[TESTS.md](TESTS.md#old-states) says.
+
+| Idea | Where it is known from |
+|---|---|
+| Whole states and diffs at numbers of slots that are powers of 2, in `--hierarchy-exponents` | Lighthouse, with seven layers by default and two here |
+| Validators compared one by one, balances and inactivity scores as differences, the rest as a delta of bytes | Lighthouse, with xdelta3 for the rest |
+| States in between made from the nearest kept one and the blocks after it | Lighthouse, and Teku, Prysm, Lodestar and Nimbus, which keep only whole states |
+| `--archive` | Lighthouse, where it also makes the states from before the first one |
+
 For builders, in [builder](../crates/builder/src), [builders.rs](../bin/beacon/src/builders.rs)
 and [the validator client](../bin/validator/src/proposing.rs):
 

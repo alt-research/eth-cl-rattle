@@ -163,8 +163,8 @@ tools/break_proofs.py ../eth-cl-rattle-broken
 
 The complete list was run on December 22, 2026 (UTC), on the sources of commit b7a47db, in four parts.
 The changes to `http`, `link`, `peers` and `beacon` were run again on the sources named above.
-The six for the saved keys and for the columns of older blocks were run on the sources of their
-commits, and all were refused.
+The eleven for the saved keys, for the columns of older blocks and for the archive of old states
+were run on the sources of their commits, and all were refused.
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -695,6 +695,87 @@ A node that sends a column with a wrong proof is blamed, and only that one. Noth
 while the blocks aren't final, and a node started again goes on. The planner's tests in
 [`tests_backfill.rs`](../crates/peers/src/tests_backfill.rs) ask only for columns, of blocks that
 are on the disk, from nodes that have them, and give new columns also to blocks that wait.
+
+## Old states
+
+With `--archive`, `beacon node` keeps a whole state for each 2^15 slots and how the state
+differs from it every 2^8 slots, and makes the states in between from those and the blocks
+after them, as [the store's README](../crates/store/README.md#the-files) says. The choice came
+from real states of two public networks, on a laptop with 8 cores (Apple M1 Pro), with Cargo's
+release build and the blocks' signatures not checked again:
+
+| | Sepolia, slot 11,833,824 | Hoodi, slot 4,627,200 |
+|---|---|---|
+| Validators | 2,089 | 1,737,025, of which 1,089,117 active |
+| Whole state, SSZ | 3,545,539 bytes | 248,089,224 bytes |
+| With Snappy | 3,079,197 bytes | 150,546,110 bytes |
+| Root of the whole state, without remembered roots | | 4.3 to 4.5 s |
+| Applying the 403 blocks of 13 epochs after it | | 28.7 to 32.7 s |
+| Diff after 31 slots, from that state | 6 KB | 0.67 MB |
+| After 13 epochs | 195 KB after 14 | 3.15 MB |
+| Diff from the state of the epoch before | 60 KB | 1.24 to 1.97 MB |
+| Diff to the state of slot 4,637,632, 326 epochs later | | 5.5 MB |
+| Making a diff, applying one | 11 to 15 ms, about 1 ms | 43 to 109 ms, 52 to 137 ms |
+
+Each state made from a diff was byte for byte the one that the blocks made. So a whole state
+every 8 epochs, where the blocks after it are applied again as Teku, Prysm, Lodestar and
+Nimbus do, takes as long to make a state as a diff every 8 epochs, but 150 MB each time on
+Hoodi instead of 0.7 to 5.5 MB. Over 1,024 epochs that is 128 whole states, 19.3 GB, against one
+whole state and 128 diffs. If the diffs grow no faster than measured up to 326 epochs, those
+come to about 1 GB. The blocks are kept besides, all of them.
+
+[`archive.rs`](../bin/beacon/src/tests/archive.rs) of `beacon` runs the archive's own code on
+such data too (`real_states_come_back`, ignored unless it is asked for): the blocks are
+written as a node writes them, each counts as final once it is applied, and the archive keeps
+its diffs on its thread meanwhile. Then it makes states, and each one's root is checked against
+its block. All were right. With a diff every 2^8 slots, the times until a state was there:
+
+| Hoodi, the state of slot | Begins at | Blocks applied | Time |
+|---|---|---|---|
+| 4,627,201 | The whole state of slot 4,627,200, read before | 1 | 0.42 to 0.44 s |
+| 4,627,328 | The same | 122 | 6.9 s |
+| 4,627,455 | The same | 239 | 12.6 s |
+| 4,627,456 | Its own diff, of 2,506,867 bytes | 0 | 4.6 s |
+| 4,627,457 | The same | 1 | 5.0 s |
+| 4,627,629 | The same | 163 | 13.7 s |
+
+A state from a diff has no remembered roots, so its root, which its block names, costs a whole
+hash of 4.6 s on Hoodi. With a diff every 2^5 slots, 13 diffs of 1.66 to 2.95 MB, each state
+after a diff took 4.6 to 6.3 s, and up to 31 slots after the whole state 0.42 to 1.4 s. On
+Sepolia, with a diff every 2^8 slots, the two diffs had 60 and 183 KB, and each state took 0.06
+to 0.97 s.
+
+On December 22, 2026, a node of ours with `--archive --hierarchy-exponents 5,8` started from
+the genesis of [`backfill.yaml`](../devnet/backfill.yaml), with the minimal preset, 384
+validators, Electra, Fulu at slot 48 and Gloas at slot 80, when that network was at slot
+1,120. It fetched the blocks from Teku and Prysm, and kept a diff every 4 epochs and the whole
+states that it saved at slots 0, 264, 518, 768 and 1,024: 36 diffs of 3.9 to 12.3 KB, and
+5 states of 64 to 70 KB. [`tools/compare_states.py`](../tools/compare_states.py) then asked
+it, Prysm and Teku for every state from slot 0 to 800. All 801 were the same byte for byte in
+all three, also at the 189 slots without a block, and each root was the one that Teku gave.
+Prysm gave no root for a slot without a block, nor for slot 261, where it has blocks of two
+forks, and at six slots without a block one that isn't the root of the state that it serves.
+Ours took 0.016 to 1.57 s, 0.059 s in the median, while it followed the chain. Then it was
+killed with `kill -9` at slot 1,290 and started again with the version of this commit, and it
+still had all 36 diffs, the 5 states and the blocks. Asked again for every final state, from
+slot 0 to 1,240, it gave all 1,241 the same byte for byte as Prysm and Teku, with the root that
+Teku gave, in 0.011 to 0.21 s, 0.052 s in the median. Prysm's root differed at slot 1,127 too,
+again a slot without a block.
+
+The unit tests make a chain of real blocks with votes that becomes final, with a diff every four
+slots. Every final state comes back byte for byte. A damaged diff, and then a missing one, leads
+to the whole state before it instead, with the same states. A block of another fork in the
+database is left out, and without that, the same test fails. An old state over the Beacon API
+waits for the archive, and comes as SSZ, and so does its root, then at once. A node that starts
+again applies its blocks again and prunes, and keeps all of the archive, and all states come
+back. Started once more without `--archive`, it removes the diffs. If a start tells the database of
+the archive only after that pruning, none of the diffs are left, and the test fails. In
+[`state_diff.rs`](../bin/beacon/src/tests/state_diff.rs), a diff leads back to its state for
+changes of every kind, also in both directions and for no change. Each of its bits flipped gives
+no state, the same one, or one with another root: 2,243, 130 and 1,283 of 3,656. In `store`, a
+crash at each step of writing diffs leaves each one whole or not there, every flipped bit of one
+is noticed, an archive keeps the oldest state of each window, all blocks and its diffs, and a
+start without `--archive` removes the diffs.
 
 ## Light clients
 

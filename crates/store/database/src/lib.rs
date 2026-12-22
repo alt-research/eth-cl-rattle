@@ -5,7 +5,7 @@ mod database;
 mod folder;
 
 pub use database::{Database, Restart};
-pub use folder::Folder;
+pub use folder::{Files, Folder};
 
 /// Rust's library has this as a method of `File`, and Rattle's doesn't. So
 /// `never_panics.rt` has another one.

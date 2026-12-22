@@ -321,6 +321,18 @@ FAULTS = [
         ("fill.ready.split_off(taken.min(fill.ready.len()))", "fill.ready.split_off(taken.saturating_add(1))")]),
     ("beacon", "backfill.rs", "an overflow", [
         ("fill.saved_at.saturating_add(FILL_PAUSE)", "fill.saved_at + FILL_PAUSE")]),
+    ("store", "index.rs", "a division by zero", [
+        ("let Some(own) = state.slot.checked_div(window) else {",
+         "let Some(own) = Some(state.slot / window) else {")]),
+    ("beacon", "state_diff.rs", "a slice past the end", [
+        ("new.extend_from_slice(old.get(place..place.checked_add(count)?)?);",
+         "new.extend_from_slice(&old[place..place.checked_add(count)?]);")]),
+    ("beacon", "state_diff.rs", "an overflow", [("old.wrapping_add(change)", "old + change")]),
+    ("beacon", "archive.rs", "a division by zero", [
+        ("let window = place.slot.checked_div(self.layers.diffs).unwrap_or(0);",
+         "let window = place.slot / self.layers.diffs;")]),
+    ("beacon", "archive.rs", "an index past the end", [
+        ("if let Some(name) = blocks.get(*place)", "if let Some(name) = Some(&blocks[*place])")]),
     ("peers", "search.rs", "an overflow", [("self.pause.saturating_mul(2)", "(self.pause * 2)")]),
     ("peers", "book.rs", "an overflow", [
         ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),

@@ -17,6 +17,8 @@ const MOST_SECONDS: u64 = 30;
 const MOST_READS: usize = 64;
 /// How long a client may take to close, too, once all is said.
 const LAST_SECONDS: u64 = 2;
+/// How long a client may wait for an answer that is being made, such as an old state.
+const WAIT_SECONDS: u64 = 600;
 /// Clients that get events get at least a comment after so many seconds.
 const COMMENT_SECONDS: u64 = 15;
 /// The longest request for the metrics.
@@ -255,6 +257,13 @@ impl Talk {
             Talk::Metrics(..) => false,
         }
     }
+
+    fn is_waiting(&self) -> bool {
+        match self {
+            Talk::Api(connection) => connection.is_waiting(),
+            Talk::Metrics(..) => false,
+        }
+    }
 }
 
 impl Client {
@@ -406,6 +415,8 @@ impl Client {
         let silence = now.saturating_sub(self.written);
         if self.is_shut {
             self.is_gone |= silence > LAST_SECONDS;
+        } else if self.talk.is_waiting() {
+            self.is_gone |= silence > WAIT_SECONDS;
         } else if self.talk.has_events() && self.talk.to_send().is_empty() {
             if silence >= COMMENT_SECONDS
                 && let Talk::Api(connection) = &mut self.talk
