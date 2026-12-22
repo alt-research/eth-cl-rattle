@@ -17,6 +17,10 @@ pub const SOME_TIME: u64 = 10_000;
 pub const LATER: u64 = 60_000;
 const TICK: u64 = 100;
 
+/// How many milliseconds there are at least between the starts of two lookups. In a small
+/// network one is over after a few, and a search would keep a core busy.
+const APART: u64 = 250;
+
 /// How many packets are taken in before others have their turn.
 const READS: usize = 64;
 
@@ -201,10 +205,9 @@ impl Finder {
             self.last_lookup = now;
             self.discovery.random_lookup(now);
         }
-        for _ in 0..searches {
-            if self.discovery.lookup_count() >= searches {
-                break;
-            }
+        if self.discovery.lookup_count() < searches
+            && now.saturating_sub(self.last_lookup) >= APART
+        {
             self.last_lookup = now;
             self.discovery.random_lookup(now);
         }
