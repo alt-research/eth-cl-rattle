@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 17b057a0600e6fd6262153bd89d95cae53f0f317bc2323b2b33230bacaec788b
+# 19eb1a2108071af58306d46a85386c14c742f5b71b52ca1b99a7e12d51495a8d
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
 # 857f58fef4e69da04152b2b927ecc8ef985d3e59f5ccc0859bce38dcaaa864d6
-# da00cee448e7adad5749d13a6b3135e3572efd5213461312ded929d5fd7636c8
+# b87e35221cbc9b4cba5ae32d50c9fdbd44e38c7475d445fb71fd81c1dc562d0b
 # b24fd4217c04efde732d98f5a19858aed2fcf5d7a57d31105669ee03d8833157
 ```
 
@@ -161,7 +161,8 @@ tools/break_proofs.py ../eth-cl-rattle-broken
 # 246 changes: 237 refused, 9 accepted, 0 not as expected
 ```
 
-The complete list was run on December 22, 2026 (UTC), on the sources named above, in four parts.
+The complete list was run on December 22, 2026 (UTC), on the sources of commit b7a47db, in four parts.
+The changes to `http`, `link`, `peers` and `beacon` were run again on the sources named above.
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -1097,7 +1098,7 @@ says how to start the first two.
 - **Transactions:** 27,349 and 3,291 blobs in the first network, and 20,320 and 2,154 in the second.
 - **The public devnet:** in 204 comparisons over 44 minutes, the heads were the same in 177. In 22, ours was
   one slot older, and in 5 two slots. eth-rattle's answers left no payload unchecked.
-- **Builds:** the second network ran the programs with proofs that are named above. The first ran a
+- **Builds:** the second network ran the programs with proofs of commit 0e556d1. The first ran a
   Cargo build of nearly the same code, and the third one with
   [`heze-beta6.patch`](../devnet/heze-beta6.patch). Neither of those two has proofs.
 
@@ -1125,8 +1126,8 @@ found two faults of quic-rattle:
   of its slot. In the third, the worst was 6 seconds.
 - **Transport:** at the end of the fourth run, each of our nodes had nine connections, and 34 of these 36
   were over QUIC, with all six other clients among them. Lighthouse had dialed two of our nodes over TCP.
-- **Builds:** these were Cargo builds, which have no proofs. The fourth run had the sources that are
-  named above.
+- **Builds:** these were Cargo builds, which have no proofs. The fourth run had the sources of
+  commit b7a47db.
 
 ## Over QUIC
 
