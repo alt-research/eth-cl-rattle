@@ -22,6 +22,7 @@ fn contact(seed: u8) -> Contact {
         port: 9000,
         votes: 1 << seed,
         sync: 0,
+        columns: 1 << seed,
     }
 }
 
@@ -140,6 +141,7 @@ fn banned_nodes_are_not_forgotten() {
             port: 1,
             votes: 0,
             sync: 0,
+            columns: 0,
         };
         book.meet(contact, 0);
     }
@@ -744,4 +746,63 @@ fn a_fork_from_before_the_final_block() {
         assert!(pool.next(&s, 1, 100, 96, &known).is_empty());
     }
     assert!(pool.is_empty() && pool.is_bad(&root(110, 5)));
+}
+
+#[test]
+fn nodes_of_a_subnet_that_can_be_dialed() {
+    let mut book = Book::new();
+    for seed in 1..=4 {
+        book.meet(contact(seed), 0);
+    }
+    let in_subnet = |bit: u64| move |contact: &Contact| contact.votes & 1 << bit != 0;
+    assert_eq!(book.free(0, 10, &|_| true), 4);
+    assert_eq!(book.free(0, 2, &|_| true), 2);
+    assert_eq!(book.free(0, 10, &in_subnet(3)), 1);
+    assert_eq!(book.free(0, 10, &in_subnet(9)), 0);
+    // One that is here, or was just dialed, can't be dialed.
+    assert!(book.arrive(&name(1), 0));
+    assert!(book.to_dial(0, 1, &in_subnet(2)) == [contact(2)]);
+    assert_eq!(book.free(0, 10, &|_| true), 2);
+}
+
+#[test]
+fn searches_for_subnets_wait_longer_each_time() {
+    let second = 1000;
+    let mut search = Search::new();
+    let none = (0, 0, 0);
+    let one = (1, 0, 0);
+    let two = (1, 0, 1 << 100);
+    assert_eq!(search.lookups(0, none), 0);
+    // A search goes on for 30 seconds, and the next comes 30 seconds after.
+    assert_eq!(search.lookups(0, one), LOOKUPS);
+    assert!(search.is_on(29 * second));
+    assert_eq!(search.lookups(29 * second, one), LOOKUPS);
+    assert_eq!(search.lookups(30 * second, one), 0);
+    assert!(!search.is_on(30 * second));
+    assert_eq!(search.lookups(60 * second, one), LOOKUPS);
+    // Then the pause doubles, to 60 seconds.
+    assert_eq!(search.lookups(90 * second, one), 0);
+    assert_eq!(search.lookups(149 * second, one), 0);
+    assert_eq!(search.lookups(150 * second, one), LOOKUPS);
+    // A subnet that lacks nodes for the first time is searched for at once.
+    assert_eq!(search.lookups(180 * second, one), 0);
+    assert_eq!(search.lookups(181 * second, two), LOOKUPS);
+    // Fewer missing subnets aren't new.
+    assert_eq!(search.lookups(211 * second, one), 0);
+    // Once nothing is missing, all starts anew.
+    assert_eq!(search.lookups(212 * second, none), 0);
+    assert_eq!(search.lookups(213 * second, one), LOOKUPS);
+    assert_eq!(search.lookups(243 * second, one), 0);
+    assert_eq!(search.lookups(273 * second, one), LOOKUPS);
+    // Then the pauses double, but never grow beyond eight minutes.
+    let mut starts = Vec::new();
+    for now in (274..10_000).map(|seconds| seconds * second) {
+        let was_on = search.is_on(now);
+        if search.lookups(now, one) > 0 && !was_on {
+            starts.push(now / second);
+        }
+    }
+    let gaps: Vec<u64> = starts.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(gaps[..4], [150, 270, 510, 510]);
+    assert!(gaps.iter().all(|gap| *gap <= 510));
 }
