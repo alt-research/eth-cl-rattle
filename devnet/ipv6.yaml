@@ -1,0 +1,59 @@
+# Lighthouse, Lodestar and two of our nodes, which listen over IPv4 and IPv6 and have both in
+# their records. Kurtosis's networks have only IPv4, so devnet/ipv6.sh gives each consensus
+# node an address of IPv6 on another network as soon as the package makes it, the ones
+# below, and starts a third node of ours that has IPv6 alone. See docs/NETWORKS.md.
+
+participants:
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lighthouse
+    cl_image: sigp/lighthouse:v8.4.0-rc.2
+    supernode: true
+    cl_extra_params:
+      - "--listen-address=::"
+      - --enr-address=fd42:6::11
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lodestar
+    cl_image: chainsafe/lodestar:v2.0.0
+    cl_extra_params:
+      - --listenAddress=0.0.0.0
+      - "--listenAddress6=::"
+      - --enr.ip6=fd42:6::12
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:v6
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:v6
+    supernode: true
+    cl_extra_params:
+      - --discovery.advertise-ip=fd42:6::31
+      - --disable-upnp
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:v6
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:v6
+    cl_extra_params:
+      - --discovery.advertise-ip=fd42:6::32
+      - --disable-upnp
+
+network_params:
+  preset: mainnet
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 0
+  genesis_delay: 120
+
+additional_services:
+  - spamoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 10
+    - scenario: blob-combined
+      config:
+        throughput: 1

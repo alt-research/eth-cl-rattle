@@ -233,6 +233,65 @@ With another address it still works, but nodes that it hasn't called don't find 
 `tools/check_follow.py` compares its heads as well. [TESTS.md](TESTS.md#as-a-node-of-a-network)
 has the results.
 
+### Addresses and peers
+
+**IPv4 and IPv6.** The node listens on one socket each for discovery, TCP and QUIC, bound to
+`::`, which takes both families, as Nimbus does by default and Teku does with `::`. Where that
+fails, or the system makes such sockets take IPv6 alone (`net.ipv6.bindv6only`), it listens over
+IPv4. `--listen-address` names one address instead: `0.0.0.0` is IPv4 alone, and an address of
+IPv6 is IPv6 alone. The record has `ip`, `tcp`, `udp` and `quic` for IPv4 and `ip6`, `tcp6`, `udp6`
+and `quic6` for IPv6, with the same ports. `--discovery.advertise-ip` takes one address of each
+family, as in `IP4,IP6`, also on a private network. Without one of IPv6, the node takes this
+machine's own public address of IPv6, if it has a route to the internet over IPv6, and looks for
+it again every ten minutes. A node whose record has both families is dialed over IPv4, and over
+IPv6 if that fails; a node that reaches nobody over IPv4 tries IPv6 first. Addresses of IPv4 in
+IPv6 (`::ffff:a.b.c.d`) count as IPv4, and are never put into a record or sent to, since they
+could pass the checks for private addresses.
+
+discv5 learns the node's address from what others see. discv5-rattle counts the votes of both
+families together, as nim-eth does, where sigp's and ChainSafe's discv5 count them apart. So with
+few voters of one family, the node may not learn its address of that family. With
+`--discovery.advertise-ip` it doesn't need to.
+
+**Behind a home router.** At the start, unless `--disable-upnp`, the node asks its router to pass
+three ports on to it over IPv4: the TCP port, the UDP port of discovery and that of QUIC. It asks
+over UPnP first, as Lighthouse does, and then over NAT-PMP (RFC 6886), as Nimbus and Prysm do. The
+router is the default gateway in `/proc/net/route`. The UPnP services are WANIPConnection 2 and 1
+and WANPPPConnection 1 of an InternetGatewayDevice. Leases last an hour and are renewed at half
+their time. A router that takes only leases for good (error 725) gets one, which is renewed every
+half hour. The mappings are taken away when the node stops on SIGINT or SIGTERM. The router's
+address outside and its ports go into the record, unless `--discovery.advertise-ip` gives an
+address of IPv4. A node whose own address is public doesn't ask.
+
+The router isn't trusted. Only the gateway's answers count, its description has to be at the
+address that answered, and the control URL there too. Answers are limited in size, 2 KiB for a
+search, 64 KiB for the description and 16 KiB for an action, and in time: three seconds for each,
+however slowly the bytes come. No other consensus client speaks PCP (RFC 6887), and neither does
+this one. Many routers speak only UPnP, and others NAT-PMP as well. Never let a test search on a
+real network: [`tools/fake_router.py`](../tools/fake_router.py) is a router for a
+network of containers without a way out, and [TESTS.md](TESTS.md#behind-a-home-router) says how it
+was used.
+
+**The receive buffer.** QUIC's UDP socket asks Linux to keep 7 MiB of datagrams that wait to be
+read, as quic-go does, where the default of 208 KiB holds about 90 datagrams. Linux gives at most
+twice `net.core.rmem_max`, and the node says so at the start if that is less than 7 MiB:
+
+```sh
+sudo sysctl -w net.core.rmem_max=7340032
+```
+
+Builds of Cargo don't ask, since Rust's library has no way to. Discovery's socket keeps the default.
+
+**Too many peers.** The node wants 64 peers, or `--discovery.target-peers`, and dials more while a
+subnet that it needs has fewer than three. Every 30 seconds, once it follows the chain, it says
+goodbye to those beyond the target, with the reason "too many peers", and doesn't dial them for
+five minutes. It keeps at least three peers in each subnet that it needs: those of the columns
+that it keeps, of its validators' duties, its two long-lived subnets of votes, and the sync
+committee's. First go those with a bad score, then those in none of these subnets, and then those
+whose subnets have the most others, the newest first, as in Lighthouse and Lodestar. A fifth of
+the target stay of those that it dialed itself, and a peer stays for its first minute, until its
+subnets are known.
+
 ### Older blocks
 
 A node that starts from a final state fetches the blocks before it from other nodes, with
@@ -676,6 +735,26 @@ kurtosis run --enclave quicnet --args-file ../eth-cl-rattle/devnet/quic.yaml PAC
 
 `PACKAGE` is the copy of the package that eth-rattle's `tools/devnet/package.py` made.
 [TESTS.md](TESTS.md#over-quic) has the results, also with TCP or QUIC blocked.
+
+### Over IPv6
+
+Kurtosis's networks have only IPv4. [`devnet/ipv6.yaml`](../devnet/ipv6.yaml) has Lighthouse,
+Lodestar and two of our nodes with eth-rattle, all of which listen over both families and put an
+address of IPv6 into their records. [`devnet/ipv6.sh`](../devnet/ipv6.sh) makes a network of IPv6
+alone, without a way out, and puts each of them on it as soon as the package makes it. Once the
+chain has started, it starts a third node of ours that is only on that network, so it has no IPv4
+at all, and it shows over which family each node has its peers:
+
+```sh
+devnet/ipv6.sh attach net6 &      # before the package starts the nodes
+kurtosis run --enclave net6 --args-file devnet/ipv6.yaml PACKAGE
+devnet/ipv6.sh alone net6 eth-cl-rattle:v6
+devnet/ipv6.sh peers net6
+```
+
+`PACKAGE` is the copy of the package with eth-rattle, as [over QUIC](#over-quic), and
+`eth-cl-rattle:v6` the image of this node as above. [TESTS.md](TESTS.md#over-ipv6) has the
+results.
 
 ### What the node can't do
 

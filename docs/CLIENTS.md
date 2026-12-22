@@ -87,6 +87,16 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Moving to the new topics before a fork, and leaving the old ones two epochs after | All clients |
 | Two subnets of votes that the node's name decides, and others every 256 epochs | The consensus specs, Prysm, Lodestar. Lighthouse always keeps the same two |
 | At least three nodes in each subnet that is needed, and room for a few more if some lack them | Lighthouse, Prysm |
+| Beyond the target, every 30 seconds, goodbyes first to nodes with a bad score, then to those in no needed subnet, then from the most crowded subnets, but not to the last ones of a subnet, and no dialing them again for five minutes | Lighthouse and Lodestar for the order and the time; Prysm and Lodestar for the five minutes |
+| A fifth of the target kept of the nodes that this one dialed | Lighthouse, which keeps 30 %, and Lodestar, 10 % |
+| One socket for both families on `::`, and IPv4 alone where that can't be | Nimbus, and Teku with `::` |
+| `ip6`, `tcp6`, `udp6` and `quic6` in the record, with the same ports as IPv4 | EIP-778; Lighthouse and Lodestar for the same ports |
+| The address of IPv6 from the user, or this machine's public one, but not a private one | Lighthouse and Lodestar, which turn IPv6 on only with a global address |
+| Asking the router to map the ports over UPnP, and over NAT-PMP if that fails, and `--disable-upnp` | Lighthouse and Grandine for UPnP and the option; Nimbus and Prysm for NAT-PMP |
+| Leases of an hour that are renewed at half their time, a lease for good where the router wants one, and the mappings taken away at the end | RFC 6886 and Lighthouse; Prysm and Nimbus for the lease for good |
+| Answers only from the gateway, the description only at the address that answered, and limits on sizes | igd-next |
+| Not asking the router if the node's own address is public | Nimbus |
+| A receive buffer of 7 MiB for QUIC, and a warning if Linux gives less | quic-go, and ethlambda for the advice on `net.core.rmem_max` |
 | All subnets of votes together with the weight 1 for the scores of nodes, and those of the sync committee with 0.4 | Lighthouse, Teku and Prysm, and Prysm for the second |
 | Sending its own messages to all nodes in a topic, not just to some | Nimbus, Lodestar, and Teku for small ones |
 | A code of its own for blocks from before what a node has | The consensus specs, Teku |
