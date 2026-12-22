@@ -985,6 +985,49 @@ rustls. Rattle accepts the proofs of its 17 crates. In this repository, on Decem
   OpenSSL made, curl 8.14.1 (LibreSSL 3.3.6) and OpenSSL 4.1.1 `s_client` both got the state of 1,131,125 bytes.
   With an Ed25519 certificate, OpenSSL did too, and curl refused the handshake, since LibreSSL
   doesn't offer Ed25519.
+- **A private network** of [`devnet/signer.yaml`](../devnet/signer.yaml), Gloas from epoch 2,
+  all over HTTPS. The third node's keys were in Web3Signer 26.9.0 with TLS, which took only the
+  client certificate in its `--tls-known-clients-file`. The node's API was behind a TLS proxy in
+  Python. `validator` had all 32 keys in that signer, with `--beacon-nodes https://...`,
+  `--beacon-nodes-tls-certs` and the signer's options for its CA, certificate and key. Over
+  epochs 2 to 27, as Teku's API counted:
+
+  | Validators | Source | Target | Head | Sync | Blocks | Payloads | Payload votes |
+  |---|---|---|---|---|---|---|---|
+  | Lighthouse | 100.00 % | 100.00 % | 100.00 % | 88.27 % | 62 of 62 | 62 of 62 | 620 of 620 |
+  | Teku | 100.00 % | 100.00 % | 100.00 % | 100.00 % | 75 of 75 | 74 of 74 | 639 of 639 |
+  | Ours | 100.00 % | 100.00 % | 100.00 % | 100.00 % | 71 of 71 | 71 of 71 | 623 of 623 |
+
+  That run found that the stream of events went over plain TCP, and the proxy refused it; the
+  duties went by the clock. That was fixed, and the tests above check it.
+- **Refusals in that network**, each with what our program said:
+
+  | Case | Error |
+  |---|---|
+  | The node's certificate from another CA, or only the system's roots | `TLS: the certificate: UnknownIssuer` |
+  | A certificate for `wrong.example` | `TLS: the certificate: WrongName` |
+  | A certificate valid only in January 2024 | `TLS: the certificate: Expired` |
+  | The proxy cuts after 300 bytes | `TLS: the server ended the connection without close_notify` |
+  | It cuts at 20,000 bytes of the state of 28 KB, for `beacon follow` | the same, then `Trying again`; nothing was taken |
+  | A roots file that isn't there | the file's name and `No such file or directory`, at the start |
+  | No client certificate for Web3Signer | `TLS: the server sent alert 116`: nothing signed |
+  | A client certificate that Web3Signer doesn't know | alert 46: nothing signed |
+  | An RSA key of our own | `Unsupported, and only P-256 and Ed25519 keys work`, at the start |
+  | TLS 1.2 to our Beacon API (`openssl s_client -tls1_2`) | alert 70, protocol_version |
+
+- **`beacon follow` over HTTPS** in that network, through the proxy, from slot 0: all of its 486
+  heads were in the chains of Lighthouse and Teku, and its 28 final checkpoints the same as
+  theirs.
+- **Hoodi**, from `https://checkpoint-sync.hoodi.ethpandaops.io` with the system's roots: `beacon
+  node` got the final state, 248.5 MB with what TLS adds, Gloas with 1,737,090 validators, started at
+  slot 4,643,776, and reached the network's head. That was with AES-128-GCM, at 1.3 MB/s, on a
+  machine with a load of over 100.
+- **Speed.** tls-rattle seals and opens about 5 MB/s with AES-GCM and 400 MB/s with
+  ChaCha20-Poly1305 (on an Apple M1 Pro, in memory). So both programs offer and prefer
+  ChaCha20-Poly1305. A file of 64 MiB from OpenSSL took 0.24 s with it and 12.68 s with
+  AES-128-GCM; curl took 0.22 s. Hoodi's final state from the same provider took 35.6 s, and
+  39.2 s with curl. From our Beacon API with TLS, curl and `s_client` got a state of 27.8 MB in
+  0.27 s and 0.29 s.
 - **Public servers**, with macOS's roots in `/etc/ssl/cert.pem`: tls-rattle's example client got
   `200 OK` from the checkpoint providers of attestant.io and beaconcha.in for mainnet and of
   ethPandaOps for Hoodi, and from two other sites.
