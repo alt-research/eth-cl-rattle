@@ -512,7 +512,8 @@ fn from_gloas_on() {
 fn blobs_come_from_their_columns() {
     for fork in [Fork::Fulu, Fork::Gloas] {
         let s = spec(fork);
-        with_genesis(fork.name(), &s, &genesis(&s, 5), |node| {
+        let name = format!("blobs-{}", fork.name());
+        with_genesis(&name, &s, &genesis(&s, 5), |node| {
             let mut signed = SignedBeaconBlock::zero(&s);
             signed.message.slot = 3;
             let commitments = Seq::new(vec![[7; 48], [8; 48]]);
