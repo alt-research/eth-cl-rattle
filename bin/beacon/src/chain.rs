@@ -9,11 +9,13 @@ use crate::api::{Api, Told};
 use crate::backfill::Backfiller;
 use crate::clock::{milliseconds, pause, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
+use crate::fetcher::{Fetching, Find, Wish};
 use crate::files::parse_block;
 use crate::join::{keep_beginning, save_groups};
 use crate::network::{Event, Order};
 use crate::news::News;
 use crate::node::{NO_ROOT, Node, log};
+use crate::proving::which_are_proved;
 use crate::queue::Queue;
 use crate::serve::Library;
 use crate::server::Server;
@@ -29,8 +31,9 @@ use peers::{Blame, Fault, Flaw, Pool, Ready, ReadyPayload};
 use reqresp::{Answer, StatusV2};
 use sidecars::{
     Custody, are_columns_proved, is_blob_included, is_blob_proved, is_column_included,
-    is_column_whole, which_columns_are_proved,
+    is_column_whole,
 };
+use std::sync::Arc;
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::{DataColumnSidecar, SignedProposerPreferences};
 use types::{
@@ -46,9 +49,12 @@ const REST: u64 = 5;
 /// payload that comes meanwhile waits for so long.
 const TURN: u64 = 20;
 
-/// How many columns are proved together at most. More would hardly take less time for each,
-/// and all else waits meanwhile.
+/// How many columns one thread proves together at most. More would hardly take less time for
+/// each, and all else waits meanwhile.
 const MOST_AT_ONCE: usize = 32;
+
+/// With more threads, all 128 of a block can be proved together.
+const MOST_COLUMNS: usize = 128;
 
 /// How many signatures of votes are checked together at most, or two more. If the validators
 /// signed the same, each of them takes about a tenth of the time that it takes alone.
@@ -124,7 +130,9 @@ pub struct Chain<'a> {
     pool: Pool,
     seen: Seen,
     desk: Desk,
-    setup: Setup,
+    setup: Arc<Setup>,
+    /// Gets blobs from the execution client, if there is one.
+    fetching: Option<Fetching>,
     /// The columns that this node keeps.
     columns: Vec<u64>,
     /// The slot from which on it has all blocks and their columns.
@@ -179,7 +187,7 @@ impl<'a> Chain<'a> {
     pub fn new(
         mut node: Node<'a>,
         front: Option<Front>,
-        setup: Setup,
+        setup: Arc<Setup>,
         columns: Vec<u64>,
         custody_from: u64,
         events: Queue<Event>,
@@ -202,6 +210,7 @@ impl<'a> Chain<'a> {
             seen: Seen::new(),
             desk,
             setup,
+            fetching: None,
             columns,
             earliest,
             events,
@@ -221,6 +230,10 @@ impl<'a> Chain<'a> {
 
     pub fn set_builders(&mut self, builders: Option<crate::builders::Builders>) {
         self.desk.builders = builders;
+    }
+
+    pub fn set_fetching(&mut self, fetching: Option<Fetching>) {
+        self.fetching = fetching;
     }
 
     /// Goes on until something is wrong with this node, or the network has failed.
@@ -286,6 +299,10 @@ impl<'a> Chain<'a> {
             identity: &front.identity,
             peers: &front.peers,
             subnet_peers: &self.subnet_peers,
+            blobs: self
+                .fetching
+                .as_ref()
+                .map(|fetching| (fetching.asked, fetching.found)),
             is_syncing,
         };
         front
@@ -411,6 +428,7 @@ impl<'a> Chain<'a> {
     /// Takes in news, for a while at most.
     fn hear(&mut self) -> Result<(), String> {
         let is_alone = self.events.is_alone();
+        self.use_blobs();
         self.news.add(self.events.take());
         if self.news.is_empty() {
             if is_alone {
@@ -426,7 +444,11 @@ impl<'a> Chain<'a> {
                 break;
             }
         }
-        let columns = self.news.next_columns(MOST_AT_ONCE);
+        // They save the proofs of the columns that wait.
+        self.use_blobs();
+        let threads = self.node.settings.threads;
+        let most = MOST_AT_ONCE.saturating_mul(threads).min(MOST_COLUMNS);
+        let columns = self.news.next_columns(most.max(MOST_AT_ONCE));
         self.judge_columns(columns);
         // Some votes and one of the others have their turn, however much else there is.
         loop {
@@ -725,7 +747,8 @@ impl<'a> Chain<'a> {
             messages,
             sidecars,
         } = block;
-        let proved = which_columns_are_proved(&self.setup, &sidecars, &commitments);
+        let threads = self.node.settings.threads;
+        let proved = which_are_proved(&self.setup, &sidecars, &commitments, threads);
         for ((message, sidecar), is_proved) in messages.into_iter().zip(&sidecars).zip(proved) {
             let result = match message.refusal {
                 Some(refusal) => Err(refusal),
@@ -839,7 +862,8 @@ impl<'a> Chain<'a> {
                 sidecars.push(sidecar);
             }
         }
-        let proved = which_columns_are_proved(&self.setup, &sidecars, &commitments);
+        let threads = self.node.settings.threads;
+        let proved = which_are_proved(&self.setup, &sidecars, &commitments, threads);
         for (sidecar, is_proved) in sidecars.iter().zip(proved) {
             if is_proved && self.pool.needs_column(root, sidecar.index) {
                 self.pool
@@ -983,6 +1007,7 @@ impl<'a> Chain<'a> {
         }
         let needs = self.needs(s, &signed);
         let is_blobs = !needs.is_empty() && !s.has(Fork::Fulu);
+        let wish = self.wish(s, place, &signed);
         let block = Block { place, signed, ssz };
         self.pool
             .take_block(number, from, block, needs, milliseconds());
@@ -990,6 +1015,85 @@ impl<'a> Chain<'a> {
             self.pool.needs_blobs(&place.root);
         }
         self.expect(&place.root);
+        self.make_wish(wish);
+    }
+
+    /// What to ask the execution client for if a block is new and has blobs.
+    fn wish(&self, s: &Spec, place: Place, signed: &SignedBeaconBlock) -> Option<Wish> {
+        if self.fetching.is_none() || !s.has(Fork::Fulu) || !self.is_about_now(place.slot) {
+            return None;
+        }
+        let body = &signed.message.body;
+        let (commitments, signed) = if s.has(Fork::Gloas) {
+            let bid = &body.signed_execution_payload_bid.message;
+            (bid.blob_kzg_commitments.to_vec(), None)
+        } else {
+            (body.blob_kzg_commitments.to_vec(), Some(signed.clone()))
+        };
+        (!commitments.is_empty()).then(|| Wish {
+            s: s.clone(),
+            place,
+            signed,
+            commitments,
+            columns: Vec::new(),
+        })
+    }
+
+    /// Has the execution client asked for the columns of a block that aren't here yet.
+    fn make_wish(&mut self, wish: Option<Wish>) {
+        let (Some(mut wish), Some(fetching)) = (wish, &self.fetching) else {
+            return;
+        };
+        for column in &self.columns {
+            if self.pool.needs_column(&wish.place.root, *column) {
+                wish.columns.push(*column);
+            }
+        }
+        if !wish.columns.is_empty() {
+            fetching.wishes.put(wish);
+        }
+    }
+
+    /// Uses the columns that were made of the execution client's blobs, as if they had come by
+    /// gossip: they count as seen, and go on to other nodes. The specs want that.
+    fn use_blobs(&mut self) {
+        let Some(fetching) = &mut self.fetching else {
+            return;
+        };
+        let finds = fetching.finds.take();
+        for find in finds {
+            if let Some(fetching) = &mut self.fetching {
+                fetching.asked = fetching.asked.saturating_add(1);
+                fetching.found = fetching.found.saturating_add(u64::from(find.is_some()));
+            }
+            let Some(Find { place, sidecars }) = find else {
+                continue;
+            };
+            let s = self.node.spec_at(place.slot);
+            let epoch = self.node.store.epoch_of(place.slot);
+            for sidecar in &sidecars {
+                let subnets = s.data_column_sidecar_subnet_count;
+                let subnet = sidecar.index.checked_rem(subnets).unwrap_or(0);
+                let mut gate = self.gate();
+                let is_new = gate.column_before_proof(sidecar, subnet).is_ok()
+                    && gate.column_after_proof(sidecar, true).is_ok();
+                let is_needed = self.pool.needs_column(&place.root, sidecar.index);
+                if !is_new && !is_needed {
+                    continue;
+                }
+                let ssz = encode(&s, sidecar);
+                if is_new {
+                    self.orders.put(Order::Publish {
+                        topic: Topic::Column(subnet),
+                        epoch,
+                        data: ssz.clone(),
+                    });
+                }
+                if is_needed {
+                    self.pool.take_column(&place.root, sidecar.index, ssz);
+                }
+            }
+        }
     }
 
     /// Whether other nodes needn't have a slot's columns any more.

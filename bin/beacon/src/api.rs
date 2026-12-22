@@ -40,6 +40,8 @@ pub struct Api<'n, 'a> {
     pub peers: &'n [Peer],
     /// How many of them are in each subnet.
     pub subnet_peers: &'n [(Topic, usize)],
+    /// How often the execution client was asked for blobs, and how often it had them.
+    pub blobs: Option<(u64, u64)>,
     pub is_syncing: bool,
 }
 
@@ -234,6 +236,13 @@ impl Api<'_, '_> {
                 _ => continue,
             };
             text += &format!("{name}{{subnet=\"{subnet}\"}} {count}\n");
+        }
+        // As the other clients name them.
+        if let Some((asked, found)) = self.blobs {
+            for (what, count) in [("requests", asked), ("responses", found)] {
+                let name = format!("beacon_engine_getBlobsV2_{what}_total");
+                text += &format!("# TYPE {name} counter\n{name} {count}\n");
+            }
         }
         text
     }

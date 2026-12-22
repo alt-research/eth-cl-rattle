@@ -170,6 +170,7 @@ impl Rest {
             identity: &self.identity,
             peers: &[],
             subnet_peers: &[],
+            blobs: None,
             is_syncing: false,
         }
     }

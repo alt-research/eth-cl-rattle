@@ -31,6 +31,8 @@ pub struct Client {
     pub heads: Arc<AtomicUsize>,
     /// The last call that told it a head.
     last: Arc<Mutex<String>>,
+    /// The answer to a call for blobs, if it has that method.
+    pub blobs: Arc<Mutex<Option<String>>>,
 }
 
 impl Client {
@@ -43,11 +45,13 @@ impl Client {
         let mood = Arc::new(Mutex::new(Mood::Well));
         let heads = Arc::new(AtomicUsize::new(0));
         let last = Arc::new(Mutex::new(String::new()));
+        let blobs = Arc::new(Mutex::new(None));
+        let pool: Arc<Mutex<Option<String>>> = Arc::clone(&blobs);
         let (shared, counter, told) = (Arc::clone(&mood), Arc::clone(&heads), Arc::clone(&last));
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let (mood, heads) = (Arc::clone(&shared), Arc::clone(&counter));
-                let last = Arc::clone(&told);
+                let (last, pool) = (Arc::clone(&told), Arc::clone(&pool));
                 std::thread::spawn(move || {
                     let mut stream = stream.unwrap();
                     let mut buffer = vec![0; 1 << 16];
@@ -62,12 +66,18 @@ impl Client {
                         let asked = String::from_utf8_lossy(&buffer[..count]).into_owned();
                         let status = "{\"status\":\"VALID\",\"latestValidHash\":null,\"validationError\":null}";
                         let result = if asked.contains("exchangeCapabilities") {
-                            "\"result\":[\"engine_newPayloadV4\"]".to_string()
+                            let more = match *pool.lock().unwrap() {
+                                Some(_) => ",\"engine_getBlobsV2\"",
+                                None => "",
+                            };
+                            format!("\"result\":[\"engine_newPayloadV4\"{more}]")
                         } else if asked.contains("getClientVersion") {
                             "\"result\":[{\"code\":\"XX\",\"name\":\"made up\",\"version\":\"1\",\"commit\":\"0x01020304\"}]"
                                 .to_string()
                         } else if now == Mood::Confused {
                             "\"error\":{\"code\":-32603,\"message\":\"I'm confused\"}".to_string()
+                        } else if asked.contains("getBlobsV2") {
+                            pool.lock().unwrap().clone().expect("it has no such method")
                         } else if asked.contains("forkchoiceUpdated") {
                             heads.fetch_add(1, SeqCst);
                             *last.lock().unwrap() = asked;
@@ -89,6 +99,7 @@ impl Client {
             mood,
             heads,
             last,
+            blobs,
         }
     }
 

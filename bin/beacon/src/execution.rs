@@ -4,11 +4,11 @@ use crate::clock::{milliseconds, pause};
 use crate::connection::Connection;
 use crate::queue::Queue;
 use engine::{
-    BuiltPayload, ClientVersion, CustodyColumns, Forkchoice, ForkchoiceAnswer, PayloadAttributes,
-    PayloadId, PayloadStatus, Status,
+    BlobsBundle, BuiltPayload, ClientVersion, CustodyColumns, Forkchoice, ForkchoiceAnswer,
+    PayloadAttributes, PayloadId, PayloadStatus, Status,
 };
 use http::{Address, post};
-use types::{NewPayloadRequest, Root, Spec};
+use types::{NewPayloadRequest, Pubkey, Root, Spec};
 
 /// Where execution clients listen, if the address doesn't say.
 const PORT: u16 = 8551;
@@ -100,10 +100,20 @@ impl Engine {
         }
     }
 
+    /// What the client answers if it's asked for its methods.
+    fn methods(&mut self) -> Result<String, Trouble> {
+        let answer = self.call(&engine::exchange_capabilities(0), SHORT_MS)?;
+        Ok(String::from_utf8_lossy(&answer).into_owned())
+    }
+
+    /// Whether the client has a method.
+    pub fn has(&mut self, method: &str) -> Result<bool, Trouble> {
+        Ok(self.methods()?.contains(method))
+    }
+
     /// Whether the client is there, and has the methods that this node needs.
     pub fn probe(&mut self) -> Result<(), Trouble> {
-        let answer = self.call(&engine::exchange_capabilities(0), SHORT_MS)?;
-        let answer = String::from_utf8_lossy(&answer).into_owned();
+        let answer = self.methods()?;
         if !answer.contains("engine_newPayload") {
             let host = &self.connection.address.host;
             let reason = format!("{host} has no engine_newPayload: {answer}");
@@ -193,6 +203,18 @@ impl Engine {
             .ok_or_else(|| Trouble::Call("the fork has no such call".to_string()))?;
         let answer = self.call(&body, self.wait_ms)?;
         engine::read_forkchoice_answer(&answer).map_err(|error| Trouble::Call(format!("{error:?}")))
+    }
+
+    /// Gets the blobs with these commitments, if the client has all of them.
+    pub fn blobs(
+        &mut self,
+        s: &Spec,
+        commitments: &[Pubkey],
+    ) -> Result<Option<BlobsBundle>, Trouble> {
+        let id = self.id();
+        let answer = self.call(&engine::get_blobs(commitments, id), SHORT_MS)?;
+        engine::read_blobs(s, commitments, &answer)
+            .map_err(|error| Trouble::Call(format!("{error:?}")))
     }
 
     /// Gets a payload that was ordered.

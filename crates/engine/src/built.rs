@@ -44,7 +44,7 @@ impl BlobsBundle {
     }
 }
 
-fn points(value: &Json) -> Option<Vec<Pubkey>> {
+pub(crate) fn points(value: &Json) -> Option<Vec<Pubkey>> {
     let Json::List(items) = value else {
         return None;
     };

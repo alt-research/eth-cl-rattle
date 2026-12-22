@@ -7,6 +7,7 @@ use crate::backfill::kept_epochs;
 use crate::clock::{milliseconds, pause};
 use crate::commands::{check_payload_hash, learn_keys, print};
 use crate::execution::{Engine, Trouble, Watcher, word};
+use crate::fetcher::{Fetcher, Fetching};
 use crate::files::{parse_block, parse_envelope, parse_state, read};
 use crate::light::{Light, period_of};
 use crate::queue::Queue;
@@ -17,8 +18,10 @@ use engine::{BuiltPayload, ClientVersion, PayloadAttributes, PayloadId, Status};
 use follow::{Block, Genesis, check_checkpoint, genesis_block, last_block};
 use fork_choice::{Execution, PayloadStatus, Store, Verdict};
 use json::to_hex;
+use kzg::Setup;
 use payload_hash::block_hash;
 use std::io::{Write, stderr};
+use std::sync::Arc;
 use store::{Keep, Pointers, Record};
 use transition::Invalid;
 use types::network::PowBlock;
@@ -567,6 +570,17 @@ impl Node<'_> {
         }
         self.payloads.watcher = Some((lost, found));
         Some(watcher)
+    }
+
+    /// Lets another thread get blobs from the execution client. `None` if there is no such
+    /// client.
+    pub fn fetcher(&self, setup: &Arc<Setup>) -> Option<(Fetcher, Fetching)> {
+        let engine = self.payloads.engine.as_ref()?.twin();
+        Some(Fetcher::new(
+            engine,
+            Arc::clone(setup),
+            self.settings.threads,
+        ))
     }
 
     /// Checks a block and adds it, and waits for the execution client's answer. The error

@@ -1,8 +1,9 @@
 // What the chain's thread does first, and how it judges many columns at once.
 
+use super::execution::Client;
 use super::gloas::{genesis, key};
 use crate::chain::Chain;
-use crate::clock::milliseconds;
+use crate::clock::{milliseconds, pause};
 use crate::network::{Event, Order};
 use crate::news::News;
 use crate::node::{Origin, Settings, open};
@@ -10,11 +11,13 @@ use crate::queue::Queue;
 use follow::Genesis;
 use gossip::Topic;
 use gossipsub::Verdict;
+use json::to_hex;
 use kzg::{CellProver, Setup};
 use produce::column_sidecars;
+use std::sync::{Arc, Mutex};
 use transition::constants::{DOMAIN_BEACON_PROPOSER, DOMAIN_SYNC_COMMITTEE};
 use transition::signing;
-use types::network::SyncCommitteeMessage;
+use types::network::{DataColumnSidecar, SyncCommitteeMessage};
 use types::{
     BeaconState, FAR_FUTURE, FORKS, Fork, Pubkey, Root, SignedBeaconBlock, Spec, Ssz, encode,
 };
@@ -79,12 +82,34 @@ fn blocks_and_payloads_go_first() {
     assert!(news.next_other().is_none() && news.is_empty());
 }
 
+/// The verdicts among the orders to the network.
+fn verdicts_in(orders: &[Order]) -> Vec<(u8, Verdict)> {
+    let mut verdicts = Vec::new();
+    for order in orders {
+        if let Order::Verdict(id, verdict) = order {
+            verdicts.push((id[0], *verdict));
+        }
+    }
+    verdicts
+}
+
 /// What a chain of Fulu that has only its genesis says of messages, in the order in which it
 /// decides. They are made from its rules, its state and the root of its block.
 fn verdicts(
     name: &str,
     messages: impl FnOnce(&Spec, &BeaconState, Root, &Setup) -> Vec<Event>,
 ) -> Vec<(u8, Verdict)> {
+    verdicts_in(&orders_of(name, None, messages, |_, _| {}))
+}
+
+/// The same, but gives all orders. With an execution client, `watch` runs beside the chain, which
+/// ends once that has ended. It can bring more messages, and look at the orders until then.
+fn orders_of(
+    name: &str,
+    client: Option<&Client>,
+    messages: impl FnOnce(&Spec, &BeaconState, Root, &Setup) -> Vec<Event>,
+    watch: impl FnOnce(&Queue<Event>, &mut dyn FnMut() -> usize) + Send + 'static,
+) -> Vec<Order> {
     let mut spec = Spec::minimal(Fork::Fulu);
     for fork in FORKS {
         spec.epochs[fork.index()] = if fork <= Fork::Fulu { 0 } else { FAR_FUTURE };
@@ -100,8 +125,8 @@ fn verdicts(
         spec: &spec,
         folder: &data,
         start: "",
-        engine: None,
-        threads: 1,
+        engine: client.map(|client| (client.url.as_str(), client.secret.as_str())),
+        threads: if client.is_some() { 4 } else { 1 },
         light: false,
         ignores_age: true,
         trusted: None,
@@ -113,13 +138,14 @@ fn verdicts(
     let node = open(&settings, times, Origin::File(&file)).unwrap();
 
     let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
-    let setup = Setup::from_json_text(text, true).unwrap();
+    let setup = Arc::new(Setup::from_json_text(text, true).unwrap());
     let events = Queue::new();
     let orders = Queue::new();
     for event in messages(&spec, &state, node.anchor.root, &setup) {
         events.put(event);
     }
-    let chain = Chain::new(
+    let fetcher = node.fetcher(&setup);
+    let mut chain = Chain::new(
         node,
         None,
         setup,
@@ -128,16 +154,30 @@ fn verdicts(
         events.other_end(),
         orders.other_end(),
     );
-    drop(events);
-    assert_eq!(chain.run(), Err("the network has stopped".to_string()));
-    std::fs::remove_dir_all(&folder).unwrap();
-    let mut verdicts = Vec::new();
-    for order in orders.take() {
-        if let Order::Verdict(id, verdict) = order {
-            verdicts.push((id[0], verdict));
-        }
+    let mut threads = Vec::new();
+    if let Some((fetcher, fetching)) = fetcher {
+        chain.set_fetching(Some(fetching));
+        threads.push(std::thread::spawn(move || fetcher.run()));
     }
-    verdicts
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let (all, more) = (Arc::clone(&kept), orders.other_end());
+    threads.push(std::thread::spawn(move || {
+        watch(&events, &mut || {
+            let mut all = all.lock().unwrap();
+            all.extend(more.take());
+            let is_published = |order: &&Order| matches!(order, Order::Publish { .. });
+            all.iter().filter(is_published).count()
+        });
+    }));
+    assert_eq!(chain.run(), Err("the network has stopped".to_string()));
+    // The threads end with the chain.
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+    let mut all = std::mem::take(&mut *kept.lock().unwrap());
+    all.extend(orders.take());
+    all
 }
 
 fn slot_now(spec: &Spec, state: &BeaconState) -> u64 {
@@ -151,13 +191,21 @@ fn message_of<T: Ssz>(spec: &Spec, state: &BeaconState, purpose: [u8; 4], object
     signing::signing_root(spec, object, &domain)
 }
 
-/// 40 columns of a block, some of which are wrong or came twice, between a vote and a block that
-/// nobody can read.
-fn columns(spec: &Spec, state: &BeaconState, genesis: Root, setup: &Setup) -> Vec<Event> {
+/// A block with three blobs, and all of its columns. The other result is what an execution client
+/// says that has the blobs.
+fn block_with_blobs(
+    spec: &Spec,
+    state: &BeaconState,
+    genesis: Root,
+    setup: &Setup,
+) -> (SignedBeaconBlock, Vec<DataColumnSidecar>, String) {
     let prover = CellProver::new(setup);
     let mut signed = SignedBeaconBlock::zero(spec);
     signed.message.slot = slot_now(spec, state);
     signed.message.parent_root = genesis;
+    signed.message.body.execution_payload.timestamp =
+        state.genesis_time + signed.message.slot * spec.slot_duration_ms / 1000;
+    let mut items = Vec::new();
     let (mut cells, mut proofs) = (Vec::new(), Vec::new());
     for i in 0..3 {
         let mut blob = vec![0; 131_072];
@@ -166,11 +214,28 @@ fn columns(spec: &Spec, state: &BeaconState, genesis: Root, setup: &Setup) -> Ve
         signed.message.body.blob_kzg_commitments.push(commitment);
         let (of_blob, more) = prover.compute_cells_and_kzg_proofs(setup, &blob).unwrap();
         cells.push(of_blob);
+        let texts: Vec<String> = more
+            .iter()
+            .map(|proof| format!("\"{}\"", to_hex(proof)))
+            .collect();
+        items.push(format!(
+            "{{\"blob\":\"{}\",\"proofs\":[{}]}}",
+            to_hex(&blob),
+            texts.join(",")
+        ));
         proofs.extend(more);
     }
     let root = message_of(spec, state, DOMAIN_BEACON_PROPOSER, &signed.message);
     signed.signature = key(0).sign(&root).to_bytes();
-    let mut sidecars = column_sidecars(spec, &signed, &cells, &proofs).unwrap();
+    let sidecars = column_sidecars(spec, &signed, &cells, &proofs).unwrap();
+    let answer = format!("\"result\":[{}]", items.join(","));
+    (signed, sidecars, answer)
+}
+
+/// 40 columns of a block, some of which are wrong or came twice, between a vote and a block that
+/// nobody can read.
+fn columns(spec: &Spec, state: &BeaconState, genesis: Root, setup: &Setup) -> Vec<Event> {
+    let (_, mut sidecars, _) = block_with_blobs(spec, state, genesis, setup);
     sidecars.truncate(40);
     let right = encode(spec, &sidecars[11]);
     // Proofs of other cells, though each is a point of the curve.
@@ -292,4 +357,107 @@ fn votes_are_judged_together() {
     });
     verdicts.sort_by_key(|(id, _)| *id);
     assert_eq!(verdicts, wanted);
+}
+
+#[test]
+fn columns_come_from_the_execution_client() {
+    let client = Client::new("blobs");
+    *client.blobs.lock().unwrap() = Some(String::new());
+    let columns = Arc::new(Mutex::new(Vec::new()));
+    let (made, late) = (Arc::clone(&columns), Arc::clone(&columns));
+    let orders = orders_of(
+        "blobs",
+        Some(&client),
+        |spec, state, genesis, setup| {
+            let (signed, sidecars, answer) = block_with_blobs(spec, state, genesis, setup);
+            *client.blobs.lock().unwrap() = Some(answer);
+            for sidecar in &sidecars {
+                made.lock().unwrap().push(encode(spec, sidecar));
+            }
+            // One has come before the block.
+            vec![
+                message(5, Topic::Column(5), encode(spec, &sidecars[5])),
+                message(200, Topic::Block, encode(spec, &signed)),
+            ]
+        },
+        move |events, published| {
+            let end = milliseconds() + 20_000;
+            while published() < 63 {
+                assert!(milliseconds() < end, "the blobs don't come");
+                pause(5);
+            }
+            // Now they come by gossip too.
+            let columns = late.lock().unwrap();
+            for index in [0, 5, 63, 64] {
+                let data = columns[index].clone();
+                events.put(message(
+                    index as u8 + 100,
+                    Topic::Column(index as u64),
+                    data,
+                ));
+            }
+        },
+    );
+    let columns = columns.lock().unwrap();
+    let mut published = Vec::new();
+    for order in &orders {
+        if let Order::Publish { topic, data, .. } = order {
+            let Topic::Column(index) = topic else {
+                panic!("something else was published");
+            };
+            assert!(*data == columns[*index as usize]);
+            published.push(*index);
+        }
+    }
+    // Those that the node keeps, but for the one that others have sent already.
+    published.sort_unstable();
+    let wanted: Vec<u64> = (0..64).filter(|index| *index != 5).collect();
+    assert_eq!(published, wanted);
+    let verdicts = verdicts_in(&orders);
+    for (id, verdict) in [
+        (200, Verdict::Accept),
+        (5, Verdict::Accept),
+        (100, Verdict::Ignore),
+        (105, Verdict::Ignore),
+        (163, Verdict::Ignore),
+        // The node doesn't keep this one, so it didn't make it.
+        (164, Verdict::Accept),
+    ] {
+        assert!(verdicts.contains(&(id, verdict)), "{id}: {verdicts:?}");
+    }
+}
+
+/// Without the method, or without the blobs, the columns still come from others.
+#[test]
+fn a_client_without_blobs_is_no_harm() {
+    for (name, answer) in [
+        ("no-method", None),
+        ("no-blobs", Some("\"result\":null")),
+        ("no-list", Some("\"result\":[1]")),
+        (
+            "error",
+            Some("\"error\":{\"code\":-38004,\"message\":\"too many\"}"),
+        ),
+    ] {
+        let client = Client::new(name);
+        *client.blobs.lock().unwrap() = answer.map(str::to_string);
+        let orders = orders_of(
+            name,
+            Some(&client),
+            |spec, state, genesis, setup| {
+                let (signed, sidecars, _) = block_with_blobs(spec, state, genesis, setup);
+                vec![
+                    message(200, Topic::Block, encode(spec, &signed)),
+                    message(7, Topic::Column(7), encode(spec, &sidecars[7])),
+                ]
+            },
+            |_, published| {
+                pause(300);
+                assert_eq!(published(), 0);
+            },
+        );
+        let verdicts = verdicts_in(&orders);
+        assert!(verdicts.contains(&(200, Verdict::Accept)), "{verdicts:?}");
+        assert!(verdicts.contains(&(7, Verdict::Accept)), "{verdicts:?}");
+    }
 }
