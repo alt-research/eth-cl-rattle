@@ -190,7 +190,7 @@ the function branches on the fork, so each rule is in one place.
 | 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, and what validators need up to Gloas. The validator clients of Lighthouse and Teku work with it, too. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. |
 | 🟡 | Making blocks | `beacon node` makes blocks for validators, with votes and operations from its pools, payloads from its execution client, and the columns that go with a block. Blobs only from Fulu on. From Gloas on, without the bids of builders. |
-| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks from Electra to Gloas, through the Beacon API of `beacon node` or of other clients. |
+| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks from Electra to Gloas, through the Beacon API of `beacon node` or of other clients, with local keys or keys in a remote signer such as Web3Signer, and a key manager API. |
 
 So it can follow a network by itself up to Gloas, with validators of its own in private networks. It has
 followed the test networks Hoodi and Sepolia, for less than an hour each, but not yet mainnet.
@@ -212,7 +212,7 @@ before:
   runs on public networks.
 - [ ] **Serving validators.** Left to do: keeping more columns for more validators, as the specs
   want, building on the parent of a block that came late, and builders.
-- [ ] **Validator client.** Left to do: builders, remote signers and HTTPS.
+- [ ] **Validator client.** Remote signers and the key manager API are done. Left to do: builders and HTTPS.
 - [ ] **Mainnet.** Run all of it on mainnet's own blocks.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) says how to help.
@@ -241,7 +241,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 175 faults were put into the code one at a time over two runs, and
+control, 181 faults were put into the code one at a time over three runs, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.

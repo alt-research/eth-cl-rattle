@@ -290,6 +290,18 @@ FAULTS = [
          "    graffiti[..text.len()].copy_from_slice(text.as_bytes());\n")]),
     ("validator", "keeper.rs", "an overflow", [
         ("self.length.saturating_add(bytes.len() as u64)", "self.length + bytes.len() as u64")]),
+    ("validator", "keys.rs", "a slice past the end", [
+        ("(asked.get(..half), asked.get(half..))", "(Some(&asked[..half + 1]), asked.get(half..))")]),
+    ("validator", "keys.rs", "an overflow", [("self.next = self.next.saturating_add(1);", "self.next += 1;")]),
+    ("validator", "keymanager.rs", "an underflow", [
+        ("bytes.len().saturating_sub(request.body.len())", "bytes.len() - request.body.len()")]),
+    ("validator_core", "keymanager.rs", "an index past the end", [
+        ("let theirs = given.get(i).copied().unwrap_or(0);", "let theirs = given[i];")]),
+    ("validator_core", "per_key.rs", "a slice past the end", [
+        ("    graffiti\n        .get_mut(..text.len())?\n        .copy_from_slice(text.as_bytes());",
+         "    graffiti[..text.len()].copy_from_slice(text.as_bytes());")]),
+    ("validator_core", "remote.rs", "an underflow", [
+        ("match fork.index().checked_sub(1) {", "match Some(fork.index() - 1) {")]),
     ("pools", "votes.rs", "an index past the end", [
         ("            if place >= kept.len() {\n                return false;\n            }\n", "")]),
     ("pools", "votes.rs", "an overflow", [("i = i.saturating_add(1);", "i += 1 << 62;")]),

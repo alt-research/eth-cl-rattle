@@ -188,10 +188,17 @@ small for this test. What `crates/keystore` does with a password hasn't been loo
   imports or deletes a key. Afterwards a keystore that is there always has its password and its
   slashing protection, and one whose deletion was answered is gone.
 - **The fork Gloas:** a made-up node goes from Fulu to Gloas while the program runs, with payloads that
-  aren't the block's or pay others, a builder's bid, and slots without a block. Gloas has only been
-  tested like this, and not in a network yet.
+  aren't the block's or pay others, a builder's bid, and slots without a block.
 
 Slashing protection also went to Lighthouse and back, for 128 keys, with nothing lost.
+
+### With Web3Signer
+
+In a private network that went to Gloas, it had half of its keys in Web3Signer 26.9.0. All their
+votes, blocks and payloads came into the chain, and their votes left 18 ms after those of the local
+keys in the median. A key moved to it from Lighthouse with both key managers, and while the signer
+was away, the local keys missed nothing. [TESTS.md](../../docs/TESTS.md#with-web3signer-and-the-key-manager)
+has the numbers, and how its key manager's answers compare with Lighthouse's.
 
 ### In a network
 
