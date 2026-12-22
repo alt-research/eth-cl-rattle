@@ -19,13 +19,14 @@ use crate::board::{Board, log};
 use crate::clock::{now, pause};
 use crate::files::{folder_of, make_folder, remove, save};
 use crate::keys::{FILE, Place, Remote, Sealed, unseal_all};
+use crate::secure::{Files, Stream};
 use beacon_api::{Parsed, parse_request};
 use bls::PublicKey;
 use http::Address;
 use json::to_hex;
 use keystore::Keystore;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
@@ -58,7 +59,11 @@ pub struct Manager<'a> {
     pub folder: String,
     /// The signer of remote keys that are added without one.
     pub signer: Option<String>,
+    /// The files of TLS for signers
+    pub signer_tls: Files,
     pub threads: usize,
+    /// For TLS
+    pub tls: Option<tls::ServerConfig>,
 }
 
 /// Opens the socket.
@@ -153,7 +158,7 @@ fn until(end: u64) -> Option<Duration> {
 }
 
 /// Reads a whole request, or gives the answer to a bad one.
-fn receive(stream: &mut TcpStream, end: u64) -> Result<(Vec<u8>, beacon_api::Request), Vec<u8>> {
+fn receive(stream: &mut Stream, end: u64) -> Result<(Vec<u8>, beacon_api::Request), Vec<u8>> {
     let mut bytes = Vec::new();
     let mut buffer = vec![0; 1 << 16];
     loop {
@@ -179,18 +184,19 @@ fn receive(stream: &mut TcpStream, end: u64) -> Result<(Vec<u8>, beacon_api::Req
 }
 
 /// The address of a signer, as it is written.
-pub fn signer_address(url: &str) -> Result<Address, String> {
+pub fn signer_address(url: &str, tls: &Files) -> Result<Address, String> {
     Address::parse(url.trim(), SIGNER_PORT)
-        .ok_or_else(|| format!("{url} isn't an address like http://HOST:PORT"))
+        .map(|address| tls.apply(address))
+        .ok_or_else(|| format!("{url} isn't an address like http://HOST:PORT or https://HOST"))
 }
 
 /// A remote key, if its signer's address and the key itself can be read.
-pub fn remote(pubkey: &Pubkey, url: &str, is_fixed: bool) -> Result<Remote, String> {
+pub fn remote(pubkey: &Pubkey, url: &str, is_fixed: bool, tls: &Files) -> Result<Remote, String> {
     let Some(key) = PublicKey::from_bytes(pubkey) else {
         return Err(format!("{} isn't a public key", to_hex(pubkey)));
     };
     Ok(Remote {
-        signer: signer_address(url)?,
+        signer: signer_address(url, tls)?,
         url: url.trim().to_string(),
         key,
         is_fixed,
@@ -198,7 +204,7 @@ pub fn remote(pubkey: &Pubkey, url: &str, is_fixed: bool) -> Result<Remote, Stri
 }
 
 /// Reads the remote keys that the key manager added before.
-pub fn read_remote_keys(folder: &str) -> Result<Vec<(Pubkey, Remote)>, String> {
+pub fn read_remote_keys(folder: &str, tls: &Files) -> Result<Vec<(Pubkey, Remote)>, String> {
     let path = format!("{folder}/{REMOTE_KEYS}");
     let text = match fs::read(&path) {
         Ok(text) => text,
@@ -212,7 +218,7 @@ pub fn read_remote_keys(folder: &str) -> Result<Vec<(Pubkey, Remote)>, String> {
     for (pubkey, url) in keys {
         found.push((
             pubkey,
-            remote(&pubkey, &url, false).map_err(|e| format!("{path}: {e}"))?,
+            remote(&pubkey, &url, false, tls).map_err(|e| format!("{path}: {e}"))?,
         ));
     }
     Ok(found)
@@ -228,9 +234,16 @@ impl Manager<'_> {
         }
     }
 
-    fn serve(&self, mut stream: TcpStream) {
+    fn serve(&self, tcp: TcpStream) {
         let end = now().saturating_add(CLIENT_MS);
-        let _ = stream.set_nonblocking(false);
+        let _ = tcp.set_nonblocking(false);
+        let mut stream = match &self.tls {
+            None => Stream::Plain(tcp),
+            Some(config) => match Stream::accept(tcp, config, end) {
+                Ok(stream) => stream,
+                Err(_) => return,
+            },
+        };
         let out = match receive(&mut stream, end) {
             Ok((bytes, request)) => {
                 let (status, body) = self.handle(&bytes, &request);
@@ -241,6 +254,7 @@ impl Manager<'_> {
         if let Some(left) = until(end) {
             let _ = stream.set_write_timeout(Some(left));
             let _ = stream.write_all(&out);
+            stream.finish();
         }
     }
 
@@ -267,6 +281,7 @@ impl Manager<'_> {
             Asked::Get(which, pubkey) => self.get(which, &pubkey),
             Asked::Set(pubkey, value) => self.set(&pubkey, Some(value), None),
             Asked::Forget(which, pubkey) => self.set(&pubkey, None, Some(which)),
+            Asked::Exit(pubkey, epoch) => self.sign_exit(&pubkey, epoch),
         }
     }
 
@@ -446,7 +461,7 @@ impl Manager<'_> {
                     continue;
                 }
             };
-            done.push(match remote(pubkey, url, false) {
+            done.push(match remote(pubkey, url, false, &self.signer_tls) {
                 Err(reason) => Status::Error(reason),
                 Ok(_) if keys.has(pubkey) => Status::Duplicate,
                 Ok(remote) => {

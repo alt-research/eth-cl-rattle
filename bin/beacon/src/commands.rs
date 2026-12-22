@@ -27,18 +27,21 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                      [--payload-dir FOLDER] STATE BLOCK...
        beacon diff [--config FILE] STATE STATE
        beacon follow [--config FILE] --checkpoint-sync-url URL --data-dir FOLDER
+                     [--checkpoint-sync-tls-certs FILE]
                      [--start finalized|genesis] [--threads N]
                      [--execution-endpoint URL --execution-jwt-secret FILE]
        beacon node [--network FOLDER | --config FILE]
                    --data-dir FOLDER --trusted-setup FILE
-                   [--checkpoint-sync-url URL] [--start finalized|genesis]
+                   [--checkpoint-sync-url URL [--checkpoint-sync-tls-certs FILE]]
+                   [--start finalized|genesis]
                    [--bootnodes ENR,...] [--node-key FILE] [--gossipsub-port PORT]
                    [--discovery.port PORT] [--discovery.advertise-ip IP]
                    [--discovery.target-peers N] [--custody-group-count N]
                    [--threads N] [--light-client-server true|false]
                    [--http-address IP] [--api-port PORT] [--metrics-port PORT]
+                   [--http-tls-cert FILE --http-tls-key FILE]
                    [--execution-endpoint URL --execution-jwt-secret FILE]
-                   [--builder URL]
+                   [--builder URL [--builder-tls-certs FILE]]
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
 before them, and checks each one, but not what its transactions do unless
@@ -64,16 +67,26 @@ their payloads and their data columns from many nodes. Only for the first state 
 a node with a Beacon API, or the state of the genesis: --network names a folder with
 the network's config.yaml and genesis.ssz. --trusted-setup names the file trusted_setup_4096.json of
 the consensus specs. It listens on TCP port 9001 and UDP port 9000, unless other
-ports are given, and wants to be connected with 64 nodes. It keeps the columns of 8
+ports are given, and for QUIC on UDP port 9001, or --quic-port, unless
+--disable-quic. It wants to be connected with 64 nodes. It keeps the columns of 8
 custody groups, or of up to 128 with --custody-group-count, and more if its
 validators have more than 256 ETH: one for each 32 ETH. Its key is in FOLDER,
 unless --node-key names another file. With --api-port it serves a part of the Beacon
 API, and with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless
 --http-address says otherwise. Whoever can reach the API can ask for whole states.
+With --http-tls-cert and --http-tls-key, PEM files of a certificate and its key (P-256
+or Ed25519, where P-256 works with more clients), the API has TLS 1.3, and the metrics
+don't.
 It serves light clients too, on the network and on the API, unless
 --light-client-server is false.
 With --builder, up to Fulu, it asks a relay or MEV-Boost at URL for payloads, as
 http://HOST:PORT or http://0xKEY@HOST:PORT with the key that signs the bids.
+
+The node of --checkpoint-sync-url, the builder and the execution client can be at
+https:// addresses, with TLS 1.3. Their certificates are always checked: against the
+roots of --checkpoint-sync-tls-certs or --builder-tls-certs, which replace the
+system's, or else against the system's roots (SSL_CERT_FILE, or the usual file of the
+system). Several files can be given with commas between them.
 
 An option's value can also come after an equals sign, as in --threads=4.
 
@@ -98,6 +111,10 @@ struct Options {
     setup: Option<String>,
     tcp: u16,
     udp: u16,
+    /// The UDP port of QUIC, if it is another than the TCP port's number, and whether QUIC
+    /// is off.
+    quic: Option<u16>,
+    no_quic: bool,
     ip: Option<IpAddr>,
     bootnodes: Vec<Record>,
     target: usize,
@@ -109,6 +126,10 @@ struct Options {
     api: Option<u16>,
     metrics: Option<u16>,
     builder: Option<String>,
+    builder_roots: Option<String>,
+    source_roots: Option<String>,
+    api_cert: Option<String>,
+    api_key: Option<String>,
     paths: Vec<String>,
     light: bool,
 }
@@ -143,7 +164,26 @@ fn number<T: std::str::FromStr + PartialOrd + From<u8>>(
     }
 }
 
+/// The options that take no value.
+const FLAGS: [&str; 1] = ["disable-quic"];
+
 impl Options {
+    fn set_flag(&mut self, name: &str) {
+        if name == "disable-quic" {
+            self.no_quic = true;
+        }
+    }
+
+    /// The UDP port of QUIC, unless it is off. Like ethlambda and Prysm, it has the TCP
+    /// port's number unless it is given.
+    fn quic_port(&self) -> Option<u16> {
+        if self.no_quic {
+            None
+        } else {
+            Some(self.quic.unwrap_or(self.tcp))
+        }
+    }
+
     fn set_config(&mut self, path: &str) -> Result<(), String> {
         let text = files::read(path)?;
         self.spec = config::read(&text).map_err(|error| format!("{path}: {error}"))?;
@@ -164,13 +204,17 @@ impl Options {
                 Err(_) => return Err(format!("{value} isn't an IPv4 address")),
             },
             "api-port" => self.api = Some(number(name, &value)?),
+            "http-tls-cert" => self.api_cert = Some(value),
+            "http-tls-key" => self.api_key = Some(value),
             "metrics-port" => self.metrics = Some(number(name, &value)?),
             "out" => self.out = Some(value),
             "payload-dir" => self.payload_dir = Some(value),
             "execution-endpoint" => self.engine = Some(value),
             "execution-jwt-secret" => self.jwt = Some(value),
             "builder" => self.builder = Some(value),
+            "builder-tls-certs" => self.builder_roots = Some(value),
             "checkpoint-sync-url" => self.source = Some(value),
+            "checkpoint-sync-tls-certs" => self.source_roots = Some(value),
             "data-dir" => self.folder = Some(value),
             "start" => self.start = Some(value),
             "node-key" => self.key = Some(value),
@@ -183,6 +227,7 @@ impl Options {
             },
             "gossipsub-port" => self.tcp = number(name, &value)?,
             "discovery.port" => self.udp = number(name, &value)?,
+            "quic-port" => self.quic = Some(number(name, &value)?),
             "discovery.target-peers" => self.target = number(name, &value)?,
             "custody-group-count" => self.groups = number(name, &value)?,
             "discovery.advertise-ip" => match value.parse::<Ipv4Addr>() {
@@ -219,6 +264,8 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         setup: None,
         tcp: 9001,
         udp: 9000,
+        quic: None,
+        no_quic: false,
         ip: None,
         bootnodes: Vec::new(),
         target: 64,
@@ -229,12 +276,20 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         api: None,
         metrics: None,
         builder: None,
+        builder_roots: None,
+        source_roots: None,
+        api_cert: None,
+        api_key: None,
         paths: Vec::new(),
         light: true,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
         if let Some(name) = argument.strip_prefix("--") {
+            if FLAGS.contains(&name) {
+                options.set_flag(name);
+                continue;
+            }
             let (name, value) = match name.split_once('=') {
                 Some((name, value)) => (name, Some(value.to_string())),
                 None => (name, arguments.next()),
@@ -425,11 +480,19 @@ fn follow_node(options: &Options) -> Result<bool, String> {
         threads: options.threads,
         light: false,
     };
-    follow(&settings, url)
+    follow(&settings, url, options.source_roots.as_deref())
 }
 
 fn join_network(mut options: Options) -> Result<bool, String> {
     let bootnodes = std::mem::take(&mut options.bootnodes);
+    let tls = match (options.api_cert.take(), options.api_key.take()) {
+        (Some(cert), Some(key)) => Some((cert, key)),
+        (None, None) => None,
+        _ => return Err("--http-tls-cert and --http-tls-key go together".to_string()),
+    };
+    if tls.is_some() && options.api.is_none() {
+        return Err("--http-tls-cert needs --api-port".to_string());
+    }
     let shows = if options.api.is_some() || options.metrics.is_some() {
         let Some(config) = options.config.take() else {
             return Err("--api-port and --metrics-port need --config or --network".to_string());
@@ -438,6 +501,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
             ip: options.http.clone(),
             api: options.api,
             metrics: options.metrics,
+            tls,
             config,
         })
     } else {
@@ -459,6 +523,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         setup,
         tcp: options.tcp,
         udp: options.udp,
+        quic: options.quic_port(),
         ip: options.ip,
         bootnodes,
         target: options.target,
@@ -466,6 +531,8 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         genesis: options.genesis.clone(),
         shows,
         builder: options.builder.clone(),
+        builder_roots: options.builder_roots.clone(),
+        source_roots: options.source_roots.clone(),
     };
     join(&settings, options.source.as_deref(), place)
 }

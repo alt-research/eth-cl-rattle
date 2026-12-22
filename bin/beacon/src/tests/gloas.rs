@@ -12,10 +12,12 @@ use beacon_api::{
 };
 use bls::SecretKey;
 use follow::Genesis;
-use gossip::{Seen, Topic};
+use follow::{Block, Place};
+use gossip::{Gate, Seen, Topic};
 use json::Json;
 use kzg::{CellProver, Setup};
 use payload_hash::block_hash;
+use peers::Pool;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -228,6 +230,7 @@ pub(super) struct Chain<'a> {
     pub(super) setup: Setup,
     pub(super) orders: Queue<Order>,
     pub(super) published: Queue<Order>,
+    pub(super) held: Pool,
 }
 
 impl Chain<'_> {
@@ -250,6 +253,7 @@ impl Chain<'_> {
             desk: &mut self.desk,
             votes: &mut Vec::new(),
             orders: &self.orders,
+            held: &self.held,
             setup: &self.setup,
             columns: &[3, 7],
             config: &Json::Null,
@@ -490,6 +494,7 @@ fn validators_go_into_gloas() {
         setup,
         published: orders.other_end(),
         orders,
+        held: Pool::new(0),
     };
     chain.wait_for(FIRST);
     let genesis_root = chain.node.head;
@@ -687,6 +692,31 @@ fn validators_go_into_gloas() {
     // The node can't use a payload before its block, so the client has to send it again.
     let answer = chain.post(bodies::PAYLOADS, ssz, "true", &signed_payload);
     assert_eq!(answer.status, 500);
+    // The operators of a distributed validator each hand in the same block, through nodes of
+    // their own, so it may come by gossip first and wait for its columns. Then it is known.
+    let gossiped = SignedBeaconBlock {
+        message: contents.block.clone(),
+        signature,
+    };
+    let place = Place {
+        slot,
+        root: gossiped.message.root(&s),
+    };
+    let mut gate = Gate::new(&mut chain.node.store, &mut chain.seen, milliseconds());
+    assert_eq!(gate.block(&gossiped), Ok(()));
+    let ssz_of = encode(&s, &gossiped);
+    let held = Block {
+        place,
+        signed: gossiped,
+        ssz: ssz_of,
+    };
+    assert!(chain.held.take_block(None, 1, held, Vec::new(), 0));
+    let answer = chain.post(bodies::BLOCKS, ssz, "false", &contents.signed(&signature));
+    assert_eq!(answer.status, 200);
+    assert!(chain.letters(Topic::Block).is_empty());
+    // As it is without the gossip, so that the block is published now.
+    chain.held = Pool::new(0);
+    chain.seen = Seen::new();
     let answer = chain.post(bodies::BLOCKS, ssz, "false", &contents.signed(&signature));
     assert_eq!(answer.status, 200);
     chain.add_own();

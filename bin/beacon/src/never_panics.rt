@@ -22,6 +22,7 @@ mod network;
 mod node;
 mod queue;
 mod rewards;
+mod secure;
 mod serve;
 mod server;
 mod source;
@@ -40,6 +41,14 @@ mod clock {
     pub fn milliseconds() -> u64 {
         match UNIX_EPOCH.try_elapsed() {
             Ok(time) => time.as_millis() as u64,
+            Err(_) => 0,
+        }
+    }
+
+    /// Microseconds since 1970, or zero if Linux doesn't say.
+    pub fn microseconds() -> u64 {
+        match UNIX_EPOCH.try_elapsed() {
+            Ok(time) => time.as_micros() as u64,
             Err(_) => 0,
         }
     }

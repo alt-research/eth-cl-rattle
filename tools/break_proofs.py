@@ -290,6 +290,17 @@ FAULTS = [
         ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),
     ("link", "link.rs", "a slice past the end", [
         ("            input.get(used..).unwrap_or(&[]).to_vec()\n", "            input[used..].to_vec()\n")]),
+    ("link", "link.rs", "an overflow", [
+        ("self.held_bytes = self.held_bytes.saturating_add(rpc.len());", "self.held_bytes += rpc.len();")]),
+    ("beacon", "network/udp.rs", "a slice past the end", [
+        ("batch.push((buffer.get(..size).unwrap_or(&[]).to_vec(), from));", "batch.push((buffer[..size].to_vec(), from));")]),
+    ("beacon", "network/mod.rs", "an overflow", [
+        ("handshakes = handshakes.saturating_add(1);", "handshakes += 1;")]),
+    ("beacon", "network/mod.rs", "an overflow", [
+        ("                count = count.saturating_add(1);\n            }\n        }\n        count",
+         "                count += 1;\n            }\n        }\n        count")]),
+    ("beacon", "network/mod.rs", "an overflow", [
+        (".push((name, now.saturating_add(QUIC_REST)));", ".push((name, now + QUIC_REST));")]),
     ("beacon", "join.rs", "limits the wrong way around", [
         ("""        .max(spec.samples_per_slot)
         .min(spec.number_of_custody_groups);""",
@@ -437,6 +448,43 @@ FAULTS = [
     ("validator", "planning.rs", "an overflow", [
         ("for epoch in [epoch, epoch.saturating_add(1)] {\n            let path = bodies::late_block_duties(epoch);",
          "for epoch in [epoch, epoch + 1] {\n            let path = bodies::late_block_duties(epoch);")]),
+    ("validator_core", "exits.rs", "an overflow", [
+        (".saturating_add(s.shard_committee_period);", " + s.shard_committee_period;")]),
+    ("validator_core", "exits.rs", "an underflow", [
+        ("let before = match fork.index().checked_sub(1) {", "let before = match Some(fork.index() - 1) {")]),
+    ("validator_core", "exits.rs", "an underflow", [
+        ("start_ms.saturating_sub(now_ms) / 1000", "(start_ms - now_ms) / 1000")]),
+    ("validator", "exits.rs", "an overflow", [
+        ("if head_epoch.saturating_add(1) < current {", "if head_epoch + 1 < current {")]),
+    ("validator", "exits.rs", "a division by zero", [
+        ("since.checked_div(epoch_ms).unwrap_or(0)", "since / epoch_ms")]),
+    ("validator", "exits.rs", "an overflow", [
+        ("let end = now().saturating_add(ASK_MS);", "let end = now() + ASK_MS;")]),
+    # HTTPS
+    ("http", "request.rs", "a slice past the end", [
+        ("Some(at) => host.get(..at).unwrap_or(host),", "Some(at) => &host[..at + 2],")]),
+    ("beacon", "secure.rs", "a slice past the end", [
+        ("self.session.receive(buffer.get(..count).unwrap_or(&[]))", "self.session.receive(&buffer[..count + 1])")]),
+    ("validator", "secure.rs", "a slice past the end", [
+        ("let count = buffer.len().min(secure.plain.len());", "let count = secure.plain.len();"),
+        ("if let Some(place) = buffer.get_mut(..count) {\n                    place.copy_from_slice(&taken);\n                }",
+         "buffer[..count].copy_from_slice(&taken);")]),
+    ("beacon", "server.rs", "a slice past the end", [
+        (".write(waiting.get(..count).unwrap_or(&[]))", ".write(&waiting[..MOST_SEALED])")]),
+    ("beacon", "server.rs", "an overflow", [
+        ("secure.sent = secure.sent.saturating_add(count);", "secure.sent += count;")]),
+    ("validator", "secure.rs", "a subtraction below zero", [
+        ("let left = end.saturating_sub(now());", "let left = end - now();")]),
+    # distributed validators
+    ("beacon_api", "chunks.rs", "an overflow", [("total = total.saturating_add(length);", "total += length;")]),
+    ("beacon_api", "chunks.rs", "a slice past the end", [
+        ("body.extend_from_slice(bytes.get(start..end).unwrap_or(&[]));", "body.extend_from_slice(&bytes[start..end]);")]),
+    ("validator_core", "selections.rs", "an index past the end", [
+        ("for (wanted, answer) in asked.iter().zip(answers) {", "for (place, wanted) in asked.iter().enumerate() {\n            let answer = &answers[place];")]),
+    ("validator", "distributed.rs", "an overflow", [
+        ("let after = clock.first_slot(epoch.saturating_add(2));", "let after = clock.first_slot(epoch + 2);")]),
+    ("validator", "distributed.rs", "an underflow", [
+        ("let late = now().saturating_sub(board.clock.start_of(slot));", "let late = now() - board.clock.start_of(slot);")]),
 ]
 
 HARMLESS = [

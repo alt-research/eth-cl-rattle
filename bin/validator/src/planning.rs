@@ -16,7 +16,7 @@ use validator_core::bodies;
 use validator_core::doppelganger::Verdict;
 use validator_core::duties::Vote;
 use validator_core::health::{Health, health};
-use validator_core::signing::is_aggregator;
+use validator_core::selections::aggregates;
 
 /// How long to wait before the next look at the clock.
 const LOOK_MS: u64 = 10;
@@ -522,23 +522,23 @@ impl Planner<'_> {
         // The duties are known as soon as the local keys have signed. A remote signer can only
         // add the proofs of its own keys, which may aggregate then.
         let mut proofs = vec![None; ours.len()];
+        // With `--distributed`, the proofs are partial, and only the combined ones decide.
         let set = |proofs: &[Option<Signature>]| {
+            let mut facts = board.facts.lock();
             let mut votes = Vec::with_capacity(ours.len());
             for (duty, proof) in ours.iter().zip(proofs) {
                 let aggregates = match proof {
-                    Some(proof) if is_aggregator(duty.committee_length, proof) => Some(*proof),
-                    _ => None,
+                    Some(proof) => {
+                        aggregates(&mut facts.selections, board.distributed, duty, proof)
+                    }
+                    None => None,
                 };
                 votes.push(Vote {
                     duty: *duty,
                     aggregates,
                 });
             }
-            board
-                .facts
-                .lock()
-                .duties
-                .set_votes(epoch, root, count, votes);
+            facts.duties.set_votes(epoch, root, count, votes);
         };
         let end = self.end();
         let failed = sign_in_turns!(

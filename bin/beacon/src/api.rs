@@ -11,6 +11,7 @@ use fork_choice::{Entry, Verdict};
 use gossip::{Seen, Topic};
 use json::Json;
 use kzg::Setup;
+use peers::Pool;
 use transition::{Shared, Step};
 use types::{
     Attestation, BeaconState, Checkpoint, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope,
@@ -27,6 +28,8 @@ pub struct Api<'n, 'a> {
     /// Votes for the fork choice.
     pub votes: &'n mut Vec<Attestation>,
     pub orders: &'n Queue<Order>,
+    /// The blocks that came and wait for their columns or parents.
+    pub held: &'n Pool,
     pub setup: &'n Setup,
     /// The columns that this node keeps.
     pub columns: &'n [u64],
@@ -199,6 +202,23 @@ impl Api<'_, '_> {
             ("libp2p_peers", self.peers.len() as u64),
         ] {
             text += &format!("# TYPE {name} gauge\n{name} {value}\n");
+        }
+        // By direction and transport, with Lighthouse's and Grandine's name and labels.
+        let name = "libp2p_peers_multi";
+        text += &format!("# TYPE {name} gauge\n");
+        for transport in ["tcp", "quic"] {
+            for (direction, is_inbound) in [("inbound", true), ("outbound", false)] {
+                let mut count = 0u64;
+                for peer in self.peers {
+                    let is_quic = peer.address.contains("/quic-v1");
+                    if peer.is_inbound == is_inbound && is_quic == (transport == "quic") {
+                        count = count.saturating_add(1);
+                    }
+                }
+                text += &format!(
+                    "{name}{{direction=\"{direction}\",transport=\"{transport}\"}} {count}\n"
+                );
+            }
         }
         // As Teku names them.
         let name = "network_subnet_peer_count";

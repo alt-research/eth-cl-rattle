@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# be43f564a45bd6a2b0882fd361b4f1e1a20a83f0702801fd5b1ccd2d76591ffa
+# 17b057a0600e6fd6262153bd89d95cae53f0f317bc2323b2b33230bacaec788b
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# 551e98e0feb2419db99de6662b8fa0d44aba1cc6dad308387008f4ba3a5d1430
-# 97addcb0804856f781e13a3e13981fda580fedd98d0e6e70f85608bd46c1f900
+# 857f58fef4e69da04152b2b927ecc8ef985d3e59f5ccc0859bce38dcaaa864d6
+# da00cee448e7adad5749d13a6b3135e3572efd5213461312ded929d5fd7636c8
 # b24fd4217c04efde732d98f5a19858aed2fcf5d7a57d31105669ee03d8833157
 ```
 
@@ -145,7 +145,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 215 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 237 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Nine more changes look alike but do no harm, since another check
@@ -153,15 +153,15 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 215 | 215 | 0 |
+| Faults | 237 | 237 | 0 |
 | Harmless | 9 | 0 | 9 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 224 changes: 215 refused, 9 accepted, 0 not as expected
+# 246 changes: 237 refused, 9 accepted, 0 not as expected
 ```
 
-The complete list was run on December 22, 2026 (UTC), on the sources named above, in five parts.
+The complete list was run on December 22, 2026 (UTC), on the sources named above, in four parts.
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -731,6 +731,85 @@ the request named it twice, and ours took that.
 The small tests of [its README](../bin/validator/README.md#what-is-tested) cover a signer that is slow
 or gives wrong signatures, and kills while keys come and go.
 
+### Distributed validators
+
+On December 22, 2026, in a private network of [`devnet/distributed.yaml`](../devnet/distributed.yaml)
+with the mainnet preset, Fulu from the start and Gloas at epoch 10, three Charon clusters of four
+operators each had the 32 validators of a node each, as [NETWORKS.md](NETWORKS.md#distributed-validators)
+describes. Charon was v2.0.0-rc7, which knows Gloas; v1.11.5, the newest stable one, knows only Fulu
+and wasn't tried. In cluster c1, all four operators had `validator --distributed`, with Charon on two
+of `beacon node`. In c2, ours was beside the validator clients of Lighthouse, Teku and Lodestar, with
+Charon on their nodes. In c3, ours, ethlambda's, Lighthouse's and Teku's, with Charon on two of
+`beacon node` and those of Teku and Lodestar. Four nodes kept their validators: Lighthouse, Teku and
+Lodestar, and `beacon node` with `validator`. The execution clients were geth.
+
+In percent of the due votes with the right target, and of sync messages, and in blocks:
+
+| Validators | Epochs 1 to 3 | 4 and 5, one of four stopped | 6 and 7, two stopped | 8 and 9 | 10 to 12, Gloas | 13 and 14, one stopped | 15 and 16 |
+|---|---|---|---|---|---|---|---|
+| Lighthouse | 100, 96.9; 14 of 14 | 100, 96.8; 13 of 13 | 100, 99.6; 18 of 18 | 100, 98.4; 8 of 8 | 100, 100; 17 of 17 | 100, 100; 11 of 11 | 100, 98.8; 7 of 7 |
+| Teku | 100, 100; 14 of 14 | 100, 100; 8 of 8 | 100, 97.8; 11 of 11 | 100, 98.4; 7 of 7 | 100, 100; 10 of 10 | 100, 100; 9 of 9 | 100, 98.4; 6 of 6 |
+| Lodestar | 100, 95.8; 17 of 17 | 100, 96.8; 10 of 10 | 100, 91.3; 10 of 10 | 100, 95.3; 7 of 7 | 100, 100; 13 of 13 | 100, 100; 7 of 7 | 100, 98.5; 10 of 10 |
+| Ours, on our node | 100, 84.4; 16 of 16 | 100, 82.5; 7 of 7 | 100, 82.6; 5 of 5 | 100, 87.5; 9 of 9 | 100, 100; 12 of 12 | 100, 100; 7 of 7 | 100, 100; 9 of 9 |
+| **c1**: ours four times | 100, 79.5; 14 of 14 | 100, 81.0; 13 of 13 | **0, 4.4; 0 of 5** | 98.4, 84.4; 13 of 13 | 100, 100; 16 of 16 | 100, 100; 10 of 10 | 100, 98.4; 6 of 6 |
+| **c2**: ours, Lighthouse, Teku, Lodestar | 100, 100; 7 of 7 | 100, 84.1; 4 of 5 | **4.7, 6.5; 0 of 8** | 96.9, 92.2; 8 of 8 | 100, 100; 18 of 18 | 100, 95.2; 7 of 8 | 100, 98.4; 14 of 14 |
+| **c3**: ours, ethlambda, Lighthouse, Teku | 100, 96.6; 14 of 14 | 100, 84.1; 8 of 8 | **3.1, 6.5; 2 of 7** | 98.4, 92.2; 12 of 12 | 100, 100; 10 of 10 | 100, 100; 12 of 12 | 100, 100; 11 of 12 |
+
+Votes with the right source were as many as with the right target. In epochs 10 to 12 of Gloas,
+all blocks of the clusters had their payloads in the chain, and so had all their payload votes, 94 to
+95 for each, as those of the other four. In epochs 13 and 14, c2 lost one block, and 7 of its 59
+payload votes, since its Charon nodes didn't agree in time; its node, Lighthouse's, was behind then.
+In epochs 15 and 16, with all operators back, the clusters' blocks all had their payloads, and the
+clusters had all their payload votes, 57 to 61 each. c3 lost the block of slot 527: Charon couldn't
+share the payload among its nodes in time, and so gave our client the block without it, which
+our client doesn't take. In Gloas, the first operator's client of each cluster, ours, asked its
+Charon node for 122 proposals, and got the block without its payload that once.
+
+- **One of four stopped:** operator 3 of each cluster, with its Charon node and its validator client:
+  ours in c1, Lodestar's in c2, Teku's in c3. The other three went on, as they should. One block of c2
+  was lost because Charon's operators didn't agree on it in time.
+- **Two of four stopped:** the clusters signed nothing more after it. What they had in epochs 6
+  and 7 was signed in its first two slots, before the second stop, and so was c3's block of slot 194, in
+  the 3.7 seconds between the start of that slot and the second stop in c3.
+  The chain didn't justify those epochs, since three of seven nodes' validators were gone.
+- **Back:** at the start of epoch 8, the two came back. In epochs 8 and 9, the clusters missed 1
+  or 2 of their 64 votes. In c2, Charon called Teku's and Lodestar's operators absent from the
+  aggregations of epoch 8, which hadn't parts enough: it broadcast aggregates in 1 slot of epoch 8,
+  and in 21 of epoch 9. Why those two gave no parts wasn't found.
+- **Aggregates:** Charon broadcast aggregates of each cluster in 62 to 67 slots of the three epochs
+  1 to 3 in Fulu, and as many of the epochs 10 to 12 in Gloas, and in 39 to 47 of epochs 4 and 5,
+  with one operator stopped. From
+  epoch 9 on, whose logs were kept, our clients took combined proofs in each epoch, for 29 to 32 of
+  the 32 validators, the rest of an epoch included. The committees
+  had about 7 members, so every proof chooses its validator, and the network can't show that the
+  combined proof chose otherwise than a partial one would have. The small tests show that.
+- **Sync committee contributions** need the combined proofs of three operators. In c2, with Lodestar
+  stopped, the third was Teku's, which sends its part only when contributions are due. Then c2 made 7
+  broadcasts of contributions in epochs 4 and 5, against 191 to 356 of the clusters in two epochs
+  otherwise. Ours gave up at that moment, and now waits until the end of the slot, as Teku does. With
+  that, in epochs 13 and 14, it got the combined proofs in 61 of 64 slots, but Charon mostly couldn't
+  give it the contributions in the rest of the slot. It handed some in, in 9 slots, and Charon made 4
+  broadcasts, against 229 and 234 of c1 and c3.
+- **Slashings:** a [script](../tools/check_validators.py) that listened to all seven nodes to
+  epoch 18, heard votes of 224 validators for 3,900 targets and blocks of 563 slots. It heard
+  nothing slashable and no two blocks of a slot, and no validator was slashed. The chain was final again up to epoch 16.
+
+What Charon needed of `beacon node` and didn't get, it said in its log: bodies of requests in chunks,
+which the node refused with 501, and a block that it handed in after the node had heard it by gossip,
+which the node refused with 400. Both are fixed, and have tests. The second fix came after this run.
+Charon also hands a node votes for blocks that only another operator's node knows yet; our node refuses
+those with 400 while it lacks the block, and the votes come into the chain through the other nodes.
+
+The machine was shared and overloaded, with loads of 216 to 231 on 32 processors, mostly from proofs
+being checked. Our node 4 then often logged that it was late, and its validators and c1, on our
+nodes, have fewer head votes and sync messages in Fulu than the others. Until slot 1 of epoch 9, our
+validator clients in the clusters were the program before the change for sync committees; then
+they were replaced by the program with it. The nodes were the program before the change for
+blocks, which came after the run.
+In the small tests, made-up middleware combines real shares of BLS keys, three of four, and answers
+well, late, wrongly or not at all. [The README of `bin/validator`](../bin/validator/README.md#distributed-validators)
+says what the program does differently with `--distributed`.
+
 ### On our own node
 
 On December 21, 2026, three of `beacon node` served 32 validators each, beside nightly builds of
@@ -870,6 +949,81 @@ and Lodestar kept it. The slot after each of the others was due to:
 official tests, as `get_proposer_head`. When to keep a late block from the execution client is not,
 so that has only tests of our own.
 
+### Voluntary exits
+
+`validator exit` and the key manager's `POST /eth/v1/validator/{pubkey}/voluntary_exit` were tested
+in three ways.
+
+- **Small tests,** in `cargo test --release -p validator_core -p validator`. Each reason to refuse
+  has one: a node that is syncing, optimistic, without its execution client or of another network
+  or settings, and a validator that is unknown, not active yet, too young, slashed, leaving, or
+  waiting for a partial withdrawal, and an exit for later without `--presign`. Exits signed as the
+  command signs them are taken by the state transition before Deneb and in Deneb, Electra, Fulu,
+  Gloas and Heze. The program itself exited validators through a made-up node, with keystores and
+  a made-up remote signer, and wanting the phrase. Its key manager signed for local and remote keys
+  and refused what it should.
+- **The specs' vectors.** For every case of `operations/voluntary_exit` in the consensus tests
+  v1.7.0, from Phase 0 to Heze, with both presets, the exit was signed again with the case's key, as
+  the command signs it. All 118 valid exits came out the same, byte for byte, and all 90 that are
+  invalid for their version or signature came out otherwise:
+
+  ```sh
+  EXIT_VECTORS=../vectors/consensus/tests cargo test --release -p validator_core --test exit_vectors -- --nocapture
+  ```
+
+- **A private network** of [`devnet/exits.yaml`](../devnet/exits.yaml), on December 22, 2026, with
+  the minimal preset, `SHARD_COMMITTEE_PERIOD` of 1, Gloas from epoch 4 and Heze from epoch 8. It had
+  Lighthouse's and Teku's nodes and validator clients, two of our nodes, our validator client, and
+  Web3Signer 26.9.0 beside them. Our programs were built with proofs: `beacon` was the one named
+  above, and `validator` had the SHA-256 hash `26a54cdc24a1e45bb7cd6993d763e6a06efa5c7dee940b8675a15cfe960f60ed`.
+  For the last test, one node got the `beacon` with the change to `crates/gossip` below,
+  `3d1ad3e56a8a311a043118d119cb41e7954654edcb114c2b62fdea88d9959d1f`.
+
+In epoch 0, our command refused, since the validators had to be active for an epoch first. Then 16
+validators left:
+
+| Fork | What signed | Through the node of | Validators |
+|---|---|---|---|
+| Fulu | Our command, keystores | Ours, Lighthouse | 64, 65 |
+| Fulu | Lighthouse's `account validator exit` | Ours | 0 |
+| Gloas | Our command, a keystore and a Web3Signer key | Teku, ours | 66, 96 |
+| Gloas | Teku's `voluntary-exit`, a keystore and a Web3Signer key | Ours, ours | 34, 98 |
+| Heze | Our command, with two keystores and a Web3Signer key at once | Ours | 67, 68, 97 |
+| Heze | Our command, `--no-confirmation` | Lighthouse | 72 |
+| Heze | Lighthouse's and Teku's commands | Ours | 1, 35 |
+| Heze | Our key manager | Teku | 71 |
+| Heze | Our command with `--presign` in Gloas, for epoch 10, sent in epoch 10 | Teku, ours | 7 |
+| Heze | Our command with `--presign` | Ours | 73 |
+
+- **Signatures.** For the same keys and epochs (2, 5, 10 and 1000), our `--presign` gave the same
+  signed exits as the key managers of Lighthouse, Teku and our validator client, 32 of 32, and the
+  same through Web3Signer as with the keystore, 8 of 8. The specs' vectors cover the forks before
+  Deneb, which the network didn't have.
+- **When.** Our command and Lighthouse's said the same epochs for leaving and for withdrawal: 6 and
+  14 for exits sent in epoch 1, and 13 and 21 for exits sent in epoch 8.
+- **Blocks.** Each exit was in a block of the epoch in which it was sent. Our nodes passed on what they were sent:
+  validator 0's exit came only to ours, and a block of Lighthouse's node took it. Blocks of our
+  node took the exits of 34 and 98, 7, and 73.
+- **Refused** by our node, as by Lighthouse's: an exit for epoch 10 in epoch 4, one with another
+  key's signature, one for another validator, and one for a validator that nobody knows. To an exit
+  of validator 0 after a block had its exit, our node first answered 200, since it had seen one
+  before. It neither kept it nor passed it on, but Lighthouse and Teku answer 400. Since the change
+  in `crates/gossip`, our node refuses it too ("a validator is leaving already"), which a node with
+  the new program showed for validator 73.
+- **The state.** In epoch 11, all four nodes had the same final state and the same head, and the
+  same status, balance and epochs for 30 validators, those that left and others.
+
+- **Withdrawals.** In epoch 23, the final state of slot 168 and the head had the same roots at all
+  four nodes. Each of the 15 validators whose withdrawable epoch had come (14, 17, 21 or 23) had been
+  paid out at the head, and 14 of them had a balance of 0. Validator 35 had 29,580 gwei again. The
+  four nodes had the same balances and epochs for all 31 validators that were compared. Only the Beacon API's names differed, for two validators that had just been
+  paid out: ours says `withdrawal_done` once the balance is 0, while Lighthouse and Teku go by the
+  effective balance, which is lowered only at the epoch's end.
+
+[NETWORKS.md](NETWORKS.md#voluntary-exits) says how to repeat this. Not tried: `validator exit`
+against Prysm's, Nimbus's, Lodestar's or Grandine's nodes, Prysm's, Nimbus's and Lodestar's exit
+commands, ethdo, and forks before Electra in a network.
+
 ## Builders
 
 On December 22, 2026, two of `beacon node` took part in a private network beside Lighthouse
@@ -950,6 +1104,99 @@ says how to start the first two.
 What wasn't tried on a live network: registrations of post-quantum keys, frame transactions, and
 bids of outside builders in Heze. The official tests cover the consensus rules for registrations.
 
+### Hegota over QUIC
+
+The second network again, on December 22, 2026, with this node's connections over QUIC. Four runs
+found two faults of quic-rattle:
+
+| Run | Slots | Without a block | What was wrong |
+|---|---|---|---|
+| 1 | 1 to 135 | 21 | Our nodes agreed on AES-GCM with each other, which tls-rattle does at about 5 MB/s. They fell behind, left each other for a bad score, and went on over TCP. |
+| 2, with ChaCha20-Poly1305 first | 1 to 124 | 2 | Slots 97 and 123. A build with proofs kept the machine busy from about slot 97 on. Whether that was the cause or the fault of run 3 wasn't looked into. |
+| 3, with a thread that takes in the datagrams | 1 to 144 | 1 | A block of our own node came 6.7 seconds late. Each acknowledgement moved all bytes that still waited: with 8 MiB on one connection, that took 0.8 seconds on an Apple M1 Pro. |
+| 4, with that changed | 1 to 245 | 0 | |
+
+- **The changes:** ChaCha20-Poly1305 is the first choice on both sides, and acknowledged bytes are
+  dropped only now and then. quic-rattle has a test for each, which fails without the change.
+- **The fourth run:** all ten nodes had the same block in each slot, and all payloads were used, with
+  3,157 blobs. In epochs 25 to 29, the validators of all ten nodes were at 100 percent for source, target,
+  head and sync messages, and all of their 40 blocks are in the chain.
+- **Delays:** in the fourth run, each of our four nodes had every block within 0.65 seconds of the start
+  of its slot. In the third, the worst was 6 seconds.
+- **Transport:** at the end of the fourth run, each of our nodes had nine connections, and 34 of these 36
+  were over QUIC, with all six other clients among them. Lighthouse had dialed two of our nodes over TCP.
+- **Builds:** these were Cargo builds, which have no proofs. The fourth run had the sources that are
+  named above.
+
+## Over QUIC
+
+On December 22, 2026 (UTC), in the private network of [`devnet/quic.yaml`](../devnet/quic.yaml):
+Lighthouse, Prysm, Teku, Nimbus, Lodestar, Grandine and ethlambda, each with geth, and two of this
+node with eth-rattle. Lighthouse and our first node keep all columns. The network has the mainnet
+preset, Fulu from the start, and spamoor's transactions and blobs all along. All nine nodes ran on
+one machine, which was busy with other work too. [NETWORKS.md](NETWORKS.md#over-quic) says how to
+start it.
+
+The programs were built with proofs by Rattle 3237c14, with quic-rattle 77abb89 and tls-rattle
+43f523e. That was before two changes of quic-rattle in 66c0d72. Since then, our connections put
+ChaCha20-Poly1305 first, where AES-128-GCM could win before, and it is about 75 times slower here.
+And an acknowledgement no longer moves all the bytes that wait to be sent. In [another
+network](#hegota-over-quic), the old code made our nodes miss blocks and send their own late. So the times
+below are those of the old code, and they haven't been measured again:
+
+| Runs | Commit | Hash of the sources, as above | `beacon` |
+|---|---|---|---|
+| C, D, E, and Hoodi | 8ce51db | `6e1880c2069dc0e71037c0b8eb2d2f84e6c58e6fb21e9d1fc9ca5b69060ac714` | `8310583952fa211cf67c7f2425da32ff218ca17aee6594fac419bd567e324629` |
+| H, I, G | 326e9df | `16d2a52326dd0ecf8feaaf96ae131b97314eee651b2ef8656d82c766eced8ab9` | `c03e38c82323c6ad1dd691defe0c56929dfe33f339e3f8f57c1e0d1b0cc1f73a` |
+
+Each run lasted 15 minutes, 75 slots. The first time is from the start of a slot until the node
+had imported its block, and so had its columns too. The second is from the start of a slot until
+the block of one of our nodes reached each of the seven other clients.
+
+| Run | Our nodes speak | Our blocks, p50 / p90 | The others', p50 | Our blocks at the others, p50 / p90 | CPU, mean | Memory, most |
+|---|---|---|---|---|---|---|
+| C | QUIC | 3,355 / 4,434 and 3,208 / 4,107 ms | 410 to 933 ms | 540 / 835 and 576 / 844 ms | 67 and 68 % | 306 and 305 MiB |
+| D | TCP | 2,770 / 3,997 and 2,877 / 4,631 ms | 484 to 1,014 ms | 717 / 3,180 and 676 / 977 ms | 71 and 69 % | 305 and 277 MiB |
+| H | QUIC | 2,436 / 3,191 and 2,455 / 3,070 ms | 367 to 898 ms | 595 / 879 and 582 / 915 ms | 65 and 55 % | 328 and 355 MiB |
+| I | TCP | 2,841 / 3,803 and 2,753 / 3,949 ms | 547 to 1,220 ms | 764 / 1,474 and 697 / 1,424 ms | 66 and 60 % | 344 and 342 MiB |
+
+- **Over either transport**, our blocks reach the others in the median as fast as theirs reach each other.
+  The p50 of the others' blocks was 522 to 1,217 ms in C, 556 to 1,581 in D, 552 to 1,180 in H
+  and 718 to 1,336 in I. But our nodes import a block two to three seconds after the others do.
+  eth-rattle checks the payloads in 57 to 256 ms, so the rest is in this node: the busiest of
+  its threads spends most of its time in the arithmetic of BLS.
+- **QUIC against TCP.** QUIC was the slower of C and D, and the faster of H and I, where the
+  others were slower over TCP as well. So these runs show no difference that is due to the
+  transport.
+- **Datagrams dropped in the socket.** In C to E, the network's own thread read the UDP socket,
+  which holds about 90 datagrams. From the start of E until 14 minutes later, our nodes dropped
+  3.9 and 4.0 datagrams for each 100 that they read, because it was full. Since 326e9df a thread
+  of its own reads them. Over 90 seconds just before H, with its program, 1.1 and 2.0 were dropped for each 100, and 0.0
+  and 1.4 over 90 seconds of a run with a Cargo build of that commit. Linux counts them in
+  `/proc/net/udp` and `/proc/net/snmp`, in the node's namespace.
+- **Memory and CPU**: about the same over both, a mean of 55 to 71 % of one core and at most 355 MiB.
+- **With TCP refused**, in G: the TCP port of our first node refused every connection, and that
+  node could send no QUIC datagram that opened a flow, so others could only reach it by dialing it
+  over QUIC. Our second node could only dial out, also over QUIC. For 12 minutes, all peers of both
+  were over QUIC. Lighthouse, Teku, Nimbus, Lodestar, Grandine and our second node dialed the first,
+  and the second dialed Lighthouse, Teku, Nimbus, Lodestar, Grandine, ethlambda and the first.
+  Nimbus dials over TCP first, and went on to QUIC.
+- **Not seen**: ethlambda or Prysm dialing us over QUIC. In G, our first node was connected with
+  ethlambda, but as the one that dialed, after ethlambda's datagrams had opened the flow, since both
+  send from port 9001. Before E, both of our nodes had dialed Prysm over QUIC. At the start of E,
+  after our nodes' fifth restart, Prysm sent both a goodbye that said they were banned, and from
+  then on a goodbye for a fault each time that they dialed it again, every ten minutes, over TCP
+  in I as well. Why is not known yet. Prysm was restarted before G, and found no peers after it,
+  since its execution client answered "Too deep reorg".
+
+### Hoodi
+
+From 13:17 to 14:55 the same day, the `beacon` of 8ce51db above followed Hoodi from a recent final
+state, without an execution client. Its record had an address that nobody can reach, so all its
+peers were those that it dialed. It had 64 peers, its most, from 13:48 on. Over the
+whole run, 66 % of them were over QUIC, and so the rest over TCP. In each quarter of an hour that
+share was between 59 and 76 %, and it rose over the second hour.
+
 ## Mainnet
 
 On December 22, 2026, `beacon node` followed mainnet from a recent final state, on Fulu, with an
@@ -958,6 +1205,74 @@ node was asked for its head every 12 seconds. After the first half minute, in wh
 the heads were the same in 1,009 of 1,025 comparisons over three and a half hours. In 13, ours was
 one slot newer, and in 3 one slot older. It had up to 67 peers, used 1.9 GB of memory, and answered
 in 15 milliseconds in the median.
+
+## HTTPS
+
+TLS 1.3 comes from [tls-rattle](https://github.com/jiayaoqijia/tls-rattle) 19b553b, whose own tests are in its
+README: the traces of RFC 8448, Wycheproof, damaged messages, and talks with OpenSSL, curl and
+rustls. Rattle accepts the proofs of its 17 crates. In this repository, on December 22, 2026:
+
+- **Proofs.** `beacon`, `validator` and `produce_check` are proved with it, HTTPS and the
+  serving with TLS included: each equals its `.verdict`. The six new faults above were refused.
+- **The validator client** (`tests/secure.rs` of `bin/validator`) asks a server of tls-rattle on
+  a thread. It gets its answer with a roots file. It is refused with the wrong name
+  (`WrongName`), with another root, with a roots file that is missing or empty, and when the
+  connection ends without `close_notify` in the middle of a body. A server that asks for a client
+  certificate gets ours, and refuses the client without one. The key manager with
+  `--http-tls-cert` answers our client, refuses another name, and sends plain HTTP an alert.
+- **The beacon node** (`tests/secure.rs` of `bin/beacon`): the same refusals for `--checkpoint-sync-url`.
+  Files that can't be read stop the start, for `https://` only. The Beacon API with TLS gives the
+  same four answers as without, a state of 1,131,125 bytes among them, and an alert to plain HTTP.
+- **Other clients against our Beacon API with TLS**, from macOS: with a P-256 certificate that
+  OpenSSL made, curl 8.14.1 (LibreSSL 3.3.6) and OpenSSL 4.1.1 `s_client` both got the state of 1,131,125 bytes.
+  With an Ed25519 certificate, OpenSSL did too, and curl refused the handshake, since LibreSSL
+  doesn't offer Ed25519.
+- **A private network** of [`devnet/signer.yaml`](../devnet/signer.yaml), Gloas from epoch 2,
+  all over HTTPS. The third node's keys were in Web3Signer 26.9.0 with TLS, which took only the
+  client certificate in its `--tls-known-clients-file`. The node's API was behind a TLS proxy in
+  Python. `validator` had all 32 keys in that signer, with `--beacon-nodes https://...`,
+  `--beacon-nodes-tls-certs` and the signer's options for its CA, certificate and key. Over
+  epochs 2 to 27, as Teku's API counted:
+
+  | Validators | Source | Target | Head | Sync | Blocks | Payloads | Payload votes |
+  |---|---|---|---|---|---|---|---|
+  | Lighthouse | 100.00 % | 100.00 % | 100.00 % | 88.27 % | 62 of 62 | 62 of 62 | 620 of 620 |
+  | Teku | 100.00 % | 100.00 % | 100.00 % | 100.00 % | 75 of 75 | 74 of 74 | 639 of 639 |
+  | Ours | 100.00 % | 100.00 % | 100.00 % | 100.00 % | 71 of 71 | 71 of 71 | 623 of 623 |
+
+  That run found that the stream of events went over plain TCP, and the proxy refused it; the
+  duties went by the clock. That was fixed, and the tests above check it.
+- **Refusals in that network**, each with what our program said:
+
+  | Case | Error |
+  |---|---|
+  | The node's certificate from another CA, or only the system's roots | `TLS: the certificate: UnknownIssuer` |
+  | A certificate for `wrong.example` | `TLS: the certificate: WrongName` |
+  | A certificate valid only in January 2024 | `TLS: the certificate: Expired` |
+  | The proxy cuts after 300 bytes | `TLS: the server ended the connection without close_notify` |
+  | It cuts at 20,000 bytes of the state of 28 KB, for `beacon follow` | the same, then `Trying again`; nothing was taken |
+  | A roots file that isn't there | the file's name and `No such file or directory`, at the start |
+  | No client certificate for Web3Signer | `TLS: the server sent alert 116`: nothing signed |
+  | A client certificate that Web3Signer doesn't know | alert 46: nothing signed |
+  | An RSA key of our own | `Unsupported, and only P-256 and Ed25519 keys work`, at the start |
+  | TLS 1.2 to our Beacon API (`openssl s_client -tls1_2`) | alert 70, protocol_version |
+
+- **`beacon follow` over HTTPS** in that network, through the proxy, from slot 0: all of its 486
+  heads were in the chains of Lighthouse and Teku, and its 28 final checkpoints the same as
+  theirs.
+- **Hoodi**, from `https://checkpoint-sync.hoodi.ethpandaops.io` with the system's roots: `beacon
+  node` got the final state, 248.5 MB with what TLS adds, Gloas with 1,737,090 validators, started at
+  slot 4,643,776, and reached the network's head. That was with AES-128-GCM, at 1.3 MB/s, on a
+  machine with a load of over 100.
+- **Speed.** tls-rattle seals and opens about 5 MB/s with AES-GCM and 400 MB/s with
+  ChaCha20-Poly1305 (on an Apple M1 Pro, in memory). So both programs offer and prefer
+  ChaCha20-Poly1305. A file of 64 MiB from OpenSSL took 0.24 s with it and 12.68 s with
+  AES-128-GCM; curl took 0.22 s. Hoodi's final state from the same provider took 35.6 s, and
+  39.2 s with curl. From our Beacon API with TLS, curl and `s_client` got a state of 27.8 MB in
+  0.27 s and 0.29 s.
+- **Public servers**, with macOS's roots in `/etc/ssl/cert.pem`: tls-rattle's example client got
+  `200 OK` from the checkpoint providers of attestant.io and beaconcha.in for mainnet and of
+  ethPandaOps for Hoodi, and from two other sites.
 
 ## The parts of a node
 
@@ -995,6 +1310,8 @@ has a README with the commands and the details.
 - **The files that a user gives**, such as a network's settings. They weren't fuzzed. That
   they can't stop the program is proved, but not that odd settings are read as meant.
 - **The next forks' final rules.** Heze is a draft, and Gloas isn't live on mainnet yet.
+- **QUIC over IPv6**, which this node doesn't speak yet, and [ethlambda and Prysm](#over-quic)
+  dialing it over QUIC.
 
 ## Other tests
 

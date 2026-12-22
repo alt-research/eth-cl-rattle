@@ -12,6 +12,10 @@ pub struct Connection {
 impl Connection {
     pub fn new(url: &str) -> Result<Connection, String> {
         match Address::parse(url, 80) {
+            // This tool speaks only HTTP, and a TLS server would get plain text.
+            Some(address) if address.tls.is_some() => {
+                Err(format!("{url}: only http:// works here"))
+            }
             Some(address) => Ok(Connection { address }),
             None => Err(format!("{url} isn't an address")),
         }

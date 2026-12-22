@@ -8,6 +8,8 @@ mod aggregating;
 mod board;
 mod commands;
 mod connection;
+mod distributed;
+mod exits;
 mod files;
 mod keeper;
 mod keymanager;
@@ -17,6 +19,7 @@ mod payload_committee;
 mod planning;
 mod proposing;
 mod running;
+mod secure;
 mod sync_committee;
 mod voting;
 

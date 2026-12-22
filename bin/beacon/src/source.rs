@@ -2,6 +2,7 @@
 
 use crate::connection::{Connection, LONG_MS};
 use crate::files::{parse_block, parse_state};
+use crate::secure::check;
 use follow::{Block, Genesis, Place, read_genesis, read_head};
 use http::{Address, get};
 use json::to_hex;
@@ -21,9 +22,13 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn new(url: &str) -> Result<Source, String> {
-        let address =
-            Address::parse(url, PORT).ok_or_else(|| format!("{url} isn't http://HOST:PORT"))?;
+    /// For a node at `url`, with the roots of TLS in the file `roots` instead of the
+    /// system's.
+    pub fn new(url: &str, roots: Option<&str>) -> Result<Source, String> {
+        let address = Address::parse(url, PORT)
+            .ok_or_else(|| format!("{url} isn't http://HOST:PORT or https://HOST"))?
+            .with_roots(roots);
+        check(&address).map_err(|error| format!("{url}: {error}"))?;
         Ok(Source {
             connection: Connection::new(address, MOST_BODY),
         })

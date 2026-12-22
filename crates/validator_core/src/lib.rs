@@ -9,13 +9,17 @@ pub mod clock;
 pub mod doppelganger;
 pub mod duties;
 pub mod events;
+pub mod exits;
 pub mod health;
 pub mod journal;
 pub mod keymanager;
 pub mod per_key;
 mod read;
 pub mod remote;
+pub mod selections;
 pub mod signing;
 
+#[cfg(test)]
+mod exit_tests;
 #[cfg(test)]
 mod tests;

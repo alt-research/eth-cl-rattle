@@ -55,8 +55,8 @@ impl Engine {
     /// Reads the secret, as 64 hexadecimal digits, and asks the client which
     /// methods it has, which also checks the secret.
     pub fn connect(url: &str, secret_path: &str, wait_ms: u64) -> Result<Engine, String> {
-        let address =
-            Address::parse(url, PORT).ok_or_else(|| format!("{url} isn't http://HOST:PORT"))?;
+        let address = Address::parse(url, PORT)
+            .ok_or_else(|| format!("{url} isn't http://HOST:PORT or https://HOST"))?;
         let text = crate::files::read(secret_path)?;
         let digits = String::from_utf8(text).map_err(|_| format!("{secret_path} isn't text"))?;
         let bytes = json::hex(digits.trim()).unwrap_or_default();

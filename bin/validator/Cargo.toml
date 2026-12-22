@@ -17,5 +17,7 @@ json = { path = "../../crates/json" }
 keystore = { path = "../../crates/keystore" }
 slashing_protection = { path = "../../crates/slashing_protection" }
 table = { path = "../../crates/table" }
+tls = { workspace = true }
+tls_x509 = { workspace = true }
 types = { path = "../../crates/types" }
 validator_core = { path = "../../crates/validator_core" }

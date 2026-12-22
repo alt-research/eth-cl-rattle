@@ -74,9 +74,13 @@ pub fn contact(s: &Spec, record: &Record, digest: [u8; 4]) -> Option<Contact> {
     if fork_id(record)?.digest != digest {
         return None;
     }
-    let (ip, port) = match (record.endpoint4(), record.port(b"tcp")) {
-        (Some(endpoint), Some(port)) => (endpoint.address, port),
-        _ => (record.endpoint6()?.address, record.port(b"tcp6")?),
+    let (ip, port, quic) = match (record.endpoint4(), record.port(b"tcp")) {
+        (Some(endpoint), Some(port)) => (endpoint.address, port, record.port(b"quic")),
+        _ => (
+            record.endpoint6()?.address,
+            record.port(b"tcp6")?,
+            record.port(b"quic6"),
+        ),
     };
     if ip.is_special() || port == 0 {
         return None;
@@ -92,6 +96,7 @@ pub fn contact(s: &Spec, record: &Record, digest: [u8; 4]) -> Option<Contact> {
         name: peer_id(record)?,
         ip: ip.to_vec(),
         port,
+        quic: quic.unwrap_or(0),
         votes: u64::from_le_bytes(votes.copied().unwrap_or([0; 8])),
         sync: sync.copied().unwrap_or(0),
         columns,
@@ -107,6 +112,8 @@ pub struct Card {
     pub ip: Option<IpAddr>,
     pub tcp: u16,
     pub udp: u16,
+    /// The UDP port of QUIC, unless it is off.
+    pub quic: Option<u16>,
 }
 
 impl Card {
@@ -118,6 +125,9 @@ impl Card {
         builder.set(b"syncnets", &[self.subnets.sync]);
         builder.set_number(b"cgc", self.groups);
         builder.set_number(b"tcp", self.tcp as u64);
+        if let Some(quic) = self.quic {
+            builder.set_number(b"quic", quic as u64);
+        }
         if let Some(ip) = self.ip
             && let Some(endpoint) = endpoint(SocketAddr::new(ip, self.udp))
         {

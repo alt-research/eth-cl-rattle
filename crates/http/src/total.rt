@@ -8,5 +8,5 @@
 mod request;
 mod response;
 
-pub use request::{Address, get, post, post_to};
+pub use request::{Address, HTTPS_PORT, Tls, get, post, post_to, host_name};
 pub use response::Response;

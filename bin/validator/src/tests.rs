@@ -1,9 +1,12 @@
 // Only keys and networks that these tests make up themselves.
 
+mod distributed;
+mod exits;
 mod gloas;
 mod hostile;
 mod manager;
 mod remote;
+mod secure;
 
 use crate::keeper::{Keeper, Start};
 use slashing_protection::Root;

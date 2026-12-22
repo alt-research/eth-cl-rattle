@@ -1306,3 +1306,167 @@ fn blocks_with_bids() {
     let before = new_block(&fulu);
     assert!(check_bid_block(&fulu, &before, &DUTY, &[8; 96], &[3; 20]).is_err());
 }
+
+/// A proof that does or doesn't make a member of a committee of 32 an aggregator.
+fn proof_that(chooses: bool) -> [u8; 96] {
+    for seed in 0..=255u8 {
+        let proof = [seed; 96];
+        if is_aggregator(32, &proof) == chooses {
+            return proof;
+        }
+    }
+    panic!("no such proof");
+}
+
+#[test]
+fn selections_go_to_middleware_and_back() {
+    use crate::selections::{Selection, body, combined, read};
+    let vote = Selection {
+        validator_index: 3,
+        slot: 17,
+        subcommittee: None,
+        proof: [1; 96],
+    };
+    let sync = Selection {
+        subcommittee: Some(2),
+        ..vote
+    };
+    let ones = format!("0x{}", "01".repeat(96));
+    assert_eq!(
+        String::from_utf8(body(&[vote, vote])).unwrap(),
+        format!(
+            r#"[{{"validator_index":"3","slot":"17","selection_proof":"{ones}"}},{{"validator_index":"3","slot":"17","selection_proof":"{ones}"}}]"#
+        )
+    );
+    assert_eq!(
+        String::from_utf8(body(&[sync])).unwrap(),
+        format!(
+            r#"[{{"validator_index":"3","slot":"17","subcommittee_index":"2","selection_proof":"{ones}"}}]"#
+        )
+    );
+    assert_eq!(body(&[]), b"[]");
+    // The answer as Charon gives it, in another order and with more than was asked.
+    let twos = format!("0x{}", "02".repeat(96));
+    let threes = format!("0x{}", "03".repeat(96));
+    let answer = format!(
+        r#"{{"data":[{{"validator_index":"4","slot":"17","selection_proof":"{threes}"}},
+        {{"validator_index":"3","slot":"17","selection_proof":"{twos}"}}]}}"#
+    );
+    let given = read(answer.as_bytes(), false).unwrap();
+    assert_eq!(given.len(), 2);
+    let other = Selection { slot: 18, ..vote };
+    assert_eq!(combined(&[vote, other], &given), [Some([2; 96]), None]);
+    // A sync answer needs the part, and a vote's doesn't count for it.
+    assert_eq!(read(answer.as_bytes(), true), None);
+    assert_eq!(combined(&[sync], &given), [None]);
+    let answer = format!(
+        r#"{{"data":[{{"validator_index":"3","slot":"17","subcommittee_index":"2","selection_proof":"{twos}"}}]}}"#
+    );
+    assert_eq!(
+        combined(&[sync], &read(answer.as_bytes(), true).unwrap()),
+        [Some([2; 96])]
+    );
+    // A partial proof that comes back unchanged wasn't combined.
+    let echo =
+        format!(r#"{{"data":[{{"validator_index":"3","slot":"17","selection_proof":"{ones}"}}]}}"#);
+    assert_eq!(
+        combined(&[vote], &read(echo.as_bytes(), false).unwrap()),
+        [None]
+    );
+    for bad in [
+        "",
+        "{}",
+        r#"{"data":{}}"#,
+        r#"{"data":[{"validator_index":"3","slot":"17"}]}"#,
+        r#"{"data":[{"validator_index":"3","slot":"17","selection_proof":"0x01"}]}"#,
+        r#"{"data":[{"validator_index":3,"slot":"17","selection_proof":"0x01"}]}"#,
+    ] {
+        assert_eq!(read(bad.as_bytes(), false), None, "{bad}");
+    }
+}
+
+#[test]
+fn only_combined_proofs_choose_aggregators() {
+    use crate::selections::{Selections, aggregates};
+    let duty = VoteDuty {
+        committee_length: 32,
+        ..vote_duty(17, 3)
+    };
+    let (yes, no) = (proof_that(true), proof_that(false));
+    // Without middleware, the key's proof decides.
+    let mut selections = Selections::new();
+    assert_eq!(aggregates(&mut selections, false, &duty, &yes), Some(yes));
+    assert_eq!(aggregates(&mut selections, false, &duty, &no), None);
+    assert!(selections.is_empty());
+
+    // With it, a partial proof that would choose doesn't, until the combined one comes.
+    assert_eq!(aggregates(&mut selections, true, &duty, &yes), None);
+    let missing = selections.missing(16, 24);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].proof, yes);
+    assert!(selections.missing(18, 24).is_empty());
+    assert!(selections.missing(0, 17).is_empty());
+    assert_eq!(selections.take(&missing, &[Some(no)]), [(3, 17, no)]);
+    assert!(selections.missing(16, 24).is_empty());
+    // The combined proof doesn't choose, though the partial one would.
+    assert_eq!(aggregates(&mut selections, true, &duty, &yes), None);
+    assert_eq!(selections.combined(3, 17), Some(no));
+    // A proof that came twice is taken once.
+    assert!(selections.take(&missing, &[Some(yes)]).is_empty());
+
+    // And the other way round.
+    let other = vote_duty(18, 4);
+    let other = VoteDuty {
+        committee_length: 32,
+        ..other
+    };
+    assert_eq!(aggregates(&mut selections, true, &other, &no), None);
+    let missing = selections.missing(16, 24);
+    assert_eq!(selections.take(&missing, &[Some(yes)]), [(4, 18, yes)]);
+    assert_eq!(aggregates(&mut selections, true, &other, &no), Some(yes));
+
+    // A new partial proof for a duty, which only another key gives, needs a new combined one.
+    // An answer to the old one is of no use then.
+    let old = selections.missing(0, 100);
+    assert!(old.is_empty());
+    let asked = vec![crate::selections::Selection {
+        validator_index: 4,
+        slot: 18,
+        subcommittee: None,
+        proof: no,
+    }];
+    assert_eq!(aggregates(&mut selections, true, &other, &[9; 96]), None);
+    assert!(selections.take(&asked, &[Some(yes)]).is_empty());
+    assert_eq!(selections.missing(0, 100).len(), 1);
+    assert_eq!(selections.len(), 2);
+    selections.forget_before(18);
+    assert_eq!(selections.len(), 1);
+    assert_eq!(selections.combined(3, 17), None);
+}
+
+#[test]
+fn a_combined_proof_chooses_an_aggregator_once() {
+    let mut duties = Duties::new();
+    let duty = VoteDuty {
+        committee_length: 32,
+        ..vote_duty(17, 3)
+    };
+    let (yes, no) = (proof_that(true), proof_that(false));
+    duties.set_votes(
+        2,
+        [0; 32],
+        1,
+        vec![Vote {
+            duty,
+            aggregates: None,
+        }],
+    );
+    assert_eq!(duties.choose(3, 17, &no), None);
+    assert_eq!(duties.choose(3, 18, &yes), None);
+    assert_eq!(duties.choose(4, 17, &yes), None);
+    assert_eq!(duties.votes_at(17)[0].aggregates, None);
+    assert_eq!(duties.choose(3, 17, &yes), Some(duty));
+    assert_eq!(duties.votes_at(17)[0].aggregates, Some(yes));
+    assert_eq!(duties.subscriptions(2, 0), [(duty, true)]);
+    assert_eq!(duties.choose(3, 17, &yes), None);
+}

@@ -22,10 +22,17 @@ impl<'a> Gate<'a> {
     /// `voluntary_exit`
     pub fn voluntary_exit(&mut self, signed: &SignedVoluntaryExit) -> Verdict {
         let index = signed.message.validator_index;
-        or_known(
-            !self.seen.exits.contains(&index),
-            "a validator's exit is known already",
-        )?;
+        if self.seen.exits.contains(&index) {
+            // Its exit may come again until a block has it. Afterwards the validator is leaving,
+            // and no exit of it can be valid any more, so the Beacon API refuses it.
+            self.at_head(|step| {
+                or_ignore(
+                    must(step.validator(index))?.exit_epoch == FAR_FUTURE,
+                    "a validator is leaving already",
+                )
+            })?;
+            return or_known(false, "a validator's exit is known already");
+        }
         or_ignore(
             !self.is_future(self.start_of(signed.message.epoch)),
             "an exit isn't valid yet",

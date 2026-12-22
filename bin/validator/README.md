@@ -30,14 +30,19 @@ target/release/validator run \
 | `--validators-external-signer-url` | A remote signer with the [Remote Signing API](https://github.com/ethereum/remote-signing-api), such as Web3Signer |
 | `--validators-external-signer-public-keys` | Its keys that are used, comma-separated, or `external-signer` for all that it has. Without this, none are, unless the key manager adds them. |
 | `--validators-external-signer-timeout` | How long a signer has for one signature, in milliseconds: 5000 unless given |
+| `--beacon-nodes-tls-certs` | For `https://` nodes: PEM files of the roots to trust, comma-separated, instead of the system's |
+| `--validators-external-signer-tls-certs` | The same for an `https://` signer |
+| `--validators-external-signer-tls-cert-file`, `--validators-external-signer-tls-key-file` | A certificate of our own for the signer, with its key, both PEM: for a signer that asks for one |
 | `--http` | Starts the [key manager](#the-key-manager) |
 | `--http-address`, `--http-port` | Where it listens: 127.0.0.1 and 5062 unless given |
+| `--http-tls-cert`, `--http-tls-key` | A certificate and its key, both PEM, for the key manager to serve with TLS 1.3 |
 | `--http-token-path` | The file of its token: `api-token.txt` in the data folder unless given. If there is none, one is made. |
 | `--builder-proposals` | Registers the validators with the node's builder once an epoch, and lets the node give blocks a builder's payload. From the epoch before Gloas on, it tells the nodes what the validators want of builders' bids. Off by default. |
 | `--builder-boost-factor` | How much a builder's payload counts against the node's own, in percent; 100 by default |
 | `--gas-limit` | The gas limit that the validators want of builders, unless the key manager chose another for a key: 60,000,000 by default |
 | `--config` | The network's `config.yaml`. Without it, the node says what the settings are. |
 | `--threads` | How many keystores are opened at once |
+| `--distributed` | The keys are shares of distributed validators, and the nodes are middleware such as Charon. See [below](#distributed-validators). Off by default. |
 
 To move keys from another client, stop it for good, export its slashing protection
 (EIP-3076), and then:
@@ -89,6 +94,87 @@ proofs and contributions, payloads (`EXECUTION_PAYLOAD_ENVELOPE`) and payload vo
 A signature that came too late is lost, but its message stays in the journal. That is safe: the
 message can only be signed again as it was.
 
+## Leaving the network
+
+`validator exit` makes validators leave for good. They stop earning, their stake goes to their
+withdrawal address some days later, and nothing undoes it, not even the same keys.
+
+```sh
+validator exit --beacon-node http://127.0.0.1:5052 \
+    --keystore keys/0xab12.../voting-keystore.json --password-file secrets/0xab12...
+```
+
+| Option | What it does |
+|---|---|
+| `--beacon-node` | The node that is asked and sent the exits: `http://localhost:5052` unless given |
+| `--keystore`, `--password-file` | A keystore, and its password. Each can be given more than once: one password for all keystores, or one for each. |
+| `--validators-external-signer-url`, `--validators-external-signer-public-keys` | Keys in a remote signer such as Web3Signer, comma-separated |
+| `--beacon-nodes-tls-certs`, `--validators-external-signer-tls-certs`, `--validators-external-signer-tls-cert-file`, `--validators-external-signer-tls-key-file` | For `https://` addresses, as [below](#https) |
+| `--epoch` | The first epoch in which the exit is valid: the current one unless given |
+| `--presign` | Only signs, and writes the exits to the standard output, one in JSON on each line, for `POST /eth/v1/beacon/pool/voluntary_exits` |
+| `--no-confirmation` | Sends without asking for `Exit my validator` to be typed |
+| `--no-wait` | Doesn't wait until the chain has the exits |
+| `--config`, `--genesis-validators-root` | The network's `config.yaml` and its root. If the node's are others, nothing is signed. |
+
+Before it signs anything, it asks the node for the network, the time and each validator, and
+refuses all exits unless each one can be valid:
+
+- **The node** has to be synced, have checked its head's payload, and have its execution client.
+  Its head may be at most an epoch behind the clock.
+- **The network** has to be the one of `--config` and `--genesis-validators-root`, if they are
+  given: the root, each fork's version and epoch, and `SHARD_COMMITTEE_PERIOD`.
+- **Each validator** has to be known, active, not slashed and not leaving yet, and active for
+  `SHARD_COMMITTEE_PERIOD` epochs. From Electra on, no partial withdrawal of it may wait. An exit
+  for a later epoch is only signed with `--presign`.
+
+Each refusal says why, and when the exit could be valid if it can. Then the program says what an
+exit means, lists the validators, and sends only once `Exit my validator` is typed, as with
+Lighthouse and ethlambda. Afterwards it waits up to three epochs until the node's state has the
+exits, and says for each validator in which epoch it leaves and from which it can withdraw, and
+about how long that is from now. A validator has to keep running until it has left.
+
+- **The version** that an exit is signed for is the one of the fork at the later of its epoch and
+  now, since a block of now or later takes it. From Deneb on, that is always Capella's (EIP-7044),
+  so an exit signed once stays valid. Before Deneb, an epoch before the fork's start gets the
+  version before it, as `get_domain` gives.
+- **Remote keys** are signed with `VOLUNTARY_EXIT`. The fork that the signer is sent has the
+  signing version as both of its versions, so a signer that computes its own root gets the same
+  one. Every signature is checked against the key before it is sent.
+- Exits aren't slashable, so they don't go through slashing protection, and no journal is needed.
+
+The key manager signs exits too, with `POST /eth/v1/validator/{pubkey}/voluntary_exit`, for local
+and remote keys, and with `?epoch=N` for another epoch than the current one. It asks the node only
+for the validator's index, checks nothing else, since the exit may be meant for later, and answers
+with the signed exit. It never sends it. A key that it doesn't have gets 404, and so does one that
+the chain doesn't know.
+
+## HTTPS
+
+The nodes and the signer can be at `https://` addresses, with TLS 1.3 from
+[tls-rattle](https://github.com/jiayaoqijia/tls-rattle). Their certificates are always checked:
+the chain up to a root, the name, the dates and the key's use. There is no option to turn that
+off.
+
+- The roots are those of the files that `--beacon-nodes-tls-certs` or
+  `--validators-external-signer-tls-certs` name. These **replace** the system's roots, so that
+  a node with a certificate of its own CA can't be stood in for by anyone with a public
+  certificate. (Lighthouse adds them to the system's instead.) Without the option, the roots are
+  those of `SSL_CERT_FILE`, or of the system's usual file, such as
+  `/etc/ssl/certs/ca-certificates.crt`.
+- The files are read at the start, so a missing or empty one stops the program then.
+- A certificate of our own, for a signer that asks for one, has a P-256 or Ed25519 key, in PKCS#8
+  or SEC 1. Web3Signer's `--tls-known-clients-file` or `--tls-allow-ca-clients` takes it. The
+  signer's own certificate can have any key that TLS 1.3 allows on the web.
+- A server that ends a connection without `close_notify` gets its answer refused, since it may
+  have been cut off.
+- TLS 1.2 and older aren't spoken: a server has to offer TLS 1.3.
+- ChaCha20-Poly1305 is offered first, then AES-128-GCM and AES-256-GCM: tls-rattle is about 75
+  times as fast with the first. A server that insists on AES-GCM gets a few MB/s.
+- The key manager serves with TLS when `--http-tls-cert` and `--http-tls-key` name a certificate
+  and its key, as Teku's does with a keystore of its own. A P-256 key works with more clients
+  than Ed25519: macOS's curl doesn't take Ed25519. If the files can't be read when it starts,
+  the key manager doesn't start, rather than serve without TLS.
+
 ## The key manager
 
 With `--http`, the program serves the [key manager API](https://github.com/ethereum/keymanager-APIs)
@@ -100,6 +186,7 @@ while it runs: only on 127.0.0.1 unless told otherwise, and only to requests wit
 | `GET`, `POST`, `DELETE /eth/v1/keystores` | Lists the local keys, imports keystores with their slashing protection (EIP-3076), and deletes keys, giving theirs |
 | `GET`, `POST`, `DELETE /eth/v1/remotekeys` | The same for keys in remote signers |
 | `GET`, `POST`, `DELETE /eth/v1/validator/{pubkey}/feerecipient`, `gas_limit`, `graffiti` | What each key uses instead of the options |
+| `POST /eth/v1/validator/{pubkey}/voluntary_exit` | Signs an exit and gives it, without sending it. See [Leaving the network](#leaving-the-network). |
 
 - **Importing:** all keystores are opened first. Then the slashing protection goes into the
   journal and onto the disk, then each password, and then each keystore as
@@ -121,6 +208,40 @@ while it runs: only on 127.0.0.1 unless told otherwise, and only to requests wit
   read it. The token is made in `--http-token-path`, or `api-token.txt` in the data folder, if it
   isn't there. A token file that all users may read or write is refused, and the program doesn't
   start: `chmod 600 FILE`, or 640 for a group that has to read it.
+
+## Distributed validators
+
+In a distributed validator, several operators each have a share of the validator's key, and 3 of 4
+shares, for instance, make a signature. Middleware such as [Charon](https://github.com/ObolNetwork/charon)
+sits between each operator's validator client and its node, agrees with the others on what to
+sign, and combines the signatures of the shares. With `--distributed`, the program is such a
+validator client: its keystores have shares, and `--beacon-nodes` are the middleware. It then
+differs in this:
+
+- **Who aggregates.** A share's selection proof is only a part, and says nothing about whether its
+  validator aggregates. So the program sends the partial proofs of its votes to the middleware,
+  `POST /eth/v1/validator/beacon_committee_selections`, and takes the combined proofs that come
+  back: in each slot, for the rest of the epoch, and once per epoch for the next one, until it has
+  them all. For sync committees, it does the same in each slot, with
+  `/eth/v1/validator/sync_committee_selections`, before contributions are due. Answers are matched by
+  validator, slot and subcommittee, not by their place, since Charon gives them in any order. A proof
+  that comes back as it went counts as none. Without a combined proof, it doesn't aggregate: a
+  partial one would choose other aggregators than those of the other operators.
+- **Its aggregates** carry the combined proof, which the middleware checks against the validator's
+  key.
+- **Blocks** come from Charon in JSON only, and with the RANDAO reveal of the whole validator, not
+  of the share. The program reads them as JSON and checks them as any other block, except that the
+  reveal is the block's own.
+- **Doppelganger protection** can't be used, and the program refuses to start with both: the
+  other operators sign with the same validators all the time.
+- **Fees, graffiti and builders:** Charon takes the fee recipients from its cluster's lock, and
+  drops what the validator client says of them, of graffiti, and of builder registrations. The
+  program sends them as ever.
+- **Slashing protection** is kept for each share, as for any key. It can't see what the other
+  operators sign, but neither can the middleware sign without three of them.
+
+Without the option, nothing of this happens, and no request goes to the two routes. A node that is
+no middleware answers them with 501, and so does `beacon node`.
 
 ## How it works
 
@@ -199,8 +320,36 @@ small for this test. What `crates/keystore` does with a password hasn't been loo
   slashing protection, and one whose deletion was answered is gone.
 - **The fork Gloas:** a made-up node goes from Fulu to Gloas while the program runs, with payloads that
   aren't the block's or pay others, a builder's bid, and slots without a block.
+- **Distributed validators:** made-up middleware has shares of four keys, three of four of which make a
+  signature, and combines the program's partial signatures with those of two other operators. For
+  four epochs, it answers the selection routes well, late, wrongly and not at all. Only the combined
+  proofs choose who aggregates, and they choose others than the partial ones would. Votes and sync
+  messages are never late for it, and blocks come in JSON with the combined RANDAO reveal. Without
+  `--distributed`, nothing goes to the two routes.
 
 Slashing protection also went to Lighthouse and back, for 128 keys, with nothing lost.
+
+- **Exits:** each reason to refuse has a test. Exits are signed through a made-up node, with
+  keystores and a made-up remote signer, and the key manager signs for both. Exits signed as the
+  command signs them are taken by the state transition before Deneb and in each fork from Deneb to
+  Heze, and 118 of the consensus tests' exits come out the same, byte for byte.
+
+### Exits in a network
+
+In a private network on December 22, 2026, 16 validators left in Fulu, Gloas and Heze: through our
+command, its key manager and the commands of Lighthouse and Teku, through our nodes and theirs,
+with keystores and Web3Signer. Our signed exits were the same as those of Lighthouse's and Teku's
+key managers, 32 of 32, and the same through Web3Signer as with the keystore. All nodes agreed on
+the state afterwards, and each validator was paid out once its withdrawable epoch had come. [TESTS.md](../../docs/TESTS.md#voluntary-exits) has the details.
+
+### Behind Charon
+
+In a private network that went from Fulu to Gloas, it was the validator client of all four operators of
+a Charon cluster, and of one of four in two clusters beside Lighthouse, Teku, Lodestar and ethlambda.
+With three of four operators, the clusters had all their votes with the right target, and with two
+they signed nothing. In Gloas, they had 100 percent of their votes, sync messages, blocks, payloads
+and payload votes. [TESTS.md](../../docs/TESTS.md#distributed-validators) has the numbers, and what
+went wrong.
 
 ### With Web3Signer
 
@@ -287,22 +436,40 @@ with the [Remote Signing API](https://github.com/ethereum/remote-signing-api) (v
 
 None of them checks the signature that a signer gives back. This program does.
 
+For exits, these and ethdo were read in December 2026, with the consensus specs v1.7.1 and
+EIP-7044:
+
+| Client | What it taught |
+|---|---|
+| ethlambda | The command's options, the phrase to type, an epoch ahead only for exits that are kept, and a wait with an end |
+| Lighthouse | Checking the status and `SHARD_COMMITTEE_PERIOD` first. Saying when the validator leaves and can withdraw. What not to do: its key manager signs for the fork of the exit's epoch alone, which on a chain past Deneb can be a version that blocks no longer take. |
+| Teku | Several keys in one command, and exits through a remote signer |
+| Prysm, Nimbus, Lodestar | Writing exits to keep instead of sending them |
+| ethlambda, Lighthouse, Nimbus, Lodestar | Sending a remote signer the signing version as both of the fork's versions, which works with any signer's rule |
+
+None of them checks for partial withdrawals that wait, though all their nodes say which do. This
+program does, since from Electra on an exit isn't valid while one waits.
+
 ## What is missing
 
 - **Forks.** It signs nothing before Electra, and ends at Heze, which is still a draft.
 - **Preferences.** It doesn't announce what its proposers want from builders (`proposer_preferences`), since it
   signs no block with a builder's payload.
-- **HTTPS** to the nodes, to signers and for the key manager. Use it on one machine or in a network that
-  you trust, or put a TLS proxy such as stunnel in front.
-- **The key manager** has no route for voluntary exits. Its token can't be changed while it runs.
+- **TLS 1.2**, and client certificates with RSA keys or in PKCS#12 files.
+- **The key manager's** token can't be changed while it runs.
 - **Builders.** One boost factor and gas limit for all validators. A blinded block is
   signed like any other block: once it is, no other block of the slot can be, and the slot is lost
   if the builder doesn't publish it. [NETWORKS.md](../../docs/NETWORKS.md#with-a-builder) has the
   rest.
 - **Remote signers, and an API to manage keys** while it runs.
-- **HTTPS** to the nodes. Use it on one machine or in a network that you trust.
 - One fee recipient for all validators, and one graffiti.
 - Messages go to the first node that takes them, and not to all.
 - Slashing protection knows only the newest messages, so it can refuse one that would be safe. It never
   lets one through that isn't.
 - Secrets aren't wiped from memory.
+- **Distributed validators** were tried only behind Charon v2.0.0-rc7, not behind its stable version
+  or other middleware. A combined proof that the middleware gets wrong can't be found out, since
+  Charon shows the keys of the shares in place of the validators' keys. From Gloas on, a block
+  that comes without its own payload is given up: the program doesn't fetch the payload afterwards
+  from `/eth/v1/validator/execution_payload_envelopes`, which Charon prefers in distributed
+  validators, and `beacon node` doesn't serve that route.

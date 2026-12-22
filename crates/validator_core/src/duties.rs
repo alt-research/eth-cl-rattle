@@ -2,6 +2,7 @@
 
 use crate::answers::{BlockDuty, PayloadDuty, SyncDuty, VoteDuty};
 use crate::events::NewHead;
+use crate::signing::is_aggregator;
 use slashing_protection::Root;
 use types::Signature;
 
@@ -126,6 +127,30 @@ impl Duties {
             }
         }
         found
+    }
+
+    /// Makes a validator the aggregator of its vote in a slot, if a combined proof from the
+    /// middleware of distributed validators chooses it. Gives the duty if it is new.
+    pub fn choose(
+        &mut self,
+        validator_index: u64,
+        slot: u64,
+        proof: &Signature,
+    ) -> Option<VoteDuty> {
+        for votes in self.votes.iter_mut() {
+            for vote in votes.votes.iter_mut() {
+                let duty = vote.duty;
+                if duty.validator_index == validator_index
+                    && duty.slot == slot
+                    && vote.aggregates.is_none()
+                    && is_aggregator(duty.committee_length, proof)
+                {
+                    vote.aggregates = Some(*proof);
+                    return Some(duty);
+                }
+            }
+        }
+        None
     }
 
     /// The votes of an epoch from a slot on, and who aggregates.

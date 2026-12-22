@@ -425,8 +425,9 @@ fn builders_bid_for_payloads() {
         setup: Setup::from_json_text(text, true).unwrap(),
         published: orders.other_end(),
         orders,
+        held: peers::Pool::new(0),
     };
-    let (builders, fast, slow) = Builders::new(&builder_url).unwrap();
+    let (builders, fast, slow) = Builders::new(&builder_url, None).unwrap();
     std::thread::spawn(move || fast.run());
     std::thread::spawn(move || slow.run());
     chain.desk.builders = Some(builders);

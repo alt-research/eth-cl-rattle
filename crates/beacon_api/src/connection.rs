@@ -1,6 +1,7 @@
 // One client's connection. Who has the socket passes bytes in and out.
 
 use crate::answers::answer;
+use crate::chunks::{Chunked, unchunk};
 use crate::events::{Event, Topics};
 use crate::exploring::Exploring;
 use crate::node::Node;
@@ -111,13 +112,30 @@ impl Connection {
                 .unwrap_or(&[])
                 .to_vec();
             self.searched = 0;
-            if head.waits && self.input.is_empty() && head.length > 0 {
+            if head.waits && self.input.is_empty() && (head.length > 0 || head.chunked) {
                 self.head = GO_ON.to_vec();
                 self.sent = 0;
             }
             self.started = Some(head);
         }
-        let length = self.started.as_ref()?.length;
+        let head = self.started.as_ref()?;
+        if head.chunked {
+            return match unchunk(&self.input, head.most) {
+                Ok(Chunked::More) => None,
+                Ok(Chunked::Done { body, used }) => {
+                    let mut request = self.started.take()?.request;
+                    self.input = self.input.get(used..).unwrap_or(&[]).to_vec();
+                    request.body = body;
+                    Some(request)
+                }
+                Err((status, reason)) => {
+                    self.started = None;
+                    self.refuse(status, reason);
+                    None
+                }
+            };
+        }
+        let length = head.length;
         if self.input.len() < length {
             return None;
         }

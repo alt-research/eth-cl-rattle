@@ -69,15 +69,17 @@ it builds.
 - 🔄 **Following a chain** through another node's Beacon API: `beacon follow`
   checks each block, hands its payload to an execution client, finds the head, and keeps
   all that in a database.
-- 🌐 **Joining a network**, up to Gloas: `beacon node` finds other nodes with discv5, talks to
-  them over libp2p, takes part in the gossip, proves the data columns that it has to keep,
+- 🌐 **Joining a network**, up to Heze: `beacon node` finds other nodes with discv5, talks to
+  them over libp2p, by QUIC or TCP, takes part in the gossip, proves the data columns that it has to keep,
   and gives blocks, payloads and columns to others.
 - 🔎 **A Beacon API** for blocks, states, peers and events, and metrics for Prometheus:
   `beacon node` serves them, so that ethpandaops' `ethereum-package` can start it like any
-  other client.
+  other client. The API can have TLS 1.3, and so can the validator client's key manager.
 - 📦 **No `unsafe`, axioms or foreign code**: the proofs rest on Rattle alone. The networking is
-  from [discv5-rattle](https://github.com/jiayaoqijia/discv5-rattle) and
-  [libp2p-rattle](https://github.com/jiayaoqijia/libp2p-rattle), which have the same proofs.
+  from [discv5-rattle](https://github.com/jiayaoqijia/discv5-rattle),
+  [libp2p-rattle](https://github.com/jiayaoqijia/libp2p-rattle) and
+  [quic-rattle](https://github.com/jiayaoqijia/quic-rattle), and HTTPS from
+  [tls-rattle](https://github.com/jiayaoqijia/tls-rattle), with TLS 1.3. They have the same proofs.
 
 ## Quickstart
 
@@ -182,15 +184,15 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Blobs, data columns, custody | Checks, proofs and recovery |
 | ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
 | ✅ | Hashes of payloads | Checked here. What the transactions do is up to an execution client. |
-| ✅ | Networking: discv5 and libp2p over TCP | `beacon node`, with yamux and mplex. Not QUIC, which is optional. |
+| ✅ | Networking: discv5, and libp2p over TCP and QUIC | `beacon node`, with yamux and mplex over TCP. It dials over QUIC first when a node's record has `quic`, and over TCP after. It has [spoken QUIC](docs/TESTS.md#over-quic) with Lighthouse, Prysm, Teku, Nimbus, Lodestar, Grandine and ethlambda, and with all of them but Prysm while TCP was refused. Two thirds of its peers on Hoodi were over QUIC. |
 | ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads, blobs and columns by range and by root |
 | 🟡 | Sync | `beacon node` gets blocks, payloads, blobs and columns from other nodes, also those from before its first state, as far back as the specs want them kept. `beacon follow` gets blocks from one node's Beacon API, and none from before its first state. |
 | ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits, Gloas's payloads and more are checked, used and passed on |
 | ✅ | Engine API | Payloads up to Heze, and the head, safe and final blocks go to an execution client, which can also be away for a while. From Gloas on, [`beacon blocks`](docs/NETWORKS.md#with-an-execution-client) reads signed envelopes with `--payload-dir`. |
-| 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, light clients, the fork choice, and what validators need up to Heze. The validator clients of Lighthouse and Teku work with it, too. |
+| 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, light clients, the fork choice, and what validators need up to Heze. The validator clients of Lighthouse and Teku work with it, too, and so does Charon, the middleware of distributed validators. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. |
 | 🟡 | Making blocks | `beacon node` makes blocks for validators, with votes and operations from its pools, payloads from its execution client or [from builders](docs/NETWORKS.md#with-a-builder), and the columns that go with a block. Blobs only from Fulu on. From Gloas on, builders' bids come only by gossip. |
-| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks from Electra to Heze, through the Beacon API of `beacon node` or of other clients, with local keys or keys in a remote signer such as Web3Signer, and a key manager API. |
+| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks from Electra to Heze, through the Beacon API of `beacon node` or of other clients, over HTTP or HTTPS, with local keys or keys in a remote signer such as Web3Signer, and a key manager API. With `--distributed`, it holds [shares of distributed validators](bin/validator/README.md#distributed-validators) behind Charon. `validator exit` makes validators leave, after it has checked that each exit can be valid. |
 
 So it can follow a network by itself up to Heze, with validators of its own in private networks,
 [beside six other consensus clients](docs/TESTS.md#hegota) and with
@@ -208,11 +210,10 @@ before:
 - [ ] **Sync.** Left to do: proving columns on several threads, the columns of older blocks
   after a node keeps more of them, blobs by gossip, and older blocks for `beacon follow`.
   A node that keeps all 128 groups now adds about three blocks a second.
-- [ ] **Networking.** Left to do: QUIC, UPnP, keeping the nodes of rare subnets when there are
-  too many, and runs of days on public networks.
+- [ ] **Networking.** Left to do: UPnP, QUIC over IPv6, keeping the nodes of rare subnets when
+  there are too many, and runs of days on public networks.
 - [ ] **Serving validators.** Left to do: fetching the older columns of the groups that it
   keeps for more validators.
-- [ ] **Validator client.** Left to do: HTTPS.
 - [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
   execution client. Left to do: longer runs with one, and validators.
 
@@ -242,7 +243,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 215 faults were put into the code, one at a time, and
+control, 237 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.
@@ -429,6 +430,7 @@ flowchart TD
     beacon --> peers["peers<br/>whom to ask for what"] --> requests
     beacon --> link["link<br/>one connection"] --> requests
     link --> libp2p["libp2p-rattle"]
+    link --> quic["quic-rattle"]
     beacon --> discv5["discv5-rattle"]
     conformance["tests/conformance"] --> gossip["gossip<br/>checks of messages"]
     conformance --> light["light<br/>light clients"] --> transition
@@ -448,7 +450,7 @@ flowchart TD
 ```
 
 The arrows show the main dependencies. Outside this repository there are only Rattle's
-standard library, discv5-rattle and libp2p-rattle.
+standard library, discv5-rattle, libp2p-rattle, quic-rattle and tls-rattle.
 
 | Path | Contents |
 |---|---|

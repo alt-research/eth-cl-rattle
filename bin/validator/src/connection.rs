@@ -1,15 +1,19 @@
-// A connection to a node, on which each request has an end.
+// A connection to a node, on which each request has an end. An `https://` address has
+// TLS (secure.rs).
 
 use crate::clock::now;
+use crate::secure::{Stream, Trust, trust};
 use http::{Address, Response};
-use std::io::{Error, ErrorKind, Read, Write};
+use std::io::{Error, ErrorKind};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 pub struct Connection {
     pub address: Address,
     /// It stays open between requests.
-    stream: Option<TcpStream>,
+    stream: Option<Stream>,
+    /// For TLS: the roots and certificate, read from their files at the first connection.
+    trust: Option<Trust>,
 }
 
 const TOO_LONG: &str = "it took too long";
@@ -31,7 +35,7 @@ fn reason(error: &Error) -> String {
 }
 
 /// Opens a connection to a server.
-pub fn connect(address: &Address, end: u64) -> Result<TcpStream, String> {
+fn connect(address: &Address, end: u64) -> Result<TcpStream, String> {
     let host = address.host.as_str();
     let found = host.to_socket_addrs().map_err(|error| error.to_string())?;
     let places: Vec<SocketAddr> = found.collect();
@@ -54,6 +58,22 @@ impl Connection {
         Connection {
             address,
             stream: None,
+            trust: None,
+        }
+    }
+
+    /// Opens the connection, with TLS if the address asks for it.
+    pub fn open(&mut self, end: u64) -> Result<Stream, String> {
+        let tcp = connect(&self.address, end)?;
+        let Some(tls) = &self.address.tls else {
+            return Ok(Stream::Plain(tcp));
+        };
+        if self.trust.is_none() {
+            self.trust = Some(trust(tls)?);
+        }
+        match &self.trust {
+            Some(trust) => Stream::secure(tcp, trust, until(end)?),
+            None => Err("TLS: no roots".to_string()),
         }
     }
 
@@ -65,13 +85,13 @@ impl Connection {
         {
             return Ok(answer);
         }
-        let stream = connect(&self.address, end)?;
+        let stream = self.open(end)?;
         self.exchange(stream, request, most_body, end)
     }
 
     fn exchange(
         &mut self,
-        mut stream: TcpStream,
+        mut stream: Stream,
         request: &[u8],
         most_body: usize,
         end: u64,

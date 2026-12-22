@@ -6,13 +6,59 @@ pub struct Address {
     /// The host and the port, as `connect` takes them.
     pub host: String,
     pub path: String,
+    /// For `https://`: what TLS needs. The program that connects reads its files.
+    pub tls: Option<Tls>,
+}
+
+/// How to reach a server over TLS 1.3. Its certificate is always checked: there is no
+/// way to turn that off.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Tls {
+    /// The name that the certificate has to hold: the host without its port.
+    pub name: String,
+    /// A PEM file of the roots to trust, instead of the system's.
+    pub roots: Option<String>,
+    /// PEM files of a certificate of our own, for a server that asks for one, and of its
+    /// key.
+    pub identity: Option<(String, String)>,
+}
+
+/// The port of `https://` when the address has none (RFC 9110, 4.2.2).
+pub const HTTPS_PORT: u16 = 443;
+
+/// The host of `HOST:PORT` or `[IPv6]:PORT`, without its port or brackets.
+pub fn host_name(host: &str) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        return match rest.find(']') {
+            Some(at) => rest.get(..at).unwrap_or(rest),
+            None => rest,
+        };
+    }
+    match host.rfind(':') {
+        Some(at) => host.get(..at).unwrap_or(host),
+        None => host,
+    }
+}
+
+impl Tls {
+    /// For a host as `Address` has it, with the system's roots and no certificate.
+    pub fn of(host: &str) -> Tls {
+        Tls {
+            name: host_name(host).to_string(),
+            roots: None,
+            identity: None,
+        }
+    }
 }
 
 impl Address {
-    /// Reads `http://HOST:PORT` with a path or without. There is no TLS. `port` is
-    /// for an address without one.
+    /// Reads `http://HOST:PORT` or `https://HOST:PORT`, with a path or without. `port` is
+    /// for an `http://` address without one; `https://` has 443.
     pub fn parse(url: &str, port: u16) -> Option<Address> {
-        let rest = url.strip_prefix("http://")?;
+        let (rest, is_tls) = match url.strip_prefix("https://") {
+            Some(rest) => (rest, true),
+            None => (url.strip_prefix("http://")?, false),
+        };
         let (host, path) = match rest.find('/') {
             Some(at) => (rest.get(..at)?, rest.get(at..)?),
             None => (rest, "/"),
@@ -20,15 +66,34 @@ impl Address {
         if host.is_empty() || host.contains(['@', '?', '#', ' ']) {
             return None;
         }
+        let port = if is_tls { HTTPS_PORT } else { port };
         let host = if host.contains(':') && !host.ends_with(']') {
             host.to_string()
         } else {
             format!("{host}:{port}")
         };
+        let tls = if is_tls { Some(Tls::of(&host)) } else { None };
         Some(Address {
             host,
             path: path.to_string(),
+            tls,
         })
+    }
+
+    /// The same, with these roots for TLS. Nothing changes for `http://`.
+    pub fn with_roots(mut self, roots: Option<&str>) -> Address {
+        if let Some(tls) = &mut self.tls {
+            tls.roots = roots.map(str::to_string);
+        }
+        self
+    }
+
+    /// The same, with a certificate of our own and its key for TLS.
+    pub fn with_identity(mut self, identity: Option<(&str, &str)>) -> Address {
+        if let Some(tls) = &mut self.tls {
+            tls.identity = identity.map(|(cert, key)| (cert.to_string(), key.to_string()));
+        }
+        self
     }
 }
 

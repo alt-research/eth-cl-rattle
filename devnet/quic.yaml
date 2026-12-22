@@ -1,0 +1,69 @@
+# Two of our nodes beside the six other consensus clients and ethlambda, at Fulu, where all of
+# them speak QUIC as well as TCP. Our nodes dial the others and are dialed by them; with
+# `--disable-quic` in `cl_extra_params` the same network runs over TCP only, for a
+# comparison of the times of blocks and columns. See docs/NETWORKS.md.
+
+participants:
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lighthouse
+    cl_image: sigp/lighthouse:latest
+    supernode: true
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: prysm
+    cl_image: offchainlabs/prysm-beacon-chain:stable
+    vc_image: offchainlabs/prysm-validator:stable
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: teku
+    cl_image: consensys/teku:latest
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: nimbus
+    cl_image: ethpandaops/nimbus-eth2:unstable
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lodestar
+    cl_image: chainsafe/lodestar:latest
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: grandine
+    cl_image: sifrai/grandine:stable
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: ethlambda
+    cl_image: ghcr.io/lambdaclass/ethlambda:unstable
+    vc_type: ethlambda
+    vc_image: ghcr.io/lambdaclass/ethlambda:unstable
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:quic
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:quic
+    supernode: true
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:quic
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:quic
+
+network_params:
+  preset: mainnet
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 0
+  genesis_delay: 60
+
+additional_services:
+  - spamoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 20
+    - scenario: blob-combined
+      config:
+        throughput: 2

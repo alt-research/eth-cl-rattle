@@ -4,7 +4,7 @@
 mod request;
 mod response;
 
-pub use request::{Address, get, post, post_to};
+pub use request::{Address, HTTPS_PORT, Tls, get, host_name, post, post_to};
 pub use response::Response;
 
 #[cfg(test)]
