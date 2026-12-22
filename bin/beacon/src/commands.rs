@@ -67,7 +67,8 @@ their payloads and their data columns from many nodes. Only for the first state 
 a node with a Beacon API, or the state of the genesis: --network names a folder with
 the network's config.yaml and genesis.ssz. --trusted-setup names the file trusted_setup_4096.json of
 the consensus specs. It listens on TCP port 9001 and UDP port 9000, unless other
-ports are given, and wants to be connected with 64 nodes. It keeps the columns of 8
+ports are given, and for QUIC on UDP port 9001, or --quic-port, unless
+--disable-quic. It wants to be connected with 64 nodes. It keeps the columns of 8
 custody groups, or of up to 128 with --custody-group-count, and more if its
 validators have more than 256 ETH: one for each 32 ETH. Its key is in FOLDER,
 unless --node-key names another file. With --api-port it serves a part of the Beacon
@@ -110,6 +111,10 @@ struct Options {
     setup: Option<String>,
     tcp: u16,
     udp: u16,
+    /// The UDP port of QUIC, if it is another than the TCP port's number, and whether QUIC
+    /// is off.
+    quic: Option<u16>,
+    no_quic: bool,
     ip: Option<IpAddr>,
     bootnodes: Vec<Record>,
     target: usize,
@@ -159,7 +164,26 @@ fn number<T: std::str::FromStr + PartialOrd + From<u8>>(
     }
 }
 
+/// The options that take no value.
+const FLAGS: [&str; 1] = ["disable-quic"];
+
 impl Options {
+    fn set_flag(&mut self, name: &str) {
+        if name == "disable-quic" {
+            self.no_quic = true;
+        }
+    }
+
+    /// The UDP port of QUIC, unless it is off. Like ethlambda and Prysm, it has the TCP
+    /// port's number unless it is given.
+    fn quic_port(&self) -> Option<u16> {
+        if self.no_quic {
+            None
+        } else {
+            Some(self.quic.unwrap_or(self.tcp))
+        }
+    }
+
     fn set_config(&mut self, path: &str) -> Result<(), String> {
         let text = files::read(path)?;
         self.spec = config::read(&text).map_err(|error| format!("{path}: {error}"))?;
@@ -203,6 +227,7 @@ impl Options {
             },
             "gossipsub-port" => self.tcp = number(name, &value)?,
             "discovery.port" => self.udp = number(name, &value)?,
+            "quic-port" => self.quic = Some(number(name, &value)?),
             "discovery.target-peers" => self.target = number(name, &value)?,
             "custody-group-count" => self.groups = number(name, &value)?,
             "discovery.advertise-ip" => match value.parse::<Ipv4Addr>() {
@@ -239,6 +264,8 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         setup: None,
         tcp: 9001,
         udp: 9000,
+        quic: None,
+        no_quic: false,
         ip: None,
         bootnodes: Vec::new(),
         target: 64,
@@ -259,6 +286,10 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
         if let Some(name) = argument.strip_prefix("--") {
+            if FLAGS.contains(&name) {
+                options.set_flag(name);
+                continue;
+            }
             let (name, value) = match name.split_once('=') {
                 Some((name, value)) => (name, Some(value.to_string())),
                 None => (name, arguments.next()),
@@ -492,6 +523,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         setup,
         tcp: options.tcp,
         udp: options.udp,
+        quic: options.quic_port(),
         ip: options.ip,
         bootnodes,
         target: options.target,

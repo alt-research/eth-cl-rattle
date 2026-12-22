@@ -39,6 +39,8 @@ pub struct Place<'a> {
     pub setup: &'a str,
     pub tcp: u16,
     pub udp: u16,
+    /// The UDP port of QUIC, unless it is off.
+    pub quic: Option<u16>,
     pub ip: Option<IpAddr>,
     pub bootnodes: Vec<Record>,
     pub target: usize,
@@ -175,11 +177,20 @@ fn saved_groups(folder: &str) -> u64 {
 }
 
 /// How others know this node, but for its record.
-fn identity(peer: &str, ip: Option<IpAddr>, tcp: u16, udp: u16, groups: u64) -> Identity {
+fn identity(
+    peer: &str,
+    ip: Option<IpAddr>,
+    ports: (u16, u16, Option<u16>),
+    groups: u64,
+) -> Identity {
+    let (tcp, udp, quic) = ports;
     let mut p2p_addresses = Vec::new();
     let mut discovery_addresses = Vec::new();
     if let Some(ip) = ip {
         p2p_addresses.push(format!("/ip4/{ip}/tcp/{tcp}/p2p/{peer}"));
+        if let Some(quic) = quic {
+            p2p_addresses.push(format!("/ip4/{ip}/udp/{quic}/quic-v1/p2p/{peer}"));
+        }
         discovery_addresses.push(format!("/ip4/{ip}/udp/{udp}/p2p/{peer}"));
     }
     Identity {
@@ -290,7 +301,12 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
             config: shows.config,
             numbers: Vec::new(),
             peers: Vec::new(),
-            identity: identity(&peer.text(), place.ip, place.tcp, place.udp, groups),
+            identity: identity(
+                &peer.text(),
+                place.ip,
+                (place.tcp, place.udp, place.quic),
+                groups,
+            ),
             told: Told::default(),
         }),
         None => None,
@@ -314,6 +330,7 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         secret,
         tcp: place.tcp,
         udp: place.udp,
+        quic: place.quic,
         ip: place.ip,
         bootnodes: place.bootnodes,
         target: place.target,

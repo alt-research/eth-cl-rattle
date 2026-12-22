@@ -10,12 +10,13 @@ mod messages;
 pub mod place;
 pub mod rules;
 pub mod subnets;
+mod udp;
 
 pub use clock::Clock;
 pub use dialers::{Dialer, run_with};
 pub use messages::{Event, Order};
 
-use crate::clock::{milliseconds, pause};
+use crate::clock::{microseconds, milliseconds, pause};
 use crate::node::log;
 use crate::queue::Queue;
 use beacon_api::Peer;
@@ -25,11 +26,12 @@ use discv5_secp256k1::expand;
 use enr::{Record, node_id};
 use gossip::Topic;
 use gossipsub::{Gossipsub, Verdict};
-use link::{News, Reason, Side};
+use link::{Link, News, Reason, Side};
 use noise::Entropy;
 use p2p_address::{PeerId, SecretKey};
 use peers::{Ask, Book, Contact, Fault, Search, judge};
 use place::Place;
+use quic::{Accepted, Route};
 use reqresp::{
     Answer, Chunk, Code, MetaDataV2, Protocol, Request, StatusV1, StatusV2, goodbye, write_answer,
     write_error,
@@ -41,6 +43,7 @@ use std::io::{ErrorKind, Read};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use subnets::{FEW, Subnets, long_lived};
 use types::{Fork, Root, Spec};
+use udp::{Quic, address_bytes};
 
 const SECOND: u64 = 1000;
 const MINUTE: u64 = 60 * SECOND;
@@ -48,6 +51,22 @@ const HOUR: u64 = 60 * MINUTE;
 
 /// How long the handshakes may take, and how long to wait for the other node's status.
 const HANDSHAKE: u64 = 10 * SECOND;
+
+/// How long a node dialed over QUIC has to prove who it is before it is dialed over TCP,
+/// and for how long it is then dialed over TCP only. Lodestar and Lighthouse before v8.3
+/// wait about 5 s; this is shorter, since an answer over QUIC takes two round trips.
+const QUIC_PATIENCE: u64 = 2 * SECOND;
+const QUIC_REST: u64 = HOUR;
+
+/// How many nodes are remembered as having no QUIC.
+const MOST_WITHOUT_QUIC: usize = 1024;
+
+/// How many datagrams are taken in before others have their turn.
+const DATAGRAMS: usize = 256;
+
+/// With more handshakes over QUIC than this at once, new clients have to come back with a
+/// token, which proves that they are at their address (RFC 9000, section 8.1).
+const MOST_HANDSHAKES: usize = 16;
 const GREETING: u64 = 20 * SECOND;
 
 /// How long the next part of an answer may take.
@@ -85,6 +104,8 @@ pub struct Settings {
     pub sequence: u64,
     pub tcp: u16,
     pub udp: u16,
+    /// The UDP port of QUIC, unless it is off.
+    pub quic: Option<u16>,
     /// The address that others can reach this node at, if the user knows it.
     pub ip: Option<IpAddr>,
     pub bootnodes: Vec<Record>,
@@ -261,6 +282,10 @@ struct Network {
     pending: usize,
     /// The last record that the chain was told.
     record: String,
+    /// The UDP socket of QUIC, unless QUIC is off.
+    quic: Option<Quic>,
+    /// The nodes whose QUIC didn't answer, and until when they are dialed over TCP only.
+    without_quic: Vec<(PeerId, u64)>,
 }
 
 /// Runs the network until the chain's thread is gone.
@@ -297,6 +322,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         ip: settings.ip,
         tcp: settings.tcp,
         udp: settings.udp,
+        quic: settings.quic,
     };
     let card = place.card(&clock, epoch);
     let bootnodes = settings.bootnodes;
@@ -319,6 +345,10 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     let fail = |error: std::io::Error| format!("TCP port {}: {error}", settings.tcp);
     let listener = TcpListener::bind(address).map_err(fail)?;
     listener.set_nonblocking(true).map_err(fail)?;
+    let quic = match settings.quic {
+        Some(port) => Some(Quic::open(port, &key, &mut random)?),
+        None => None,
+    };
     let mut config = gossipsub::Config::ethereum(&times);
     // A block that comes late loses its votes, so this node's own messages take no detour.
     config.flood_publish = true;
@@ -351,6 +381,8 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         columns,
         pending: 0,
         record: String::new(),
+        quic,
+        without_quic: Vec::new(),
     };
     network.tell(Event::MetaData(network.place.metadata()));
     network.run(&listener, now)
@@ -374,6 +406,9 @@ impl Network {
             self.follow_clock(now);
             self.accept(listener, now)?;
             self.take_dialed(now)?;
+            if self.take_datagrams(&mut buffer, now)? {
+                is_idle = false;
+            }
             for record in self.finder.run(now, self.lookup_time, self.searches) {
                 if let Some(contact) = contact(&self.s, &record, self.clock.digest(self.epoch))
                     && contact.name != self.key.public().peer_id()
@@ -381,10 +416,15 @@ impl Network {
                     self.book.meet(contact, now);
                 }
             }
+            let micros = microseconds();
             for place in 0..self.calls.len() {
                 let mut news = Vec::new();
                 if let Some(call) = self.calls.get_mut(place) {
-                    news = call.read(&self.s, self.clock.genesis_validators_root, &mut buffer);
+                    let root = self.clock.genesis_validators_root;
+                    news = call.read(&self.s, root, &mut buffer);
+                    for item in call.tick(&self.s, root, micros) {
+                        news.push(item);
+                    }
                 }
                 for item in news {
                     is_idle = false;
@@ -416,6 +456,9 @@ impl Network {
                 if call.write() {
                     is_idle = false;
                 }
+            }
+            if self.send_datagrams() {
+                is_idle = false;
             }
             self.clean(now);
             if is_idle {
@@ -518,7 +561,7 @@ impl Network {
     fn add(&mut self, socket: TcpStream, side: Side, now: u64) -> Result<(), String> {
         // Those that want too much are told so once they have said who they are, but there
         // is an end to that.
-        if self.calls.len() >= self.target.saturating_mul(2).saturating_add(16) {
+        if self.calls.len() >= self.most_calls() {
             return Ok(());
         }
         let entropy = self.random.entropy()?;
@@ -647,13 +690,232 @@ impl Network {
             return;
         }
         for contact in self.book.to_dial(now, count, suits) {
-            self.turn = self.turn.wrapping_add(1);
-            let turn = self.turn.checked_rem(self.queues.contacts.len());
-            if let Some(dialer) = turn.and_then(|turn| self.queues.contacts.get(turn)) {
-                dialer.put(contact);
-                self.dialing = self.dialing.saturating_add(1);
+            if contact.quic != 0 && self.quic.is_some() && !self.lacks_quic(&contact.name, now) {
+                // Like the other clients, QUIC first, and TCP if it doesn't answer.
+                if let Err(contact) = self.dial_quic(contact, now) {
+                    self.dial_tcp(contact);
+                }
+            } else {
+                self.dial_tcp(contact);
             }
         }
+    }
+
+    /// Hands a node to the threads that dial over TCP.
+    fn dial_tcp(&mut self, contact: Contact) {
+        self.turn = self.turn.wrapping_add(1);
+        let turn = self.turn.checked_rem(self.queues.contacts.len());
+        if let Some(dialer) = turn.and_then(|turn| self.queues.contacts.get(turn)) {
+            dialer.put(contact);
+            self.dialing = self.dialing.saturating_add(1);
+        } else {
+            self.book.miss(&contact.name, milliseconds());
+        }
+    }
+
+    /// Dials a node over QUIC. Gives the contact back if that can't be tried.
+    fn dial_quic(&mut self, contact: Contact, now: u64) -> Result<(), Contact> {
+        let Some(ip) = dialers::ip_address(&contact.ip) else {
+            return Err(contact);
+        };
+        let to = SocketAddr::new(ip, contact.quic);
+        let made = match (
+            udp::new_cid(&mut self.random),
+            udp::new_cid(&mut self.random),
+            udp::entropy(&mut self.random),
+        ) {
+            (Ok(local), Ok(remote), Ok(entropy)) => Some((local, remote, entropy)),
+            _ => None,
+        };
+        let (Some((local, remote, entropy)), Some(quic)) = (made, &mut self.quic) else {
+            return Err(contact);
+        };
+        let connection = p2p_quic::Connection::dial(
+            &quic.identity,
+            Some(contact.name),
+            &entropy,
+            Link::protocols(&self.s),
+            udp::CONFIG,
+            local,
+            remote,
+            microseconds(),
+        );
+        let Some(connection) = connection else {
+            return Err(contact);
+        };
+        let number = self.count.saturating_add(1);
+        if !quic.endpoint.add(local, number) {
+            return Err(contact);
+        }
+        self.count = number;
+        let side = Side::Dialed(Some(contact.name));
+        let mut call = Call::quic(&self.s, number, connection, to, side, &self.key, now);
+        call.fallback = Some(contact);
+        self.calls.push(call);
+        Ok(())
+    }
+
+    /// Whether a node's QUIC didn't answer a short while ago.
+    fn lacks_quic(&self, name: &PeerId, now: u64) -> bool {
+        for (other, until) in &self.without_quic {
+            if other == name && *until > now {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn note_without_quic(&mut self, name: PeerId, now: u64) {
+        let all = std::mem::take(&mut self.without_quic);
+        for (other, until) in all {
+            if other != name && until > now && self.without_quic.len() < MOST_WITHOUT_QUIC {
+                self.without_quic.push((other, until));
+            }
+        }
+        if self.without_quic.len() < MOST_WITHOUT_QUIC {
+            self.without_quic
+                .push((name, now.saturating_add(QUIC_REST)));
+        }
+    }
+
+    /// Takes in the datagrams that have come over QUIC. Gives whether there were any.
+    fn take_datagrams(&mut self, buffer: &mut [u8], now: u64) -> Result<bool, String> {
+        let mut has_some = false;
+        for _ in 0..DATAGRAMS {
+            let Some(quic) = &self.quic else {
+                break;
+            };
+            let Some((size, from)) = quic.receive(buffer) else {
+                break;
+            };
+            has_some = true;
+            let datagram = buffer.get(..size).unwrap_or(&[]);
+            let micros = microseconds();
+            let random = self.random.take()?;
+            let handshakes = self.quic_handshakes();
+            let accepts = self.calls.len() < self.most_calls();
+            let Some(quic) = &self.quic else {
+                break;
+            };
+            let address = address_bytes(from);
+            let retries = handshakes >= MOST_HANDSHAKES;
+            match quic
+                .endpoint
+                .route(datagram, &address, micros, &random, accepts, retries)
+            {
+                Route::To(number) => {
+                    let Some(place) = self.place(number) else {
+                        continue;
+                    };
+                    let mut news = Vec::new();
+                    if let Some(call) = self.calls.get_mut(place) {
+                        // Only from where it is, as this side doesn't let connections move.
+                        if call.quic_address() == Some(from) {
+                            let root = self.clock.genesis_validators_root;
+                            news = call.take_datagram(&self.s, root, datagram, micros);
+                        }
+                    }
+                    for item in news {
+                        self.handle(place, item, now);
+                    }
+                }
+                Route::New(accepted) => {
+                    let datagram = datagram.to_vec();
+                    self.accept_quic(&accepted, from, &datagram, now)?;
+                }
+                Route::Answer(answer) => quic.send(&answer, from),
+                Route::Drop => {}
+            }
+        }
+        Ok(has_some)
+    }
+
+    /// Lets in a node that dials over QUIC, with its first datagram.
+    fn accept_quic(
+        &mut self,
+        accepted: &Accepted,
+        from: SocketAddr,
+        datagram: &[u8],
+        now: u64,
+    ) -> Result<(), String> {
+        let local = udp::new_cid(&mut self.random)?;
+        let entropy = udp::entropy(&mut self.random)?;
+        let micros = microseconds();
+        let Some(quic) = &mut self.quic else {
+            return Ok(());
+        };
+        let token = quic.endpoint.reset_token(&local);
+        let connection = p2p_quic::Connection::accept(
+            &quic.identity,
+            &entropy,
+            Link::protocols(&self.s),
+            udp::CONFIG,
+            accepted,
+            local,
+            token,
+            micros,
+        );
+        let Some(connection) = connection else {
+            return Ok(());
+        };
+        let number = self.count.saturating_add(1);
+        if !quic.endpoint.add(local, number) || !quic.endpoint.add(accepted.dcid, number) {
+            quic.endpoint.remove(number);
+            return Ok(());
+        }
+        self.count = number;
+        let mut call = Call::quic(
+            &self.s,
+            number,
+            connection,
+            from,
+            Side::Accepted,
+            &self.key,
+            now,
+        );
+        let root = self.clock.genesis_validators_root;
+        let news = call.take_datagram(&self.s, root, datagram, micros);
+        self.calls.push(call);
+        let place = self.calls.len().saturating_sub(1);
+        for item in news {
+            self.handle(place, item, now);
+        }
+        Ok(())
+    }
+
+    /// How many connections over QUIC haven't proved who is on the other side yet.
+    fn quic_handshakes(&self) -> usize {
+        let mut count = 0usize;
+        for call in &self.calls {
+            if call.name.is_none() && call.quic_address().is_some() {
+                count = count.saturating_add(1);
+            }
+        }
+        count
+    }
+
+    /// How many connections there may be, with those that are told to go.
+    fn most_calls(&self) -> usize {
+        self.target.saturating_mul(2).saturating_add(16)
+    }
+
+    /// Sends what the connections over QUIC have for the other nodes. Gives whether there
+    /// was anything.
+    fn send_datagrams(&mut self) -> bool {
+        let Some(quic) = &self.quic else {
+            return false;
+        };
+        let micros = microseconds();
+        let mut has_sent = false;
+        for call in self.calls.iter_mut() {
+            if let Some(to) = call.quic_address() {
+                for datagram in call.transmit(micros) {
+                    quic.send(&datagram, to);
+                    has_sent = true;
+                }
+            }
+        }
+        has_sent
     }
 
     /// Tells others and the chain if this node's subnets are new.
@@ -828,6 +1090,7 @@ impl Network {
                 call.write();
             }
         }
+        self.send_datagrams();
         pause(100);
     }
 
@@ -1169,6 +1432,10 @@ impl Network {
             return;
         }
         let age = now.saturating_sub(call.since);
+        if call.name.is_none() && call.fallback.is_some() && age > QUIC_PATIENCE {
+            call.fail("QUIC gives no answer");
+            return;
+        }
         if !call.link.is_ready() {
             if age > HANDSHAKE {
                 call.fail("the handshake takes too long");
@@ -1336,6 +1603,22 @@ impl Network {
             }
             call.link.close();
             call.write();
+            if let Some(quic) = &mut self.quic
+                && let Some(to) = call.quic_address()
+            {
+                for datagram in call.transmit(microseconds()) {
+                    quic.send(&datagram, to);
+                }
+                quic.endpoint.remove(call.number);
+            }
+            if call.name.is_none()
+                && let Some(contact) = call.fallback.take()
+            {
+                // QUIC gave no answer: TCP may.
+                self.note_without_quic(contact.name, now);
+                self.dial_tcp(contact);
+                continue;
+            }
             if let Some(name) = call.name
                 && call.has_arrived
             {

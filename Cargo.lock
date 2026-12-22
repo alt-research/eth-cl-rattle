@@ -28,10 +28,12 @@ dependencies = [
  "link",
  "noise",
  "p2p_address",
+ "p2p_quic",
  "payload_hash",
  "peers",
  "pools",
  "produce",
+ "quic",
  "reqresp",
  "sidecars",
  "snappy",
@@ -317,8 +319,11 @@ dependencies = [
  "noise",
  "p2p_address",
  "p2p_connection",
+ "p2p_quic",
  "p2p_wire",
+ "quic",
  "reqresp",
+ "tls",
  "types",
  "yamux",
 ]
@@ -371,6 +376,18 @@ dependencies = [
  "noise",
  "p2p_address",
  "yamux",
+]
+
+[[package]]
+name = "p2p_quic"
+version = "0.1.0"
+dependencies = [
+ "multistream",
+ "p2p_address",
+ "p2p_connection",
+ "quic",
+ "tls",
+ "tls_x509",
 ]
 
 [[package]]
@@ -457,6 +474,30 @@ dependencies = [
  "types",
  "yaml",
 ]
+
+[[package]]
+name = "quic"
+version = "0.1.0"
+dependencies = [
+ "quic_crypto",
+ "quic_wire",
+]
+
+[[package]]
+name = "quic_crypto"
+version = "0.1.0"
+dependencies = [
+ "tls_aes_core",
+ "tls_aes_gcm",
+ "tls_chacha",
+ "tls_chacha20_poly1305",
+ "tls_hkdf",
+ "tls_hmac",
+]
+
+[[package]]
+name = "quic_wire"
+version = "0.1.0"
 
 [[package]]
 name = "reqresp"

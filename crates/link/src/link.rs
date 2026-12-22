@@ -6,6 +6,7 @@ use noise::Entropy;
 use p2p_address::{Multiaddr, PeerId, SecretKey};
 use p2p_connection::{Connection, ConnectionError, Event};
 use p2p_wire::{Framed, put_framed, read_framed};
+use quic::Ending;
 use reqresp::{AnswerReader, Chunk, Code, Protocol, Request, RequestReader, write_error};
 use types::{FORKS, Root, Spec};
 use yamux::Config;
@@ -21,6 +22,10 @@ pub const LONGEST_RPC: usize = 12_234_442;
 
 /// A node that lets so many bytes wait is too slow.
 pub const MOST_WAITING: usize = 32 * 1024 * 1024;
+
+/// How many bytes of RPCs are held until this side's stream for gossip is agreed on.
+/// Others send their subscriptions first, which take a few kilobytes.
+pub const MOST_HELD: usize = 1024 * 1024;
 
 /// Who has opened the connection.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,8 +89,77 @@ struct Stream {
     role: Role,
 }
 
+/// The connection under the streams: yamux over Noise on TCP, or QUIC with TLS.
+enum Transport {
+    Tcp(Connection),
+    Quic(p2p_quic::Connection),
+}
+
+impl Transport {
+    fn open(&mut self, protocols: Vec<Vec<u8>>) -> Option<u32> {
+        match self {
+            Transport::Tcp(connection) => connection.open(protocols),
+            Transport::Quic(connection) => connection.open(protocols),
+        }
+    }
+
+    fn send(&mut self, id: u32, bytes: &[u8]) -> bool {
+        match self {
+            Transport::Tcp(connection) => connection.send(id, bytes),
+            Transport::Quic(connection) => connection.send(id, bytes),
+        }
+    }
+
+    fn waiting(&mut self, id: u32) -> usize {
+        match self {
+            Transport::Tcp(connection) => connection.waiting(id),
+            Transport::Quic(connection) => connection.waiting(id),
+        }
+    }
+
+    fn consumed(&mut self, id: u32, size: usize) {
+        match self {
+            Transport::Tcp(connection) => connection.consumed(id, size),
+            Transport::Quic(connection) => connection.consumed(id, size),
+        }
+    }
+
+    fn finish(&mut self, id: u32) {
+        match self {
+            Transport::Tcp(connection) => connection.finish(id),
+            Transport::Quic(connection) => connection.finish(id),
+        }
+    }
+
+    fn reset(&mut self, id: u32) {
+        match self {
+            Transport::Tcp(connection) => connection.reset(id),
+            Transport::Quic(connection) => connection.reset(id),
+        }
+    }
+
+    fn go_away(&mut self, reason: u32) {
+        match self {
+            Transport::Tcp(connection) => connection.go_away(reason),
+            Transport::Quic(connection) => connection.go_away(reason),
+        }
+    }
+}
+
+/// Why a QUIC connection ended, in words.
+fn quic_failure(error: &p2p_quic::Error) -> &'static str {
+    match error {
+        p2p_quic::Error::Tls(_) => "the TLS handshake failed",
+        p2p_quic::Error::Refused(_) => "its certificate is refused",
+        p2p_quic::Error::Closed(Ending::Peer { .. }) => "it has hung up",
+        p2p_quic::Error::Closed(Ending::Idle) => "it has been silent for too long",
+        p2p_quic::Error::Closed(Ending::Reset) => "it has lost the connection",
+        p2p_quic::Error::Closed(_) => "the connection is over",
+    }
+}
+
 pub struct Link {
-    connection: Connection,
+    connection: Transport,
     key: SecretKey,
     agent: Vec<u8>,
     /// Where the other node is.
@@ -95,6 +169,10 @@ pub struct Link {
     is_ready: bool,
     /// The stream for this side's RPCs.
     gossip: Option<u32>,
+    /// RPCs that came before it was agreed on, when gossipsub wouldn't know the other side
+    /// yet, and how many bytes they have.
+    held: Vec<Vec<u8>>,
+    held_bytes: usize,
     /// How many requests there were.
     asked: u64,
     error: Option<&'static str>,
@@ -163,8 +241,46 @@ impl Link {
             Side::Dialed(name) => Connection::dial(key, name, entropy, accepted.clone(), CONFIG),
             Side::Accepted => Connection::listen(key, entropy, accepted.clone(), CONFIG),
         };
-        Some(Link {
-            connection: connection.ok()?,
+        Some(Link::with(
+            Transport::Tcp(connection.ok()?),
+            key,
+            address,
+            agent,
+            accepted,
+        ))
+    }
+
+    /// The protocols that a QUIC connection has to be made with, for `quic`.
+    pub fn protocols(s: &Spec) -> Vec<Vec<u8>> {
+        accepted(s)
+    }
+
+    /// Takes over a QUIC connection, made with `protocols` of the same fork.
+    pub fn quic(
+        s: &Spec,
+        connection: p2p_quic::Connection,
+        key: &SecretKey,
+        address: Multiaddr,
+        agent: &str,
+    ) -> Link {
+        Link::with(
+            Transport::Quic(connection),
+            key,
+            address,
+            agent,
+            accepted(s),
+        )
+    }
+
+    fn with(
+        connection: Transport,
+        key: &SecretKey,
+        address: Multiaddr,
+        agent: &str,
+        accepted: Vec<Vec<u8>>,
+    ) -> Link {
+        Link {
+            connection,
             key: *key,
             agent: agent.as_bytes().to_vec(),
             address,
@@ -172,9 +288,16 @@ impl Link {
             streams: Vec::new(),
             is_ready: false,
             gossip: None,
+            held: Vec::new(),
+            held_bytes: 0,
             asked: 0,
             error: None,
-        })
+        }
+    }
+
+    /// Whether it is over QUIC.
+    pub fn is_quic(&self) -> bool {
+        matches!(self.connection, Transport::Quic(_))
     }
 
     /// Why the connection can't go on, if that is so.
@@ -195,7 +318,79 @@ impl Link {
 
     /// The bytes to send. Take them before more are received.
     pub fn take_output(&mut self) -> Vec<u8> {
-        self.connection.take_output()
+        match &mut self.connection {
+            Transport::Tcp(connection) => connection.take_output(),
+            Transport::Quic(_) => Vec::new(),
+        }
+    }
+
+    /// The next datagram to send over QUIC, at `now` in microseconds.
+    pub fn transmit(&mut self, now: u64) -> Option<Vec<u8>> {
+        match &mut self.connection {
+            Transport::Tcp(_) => None,
+            Transport::Quic(connection) => connection.transmit(now),
+        }
+    }
+
+    /// When QUIC's timers want `tick`, in microseconds.
+    pub fn deadline(&self) -> Option<u64> {
+        match &self.connection {
+            Transport::Tcp(_) => None,
+            Transport::Quic(connection) => connection.deadline(),
+        }
+    }
+
+    /// Whether a QUIC connection has ended and has nothing more to send.
+    pub fn is_closed(&self) -> bool {
+        match &self.connection {
+            Transport::Tcp(_) => false,
+            Transport::Quic(connection) => connection.is_closed(),
+        }
+    }
+
+    /// Takes in a datagram that came over QUIC.
+    pub fn receive_datagram(
+        &mut self,
+        s: &Spec,
+        genesis_validators_root: Root,
+        datagram: &[u8],
+        now: u64,
+    ) -> Vec<News> {
+        let result = match &mut self.connection {
+            Transport::Tcp(_) => return Vec::new(),
+            Transport::Quic(connection) => connection.receive(datagram, now),
+        };
+        self.take_quic(s, genesis_validators_root, result)
+    }
+
+    /// Lets QUIC's timers run.
+    pub fn tick(&mut self, s: &Spec, genesis_validators_root: Root, now: u64) -> Vec<News> {
+        let result = match &mut self.connection {
+            Transport::Tcp(_) => return Vec::new(),
+            Transport::Quic(connection) => connection.tick(now),
+        };
+        self.take_quic(s, genesis_validators_root, result)
+    }
+
+    fn take_quic(
+        &mut self,
+        s: &Spec,
+        root: Root,
+        result: Result<Vec<Event>, p2p_quic::Error>,
+    ) -> Vec<News> {
+        let mut news = Vec::new();
+        if self.error.is_some() {
+            return news;
+        }
+        match result {
+            Ok(events) => {
+                for event in events {
+                    self.handle(s, root, event, &mut news);
+                }
+            }
+            Err(error) => self.fail(quic_failure(&error)),
+        }
+        news
     }
 
     /// Takes in what came. `s` has the fork whose rules apply now.
@@ -204,7 +399,11 @@ impl Link {
         if self.error.is_some() {
             return news;
         }
-        match self.connection.receive(bytes) {
+        let result = match &mut self.connection {
+            Transport::Tcp(connection) => connection.receive(bytes),
+            Transport::Quic(_) => return news,
+        };
+        match result {
             Ok(events) => {
                 for event in events {
                     self.handle(s, genesis_validators_root, event, &mut news);
@@ -287,6 +486,10 @@ impl Link {
                 if let Some(version) = version(name) {
                     news.push(News::Gossips(version));
                 }
+                for rpc in std::mem::take(&mut self.held) {
+                    news.push(News::Rpc(rpc));
+                }
+                self.held_bytes = 0;
             }
             Some(Role::Asking(number, requests)) => {
                 for request in &requests {
@@ -376,6 +579,21 @@ impl Link {
         }
     }
 
+    /// Gives an RPC on, or holds it until this side's stream for gossip is agreed on, since
+    /// the other side's can be quicker.
+    fn pass_rpc(&mut self, rpc: Vec<u8>, news: &mut Vec<News>) {
+        if self.gossip.is_some() {
+            news.push(News::Rpc(rpc));
+            return;
+        }
+        self.held_bytes = self.held_bytes.saturating_add(rpc.len());
+        if self.held_bytes > MOST_HELD {
+            self.fail("it sends too much gossip too early");
+        } else {
+            self.held.push(rpc);
+        }
+    }
+
     /// Gives on the RPCs that are whole, and keeps the rest for later.
     fn read_gossip(&mut self, id: u32, input: Vec<u8>, news: &mut Vec<News>) {
         let mut used = 0usize;
@@ -384,7 +602,7 @@ impl Link {
             let rest = input.get(used..).unwrap_or(&[]);
             match read_framed(rest, LONGEST_RPC) {
                 Framed::Message(rpc, after) => {
-                    news.push(News::Rpc(rpc.to_vec()));
+                    self.pass_rpc(rpc.to_vec(), news);
                     used = input.len().saturating_sub(after.len());
                 }
                 Framed::Part => break,

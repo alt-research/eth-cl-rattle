@@ -200,6 +200,23 @@ impl Api<'_, '_> {
         ] {
             text += &format!("# TYPE {name} gauge\n{name} {value}\n");
         }
+        // By direction and transport, with Lighthouse's and Grandine's name and labels.
+        let name = "libp2p_peers_multi";
+        text += &format!("# TYPE {name} gauge\n");
+        for transport in ["tcp", "quic"] {
+            for (direction, is_inbound) in [("inbound", true), ("outbound", false)] {
+                let mut count = 0u64;
+                for peer in self.peers {
+                    let is_quic = peer.address.contains("/quic-v1");
+                    if peer.is_inbound == is_inbound && is_quic == (transport == "quic") {
+                        count = count.saturating_add(1);
+                    }
+                }
+                text += &format!(
+                    "{name}{{direction=\"{direction}\",transport=\"{transport}\"}} {count}\n"
+                );
+            }
+        }
         // As Teku names them.
         let name = "network_subnet_peer_count";
         if !self.subnet_peers.is_empty() {

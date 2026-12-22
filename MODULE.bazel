@@ -21,12 +21,18 @@ git_override(
     remote = "https://github.com/jiayaoqijia/discv5-rattle.git",
 )
 
-# TLS 1.3 for https://, from a checkout of tls-rattle next to this repository, at commit
-# 19b553b. It has no public home yet; then it gets a git_override like the others.
+# TLS 1.3 and QUIC, from checkouts of tls-rattle and quic-rattle next to this repository.
+# They have no public home yet; then they get a git_override like the others.
 bazel_dep(name = "tls_rattle")
 local_path_override(
     module_name = "tls_rattle",
     path = "../tls-rattle",
+)
+
+bazel_dep(name = "quic_rattle")
+local_path_override(
+    module_name = "quic_rattle",
+    path = "../quic-rattle",
 )
 
 bazel_dep(name = "libp2p_rattle")

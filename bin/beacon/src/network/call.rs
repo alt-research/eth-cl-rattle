@@ -4,10 +4,10 @@ use crate::network::subnets::Joined;
 use link::{Link, News, Side};
 use noise::Entropy;
 use p2p_address::{Multiaddr, Part, PeerId, SecretKey};
-use peers::Ask;
+use peers::{Ask, Contact};
 use reqresp::{Limiter, Protocol, Request, StatusV2};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{IpAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use types::{Root, Spec};
 
 /// What this node calls itself.
@@ -18,6 +18,20 @@ const READS: usize = 8;
 
 /// A node that lets so many bytes wait is too slow.
 const MOST_WAITING: usize = 32 * 1024 * 1024;
+
+/// How many datagrams a connection over QUIC may send before others have their turn.
+const DATAGRAMS: usize = 64;
+
+/// Where the bytes go.
+enum Wire {
+    Tcp {
+        socket: TcpStream,
+        output: Vec<u8>,
+        sent: usize,
+    },
+    /// Over the UDP socket of QUIC, to this address.
+    Quic(SocketAddr),
+}
 
 /// What a request of this node was for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,19 +91,23 @@ pub struct Call {
     /// For how long not to dial it again.
     pub rest: u64,
     pub error: Option<String>,
-    socket: TcpStream,
-    output: Vec<u8>,
-    sent: usize,
+    /// The node to dial over TCP if QUIC gets no answer from it.
+    pub fallback: Option<Contact>,
+    wire: Wire,
 }
 
 /// The address of a socket's other side.
-fn multiaddr(ip: IpAddr, port: u16) -> Multiaddr {
+fn multiaddr(ip: IpAddr, port: u16, is_quic: bool) -> Multiaddr {
     let ip = match ip {
         IpAddr::V4(ip) => Part::Ip4(ip.octets()),
         IpAddr::V6(ip) => Part::Ip6(ip.octets()),
     };
     Multiaddr {
-        parts: vec![ip, Part::Tcp(port)],
+        parts: if is_quic {
+            vec![ip, Part::Udp(port), Part::QuicV1]
+        } else {
+            vec![ip, Part::Tcp(port)]
+        },
     }
 }
 
@@ -113,11 +131,45 @@ impl Call {
         socket.set_nonblocking(true).ok()?;
         socket.set_nodelay(true).ok()?;
         let other = socket.peer_addr().ok()?;
-        let address = multiaddr(other.ip(), other.port());
+        let address = multiaddr(other.ip(), other.port(), false);
+        let link = Link::new(s, side, key, entropy, address.clone(), AGENT)?;
+        let wire = Wire::Tcp {
+            socket,
+            output: Vec::new(),
+            sent: 0,
+        };
+        Some(Call::with(s, number, link, address, other, side, wire, now))
+    }
 
-        Some(Call {
+    /// A connection over QUIC with the node at `to`.
+    pub fn quic(
+        s: &Spec,
+        number: u64,
+        connection: p2p_quic::Connection,
+        to: SocketAddr,
+        side: Side,
+        key: &SecretKey,
+        now: u64,
+    ) -> Call {
+        let address = multiaddr(to.ip(), to.port(), true);
+        let link = Link::quic(s, connection, key, address.clone(), AGENT);
+        Call::with(s, number, link, address, to, side, Wire::Quic(to), now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with(
+        s: &Spec,
+        number: u64,
+        link: Link,
+        address: Multiaddr,
+        other: SocketAddr,
+        side: Side,
+        wire: Wire,
+        now: u64,
+    ) -> Call {
+        Call {
             number,
-            link: Link::new(s, side, key, entropy, address.clone(), AGENT)?,
+            link,
             address,
             ip: ip_bytes(other.ip()),
             since: now,
@@ -143,10 +195,54 @@ impl Call {
             closes_at: None,
             rest: 0,
             error: None,
-            socket,
-            output: Vec::new(),
-            sent: 0,
-        })
+            fallback: None,
+            wire,
+        }
+    }
+
+    /// Where its datagrams go, if it is over QUIC.
+    pub fn quic_address(&self) -> Option<SocketAddr> {
+        match self.wire {
+            Wire::Tcp { .. } => None,
+            Wire::Quic(to) => Some(to),
+        }
+    }
+
+    /// Takes in a datagram that came over QUIC, at `now` in microseconds.
+    pub fn take_datagram(&mut self, s: &Spec, root: Root, datagram: &[u8], now: u64) -> Vec<News> {
+        let news = self.link.receive_datagram(s, root, datagram, now);
+        self.note_error();
+        news
+    }
+
+    /// Lets QUIC's timers run, if they are due.
+    pub fn tick(&mut self, s: &Spec, root: Root, now: u64) -> Vec<News> {
+        let mut news = Vec::new();
+        if let Some(deadline) = self.link.deadline()
+            && deadline <= now
+        {
+            news = self.link.tick(s, root, now);
+            self.note_error();
+        }
+        news
+    }
+
+    /// The datagrams to send now over QUIC.
+    pub fn transmit(&mut self, now: u64) -> Vec<Vec<u8>> {
+        let mut datagrams = Vec::new();
+        for _ in 0..DATAGRAMS {
+            match self.link.transmit(now) {
+                Some(datagram) => datagrams.push(datagram),
+                None => break,
+            }
+        }
+        datagrams
+    }
+
+    fn note_error(&mut self) {
+        if let Some(error) = self.link.error() {
+            self.fail(error);
+        }
     }
 
     pub fn fail(&mut self, reason: &str) {
@@ -155,11 +251,15 @@ impl Call {
         }
     }
 
-    /// Reads what has come.
+    /// Reads what has come over TCP.
     pub fn read(&mut self, s: &Spec, root: Root, buffer: &mut [u8]) -> Vec<News> {
         let mut all = Vec::new();
         for _ in 0..READS {
-            let count = match self.socket.read(buffer) {
+            let read = match &mut self.wire {
+                Wire::Tcp { socket, .. } => socket.read(buffer),
+                Wire::Quic(_) => break,
+            };
+            let count = match read {
                 Ok(0) => {
                     self.fail("it has hung up");
                     break;
@@ -187,41 +287,54 @@ impl Call {
         all
     }
 
-    /// Writes what can be written now. Gives whether there was anything.
+    /// Writes what can be written now over TCP. Gives whether there was anything.
     pub fn write(&mut self) -> bool {
-        self.output.extend_from_slice(&self.link.take_output());
+        let more = self.link.take_output();
+        let Wire::Tcp {
+            socket,
+            output,
+            sent,
+        } = &mut self.wire
+        else {
+            return false;
+        };
+        output.extend_from_slice(&more);
         let mut has_written = false;
-        while let Some(rest) = self.output.get(self.sent..)
+        let mut failure = None;
+        while let Some(rest) = output.get(*sent..)
             && !rest.is_empty()
         {
-            match self.socket.write(rest) {
+            match socket.write(rest) {
                 Ok(count) if count > 0 => {
-                    self.sent = self.sent.saturating_add(count);
+                    *sent = sent.saturating_add(count);
                     has_written = true;
                 }
                 Ok(_) => {
-                    self.fail("nothing can be sent");
+                    failure = Some("nothing can be sent".to_string());
                     break;
                 }
                 Err(error) => {
                     match error.kind() {
                         ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
-                        _ => self.fail(&error.to_string()),
+                        _ => failure = Some(error.to_string()),
                     }
                     break;
                 }
             }
         }
-        let left = self.output.len().saturating_sub(self.sent);
+        let left = output.len().saturating_sub(*sent);
         if left == 0 {
-            self.output.clear();
-            self.sent = 0;
-        } else if self.sent > MOST_WAITING / 8 {
-            self.output = self.output.get(self.sent..).unwrap_or(&[]).to_vec();
-            self.sent = 0;
+            output.clear();
+            *sent = 0;
+        } else if *sent > MOST_WAITING / 8 {
+            *output = output.get(*sent..).unwrap_or(&[]).to_vec();
+            *sent = 0;
         }
         if left > MOST_WAITING {
-            self.fail("it is too slow");
+            failure = Some("it is too slow".to_string());
+        }
+        if let Some(reason) = failure {
+            self.fail(&reason);
         }
         has_written
     }

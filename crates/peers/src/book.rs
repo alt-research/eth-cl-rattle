@@ -61,6 +61,8 @@ pub struct Contact {
     /// The bytes of its address. There are none if only it has ever called.
     pub ip: Vec<u8>,
     pub port: u16,
+    /// Its UDP port for QUIC, or 0 if it has none.
+    pub quic: u16,
     /// The subnets that it says to be in, with one bit for each: those of votes, those of
     /// the sync committee, and those of the columns that it keeps.
     pub votes: u64,
@@ -238,6 +240,7 @@ impl Book {
                 name: *name,
                 ip: Vec::new(),
                 port: 0,
+                quic: 0,
                 votes: 0,
                 sync: 0,
                 columns: 0,

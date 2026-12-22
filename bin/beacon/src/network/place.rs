@@ -26,6 +26,7 @@ pub struct Place {
     pub ip: Option<IpAddr>,
     pub tcp: u16,
     pub udp: u16,
+    pub quic: Option<u16>,
 }
 
 impl Place {
@@ -39,6 +40,7 @@ impl Place {
             ip: self.ip,
             tcp: self.tcp,
             udp: self.udp,
+            quic: self.quic,
         }
     }
 

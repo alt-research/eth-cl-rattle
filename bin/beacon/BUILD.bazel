@@ -39,6 +39,8 @@ rattle_binary(
         "@libp2p_rattle//crates/gossipsub",
         "@libp2p_rattle//crates/noise",
         "@libp2p_rattle//crates/p2p_address",
+        "@quic_rattle//crates/p2p_quic",
+        "@quic_rattle//crates/quic",
         "@rattle//library/std",
         "@tls_rattle//crates/tls",
         "@tls_rattle//crates/tls_x509",

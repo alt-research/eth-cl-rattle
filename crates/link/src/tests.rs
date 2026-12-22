@@ -334,3 +334,198 @@ fn names_of_protocols() {
         assert_eq!(Protocol::from_id(protocol.id()), Some(protocol));
     }
 }
+
+/// The time when the links over QUIC begin, in microseconds since 1970: certificates of
+/// libp2p are good from 1975 on.
+const START: u64 = 1_800_000_000_000_000;
+
+/// Two links over QUIC, the first of which has dialed the second.
+fn both_over_quic(s: &Spec) -> (Link, Link) {
+    let protocols = Link::protocols(s);
+    let cid = |seed: u8| quic::ConnectionId::new(&[seed; 8]).unwrap();
+    let tls_entropy = |seed: u8| tls::Entropy {
+        random: [seed; 32],
+        share: [seed + 1; 32],
+        signing: [seed + 2; 32],
+    };
+    let identity = |seed: u8| {
+        p2p_quic::identity(&key(seed), &[seed; 32], &[seed + 3; 32], &[seed + 4; 32]).unwrap()
+    };
+    let mut dialer = p2p_quic::Connection::dial(
+        &identity(1),
+        Some(key(2).public().peer_id()),
+        &tls_entropy(10),
+        protocols.clone(),
+        quic_config(),
+        cid(1),
+        cid(2),
+        START,
+    )
+    .unwrap();
+    // The endpoint lets the first datagram in, and the connection takes it then.
+    let endpoint = quic::Endpoint::new([5; 32], [6; 32]);
+    let first = dialer.transmit(START).unwrap();
+    let quic::Route::New(accepted) = endpoint.route(&first, b"here", START, &[7; 32], true, false)
+    else {
+        panic!("the first datagram isn't let in");
+    };
+    let listener = p2p_quic::Connection::accept(
+        &identity(2),
+        &tls_entropy(20),
+        protocols,
+        quic_config(),
+        &accepted,
+        cid(3),
+        endpoint.reset_token(&cid(3)),
+        START,
+    )
+    .unwrap();
+    let quic_address = || Multiaddr::from_text("/ip4/10.0.0.1/udp/9000/quic-v1").unwrap();
+    let first_link = Link::quic(s, dialer, &key(1), quic_address(), "one");
+    let mut second_link = Link::quic(s, listener, &key(2), quic_address(), "two");
+    // The first datagram is given again, as the endpoint has only looked at it.
+    let news = second_link.receive_datagram(s, ROOT, &first, START);
+    assert!(news.is_empty());
+    assert!(first_link.error().is_none());
+    (first_link, second_link)
+}
+
+fn quic_config() -> quic::Config {
+    quic::Config {
+        idle_timeout: 10_000_000,
+        keep_alive: 0,
+        stream_window: 1024 * 1024,
+        connection_window: 4 * 1024 * 1024,
+        most_streams: 128,
+        datagram_size: 1350,
+    }
+}
+
+/// One round of datagrams between two links over QUIC, each flight in the other order. The
+/// time goes on by a millisecond, or to the next timer when nothing is sent. Gives false
+/// when both are quiet and wait for no timer but idleness.
+fn round_quic(
+    first: &mut Link,
+    second: &mut Link,
+    s: &Spec,
+    now: &mut u64,
+    news: (&mut Vec<News>, &mut Vec<News>),
+) -> bool {
+    let (at_first, at_second) = news;
+    *now += 1000;
+    at_first.extend(first.tick(s, ROOT, *now));
+    at_second.extend(second.tick(s, ROOT, *now));
+    let mut there = Vec::new();
+    while let Some(datagram) = first.transmit(*now) {
+        there.push(datagram);
+    }
+    let mut back = Vec::new();
+    while let Some(datagram) = second.transmit(*now) {
+        back.push(datagram);
+    }
+    if there.is_empty() && back.is_empty() {
+        let next = [first.deadline(), second.deadline()]
+            .into_iter()
+            .flatten()
+            .min();
+        return match next {
+            Some(next) if next < *now + 5_000_000 => {
+                *now = next.max(*now);
+                true
+            }
+            _ => false,
+        };
+    }
+    for datagram in there.iter().rev() {
+        at_second.extend(second.receive_datagram(s, ROOT, datagram, *now));
+    }
+    for datagram in back.iter().rev() {
+        at_first.extend(first.receive_datagram(s, ROOT, datagram, *now));
+    }
+    true
+}
+
+/// Carries datagrams until both links are quiet.
+fn carry_quic(
+    first: &mut Link,
+    second: &mut Link,
+    s: &Spec,
+    now: &mut u64,
+) -> (Vec<News>, Vec<News>) {
+    let (mut at_first, mut at_second) = (Vec::new(), Vec::new());
+    for _ in 0..10_000 {
+        if !round_quic(first, second, s, now, (&mut at_first, &mut at_second)) {
+            return (at_first, at_second);
+        }
+    }
+    panic!("the links don't get quiet");
+}
+
+#[test]
+fn both_say_who_they_are_and_gossip_over_quic() {
+    let s = spec(Fork::Fulu);
+    let (mut first, mut second) = both_over_quic(&s);
+    assert!(first.is_quic() && second.is_quic());
+    let mut now = START;
+    let (at_first, at_second) = carry_quic(&mut first, &mut second, &s, &mut now);
+    for (news, name, agent) in [(&at_first, 2, "two"), (&at_second, 1, "one")] {
+        let name = key(name).public().peer_id();
+        assert!(matches!(&news[0], News::Secured(found) if *found == name));
+        assert!(matches!(&news[1], News::Ready));
+        let info = news.iter().find_map(|item| match item {
+            News::Identified(info) => Some(info),
+            _ => None,
+        });
+        assert_eq!(info.unwrap().agent, agent.as_bytes());
+        assert!(news.iter().any(|item| matches!(item, News::Gossips(_))));
+    }
+    // An RPC sent as soon as gossip is agreed on comes after the news of that on the other
+    // side too, however the datagrams are ordered, since gossipsub drops what comes from a
+    // node that it doesn't know yet. Both send at once, as gossipsub does.
+    for reversed in [false, true] {
+        let (mut first, mut second) = both_over_quic(&s);
+        if reversed {
+            std::mem::swap(&mut first, &mut second);
+        }
+        let mut now = START;
+        let (mut at_first, mut at_second) = (Vec::new(), Vec::new());
+        let mut has_sent = [false, false];
+        for _ in 0..10_000 {
+            let goes_on = round_quic(
+                &mut first,
+                &mut second,
+                &s,
+                &mut now,
+                (&mut at_first, &mut at_second),
+            );
+            let sides = [(&at_first, &mut first), (&at_second, &mut second)];
+            for ((news, link), sent) in sides.into_iter().zip(has_sent.iter_mut()) {
+                if !*sent && news.iter().any(|item| matches!(item, News::Gossips(_))) {
+                    link.gossip(b"early");
+                    *sent = true;
+                }
+            }
+            if !goes_on {
+                break;
+            }
+        }
+        for news in [&at_first, &at_second] {
+            let gossips = news
+                .iter()
+                .position(|item| matches!(item, News::Gossips(_)));
+            let rpc = news
+                .iter()
+                .position(|item| matches!(item, News::Rpc(rpc) if rpc == b"early"));
+            assert!(gossips.unwrap() < rpc.unwrap(), "{reversed}");
+        }
+    }
+
+    let long = vec![3; 3_000_000];
+    first.gossip(b"abc");
+    first.gossip(&long);
+    let (_, at_second) = carry_quic(&mut first, &mut second, &s, &mut now);
+    assert_eq!(at_second.len(), 2);
+    assert!(matches!(&at_second[0], News::Rpc(rpc) if rpc == b"abc"));
+    assert!(matches!(&at_second[1], News::Rpc(rpc) if *rpc == long));
+    assert!(first.error().is_none() && second.error().is_none());
+}
