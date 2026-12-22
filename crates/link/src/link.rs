@@ -332,6 +332,19 @@ impl Link {
         }
     }
 
+    /// The cipher suite of a QUIC connection, by its name in TLS, once TLS has agreed on one.
+    pub fn suite(&self) -> Option<&'static str> {
+        match &self.connection {
+            Transport::Tcp(_) => None,
+            Transport::Quic(connection) => match connection.suite() {
+                Some(tls::Suite::Aes128Gcm) => Some("TLS_AES_128_GCM_SHA256"),
+                Some(tls::Suite::Aes256Gcm) => Some("TLS_AES_256_GCM_SHA384"),
+                Some(tls::Suite::ChaCha20Poly1305) => Some("TLS_CHACHA20_POLY1305_SHA256"),
+                None => None,
+            },
+        }
+    }
+
     /// When QUIC's timers want `tick`, in microseconds.
     pub fn deadline(&self) -> Option<u64> {
         match &self.connection {

@@ -19,7 +19,5 @@ p2p_wire = { workspace = true }
 quic = { workspace = true }
 reqresp = { path = "../reqresp" }
 types = { path = "../types" }
-yamux = { workspace = true }
-
-[dev-dependencies]
 tls = { workspace = true }
+yamux = { workspace = true }
