@@ -30,10 +30,15 @@ pub(crate) fn reason(refusal: Refusal) -> (u16, String) {
             503,
             "Beacon node is currently syncing and not serving request on that endpoint".to_string(),
         ),
+        // Only where the answer can't wait.
+        Refusal::Later(_) => (503, "the node is still at it".to_string()),
     }
 }
 
 pub(crate) fn refused(refusal: Refusal) -> Response {
+    if let Refusal::Later(ticket) = refusal {
+        return Response::later(ticket);
+    }
     let (status, reason) = reason(refusal);
     Response::error(status, &reason)
 }

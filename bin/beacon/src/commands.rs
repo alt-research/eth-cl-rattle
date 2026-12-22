@@ -46,6 +46,7 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                    [--http-tls-cert FILE --http-tls-key FILE]
                    [--execution-endpoint URL --execution-jwt-secret FILE]
                    [--builder URL [--builder-tls-certs FILE]]
+                   [--allow-private-builder-urls]
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
 before them, and checks each one, but not what its transactions do unless
@@ -85,6 +86,10 @@ It serves light clients too, on the network and on the API, unless
 --light-client-server is false.
 With --builder, up to Fulu, it asks a relay or MEV-Boost at URL for payloads, as
 http://HOST:PORT or http://0xKEY@HOST:PORT with the key that signs the bids.
+From Gloas on, it asks the builders that its validator clients name for bids, and
+hands them their preferences and signed blocks. It only connects to their addresses on
+the internet, unless --allow-private-builder-urls also lets it reach this machine and
+private networks.
 
 Both refuse to go on from a state that is so old that another chain could have been made
 up since then, unless --ignore-ws-check is given. With --wss-checkpoint, they stop if
@@ -142,6 +147,8 @@ struct Options {
     light: bool,
     ignores_age: bool,
     trusted: Option<Checkpoint>,
+    /// Whether builders that validator clients name may be in private networks.
+    private_builders: bool,
 }
 
 /// Prints a text. Unlike `println!`, this doesn't panic if nobody reads it.
@@ -175,13 +182,18 @@ fn number<T: std::str::FromStr + PartialOrd + From<u8>>(
 }
 
 /// The options that take no value.
-const FLAGS: [&str; 2] = ["disable-quic", "ignore-ws-check"];
+const FLAGS: [&str; 3] = [
+    "disable-quic",
+    "ignore-ws-check",
+    "allow-private-builder-urls",
+];
 
 impl Options {
     fn set_flag(&mut self, name: &str) {
         match name {
             "disable-quic" => self.no_quic = true,
             "ignore-ws-check" => self.ignores_age = true,
+            "allow-private-builder-urls" => self.private_builders = true,
             _ => {}
         }
     }
@@ -300,6 +312,7 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         light: true,
         ignores_age: false,
         trusted: None,
+        private_builders: false,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -554,6 +567,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         shows,
         builder: options.builder.clone(),
         builder_roots: options.builder_roots.clone(),
+        private_builders: options.private_builders,
         source_roots: options.source_roots.clone(),
     };
     join(&settings, options.source.as_deref(), place)

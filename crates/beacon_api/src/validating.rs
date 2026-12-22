@@ -1,6 +1,9 @@
 // What validators ask of a node, and what they hand in.
 
-use types::builder::{BlindedBeaconBlock, SignedBlindedBeaconBlock, SignedValidatorRegistration};
+use types::builder::{
+    BlindedBeaconBlock, BuilderPreferencesEntry, SignedBlindedBeaconBlock,
+    SignedValidatorRegistration,
+};
 use types::network::{PayloadAttestationMessage, SignedProposerPreferences};
 use types::network::{SignedAggregateAndProof, SignedContributionAndProof, SingleAttestation};
 use types::network::{SyncCommitteeContribution, SyncCommitteeMessage};
@@ -23,6 +26,9 @@ pub enum Refusal {
     Missing,
     /// The node is behind the chain, so that its answer would be wrong (503).
     Behind,
+    /// The node is at it, and waits for others, such as builders. The same request is asked
+    /// again with this ticket in a later round, so that the chain goes on meanwhile.
+    Later(u64),
 }
 
 /// Duties, and the block that they depend on.
@@ -272,6 +278,23 @@ pub trait Validating {
     /// Publishes a block whose payload a builder has, which the builder gives or publishes
     /// itself. `false` is as with `take_block`.
     fn take_blinded(&mut self, _blinded: SignedBlinded, _level: Level) -> Result<bool, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// Submits proposers' preferences to builders, from Gloas on: each entry to the builder at
+    /// its address, or why it can't be read. Gives those that failed, by their places in the
+    /// list, and why. While builders are still answering, this is `Refusal::Later`, and the
+    /// answer comes from `preferences_submitted`.
+    fn submit_preferences(
+        &mut self,
+        _fork: Fork,
+        _entries: Vec<Result<BuilderPreferencesEntry, String>>,
+    ) -> Result<Vec<(u64, String)>, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// The same for a ticket of `Refusal::Later`.
+    fn preferences_submitted(&mut self, _ticket: u64) -> Result<Vec<(u64, String)>, Refusal> {
         Err(Refusal::Missing)
     }
 

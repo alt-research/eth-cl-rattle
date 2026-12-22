@@ -11,6 +11,7 @@ use std::io::{Write, stderr};
 use std::process::ExitCode;
 use std::thread::available_parallelism;
 use types::{Root, Spec};
+use validator_core::builders::{DEFINITIONS, Definitions};
 use validator_core::per_key::Defaults;
 
 const USAGE: &str =
@@ -28,7 +29,8 @@ const USAGE: &str =
                       --validators-external-signer-tls-key-file FILE]
                      [--http] [--http-address IP] [--http-port PORT] [--http-token-path FILE]
                      [--http-tls-cert FILE --http-tls-key FILE]
-                     [--builder-proposals [--builder-boost-factor N]] [--distributed]
+                     [--builder-proposals [--builder-boost-factor N] [--builder-min-bid GWEI]]
+                     [--distributed]
        validator import --data-dir FOLDER FILE
        validator export --data-dir FOLDER FILE
        validator exit --help
@@ -52,6 +54,15 @@ own, in percent of --builder-boost-factor (100 unless given). Their payloads sho
 come closer to a gas limit of --gas-limit (60000000 unless given). Only the builder
 can publish such a block: if it doesn't, the slot is lost, since no other block may be
 signed for it.
+
+From Gloas on, builders bid on gossip, and a block takes the bid that pays most, after
+--builder-boost-factor, if it pays at least --builder-min-bid Gwei (0 unless given).
+The builders that the proposers ask themselves are in builder_definitions.yml in
+--data-dir, as Lighthouse has it: for each, its url, max_execution_payment, and maybe
+its own min_bid, builder_boost_factor, builder_pubkeys and auth_data, and the same for
+single keys under validator_configs. The proposers sign a request for each builder and
+slot, and the node connects to each url: it tells the builder their preferences ahead
+of the slot, asks it for a bid, and hands it the block that takes its bid.
 
 With --enable-doppelganger-protection, nothing is signed for two to three epochs, and
 the program ends if it sees anyone else sign with one of its keys.
@@ -110,6 +121,7 @@ struct Options {
     token_path: Option<String>,
     wants_builders: bool,
     boost_factor: Option<String>,
+    min_bid: Option<String>,
     distributed: bool,
     paths: Vec<String>,
 }
@@ -185,6 +197,7 @@ fn options() -> Result<Options, String> {
         token_path: None,
         wants_builders: false,
         boost_factor: None,
+        min_bid: None,
         distributed: false,
         paths: Vec::new(),
     };
@@ -239,6 +252,7 @@ fn options() -> Result<Options, String> {
                 continue;
             }
             "--builder-boost-factor" => &mut options.boost_factor,
+            "--builder-min-bid" => &mut options.min_bid,
             "--builder-proposals" => {
                 options.wants_builders = true;
                 continue;
@@ -318,10 +332,27 @@ fn whole(value: &Option<String>, name: &str, default: u64) -> Result<u64, String
 /// What the validators want of builders.
 fn builders(options: &Options) -> Result<Option<Builders>, String> {
     let boost_factor = whole(&options.boost_factor, "--builder-boost-factor", 100)?;
+    let min_bid = whole(&options.min_bid, "--builder-min-bid", 0)?;
     if !options.wants_builders {
+        if options.boost_factor.is_some() || options.min_bid.is_some() {
+            return Err(
+                "--builder-boost-factor and --builder-min-bid need --builder-proposals".to_string(),
+            );
+        }
         return Ok(None);
     }
-    Ok(Some(Builders { boost_factor }))
+    let folder = needed(&options.folder, "--data-dir")?;
+    let path = format!("{folder}/{DEFINITIONS}");
+    let definitions = match fs::read(&path) {
+        Ok(text) => Definitions::read(&text).map_err(|reason| format!("{path}: {reason}"))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Definitions::default(),
+        Err(error) => return Err(format!("{path}: {error}")),
+    };
+    Ok(Some(Builders {
+        boost_factor,
+        min_bid,
+        definitions,
+    }))
 }
 
 /// The files of TLS. A certificate goes with its key.

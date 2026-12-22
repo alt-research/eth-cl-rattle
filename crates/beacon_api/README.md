@@ -97,6 +97,7 @@ And these are POST requests:
 | `/v1/beacon/execution_payload_envelopes` | JSON or SSZ, with blobs if `Eth-Blob-Data-Included` is true | 200, or 202 as for blocks |
 | `/v1/beacon/pool/payload_attestations` | JSON or SSZ | A status |
 | `/v1/validator/proposer_preferences` | JSON or SSZ | A status |
+| `/v1/validator/builder_preferences`, from Gloas on | JSON or SSZ, a list of at most 64 for each slot of two epochs, with `Eth-Consensus-Version` | 200 once each builder has taken its entry, or 400 with those it didn't take or that the node refused. The node checks that an entry is for a slot to come, from its proposer, and hands it to the builder at its `url`, which has two seconds. |
 | `/v2/beacon/pool/attestations` | JSON or SSZ, as votes are since Electra | A status |
 | `/v2/validator/aggregate_and_proofs` | JSON or SSZ | A status |
 | `/v1/beacon/pool/sync_committees`, `/v1/validator/contribution_and_proofs` | JSON | A status |
@@ -199,7 +200,6 @@ unusual requests, such as 404 instead of 400 for the ID `0x12`.
 
 - Selections, which only middleware for distributed validators has to answer.
 - Rewards of single blocks in Phase 0, where a proposer gets them at the end of an epoch.
-- `/v1/validator/builder_preferences`, which tells builders what a proposer wants of them.
 - `Access-Control-Allow-Origin`, so web pages can't use the API.
 - Any check of `Host`, which matters if a browser runs on the same machine.
 - Compressed answers. A state of mainnet has several hundred megabytes, and the whole

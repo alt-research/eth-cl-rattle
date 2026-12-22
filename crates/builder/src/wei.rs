@@ -79,7 +79,7 @@ impl Wei {
     }
 
     /// The amount times a number, and whether that took more than 256 bits.
-    fn times(&self, by: u64) -> (Wei, bool) {
+    pub(crate) fn times(&self, by: u64) -> (Wei, bool) {
         let mut parts = [0u64; 4];
         let mut carry = 0u128;
         for i in 0..4usize {

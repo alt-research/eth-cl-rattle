@@ -14,6 +14,7 @@ into them.
 | Test messages in hex, in `crates/snappy/tests` and `crates/reqresp/tests` | [Lodestar](https://github.com/ChainSafe/lodestar), `packages/reqresp/test`, and [Lighthouse](https://github.com/sigp/lighthouse), `beacon_node/lighthouse_network/src/rpc` | Apache-2.0 |
 | The rules of the framing format, in `crates/snappy` | [google/snappy](https://github.com/google/snappy), `framing_format.txt` | BSD-3-Clause |
 | Known checksums, in `crates/snappy/tests` | [RFC 3720](https://www.rfc-editor.org/rfc/rfc3720), B.4 | The [IETF Trust's terms](https://trustee.ietf.org/license-info/) |
+| The examples of `SignedBuilderRequestAuth`, `BuilderPreferences` and `BuilderPreferencesRequest` in JSON and SSZ, and the table of default auth data, in `crates/builder/src/tests.rs` | The [builder specs](https://github.com/ethereum/builder-specs/tree/441cb56362034022ca50d5f38104f004af250171), `examples/gloas` and `specs/gloas/validator.md` | CC0 |
 | 46 calls of the Engine API, `crates/engine/src/fixtures.jsonl`, for its tests | The [execution specs](https://github.com/ethereum/execution-specs), release tests-hegota-devnet@v0.1.0 | CC0 |
 
 `crates/bls/tools/constants.py` derives the other constants of the curve from its

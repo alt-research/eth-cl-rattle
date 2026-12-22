@@ -143,13 +143,16 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
             ("Accept", SSZ),
             ("Eth-Consensus-Version", s.fork.name()),
         ];
-        let body = match board.builders {
+        let body = match &board.builders {
             Some(builders) => bodies::builders(builders.boost_factor),
             None => bodies::NO_BUILDERS.to_vec(),
         };
         nodes.post(&path, &fields, &body, read, end)?
     } else {
-        let boost = board.builders.map_or(0, |builders| builders.boost_factor);
+        let boost = board
+            .builders
+            .as_ref()
+            .map_or(0, |builders| builders.boost_factor);
         let path = bodies::new_block(slot, &randao, &graffiti, boost);
         nodes.get(&path, SSZ, read, end)?
     };

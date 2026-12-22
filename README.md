@@ -204,8 +204,7 @@ What a node needs and the core doesn't have yet, in the order that each builds o
 before:
 
 - [ ] **Gloas.** Left to do: asking builders for bids directly.
-- [ ] **Beacon API.** Left to do: `builder_preferences`, and serving the API from
-  `beacon follow`.
+- [ ] **Beacon API.** Left to do: serving the API from `beacon follow`.
 - [ ] **Database.** Left to do: starting with the decompressed public keys that it saved.
 - [ ] **Sync.** Left to do: proving columns on several threads, the columns of older blocks
   after a node keeps more of them, blobs by gossip, and older blocks for `beacon follow`.

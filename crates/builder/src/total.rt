@@ -7,6 +7,7 @@
 
 mod bids;
 mod breaker;
+mod direct;
 mod registry;
 mod relay;
 mod wei;
@@ -16,6 +17,10 @@ pub use bids::{
     gas_limit_towards, is_registration_signed,
 };
 pub use breaker::{Breaker, Slot};
+pub use direct::{
+    BID_MS, BuilderUrl, auth_data_of, auth_root, beats_local, bid_total, ipv6_groups, ipv6_text,
+    is_public_v4, is_public_v6, read_direct_bid, read_taken, weight,
+};
 pub use registry::{MOST_REGISTRATIONS, Registry};
 pub use relay::{
     Answer, PORT, Relay, Revealed, read_accepted, read_bid, read_registered, read_revealed,

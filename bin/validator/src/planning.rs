@@ -5,18 +5,23 @@ use crate::board::{Board, NEWEST, log};
 use crate::clock::{now, pause};
 use crate::keys::Job;
 use crate::nodes::{JSON, Nodes};
-use types::builder::{SignedValidatorRegistration, ValidatorRegistration};
+use types::builder::{
+    BuilderRequestAuth, SignedBuilderRequestAuth, SignedValidatorRegistration,
+    ValidatorRegistration,
+};
 use types::network::{ProposerPreferences, SignedProposerPreferences};
-use types::{Fork, Signature};
+use types::{Fork, Pubkey, Signature};
 use validator_core::answers::{
     VoteDuty, read_block_duties, read_genesis, read_liveness, read_payload_duties,
     read_sync_duties, read_syncing, read_validators, read_vote_duties,
 };
 use validator_core::bodies;
+use validator_core::builders::{Builder, auth, preferences_entry};
 use validator_core::doppelganger::Verdict;
 use validator_core::duties::Vote;
 use validator_core::health::{Health, health};
 use validator_core::selections::aggregates;
+use validator_core::signing::Harmless;
 
 /// How long to wait before the next look at the clock.
 const LOOK_MS: u64 = 10;
@@ -262,11 +267,11 @@ impl Planner<'_> {
     fn prefer(&mut self, slot: u64, epoch: u64) {
         let board = self.board;
         self.preferred.retain(|(wanted, _)| *wanted > slot);
-        board
-            .facts
-            .lock()
-            .promised
-            .retain(|(wanted, _, _)| *wanted >= slot);
+        {
+            let mut facts = board.facts.lock();
+            facts.promised.retain(|(wanted, _, _)| *wanted >= slot);
+            facts.auths.retain(|(wanted, _, _)| *wanted >= slot);
+        }
         let mut wanted = Vec::new();
         for epoch in [epoch, epoch.saturating_add(1)] {
             let path = bodies::late_block_duties(epoch);
@@ -300,11 +305,26 @@ impl Planner<'_> {
                 wanted.push((duty.pubkey, board.chain.preferences(&message), message));
             }
         }
-        let mut jobs = Vec::with_capacity(wanted.len());
+        // Each builder that a proposer asks itself gets a request that it signs for the slot.
+        let mut asked: Vec<(Pubkey, Builder, BuilderRequestAuth, Harmless)> = Vec::new();
+        if let Some(builders) = &board.builders {
+            for (pubkey, _, message) in &wanted {
+                for builder in builders.of(pubkey).builders {
+                    let auth = auth(&builder, message.proposal_slot);
+                    let harmless = board.chain.request_auth(&auth);
+                    asked.push((*pubkey, builder, auth, harmless));
+                }
+            }
+        }
+        let mut jobs = Vec::with_capacity(wanted.len().saturating_add(asked.len()));
         for (pubkey, harmless, _) in &wanted {
             jobs.push(Job::harmless(pubkey, harmless));
         }
-        let signatures = board.keys.sign_all(&board.chain, &jobs, self.end());
+        for (pubkey, _, _, harmless) in &asked {
+            jobs.push(Job::harmless(pubkey, harmless));
+        }
+        let mut signatures = board.keys.sign_all(&board.chain, &jobs, self.end());
+        let auth_signatures = signatures.split_off(wanted.len().min(signatures.len()));
         let mut signed = Vec::new();
         let mut noted = Vec::new();
         for ((pubkey, _, message), signature) in wanted.iter().zip(signatures) {
@@ -317,14 +337,15 @@ impl Planner<'_> {
             board.facts.lock().promised.push(promise);
             signed.push(SignedProposerPreferences { message, signature });
         }
-        if signed.is_empty() {
-            return;
-        }
         // In the epoch before Gloas, they are of that fork already.
         let s = board
             .chain
             .spec
             .at(board.chain.spec_at(slot).fork.max(Fork::Gloas));
+        self.tell_builders(slot, &s, asked, auth_signatures);
+        if signed.is_empty() {
+            return;
+        }
         let body = bodies::preferences(&s, signed);
         let end = self.end();
         let sent = self
@@ -339,6 +360,57 @@ impl Planner<'_> {
         {
             self.preferred.extend(noted);
         }
+    }
+
+    /// Notes what our proposers have signed for the builders that they ask themselves, for
+    /// their blocks, and has the node hand each builder their preferences.
+    fn tell_builders(
+        &mut self,
+        slot: u64,
+        s: &types::Spec,
+        asked: Vec<(Pubkey, Builder, BuilderRequestAuth, Harmless)>,
+        signatures: Vec<Option<Signature>>,
+    ) {
+        let board = self.board;
+        let mut entries = Vec::new();
+        for ((pubkey, builder, message, _), signature) in asked.into_iter().zip(signatures) {
+            let Some(signature) = signature else {
+                continue;
+            };
+            let wanted = message.slot;
+            {
+                let mut facts = board.facts.lock();
+                let place = facts
+                    .auths
+                    .iter()
+                    .position(|(known, key, _)| *known == wanted && *key == pubkey);
+                let url = builder.url.clone();
+                match place.and_then(|place| facts.auths.get_mut(place)) {
+                    Some((_, _, signed)) => {
+                        signed.retain(|(known, _)| *known != url);
+                        signed.push((url, signature));
+                    }
+                    None => facts.auths.push((wanted, pubkey, vec![(url, signature)])),
+                }
+            }
+            let auth = SignedBuilderRequestAuth { message, signature };
+            entries.push(preferences_entry(&pubkey, &builder, auth));
+        }
+        if entries.is_empty() {
+            return;
+        }
+        let count = entries.len();
+        let body = bodies::builder_preferences(s, entries);
+        // The node waits for the builders, each of which has two seconds.
+        let end = now().saturating_add(board.clock.slot_length / 2);
+        let sent = self
+            .nodes
+            .publish(bodies::BUILDER_PREFERENCES, JSON, s.fork.name(), &body, end);
+        told(
+            slot,
+            &format!("builders didn't take all {count} preferences of our proposers"),
+            sent,
+        );
     }
 
     /// How long to wait for an answer that begins now. If there is none by then, the next slot

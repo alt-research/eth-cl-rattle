@@ -7,6 +7,7 @@ mod chain;
 mod commands;
 mod connection;
 mod desk;
+mod direct;
 mod execution;
 mod explorer;
 mod fetcher;

@@ -421,3 +421,389 @@ fn answers_of_builders() {
     assert!(text.contains("Eth-Consensus-Version: fulu\r\n"));
     assert!(text.contains("\"execution_payload_header\":{"));
 }
+
+// Builders that a proposer asks itself, from Gloas on.
+
+/// The table of `specs/gloas/validator.md` in the builder specs, "Default auth data".
+#[test]
+fn default_auth_data_is_the_specs() {
+    let table = [
+        ("https://builder.example.com/", "builder.example.com"),
+        (
+            "HTTPS://Builder.Example.com:443/bids?x=1",
+            "builder.example.com",
+        ),
+        ("https://builder.example.com:8080", "builder.example.com"),
+        (
+            "https://user:pw@builder.example.com/",
+            "builder.example.com",
+        ),
+        ("https://10.0.0.5:18550/eth/v1/builder", "10.0.0.5"),
+        ("https://[0:0:0:0:0:0:0:1]:8443/", "[::1]"),
+        ("https://[::ffff:192.0.2.1]/", "[::ffff:c000:201]"),
+    ];
+    for (url, data) in table {
+        assert_eq!(auth_data_of(url).unwrap(), data.as_bytes(), "{url}");
+        // What the node can connect to has the same.
+        if let Ok(parsed) = BuilderUrl::parse(url) {
+            assert_eq!(parsed.default_auth_data(), data.as_bytes(), "{url}");
+        }
+    }
+    assert!(auth_data_of("ftp://builder.example.com").is_err());
+    assert!(auth_data_of("https://").is_err());
+}
+
+#[test]
+fn builder_urls_are_read_strictly() {
+    let url = BuilderUrl::parse("HTTPS://Builder.Example.com:8443/api/").unwrap();
+    assert_eq!(url.name, "builder.example.com");
+    assert_eq!(url.port, 8443);
+    assert_eq!(url.base, "/api");
+    assert!(url.is_tls);
+    assert_eq!(url.host(), "builder.example.com:8443");
+    assert_eq!(url.text, "HTTPS://Builder.Example.com:8443/api/");
+    let plain = BuilderUrl::parse("http://10.0.0.5").unwrap();
+    assert_eq!(
+        (plain.port, plain.base.as_str(), plain.is_tls),
+        (80, "", false)
+    );
+    assert_eq!(BuilderUrl::parse("https://b.example").unwrap().port, 443);
+    let six = BuilderUrl::parse("http://[2001:DB8::0:1]:18550").unwrap();
+    assert_eq!(six.host(), "[2001:db8::1]:18550");
+    for wrong in [
+        "builder.example.com",
+        "ftp://builder.example.com",
+        "https://user:pw@builder.example.com/",
+        "https://builder.example.com/?x=1",
+        "https://builder.example.com/#top",
+        "https://builder.example.com:0",
+        "https://builder.example.com:65536",
+        "https://builder.example.com:-1",
+        "https://builder.example.com:",
+        "https://",
+        "https://:443",
+        "https://bad name.example",
+        "https://[::1",
+        "https://[::1]x",
+        "https://[1:2:3:4:5:6:7:8:9]",
+        "https://[1::2::3]",
+        "https://[::256.0.0.1]",
+        "https://[::01.2.3.4]",
+        "https://b.example/a b",
+        "https://b.example/a\r\nX-Evil: 1",
+    ] {
+        assert!(BuilderUrl::parse(wrong).is_err(), "{wrong}");
+    }
+    let long = format!("https://b.example/{}", "a".repeat(MOST_URL as usize));
+    assert!(BuilderUrl::parse(&long).is_err());
+    let name = format!("https://{}.example", "a".repeat(250));
+    assert!(BuilderUrl::parse(&name).is_err());
+}
+
+/// RFC 5952, section 4.
+#[test]
+fn ipv6_is_written_as_rfc_5952_says() {
+    let cases = [
+        ("2001:db8:0:0:0:0:2:1", "2001:db8::2:1"),
+        ("2001:0db8:0000:0000:0000:0000:0002:0001", "2001:db8::2:1"),
+        ("2001:db8:0:1:1:1:1:1", "2001:db8:0:1:1:1:1:1"),
+        ("2001:0:0:1:0:0:0:1", "2001:0:0:1::1"),
+        ("2001:db8:0:0:1:0:0:1", "2001:db8::1:0:0:1"),
+        ("0:0:0:0:0:0:0:0", "::"),
+        ("::", "::"),
+        ("1::", "1::"),
+        ("FE80::ABCD", "fe80::abcd"),
+        ("::ffff:192.0.2.1", "::ffff:c000:201"),
+        ("1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7:8"),
+    ];
+    for (text, short) in cases {
+        let groups = ipv6_groups(text).unwrap();
+        assert_eq!(ipv6_text(&groups), short, "{text}");
+    }
+    for wrong in [
+        "",
+        ":",
+        ":::",
+        "1:2:3:4:5:6:7",
+        "1::2:3:4:5:6:7:8",
+        "12345::",
+        "g::",
+        "::1.2.3",
+    ] {
+        assert!(ipv6_groups(wrong).is_none(), "{wrong}");
+    }
+}
+
+#[test]
+fn only_addresses_of_the_internet_are_public() {
+    for public in [
+        [8, 8, 8, 8],
+        [1, 1, 1, 1],
+        [100, 63, 0, 1],
+        [172, 32, 0, 1],
+        [192, 0, 1, 1],
+    ] {
+        assert!(is_public_v4(public), "{public:?}");
+    }
+    for private in [
+        [0, 0, 0, 0],
+        [10, 1, 2, 3],
+        [127, 0, 0, 1],
+        [100, 64, 0, 1],
+        [169, 254, 169, 254],
+        [172, 16, 0, 1],
+        [192, 168, 1, 1],
+        [192, 0, 2, 1],
+        [198, 18, 0, 1],
+        [203, 0, 113, 9],
+        [224, 0, 0, 1],
+        [255, 255, 255, 255],
+    ] {
+        assert!(!is_public_v4(private), "{private:?}");
+    }
+    let six = |text: &str| is_public_v6(ipv6_groups(text).unwrap());
+    assert!(six("2606:4700::1111"));
+    assert!(six("::ffff:8.8.8.8"));
+    assert!(six("64:ff9b::808:808"));
+    assert!(six("2002:808:808::1"));
+    for private in [
+        "::",
+        "::1",
+        "::ffff:127.0.0.1",
+        "::ffff:10.0.0.1",
+        "::127.0.0.1",
+        "64:ff9b::a00:1",
+        "2002:a00:1::1",
+        "fc00::1",
+        "fd12:3456::1",
+        "fe80::1",
+        "fec0::1",
+        "ff02::1",
+        "2001:db8::1",
+        "100::1",
+        "2001::1",
+    ] {
+        assert!(!six(private), "{private}");
+    }
+}
+
+fn gloas() -> Spec {
+    Spec::mainnet(Fork::Gloas)
+}
+
+/// The examples of `examples/gloas` in the builder specs.
+#[test]
+fn the_specs_examples_are_read_and_written() {
+    let s = gloas();
+    let signature = "1b66ac1fb663c9bc59509846d6ec05345bd908eda73e670af888da41af171505cc411d61\
+                     252fb6cb3fa0017b679f8bb2305b26a285fa2737f175668d0dff91cc1b66ac1fb663c9bc\
+                     59509846d6ec05345bd908eda73e670af888da41af171505";
+    let auth_json = format!(
+        r#"{{"message":{{"data":"0x1234567890abcdef","slot":"1"}},"signature":"0x{signature}"}}"#
+    );
+    let auth_ssz = json::hex(&format!(
+        "640000{signature}0c00000001000000000000001234567890abcdef",
+        signature = format_args!("00{signature}")
+    ))
+    .unwrap();
+    let value = json::parse(auth_json.as_bytes()).unwrap();
+    let auth = <SignedBuilderRequestAuth as beacon_api::FromJson>::from_json(&s, &value).unwrap();
+    assert_eq!(auth.message.slot, 1);
+    assert_eq!(
+        &auth.message.data[..],
+        &[0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef]
+    );
+    let mut written = Vec::new();
+    auth.write(&s, &mut written);
+    assert_eq!(written, auth_ssz);
+    assert_eq!(beacon_api::to_json(&s, &auth), auth_json.as_bytes());
+    assert!(SignedBuilderRequestAuth::read(&s, &auth_ssz).unwrap() == auth);
+
+    let preferences =
+        BuilderPreferences::read(&s, &json::hex("00ca9a3b00000000").unwrap()).unwrap();
+    assert_eq!(preferences.max_execution_payment, 1_000_000_000);
+    assert_eq!(
+        beacon_api::to_json(&s, &preferences),
+        br#"{"max_execution_payment":"1000000000"}"#
+    );
+
+    let request = BuilderPreferencesRequest { preferences, auth };
+    let mut written = Vec::new();
+    request.write(&s, &mut written);
+    let mut expected = json::hex("00ca9a3b000000000c000000").unwrap();
+    expected.extend_from_slice(&auth_ssz);
+    assert_eq!(written, expected);
+    let text = String::from_utf8(beacon_api::to_json(&s, &request)).unwrap();
+    assert_eq!(
+        text,
+        format!(r#"{{"preferences":{{"max_execution_payment":"1000000000"}},"auth":{auth_json}}}"#)
+    );
+}
+
+/// A bid, which the builder of index 7 signs.
+fn direct_bid(s: &Spec) -> SignedExecutionPayloadBid {
+    let mut bid = SignedExecutionPayloadBid::zero(s);
+    bid.message.builder_index = 7;
+    bid.message.slot = 100;
+    bid.message.value = 5;
+    bid.message.execution_payment = 3;
+    bid
+}
+
+fn answer_of(status: u16, body: &[u8]) -> Answer {
+    Answer {
+        status,
+        body: body.to_vec(),
+    }
+}
+
+#[test]
+fn direct_bids_are_read_and_bad_answers_refused() {
+    let s = gloas();
+    let bid = direct_bid(&s);
+    let mut body = b"{\"version\":\"gloas\",\"data\":".to_vec();
+    body.extend_from_slice(&beacon_api::to_json(&s, &bid));
+    body.push(b'}');
+    let read = read_direct_bid(&s, &answer_of(200, &body))
+        .unwrap()
+        .unwrap();
+    assert!(read == bid);
+    assert!(read_direct_bid(&s, &answer_of(204, b"")).unwrap().is_none());
+    // Another fork, no fork, no data, cut off, garbage, not JSON, errors.
+    let heze = String::from_utf8(body.clone())
+        .unwrap()
+        .replace("gloas", "heze");
+    let cut = body.get(..body.len() / 2).unwrap().to_vec();
+    for wrong in [
+        answer_of(200, heze.as_bytes()),
+        answer_of(200, b"{\"data\":{}}"),
+        answer_of(200, b"{\"version\":\"gloas\"}"),
+        answer_of(200, b"{\"version\":\"gloas\",\"data\":{\"message\":{}}}"),
+        answer_of(200, &cut),
+        answer_of(200, b"\x00\xff\xfe"),
+        answer_of(200, b""),
+        answer_of(400, b"{\"code\":400,\"message\":\"no\"}"),
+        answer_of(401, b""),
+        answer_of(500, b"<html>"),
+        answer_of(302, b""),
+    ] {
+        assert!(
+            read_direct_bid(&s, &wrong).is_err(),
+            "{:?}",
+            String::from_utf8_lossy(&wrong.body)
+        );
+    }
+    // What a builder says goes into the log only in a few words.
+    let long = format!("{{\"message\":\"{}\\r\\nX: 1\"}}", "a".repeat(1000));
+    let Err(reason) = read_direct_bid(&s, &answer_of(400, long.as_bytes())) else {
+        panic!("an error was taken");
+    };
+    assert!(reason.len() < 300 && !reason.contains('\r') && !reason.contains('\n'));
+    assert!(read_taken(&answer_of(202, b"")).is_ok());
+    assert!(read_taken(&answer_of(200, b"")).is_ok());
+    assert!(read_taken(&answer_of(400, b"")).is_err());
+    assert!(read_taken(&answer_of(0, b"")).is_err());
+}
+
+#[test]
+fn requests_to_builders_have_the_apis_heads() {
+    let s = gloas();
+    let url = BuilderUrl::parse("https://builder.example.com:8443/base/").unwrap();
+    let mut auth = SignedBuilderRequestAuth::zero(&s);
+    auth.message.slot = 100;
+    let asked = url.ask_bid(
+        &s,
+        100,
+        &[1; 32],
+        &[2; 32],
+        &[3; 48],
+        &auth,
+        1_800_000_000_123,
+        500,
+    );
+    let text = String::from_utf8(asked).unwrap();
+    let path = format!(
+        "POST /base/eth/v1/builder/execution_payload_bid/100/0x{}/0x{}/0x{} HTTP/1.1\r\n",
+        "01".repeat(32),
+        "02".repeat(32),
+        "03".repeat(48)
+    );
+    assert!(text.starts_with(&path), "{text}");
+    for field in [
+        "Host: builder.example.com:8443\r\n",
+        "Eth-Consensus-Version: gloas\r\n",
+        "Date-Milliseconds: 1800000000123\r\n",
+        "X-Timeout-Ms: 500\r\n",
+        "Content-Type: application/json\r\n",
+    ] {
+        assert!(text.contains(field), "{field}");
+    }
+    let (_, body) = text.split_once("\r\n\r\n").unwrap();
+    assert!(body.starts_with("{\"message\":{\"data\":\"0x\",\"slot\":\"100\"}"));
+    assert!(text.contains(&format!("Content-Length: {}\r\n", body.len())));
+
+    let request = BuilderPreferencesRequest {
+        preferences: BuilderPreferences {
+            max_execution_payment: 9,
+        },
+        auth: auth.clone(),
+    };
+    let text = String::from_utf8(url.submit_preferences(&s, &[3; 48], &request)).unwrap();
+    let path = format!(
+        "POST /base/eth/v1/builder/builder_preferences/0x{} HTTP/1.1\r\n",
+        "03".repeat(48)
+    );
+    assert!(text.starts_with(&path));
+    let block = SignedBeaconBlock::zero(&s);
+    let sent = url.submit_block(&s, &block);
+    let text = String::from_utf8_lossy(&sent);
+    assert!(text.starts_with("POST /base/eth/v1/builder/beacon_blocks HTTP/1.1\r\n"));
+    assert!(text.contains("Content-Type: application/octet-stream\r\n"));
+    let mut ssz = Vec::new();
+    block.write(&s, &mut ssz);
+    assert!(sent.ends_with(&ssz));
+}
+
+#[test]
+fn bids_are_weighed_with_their_payments_and_boosts() {
+    assert_eq!(bid_total(5, 3, 10), 8);
+    assert_eq!(bid_total(5, 30, 10), 15);
+    assert_eq!(bid_total(5, 30, 0), 5);
+    assert_eq!(bid_total(u64::MAX, 1, u64::MAX), u64::MAX);
+    assert_eq!(
+        weight(u64::MAX, u64::MAX),
+        (u64::MAX as u128) * (u64::MAX as u128)
+    );
+    let local = Wei::from_gwei(100);
+    assert!(!beats_local(&local, 100, 100), "the own payload wins a tie");
+    assert!(beats_local(&local, 101, 100));
+    assert!(beats_local(&local, 91, 110));
+    assert!(!beats_local(&local, 90, 110));
+    assert!(
+        !beats_local(&local, u64::MAX, 0),
+        "0 is always the own payload"
+    );
+    assert!(
+        beats_local(&local, 0, u64::MAX),
+        "the highest boost is always the bid"
+    );
+    assert!(beats_local(&Wei::from_gwei(0), 1, 1));
+}
+
+/// The domain of builders' requests is that of the genesis fork, with no root of validators,
+/// as for registrations, and so is the same in all forks.
+#[test]
+fn requests_are_signed_for_the_genesis_fork() {
+    let mut auth = BuilderRequestAuth::zero(&gloas());
+    auth.slot = 9;
+    auth.data = Seq::new(b"builder.example.com".to_vec());
+    let root = auth_root(&gloas(), &auth);
+    assert_eq!(root, auth_root(&Spec::mainnet(Fork::Heze), &auth));
+    let s = gloas();
+    let version = s.version_of(Fork::Phase0);
+    let domain = domain(&s, [0x0b, 0, 0, 1], version, [0; 32]);
+    assert_eq!(root, transition::signing::signing_root(&s, &auth, &domain));
+    let mut other = auth.clone();
+    other.slot = 10;
+    assert_ne!(root, auth_root(&s, &other));
+}

@@ -7,6 +7,7 @@ rattle_library(
     deps = [
         "@rattle//library/std",
         "//crates/beacon_api",
+        "//crates/builder",
         "//crates/config",
         "//crates/hashes",
         "//crates/json",
@@ -14,5 +15,6 @@ rattle_library(
         "//crates/table",
         "//crates/transition",
         "//crates/types",
+        "//crates/yaml",
     ],
 )

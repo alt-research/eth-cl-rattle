@@ -371,3 +371,93 @@ fn bids_of_builders() {
     let mut old = small(Fork::Fulu);
     assert_eq!(post_versioned(&mut old, path, SSZ, &ssz).0, 400);
 }
+
+fn builder_entry(slot: u64) -> types::builder::BuilderPreferencesEntry {
+    let mut entry = types::builder::BuilderPreferencesEntry::zero(&Spec::minimal(Fork::Gloas));
+    entry.proposer_pubkey = [0xa; 48];
+    entry.url = Seq::new(b"https://builder.example.com".to_vec());
+    entry.auth.message.data = Seq::new(b"builder.example.com".to_vec());
+    entry.auth.message.slot = slot;
+    entry.auth.signature = [5; 96];
+    entry.max_execution_payment = 1_000_000_000;
+    entry
+}
+
+/// `POST /eth/v1/validator/builder_preferences`, whose answer waits for the builders.
+#[test]
+fn builders_get_preferences() {
+    let mut node = small(Fork::Gloas);
+    let s = node.spec.clone();
+    let path = "/eth/v1/validator/builder_preferences";
+    for s in [Spec::minimal(Fork::Gloas), Spec::mainnet(Fork::Heze)] {
+        round_trip(&s, &builder_entry(9));
+    }
+    let entry = text(&s, &builder_entry(9));
+    assert!(
+        entry.contains(r#""url":"https://builder.example.com""#),
+        "{entry}"
+    );
+    assert!(entry.contains(r#""data":"0x6275696c6465722e6578616d706c652e636f6d""#));
+    let json = list(&s, vec![builder_entry(9), builder_entry(10)]);
+    assert_eq!(
+        post_versioned(&mut node, path, JSON, json.as_bytes()),
+        empty(200)
+    );
+    let entries = |items| Seq::<_, types::builder::PreferencesEntries>::new(items);
+    let ssz = encode(&s, &entries(vec![builder_entry(11), builder_entry(12)]));
+    assert_eq!(post_versioned(&mut node, path, SSZ, &ssz), empty(200));
+    let slots: Vec<u64> = node
+        .serving
+        .builder_preferences
+        .iter()
+        .map(|entry| entry.auth.message.slot)
+        .collect();
+    assert_eq!(slots, [9, 10, 11, 12]);
+    assert_eq!(
+        node.serving.asked,
+        [
+            "builder preferences gloas 2",
+            "builder preferences 77",
+            "builder preferences 77",
+            "builder preferences 77",
+            "builder preferences gloas 2",
+            "builder preferences 77",
+            "builder preferences 77",
+            "builder preferences 77",
+        ]
+    );
+    // One that a builder refuses, or that can't be read, doesn't keep the others back.
+    let bad = json.replacen("https://builder.example.com", &"a".repeat(2049), 1);
+    let refused = list(&s, vec![builder_entry(13), builder_entry(0)]);
+    let (status, body) = post_versioned(&mut node, path, JSON, refused.as_bytes());
+    assert_eq!(status, 400);
+    assert!(
+        body.contains(r#""failures":[{"index":1,"message":"slot 0 is over"}]"#),
+        "{body}"
+    );
+    let (status, _) = post_versioned(&mut node, path, JSON, bad.as_bytes());
+    assert_eq!(status, 400);
+    // The header is needed, and the fork has to be Gloas or later.
+    let fields = format!("Content-Type: {JSON}\r\n");
+    assert_eq!(post_as(&mut node, path, &fields, json.as_bytes()).0, 400);
+    let mut old = small(Fork::Fulu);
+    assert_eq!(post_versioned(&mut old, path, JSON, json.as_bytes()).0, 400);
+    // At most 64 for each of the slots of two epochs: 1024 with the minimal preset.
+    let many = list(&s, vec![builder_entry(9); 1025]);
+    let (status, _) = post_versioned(&mut node, path, JSON, many.as_bytes());
+    assert!(status == 400 || status == 413, "{status}");
+    let many = encode(&s, &entries(vec![builder_entry(9); 1025]));
+    let (status, _) = post_versioned(&mut node, path, SSZ, &many);
+    assert!(status == 400 || status == 413, "{status}");
+    let enough = list(&s, vec![builder_entry(9); 1024]);
+    assert_eq!(
+        post_versioned(&mut node, path, JSON, enough.as_bytes()),
+        empty(200)
+    );
+    // A node that has no couriers for builders says so.
+    node.serving.refusal = Some(Refusal::Missing);
+    assert_eq!(
+        post_versioned(&mut node, path, JSON, json.as_bytes()).0,
+        501
+    );
+}

@@ -32,6 +32,9 @@ pub struct Connection {
     /// What the client wants events of, if it asked for them.
     topics: Option<Topics>,
     is_closing: bool,
+    /// A request whose answer the node is still working on. It is asked again in each round,
+    /// with the node's ticket, and nothing else is read meanwhile.
+    parked: Option<Request>,
 }
 
 impl Connection {
@@ -45,13 +48,20 @@ impl Connection {
             sent: 0,
             topics: None,
             is_closing: false,
+            parked: None,
         }
     }
 
     /// Whether to read from the socket. Otherwise, the client has to take its
     /// answer first.
     pub fn wants_input(&self) -> bool {
-        !self.is_closing && self.to_send().is_empty()
+        !self.is_closing && self.to_send().is_empty() && self.parked.is_none()
+    }
+
+    /// Whether the node is working on the answer to a request. The client then waits for
+    /// the node, which answers in time, and not the other way round.
+    pub fn is_parked(&self) -> bool {
+        self.parked.is_some()
     }
 
     /// Takes bytes from the client.
@@ -64,11 +74,20 @@ impl Connection {
 
     /// Answers the next request, if all of it is there and the one before is done.
     pub fn serve<N: Node + Validating + Exploring>(&mut self, node: &mut N) {
-        if !self.wants_input() || self.topics.is_some() {
+        if self.is_closing || !self.to_send().is_empty() || self.topics.is_some() {
             return;
         }
-        if let Some(request) = self.next_request() {
+        let request = match self.parked.take() {
+            Some(request) => Some(request),
+            None => self.next_request(),
+        };
+        if let Some(mut request) = request {
             let answer = answer(node, &request);
+            if let Some(ticket) = answer.response.ticket() {
+                request.ticket = Some(ticket);
+                self.parked = Some(request);
+                return;
+            }
             let is_only_head = request.method == "HEAD";
             let has_events = answer.topics.is_some() && !is_only_head;
             let keeps_alive =

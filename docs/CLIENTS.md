@@ -126,8 +126,8 @@ code here is written anew.
 | The number of nodes in each subnet as `network_subnet_peer_count` | Teku |
 | Telling the execution client the columns that are kept, with the lowest bit first | Lighthouse, Prysm, Geth, Reth |
 
-For builders, in [builder](../crates/builder/src), [builders.rs](../bin/beacon/src/builders.rs)
-and [the validator client](../bin/validator/src/proposing.rs):
+For builders, in [builder](../crates/builder/src), [builders.rs](../bin/beacon/src/builders.rs),
+[direct.rs](../bin/beacon/src/direct.rs) and [the validator client](../bin/validator/src/proposing.rs):
 
 | Idea | Where it is known from |
 |---|---|
@@ -141,6 +141,11 @@ and [the validator client](../bin/validator/src/proposing.rs):
 | Never a second block for a slot whose blinded block was signed | The builder specs |
 | Signing registrations without waiting for doppelganger protection, since they are harmless | Lighthouse |
 | From Gloas on, the highest bid by gossip for each slot and parent, and the bid's worth against the node's own payload | The Gloas specs, Lighthouse |
+| The builders that the validators name in `builder_definitions.yml`, in the format of Lighthouse's, with `--builder-min-bid` | Lighthouse, ethlambda |
+| Handing builders the preferences of all entries at once, each with its own time, and answering once all have answered | Lighthouse, ethlambda, Nimbus |
+| Addresses that a validator client names only on the internet, unless `--allow-private-builder-urls`; each name looked up once for a connection, and no redirects | ethlambda |
+| At most a few submissions of preferences at once, and short answers of builders | ethlambda, Teku |
+| A remote signer's `BUILDER_REQUEST_AUTH` without `fork_info` | Lighthouse, ethlambda |
 
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),

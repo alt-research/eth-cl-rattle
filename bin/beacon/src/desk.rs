@@ -9,6 +9,7 @@
 
 use crate::builders::Builders;
 use crate::clock::{milliseconds, pause};
+use crate::direct::Direct;
 use crate::node::{Node, log};
 use beacon_api::{NewBlock, Refusal, SyncWish, Wishes};
 use builder::{Breaker, Choice, Expected, Wei, check_bid, choose};
@@ -149,6 +150,8 @@ pub struct Desk {
     asked: Option<(u64, Root)>,
     /// The builder that bids for payloads, if there is one.
     pub builders: Option<Builders>,
+    /// The builders that the node asks itself, from Gloas on, if it has couriers for them.
+    pub direct: Option<Direct>,
 }
 
 impl Desk {
@@ -173,6 +176,7 @@ impl Desk {
             looked: None,
             asked: None,
             builders: None,
+            direct: None,
         }
     }
 
@@ -247,6 +251,9 @@ impl Desk {
         self.pools.on_slot(s, slot);
         if let Some(builders) = &mut self.builders {
             builders.on_slot(slot);
+        }
+        if let Some(direct) = &mut self.direct {
+            direct.hear();
         }
         self.drafts
             .retain(|draft| draft.slot.saturating_add(NOTED_SLOTS) >= slot);

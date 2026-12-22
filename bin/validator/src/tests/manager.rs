@@ -187,7 +187,11 @@ fn start(node: u16, base: &str, port: u16, token_path: Option<String>) {
                 port,
                 token_path: token_path.as_deref(),
             }),
-            builders: Some(crate::board::Builders { boost_factor: 100 }),
+            builders: Some(crate::board::Builders {
+                boost_factor: 100,
+                min_bid: 0,
+                definitions: Default::default(),
+            }),
             spec: None,
             looks_out: false,
             may_be_new: true,

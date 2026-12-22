@@ -34,6 +34,11 @@ pub struct Serving {
     pub registrations: Vec<types::builder::SignedValidatorRegistration>,
     /// There is a block in the slot that the payload committee asks for.
     pub has_block: bool,
+    /// The builders' preferences that were handed in, and how often the node says that it is
+    /// still at them before it answers.
+    pub builder_preferences: Vec<types::builder::BuilderPreferencesEntry>,
+    pub rounds: u64,
+    pub failures: Option<Vec<(u64, String)>>,
 }
 
 impl Small {
@@ -191,6 +196,45 @@ impl Validating for Small {
         let dependent = dependent_root.map(|root| root[0]);
         self.hears(format!("preferences {slot:?} {dependent:?}"))?;
         Ok(vec![payloads::preferences()])
+    }
+
+    /// Takes the entries that can be read, and refuses those whose slot is 0. The answer comes
+    /// in the third round.
+    fn submit_preferences(
+        &mut self,
+        fork: Fork,
+        entries: Vec<Result<types::builder::BuilderPreferencesEntry, String>>,
+    ) -> Result<Vec<(u64, String)>, Refusal> {
+        self.hears(format!(
+            "builder preferences {} {}",
+            fork.name(),
+            entries.len()
+        ))?;
+        let mut failures = Vec::new();
+        for (at, entry) in entries.into_iter().enumerate() {
+            match entry {
+                Ok(entry) if entry.auth.message.slot == 0 => {
+                    failures.push((at as u64, "slot 0 is over".to_string()));
+                }
+                Ok(entry) => self.serving.builder_preferences.push(entry),
+                Err(reason) => failures.push((at as u64, reason)),
+            }
+        }
+        self.serving.rounds = 0;
+        self.serving.failures = Some(failures);
+        Err(Refusal::Later(77))
+    }
+
+    fn preferences_submitted(&mut self, ticket: u64) -> Result<Vec<(u64, String)>, Refusal> {
+        self.hears(format!("builder preferences {ticket}"))?;
+        self.serving.rounds += 1;
+        if self.serving.rounds < 3 {
+            return Err(Refusal::Later(ticket));
+        }
+        match self.serving.failures.take() {
+            Some(failures) => Ok(failures),
+            None => Err(Refusal::Failed("nothing was handed in".to_string())),
+        }
     }
 
     fn new_envelope(

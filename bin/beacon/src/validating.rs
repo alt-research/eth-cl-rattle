@@ -9,7 +9,7 @@ use beacon_api::{
     BlockDuty, CommitteeWish, Duties, Handed, Level, NewBlock, PayloadDuty, Refusal, SignedBlinded,
     SignedContents, SignedEnvelope, SyncDuty, SyncWish, Validating, VoteDuty, Wishes,
 };
-use builder::{is_registration_signed, read_accepted, read_revealed};
+use builder::{BuilderUrl, is_registration_signed, read_accepted, read_revealed};
 use engine::BlobsBundle;
 use follow::{Block, Place};
 use fork_choice::PayloadStatus;
@@ -22,7 +22,10 @@ use produce::{column_sidecars, is_bundle_proved, late_column_sidecars, unblind};
 use transition::constants::SYNC_COMMITTEE_SUBNET_COUNT;
 use transition::math::remainder;
 use transition::{Invalid, Outcome, Step};
-use types::builder::SignedValidatorRegistration;
+use types::builder::{
+    BuilderPreferences, BuilderPreferencesEntry, BuilderPreferencesRequest,
+    SignedValidatorRegistration,
+};
 use types::network::{DataColumnSidecar, SignedProposerPreferences, SyncCommitteeContribution};
 use types::{
     Address, Attestation, AttestationData, Checkpoint, ExecutionPayloadEnvelope, Fork,
@@ -642,6 +645,106 @@ impl Validating for Api<'_, '_> {
             blobs: revealed.blobs,
         };
         self.take_block(contents, level)
+    }
+
+    /// Hands each entry to the builder at its address, if it is the proposer's for a slot that
+    /// is to come and whose proposer is known. The answer waits for the builders.
+    fn submit_preferences(
+        &mut self,
+        _fork: Fork,
+        entries: Vec<Result<BuilderPreferencesEntry, String>>,
+    ) -> Result<Vec<(u64, String)>, Refusal> {
+        self.expect_ready()?;
+        if self.desk.direct.is_none() {
+            return Err(Refusal::Missing);
+        }
+        self.node.tick();
+        self.desk.open();
+        let now = self.node.store.current_slot();
+        // The proposers are known up to the end of the next epoch, as `proposer_lookahead` has
+        // them.
+        let s = self.node.spec_at(now);
+        let epochs = s.min_seed_lookahead.saturating_add(1);
+        let first = now.checked_div(s.slots_per_epoch).unwrap_or(0);
+        let end = first
+            .saturating_add(epochs)
+            .saturating_mul(s.slots_per_epoch);
+        let mut slots = Vec::new();
+        for entry in entries.iter().flatten() {
+            let slot = entry.auth.message.slot;
+            if slot >= now && slot < end && !slots.contains(&slot) {
+                slots.push(slot);
+            }
+        }
+        // The proposers that the head's state knows: those of this epoch and the next.
+        let proposers = answered(self.gate().at_head(|step| {
+            let mut found = Vec::new();
+            for slot in &slots {
+                let proposer = step.proposer_at(*slot).ok();
+                let validator = proposer.and_then(|index| step.validator(index).ok());
+                found.push((*slot, validator.map(|validator| validator.pubkey)));
+            }
+            Ok(found)
+        }))?;
+        let mut asked = Vec::new();
+        for (at, entry) in entries.into_iter().enumerate() {
+            let request = entry.and_then(|entry| {
+                let slot = entry.auth.message.slot;
+                let s = self.node.spec_at(slot);
+                let url = std::str::from_utf8(&entry.url)
+                    .map_err(|_| "the url isn't UTF-8".to_string())
+                    .and_then(BuilderUrl::parse)?;
+                if entry.auth.message.data.is_empty() {
+                    return Err("auth.message.data is empty".to_string());
+                }
+                if slot < now {
+                    return Err(format!("slot {slot} is over"));
+                }
+                if !s.has(Fork::Gloas) {
+                    return Err(format!("slot {slot} is before Gloas"));
+                }
+                let proposer = proposers.iter().find(|(known, _)| *known == slot);
+                match proposer {
+                    Some((_, Some(pubkey))) if *pubkey == entry.proposer_pubkey => {}
+                    Some((_, Some(_))) => {
+                        return Err(format!("the key isn't the proposer's of slot {slot}"));
+                    }
+                    _ => return Err(format!("the proposer of slot {slot} isn't known yet")),
+                }
+                let request = BuilderPreferencesRequest {
+                    preferences: BuilderPreferences {
+                        max_execution_payment: entry.max_execution_payment,
+                    },
+                    auth: entry.auth,
+                };
+                let bytes = url.submit_preferences(&s, &entry.proposer_pubkey, &request);
+                Ok((url, bytes))
+            });
+            asked.push((at as u64, request));
+        }
+        let Some(direct) = &mut self.desk.direct else {
+            return Err(Refusal::Missing);
+        };
+        match direct.submit(asked)? {
+            Ok(ticket) => Err(Refusal::Later(ticket)),
+            Err(failures) => Ok(failures),
+        }
+    }
+
+    fn preferences_submitted(&mut self, ticket: u64) -> Result<Vec<(u64, String)>, Refusal> {
+        let Some(direct) = &mut self.desk.direct else {
+            return Err(Refusal::Missing);
+        };
+        match direct.submitted(ticket)? {
+            Some(failures) => {
+                let count = failures.len();
+                if count > 0 {
+                    log(&format!("Builders didn't take {count} of the preferences"));
+                }
+                Ok(failures)
+            }
+            None => Err(Refusal::Later(ticket)),
+        }
     }
 
     /// Keeps the registrations of validators that are known and haven't left, and hands the

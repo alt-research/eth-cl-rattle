@@ -39,6 +39,8 @@ target/release/validator run \
 | `--http-token-path` | The file of its token: `api-token.txt` in the data folder unless given. If there is none, one is made. |
 | `--builder-proposals` | Registers the validators with the node's builder once an epoch, and lets the node give blocks a builder's payload. From the epoch before Gloas on, it tells the nodes what the validators want of builders' bids. Off by default. |
 | `--builder-boost-factor` | How much a builder's payload counts against the node's own, in percent; 100 by default |
+| `--builder-min-bid` | From Gloas on, the least bid, in Gwei, that a block takes; 0 by default |
+| `builder_definitions.yml` in `--data-dir` | From Gloas on, the builders that the proposers ask themselves, through the node, as Lighthouse has it: [NETWORKS.md](../../docs/NETWORKS.md#builders-that-the-validators-name). The node connects to each `url`. |
 | `--gas-limit` | The gas limit that the validators want of builders, unless the key manager chose another for a key: 60,000,000 by default |
 | `--config` | The network's `config.yaml`. Without it, the node says what the settings are. |
 | `--threads` | How many keystores are opened at once |
@@ -457,7 +459,9 @@ program does, since from Electra on an exit isn't valid while one waits.
   signs no block with a builder's payload.
 - **TLS 1.2**, and client certificates with RSA keys or in PKCS#12 files.
 - **The key manager's** token can't be changed while it runs.
-- **Builders.** One boost factor and gas limit for all validators. A blinded block is
+- **Builders.** One gas limit for all validators, and up to Fulu one boost factor. From Gloas
+  on, `builder_definitions.yml` gives single keys their own builders, least bid and boost factor,
+  but the key manager API can't change it while the program runs. A blinded block is
   signed like any other block: once it is, no other block of the slot can be, and the slot is lost
   if the builder doesn't publish it. [NETWORKS.md](../../docs/NETWORKS.md#with-a-builder) has the
   rest.

@@ -4,6 +4,7 @@
 mod backfill;
 mod builders;
 mod desk;
+mod direct;
 mod execution;
 mod explorer;
 mod gloas;

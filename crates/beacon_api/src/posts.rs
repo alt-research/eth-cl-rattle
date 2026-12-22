@@ -21,8 +21,11 @@ use crate::validating::{
 };
 use json::Json;
 use types::Shape::List;
-use types::builder::{SignedBlindedBeaconBlock, SignedValidatorRegistration};
-use types::{Fork, Seq, SignedExecutionPayloadBid, Spec, Ssz, shapes};
+use types::builder::{
+    BuilderPreferencesEntry, PreferencesEntries, SignedBlindedBeaconBlock,
+    SignedValidatorRegistration,
+};
+use types::{Capacity, Fork, Seq, SignedExecutionPayloadBid, Spec, Ssz, shapes};
 
 shapes! {
     /// What one node hands in at a time: at most one for each vote of a slot.
@@ -92,7 +95,12 @@ fn takes_ssz(parts: &[&str]) -> bool {
                 "execution_payload_envelopes" | "execution_payload_bids"
             ]
             | ["eth", "v1", "beacon", "pool", "payload_attestations"]
-            | ["eth", "v1", "validator", "proposer_preferences"]
+            | [
+                "eth",
+                "v1",
+                "validator",
+                "proposer_preferences" | "builder_preferences"
+            ]
             | ["eth", "v4", "validator", "blocks", _]
             | ["eth", "v2", "beacon", "pool", "attestations"]
             | ["eth", "v2", "validator", "aggregate_and_proofs"]
@@ -168,6 +176,9 @@ pub(crate) fn post<N: Node + Validating + Exploring>(
             payload_votes(node, request, form)
         }
         ["eth", "v1", "validator", "proposer_preferences"] => preferences(node, request, form),
+        ["eth", "v1", "validator", "builder_preferences"] => {
+            builder_preferences(node, request, form)
+        }
         ["eth", "v2", "beacon", "pool", "attestations"] => votes(node, request, form),
         ["eth", "v2", "validator", "aggregate_and_proofs"] => aggregates(node, request, form),
         _ => match json::parse(&request.body) {
@@ -406,6 +417,46 @@ fn preferences<N: Node + Validating>(node: &mut N, request: &Request, form: Kind
     })
 }
 
+/// Preferences for builders, which the node submits to each, from Gloas on. The answer waits
+/// for the builders, which the chain doesn't: the request is asked again until they are done.
+fn builder_preferences<N: Node + Validating>(
+    node: &mut N,
+    request: &Request,
+    form: Kind,
+) -> Answered {
+    let failures = match request.ticket {
+        Some(ticket) => node.preferences_submitted(ticket),
+        None => {
+            let fork = version(request)?;
+            if fork < Fork::Gloas {
+                return Err(bad("builders take preferences this way only from Gloas on"));
+            }
+            let s = node.spec().at(fork);
+            let entries = if form == Kind::Ssz {
+                match Seq::<BuilderPreferencesEntry, PreferencesEntries>::read(&s, &request.body) {
+                    Ok(entries) => entries.into_vec().into_iter().map(Ok).collect(),
+                    Err(fault) => {
+                        return Err(bad(&format!("the body can't be read: {}", fault.name())));
+                    }
+                }
+            } else {
+                let body = json::parse(&request.body).map_err(no_json)?;
+                let limit = PreferencesEntries::shape(&s).limit().unwrap_or(0);
+                if list(&body)?.len() as u64 > limit {
+                    return Err(bad(&format!("the body has more than {limit} entries")));
+                }
+                read_list(&s, &body)?
+            };
+            node.submit_preferences(fork, entries)
+        }
+    };
+    let failures = failures.map_err(refused)?;
+    if failures.is_empty() {
+        return Ok(Response::empty(200));
+    }
+    Err(failed(400, &failures))
+}
+
 /// Publishes what a builder bids for a block.
 fn bid<N: Node + Validating>(node: &mut N, request: &Request, form: Kind) -> Answered {
     let s = late_spec(node, request)?;
@@ -457,13 +508,18 @@ pub(crate) fn hand_in<N, T>(
     if failures.is_empty() {
         return Ok(Response::empty(200));
     }
+    Err(failed(code, &failures))
+}
+
+/// The answer that some items failed, by their places in the list (`IndexedErrorMessage`).
+fn failed(code: u16, failures: &[(u64, String)]) -> Response {
     let mut body = Vec::new();
     let mut object = Object::open(&mut body);
     object.name(&mut body, "code");
     put_digits(&mut body, code as u64);
     object.text(&mut body, "message", "some failures");
     object.name(&mut body, "failures");
-    put_list(&mut body, &failures, |(at, reason), out| {
+    put_list(&mut body, failures, |(at, reason), out| {
         let mut object = Object::open(out);
         // Unlike other numbers, this one has no quotes.
         object.name(out, "index");
@@ -472,10 +528,10 @@ pub(crate) fn hand_in<N, T>(
         object.close(out);
     });
     object.close(&mut body);
-    Err(Response {
+    Response {
         status: code,
         ..Response::json(body)
-    })
+    }
 }
 
 /// The settings of the fork that a request names, for what there is since Gloas.

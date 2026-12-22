@@ -1075,6 +1075,17 @@ The tests do the rest, with a made-up builder and execution client over HTTP:
   slot and parent. The validator client tells its node what its validators want of builders, once
   for each of their blocks, and signs a block with a bid only if it is the right one and pays the
   validator's address.
+- **Builders that the validators name**, from Gloas on: `crates/builder` reads their addresses
+  as the builder specs have them, with the specs' table of auth data and their examples of
+  requests in JSON and SSZ, writes IPv6 as RFC 5952 does, and tells addresses of the internet
+  from the others. Made-up builders over HTTP take preferences, refuse them, say nothing, answer a
+  byte at a time, send garbage or 100 MB, hang up, or answer too late. All are asked at once, and
+  each that doesn't take them in two seconds fails alone, in less than 3.5 seconds in all. A
+  builder on this machine isn't reached without `--allow-private-builder-urls`. Through the
+  Beacon API of a node in Gloas, entries for a slot that is over, of a key that isn't the
+  proposer's, of a slot whose proposer isn't known yet and with a wrong address fail, and the
+  builder gets the others. `validator_core` reads `builder_definitions.yml`, refuses what is
+  wrong in it, and signs for a remote signer as Lighthouse and ethlambda do.
 - **Not tested:** a real builder that bids by gossip in Gloas, since only buildoor does, a
   builder's payload with blobs before Fulu, which the node refuses, and v1 of handing in a blinded
   block in Fulu.

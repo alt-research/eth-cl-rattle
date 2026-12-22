@@ -591,6 +591,36 @@ without a payload, and the circuit breaker counts that slot as missed. The valid
 the nodes what its validators want of the bids for their next blocks, from the epoch before
 Gloas on.
 
+#### Builders that the validators name
+
+From Gloas on, a validator client can also name builders that its proposers ask themselves,
+through the node, as the builder API of Gloas has it. `validator run --builder-proposals` reads
+them from `builder_definitions.yml` in `--data-dir`, as Lighthouse has it: for each builder its
+`url` and `max_execution_payment`, and maybe its own `min_bid`, `builder_boost_factor`,
+`builder_pubkeys` and `auth_data`, and the same for single keys under `validator_configs`.
+`--builder-min-bid` and `--builder-boost-factor` count where the file says nothing. For each
+block of its validators in this epoch and the next, the validator client signs a request for
+each builder, and hands the node the builder's preferences through
+`POST /eth/v1/validator/builder_preferences`. The node checks that each is for a slot to come
+and signed for its proposer, and passes it on to the builder.
+
+**The node connects to each `url` that a validator client names.** Whoever can reach the Beacon
+API can name one. So the node connects only to addresses of the internet: never to this machine,
+to private or shared networks, to links, or to the addresses for documents and tests, such as
+127.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, ::1,
+fc00::/7 and fe80::/10, and also not through an address of IPv6 that holds one of those.
+`beacon node --allow-private-builder-urls` allows them, as a private network needs. The node
+looks up a name once for each connection and checks each address that it gets, follows no
+redirect, and sends a builder only the requests of the builder API, with what the validator
+signed. A `url` has no user, query or fragment. https:// is checked as for `--builder`, with
+`--builder-tls-certs` if given.
+
+Couriers on threads of their own talk to the builders, so the chain never waits for one. Each
+builder has two seconds to take preferences, and the validator client gets its answer once all
+have answered or failed, within about twelve seconds. At most four such requests are under way
+at once. An answer is read up to 64 KiB, and one that doesn't come in time, can't be read or is
+longer counts as a refusal.
+
 [`devnet/builders.yaml`](../devnet/builders.yaml) has ethereum-package's builder (rbuilder), its
 relay and an MEV-Boost for each node, as in ethereum-package's own test of Fulu with builders. Its
 made-up builder can't read the configuration of today's clients. ethereum-package gives each

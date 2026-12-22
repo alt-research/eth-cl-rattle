@@ -34,7 +34,28 @@ pub struct Response {
     pub body: Vec<u8>,
 }
 
+/// The status of an answer that isn't there yet, which is never sent.
+const LATER: u16 = 0;
+
 impl Response {
+    /// No answer yet: the node is at it, and the request has to be asked again with the
+    /// ticket.
+    pub(crate) fn later(ticket: u64) -> Response {
+        Response {
+            body: ticket.to_le_bytes().to_vec(),
+            ..Response::empty(LATER)
+        }
+    }
+
+    /// The ticket of such an answer.
+    pub(crate) fn ticket(&self) -> Option<u64> {
+        if self.status != LATER {
+            return None;
+        }
+        let bytes = <[u8; 8]>::try_from(self.body.as_slice()).ok()?;
+        Some(u64::from_le_bytes(bytes))
+    }
+
     pub(crate) fn json(body: Vec<u8>) -> Response {
         Response {
             status: 200,
