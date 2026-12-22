@@ -162,6 +162,7 @@ impl Validating for Small {
                 .has(Fork::Gloas)
                 .then(|| payloads::envelope(&self.spec).message),
             blinded,
+            builder_url: None,
         })
     }
 

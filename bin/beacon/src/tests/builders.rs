@@ -364,7 +364,7 @@ fn ask(chain: &mut Chain, made: &Arc<Mutex<Made>>, slot: u64, way: Way, boost: u
     let randao = sign(chain, index, &0u64, DOMAIN_RANDAO);
     let wishes = Wishes {
         boost_factor: boost,
-        min_bid: 0,
+        ..Wishes::NONE
     };
     let new = chain.api(|api| api.new_block(slot, &randao, &[9; 32], &wishes));
     new.unwrap()

@@ -41,11 +41,11 @@ use validator_core::bodies;
 use validator_core::checks::{Contents, check_block};
 use validator_core::signing::Harmless;
 
-const SLOT_MS: u64 = 2000;
+pub(super) const SLOT_MS: u64 = 2000;
 const HEADER_HASH: Root = [0xee; 32];
 
 /// The first slot of Gloas.
-const FIRST: u64 = 8;
+pub(super) const FIRST: u64 = 8;
 
 pub(super) fn key(index: u64) -> SecretKey {
     let mut secret = [0; 32];
@@ -54,13 +54,13 @@ pub(super) fn key(index: u64) -> SecretKey {
 }
 
 /// What the client has been asked to build, and with what blob.
-struct Building {
-    spec: Spec,
+pub(super) struct Building {
+    pub(super) spec: Spec,
     /// The call with the last attributes.
-    order: Option<String>,
-    asked: Vec<String>,
-    reject_payload: bool,
-    blob: (String, String, Vec<String>),
+    pub(super) order: Option<String>,
+    pub(super) asked: Vec<String>,
+    pub(super) reject_payload: bool,
+    pub(super) blob: (String, String, Vec<String>),
 }
 
 impl Building {
@@ -163,7 +163,7 @@ impl Building {
 }
 
 /// Reads one call after the other.
-fn serve(mut stream: TcpStream, building: Arc<Mutex<Building>>) {
+pub(super) fn serve(mut stream: TcpStream, building: Arc<Mutex<Building>>) {
     let mut bytes = Vec::new();
     let mut buffer = vec![0; 1 << 16];
     loop {
@@ -230,7 +230,7 @@ pub(super) fn genesis(s: &Spec) -> BeaconState {
 }
 
 /// A block of Gloas, as it is handed in.
-fn alone(signed: &SignedBeaconBlock) -> SignedContents {
+pub(super) fn alone(signed: &SignedBeaconBlock) -> SignedContents {
     SignedContents {
         fork: Fork::Gloas,
         signed: signed.clone(),
@@ -296,7 +296,13 @@ impl Chain<'_> {
     }
 
     /// What a validator signs in Gloas.
-    fn sign<T: Ssz>(&self, index: u64, object: &T, domain: [u8; 4], slot: u64) -> Signature {
+    pub(super) fn sign<T: Ssz>(
+        &self,
+        index: u64,
+        object: &T,
+        domain: [u8; 4],
+        slot: u64,
+    ) -> Signature {
         let s = self.node.settings.spec.at(Fork::Gloas);
         let version = s.version_of(Fork::Gloas);
         assert!(slot >= FIRST);
@@ -330,7 +336,13 @@ impl Chain<'_> {
         response
     }
 
-    fn post(&mut self, path: &str, format: &str, blobs: &str, body: &[u8]) -> http::Response {
+    pub(super) fn post(
+        &mut self,
+        path: &str,
+        format: &str,
+        blobs: &str,
+        body: &[u8],
+    ) -> http::Response {
         let address = http::Address::parse("http://127.0.0.1", 5052).unwrap();
         let fields = [
             ("Content-Type", format),
@@ -352,7 +364,10 @@ impl Chain<'_> {
     }
 
     /// Has a block made, signed and published, and adds it. Gives the payload to sign.
-    fn propose(&mut self, slot: u64) -> (Root, SignedBeaconBlock, ExecutionPayloadEnvelope) {
+    pub(super) fn propose(
+        &mut self,
+        slot: u64,
+    ) -> (Root, SignedBeaconBlock, ExecutionPayloadEnvelope) {
         self.propose_with(slot, &beacon_api::Wishes::NONE)
     }
 
@@ -841,7 +856,7 @@ fn validators_go_into_gloas() {
     assert_eq!(chain.desk.pools.bids.len(), 1);
     let wishes = beacon_api::Wishes {
         boost_factor: u64::MAX,
-        min_bid: 0,
+        ..beacon_api::Wishes::NONE
     };
     let (second, signed, envelope) = chain.propose_with(FIRST + 2, &wishes);
     let body = &signed.message.body;

@@ -1086,6 +1086,18 @@ The tests do the rest, with a made-up builder and execution client over HTTP:
   proposer's, of a slot whose proposer isn't known yet and with a wrong address fail, and the
   builder gets the others. `validator_core` reads `builder_definitions.yml`, refuses what is
   wrong in it, and signs for a remote signer as Lighthouse and ethlambda do.
+- **Bids of the builders that the validators name**, from Gloas on: a proposer names 25
+  made-up builders over HTTP. Their bids are signed by another key, or are for another slot,
+  parent block or payload, have the wrong randomness, fee recipient or gas limit, build on their
+  own payload, are of a builder that isn't known, can't pay or isn't of the keys that the
+  proposer named, are less than the entry's least bid or for another fork, or count for nothing
+  with a boost factor of 0. Others have no bid, refuse, say nothing, answer a byte at a time,
+  send garbage or 100 MB, hang up, or answer too late. Each of these would pay more than an honest
+  one, whose bid goes into the block, with `Eth-Builder-Url`, and comes through the whole state
+  transition. One whose payment outside the chain counts only up to the entry's cap loses to it.
+  The Beacon API answers in less than 0.9 seconds, though some builders never do. Without the
+  honest one, the next block has the node's own payload. A builder named twice is asked once,
+  and entries with a wrong address or slot aren't asked.
 - **Not tested:** a real builder that bids by gossip in Gloas, since only buildoor does, a
   builder's payload with blobs before Fulu, which the node refuses, and v1 of handing in a blinded
   block in Fulu.

@@ -5,14 +5,19 @@
 // last blocks are kept here until then. The desk also notes when each payload came, for the
 // committees that have to say so.
 //
-// Up to Fulu, a builder can bid for a block's payload, as `builders` says.
+// Up to Fulu, a builder can bid for a block's payload, as `builders` says. From Gloas on,
+// builders bid by gossip, and those that the validator names are asked here, as `direct` says.
+// The request for the block then waits for their bids, while the chain goes on.
 
 use crate::builders::Builders;
 use crate::clock::{milliseconds, pause};
 use crate::direct::Direct;
 use crate::node::{Node, log};
 use beacon_api::{NewBlock, Refusal, SyncWish, Wishes};
-use builder::{Breaker, Choice, Expected, Wei, check_bid, choose};
+use builder::{
+    BID_MS, Breaker, BuilderUrl, Choice, Expected, Wei, beats_local, bid_total, check_bid, choose,
+    gas_limit_towards, read_direct_bid, weight,
+};
 use engine::{BlobsBundle, BuiltPayload};
 use follow::Block;
 use fork_choice::PayloadStatus;
@@ -26,9 +31,9 @@ use produce::{
 use sidecars::Custody;
 use table::Table;
 use transition::Step;
-use transition::constants::SYNC_COMMITTEE_SUBNET_COUNT;
+use transition::constants::{PAYLOAD_BUILDER_VERSION, SYNC_COMMITTEE_SUBNET_COUNT};
 use types::SignedExecutionPayloadBid;
-use types::builder::SignedBuilderBid;
+use types::builder::{BuilderEntry, SignedBuilderBid};
 use types::network::{
     PayloadAttestationMessage, SignedProposerPreferences, SingleAttestation,
     SyncCommitteeContribution, SyncCommitteeMessage,
@@ -114,6 +119,28 @@ pub struct Ready {
     /// `None` if nobody has said who gets the fees.
     pub errand: Option<Errand>,
     built: Option<BuiltPayload>,
+    parent_gas_limit: u64,
+}
+
+/// The bids that the builders of a block's proposer were asked for, from Gloas on.
+struct Asking {
+    /// What the request for the block is asked again with.
+    ticket: u64,
+    slot: u64,
+    parent: Root,
+    /// Each builder's errand, address, and what the validator wants of it.
+    asked: Vec<(u64, BuilderUrl, BuilderEntry)>,
+    /// In milliseconds since 1970: the bids that haven't come by then don't count.
+    deadline_ms: u64,
+}
+
+/// A bid of a builder that was asked here, which may go into the block.
+struct DirectBid {
+    bid: SignedExecutionPayloadBid,
+    url: BuilderUrl,
+    /// In Gwei, with the payment outside the chain, as far as it counts.
+    total: u64,
+    boost_factor: u64,
 }
 
 pub struct Desk {
@@ -152,6 +179,10 @@ pub struct Desk {
     pub builders: Option<Builders>,
     /// The builders that the node asks itself, from Gloas on, if it has couriers for them.
     pub direct: Option<Direct>,
+    asking: Option<Asking>,
+    /// The last block that took the bid of a builder that was asked here, and its address,
+    /// which gets the block once it is signed.
+    pub won: Option<(Root, BuilderUrl)>,
 }
 
 impl Desk {
@@ -177,6 +208,8 @@ impl Desk {
             asked: None,
             builders: None,
             direct: None,
+            asking: None,
+            won: None,
         }
     }
 
@@ -254,6 +287,12 @@ impl Desk {
         }
         if let Some(direct) = &mut self.direct {
             direct.hear();
+            // A request for a block that nobody asks for again.
+            if let Some(asking) = self.asking.take_if(|asking| asking.slot < slot) {
+                for (number, _, _) in asking.asked {
+                    direct.forget(number);
+                }
+            }
         }
         self.drafts
             .retain(|draft| draft.slot.saturating_add(NOTED_SLOTS) >= slot);
@@ -599,6 +638,7 @@ impl Desk {
             proposer,
             errand,
             built: None,
+            parent_gas_limit,
         });
         Ok(())
     }
@@ -636,10 +676,19 @@ impl Desk {
         let recent = recent_slots(node, base, slot);
         // The builder works on its bid while the execution client finishes the payload.
         let asked = self.ask_builder(node, slot, wishes, &recent);
+        let ticket = self.ask_direct(node, slot, wishes);
         let Some(ready) = &mut self.ready else {
             return Err(Refusal::Failed("there is no state".to_string()));
         };
         let local = ready.fetch(node);
+        // The request is asked again until the builders have answered, or it is too late.
+        if let (Some(ticket), Some(direct), Some(asking)) = (ticket, &mut self.direct, &self.asking)
+        {
+            let numbers: Vec<u64> = asking.asked.iter().map(|(number, _, _)| *number).collect();
+            if milliseconds() < asking.deadline_ms && !direct.has_answers(&numbers) {
+                return Err(Refusal::Later(ticket));
+            }
+        }
         let bid = match (asked, &mut self.builders) {
             (Some((asked, expected)), Some(builders)) => {
                 good_bid(builders, &ready.s, slot, asked, &expected)
@@ -662,15 +711,39 @@ impl Desk {
             ));
         }
         // From Gloas on, builders bid over the gossip.
+        let epoch = node.store.epoch_of(slot);
+        let unfinalized = epoch.saturating_sub(node.store.finalized.epoch);
         let late = if ready.s.has(Fork::Gloas) && wishes.boost_factor > 0 {
-            let epoch = node.store.epoch_of(slot);
-            let unfinalized = epoch.saturating_sub(node.store.finalized.epoch);
             late_bid(&self.pools.bids, ready, slot, wishes, &recent, unfinalized)
         } else {
             None
         };
         let failed = |invalid: transition::Invalid| Refusal::Failed(invalid.0.to_string());
         let shared = &mut node.store.shared;
+        let asking = match ticket {
+            Some(_) => self.asking.take(),
+            None => None,
+        };
+        let direct = match (asking, &mut self.direct) {
+            (Some(asking), Some(direct)) => {
+                best_direct(direct, asking, ready, shared, slot, &recent, unfinalized)
+            }
+            _ => None,
+        };
+        // First the bid that pays most, as its boost factor weighs it, of gossip's and of the
+        // builders that were asked here. Gossip's wins a tie.
+        let mut bids = Vec::new();
+        if let Some(bid) = late {
+            let value = bid.message.value;
+            bids.push((bid, None, value, weight(value, wishes.boost_factor)));
+        }
+        if let Some(found) = direct {
+            let weighed = weight(found.total, found.boost_factor);
+            let is_first = bids.first().is_none_or(|first| first.3 < weighed);
+            let place = if is_first { 0 } else { bids.len() };
+            let candidate = (found.bid, Some(found.url), found.total, weighed);
+            bids.insert(place, candidate);
+        }
         let mut step = Step::new(&ready.s, &mut ready.applied, shared);
         let contents = self.pools.choose(&mut step).map_err(failed)?;
         let wish = Wish {
@@ -690,10 +763,15 @@ impl Desk {
                 )),
             }
         }
-        if let Some(bid) = &late {
-            match bid_block(ready, shared, &wish, contents.clone(), bid) {
-                Ok(new) => {
-                    self.made = Some(new.block.root(&ready.s));
+        for (bid, url, total, _) in &bids {
+            match bid_block(ready, shared, &wish, contents.clone(), bid, *total) {
+                Ok(mut new) => {
+                    let root = new.block.root(&ready.s);
+                    self.made = Some(root);
+                    if let Some(url) = url {
+                        new.builder_url = Some(url.text.clone());
+                        self.won = Some((root, url.clone()));
+                    }
                     return Ok(new);
                 }
                 Err(reason) => log(&format!(
@@ -747,7 +825,108 @@ impl Desk {
             payload_value: built.value,
             envelope: made.envelope,
             blinded: None,
+            builder_url: None,
         })
+    }
+
+    /// Asks the builders that the validator names for bids, from Gloas on, if it hasn't for
+    /// this request already. Gives the ticket of the request while their bids are awaited.
+    /// A request that was asked before, but for another block, gets no bids of them.
+    fn ask_direct(&mut self, node: &Node, slot: u64, wishes: &Wishes) -> Option<u64> {
+        let ready = self.ready.as_ref()?;
+        let direct = self.direct.as_mut()?;
+        let forget = |direct: &mut Direct, asking: Asking| {
+            for (number, _, _) in asking.asked {
+                direct.forget(number);
+            }
+        };
+        if let Some(asking) = self
+            .asking
+            .take_if(|asking| wishes.ticket == Some(asking.ticket))
+        {
+            if asking.slot == slot && asking.parent == ready.parent {
+                let ticket = asking.ticket;
+                self.asking = Some(asking);
+                return Some(ticket);
+            }
+            // The head moved, and the bids are for another block.
+            forget(direct, asking);
+            return None;
+        }
+        // One that was asked before, but whose bids another request has taken over.
+        if wishes.ticket.is_some() || wishes.builders.is_empty() || !ready.s.has(Fork::Gloas) {
+            return None;
+        }
+        let errand = ready.errand.as_ref()?;
+        let now = milliseconds();
+        // A block that is asked for so late has no time for builders.
+        let late = start_of(node, slot).saturating_add(node.settings.spec.slot_duration_ms / 6);
+        if now > late {
+            log(&format!(
+                "No builder is asked for a bid for slot {slot}: it is too late"
+            ));
+            return None;
+        }
+        let pubkey = ready.state.validators.get(ready.proposer as usize)?.pubkey;
+        let parent_root = ready.state.latest_block_header.root(&ready.s);
+        let deadline = now.saturating_add(BID_MS);
+        let mut asked: Vec<(u64, BuilderUrl, BuilderEntry)> = Vec::new();
+        for entry in &wishes.builders {
+            let url = std::str::from_utf8(&entry.url)
+                .map_err(|_| "its address isn't text".to_string())
+                .and_then(BuilderUrl::parse);
+            let refused = match (&url, &entry.auth.message) {
+                (Err(reason), _) => Some(reason.clone()),
+                (_, auth) if auth.slot != slot => Some(format!("it is for slot {}", auth.slot)),
+                (_, auth) if auth.data.is_empty() => Some("it has no auth data".to_string()),
+                (Ok(url), _) if asked.iter().any(|(_, known, _)| known == url) => {
+                    Some("it is named twice".to_string())
+                }
+                _ => None,
+            };
+            if let Some(reason) = refused {
+                log(&format!(
+                    "A builder isn't asked for a bid for slot {slot}: {reason}"
+                ));
+                continue;
+            }
+            let Ok(url) = url else {
+                continue;
+            };
+            let request = url.ask_bid(
+                &ready.s,
+                slot,
+                &errand.parent_hash,
+                &parent_root,
+                &pubkey,
+                &entry.auth,
+                now,
+                BID_MS,
+            );
+            match direct.ask(&url, request, deadline) {
+                Some(number) => asked.push((number, url, entry.clone())),
+                None => log(&format!(
+                    "{} isn't asked for a bid: too many errands wait",
+                    url.text
+                )),
+            }
+        }
+        if asked.is_empty() {
+            return None;
+        }
+        // Another request's bids don't count any more.
+        if let Some(old) = self.asking.take() {
+            forget(direct, old);
+        }
+        let ticket = direct.ticket();
+        self.asking = Some(Asking {
+            ticket,
+            slot,
+            parent: ready.parent,
+            asked,
+            deadline_ms: deadline,
+        });
+        Some(ticket)
     }
 
     /// Asks the builder for a bid, if it may bid for the block that is ready. Gives until when
@@ -881,6 +1060,7 @@ fn blinded_block(
         payload_value: value,
         envelope: None,
         blinded: Some(blinded),
+        builder_url: None,
     })
 }
 
@@ -928,16 +1108,180 @@ fn late_bid(
     Some(bid)
 }
 
+/// The best of the bids that the builders of the block's proposer were asked for, if it may go
+/// into the block and is worth more than the node's own payload. Each is checked as gossip
+/// checks bids, against the state that the block starts from, and against what the validator
+/// wants of its builder.
+fn best_direct(
+    direct: &mut Direct,
+    asking: Asking,
+    ready: &mut Ready,
+    shared: &mut transition::Shared,
+    slot: u64,
+    recent: &[builder::Slot],
+    unfinalized: u64,
+) -> Option<DirectBid> {
+    direct.hear();
+    let mut best: Option<DirectBid> = None;
+    for (number, url, entry) in asking.asked {
+        let answer = direct.answer(number);
+        direct.forget(number);
+        let found = match answer {
+            None => Err("it didn't answer in time".to_string()),
+            Some(Err(reason)) => Err(reason),
+            Some(Ok(answer)) => read_direct_bid(&ready.s, &answer),
+        };
+        let checked = match found {
+            Ok(None) => {
+                log(&format!("{} has no bid for slot {slot}", url.text));
+                continue;
+            }
+            Ok(Some(bid)) => {
+                check_direct(ready, shared, slot, &entry, &bid).map(|total| (bid, total))
+            }
+            Err(reason) => Err(reason),
+        };
+        let (bid, total) = match checked {
+            Ok(checked) => checked,
+            Err(reason) => {
+                log(&format!(
+                    "The bid of {} for slot {slot} is refused: {reason}",
+                    url.text
+                ));
+                continue;
+            }
+        };
+        let boost_factor = entry.builder_boost_factor;
+        let is_better = best.as_ref().is_none_or(|known| {
+            weight(known.total, known.boost_factor) < weight(total, boost_factor)
+        });
+        if is_better {
+            best = Some(DirectBid {
+                bid,
+                url,
+                total,
+                boost_factor,
+            });
+        }
+    }
+    let found = best?;
+    let refuse = |reason: &str| {
+        log(&format!(
+            "The best bid of the builders that were asked for slot {slot}, of {}, is refused: \
+             {reason}",
+            found.url.text
+        ));
+        None
+    };
+    if let Some(reason) = Breaker::new().trips(recent, ready.s.slots_per_epoch, unfinalized) {
+        return refuse(reason);
+    }
+    // The node's own payload is weighed as 100, and wins a tie.
+    if let Some(built) = &ready.built {
+        if built.should_override_builder {
+            return refuse("the execution client advises against builders");
+        }
+        if !beats_local(&Wei::from_be(&built.value), found.total, found.boost_factor) {
+            return refuse("the node's own payload is worth more");
+        }
+    }
+    Some(found)
+}
+
+/// Whether a bid of a builder that was asked here may go into the block that is ready. Gives
+/// what it pays in all, in Gwei.
+fn check_direct(
+    ready: &mut Ready,
+    shared: &mut transition::Shared,
+    slot: u64,
+    entry: &BuilderEntry,
+    signed: &SignedExecutionPayloadBid,
+) -> Result<u64, String> {
+    let bid = &signed.message;
+    let Some(errand) = &ready.errand else {
+        return Err("nobody has said who gets the fees".to_string());
+    };
+    let attributes = &errand.attributes;
+    let s = &ready.s;
+    let parent_root = ready.state.latest_block_header.root(s);
+    let epoch = slot.checked_div(s.slots_per_epoch).unwrap_or(0);
+    let gas_limit = gas_limit_towards(ready.parent_gas_limit, attributes.target_gas_limit);
+    let wrong = if bid.slot != slot {
+        Some("it is for another slot")
+    } else if bid.parent_block_hash != errand.parent_hash {
+        Some("it builds on another payload")
+    } else if bid.parent_block_root != parent_root {
+        Some("it builds on another block")
+    } else if bid.block_hash == bid.parent_block_hash {
+        Some("its payload is its own parent")
+    } else if bid.prev_randao != attributes.prev_randao {
+        Some("it has the wrong randomness")
+    } else if bid.fee_recipient != attributes.suggested_fee_recipient {
+        Some("it pays someone else than the validator wants")
+    } else if bid.gas_limit != gas_limit {
+        Some("it has another gas limit than the validator wants")
+    } else if bid.blob_kzg_commitments.len() as u64 > s.max_blobs(epoch) {
+        Some("it has too many blobs")
+    } else {
+        None
+    };
+    if let Some(reason) = wrong {
+        return Err(reason.to_string());
+    }
+    let exits = match &ready.parent_requests {
+        Some(requests) => requests.builder_exits.to_vec(),
+        None => Vec::new(),
+    };
+    let s = ready.s.clone();
+    let mut step = Step::new(&s, &mut ready.applied, shared);
+    let told = |invalid: transition::Invalid| invalid.0.to_string();
+    let builder = step
+        .builder(bid.builder_index)
+        .map_err(|_| "its builder isn't known".to_string())?
+        .clone();
+    if !entry.builder_pubkeys.is_empty() && !entry.builder_pubkeys.contains(&builder.pubkey) {
+        return Err("it isn't of a key that the validator named".to_string());
+    }
+    if builder.version != PAYLOAD_BUILDER_VERSION {
+        return Err("its builder isn't for payloads".to_string());
+    }
+    if !step.is_active_builder(&builder) {
+        return Err("its builder isn't active".to_string());
+    }
+    let is_leaving = exits.iter().any(|request| {
+        request.pubkey == builder.pubkey && request.source_address == builder.execution_address
+    });
+    if is_leaving {
+        return Err("its builder is about to leave".to_string());
+    }
+    if !step.can_cover(bid.builder_index, bid.value).map_err(told)? {
+        return Err("its builder can't pay it".to_string());
+    }
+    step.expect_bid_signature(signed).map_err(told)?;
+    step.settle().map_err(told)?;
+    let total = bid_total(
+        bid.value,
+        bid.execution_payment,
+        entry.max_execution_payment,
+    );
+    if total < entry.min_bid {
+        return Err("it is less than the validator wants".to_string());
+    }
+    Ok(total)
+}
+
 /// The block with the bid of a builder, who publishes the payload after it. From Gloas on.
+/// `total` is what the bid pays the proposer, in Gwei.
 fn bid_block(
     ready: &Ready,
     shared: &mut transition::Shared,
     wish: &Wish,
     contents: Contents,
     bid: &SignedExecutionPayloadBid,
+    total: u64,
 ) -> Result<NewBlock, transition::Invalid> {
     let made = make_block_with_bid(&ready.s, &ready.state, shared, wish, contents, bid)?;
-    let mut value = Wei::from_gwei(bid.message.value).to_le();
+    let mut value = Wei::from_gwei(total).to_le();
     value.reverse();
     log(&format!(
         "The block of slot {} has the bid of builder {}, of {} Gwei",
@@ -951,6 +1295,7 @@ fn bid_block(
         payload_value: value,
         envelope: None,
         blinded: None,
+        builder_url: None,
     })
 }
 

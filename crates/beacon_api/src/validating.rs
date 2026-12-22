@@ -1,7 +1,7 @@
 // What validators ask of a node, and what they hand in.
 
 use types::builder::{
-    BlindedBeaconBlock, BuilderPreferencesEntry, SignedBlindedBeaconBlock,
+    BlindedBeaconBlock, BuilderEntry, BuilderPreferencesEntry, SignedBlindedBeaconBlock,
     SignedValidatorRegistration,
 };
 use types::network::{PayloadAttestationMessage, SignedProposerPreferences};
@@ -112,16 +112,24 @@ pub struct NewBlock {
     /// The same block with only the header of a builder's payload, up to Fulu. If it is
     /// there, it is what the validator signs, and `block` and the blobs are left out.
     pub blinded: Option<BlindedBeaconBlock>,
+    /// From Gloas on, the address of the builder whose bid the block takes, if the node asked
+    /// it itself. The validator client names it again when it hands in the signed block.
+    pub builder_url: Option<String>,
 }
 
 /// What a validator wants of builders for a block.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq)]
 pub struct Wishes {
     /// How much a builder's payload counts against the node's own, in percent: 0 for never
     /// a builder's, `u64::MAX` for one whenever possible.
     pub boost_factor: u64,
     /// The least that a builder has to pay, in Gwei, from Gloas on.
     pub min_bid: u64,
+    /// The builders that the node asks itself, from Gloas on, each with what the proposer
+    /// signed for it. Those that can't be read are left out.
+    pub builders: Vec<BuilderEntry>,
+    /// The node's number for this request, if it said before that the block comes later.
+    pub ticket: Option<u64>,
 }
 
 impl Wishes {
@@ -129,6 +137,8 @@ impl Wishes {
     pub const NONE: Wishes = Wishes {
         boost_factor: 100,
         min_bid: 0,
+        builders: Vec::new(),
+        ticket: None,
     };
 }
 

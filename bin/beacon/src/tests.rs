@@ -2,6 +2,7 @@
 // never to panic, and a test that fails has to.
 
 mod backfill;
+mod bids;
 mod builders;
 mod desk;
 mod direct;

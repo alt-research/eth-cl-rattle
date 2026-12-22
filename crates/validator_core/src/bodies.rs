@@ -4,7 +4,7 @@ use crate::answers::{SyncDuty, VoteDuty};
 use beacon_api::to_json;
 use json::to_hex;
 use slashing_protection::Pubkey;
-use types::builder::{BuilderPreferencesEntry, SignedValidatorRegistration};
+use types::builder::{BuilderConfig, BuilderPreferencesEntry, SignedValidatorRegistration};
 use types::network::{
     PayloadAttestationMessage, SignedAggregateAndProof, SignedContributionAndProof,
     SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
@@ -223,6 +223,11 @@ pub fn payload_votes(s: &Spec, messages: Vec<PayloadAttestationMessage>) -> Vec<
 
 pub fn preferences(s: &Spec, preferences: Vec<SignedProposerPreferences>) -> Vec<u8> {
     to_json(s, &Seq::<_, Any>::new(preferences))
+}
+
+/// What a proposer wants of builders, in the body of a request for a block from Gloas on.
+pub fn builder_config(s: &Spec, config: &BuilderConfig) -> Vec<u8> {
+    to_json(s, config)
 }
 
 pub fn builder_preferences(s: &Spec, entries: Vec<BuilderPreferencesEntry>) -> Vec<u8> {

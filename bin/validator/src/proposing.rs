@@ -17,10 +17,10 @@ use http::Response;
 use types::builder::{BlindedBeaconBlock, SignedBlindedBeaconBlock};
 use types::{BeaconBlock, Fork, SignedBeaconBlock, Spec, Ssz, encode};
 use validator_core::answers::BlockDuty;
-use validator_core::bodies;
 use validator_core::checks::{Contents, check_bid_block, check_blinded, check_block};
 use validator_core::clock::Moment;
 use validator_core::signing::{Message, Promise};
+use validator_core::{bodies, builders};
 
 /// How long to wait before the next look at the clock.
 const LOOK_MS: u64 = 5;
@@ -144,7 +144,19 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
             ("Eth-Consensus-Version", s.fork.name()),
         ];
         let body = match &board.builders {
-            Some(builders) => bodies::builders(builders.boost_factor),
+            Some(builders) => {
+                // Only the builders for which the proposer has signed a request ahead.
+                let auths = board
+                    .facts
+                    .lock()
+                    .auths
+                    .iter()
+                    .find(|(wanted, pubkey, _)| *wanted == slot && *pubkey == duty.pubkey)
+                    .map(|(_, _, auths)| auths.clone())
+                    .unwrap_or_default();
+                let config = builders::config(&builders.of(&duty.pubkey), slot, &auths);
+                bodies::builder_config(&s, &config)
+            }
             None => bodies::NO_BUILDERS.to_vec(),
         };
         nodes.post(&path, &fields, &body, read, end)?

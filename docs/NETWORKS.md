@@ -604,6 +604,19 @@ each builder, and hands the node the builder's preferences through
 `POST /eth/v1/validator/builder_preferences`. The node checks that each is for a slot to come
 and signed for its proposer, and passes it on to the builder.
 
+When the validator client asks for a block, it names the same builders in the body, each with
+the request that the proposer signed for the slot. The node asks them all for bids at once,
+while its execution client finishes its own payload, and checks each bid as gossip checks bids:
+the builder's signature, the slot, the parent block and payload, the randomness, the fee
+recipient and gas limit that the validator wants, a builder that is known, active, not about to
+leave and able to pay, and one of the `builder_pubkeys` if the entry names any. A bid counts with
+its `execution_payment` up to the entry's `max_execution_payment`, has to reach the entry's
+`min_bid`, and is weighed by the entry's `builder_boost_factor`. The bid that weighs most, of
+these and of gossip's, goes into the block if it is worth more than the node's own payload,
+weighed as 100, and the circuit breaker lets builders in. Otherwise, or if the block can't take
+it, the node's own payload does. The answer to the validator client names the builder in
+`Eth-Builder-Url`.
+
 **The node connects to each `url` that a validator client names.** Whoever can reach the Beacon
 API can name one. So the node connects only to addresses of the internet: never to this machine,
 to private or shared networks, to links, or to the addresses for documents and tests, such as
@@ -619,7 +632,10 @@ Couriers on threads of their own talk to the builders, so the chain never waits 
 builder has two seconds to take preferences, and the validator client gets its answer once all
 have answered or failed, within about twelve seconds. At most four such requests are under way
 at once. An answer is read up to 64 KiB, and one that doesn't come in time, can't be read or is
-longer counts as a refusal.
+longer counts as a refusal. For a block, each builder has 500 ms, as `X-Timeout-Ms` tells it, and
+a bid is read up to 1 MiB. Builders aren't asked any more once a sixth of the slot is over. The
+request for the block waits for them, but the chain goes on meanwhile, and the bids of a head that
+has moved on don't count.
 
 [`devnet/builders.yaml`](../devnet/builders.yaml) has ethereum-package's builder (rbuilder), its
 relay and an MEV-Boost for each node, as in ethereum-package's own test of Fulu with builders. Its
@@ -713,8 +729,7 @@ kurtosis run --enclave quicnet --args-file ../eth-cl-rattle/devnet/quic.yaml PAC
 and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both listen on
 127.0.0.1, unless `--http-address` says otherwise, and have no password. What the API can't do:
 
-- From Gloas on, no bids that it asks builders for itself, only those that came by gossip. No
-  blocks with blobs from before Fulu, also from builders.
+- No blocks with blobs from before Fulu, also from builders.
 - Only states since the last final one are there, and those of empty slots only by their
   number.
 - While the execution client is away, the node answers and says so, but adds no blocks.

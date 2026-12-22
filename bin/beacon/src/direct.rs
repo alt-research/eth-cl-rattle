@@ -17,8 +17,8 @@ use builder::{Answer, BuilderUrl, read_taken};
 use http::{Address, Tls};
 use table::Table;
 
-/// How many couriers carry bids and blocks. All builders are asked for bids at once, and
-/// none of them may hold up the others.
+/// How many couriers carry bids and blocks. Up to so many builders are asked for bids at
+/// once, and none of them may hold up the others.
 pub const FAST_COURIERS: usize = 16;
 
 /// How many carry preferences, which can wait a little. A validator client hands in those of
@@ -26,7 +26,7 @@ pub const FAST_COURIERS: usize = 16;
 pub const SLOW_COURIERS: usize = 16;
 
 /// How long a courier rests when it has nothing to do.
-const REST_MS: u64 = 2;
+const REST_MS: u64 = 5;
 
 /// How long a builder may take for preferences, or to take a block.
 pub const SUBMIT_MS: u64 = 2000;
@@ -239,6 +239,20 @@ impl Direct {
         Some(number)
     }
 
+    /// Asks a builder something fast, such as a bid, whose answer someone waits for.
+    pub fn ask(&mut self, url: &BuilderUrl, request: Vec<u8>, deadline_ms: u64) -> Option<u64> {
+        let wait_ms = deadline_ms.saturating_sub(milliseconds());
+        self.hand(true, url, request, wait_ms, deadline_ms, Awaited::Asked)
+    }
+
+    /// Whether all these errands are answered.
+    pub fn has_answers(&mut self, numbers: &[u64]) -> bool {
+        self.hear();
+        numbers
+            .iter()
+            .all(|number| !matches!(self.awaited.get(number), Some(Awaited::Asked)))
+    }
+
     /// Takes the answers that came.
     pub fn hear(&mut self) {
         for reply in self.replies.take() {
@@ -256,11 +270,16 @@ impl Direct {
         self.batches.retain(|batch| {
             let is_kept = now < batch.deadline_ms.saturating_add(FORGET_MS);
             if !is_kept {
-                forgotten.push(batch.ticket);
+                forgotten.push((batch.ticket, batch.entries.clone()));
             }
             is_kept
         });
-        for ticket in forgotten {
+        for (ticket, entries) in forgotten {
+            for (_, errand) in entries {
+                if let Ok(number) = errand {
+                    self.forget(number);
+                }
+            }
             log(&format!(
                 "A submission of preferences ({ticket}) was never asked for again"
             ));

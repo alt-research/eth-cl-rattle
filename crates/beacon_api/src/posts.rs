@@ -22,8 +22,8 @@ use crate::validating::{
 use json::Json;
 use types::Shape::List;
 use types::builder::{
-    BuilderPreferencesEntry, PreferencesEntries, SignedBlindedBeaconBlock,
-    SignedValidatorRegistration,
+    BuilderConfig, BuilderEntries, BuilderEntry, BuilderPreferencesEntry, PreferencesEntries,
+    SignedBlindedBeaconBlock, SignedValidatorRegistration,
 };
 use types::{Capacity, Fork, Seq, SignedExecutionPayloadBid, Spec, Ssz, shapes};
 
@@ -556,8 +556,9 @@ fn level(target: &Target) -> Result<Level, Response> {
 }
 
 /// What a body says of builders, as it has to: the least bid, the boost factor and which
-/// builders to ask. The bytes are two numbers and a list.
-fn builder_wishes(request: &Request, form: Kind) -> Option<Wishes> {
+/// builders to ask. The bytes are two numbers and a list. A builder that can't be read isn't
+/// asked, but the block is made all the same.
+fn builder_wishes(s: &Spec, request: &Request, form: Kind) -> Option<Wishes> {
     let at = |start: usize| {
         let bytes = request.body.get(start..start.checked_add(8)?)?;
         Some(u64::from_le_bytes(<[u8; 8]>::try_from(bytes).ok()?))
@@ -566,18 +567,36 @@ fn builder_wishes(request: &Request, form: Kind) -> Option<Wishes> {
         if request.body.get(16..20) != Some(&[20, 0, 0, 0]) {
             return None;
         }
+        let builders = match BuilderConfig::read(s, &request.body) {
+            Ok(config) => config.builders.into_vec(),
+            Err(_) => Vec::new(),
+        };
         return Some(Wishes {
             min_bid: at(0)?,
             boost_factor: at(8)?,
+            builders,
+            ticket: request.ticket,
         });
     }
     let body = json::parse(&request.body).ok()?;
-    if !matches!(body.get("builders"), Some(Json::List(_))) {
+    let Some(Json::List(items)) = body.get("builders") else {
         return None;
+    };
+    let most = BuilderEntries::shape(s).limit().unwrap_or(0);
+    let mut builders = Vec::new();
+    for item in items {
+        if builders.len() as u64 >= most {
+            break;
+        }
+        if let Ok(entry) = BuilderEntry::from_json(s, item) {
+            builders.push(entry);
+        }
     }
     Some(Wishes {
         min_bid: body.get("min_bid").and_then(number)?,
         boost_factor: body.get("builder_boost_factor").and_then(number)?,
+        builders,
+        ticket: request.ticket,
     })
 }
 
@@ -592,10 +611,10 @@ fn late_block<N: Node + Validating>(
     let Some(kind) = choose(request.accept.as_deref(), &[Kind::Json, Kind::Ssz]) else {
         return Err(Response::error(406, "Accepted media type not supported"));
     };
-    let Some(wishes) = builder_wishes(request, form) else {
+    let s = late_spec(node, request)?;
+    let Some(wishes) = builder_wishes(&s, request, form) else {
         return Err(bad("the body doesn't say which builders to ask"));
     };
-    let s = late_spec(node, request)?;
     duties::late_block(node, &s, slot, target, kind, wishes)
 }
 
