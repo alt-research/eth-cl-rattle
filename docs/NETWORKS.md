@@ -573,6 +573,40 @@ tools/check_validators.py rates $(kurtosis port print hegota cl-03-teku-besu htt
 `CLIENT` is eth-rattle's program, built from a version with the rules of `hegota-devnet-1`.
 [TESTS.md](TESTS.md#hegota) has the results.
 
+### Voluntary exits
+
+[`devnet/exits.yaml`](../devnet/exits.yaml) has Lighthouse's and Teku's nodes and validator clients
+and two of our nodes, with the rules of `hegota-devnet-1`, `SHARD_COMMITTEE_PERIOD` of 1, Gloas from
+epoch 4 and Heze from epoch 8. Its image is the one above, named `eth-cl-rattle:exit`, and the
+package is a copy with eth-rattle, as for Hegota. Exits can't be taken back, so use only a private
+network like this one.
+
+```sh
+kurtosis run --enclave exits --args-file devnet/exits.yaml PACKAGE
+mkdir art && for a in 3-ethlambda-eth-rattle-64-95 el_cl_genesis_data; do kurtosis files download exits $a art/$a; done
+docker cp art CONTAINER:/art    # of cl-3, which has `validator`
+docker exec -i CONTAINER validator exit --beacon-node http://127.0.0.1:5052 \
+    --keystore /art/3-ethlambda-eth-rattle-64-95/keys/0xKEY/voting-keystore.json \
+    --password-file /art/3-ethlambda-eth-rattle-64-95/secrets/0xKEY \
+    --config /art/el_cl_genesis_data/config.yaml --genesis-validators-root ROOT
+tools/check_exits.py agree 0-7,64-72 URL...     # of all nodes' Beacon APIs
+```
+
+The validators can leave from epoch 1 on. Web3Signer 26.9.0 doesn't start with the network's
+`config.yaml`, since it wants three constants of an older draft of Heze, so it isn't in the
+package's list. For exits, it runs beside it, with a copy of the file that has them
+(`MAX_REQUEST_INCLUSION_LIST: 16`, `MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST: 8192`,
+`INCLUSION_LIST_DUE_BPS: 6667`), and with keys that a validator client has too. That is safe only
+because exits can't be slashed: never let it sign anything else for them.
+
+```sh
+docker run -d --network kt-exits -v $PWD/w3s:/w3s consensys/web3signer:26.9.0 --http-listen-port=9000 \
+    --http-host-allowlist='*' eth2 --network=/w3s/config.yaml --keystores-path=/w3s/keys \
+    --keystores-passwords-path=/w3s/pass --slashing-protection-enabled=false
+```
+
+[TESTS.md](TESTS.md#voluntary-exits) has the results.
+
 ### What the node can't do
 
 `--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`

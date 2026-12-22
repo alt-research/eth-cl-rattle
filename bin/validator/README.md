@@ -256,6 +256,19 @@ small for this test. What `crates/keystore` does with a password hasn't been loo
 
 Slashing protection also went to Lighthouse and back, for 128 keys, with nothing lost.
 
+- **Exits:** each reason to refuse has a test. Exits are signed through a made-up node, with
+  keystores and a made-up remote signer, and the key manager signs for both. Exits signed as the
+  command signs them are taken by the state transition before Deneb and in each fork from Deneb to
+  Heze, and 118 of the consensus tests' exits come out the same, byte for byte.
+
+### Exits in a network
+
+In a private network on December 22, 2026, 16 validators left in Fulu, Gloas and Heze: through our
+command, its key manager and the commands of Lighthouse and Teku, through our nodes and theirs,
+with keystores and Web3Signer. Our signed exits were the same as those of Lighthouse's and Teku's
+key managers, 32 of 32, and the same through Web3Signer as with the keystore. All nodes agreed on
+the state afterwards, and each validator was paid out once its withdrawable epoch had come. [TESTS.md](../../docs/TESTS.md#voluntary-exits) has the details.
+
 ### With Web3Signer
 
 In a private network that went to Gloas, it had half of its keys in Web3Signer 26.9.0. All their
@@ -340,6 +353,20 @@ with the [Remote Signing API](https://github.com/ethereum/remote-signing-api) (v
 | Lodestar | What not to do: there, one slow signer holds up the votes of all keys of the slot, local ones too |
 
 None of them checks the signature that a signer gives back. This program does.
+
+For exits, these and ethdo were read in December 2026, with the consensus specs v1.7.1 and
+EIP-7044:
+
+| Client | What it taught |
+|---|---|
+| ethlambda | The command's options, the phrase to type, an epoch ahead only for exits that are kept, and a wait with an end |
+| Lighthouse | Checking the status and `SHARD_COMMITTEE_PERIOD` first. Saying when the validator leaves and can withdraw. What not to do: its key manager signs for the fork of the exit's epoch alone, which on a chain past Deneb can be a version that blocks no longer take. |
+| Teku | Several keys in one command, and exits through a remote signer |
+| Prysm, Nimbus, Lodestar | Writing exits to keep instead of sending them |
+| ethlambda, Lighthouse, Nimbus, Lodestar | Sending a remote signer the signing version as both of the fork's versions, which works with any signer's rule |
+
+None of them checks for partial withdrawals that wait, though all their nodes say which do. This
+program does, since from Electra on an exit isn't valid while one waits.
 
 ## What is missing
 

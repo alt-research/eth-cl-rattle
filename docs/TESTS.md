@@ -145,7 +145,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 215 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 221 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Nine more changes look alike but do no harm, since another check
@@ -153,15 +153,17 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 215 | 215 | 0 |
+| Faults | 221 | 221 | 0 |
 | Harmless | 9 | 0 | 9 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 224 changes: 215 refused, 9 accepted, 0 not as expected
+# 230 changes: 221 refused, 9 accepted, 0 not as expected
 ```
 
-The complete list was run on December 22, 2026 (UTC), on the sources named above, in five parts.
+The complete list was run on December 22, 2026 (UTC), on the sources named above, in five parts,
+before the six faults of `validator exit` were added. Those, with the other 14 of `validator` and
+`validator_core`, were run on the same day after that: 20 of 20 refused.
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -869,6 +871,81 @@ and Lodestar kept it. The slot after each of the others was due to:
 [NETWORKS.md](NETWORKS.md#late-blocks) says how to repeat this. The rule itself is also in the
 official tests, as `get_proposer_head`. When to keep a late block from the execution client is not,
 so that has only tests of our own.
+
+### Voluntary exits
+
+`validator exit` and the key manager's `POST /eth/v1/validator/{pubkey}/voluntary_exit` were tested
+in three ways.
+
+- **Small tests,** in `cargo test --release -p validator_core -p validator`. Each reason to refuse
+  has one: a node that is syncing, optimistic, without its execution client or of another network
+  or settings, and a validator that is unknown, not active yet, too young, slashed, leaving, or
+  waiting for a partial withdrawal, and an exit for later without `--presign`. Exits signed as the
+  command signs them are taken by the state transition before Deneb and in Deneb, Electra, Fulu,
+  Gloas and Heze. The program itself exited validators through a made-up node, with keystores and
+  a made-up remote signer, and wanting the phrase. Its key manager signed for local and remote keys
+  and refused what it should.
+- **The specs' vectors.** For every case of `operations/voluntary_exit` in the consensus tests
+  v1.7.0, from Phase 0 to Heze, with both presets, the exit was signed again with the case's key, as
+  the command signs it. All 118 valid exits came out the same, byte for byte, and all 90 that are
+  invalid for their version or signature came out otherwise:
+
+  ```sh
+  EXIT_VECTORS=../vectors/consensus/tests cargo test --release -p validator_core --test exit_vectors -- --nocapture
+  ```
+
+- **A private network** of [`devnet/exits.yaml`](../devnet/exits.yaml), on December 22, 2026, with
+  the minimal preset, `SHARD_COMMITTEE_PERIOD` of 1, Gloas from epoch 4 and Heze from epoch 8. It had
+  Lighthouse's and Teku's nodes and validator clients, two of our nodes, our validator client, and
+  Web3Signer 26.9.0 beside them. Our programs were built with proofs: `beacon` was the one named
+  above, and `validator` had the SHA-256 hash `26a54cdc24a1e45bb7cd6993d763e6a06efa5c7dee940b8675a15cfe960f60ed`.
+  For the last test, one node got the `beacon` with the change to `crates/gossip` below,
+  `3d1ad3e56a8a311a043118d119cb41e7954654edcb114c2b62fdea88d9959d1f`.
+
+In epoch 0, our command refused, since the validators had to be active for an epoch first. Then 16
+validators left:
+
+| Fork | What signed | Through the node of | Validators |
+|---|---|---|---|
+| Fulu | Our command, keystores | Ours, Lighthouse | 64, 65 |
+| Fulu | Lighthouse's `account validator exit` | Ours | 0 |
+| Gloas | Our command, a keystore and a Web3Signer key | Teku, ours | 66, 96 |
+| Gloas | Teku's `voluntary-exit`, a keystore and a Web3Signer key | Ours, ours | 34, 98 |
+| Heze | Our command, with two keystores and a Web3Signer key at once | Ours | 67, 68, 97 |
+| Heze | Our command, `--no-confirmation` | Lighthouse | 72 |
+| Heze | Lighthouse's and Teku's commands | Ours | 1, 35 |
+| Heze | Our key manager | Teku | 71 |
+| Heze | Our command with `--presign` in Gloas, for epoch 10, sent in epoch 10 | Teku, ours | 7 |
+| Heze | Our command with `--presign` | Ours | 73 |
+
+- **Signatures.** For the same keys and epochs (2, 5, 10 and 1000), our `--presign` gave the same
+  signed exits as the key managers of Lighthouse, Teku and our validator client, 32 of 32, and the
+  same through Web3Signer as with the keystore, 8 of 8. The specs' vectors cover the forks before
+  Deneb, which the network didn't have.
+- **When.** Our command and Lighthouse's said the same epochs for leaving and for withdrawal: 6 and
+  14 for exits sent in epoch 1, and 13 and 21 for exits sent in epoch 8.
+- **Blocks.** Each exit was in a block of the epoch in which it was sent. Our nodes passed on what they were sent:
+  validator 0's exit came only to ours, and a block of Lighthouse's node took it. Blocks of our
+  node took the exits of 34 and 98, 7, and 73.
+- **Refused** by our node, as by Lighthouse's: an exit for epoch 10 in epoch 4, one with another
+  key's signature, one for another validator, and one for a validator that nobody knows. To an exit
+  of validator 0 after a block had its exit, our node first answered 200, since it had seen one
+  before. It neither kept it nor passed it on, but Lighthouse and Teku answer 400. Since the change
+  in `crates/gossip`, our node refuses it too ("a validator is leaving already"), which a node with
+  the new program showed for validator 73.
+- **The state.** In epoch 11, all four nodes had the same final state and the same head, and the
+  same status, balance and epochs for 30 validators, those that left and others.
+
+- **Withdrawals.** In epoch 23, the final state of slot 168 and the head had the same roots at all
+  four nodes. Each of the 15 validators whose withdrawable epoch had come (14, 17, 21 or 23) had been
+  paid out at the head, and 14 of them had a balance of 0. Validator 35 had 29,580 gwei again. The
+  four nodes had the same balances and epochs for all 31 validators that were compared. Only the Beacon API's names differed, for two validators that had just been
+  paid out: ours says `withdrawal_done` once the balance is 0, while Lighthouse and Teku go by the
+  effective balance, which is lowered only at the epoch's end.
+
+[NETWORKS.md](NETWORKS.md#voluntary-exits) says how to repeat this. Not tried: `validator exit`
+against Prysm's, Nimbus's, Lodestar's or Grandine's nodes, Prysm's, Nimbus's and Lodestar's exit
+commands, ethdo, and forks before Electra in a network.
 
 ## Builders
 
