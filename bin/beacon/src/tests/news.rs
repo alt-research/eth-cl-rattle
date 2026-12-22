@@ -382,20 +382,17 @@ fn columns_come_from_the_execution_client() {
         },
         move |events, published| {
             let end = milliseconds() + 20_000;
-            while published() < 63 {
+            while published() == 0 {
                 assert!(milliseconds() < end, "the blobs don't come");
                 pause(5);
             }
-            // Now they come by gossip too.
+            // Now all come by gossip too, before the node has sent all of its own.
             let columns = late.lock().unwrap();
-            for index in [0, 5, 63, 64] {
-                let data = columns[index].clone();
-                events.put(message(
-                    index as u8 + 100,
-                    Topic::Column(index as u64),
-                    data,
-                ));
+            for (index, data) in columns.iter().take(65).enumerate() {
+                let topic = Topic::Column(index as u64);
+                events.put(message(index as u8 + 100, topic, data.clone()));
             }
+            pause(300);
         },
     );
     let columns = columns.lock().unwrap();
@@ -406,24 +403,28 @@ fn columns_come_from_the_execution_client() {
                 panic!("something else was published");
             };
             assert!(*data == columns[*index as usize]);
-            published.push(*index);
+            assert!(!published.contains(&(*index as u8)));
+            published.push(*index as u8);
         }
     }
-    // Those that the node keeps, but for the one that others have sent already.
-    published.sort_unstable();
-    let wanted: Vec<u64> = (0..64).filter(|index| *index != 5).collect();
-    assert_eq!(published, wanted);
+    let count = published.len();
+    assert!((16..63).contains(&count), "{count} were sent");
     let verdicts = verdicts_in(&orders);
-    for (id, verdict) in [
-        (200, Verdict::Accept),
-        (5, Verdict::Accept),
-        (100, Verdict::Ignore),
-        (105, Verdict::Ignore),
-        (163, Verdict::Ignore),
-        // The node doesn't keep this one, so it didn't make it.
-        (164, Verdict::Accept),
-    ] {
-        assert!(verdicts.contains(&(id, verdict)), "{id}: {verdicts:?}");
+    assert!(verdicts.contains(&(200, Verdict::Accept)));
+    assert!(verdicts.contains(&(5, Verdict::Accept)));
+    for index in 0..65 {
+        // Each goes on to others once, by this node's own message or by the one that came. The
+        // node doesn't keep the last one, so it didn't make it.
+        let is_known = index == 5 || published.contains(&index);
+        let verdict = if is_known {
+            Verdict::Ignore
+        } else {
+            Verdict::Accept
+        };
+        assert!(
+            verdicts.contains(&(index + 100, verdict)),
+            "{index}: {verdicts:?}"
+        );
     }
 }
 

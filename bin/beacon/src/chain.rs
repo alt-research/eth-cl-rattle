@@ -77,6 +77,13 @@ const RETRY_TIME: u64 = 2000;
 /// How long after a payload is due other nodes are asked for it, in milliseconds.
 const LATE: u64 = 1500;
 
+/// When the first columns are sent that were made of the execution client's blobs, and then how
+/// often, in milliseconds, and how many at once. Most come from others before that, and all 128
+/// at once would hold up a payload.
+const FIRST_MADE: u64 = 250;
+const NEXT_MADE: u64 = 50;
+const MADE_AT_ONCE: usize = 16;
+
 /// How many columns wait whose blocks nobody has seen, and how many of one node.
 const MOST_STRANGE: usize = 512;
 const MOST_STRANGE_OF_ONE: usize = 128;
@@ -111,6 +118,14 @@ struct GossipedColumn {
     data: Vec<u8>,
 }
 
+/// A column that was made here of the execution client's blobs, and that no other node has sent
+/// yet.
+struct Made {
+    root: Root,
+    sidecar: DataColumnSidecar,
+    ssz: Vec<u8>,
+}
+
 /// What this node shows to its user and to other programs.
 pub struct Front {
     pub server: Server,
@@ -133,6 +148,9 @@ pub struct Chain<'a> {
     setup: Arc<Setup>,
     /// Gets blobs from the execution client, if there is one.
     fetching: Option<Fetching>,
+    /// Those that are still to be sent, and when.
+    made: Vec<Made>,
+    next_made: u64,
     /// The columns that this node keeps.
     columns: Vec<u64>,
     /// The slot from which on it has all blocks and their columns.
@@ -211,6 +229,8 @@ impl<'a> Chain<'a> {
             desk,
             setup,
             fetching: None,
+            made: Vec::new(),
+            next_made: 0,
             columns,
             earliest,
             events,
@@ -255,6 +275,7 @@ impl<'a> Chain<'a> {
             self.show();
             self.publish_light(now);
             self.serve_validators();
+            self.send_made();
             for (peer, blame) in self.pool.take_blames() {
                 let fault = match blame {
                     Blame::Withheld => Fault::Useless,
@@ -697,6 +718,11 @@ impl<'a> Chain<'a> {
         let (slot, root) = self.block_of(&sidecar);
         let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
         let (refusal, commitments) = match gate.column_before_proof(&sidecar, subnet) {
+            Ok(_) if self.has_made(&root, sidecar.index, &data) => {
+                let result = self.gate().column_after_proof(&sidecar, true);
+                self.orders.put(Order::Verdict(id, verdict(&result)));
+                return;
+            }
             Ok(commitments) => (None, commitments),
             Err(refusal) => {
                 let commitments = self.commitments_of(&sidecar, &root);
@@ -1054,8 +1080,8 @@ impl<'a> Chain<'a> {
         }
     }
 
-    /// Uses the columns that were made of the execution client's blobs, as if they had come by
-    /// gossip: they count as seen, and go on to other nodes. The specs want that.
+    /// Uses the columns that were made of the execution client's blobs, and lets them wait for
+    /// `send_made`.
     fn use_blobs(&mut self) {
         let Some(fetching) = &mut self.fetching else {
             return;
@@ -1070,29 +1096,68 @@ impl<'a> Chain<'a> {
                 continue;
             };
             let s = self.node.spec_at(place.slot);
-            let epoch = self.node.store.epoch_of(place.slot);
-            for sidecar in &sidecars {
-                let subnets = s.data_column_sidecar_subnet_count;
-                let subnet = sidecar.index.checked_rem(subnets).unwrap_or(0);
-                let mut gate = self.gate();
-                let is_new = gate.column_before_proof(sidecar, subnet).is_ok()
-                    && gate.column_after_proof(sidecar, true).is_ok();
-                let is_needed = self.pool.needs_column(&place.root, sidecar.index);
-                if !is_new && !is_needed {
-                    continue;
+            let mut made = Vec::with_capacity(sidecars.len());
+            for sidecar in sidecars {
+                let ssz = encode(&s, &sidecar);
+                if self.pool.needs_column(&place.root, sidecar.index) {
+                    self.pool
+                        .take_column(&place.root, sidecar.index, ssz.clone());
                 }
-                let ssz = encode(&s, sidecar);
-                if is_new {
-                    self.orders.put(Order::Publish {
-                        topic: Topic::Column(subnet),
-                        epoch,
-                        data: ssz.clone(),
-                    });
-                }
-                if is_needed {
-                    self.pool.take_column(&place.root, sidecar.index, ssz);
-                }
+                made.push(Made {
+                    root: place.root,
+                    sidecar,
+                    ssz,
+                });
             }
+            // Other nodes that have made the same ones hopefully begin with others.
+            let now = milliseconds();
+            let start = (now as usize).checked_rem(made.len()).unwrap_or(0);
+            made.rotate_left(start);
+            self.made = made;
+            self.next_made = now.saturating_add(FIRST_MADE);
+        }
+    }
+
+    /// Sends the columns that were made here and that haven't come from others meanwhile, a few
+    /// at a time. From then on they count as seen. The specs want both.
+    fn send_made(&mut self) {
+        let now = milliseconds();
+        if self.made.is_empty() || now < self.next_made {
+            return;
+        }
+        self.next_made = now.saturating_add(NEXT_MADE);
+        let mut count = 0usize;
+        while count < MADE_AT_ONCE
+            && let Some(Made { sidecar, ssz, .. }) = self.made.pop()
+        {
+            let (slot, _) = self.block_of(&sidecar);
+            let subnets = self.node.spec_at(slot).data_column_sidecar_subnet_count;
+            let subnet = sidecar.index.checked_rem(subnets).unwrap_or(0);
+            let mut gate = self.gate();
+            if gate.column_before_proof(&sidecar, subnet).is_ok()
+                && gate.column_after_proof(&sidecar, true).is_ok()
+            {
+                self.orders.put(Order::Publish {
+                    topic: Topic::Column(subnet),
+                    epoch: self.node.store.epoch_of(slot),
+                    data: ssz,
+                });
+                count = count.saturating_add(1);
+            }
+        }
+    }
+
+    /// Whether this node has made the same column itself, which it then needn't send.
+    fn has_made(&mut self, root: &Root, index: u64, data: &[u8]) -> bool {
+        let same = |made: &Made| {
+            made.root == *root && made.sidecar.index == index && made.ssz.as_slice() == data
+        };
+        match self.made.iter().position(same) {
+            Some(place) if place < self.made.len() => {
+                self.made.swap_remove(place);
+                true
+            }
+            _ => false,
         }
     }
 

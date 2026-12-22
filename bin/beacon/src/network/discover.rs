@@ -205,8 +205,7 @@ impl Finder {
             self.last_lookup = now;
             self.discovery.random_lookup(now);
         }
-        if self.discovery.lookup_count() < searches
-            && now.saturating_sub(self.last_lookup) >= APART
+        if self.discovery.lookup_count() < searches && now.saturating_sub(self.last_lookup) >= APART
         {
             self.last_lookup = now;
             self.discovery.random_lookup(now);
