@@ -659,8 +659,7 @@ and Lodestar kept it. The slot after each of the others was due to:
 - **The 17 blocks that came in time** were all kept.
 - **In ten more epochs of Gloas,** 11 blocks were late. Five were replaced, by Lighthouse,
   Teku, Lodestar and Prysm. Four had to stay for the same reason, and did, one of them before a
-  slot of ours.
-  Nimbus kept the other two.
+  slot of ours. Nimbus kept the other two.
 - **Execution clients:** ours were geth and Reth. Each built on the older payload.
 - **The chain** went on becoming final, and all of our 24 blocks and payloads in epochs 15 to 22
   are in it.
