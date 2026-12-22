@@ -142,6 +142,8 @@ enum Awaited {
     /// Someone, who hasn't got it yet.
     Asked,
     Answered(Result<Answer, String>),
+    /// Nobody, but the answer is logged after what this says.
+    Noted(String),
 }
 
 /// The builder of an entry and the request for it, or why the entry isn't asked for.
@@ -245,6 +247,21 @@ impl Direct {
         self.hand(true, url, request, wait_ms, deadline_ms, Awaited::Asked)
     }
 
+    /// Tells a builder something, such as a block, and only notes what it says to that.
+    pub fn tell(&mut self, url: &BuilderUrl, request: Vec<u8>, what: String) {
+        let deadline = milliseconds().saturating_add(SUBMIT_MS);
+        let awaited = Awaited::Noted(what);
+        if self
+            .hand(true, url, request, SUBMIT_MS, deadline, awaited)
+            .is_none()
+        {
+            log(&format!(
+                "{} isn't told anything: too many errands wait",
+                url.text
+            ));
+        }
+    }
+
     /// Whether all these errands are answered.
     pub fn has_answers(&mut self, numbers: &[u64]) -> bool {
         self.hear();
@@ -260,6 +277,13 @@ impl Direct {
                 Some(Awaited::Asked) => {
                     self.awaited
                         .insert(reply.number, Awaited::Answered(reply.answer));
+                }
+                Some(Awaited::Noted(what)) => {
+                    match reply.answer.and_then(|answer| read_taken(&answer)) {
+                        Ok(()) => log(&format!("{what}: it took it")),
+                        Err(reason) => log(&format!("{what}: {reason}")),
+                    }
+                    self.forget(reply.number);
                 }
                 // Too late: nobody waits any more.
                 Some(Awaited::Answered(_)) | None => {}

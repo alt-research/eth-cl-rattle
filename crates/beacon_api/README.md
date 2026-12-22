@@ -93,7 +93,7 @@ And these are POST requests:
 | `/v1/validator/duties/ptc/{epoch}` | JSON | JSON |
 | `/v4/validator/blocks/{slot}`, from Gloas on | What builders may do: the boost factor and the least bid, and the builders that the node asks for bids, each with what the proposer signed for it. The node answers once they have bid or their time is over. | JSON or SSZ, with the payload and its blobs if `include_payload` is true. `Eth-Builder-Url` names the builder whose bid the block has, if the node asked it. |
 | `/v1/validator/liveness/{epoch}` | JSON | JSON |
-| `/v2/beacon/blocks`, `/v1/beacon/blocks` | JSON or SSZ | 200, or 202 if the node published the block but can't use it |
+| `/v2/beacon/blocks`, `/v1/beacon/blocks` | JSON or SSZ. From Gloas on, `Eth-Builder-Url` names the builder whose bid the block takes. | 200, or 202 if the node published the block but can't use it. A block of Gloas with a builder's bid goes to that builder too, or to the one that the node asked for it. |
 | `/v1/beacon/execution_payload_envelopes` | JSON or SSZ, with blobs if `Eth-Blob-Data-Included` is true | 200, or 202 as for blocks |
 | `/v1/beacon/pool/payload_attestations` | JSON or SSZ | A status |
 | `/v1/validator/proposer_preferences` | JSON or SSZ | A status |

@@ -316,6 +316,11 @@ pub trait Validating {
 
     /// Publishes a block. `false` says that it went out, but that this node can't use it
     /// (202).
+    /// Hands a block that a validator client published, and that takes a builder's bid, to
+    /// that builder, from Gloas on: at `url` if the client named one, as `Eth-Builder-Url`
+    /// does, or else the builder that the node asked for the bid. Nothing waits for it.
+    fn hand_to_builder(&mut self, _signed: &SignedBeaconBlock, _url: Option<&str>) {}
+
     fn take_block(&mut self, _contents: SignedContents, _level: Level) -> Result<bool, Refusal> {
         Err(Refusal::Missing)
     }

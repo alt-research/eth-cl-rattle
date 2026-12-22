@@ -230,7 +230,7 @@ pub(super) fn genesis(s: &Spec) -> BeaconState {
 }
 
 /// A block of Gloas, as it is handed in.
-pub(super) fn alone(signed: &SignedBeaconBlock) -> SignedContents {
+fn alone(signed: &SignedBeaconBlock) -> SignedContents {
     SignedContents {
         fork: Fork::Gloas,
         signed: signed.clone(),
@@ -313,7 +313,7 @@ impl Chain<'_> {
     }
 
     /// Asks over the Beacon API, as a program with the keys would.
-    fn ask(&mut self, request: &[u8]) -> http::Response {
+    pub(super) fn ask(&mut self, request: &[u8]) -> http::Response {
         let mut connection = Connection::new();
         connection.receive(request);
         self.api(|api| connection.serve(api));

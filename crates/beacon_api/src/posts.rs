@@ -682,8 +682,18 @@ fn publish<N: Node + Validating>(
             "the block's slot is in {fork}, not in the fork of the header"
         )));
     }
-    match node.take_block(contents.ok_or_else(no_block)?, level) {
-        Ok(is_used) => Ok(Response::empty(if is_used { 200 } else { 202 })),
+    let contents = contents.ok_or_else(no_block)?;
+    // A builder of Gloas publishes the payload once it has the block.
+    let signed = (fork >= Fork::Gloas).then(|| contents.signed.clone());
+    match node.take_block(contents, level) {
+        Ok(is_used) => {
+            if let Some(signed) = signed
+                && is_used
+            {
+                node.hand_to_builder(&signed, request.builder_url.as_deref());
+            }
+            Ok(Response::empty(if is_used { 200 } else { 202 }))
+        }
         Err(refusal) => Err(refused(refusal)),
     }
 }

@@ -615,7 +615,10 @@ its `execution_payment` up to the entry's `max_execution_payment`, has to reach 
 these and of gossip's, goes into the block if it is worth more than the node's own payload,
 weighed as 100, and the circuit breaker lets builders in. Otherwise, or if the block can't take
 it, the node's own payload does. The answer to the validator client names the builder in
-`Eth-Builder-Url`.
+`Eth-Builder-Url`. The validator client names it again when it publishes the signed block, and
+the node then hands the block to that builder too, in SSZ, so that it publishes its payload at
+once, as Lighthouse does. A node that wasn't told the builder hands the block to the one whose bid
+it put in. Nothing waits for that, and a builder that doesn't take it is only logged.
 
 **The node connects to each `url` that a validator client names.** Whoever can reach the Beacon
 API can name one. So the node connects only to addresses of the internet: never to this machine,

@@ -1097,7 +1097,12 @@ The tests do the rest, with a made-up builder and execution client over HTTP:
   transition. One whose payment outside the chain counts only up to the entry's cap loses to it.
   The Beacon API answers in less than 0.9 seconds, though some builders never do. Without the
   honest one, the next block has the node's own payload. A builder named twice is asked once,
-  and entries with a wrong address or slot aren't asked.
+  and entries with a wrong address or slot aren't asked. Once the block is published with
+  `Eth-Builder-Url`, the builder gets it in SSZ, and also without the header, from the node that
+  asked it, but not with a wrong address or with the node's own payload. Through the Beacon API,
+  a block of Gloas goes to the builder that the header names, but not before Gloas, not if the
+  node had it, and not with two such headers. The validator client names the builder again when
+  it publishes a block with a bid.
 - **Not tested:** a real builder that bids by gossip in Gloas, since only buildoor does, a
   builder's payload with blobs before Fulu, which the node refuses, and v1 of handing in a blinded
   block in Fulu.

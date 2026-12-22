@@ -39,6 +39,8 @@ pub struct Serving {
     pub builder_preferences: Vec<types::builder::BuilderPreferencesEntry>,
     pub rounds: u64,
     pub failures: Option<Vec<(u64, String)>>,
+    /// The slots of the blocks that went to builders, and the address that came with each.
+    pub to_builders: Vec<(u64, Option<String>)>,
 }
 
 impl Small {
@@ -254,6 +256,11 @@ impl Validating for Small {
         Ok(!self.serving.is_useless)
     }
 
+    fn hand_to_builder(&mut self, signed: &SignedBeaconBlock, url: Option<&str>) {
+        let handed = (signed.message.slot, url.map(str::to_string));
+        self.serving.to_builders.push(handed);
+    }
+
     fn take_block(&mut self, contents: SignedContents, level: Level) -> Result<bool, Refusal> {
         self.hears("block".to_string())?;
         self.serving.levels.push(level);
@@ -458,7 +465,7 @@ pub fn signed_contents(s: &Spec) -> SignedContents {
 }
 
 /// What a validator client sends, made by hand.
-fn contents_as_ssz(s: &Spec, contents: &SignedContents) -> Vec<u8> {
+pub fn contents_as_ssz(s: &Spec, contents: &SignedContents) -> Vec<u8> {
     let signed = encode(s, &contents.signed);
     if !has_blobs(s) {
         return signed;

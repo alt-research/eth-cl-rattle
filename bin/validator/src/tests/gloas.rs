@@ -3,7 +3,7 @@
 
 use super::folder;
 use super::hostile::{
-    AGE, OURS, SLOT, SLOTS_PER_EPOCH, THEIRS, bytes, new_block, query, serve, write_keystore,
+    AGE, OURS, SLOT, SLOTS_PER_EPOCH, THEIRS, bytes, new_block, query, serve_heads, write_keystore,
 };
 use crate::running::{Settings, Signer, run};
 use bls::SecretKey;
@@ -34,9 +34,27 @@ struct Sent {
     time: u64,
 }
 
-/// A block, its payload, a proof and a blob. Some are wrong.
+/// The builder whose bid the block of the last slot of an epoch takes.
+const BUILDER: &str = "http://builder.test:18550";
+
+/// The slot of a request for a block.
+fn slot_of(path: &str) -> u64 {
+    path.split(['/', '?']).nth(5).unwrap().parse().unwrap()
+}
+
+/// The answer to a request for a block takes a builder's bid in the last slot of an epoch,
+/// with the builder that the node asked.
+fn block_heads(path: &str) -> String {
+    if path.starts_with("/eth/v4/validator/blocks/") && slot_of(path) % SLOTS_PER_EPOCH == 7 {
+        return format!("Eth-Execution-Payload-Included: false\r\nEth-Builder-Url: {BUILDER}\r\n");
+    }
+    String::new()
+}
+
+/// A block, its payload, a proof and a blob. Some are wrong. In the last slot of an epoch,
+/// the block alone, with a builder's bid.
 fn late_block(path: &str) -> Vec<u8> {
-    let slot: u64 = path.split(['/', '?']).nth(5).unwrap().parse().unwrap();
+    let slot = slot_of(path);
     let s = Spec::minimal(Fork::Gloas);
     let mut envelope = ExecutionPayloadEnvelope::zero(&s);
     envelope.payload.slot_number = slot;
@@ -55,6 +73,12 @@ fn late_block(path: &str) -> Vec<u8> {
         1 => envelope.payload.fee_recipient = THEIRS,
         2 => bid.builder_index = 3,
         _ => {}
+    }
+    if slot % SLOTS_PER_EPOCH == 7 {
+        bid.builder_index = 3;
+        bid.fee_recipient = OURS;
+        bid.slot = slot;
+        return encode(&s, &block);
     }
     envelope.beacon_block_root = block.root(&s);
     if slot % SLOTS_PER_EPOCH == 3 {
@@ -129,78 +153,81 @@ fn a_validator_goes_into_gloas() {
     let genesis = (now() - AGE * SLOT) / 1000;
     let sent: Arc<Mutex<Vec<Sent>>> = Arc::default();
     let record = sent.clone();
-    let node = serve(Arc::new(move |path, body, head| {
-        let time = now() - genesis * 1000;
-        let text = if path == "/eth/v1/beacon/genesis" {
-            format!(
-                r#"{{"data":{{"genesis_time":"{genesis}","genesis_validators_root":"{}","genesis_fork_version":"0x00000001"}}}}"#,
-                to_hex(&[7; 32])
-            )
-        } else if path == "/eth/v1/config/spec" {
-            format!(
-                r#"{{"data":{{"PRESET_BASE":"minimal","SLOT_DURATION_MS":"{SLOT}","ALTAIR_FORK_EPOCH":"0",
+    let node = serve_heads(
+        Arc::new(move |path, body, head| {
+            let time = now() - genesis * 1000;
+            let text = if path == "/eth/v1/beacon/genesis" {
+                format!(
+                    r#"{{"data":{{"genesis_time":"{genesis}","genesis_validators_root":"{}","genesis_fork_version":"0x00000001"}}}}"#,
+                    to_hex(&[7; 32])
+                )
+            } else if path == "/eth/v1/config/spec" {
+                format!(
+                    r#"{{"data":{{"PRESET_BASE":"minimal","SLOT_DURATION_MS":"{SLOT}","ALTAIR_FORK_EPOCH":"0",
                 "BELLATRIX_FORK_EPOCH":"0","CAPELLA_FORK_EPOCH":"0","DENEB_FORK_EPOCH":"0",
                 "ELECTRA_FORK_EPOCH":"0","FULU_FORK_EPOCH":"0","GLOAS_FORK_EPOCH":"{FORK}"}}}}"#
-            )
-        } else if path == "/eth/v1/node/syncing" {
-            r#"{"data":{"head_slot":"1","sync_distance":"0","is_syncing":false,"is_optimistic":false,"el_offline":false}}"#
+                )
+            } else if path == "/eth/v1/node/syncing" {
+                r#"{"data":{"head_slot":"1","sync_distance":"0","is_syncing":false,"is_optimistic":false,"el_offline":false}}"#
                 .to_string()
-        } else if path.ends_with("/head/validators") {
-            format!(
-                r#"{{"data":[{{"index":"9","status":"active_ongoing","validator":{{"pubkey":"{pubkey}"}}}}]}}"#
-            )
-        } else if path.starts_with("/eth/v1/validator/duties/attester/") {
-            let more = r#""committee_index":"0","committee_length":"1000","committees_at_slot":"1","validator_committee_index":"3","#;
-            duties(path, &pubkey, more)
-        } else if path.starts_with("/eth/v1/validator/duties/proposer/")
-            || path.starts_with("/eth/v2/validator/duties/proposer/")
-        {
-            duties(path, &pubkey, "")
-        } else if path.starts_with("/eth/v1/validator/duties/ptc/") {
-            if time / SLOT < FIRST {
-                return (500, b"asked too early".to_vec());
-            }
-            duties(path, &pubkey, "")
-        } else if path.starts_with("/eth/v1/validator/duties/sync/") {
-            r#"{"execution_optimistic":false,"data":[]}"#.to_string()
-        } else if path.starts_with("/eth/v1/validator/attestation_data") {
-            vote(query(path, "slot").parse().unwrap())
-        } else if path.starts_with("/eth/v1/validator/payload_attestation_data") {
-            let (status, text) = seen(query(path, "slot").parse().unwrap());
-            return (status, text.into_bytes());
-        } else if path.starts_with("/eth/v3/validator/blocks/") {
-            return (200, new_block(path));
-        } else if path.starts_with("/eth/v4/validator/blocks/") {
-            assert!(head.starts_with("POST") && head.contains("Eth-Consensus-Version: gloas"));
-            // Builders may bid, and count as much as the node's own payload.
-            assert!(body == bodies::builders(100));
-            assert!(query(path, "include_payload").starts_with("true"));
-            return (200, late_block(path));
-        } else if path.starts_with("/eth/v1/events") {
-            // It has the payload of this slot, and says nothing more, so it's asked again.
-            assert!(path.ends_with("topics=head,execution_payload_available"));
-            format!(
-                "event: execution_payload_available\ndata: {{\"slot\":\"{}\",\"block_root\":\"{}\"}}\n\n",
-                time / SLOT,
-                to_hex(&[8; 32])
-            )
-        } else {
-            let mut record = record.lock().unwrap();
-            // The first time, the node doesn't know the payload's block yet.
-            let is_new = !record.iter().any(|sent| sent.body == body);
-            let is_early = path == "/eth/v1/beacon/execution_payload_envelopes" && is_new;
-            let status = if is_early { 500 } else { 200 };
-            record.push(Sent {
-                path: path.to_string(),
-                head: head.to_string(),
-                body: body.to_vec(),
-                status,
-                time,
-            });
-            return (status, Vec::new());
-        };
-        (200, text.into_bytes())
-    }));
+            } else if path.ends_with("/head/validators") {
+                format!(
+                    r#"{{"data":[{{"index":"9","status":"active_ongoing","validator":{{"pubkey":"{pubkey}"}}}}]}}"#
+                )
+            } else if path.starts_with("/eth/v1/validator/duties/attester/") {
+                let more = r#""committee_index":"0","committee_length":"1000","committees_at_slot":"1","validator_committee_index":"3","#;
+                duties(path, &pubkey, more)
+            } else if path.starts_with("/eth/v1/validator/duties/proposer/")
+                || path.starts_with("/eth/v2/validator/duties/proposer/")
+            {
+                duties(path, &pubkey, "")
+            } else if path.starts_with("/eth/v1/validator/duties/ptc/") {
+                if time / SLOT < FIRST {
+                    return (500, b"asked too early".to_vec());
+                }
+                duties(path, &pubkey, "")
+            } else if path.starts_with("/eth/v1/validator/duties/sync/") {
+                r#"{"execution_optimistic":false,"data":[]}"#.to_string()
+            } else if path.starts_with("/eth/v1/validator/attestation_data") {
+                vote(query(path, "slot").parse().unwrap())
+            } else if path.starts_with("/eth/v1/validator/payload_attestation_data") {
+                let (status, text) = seen(query(path, "slot").parse().unwrap());
+                return (status, text.into_bytes());
+            } else if path.starts_with("/eth/v3/validator/blocks/") {
+                return (200, new_block(path));
+            } else if path.starts_with("/eth/v4/validator/blocks/") {
+                assert!(head.starts_with("POST") && head.contains("Eth-Consensus-Version: gloas"));
+                // Builders may bid, and count as much as the node's own payload.
+                assert!(body == bodies::builders(100));
+                assert!(query(path, "include_payload").starts_with("true"));
+                return (200, late_block(path));
+            } else if path.starts_with("/eth/v1/events") {
+                // It has the payload of this slot, and says nothing more, so it's asked again.
+                assert!(path.ends_with("topics=head,execution_payload_available"));
+                format!(
+                    "event: execution_payload_available\ndata: {{\"slot\":\"{}\",\"block_root\":\"{}\"}}\n\n",
+                    time / SLOT,
+                    to_hex(&[8; 32])
+                )
+            } else {
+                let mut record = record.lock().unwrap();
+                // The first time, the node doesn't know the payload's block yet.
+                let is_new = !record.iter().any(|sent| sent.body == body);
+                let is_early = path == "/eth/v1/beacon/execution_payload_envelopes" && is_new;
+                let status = if is_early { 500 } else { 200 };
+                record.push(Sent {
+                    path: path.to_string(),
+                    head: head.to_string(),
+                    body: body.to_vec(),
+                    status,
+                    time,
+                });
+                return (status, Vec::new());
+            };
+            (200, text.into_bytes())
+        }),
+        block_heads,
+    );
 
     let data = format!("{base}/data");
     std::thread::spawn(move || {
@@ -294,8 +321,10 @@ fn a_validator_goes_into_gloas() {
     assert!(votes.len() >= 2 && votes[0] == FORK, "{votes:?}");
     assert!(votes.windows(2).all(|two| two[0] < two[1]), "{votes:?}");
 
-    // Blocks go alone, and only if they are right.
+    // Blocks go alone, and only if they are right. One with a builder's bid names the builder
+    // that the node asked, which publishes the payload.
     let mut roots = Vec::new();
+    let mut bids = 0;
     for one in to("/eth/v2/beacon/blocks") {
         if one.head.contains("Eth-Consensus-Version: fulu") {
             continue;
@@ -304,9 +333,17 @@ fn a_validator_goes_into_gloas() {
         let slot = signed.message.slot;
         assert!(slot >= FIRST && !(1..4).contains(&(slot % SLOTS_PER_EPOCH)));
         assert_eq!(slot, one.time / SLOT);
-        roots.push(signed.message.root(&s));
+        let named = one
+            .head
+            .contains(&format!("Eth-Builder-Url: {BUILDER}\r\n"));
+        assert_eq!(named, slot % SLOTS_PER_EPOCH == 7, "{}", one.head);
+        if named {
+            bids += 1;
+        } else {
+            roots.push(signed.message.root(&s));
+        }
     }
-    assert!(roots.len() >= 6, "{} blocks", roots.len());
+    assert!(roots.len() >= 6 && bids >= 1, "{} blocks", roots.len());
     // Each of their payloads follows with its blobs, again and again until the node takes it.
     let place = |bytes: &[u8], i: usize| {
         u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap()) as usize

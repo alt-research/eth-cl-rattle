@@ -19,7 +19,7 @@ use keystore::{
     ptc_duties, sync_duties,
 };
 use produce::{column_sidecars, is_bundle_proved, late_column_sidecars, unblind};
-use transition::constants::SYNC_COMMITTEE_SUBNET_COUNT;
+use transition::constants::{SELF_BUILD, SYNC_COMMITTEE_SUBNET_COUNT};
 use transition::math::remainder;
 use transition::{Invalid, Outcome, Step};
 use types::builder::{
@@ -29,7 +29,8 @@ use types::builder::{
 use types::network::{DataColumnSidecar, SignedProposerPreferences, SyncCommitteeContribution};
 use types::{
     Address, Attestation, AttestationData, Checkpoint, ExecutionPayloadEnvelope, Fork,
-    PayloadAttestation, PayloadAttestationData, Pubkey, Root, Signature, Spec, Ssz, encode,
+    PayloadAttestation, PayloadAttestationData, Pubkey, Root, Signature, SignedBeaconBlock, Spec,
+    Ssz, encode,
 };
 
 fn failed(reason: &str) -> Refusal {
@@ -645,6 +646,40 @@ impl Validating for Api<'_, '_> {
             blobs: revealed.blobs,
         };
         self.take_block(contents, level)
+    }
+
+    /// Only a block with a builder's bid goes to a builder, and only to one that this node
+    /// may reach.
+    fn hand_to_builder(&mut self, signed: &SignedBeaconBlock, url: Option<&str>) {
+        let block = &signed.message;
+        let s = self.node.spec_at(block.slot);
+        let bid = &block.body.signed_execution_payload_bid.message;
+        if !s.has(Fork::Gloas) || bid.builder_index == SELF_BUILD {
+            return;
+        }
+        let root = block.root(&s);
+        let url = match url {
+            Some(text) => match BuilderUrl::parse(text) {
+                Ok(url) => url,
+                Err(reason) => {
+                    log(&format!(
+                        "The block of slot {} doesn't go to the builder that the validator \
+                         client names: {reason}",
+                        block.slot
+                    ));
+                    return;
+                }
+            },
+            None => match &self.desk.won {
+                Some((won, url)) if *won == root => url.clone(),
+                _ => return,
+            },
+        };
+        let Some(direct) = &mut self.desk.direct else {
+            return;
+        };
+        let what = format!("The block of slot {} went to {}", block.slot, url.text);
+        direct.tell(&url, url.submit_block(&s, signed), what);
     }
 
     /// Hands each entry to the builder at its address, if it is the proposer's for a slot that

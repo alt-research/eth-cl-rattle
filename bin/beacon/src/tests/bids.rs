@@ -4,7 +4,7 @@
 // own payload goes into the block.
 
 use super::direct::{self, Made, Way, listen};
-use super::gloas::{Building, Chain, FIRST, SLOT_MS, alone, genesis, key, serve};
+use super::gloas::{Building, Chain, FIRST, SLOT_MS, genesis, key, serve};
 use crate::clock::{milliseconds, pause};
 use crate::connection::Reach;
 use crate::desk::Desk;
@@ -12,7 +12,7 @@ use crate::direct::Direct;
 use crate::network::Order;
 use crate::node::{Origin, Settings, open};
 use crate::queue::Queue;
-use beacon_api::{Level, NewBlock, Refusal, Validating, Wishes, to_json};
+use beacon_api::{NewBlock, Refusal, Validating, Wishes, to_json};
 use builder::{BID_MS, gas_limit_towards};
 use follow::Genesis;
 use gossip::{Seen, Topic};
@@ -373,6 +373,15 @@ fn bid_of(block: &BeaconBlock) -> &ExecutionPayloadBid {
     &block.body.signed_execution_payload_bid.message
 }
 
+/// Waits until a builder has got so many blocks, besides its request for a bid.
+fn wait_for_blocks(made: &Arc<Mutex<Made>>, count: usize) {
+    let began = milliseconds();
+    while made.lock().unwrap().asked.len() < count + 1 {
+        assert!(milliseconds() - began < 5_000, "the builder got no block");
+        pause(5);
+    }
+}
+
 /// The proposer of a slot, which is told who gets the fees.
 fn proposer(chain: &mut Chain, slot: u64) -> (u64, Pubkey) {
     let duties = chain.api(|api| api.block_duties(1, 1)).unwrap();
@@ -458,17 +467,28 @@ fn builders_are_asked_for_bids() {
         assert!(auth.contains(r#""data":"0x3132372e302e302e31""#), "{auth}");
     }
 
-    // The block is as the chain wants it.
+    // The block is as the chain wants it. Once it is published, the builder gets it too.
     let root = block.root(&s);
     let signature = chain.sign(index, &block, DOMAIN_BEACON_PROPOSER, slot);
     let signed = SignedBeaconBlock {
         message: block,
         signature,
     };
-    let strict = Level::ConsensusAndEquivocation;
+    let address = http::Address::parse("http://127.0.0.1", 5052).unwrap();
+    let path = "/eth/v2/beacon/blocks?broadcast_validation=consensus_and_equivocation";
+    let fields = [
+        ("Content-Type", "application/octet-stream"),
+        ("Accept", "application/json"),
+        ("Eth-Consensus-Version", "gloas"),
+        ("Eth-Builder-Url", url.as_str()),
+    ];
+    let ssz = encode(&s, &signed);
+    let answer = chain.ask(&http::post_to(&address, path, &fields, &ssz));
     assert_eq!(
-        chain.api(|api| api.take_block(alone(&signed), strict)),
-        Ok(true)
+        answer.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&answer.body)
     );
     let published = chain.published.take();
     assert!(matches!(
@@ -480,12 +500,36 @@ fn builders_are_asked_for_bids() {
     ));
     chain.add_own();
     assert_eq!(chain.node.head, root);
-    let won = chain
-        .desk
-        .won
-        .as_ref()
-        .map(|(root, url)| (*root, url.text.clone()));
-    assert_eq!(won, Some((root, url)));
+    let won = chain.desk.won.as_ref();
+    let won = won.map(|(root, url)| (*root, url.text.clone()));
+    assert_eq!(won, Some((root, url.clone())));
+    let honest = &builders.honest.made;
+    wait_for_blocks(honest, 1);
+    {
+        let asked = &honest.lock().unwrap().asked;
+        let (line, head, body) = &asked[1];
+        assert_eq!(line, "POST /eth/v1/builder/beacon_blocks HTTP/1.1");
+        let lower = head.to_lowercase();
+        assert!(
+            lower.contains("content-type: application/octet-stream"),
+            "{head}"
+        );
+        assert!(lower.contains("version: gloas") && *body == ssz);
+    }
+    // A block that doesn't name the builder goes to the one that the node asked. One that
+    // names a bad address, and one with the node's own payload, go nowhere.
+    chain.api(|api| api.hand_to_builder(&signed, Some("ftp://127.0.0.1")));
+    let mut own = signed.clone();
+    own.message
+        .body
+        .signed_execution_payload_bid
+        .message
+        .builder_index = SELF_BUILD;
+    chain.api(|api| api.hand_to_builder(&own, Some(url.as_str())));
+    chain.api(|api| api.hand_to_builder(&signed, None));
+    wait_for_blocks(honest, 2);
+    pause(300);
+    assert_eq!(honest.lock().unwrap().asked.len(), 3);
 
     // Without the honest builder, the next block has the node's own payload, though the
     // others pay more than it is worth.

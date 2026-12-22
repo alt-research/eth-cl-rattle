@@ -461,3 +461,42 @@ fn builders_get_preferences() {
         501
     );
 }
+
+/// A block of Gloas that is published goes to the builder that the validator client names,
+/// or that the node asked.
+#[test]
+fn blocks_go_to_builders() {
+    let mut node = small(Fork::Gloas);
+    let s = node.spec.clone();
+    let path = "/eth/v2/beacon/blocks";
+    let ssz = contents_as_ssz(&s, &signed_contents(&s));
+    let slot = signed_block(&s).message.slot;
+    let form = format!("Content-Type: {SSZ}\r\nEth-Consensus-Version: gloas\r\n");
+    let url = "Eth-Builder-Url: https://builder.example.com\r\n";
+    assert_eq!(
+        post_as(&mut node, path, &format!("{form}{url}"), &ssz),
+        empty(200)
+    );
+    assert_eq!(post_as(&mut node, path, &form, &ssz), empty(200));
+    let named = Some("https://builder.example.com".to_string());
+    assert_eq!(node.serving.to_builders, [(slot, named), (slot, None)]);
+    // Not if the node had it already, and not with two addresses.
+    node.serving.is_useless = true;
+    assert_eq!(
+        post_as(&mut node, path, &format!("{form}{url}"), &ssz),
+        empty(202)
+    );
+    let (status, body) = post_as(&mut node, path, &format!("{form}{url}{url}"), &ssz);
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(node.serving.to_builders.len(), 2);
+    // Before Gloas, builders get blocks otherwise.
+    let mut old = small(Fork::Fulu);
+    let s = old.spec.clone();
+    let ssz = contents_as_ssz(&s, &signed_contents(&s));
+    let form = format!("Content-Type: {SSZ}\r\nEth-Consensus-Version: fulu\r\n");
+    assert_eq!(
+        post_as(&mut old, path, &format!("{form}{url}"), &ssz),
+        empty(200)
+    );
+    assert!(old.serving.to_builders.is_empty());
+}
