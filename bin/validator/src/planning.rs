@@ -185,7 +185,8 @@ impl Planner<'_> {
             let message = ValidatorRegistration {
                 fee_recipient: board.fee_recipient,
                 gas_limit: builders.gas_limit,
-                timestamp: now() / 1000,
+                // Relays refuse a registration from before the genesis.
+                timestamp: (now() / 1000).max(board.clock.genesis / 1000),
                 pubkey,
             };
             let root = board.chain.registration(&message);
