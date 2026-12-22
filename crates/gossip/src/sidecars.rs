@@ -13,6 +13,14 @@ use types::network::{
 };
 use types::{Fork, Pubkey, Root, Ssz};
 
+fn slot_of(sidecar: &DataColumnSidecar) -> u64 {
+    if sidecar.beacon_block_root == [0; 32] {
+        sidecar.signed_block_header.message.slot
+    } else {
+        sidecar.slot
+    }
+}
+
 impl<'a> Gate<'a> {
     /// `blob_sidecar_{subnet}`, in Deneb and Electra
     pub fn blob(&mut self, sidecar: &BlobSidecar, subnet: u64, setup: &Setup) -> Verdict {
@@ -54,45 +62,37 @@ impl<'a> Gate<'a> {
 
     /// `data_column_sidecar_{subnet}`, in Fulu and after
     pub fn column(&mut self, sidecar: &DataColumnSidecar, subnet: u64, setup: &Setup) -> Verdict {
+        let commitments = self.column_before_proof(sidecar, subnet)?;
+        self.column_after_proof(sidecar, is_column_proved(setup, sidecar, &commitments))
+    }
+
+    /// The first part of `column`: all but the proof of the cells, which takes the longest and
+    /// less for many columns at once. Gives the commitments that they have to fit. The second
+    /// part has to follow.
+    pub fn column_before_proof(
+        &mut self,
+        sidecar: &DataColumnSidecar,
+        subnet: u64,
+    ) -> Verdict<Vec<Pubkey>> {
         or_reject(
             self.is_column_subnet(sidecar.index, subnet),
             "a column is on the wrong subnet",
         )?;
-        // Columns from Gloas on name their block instead of having its header.
-        let slot = if sidecar.beacon_block_root == [0; 32] {
-            sidecar.signed_block_header.message.slot
-        } else {
-            sidecar.slot
-        };
+        self.is_new_column(sidecar)?;
+        let slot = slot_of(sidecar);
         let s = self
             .store
             .s
             .at(self.store.s.fork_at(self.store.epoch_of(slot)));
         if s.has(Fork::Gloas) {
-            let key = (sidecar.slot, sidecar.beacon_block_root, sidecar.index);
-            or_known(
-                !self.seen.block_columns.contains(&key),
-                "a column is known already",
-            )?;
             or_ignore(!self.is_future(slot), "a column is from the future")?;
             let commitments = self.commitments_of(&sidecar.beacon_block_root, slot)?;
             or_reject(
                 is_column_whole(&s, sidecar, &commitments),
                 "a column isn't whole",
             )?;
-            or_reject(
-                is_column_proved(setup, sidecar, &commitments),
-                "a column isn't what its commitments say",
-            )?;
-            self.seen.block_columns.insert(key, ());
-            return Ok(());
+            return Ok(commitments);
         }
-        let proposer = sidecar.signed_block_header.message.proposer_index;
-        let key = (slot, proposer, sidecar.index);
-        or_known(
-            !self.seen.columns.contains(&key),
-            "a column is known already",
-        )?;
         or_reject(
             is_column_whole(&s, sidecar, &sidecar.kzg_commitments),
             "a column isn't whole",
@@ -102,12 +102,43 @@ impl<'a> Gate<'a> {
             "a column's commitments aren't in its block",
         )?;
         self.check_header(&sidecar.signed_block_header)?;
-        or_reject(
-            is_column_proved(setup, sidecar, &sidecar.kzg_commitments),
-            "a column isn't what its commitments say",
-        )?;
-        self.seen.columns.insert(key, ());
+        Ok(sidecar.kzg_commitments.to_vec())
+    }
+
+    /// The second part of `column`, with whether the cells were proved. Another message with
+    /// the same column can have come between the two.
+    pub fn column_after_proof(&mut self, sidecar: &DataColumnSidecar, is_proved: bool) -> Verdict {
+        or_reject(is_proved, "a column isn't what its commitments say")?;
+        self.is_new_column(sidecar)?;
+        let slot = slot_of(sidecar);
+        if self.names_block(slot) {
+            let key = (slot, sidecar.beacon_block_root, sidecar.index);
+            self.seen.block_columns.insert(key, ());
+        } else {
+            let proposer = sidecar.signed_block_header.message.proposer_index;
+            self.seen
+                .columns
+                .insert((slot, proposer, sidecar.index), ());
+        }
         Ok(())
+    }
+
+    /// Whether the columns of a slot name their block, as from Gloas on, instead of having its
+    /// header.
+    fn names_block(&self, slot: u64) -> bool {
+        self.store.s.fork_at(self.store.epoch_of(slot)) >= Fork::Gloas
+    }
+
+    fn is_new_column(&self, sidecar: &DataColumnSidecar) -> Verdict {
+        let slot = slot_of(sidecar);
+        let is_new = if self.names_block(slot) {
+            let key = (slot, sidecar.beacon_block_root, sidecar.index);
+            !self.seen.block_columns.contains(&key)
+        } else {
+            let proposer = sidecar.signed_block_header.message.proposer_index;
+            !self.seen.columns.contains(&(slot, proposer, sidecar.index))
+        };
+        or_known(is_new, "a column is known already")
     }
 
     /// The blobs that the bid in a known block of a slot promises.

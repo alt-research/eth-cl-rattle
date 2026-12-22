@@ -131,6 +131,42 @@ pub fn are_columns_proved(
     setup.verify_cell_kzg_proof_batch(&commitments, &indices, &cells, &proofs) == Ok(true)
 }
 
+/// How many columns are checked together once one of all is wrong.
+const GROUP: usize = 8;
+
+/// Which of these columns of one block are what its commitments stand for. If all are, as
+/// usual, that takes one check. If not, each group with a wrong one is looked through.
+pub fn which_columns_are_proved(
+    setup: &Setup,
+    sidecars: &[DataColumnSidecar],
+    commitments: &[Pubkey],
+) -> Vec<bool> {
+    let mut out = Vec::with_capacity(sidecars.len());
+    // Otherwise, the cells of one could be checked as if they were another's.
+    let mut are_whole = true;
+    for sidecar in sidecars {
+        if sidecar.column.len() != commitments.len()
+            || sidecar.kzg_proofs.len() != commitments.len()
+        {
+            are_whole = false;
+        }
+    }
+    if are_whole && sidecars.len() > 1 && are_columns_proved(setup, sidecars, commitments) {
+        out.resize(sidecars.len(), true);
+        return out;
+    }
+    for group in sidecars.chunks(GROUP) {
+        let are_proved = are_whole
+            && group.len() > 1
+            && group.len() < sidecars.len()
+            && are_columns_proved(setup, group, commitments);
+        for sidecar in group {
+            out.push(are_proved || is_column_proved(setup, sidecar, commitments));
+        }
+    }
+    out
+}
+
 fn are_cells_proved(
     setup: &Setup,
     column: u64,

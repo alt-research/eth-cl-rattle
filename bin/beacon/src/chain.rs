@@ -12,6 +12,7 @@ use crate::desk::{Desk, Own, OwnPayload};
 use crate::files::parse_block;
 use crate::join::{keep_beginning, save_groups};
 use crate::network::{Event, Order};
+use crate::news::News;
 use crate::node::{NO_ROOT, Node, log};
 use crate::queue::Queue;
 use crate::serve::Library;
@@ -20,14 +21,14 @@ use beacon_api::{Identity, Peer};
 use follow::{Block, Place};
 use fork_choice::Verdict as PayloadVerdict;
 use gossip::{Gate, Refusal, Seen, Topic};
-use gossipsub::Verdict;
+use gossipsub::{MessageId, Verdict};
 use json::{Json, to_hex};
 use kzg::Setup;
 use peers::{Blame, Fault, Flaw, Pool, Ready, ReadyPayload};
 use reqresp::{Answer, StatusV2};
 use sidecars::{
     Custody, are_columns_proved, is_blob_included, is_blob_proved, is_column_included,
-    is_column_proved, is_column_whole,
+    is_column_whole, which_columns_are_proved,
 };
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::{
@@ -43,8 +44,13 @@ use types::{
 /// How long to wait for news, in milliseconds.
 const REST: u64 = 5;
 
-/// How long news are taken in before others get their answers, in milliseconds.
-const TURN: u64 = 50;
+/// How long news are taken in before others get their answers, in milliseconds. A block or a
+/// payload that comes meanwhile waits for so long.
+const TURN: u64 = 20;
+
+/// How many columns are proved together at most. More would hardly take less time for each,
+/// and all else waits meanwhile.
+const MOST_AT_ONCE: usize = 32;
 
 /// How many blocks are added before the head is looked for and saved, while others are far
 /// ahead.
@@ -79,6 +85,24 @@ struct Unproved {
     sidecars: Vec<DataColumnSidecar>,
 }
 
+/// Columns of one block that came by gossip. They are proved together, too.
+struct Gossiped {
+    root: Root,
+    commitments: Vec<Pubkey>,
+    messages: Vec<GossipedColumn>,
+    /// The columns of the messages, in the same order.
+    sidecars: Vec<DataColumnSidecar>,
+}
+
+struct GossipedColumn {
+    id: MessageId,
+    /// Why it isn't passed on, even if it's of use here.
+    refusal: Option<Refusal>,
+    /// Whether its block is one of Gloas or later, so that the payload needs it.
+    is_for_payload: bool,
+    data: Vec<u8>,
+}
+
 /// What this node shows to its user and to other programs.
 pub struct Front {
     pub server: Server,
@@ -104,8 +128,8 @@ pub struct Chain<'a> {
     /// The slot from which on it has all blocks and their columns.
     earliest: u64,
     events: Queue<Event>,
-    /// News that came out of the queue and still have to be looked at, the newest first.
-    news: Vec<Event>,
+    /// News that came out of the queue and still have to be looked at.
+    news: News,
     orders: Queue<Order>,
     unproved: Vec<Unproved>,
     /// Columns that came before their blocks, and who sent them.
@@ -179,7 +203,7 @@ impl<'a> Chain<'a> {
             columns,
             earliest,
             events,
-            news: Vec::new(),
+            news: News::new(),
             orders,
             unproved: Vec::new(),
             strange: Vec::new(),
@@ -384,22 +408,27 @@ impl<'a> Chain<'a> {
 
     /// Takes in news, for a while at most.
     fn hear(&mut self) -> Result<(), String> {
+        let is_alone = self.events.is_alone();
+        self.news.add(self.events.take());
         if self.news.is_empty() {
-            let is_alone = self.events.is_alone();
-            self.news = self.events.take();
-            self.news.reverse();
-            if self.news.is_empty() {
-                if is_alone {
-                    return Err("the network has stopped".to_string());
-                }
-                pause(REST);
+            if is_alone {
+                return Err("the network has stopped".to_string());
             }
+            pause(REST);
+            return Ok(());
         }
         let end = milliseconds().saturating_add(TURN);
-        for _ in 0..self.news.len() {
-            if let Some(event) = self.news.pop() {
-                self.take(event)?;
+        while let Some(event) = self.news.next_urgent() {
+            self.take(event)?;
+            if milliseconds() >= end {
+                break;
             }
+        }
+        let columns = self.news.next_columns(MOST_AT_ONCE);
+        self.judge_columns(columns);
+        // At least one of the others has its turn, however much else there is.
+        while let Some(event) = self.news.next_other() {
+            self.take(event)?;
             if milliseconds() >= end {
                 break;
             }
@@ -511,7 +540,8 @@ impl<'a> Chain<'a> {
         let s = self.node.settings.spec.at(fork);
         match topic {
             Topic::Block => self.judge_block(fork, from, data),
-            Topic::Column(subnet) => self.judge_column(&s, subnet, from, data),
+            // They are judged together, by `judge_columns`.
+            Topic::Column(_) => Err(Refusal::Ignore("a column came alone")),
             Topic::Payload => self.judge_payload(&s, from, data),
             Topic::PayloadVote => {
                 let message: PayloadAttestationMessage = read(&s, &data)?;
@@ -615,43 +645,127 @@ impl<'a> Chain<'a> {
         }
     }
 
-    fn judge_column(
+    /// Decides about columns that came by gossip, and proves those of one block together, which
+    /// takes much less time than one after another.
+    fn judge_columns(&mut self, events: Vec<Event>) {
+        if events.is_empty() {
+            return;
+        }
+        self.node.tick();
+        let mut blocks = Vec::new();
+        for event in events {
+            if let Event::Message {
+                id,
+                topic: Topic::Column(subnet),
+                fork,
+                from,
+                data,
+            } = event
+            {
+                self.check_column(&mut blocks, id, subnet, fork, from, data);
+            }
+        }
+        for block in blocks {
+            self.finish_columns(block);
+        }
+    }
+
+    /// Checks all of a column but its cells, and puts it to the others of its block. If that
+    /// is of no use, the verdict is clear.
+    fn check_column(
         &mut self,
-        s: &Spec,
+        blocks: &mut Vec<Gossiped>,
+        id: MessageId,
         subnet: u64,
+        fork: Fork,
         from: u64,
         data: Vec<u8>,
-    ) -> Result<(), Refusal> {
-        let sidecar: DataColumnSidecar = read(s, &data)?;
+    ) {
+        let s = self.node.settings.spec.at(fork);
+        let sidecar: DataColumnSidecar = match read(&s, &data) {
+            Ok(sidecar) => sidecar,
+            Err(refusal) => {
+                self.orders.put(Order::Verdict(id, verdict(&Err(refusal))));
+                return;
+            }
+        };
         let (slot, root) = self.block_of(&sidecar);
-        let setup = &self.setup;
-        let result = Gate::new(&mut self.node.store, &mut self.seen, milliseconds())
-            .column(&sidecar, subnet, setup);
-        if result.is_ok() {
-            let is_of_use = if s.has(Fork::Gloas) {
+        let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
+        let (refusal, commitments) = match gate.column_before_proof(&sidecar, subnet) {
+            Ok(commitments) => (None, commitments),
+            Err(refusal) => {
+                let commitments = self.commitments_of(&sidecar, &root);
+                let is_wrong = matches!(refusal, Refusal::Reject(_));
+                let is_strange = !is_wrong && commitments.is_none();
+                // Its block can wait here for its parent, and use it already.
+                let fitting = commitments.filter(|commitments| {
+                    !is_wrong
+                        && self.pool.needs_column(&root, sidecar.index)
+                        && is_column_right(&s, &sidecar, commitments)
+                });
+                let Some(commitments) = fitting else {
+                    if is_strange {
+                        self.keep_strange(slot, from, sidecar);
+                    }
+                    self.orders.put(Order::Verdict(id, verdict(&Err(refusal))));
+                    return;
+                };
+                (Some(refusal), commitments)
+            }
+        };
+        let message = GossipedColumn {
+            id,
+            refusal,
+            is_for_payload: s.has(Fork::Gloas),
+            data,
+        };
+        for block in blocks.iter_mut() {
+            if block.root == root && block.commitments == commitments {
+                block.messages.push(message);
+                block.sidecars.push(sidecar);
+                return;
+            }
+        }
+        blocks.push(Gossiped {
+            root,
+            commitments,
+            messages: vec![message],
+            sidecars: vec![sidecar],
+        });
+    }
+
+    /// Proves the columns of one block, uses those that are right, and gives the verdicts.
+    fn finish_columns(&mut self, block: Gossiped) {
+        let Gossiped {
+            root,
+            commitments,
+            messages,
+            sidecars,
+        } = block;
+        let proved = which_columns_are_proved(&self.setup, &sidecars, &commitments);
+        for ((message, sidecar), is_proved) in messages.into_iter().zip(&sidecars).zip(proved) {
+            let result = match message.refusal {
+                Some(refusal) => Err(refusal),
+                None => self.gate().column_after_proof(sidecar, is_proved),
+            };
+            let is_of_use = if !is_proved {
+                false
+            } else if message.refusal.is_some() {
+                self.pool.needs_column(&root, sidecar.index)
+            } else if result.is_err() {
+                false
+            } else if message.is_for_payload {
                 self.expect(&root);
                 self.pool.needs_column(&root, sidecar.index)
             } else {
                 self.node.store.find(&root).is_none()
             };
             if is_of_use {
-                self.pool.take_column(&root, sidecar.index, data);
+                self.pool.take_column(&root, sidecar.index, message.data);
             }
-        } else if matches!(result, Err(Refusal::Ignore(_) | Refusal::Known(_))) {
-            match self.commitments_of(&sidecar, &root) {
-                // Its block waits here for its parent, and can use it already.
-                Some(commitments) => {
-                    if self.pool.needs_column(&root, sidecar.index)
-                        && is_column_right(s, &sidecar, &commitments)
-                        && is_column_proved(&self.setup, &sidecar, &commitments)
-                    {
-                        self.pool.take_column(&root, sidecar.index, data);
-                    }
-                }
-                None => self.keep_strange(slot, from, sidecar),
-            }
+            self.orders
+                .put(Order::Verdict(message.id, verdict(&result)));
         }
-        result
     }
 
     /// The slot and the root of a column's block.
@@ -731,16 +845,22 @@ impl<'a> Chain<'a> {
         self.pool.expect_payload(*root, slot, needs);
         let s = self.node.spec_at(slot);
         let all = std::mem::take(&mut self.strange);
+        let mut sidecars = Vec::new();
         for (from, sidecar) in all {
             if sidecar.beacon_block_root != *root {
                 self.strange.push((from, sidecar));
             } else if sidecar.slot == slot
                 && self.pool.needs_column(root, sidecar.index)
                 && is_column_right(&s, &sidecar, &commitments)
-                && is_column_proved(&self.setup, &sidecar, &commitments)
             {
-                let ssz = encode(&s, &sidecar);
-                self.pool.take_column(root, sidecar.index, ssz);
+                sidecars.push(sidecar);
+            }
+        }
+        let proved = which_columns_are_proved(&self.setup, &sidecars, &commitments);
+        for (sidecar, is_proved) in sidecars.iter().zip(proved) {
+            if is_proved && self.pool.needs_column(root, sidecar.index) {
+                self.pool
+                    .take_column(root, sidecar.index, encode(&s, sidecar));
             }
         }
     }

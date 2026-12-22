@@ -187,7 +187,7 @@ fn serve(mut stream: TcpStream, building: Arc<Mutex<Building>>) {
 }
 
 /// A genesis in Fulu, whose first epoch had no blocks. Gloas begins now.
-fn genesis(s: &Spec) -> BeaconState {
+pub(super) fn genesis(s: &Spec) -> BeaconState {
     let mut state = BeaconState::zero(s);
     // The next full second is the start of the first slot of Gloas.
     state.genesis_time = milliseconds() / 1000 + 1 - FIRST * SLOT_MS / 1000;

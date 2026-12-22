@@ -14,6 +14,7 @@ mod follow;
 mod join;
 mod light;
 mod network;
+mod news;
 mod node;
 mod queue;
 mod rewards;
