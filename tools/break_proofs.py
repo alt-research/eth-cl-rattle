@@ -375,8 +375,8 @@ FAULTS = [
     ("beacon", "chain.rs", "a rotation past the end", [("made.rotate_left(start);", "made.rotate_left(now as usize);")]),
     ("beacon", "chain.rs", "a division by zero", [
         ("(now as usize).checked_rem(made.len()).unwrap_or(0)", "now as usize % made.len()")]),
-    ("beacon", "chain.rs", "a removal past the end", [
-        ("Some(place) if place < self.made.len() => {", "Some(place) if place <= self.made.len() => {")]),
+    ("beacon", "chain.rs", "a removal one past the place that was found", [
+        ("self.made.swap_remove(place);", "self.made.swap_remove(place + 1);")]),
     ("beacon", "network/discover.rs", "an underflow", [
         ("&& now.saturating_sub(self.last_lookup) >= APART", "&& now - self.last_lookup >= APART")]),
     ("beacon", "chain.rs", "a removal past the end", [
@@ -554,6 +554,8 @@ FAULTS = [
 ]
 
 HARMLESS = [
+    ("beacon", "chain.rs", "a place that was found is inside the list", [
+        ("Some(place) if place < self.made.len() => {", "Some(place) => {")]),
     ("beacon_api", "light.rs", "a length is far below 2^64, so adding 4 can't overflow", [
         ("(ssz.len() as u64).saturating_add(4)", "ssz.len() as u64 + 4")]),
     ("bls", "signatures.rs", "both lists were checked to be as long", [

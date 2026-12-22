@@ -11,6 +11,7 @@ uses it sends them. The code is written anew from the
 | The same with payload attributes | `forkchoice_updated_with`, `read_forkchoice_answer` | 1 to 4 |
 | The same with the columns that the node keeps, which version 4 can have | `forkchoice_call` | 4 |
 | `engine_getPayload` | `get_payload`, `read_built_payload` | 1 to 6 |
+| `engine_getBlobs` | `get_blobs`, `read_blobs` | 2, from Fulu on |
 | `engine_exchangeCapabilities` | `exchange_capabilities` | |
 | The token that each call needs | `token` | |
 

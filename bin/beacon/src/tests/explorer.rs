@@ -196,12 +196,14 @@ impl Rest {
 /// Adds a block on the head, with the votes of the slot before it. In the first half of an
 /// epoch, one validator stays away. So do some of the sync committee.
 pub(super) fn extend(node: &mut Node, slot: u64) -> Root {
-    let s = node.spec_at(slot);
     let head = node.store.find(&node.head).unwrap();
     let mut state = node.store.state(head).unwrap().clone();
     let mut shared = Shared::new();
-    let mut step = Step::new(&s, &mut state, &mut shared);
+    // The slots between them can bring a new fork.
+    let before = node.spec_at(node.store.entries[head].slot);
+    let mut step = Step::new(&before, &mut state, &mut shared);
     step.process_slots(slot).unwrap();
+    let s = node.spec_at(slot);
     let mut block = BeaconBlock::zero(&s);
     block.slot = slot;
     block.proposer_index = step.proposer().unwrap();
@@ -518,7 +520,8 @@ fn from_gloas_on() {
 fn blobs_come_from_their_columns() {
     for fork in [Fork::Fulu, Fork::Gloas] {
         let s = spec(fork);
-        with_genesis(fork.name(), &s, &genesis(&s, 5), |node| {
+        let name = format!("blobs-{}", fork.name());
+        with_genesis(&name, &s, &genesis(&s, 5), |node| {
             let mut signed = SignedBeaconBlock::zero(&s);
             signed.message.slot = 3;
             let commitments = Seq::new(vec![[7; 48], [8; 48]]);

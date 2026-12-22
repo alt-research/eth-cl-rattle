@@ -16,6 +16,7 @@ mod light;
 mod network;
 mod news;
 mod older;
+mod restart;
 mod secure;
 mod serve;
 mod state_diff;

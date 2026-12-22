@@ -208,8 +208,9 @@ before:
   `beacon follow`.
 - [ ] **Database.** Left to do: old states from before the first state, which take the
   genesis and all blocks since, as Lighthouse makes them with `--reconstruct-historic-states`.
-- [ ] **Sync.** Left to do: proving columns on several threads, and blobs by gossip.
-  A node that keeps all 128 groups now adds about three blocks a second.
+- [ ] **Sync.** Left to do: blobs by gossip.
+  A node that keeps all 128 groups added about three blocks a second before its columns were
+  proved on several threads. That hasn't been measured again.
 - [ ] **Networking.** Left to do: UPnP, QUIC over IPv6, keeping the nodes of rare subnets when
   there are too many, and runs of days on public networks.
 - [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
@@ -241,7 +242,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 237 faults were put into the code, one at a time, and
+control, 268 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.
