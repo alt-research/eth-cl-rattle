@@ -216,10 +216,12 @@ fn with_nodes(name: &str, count: usize, look: impl FnOnce(&mut [Node], &[Made], 
                 .to_string()
         })
         .collect();
+    // The rules of a `config.yaml`, which begin with those of Phase 0.
+    let rules = spec.at(Fork::Phase0);
     let settings: Vec<Settings> = paths
         .iter()
         .map(|path| Settings {
-            spec: &spec,
+            spec: &rules,
             folder: path,
             start: "",
             engine: None,

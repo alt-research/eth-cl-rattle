@@ -3,6 +3,7 @@
 // the Beacon API's answer waits for it.
 
 use super::explorer::{Rest, extend, genesis, spec, with_genesis};
+use super::light::with_real_keys;
 use crate::archive::{Archive, Layers, Worker};
 use crate::files::parse_block;
 use crate::node::{Node, Origin, Settings, open, open_with};
@@ -10,7 +11,7 @@ use beacon_api::Connection;
 use follow::Genesis;
 use store::{Kind, Name, Record};
 use transition::{Shared, Step};
-use types::{BeaconState, Fork, Ssz, encode};
+use types::{BeaconState, FAR_FUTURE, Fork, Ssz, encode};
 
 const LAST: u64 = 44;
 /// Slots without a block, among them the first of an epoch.
@@ -24,14 +25,29 @@ const LAYERS: Layers = Layers {
 /// Makes the chain, and gives the encoding of the state at each slot.
 fn chain(node: &mut Node, archive: &mut Archive) -> Vec<Vec<u8>> {
     let place = node.store.find(&node.head).unwrap();
+    let first = node.store.state(place).unwrap();
+    let mut states = vec![encode(&node.spec_at(0), first)];
+    grow(node, archive, 1..=LAST, &EMPTY, &mut states);
+    states
+}
+
+/// Adds a block at each slot that isn't empty, and the encoding of the state at each slot.
+fn grow(
+    node: &mut Node,
+    archive: &mut Archive,
+    slots: std::ops::RangeInclusive<u64>,
+    empty: &[u64],
+    states: &mut Vec<Vec<u8>>,
+) {
+    let place = node.store.find(&node.head).unwrap();
     let mut last: BeaconState = node.store.state(place).unwrap().clone();
-    let mut states = vec![encode(&node.spec_at(0), &last)];
-    for slot in 1..=LAST {
+    for slot in slots {
         let s = node.spec_at(slot);
-        if EMPTY.contains(&slot) {
+        if empty.contains(&slot) {
             let mut moved = last.clone();
             let mut shared = Shared::new();
-            Step::new(&s, &mut moved, &mut shared)
+            // The slots can bring a new fork.
+            Step::new(&node.spec_at(last.slot), &mut moved, &mut shared)
                 .process_slots(slot)
                 .unwrap();
             states.push(encode(&s, &moved));
@@ -43,7 +59,6 @@ fn chain(node: &mut Node, archive: &mut Archive) -> Vec<Vec<u8>> {
         }
         archive.run(node);
     }
-    states
 }
 
 /// Runs the archive's worker on a thread of its own, with a chain.
@@ -140,6 +155,103 @@ fn a_start_again_keeps_the_archive() {
     assert_eq!(diffs_on_disk(&node), 0);
     drop(node);
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// A node that starts again after an epoch whose first slot was empty, so that the final
+/// block, and the state that the node saved, are of the epoch before. The node has the rules of
+/// a `config.yaml`, which begin with those of Phase 0. `next_fork` is the epoch of Bellatrix.
+fn archive_after_an_empty_slot(next_fork: u64) {
+    let mut spec = spec(Fork::Altair);
+    spec.epochs[Fork::Bellatrix.index()] = next_fork;
+    let rules = spec.at(Fork::Phase0);
+    let (stop, last) = (280, 300);
+    let empty = [7, 64, 256];
+    let state = with_real_keys(&spec, genesis(&spec, last + 2));
+    let folder =
+        std::env::temp_dir().join(format!("archive-empty-{next_fork}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("genesis.ssz");
+    std::fs::write(&file, encode(&spec, &state)).unwrap();
+    let data = folder.join("data");
+    let settings = Settings {
+        spec: &rules,
+        folder: data.to_str().unwrap(),
+        start: "",
+        engine: None,
+        threads: 1,
+        light: false,
+        ignores_age: true,
+        trusted: None,
+    };
+    let genesis = || Genesis {
+        time: state.genesis_time,
+        validators_root: state.genesis_validators_root,
+    };
+    let window = Some(LAYERS.states);
+    let origin = Origin::File(file.to_str().unwrap());
+    let mut node = open_with(&settings, genesis(), origin, window).unwrap();
+    node.tick();
+    let (mut archive, worker) = Archive::new(&mut node, LAYERS);
+    let mut states = vec![encode(&node.spec_at(0), &state)];
+    std::thread::scope(|scope| {
+        scope.spawn(move || Worker::run(worker));
+        grow(&mut node, &mut archive, 1..=stop, &empty, &mut states);
+        drop(archive);
+    });
+    let (head, anchor) = (node.head, node.anchor);
+    assert_eq!(node.store.finalized.epoch, 33);
+    // A fork can't begin with the state of a block of the fork before.
+    let expected = if next_fork == 32 { 264 } else { 255 };
+    assert_eq!(anchor.slot, expected);
+    let diffs = diffs_on_disk(&node);
+    drop(node);
+
+    let mut node = open_with(&settings, genesis(), Origin::Folder, window).unwrap();
+    node.tick();
+    assert_eq!((node.head, node.anchor), (head, anchor));
+    assert_eq!(diffs_on_disk(&node), diffs);
+    // This one begins before the anchor, so it is offered the anchor's state, which has gone on
+    // to the epoch's first slot.
+    let files = node.database.files();
+    let (mut archive, worker) = Archive::with(&rules, files, 0, LAYERS);
+    std::thread::scope(|scope| {
+        scope.spawn(move || Worker::run(worker));
+        archive.run(&mut node);
+        grow(
+            &mut node,
+            &mut archive,
+            stop + 1..=last,
+            &empty,
+            &mut states,
+        );
+        let final_slot = node.store.finalized.epoch * 8;
+        assert!(final_slot > 264, "only up to {final_slot}");
+        wait(|| {
+            archive.run(&mut node);
+            let newest = node.database.index().archived_before(final_slot);
+            newest.is_some_and(|name| name.kind == Kind::Diff && name.slot + 8 > final_slot)
+        });
+        for slot in 0..=final_slot {
+            assert!(
+                made(&mut node, &mut archive, slot) == states[slot as usize],
+                "slot {slot}"
+            );
+        }
+        drop(archive);
+    });
+    drop(node);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_start_after_an_empty_first_slot_keeps_the_archive() {
+    archive_after_an_empty_slot(FAR_FUTURE);
+}
+
+#[test]
+fn a_start_after_a_fork_that_began_with_an_empty_slot_keeps_the_archive() {
+    archive_after_an_empty_slot(32);
 }
 
 fn wait(mut is_done: impl FnMut() -> bool) {
