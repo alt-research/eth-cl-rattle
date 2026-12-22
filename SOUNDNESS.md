@@ -106,8 +106,8 @@ recursion ends, and a few lemmas.
   execution client. `beacon` asks one only with `--execution-endpoint`, and then takes
   its word: nothing is proved or checked about the answer, except that reading it can't
   panic.
-- **The network's code is proved too, and no more than this one.** discv5-rattle and libp2p-rattle
-  never panic, as part of `beacon`. That they speak the protocols rightly, and that nobody can
+- **The network's code is proved too, and no more than this one.** discv5-rattle, libp2p-rattle,
+  quic-rattle and tls-rattle never panic, as part of `beacon`. That they speak the protocols rightly, and that nobody can
   read or change what is sent, rests on tests.
 - **A node that joins a network trusts only its start.** `beacon node` takes the first state
   from a Beacon API, whose root you can compare with another source. After that it checks

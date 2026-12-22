@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# be43f564a45bd6a2b0882fd361b4f1e1a20a83f0702801fd5b1ccd2d76591ffa
+# 17b057a0600e6fd6262153bd89d95cae53f0f317bc2323b2b33230bacaec788b
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# 551e98e0feb2419db99de6662b8fa0d44aba1cc6dad308387008f4ba3a5d1430
-# 97addcb0804856f781e13a3e13981fda580fedd98d0e6e70f85608bd46c1f900
+# 857f58fef4e69da04152b2b927ecc8ef985d3e59f5ccc0859bce38dcaaa864d6
+# da00cee448e7adad5749d13a6b3135e3572efd5213461312ded929d5fd7636c8
 # b24fd4217c04efde732d98f5a19858aed2fcf5d7a57d31105669ee03d8833157
 ```
 
@@ -1110,6 +1110,30 @@ says how to start the first two.
 
 What wasn't tried on a live network: registrations of post-quantum keys, frame transactions, and
 bids of outside builders in Heze. The official tests cover the consensus rules for registrations.
+
+### Hegota over QUIC
+
+The second network again, on December 22, 2026, with this node's connections over QUIC. Four runs
+found two faults of quic-rattle:
+
+| Run | Slots | Without a block | What was wrong |
+|---|---|---|---|
+| 1 | 1 to 135 | 21 | Our nodes agreed on AES-GCM with each other, which tls-rattle does at about 5 MB/s. They fell behind, left each other for a bad score, and went on over TCP. |
+| 2, with ChaCha20-Poly1305 first | 1 to 124 | 2 | Slots 97 and 123. A build with proofs kept the machine busy from about slot 97 on. Whether that was the cause or the fault of run 3 wasn't looked into. |
+| 3, with a thread that takes in the datagrams | 1 to 144 | 1 | A block of our own node came 6.7 seconds late. Each acknowledgement moved all bytes that still waited: with 8 MiB on one connection, that took 0.8 seconds on an Apple M1 Pro. |
+| 4, with that changed | 1 to 245 | 0 | |
+
+- **The changes:** ChaCha20-Poly1305 is the first choice on both sides, and acknowledged bytes are
+  dropped only now and then. quic-rattle has a test for each, which fails without the change.
+- **The fourth run:** all ten nodes had the same block in each slot, and all payloads were used, with
+  3,157 blobs. In epochs 25 to 29, the validators of all ten nodes were at 100 percent for source, target,
+  head and sync messages, and all of their 40 blocks are in the chain.
+- **Delays:** in the fourth run, each of our four nodes had every block within 0.65 seconds of the start
+  of its slot. In the third, the worst was 6 seconds.
+- **Transport:** at the end of the fourth run, each of our nodes had nine connections, and 34 of these 36
+  were over QUIC, with all six other clients among them. Lighthouse had dialed two of our nodes over TCP.
+- **Builds:** these were Cargo builds, which have no proofs. The fourth run had the sources that are
+  named above.
 
 ## Mainnet
 

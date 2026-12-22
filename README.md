@@ -69,16 +69,17 @@ it builds.
 - 🔄 **Following a chain** through another node's Beacon API: `beacon follow`
   checks each block, hands its payload to an execution client, finds the head, and keeps
   all that in a database.
-- 🌐 **Joining a network**, up to Gloas: `beacon node` finds other nodes with discv5, talks to
-  them over libp2p, takes part in the gossip, proves the data columns that it has to keep,
+- 🌐 **Joining a network**, up to Heze: `beacon node` finds other nodes with discv5, talks to
+  them over libp2p, by QUIC or TCP, takes part in the gossip, proves the data columns that it has to keep,
   and gives blocks, payloads and columns to others.
 - 🔎 **A Beacon API** for blocks, states, peers and events, and metrics for Prometheus:
   `beacon node` serves them, so that ethpandaops' `ethereum-package` can start it like any
   other client. The API can have TLS 1.3, and so can the validator client's key manager.
 - 📦 **No `unsafe`, axioms or foreign code**: the proofs rest on Rattle alone. The networking is
-  from [discv5-rattle](https://github.com/jiayaoqijia/discv5-rattle) and
-  [libp2p-rattle](https://github.com/jiayaoqijia/libp2p-rattle), which have the same proofs, and
-  HTTPS from [tls-rattle](https://github.com/jiayaoqijia/tls-rattle), with TLS 1.3.
+  from [discv5-rattle](https://github.com/jiayaoqijia/discv5-rattle),
+  [libp2p-rattle](https://github.com/jiayaoqijia/libp2p-rattle) and
+  [quic-rattle](https://github.com/jiayaoqijia/quic-rattle), and HTTPS from
+  [tls-rattle](https://github.com/jiayaoqijia/tls-rattle), with TLS 1.3. They have the same proofs.
 
 ## Quickstart
 
@@ -183,7 +184,7 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Blobs, data columns, custody | Checks, proofs and recovery |
 | ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
 | ✅ | Hashes of payloads | Checked here. What the transactions do is up to an execution client. |
-| ✅ | Networking: discv5 and libp2p over TCP | `beacon node`, with yamux and mplex. Not QUIC, which is optional. |
+| ✅ | Networking: discv5, and libp2p over TCP and QUIC | `beacon node`, with yamux and mplex over TCP. It dials over QUIC first when a node's record has `quic`, and over TCP after. |
 | ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads, blobs and columns by range and by root |
 | 🟡 | Sync | `beacon node` gets blocks, payloads, blobs and columns from other nodes, also those from before its first state, as far back as the specs want them kept. `beacon follow` gets blocks from one node's Beacon API, and none from before its first state. |
 | ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits, Gloas's payloads and more are checked, used and passed on |
@@ -209,8 +210,8 @@ before:
 - [ ] **Sync.** Left to do: proving columns on several threads, the columns of older blocks
   after a node keeps more of them, blobs by gossip, and older blocks for `beacon follow`.
   A node that keeps all 128 groups now adds about three blocks a second.
-- [ ] **Networking.** Left to do: QUIC, UPnP, keeping the nodes of rare subnets when there are
-  too many, and runs of days on public networks.
+- [ ] **Networking.** Left to do: UPnP, QUIC over IPv6, keeping the nodes of rare subnets when
+  there are too many, and runs of days on public networks.
 - [ ] **Serving validators.** Left to do: fetching the older columns of the groups that it
   keeps for more validators.
 - [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
@@ -429,6 +430,7 @@ flowchart TD
     beacon --> peers["peers<br/>whom to ask for what"] --> requests
     beacon --> link["link<br/>one connection"] --> requests
     link --> libp2p["libp2p-rattle"]
+    link --> quic["quic-rattle"]
     beacon --> discv5["discv5-rattle"]
     conformance["tests/conformance"] --> gossip["gossip<br/>checks of messages"]
     conformance --> light["light<br/>light clients"] --> transition
@@ -448,7 +450,7 @@ flowchart TD
 ```
 
 The arrows show the main dependencies. Outside this repository there are only Rattle's
-standard library, discv5-rattle, libp2p-rattle and tls-rattle.
+standard library, discv5-rattle, libp2p-rattle, quic-rattle and tls-rattle.
 
 | Path | Contents |
 |---|---|
