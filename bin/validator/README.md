@@ -167,6 +167,8 @@ off.
 - A server that ends a connection without `close_notify` gets its answer refused, since it may
   have been cut off.
 - TLS 1.2 and older aren't spoken: a server has to offer TLS 1.3.
+- ChaCha20-Poly1305 is offered first, then AES-128-GCM and AES-256-GCM: tls-rattle is about 75
+  times as fast with the first. A server that insists on AES-GCM gets a few MB/s.
 - The key manager serves with TLS when `--http-tls-cert` and `--http-tls-key` name a certificate
   and its key, as Teku's does with a keystore of its own. A P-256 key works with more clients
   than Ed25519: macOS's curl doesn't take Ed25519. If the files can't be read when it starts,
