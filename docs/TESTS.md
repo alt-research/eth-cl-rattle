@@ -163,6 +163,11 @@ tools/break_proofs.py ../eth-cl-rattle-broken
 
 The complete list was run on December 22, 2026 (UTC), on the sources named above, in five parts.
 
+Six more faults, in the code of HTTPS, were added later: three in `http`, `beacon` and `validator`
+where they read and seal, and three where they serve with TLS. Run alone, with the proofs of
+December 22, 2026, all six were refused. The full list, now of 221 faults, hasn't been run
+since they came.
+
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
 ## Fuzzing
@@ -958,6 +963,31 @@ node was asked for its head every 12 seconds. After the first half minute, in wh
 the heads were the same in 1,009 of 1,025 comparisons over three and a half hours. In 13, ours was
 one slot newer, and in 3 one slot older. It had up to 67 peers, used 1.9 GB of memory, and answered
 in 15 milliseconds in the median.
+
+## HTTPS
+
+TLS 1.3 comes from [tls-rattle](https://github.com/jiayaoqijia/tls-rattle) 19b553b, whose own tests are in its
+README: the traces of RFC 8448, Wycheproof, damaged messages, and talks with OpenSSL, curl and
+rustls. Rattle accepts the proofs of its 17 crates. In this repository, on December 22, 2026:
+
+- **Proofs.** `beacon`, `validator` and `produce_check` are proved with it, HTTPS and the
+  serving with TLS included: each equals its `.verdict`. The six new faults above were refused.
+- **The validator client** (`tests/secure.rs` of `bin/validator`) asks a server of tls-rattle on
+  a thread. It gets its answer with a roots file. It is refused with the wrong name
+  (`WrongName`), with another root, with a roots file that is missing or empty, and when the
+  connection ends without `close_notify` in the middle of a body. A server that asks for a client
+  certificate gets ours, and refuses the client without one. The key manager with
+  `--http-tls-cert` answers our client, refuses another name, and sends plain HTTP an alert.
+- **The beacon node** (`tests/secure.rs` of `bin/beacon`): the same refusals for `--checkpoint-sync-url`.
+  Files that can't be read stop the start, for `https://` only. The Beacon API with TLS gives the
+  same four answers as without, a state of 1,131,125 bytes among them, and an alert to plain HTTP.
+- **Other clients against our Beacon API with TLS**, from macOS: with a P-256 certificate that
+  OpenSSL made, curl (LibreSSL) and OpenSSL 4.1 `s_client` both got the state of 1,131,125 bytes.
+  With an Ed25519 certificate, OpenSSL did too, and curl refused the handshake, since LibreSSL
+  doesn't offer Ed25519.
+- **Public servers**, with macOS's roots in `/etc/ssl/cert.pem`: tls-rattle's example client got
+  `200 OK` from the checkpoint providers of attestant.io and beaconcha.in for mainnet and of
+  ethPandaOps for Hoodi, and from two other sites.
 
 ## The parts of a node
 
