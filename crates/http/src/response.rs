@@ -28,7 +28,7 @@ pub struct Response {
     stage: Stage,
     /// The line that is being read, without its end.
     line: Vec<u8>,
-    /// How long all lines were so far.
+    /// How long all lines of the head and after the last chunk were so far.
     head: usize,
     most_body: usize,
     size: Option<usize>,
@@ -165,12 +165,12 @@ impl Response {
             Some(end) => split(bytes, end.saturating_add(1)),
             None => (bytes, &[] as &[u8]),
         };
-        self.head = self.head.saturating_add(part.len());
-        // The lines between chunks are no part of the head.
+        // The lines between chunks are no part of the head, and there can be many.
         let is_head = matches!(self.stage, Stage::FirstLine | Stage::Head | Stage::Trailer);
-        if self.line.len().saturating_add(part.len()) > MOST_HEAD
-            || is_head && self.head > MOST_HEAD
-        {
+        if is_head {
+            self.head = self.head.saturating_add(part.len());
+        }
+        if self.line.len().saturating_add(part.len()) > MOST_HEAD || self.head > MOST_HEAD {
             return Err("its head is too long");
         }
         self.line.extend_from_slice(part);
