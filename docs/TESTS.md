@@ -982,7 +982,7 @@ rustls. Rattle accepts the proofs of its 17 crates. In this repository, on Decem
   Files that can't be read stop the start, for `https://` only. The Beacon API with TLS gives the
   same four answers as without, a state of 1,131,125 bytes among them, and an alert to plain HTTP.
 - **Other clients against our Beacon API with TLS**, from macOS: with a P-256 certificate that
-  OpenSSL made, curl (LibreSSL) and OpenSSL 4.1 `s_client` both got the state of 1,131,125 bytes.
+  OpenSSL made, curl 8.14.1 (LibreSSL 3.3.6) and OpenSSL 4.1.1 `s_client` both got the state of 1,131,125 bytes.
   With an Ed25519 certificate, OpenSSL did too, and curl refused the handshake, since LibreSSL
   doesn't offer Ed25519.
 - **Public servers**, with macOS's roots in `/etc/ssl/cert.pem`: tls-rattle's example client got
