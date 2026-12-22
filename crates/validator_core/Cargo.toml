@@ -17,3 +17,6 @@ slashing_protection = { path = "../slashing_protection" }
 table = { path = "../table" }
 transition = { path = "../transition" }
 types = { path = "../types" }
+
+[dev-dependencies]
+bls = { path = "../bls" }

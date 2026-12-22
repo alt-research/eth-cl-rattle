@@ -24,7 +24,7 @@ use types::network::{
 };
 use types::{
     AttestationData, BeaconBlock, BeaconBlockHeader, ExecutionPayloadEnvelope, Fork,
-    PayloadAttestationData, Root, Signature, Spec, Ssz,
+    PayloadAttestationData, Root, Signature, Spec, Ssz, VoluntaryExit,
 };
 
 /// `DOMAIN_APPLICATION_BUILDER` of the builder specs.
@@ -78,6 +78,11 @@ pub enum Message {
     Registration(ValidatorRegistration),
     /// The same for one block, from Gloas on.
     Preferences(ProposerPreferences),
+    /// A validator leaves for good, signed for a version that `exits::version` chose.
+    Exit {
+        exit: VoluntaryExit,
+        version: [u8; 4],
+    },
 }
 
 impl Message {
@@ -159,6 +164,7 @@ impl Chain {
             Message::Payload(envelope) => envelope.payload.slot_number,
             Message::PayloadVote(data) => data.slot,
             Message::Preferences(preferences) => preferences.proposal_slot,
+            Message::Exit { exit, .. } => return exit.epoch,
             // It is of no fork.
             Message::Registration(_) => return 0,
         };

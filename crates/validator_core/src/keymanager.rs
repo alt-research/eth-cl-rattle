@@ -1,10 +1,12 @@
 // The key manager API (github.com/ethereum/keymanager-APIs): what a request asks for, and how
 // the answers look. The program does what is asked, with its files and keys.
 
+use crate::exits::epoch_in_query;
 use crate::per_key::{fixed, graffiti_of, graffiti_text, number};
+use beacon_api::to_json;
 use json::{Json, to_hex};
 use slashing_protection::Pubkey;
-use types::{Address, Root};
+use types::{Address, Root, SignedVoluntaryExit, Spec};
 
 /// What is chosen for each key.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,6 +46,8 @@ pub enum Asked {
     Get(Setting, Pubkey),
     Set(Pubkey, Value),
     Forget(Setting, Pubkey),
+    /// An exit to sign and give back, not to publish, from an epoch or from the current one.
+    Exit(Pubkey, Option<u64>),
 }
 
 /// How it went with one key.
@@ -194,6 +198,13 @@ pub fn read_request(method: &str, target: &str, body: &[u8]) -> Result<Asked, Re
     let Some((key, name)) = rest.split_once('/') else {
         return Err((404, "there is no such route".to_string()));
     };
+    if name == "voluntary_exit" {
+        if method != "POST" {
+            return Err((405, "the route has no such method".to_string()));
+        }
+        let epoch = epoch_in_query(target).map_err(|reason| bad(&reason))?;
+        return Ok(Asked::Exit(pubkey(key)?, epoch));
+    }
     let setting = match name {
         "feerecipient" => Setting::FeeRecipient,
         "gas_limit" => Setting::GasLimit,
@@ -325,6 +336,14 @@ pub fn setting(pubkey: &Pubkey, value: &Value) -> Vec<u8> {
             object(vec![key, ("graffiti", text(&graffiti_text(graffiti)))])
         }
     })
+}
+
+/// The answer with a signed exit, as the Beacon API writes one.
+pub fn signed_exit(s: &Spec, signed: &SignedVoluntaryExit) -> Vec<u8> {
+    let mut out = b"{\"data\":".to_vec();
+    out.extend_from_slice(&to_json(s, signed));
+    out.push(b'}');
+    out
 }
 
 /// What a file of EIP-3076 says about some keys only, and which of them it knows.
