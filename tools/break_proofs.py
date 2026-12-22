@@ -248,6 +248,12 @@ FAULTS = [
     ("store", "era.rs", "a loop without an end", [
         ("        rest = after;\n        if (place == 0)", "        if (place == 0)")]),
     ("store", "recovery.rs", "a loop without an end", [("            self.candidates.pop();\n", "")]),
+    ("store", "columns.rs", "a shift by too much", [
+        ("1u128.wrapping_shl(column as u32)", "1u128 << (column as u32 + 1)")]),
+    ("store", "columns.rs", "a slice past the end", [
+        ("content.get(..size).unwrap_or(content)", "&content[..size]")]),
+    ("store", "columns.rs", "an underflow", [
+        ("part.offset.saturating_sub(HEAD as u64)", "(part.offset - HEAD as u64)")]),
     ("store", "names.rs", "an overflow", [
         ("number.checked_mul(10)?.checked_add(digit as u64)?", "number * 10 + digit as u64")]),
     ("store", "names.rs", "an index past the end", [("*text.get(place)?", "text[place]")]),
