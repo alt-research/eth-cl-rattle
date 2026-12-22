@@ -354,6 +354,23 @@ FAULTS = [
         ("part.penalties.get(index).copied().unwrap_or(0)", "part.penalties[index]")]),
     ("beacon", "commands.rs", "an index past the end", [
         ("paths.get(index.saturating_add(1))", "Some(&paths[index.saturating_add(1)])")]),
+    ("fork_choice", "tree.rs", "an index past the end", [
+        ("        while validator < balances.len() {\n            let balance = balances[validator];",
+         "        while validator <= balances.len() {\n            let balance = balances[validator];")]),
+    ("fork_choice", "tree.rs", "an overflow", [
+        ("rest.saturating_add(empty).saturating_add(full)", "rest + empty + full")]),
+    ("beacon_api", "state_parts.rs", "a division by zero", [
+        ("slot.checked_div(s.slots_per_epoch).unwrap_or(0)", "slot / s.slots_per_epoch")]),
+    ("beacon_api", "state_parts.rs", "a division by zero", [
+        ("epoch.checked_rem(length).unwrap_or(0)", "epoch % length")]),
+    ("pools", "payloads.rs", "an overflow", [
+        ("key.0.saturating_add(SLOTS_KEPT)", "key.0 + SLOTS_KEPT")]),
+    ("transition", "income.rs", "an underflow", [
+        ("self.balance(proposer)?.saturating_sub(before)", "self.balance(proposer)? - before")]),
+    ("validator_core", "checks.rs", "a slice past the end", [
+        ("bytes.get(block..after).ok_or(CUT)?", "&bytes[block..after]")]),
+    ("beacon", "rewards.rs", "an overflow", [
+        ("epoch\n            .checked_add(2)", "Some(epoch + 2)")]),
 ]
 
 HARMLESS = [
@@ -366,6 +383,8 @@ HARMLESS = [
     ("produce", "errand.rs", "it was checked to be later", [("from.saturating_sub(now)", "from - now")]),
     ("pools", "contents.rs", "it was checked to be above zero", [
         ("let root = step.block_root_at(slot - 1)?;", "let root = step.block_root_at(slot - 1)?;\n            let _ = 7 / slot;")]),
+    ("pools", "payloads.rs", "no number is above the largest", [
+        ("usize::MAX.saturating_sub(*count)", "usize::MAX - *count")]),
 ]
 
 

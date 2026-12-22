@@ -145,27 +145,24 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 175 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 183 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
-each, and to name the place. Five more changes look alike but do no harm, since another check
+each, and to name the place. Six more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults in the earlier run | 163 | 163 | 0 |
-| Harmless changes in that run | 5 | 0 | 5 |
-| Additional faults in the Gloas run | 12 | 12 | 0 |
-
-The Gloas run checked just the 12 additions. Six cover the network and execution
-client. The other six cover vote totals, the payload committee, the Beacon API,
-rewards and the look ahead in `beacon blocks`. The command below checks all 180
-changes together.
+| Faults | 183 | 183 | 0 |
+| Harmless | 6 | 0 | 6 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# Expected for the complete list: 175 refused, 5 accepted, 0 not as expected
+# 189 changes: 183 refused, 6 accepted, 0 not as expected
 ```
+
+The complete list was run on December 22, 2026 (UTC), on the sources named above, in four parts
+at the same time.
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
