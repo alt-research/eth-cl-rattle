@@ -437,6 +437,15 @@ FAULTS = [
     ("validator", "planning.rs", "an overflow", [
         ("for epoch in [epoch, epoch.saturating_add(1)] {\n            let path = bodies::late_block_duties(epoch);",
          "for epoch in [epoch, epoch + 1] {\n            let path = bodies::late_block_duties(epoch);")]),
+    # HTTPS
+    ("http", "request.rs", "a slice past the end", [
+        ("Some(at) => host.get(..at).unwrap_or(host),", "Some(at) => &host[..at + 2],")]),
+    ("beacon", "secure.rs", "a slice past the end", [
+        ("self.session.receive(buffer.get(..count).unwrap_or(&[]))", "self.session.receive(&buffer[..count + 1])")]),
+    ("validator", "secure.rs", "a slice past the end", [
+        ("let count = buffer.len().min(secure.plain.len());", "let count = secure.plain.len();"),
+        ("if let Some(place) = buffer.get_mut(..count) {\n                    place.copy_from_slice(&taken);\n                }",
+         "buffer[..count].copy_from_slice(&taken);")]),
 ]
 
 HARMLESS = [
