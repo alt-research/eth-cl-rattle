@@ -1165,6 +1165,10 @@ median and as the time that nine of ten blocks had, in networks of
 - **CPU** over the seven minutes of B, in percent of one core: our nodes 17 to 19, the others 32 and 33, without
   Teku, which had no peers.
 - **Runs differ:** the blocks themselves came later in B than in C, so compare within a run.
+- **Validators in C:** in epochs 1 and 2, the votes and sync messages of all nine nodes' validators
+  counted in full, with the validator clients of ethlambda, Lighthouse, Teku and Lodestar and our own.
+  No block was missing in slots 1 to 131, all nine nodes and execution clients had the same head,
+  and epoch 2 was final.
 - **Teku lost all its peers** by slot 15 of B. In the first epoch, a vote's target is the genesis
   block. If such a vote comes before its block, Teku asks a peer for both, and takes the genesis block
   for a wrong one since nobody has signed it. One such answer is enough for a goodbye. Its log
