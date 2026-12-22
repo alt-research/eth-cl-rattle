@@ -325,6 +325,44 @@ a key, `DELETE /eth/v1/keystores` on Lighthouse's key manager gives its slashing
 and started again, it gets another port, and `validator` has to be started again with it. The
 token of Lighthouse's key manager is in `/validator-keys/keys/api-token.txt` of its container.
 
+### Distributed validators
+
+[`devnet/distributed.yaml`](../devnet/distributed.yaml) has seven nodes with 32 validators each, the
+mainnet preset, Fulu from the start and Gloas at epoch 10. The execution clients are geth, as in the
+other networks of validators here; eth-rattle wasn't tried in this one. The last three nodes give
+their keys to Charon clusters of four operators each, which
+[`devnet/charon.sh`](../devnet/charon.sh) starts beside the network with Charon's own image,
+v2.0.0-rc7, since ethereum-package can't start Charon. Each operator has a Charon node and a
+validator client:
+
+| Cluster | Keys of | Charon on the nodes of | Validator clients |
+|---|---|---|---|
+| c1 | node 5 | ours, ours, ours, ours | ours, four times |
+| c2 | node 6 | Lighthouse, Teku, Lodestar, Lighthouse | ours, Lighthouse, Teku, Lodestar |
+| c3 | node 7 | ours, ours, Teku, Lodestar | ours, ethlambda, Lighthouse, Teku |
+
+Build the image `eth-cl-rattle:dvt` as [below](#as-a-participant-of-ethereum-package), and then:
+
+```sh
+kurtosis run --enclave dvt github.com/ethpandaops/ethereum-package@676b35b7ba2948121387b3793fb0464d76c5b5c1 \
+    --args-file devnet/distributed.yaml
+# at once, before the genesis: stops the validator clients of nodes 5 to 7, splits their keys
+# into four shares each with `charon create cluster`, and starts the clusters and a relay
+devnet/charon.sh up dvt dvt-files
+devnet/charon.sh stop dvt c2 3      # an operator of a cluster stops, and later
+devnet/charon.sh start dvt c2 3
+devnet/charon.sh down dvt           # the clusters go
+kurtosis enclave rm -f dvt
+```
+
+`tools/check_validators.py rates` and `watch` work as above, with the names `lighthouse teku lodestar
+ours c1 c2 c3`. Charon's counters of the duties are on port 3620 of each of its containers, at
+`/metrics`. Doppelganger protection has to be off in all validator clients of a cluster, and the
+nodes need the mainnet preset, which is all that Charon knows. The other images are named at the top
+of the script; ethlambda's `unstable` was of commit b2628dc in the run of
+[TESTS.md](TESTS.md#distributed-validators). Save the logs of the validator clients before you
+replace one: `docker rm` takes them with it.
+
 ## Finding a mistake
 
 If `beacon` refuses a block that the network has, or takes one that the node calls invalid,

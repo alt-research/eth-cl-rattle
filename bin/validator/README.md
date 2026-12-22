@@ -42,6 +42,7 @@ target/release/validator run \
 | `--gas-limit` | The gas limit that the validators want of builders, unless the key manager chose another for a key: 60,000,000 by default |
 | `--config` | The network's `config.yaml`. Without it, the node says what the settings are. |
 | `--threads` | How many keystores are opened at once |
+| `--distributed` | The keys are shares of distributed validators, and the nodes are middleware such as Charon. See [below](#distributed-validators). Off by default. |
 
 To move keys from another client, stop it for good, export its slashing protection
 (EIP-3076), and then:
@@ -208,6 +209,40 @@ while it runs: only on 127.0.0.1 unless told otherwise, and only to requests wit
   isn't there. A token file that all users may read or write is refused, and the program doesn't
   start: `chmod 600 FILE`, or 640 for a group that has to read it.
 
+## Distributed validators
+
+In a distributed validator, several operators each have a share of the validator's key, and 3 of 4
+shares, for instance, make a signature. Middleware such as [Charon](https://github.com/ObolNetwork/charon)
+sits between each operator's validator client and its node, agrees with the others on what to
+sign, and combines the signatures of the shares. With `--distributed`, the program is such a
+validator client: its keystores have shares, and `--beacon-nodes` are the middleware. It then
+differs in this:
+
+- **Who aggregates.** A share's selection proof is only a part, and says nothing about whether its
+  validator aggregates. So the program sends the partial proofs of its votes to the middleware,
+  `POST /eth/v1/validator/beacon_committee_selections`, and takes the combined proofs that come
+  back: in each slot, for the rest of the epoch, and once per epoch for the next one, until it has
+  them all. For sync committees, it does the same in each slot, with
+  `/eth/v1/validator/sync_committee_selections`, before contributions are due. Answers are matched by
+  validator, slot and subcommittee, not by their place, since Charon gives them in any order. A proof
+  that comes back as it went counts as none. Without a combined proof, it doesn't aggregate: a
+  partial one would choose other aggregators than those of the other operators.
+- **Its aggregates** carry the combined proof, which the middleware checks against the validator's
+  key.
+- **Blocks** come from Charon in JSON only, and with the RANDAO reveal of the whole validator, not
+  of the share. The program reads them as JSON and checks them as any other block, except that the
+  reveal is the block's own.
+- **Doppelganger protection** can't be used, and the program refuses to start with both: the
+  other operators sign with the same validators all the time.
+- **Fees, graffiti and builders:** Charon takes the fee recipients from its cluster's lock, and
+  drops what the validator client says of them, of graffiti, and of builder registrations. The
+  program sends them as ever.
+- **Slashing protection** is kept for each share, as for any key. It can't see what the other
+  operators sign, but neither can the middleware sign without three of them.
+
+Without the option, nothing of this happens, and no request goes to the two routes. A node that is
+no middleware answers them with 501, and so does `beacon node`.
+
 ## How it works
 
 The parts that need no clock, socket or file are in
@@ -285,6 +320,12 @@ small for this test. What `crates/keystore` does with a password hasn't been loo
   slashing protection, and one whose deletion was answered is gone.
 - **The fork Gloas:** a made-up node goes from Fulu to Gloas while the program runs, with payloads that
   aren't the block's or pay others, a builder's bid, and slots without a block.
+- **Distributed validators:** made-up middleware has shares of four keys, three of four of which make a
+  signature, and combines the program's partial signatures with those of two other operators. For
+  four epochs, it answers the selection routes well, late, wrongly and not at all. Only the combined
+  proofs choose who aggregates, and they choose others than the partial ones would. Votes and sync
+  messages are never late for it, and blocks come in JSON with the combined RANDAO reveal. Without
+  `--distributed`, nothing goes to the two routes.
 
 Slashing protection also went to Lighthouse and back, for 128 keys, with nothing lost.
 
@@ -300,6 +341,15 @@ command, its key manager and the commands of Lighthouse and Teku, through our no
 with keystores and Web3Signer. Our signed exits were the same as those of Lighthouse's and Teku's
 key managers, 32 of 32, and the same through Web3Signer as with the keystore. All nodes agreed on
 the state afterwards, and each validator was paid out once its withdrawable epoch had come. [TESTS.md](../../docs/TESTS.md#voluntary-exits) has the details.
+
+### Behind Charon
+
+In a private network that went from Fulu to Gloas, it was the validator client of all four operators of
+a Charon cluster, and of one of four in two clusters beside Lighthouse, Teku, Lodestar and ethlambda.
+With three of four operators, the clusters had all their votes with the right target, and with two
+they signed nothing. In Gloas, they had 100 percent of their votes, sync messages, blocks, payloads
+and payload votes. [TESTS.md](../../docs/TESTS.md#distributed-validators) has the numbers, and what
+went wrong.
 
 ### With Web3Signer
 
@@ -417,3 +467,9 @@ program does, since from Electra on an exit isn't valid while one waits.
 - Slashing protection knows only the newest messages, so it can refuse one that would be safe. It never
   lets one through that isn't.
 - Secrets aren't wiped from memory.
+- **Distributed validators** were tried only behind Charon v2.0.0-rc7, not behind its stable version
+  or other middleware. A combined proof that the middleware gets wrong can't be found out, since
+  Charon shows the keys of the shares in place of the validators' keys. From Gloas on, a block
+  that comes without its own payload is given up: the program doesn't fetch the payload afterwards
+  from `/eth/v1/validator/execution_payload_envelopes`, which Charon prefers in distributed
+  validators, and `beacon node` doesn't serve that route.
