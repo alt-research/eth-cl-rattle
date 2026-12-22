@@ -963,7 +963,11 @@ one machine, which was busy with other work too. [NETWORKS.md](NETWORKS.md#over-
 start it.
 
 The programs were built with proofs by Rattle 3237c14, with quic-rattle 77abb89 and tls-rattle
-43f523e:
+43f523e. That was before two changes of quic-rattle in 66c0d72. Since then, our connections put
+ChaCha20-Poly1305 first, where AES-128-GCM could win before, and it is about 75 times slower here.
+And an acknowledgement no longer moves all the bytes that wait to be sent. In a network of all
+clients, the old code made our nodes miss blocks and send their own late. So the times below are
+those of the old code, and they haven't been measured again:
 
 | Runs | Commit | Hash of the sources, as above | `beacon` |
 |---|---|---|---|
