@@ -3,6 +3,7 @@
 //     speed [VALIDATORS [FOLDER]]
 //     speed keep CONFIG STATE BLOCK...
 //     speed light CONFIG STATE BLOCK...
+//     speed client CONFIG FOLDER
 //
 // With a folder, it also writes these there as SSZ files, so that other programs
 // can be measured on the same input and their results compared: the state, the
@@ -11,12 +12,14 @@
 //
 // With `keep`, it applies saved blocks of a network instead and keeps all states, which
 // shows how much memory each takes. With `light`, it applies them one after the other and
-// measures what a full node does for light clients after each.
+// measures what a full node does for light clients after each. With `client`, the light
+// client follows what a node said, as `client.rs` explains.
 //
 // The validator with index i has the secret key i + 1, so that everyone's
 // signatures can be made quickly. The block is as full as a block can be.
 
 mod chain;
+mod client;
 mod keep;
 mod light;
 
@@ -106,7 +109,8 @@ fn run(count: u64, folder: Option<&str>) -> Result<(), String> {
 
 const USAGE: &str = "usage: speed [VALIDATORS [FOLDER]], of which there are at least 1000
        speed keep CONFIG STATE BLOCK...
-       speed light CONFIG STATE BLOCK...";
+       speed light CONFIG STATE BLOCK...
+       speed client CONFIG FOLDER";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -118,6 +122,7 @@ fn main() -> ExitCode {
         Ok(count) if count >= 1000 => run(count, arguments.get(1).map(String::as_str)),
         Err(_) if arguments[0] == "keep" => keep::run(&arguments[1..]),
         Err(_) if arguments[0] == "light" => light::run(&arguments[1..]),
+        Err(_) if arguments[0] == "client" => client::run(&arguments[1..]),
         _ => Err(USAGE.to_string()),
     };
     match outcome {
