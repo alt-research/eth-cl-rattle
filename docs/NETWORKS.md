@@ -75,6 +75,8 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/follow.yaml`](../devnet/follow.yaml) | All six clients at Fulu, for [following a chain](#following-a-chain) |
 | [`devnet/node.yaml`](../devnet/node.yaml) | Three clients at Fulu with detailed logs, for [a node](#as-a-node) that joins them |
 | [`devnet/node-forks.yaml`](../devnet/node-forks.yaml) | Three clients with the minimal preset that go from Electra to Fulu, and then allow more blobs twice, for the same |
+| [`devnet/electra.yaml`](../devnet/electra.yaml) | Three clients that stay at Electra, with nine blobs in most blocks, for [older blocks](#older-blocks) and their blobs |
+| [`devnet/backfill.yaml`](../devnet/backfill.yaml) | Three clients that go from Electra to Fulu at epoch 6 and to Gloas at epoch 10, for the same with columns and payloads. `beacon node` doesn't follow its head yet |
 | [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
 
 ```sh
@@ -212,6 +214,23 @@ $B node --config gen/config.yaml --start genesis --data-dir data \
 With another address it still works, but nodes that it hasn't called don't find it.
 `tools/check_follow.py` compares its heads as well. [TESTS.md](TESTS.md#as-a-node-of-a-network)
 has the results.
+
+### Older blocks
+
+A node that starts from a final state fetches the blocks before it from other nodes, with
+their blobs before Fulu, the columns that it keeps from Fulu on and the payloads from Gloas
+on, as far back as the specs want them kept. This compares what it saved with what another
+client serves, byte for byte, once its log says that the blocks from some slot on are here:
+
+```sh
+kurtosis run --enclave electra github.com/ethpandaops/ethereum-package --args-file devnet/electra.yaml
+# $B node as above, once a state after the first blobs is final, and then
+tools/check_backfill.py data $(kurtosis port print electra cl-2-teku-reth http)
+```
+
+Kill it on the way, and it goes on from what it had saved. Lighthouse's
+`/lighthouse/peers` shows the `earliest_available_slot` that the node tells others.
+[TESTS.md](TESTS.md#older-blocks) has the results.
 
 ## Validators
 

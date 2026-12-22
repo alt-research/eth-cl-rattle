@@ -183,8 +183,8 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
 | ✅ | Hashes of payloads | Checked here. What the transactions do is up to an execution client. |
 | ✅ | Networking: discv5 and libp2p over TCP | `beacon node`, with yamux and mplex. Not QUIC, which is optional. |
-| ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads and columns by range and by root |
-| 🟡 | Sync | `beacon node` gets blocks, payloads and columns from other nodes, and `beacon follow` from one node's Beacon API. Neither gets blocks from before its first state. |
+| ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads, blobs and columns by range and by root |
+| 🟡 | Sync | `beacon node` gets blocks, payloads, blobs and columns from other nodes, also those from before its first state, as far back as the specs want them kept. `beacon follow` gets blocks from one node's Beacon API, and none from before its first state. |
 | ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits, Gloas's payloads and more are checked, used and passed on |
 | ✅ | Engine API | Payloads up to Gloas, and the head, safe and final blocks go to an execution client, which can also be away for a while. From Gloas on, [`beacon blocks`](docs/NETWORKS.md#with-an-execution-client) reads signed envelopes with `--payload-dir`. |
 | 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, and what validators need up to Gloas. The validator clients of Lighthouse and Teku work with it, too. |
@@ -205,9 +205,9 @@ before:
 - [ ] **Beacon API.** Left to do: what builders need, the routes for light clients
   and for the weights of the fork choice, and serving it from `beacon follow`.
 - [ ] **Database.** Left to do: starting with the decompressed public keys that it saved.
-- [ ] **Sync.** Left to do: the blocks from before the first state, which other nodes may ask
-  for, blobs from before Fulu, and proving columns on several threads. A node that keeps all
-  128 groups now adds about three blocks a second.
+- [ ] **Sync.** Left to do: proving columns on several threads, the columns of older blocks
+  after a node keeps more of them, blobs by gossip, and older blocks for `beacon follow`.
+  A node that keeps all 128 groups now adds about three blocks a second.
 - [ ] **Networking.** Left to do: looking for nodes in a certain subnet, QUIC, and long
   runs on public networks.
 - [ ] **Serving validators.** Left to do: keeping more columns for more validators, as the specs
@@ -241,7 +241,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 175 faults were put into the code one at a time over two runs, and
+control, 180 faults were put into the code one at a time over three runs, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.

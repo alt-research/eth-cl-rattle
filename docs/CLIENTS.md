@@ -91,6 +91,29 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Checking an envelope against the post-state and applying its requests only when a later block builds on it | [Gloas fork choice](https://github.com/ethereum/consensus-specs/blob/v1.7.0/specs/gloas/fork-choice.md#new-verify_execution_payload_envelope), [Lighthouse](https://github.com/sigp/lighthouse/blob/v8.4.0-rc.2/consensus/state_processing/src/envelope_processing.rs) |
 | Saying that a payload came in time as soon as the node has it, and trying again when it's due | Lighthouse |
 
+For the blocks from before the first state, in [backfill.rs](../crates/peers/src/backfill.rs)
+of `peers` and [backfill.rs](../bin/beacon/src/backfill.rs) of `beacon`. On December 22, 2026,
+the backfill of Lighthouse, Prysm, Teku, Nimbus, Lodestar and Grandine was read again; the
+code here is written anew.
+
+| Idea | Where it is known from |
+|---|---|
+| Ranges of 32 slots, newest first, from the oldest block that is there, with a few open at once | Lighthouse (one epoch, five open), Prysm (32 slots, two), Nimbus (32 slots) |
+| A block counts only if its root is what the block after it names, back from the anchor's block | All clients |
+| Proposers' signatures checked in one batch, with the keys of a newer state and the fork of each block's epoch, and not whether the proposer was the right one | Lighthouse, Prysm, Teku; Nimbus checks them one at a time |
+| A parent that an answer leaves out is asked for by its root, which shows who left it out | Teku asks by root after an empty range, Nimbus blames a node that withheld blocks once a later one doesn't link |
+| A range that a node said was empty is asked for again, from another, once a block in it turns up | Lighthouse, Prysm |
+| The oldest block and its parent, written after the blocks, so that a crash only repeats work | Lighthouse (`AnchorInfo`), Prysm (`BackfillStatus`), Grandine |
+| A restart looks for blocks that were saved before that note | Nimbus, which finds its oldest block from the database |
+| As far back as `compute_min_epochs_for_block_requests`, which counts from now and is shorter from Gloas on | The consensus specs, Lighthouse, Prysm, Grandine |
+| Only while the head needs nothing from other nodes, and not early in a slot | Lighthouse (pauses during range sync, works at set times in a slot), Teku, Grandine |
+| Telling other nodes the oldest slot as it moves, as `earliest_available_slot` | Lighthouse, Teku, Grandine; the consensus specs |
+| Blobs by range before Fulu within their window, checked against the block's commitments, their inclusion proof and KZG | Lighthouse, Prysm, Teku |
+| Columns by range from nodes that keep them, and only those that this node keeps | Prysm, Nimbus |
+| From Gloas on, a payload only if the bid of the block after it builds on it, checked against the bid and its hash | The consensus specs, Lighthouse, Prysm, Teku |
+| A payload's signature only where the key is known: the proposer's own, or a builder that was in the registry before | The consensus specs, Prysm (`DepositEpoch`), Lighthouse checks only the proposer's own |
+| Neither the execution client nor the fork choice hears of older blocks | All clients |
+
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),
 [requests between nodes](../crates/reqresp/README.md) and

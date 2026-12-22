@@ -145,7 +145,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 175 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 180 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Five more changes look alike but do no harm, since another check
@@ -156,15 +156,18 @@ makes up for them, and those have to be accepted.
 | Faults in the earlier run | 163 | 163 | 0 |
 | Harmless changes in that run | 5 | 0 | 5 |
 | Additional faults in the Gloas run | 12 | 12 | 0 |
+| Additional faults for older blocks, December 22, 2026 | 5 | 5 | 0 |
 
 The Gloas run checked just the 12 additions. Six cover the network and execution
 client. The other six cover vote totals, the payload committee, the Beacon API,
-rewards and the look ahead in `beacon blocks`. The command below checks all 180
-changes together.
+rewards and the look ahead in `beacon blocks`. The run for older blocks checked just its
+five: an overflow, an underflow and a loop without an end in the plan of
+[`peers`](../crates/peers/src/backfill.rs), and a division by zero and an underflow in
+[`beacon`](../bin/beacon/src/backfill.rs). The command below checks all 185 changes together.
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# Expected for the complete list: 175 refused, 5 accepted, 0 not as expected
+# Expected for the complete list: 180 refused, 5 accepted, 0 not as expected
 ```
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -574,6 +577,44 @@ weren't connected again when the test ended. A node left like that is now dialed
 minutes and not after two hours. That change came after the run.
 
 These runs had no validators on this node. [Others](#on-our-own-node) did.
+
+## Older blocks
+
+On December 22, 2026, `beacon node` started from the last final state of two private networks
+with the minimal preset, and fetched the blocks before it, as
+[NETWORKS.md](NETWORKS.md#older-blocks) says. Each time it was killed with `kill -9` as soon as
+it had noted the first range of them, and started again. `tools/check_backfill.py` then compared
+each file with what the other clients serve:
+
+| Network | First state | Slots before it | Killed | Done | Byte for byte the same as |
+|---|---|---|---|---|---|
+| [`electra.yaml`](../devnet/electra.yaml), Electra with Reth | Slot 64 | 56 blocks with 432 blobs, and 8 empty slots | After 13 s, with the first range noted | 22 s after the restart | Teku and Prysm: all of it. Lighthouse: the blocks |
+| [`node-forks.yaml`](../devnet/node-forks.yaml), Electra to Fulu at slot 32 | Slot 48 | 48 blocks, and the 8 columns that it keeps of each of the 16 with blobs | After the first range | 9 s after the restart | Lighthouse and Prysm: all of it. Teku: the blocks |
+
+Each block before Fulu had a blob for each of its commitments, and each one after it the
+columns that the node keeps. Lighthouse had no blobs of its own in the first network ("no blobs
+stored"), and Teku answers columns only in JSON, so those weren't compared there. Started once
+more, the node fetched nothing again. While it fetched, the status that Lighthouse had from it
+said `earliest_available_slot` 64, or 48, and afterwards 0. Prysm said goodbye once in the
+first network, with the code for a fault, and its log doesn't say why.
+
+[`backfill.yaml`](../devnet/backfill.yaml) goes on to Gloas at slot 80. There the node, and
+the one of `main` beside it, didn't get past the payloads of slots 249 to 271 ("8 payloads aren't
+here"). Since older blocks wait until the node follows the head, nothing was
+fetched there, so payloads of older blocks were tried only in the unit tests.
+
+The unit tests in [`tests_backfill.rs`](../crates/peers/src/tests_backfill.rs) give the plan
+nodes that answer with nothing, leave out blocks, send blocks of another chain, stop at
+the start, or keep their blobs, columns or payloads. Others always answer as they should. Each
+test ends with all blocks and their data, or with nothing asked of a node that has nothing
+to give. Nodes that left blocks out or sent another chain's are blamed, and honest ones never.
+For 300 slots from Deneb through Fulu to Gloas, one such node and an honest one take 47 to 56
+requests, and two honest ones fewer than 80.
+[`backfill.rs`](../bin/beacon/src/tests/backfill.rs) of `beacon` signs 50 blocks of Electra
+before a node's first state with real keys, with 26 real blobs, and makes the node fetch them
+from another:
+byte for byte the same, in 12 requests at most. A copy with a bad signature or a bad proof of a
+blob is refused, the node that sent it is blamed, and the next node's copy is kept.
 
 ## Validators
 
