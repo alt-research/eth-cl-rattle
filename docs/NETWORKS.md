@@ -76,7 +76,7 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/node.yaml`](../devnet/node.yaml) | Three clients at Fulu with detailed logs, for [a node](#as-a-node) that joins them |
 | [`devnet/node-forks.yaml`](../devnet/node-forks.yaml) | Three clients with the minimal preset that go from Electra to Fulu, and then allow more blobs twice, for the same |
 | [`devnet/electra.yaml`](../devnet/electra.yaml) | Three clients that stay at Electra, with nine blobs in most blocks, for [older blocks](#older-blocks) and their blobs |
-| [`devnet/backfill.yaml`](../devnet/backfill.yaml) | Three clients that go from Electra to Fulu at epoch 6 and to Gloas at epoch 10, for the same with columns and payloads. `beacon node` doesn't follow its head yet |
+| [`devnet/backfill.yaml`](../devnet/backfill.yaml) | Three clients that go from Electra to Fulu at epoch 6 and to Gloas at epoch 10, for the same with columns and payloads |
 | [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
 
 ```sh

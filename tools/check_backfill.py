@@ -148,11 +148,15 @@ def main(arguments):
                 wrong += 1
         envelope = envelopes.get((slot, theirs, None))
         if envelope is not None:
-            path = f"/eth/v1/beacon/execution_payload_envelope/0x{theirs}"
-            try:
-                answer = get(url, path)
-            except urllib.error.HTTPError:
-                answer = None
+            answer = None
+            # Lighthouse has the plural, the Beacon API's draft the singular.
+            for route in ("execution_payload_envelopes", "execution_payload_envelope"):
+                try:
+                    answer = get(url, f"/eth/v1/beacon/{route}/0x{theirs}")
+                except urllib.error.HTTPError:
+                    continue
+                if answer is not None:
+                    break
             if answer is not None:
                 if answer != content(envelope):
                     print(f"slot {slot}: the payload envelope differs")
