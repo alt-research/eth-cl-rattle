@@ -20,6 +20,7 @@ use keystore::Keystore;
 use std::fs::{self, File};
 use table::Table;
 use types::{Pubkey, Root, Signature};
+use validator_core::exits::Leaving;
 use validator_core::remote::{read_signature, request, sign_path};
 use validator_core::signing::{Chain, Harmless, Message};
 
@@ -86,7 +87,7 @@ pub struct Keys {
     _lock: File,
 }
 
-/// What a key is asked to sign. Only an `Approved` or a `Harmless` makes one.
+/// What a key is asked to sign. Only an `Approved`, a `Harmless` or a `Leaving` makes one.
 #[derive(Clone, Copy)]
 pub struct Job<'a> {
     pubkey: Pubkey,
@@ -109,6 +110,15 @@ impl<'a> Job<'a> {
             pubkey: *pubkey,
             signing_root: *harmless.signing_root(),
             message: harmless.message(),
+        }
+    }
+
+    /// An exit, which only `validator exit` and the key manager ask for.
+    pub fn leaving(pubkey: &Pubkey, leaving: &'a Leaving) -> Job<'a> {
+        Job {
+            pubkey: *pubkey,
+            signing_root: *leaving.signing_root(),
+            message: leaving.message(),
         }
     }
 }
@@ -271,7 +281,7 @@ fn password_of(passwords: &str, name: &str) -> Result<(String, String), String> 
 }
 
 /// Asks a signer once.
-fn ask(
+pub fn ask(
     connection: &mut Connection,
     chain: &Chain,
     job: &Job,

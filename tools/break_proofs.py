@@ -437,6 +437,18 @@ FAULTS = [
     ("validator", "planning.rs", "an overflow", [
         ("for epoch in [epoch, epoch.saturating_add(1)] {\n            let path = bodies::late_block_duties(epoch);",
          "for epoch in [epoch, epoch + 1] {\n            let path = bodies::late_block_duties(epoch);")]),
+    ("validator_core", "exits.rs", "an overflow", [
+        (".saturating_add(s.shard_committee_period);", " + s.shard_committee_period;")]),
+    ("validator_core", "exits.rs", "an underflow", [
+        ("let before = match fork.index().checked_sub(1) {", "let before = match Some(fork.index() - 1) {")]),
+    ("validator_core", "exits.rs", "an underflow", [
+        ("start_ms.saturating_sub(now_ms) / 1000", "(start_ms - now_ms) / 1000")]),
+    ("validator", "exits.rs", "an overflow", [
+        ("if head_epoch.saturating_add(1) < current {", "if head_epoch + 1 < current {")]),
+    ("validator", "exits.rs", "a division by zero", [
+        ("since.checked_div(epoch_ms).unwrap_or(0)", "since / epoch_ms")]),
+    ("validator", "exits.rs", "an overflow", [
+        ("let end = now().saturating_add(ASK_MS);", "let end = now() + ASK_MS;")]),
 ]
 
 HARMLESS = [

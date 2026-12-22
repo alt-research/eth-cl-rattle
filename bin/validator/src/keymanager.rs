@@ -267,6 +267,7 @@ impl Manager<'_> {
             Asked::Get(which, pubkey) => self.get(which, &pubkey),
             Asked::Set(pubkey, value) => self.set(&pubkey, Some(value), None),
             Asked::Forget(which, pubkey) => self.set(&pubkey, None, Some(which)),
+            Asked::Exit(pubkey, epoch) => self.sign_exit(&pubkey, epoch),
         }
     }
 

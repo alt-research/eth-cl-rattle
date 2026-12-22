@@ -574,13 +574,16 @@ name = "validator_core"
 version = "0.1.0"
 dependencies = [
  "beacon_api",
+ "bls",
  "config",
  "hashes",
  "json",
  "slashing_protection",
+ "snappy",
  "table",
  "transition",
  "types",
+ "yaml",
 ]
 
 [[package]]

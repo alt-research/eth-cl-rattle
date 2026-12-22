@@ -114,10 +114,19 @@ pub fn request(chain: &Chain, message: &Message, signing_root: &Root) -> Vec<u8>
             "validator_registration",
             text(to_json(&s, registration)),
         ),
+        Message::Exit { exit, .. } => ("VOLUNTARY_EXIT", "voluntary_exit", text(to_json(&s, exit))),
     };
     let fork = match message {
         // It is signed for no fork, and the API leaves this out.
         Message::Registration(_) => String::new(),
+        // The signer takes the previous version for an epoch before the fork's, so both are
+        // the one that the exit is signed for, as EIP-7044 wants from Deneb on.
+        Message::Exit { version, .. } => format!(
+            r#""fork_info":{{"fork":{{"previous_version":"{}","current_version":"{}","epoch":"0"}},"genesis_validators_root":"{}"}},"#,
+            to_hex(version),
+            to_hex(version),
+            to_hex(&chain.genesis_validators_root)
+        ),
         _ => format!(r#""fork_info":{},"#, fork_info(chain, epoch)),
     };
     format!(

@@ -24,6 +24,7 @@ const USAGE: &str = "usage: validator run --beacon-nodes URL[,URL...] --data-dir
                      [--builder-proposals [--builder-boost-factor N]]
        validator import --data-dir FOLDER FILE
        validator export --data-dir FOLDER FILE
+       validator exit --help
 
 `run` does what validators have to do, through the Beacon API of a node: it votes,
 aggregates, signs for sync committees, and makes blocks, up to Heze. Of several
@@ -99,7 +100,7 @@ fn positive(value: Option<String>, name: &str) -> Result<u64, String> {
     }
 }
 
-fn arguments() -> Result<Vec<String>, String> {
+pub fn arguments() -> Result<Vec<String>, String> {
     let mut texts = Vec::new();
     for argument in env::args_os().skip(1) {
         match argument.into_string() {
@@ -383,15 +384,11 @@ fn export(options: &Options) -> Result<(), String> {
 
 /// Does what the arguments say.
 pub fn main() -> ExitCode {
-    let done = match options() {
-        Ok(options) => match options.command.as_str() {
-            "run" => run(&options),
-            "import" => import(&options),
-            "export" => export(&options),
-            "" => Err(USAGE.to_string()),
-            other => Err(format!("there is no command {other}\n\n{USAGE}")),
-        },
-        Err(error) => Err(error),
+    let is_exit = matches!(arguments().as_deref(), Ok([first, ..]) if first == "exit");
+    let done = if is_exit {
+        crate::exits::after_command().and_then(crate::exits::command)
+    } else {
+        others()
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -400,5 +397,19 @@ pub fn main() -> ExitCode {
             let _ = stderr().write_all(format!("{error}\n").as_bytes());
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The commands but `exit`, which reads its own options.
+fn others() -> Result<(), String> {
+    match options() {
+        Ok(options) => match options.command.as_str() {
+            "run" => run(&options),
+            "import" => import(&options),
+            "export" => export(&options),
+            "" => Err(USAGE.to_string()),
+            other => Err(format!("there is no command {other}\n\n{USAGE}")),
+        },
+        Err(error) => Err(error),
     }
 }
