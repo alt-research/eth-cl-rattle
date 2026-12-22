@@ -85,6 +85,7 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/builders.yaml`](../devnet/builders.yaml) | Two of this node beside Lighthouse and Teku, from Electra to Fulu, with a builder and a relay, for [builders](#with-a-builder) |
 | [`devnet/hegota.yaml`](../devnet/hegota.yaml) | Four pairs of this node and eth-rattle alone, from Gloas to Heze at epoch 4, for [Hegota](#hegota) |
 | [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml) | Six other consensus clients and four of this node, with five execution clients, for the same |
+| [`devnet/hegota-times.yaml`](../devnet/hegota-times.yaml) | Five nodes of four other consensus clients and four of this one, with the mainnet preset, for how soon each has a payload |
 | [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
 
 ```sh
@@ -621,6 +622,11 @@ tools/check_validators.py rates $(kurtosis port print hegota cl-03-teku-besu htt
 
 `CLIENT` is eth-rattle's program, built from a version with the rules of `hegota-devnet-1`.
 [TESTS.md](TESTS.md#hegota) has the results.
+
+[`devnet/hegota-times.yaml`](../devnet/hegota-times.yaml) starts in the same way.
+`tools/time_payloads.py SECONDS NAME=URL...` then listens to all Beacon APIs and prints how late in
+its slot each node had the blocks and their payloads. In the first epoch, Teku can [say goodbye to its
+peers](TESTS.md#how-soon-a-payload-is-there) for the genesis block, so look at its peers before.
 
 ### Voluntary exits
 
