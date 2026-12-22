@@ -18,7 +18,7 @@
 use crate::board::{Board, log};
 use crate::clock::{now, pause};
 use crate::files::{folder_of, make_folder, remove, save};
-use crate::keys::{FILE, Place, Remote, Sealed, parallel, unseal};
+use crate::keys::{FILE, Place, Remote, Sealed, unseal_all};
 use beacon_api::{Parsed, parse_request};
 use bls::PublicKey;
 use http::Address;
@@ -291,7 +291,7 @@ impl Manager<'_> {
                 Err(error) => done.push(Some(Status::Error(format!("{error:?}")))),
             }
         }
-        let opened = parallel(&sealed, self.threads, &unseal);
+        let opened = unseal_all(&sealed, self.threads);
         if let Some(text) = &import.slashing_protection {
             board
                 .keeper

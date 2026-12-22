@@ -328,10 +328,14 @@ fn remote_keys_that_are_good_slow_wrong_or_away() {
     for (_, late) in good {
         assert!(*late < SLOT / 3 + 150, "the good key waited {late} ms");
     }
-    assert!(
-        good.iter().all(|(slot, _)| slot % SLOTS_PER_EPOCH == 1),
-        "{good:?}"
-    );
+    // One in each epoch: the second duty, for another block, is refused. If the program began
+    // after the first duty of an epoch, the second is its only vote there.
+    let mut epochs: Vec<u64> = good
+        .iter()
+        .map(|(slot, _)| slot / SLOTS_PER_EPOCH)
+        .collect();
+    epochs.dedup();
+    assert_eq!(epochs.len(), good.len(), "{good:?}");
     for index in [SLOW, WRONG, AWAY] {
         assert!(!voted.contains_key(&index), "validator {index} voted");
     }

@@ -74,9 +74,12 @@ fn sign_head(
     }
     let end = board.end_of(slot);
     let mut failure = None;
-    let failed = board
-        .keys
-        .sign_in_turns(&board.chain, &jobs, end, |signed| {
+    let failed = sign_in_turns!(
+        &board.keys,
+        &board.chain,
+        &jobs,
+        end,
+        |signed: crate::keys::Turn| {
             let mut messages = Vec::with_capacity(signed.len());
             for (place, signature) in signed {
                 if let Some(duty) = duties.get(place) {
@@ -100,7 +103,8 @@ fn sign_head(
             log(&format!(
                 "slot {slot}: {count} sync messages, after {late} ms"
             ));
-        });
+        }
+    );
     for (place, reason) in failed {
         if let Some(duty) = duties.get(place) {
             let index = duty.validator_index;
@@ -203,21 +207,27 @@ fn contribute(
         jobs.push(Job::harmless(pubkey, harmless));
     }
     let mut failure = Ok(());
-    let failed = board.keys.sign_in_turns(chain, &jobs, end, |signed| {
-        let mut list = Vec::with_capacity(signed.len());
-        for (place, signature) in signed {
-            if let Some((_, message, _)) = messages.get(place) {
-                let message = message.clone();
-                list.push(SignedContributionAndProof { message, signature });
+    let failed = sign_in_turns!(
+        &board.keys,
+        chain,
+        &jobs,
+        end,
+        |signed: crate::keys::Turn| {
+            let mut list = Vec::with_capacity(signed.len());
+            for (place, signature) in signed {
+                if let Some((_, message, _)) = messages.get(place) {
+                    let message = message.clone();
+                    list.push(SignedContributionAndProof { message, signature });
+                }
+            }
+            let count = list.len();
+            let body = bodies::contributions(&s, list);
+            match nodes.publish(bodies::CONTRIBUTIONS, JSON, s.fork.name(), &body, end) {
+                Ok(_) => log(&format!("slot {slot}: {count} contributions")),
+                Err(reason) => failure = Err(reason),
             }
         }
-        let count = list.len();
-        let body = bodies::contributions(&s, list);
-        match nodes.publish(bodies::CONTRIBUTIONS, JSON, s.fork.name(), &body, end) {
-            Ok(_) => log(&format!("slot {slot}: {count} contributions")),
-            Err(reason) => failure = Err(reason),
-        }
-    });
+    );
     for (place, reason) in failed {
         if let Some((_, message, _)) = messages.get(place) {
             let index = message.aggregator_index;

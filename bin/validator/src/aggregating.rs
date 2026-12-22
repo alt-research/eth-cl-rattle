@@ -75,21 +75,27 @@ pub fn aggregate(
         jobs.push(Job::harmless(pubkey, harmless));
     }
     let mut failure = Ok(());
-    let failed = board.keys.sign_in_turns(chain, &jobs, end, |signed| {
-        let mut list = Vec::with_capacity(signed.len());
-        for (place, signature) in signed {
-            if let Some((_, message, _)) = messages.get(place) {
-                let message = message.clone();
-                list.push(SignedAggregateAndProof { message, signature });
+    let failed = sign_in_turns!(
+        &board.keys,
+        chain,
+        &jobs,
+        end,
+        |signed: crate::keys::Turn| {
+            let mut list = Vec::with_capacity(signed.len());
+            for (place, signature) in signed {
+                if let Some((_, message, _)) = messages.get(place) {
+                    let message = message.clone();
+                    list.push(SignedAggregateAndProof { message, signature });
+                }
+            }
+            let count = list.len();
+            let body = bodies::aggregates(&s, list);
+            match nodes.publish(bodies::AGGREGATES, JSON, s.fork.name(), &body, end) {
+                Ok(_) => log(&format!("slot {slot}: {count} aggregates")),
+                Err(reason) => failure = Err(reason),
             }
         }
-        let count = list.len();
-        let body = bodies::aggregates(&s, list);
-        match nodes.publish(bodies::AGGREGATES, JSON, s.fork.name(), &body, end) {
-            Ok(_) => log(&format!("slot {slot}: {count} aggregates")),
-            Err(reason) => failure = Err(reason),
-        }
-    });
+    );
     for (place, reason) in failed {
         if let Some((_, message, _)) = messages.get(place) {
             let index = message.aggregator_index;

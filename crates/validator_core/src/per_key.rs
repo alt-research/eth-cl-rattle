@@ -57,12 +57,17 @@ pub fn graffiti_of(text: &str) -> Option<Root> {
 /// The text of graffiti, without the zeros after it. Bytes that aren't text are given in
 /// hexadecimal.
 pub fn graffiti_text(graffiti: &Root) -> String {
-    let mut end = graffiti.len();
-    while end > 0 && graffiti.get(end.saturating_sub(1)) == Some(&0) {
-        end = end.saturating_sub(1);
+    let mut end = 0;
+    let mut place: usize = 0;
+    for byte in graffiti.iter() {
+        place = place.saturating_add(1);
+        if *byte != 0 {
+            end = place;
+        }
     }
-    match std::str::from_utf8(graffiti.get(..end).unwrap_or(&[])) {
-        Ok(text) => text.to_string(),
+    let used = graffiti.get(..end).unwrap_or(&[]);
+    match String::from_utf8(used.to_vec()) {
+        Ok(text) => text,
         Err(_) => to_hex(graffiti),
     }
 }

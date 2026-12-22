@@ -350,16 +350,20 @@ impl Planner<'_> {
                 .set_votes(epoch, root, count, votes);
         };
         let end = self.end();
-        let failed = board
-            .keys
-            .sign_in_turns(&board.chain, &jobs, end, |signed| {
+        let failed = sign_in_turns!(
+            &board.keys,
+            &board.chain,
+            &jobs,
+            end,
+            |signed: crate::keys::Turn| {
                 for (place, proof) in signed {
                     if let Some(known) = proofs.get_mut(place) {
                         *known = Some(proof);
                     }
                 }
                 set(&proofs);
-            });
+            }
+        );
         set(&proofs);
         if let Some((_, reason)) = failed.first() {
             log(&format!(

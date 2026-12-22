@@ -102,9 +102,12 @@ fn sign(
         (false, _) => "isn't there",
     };
     let mut total = 0usize;
-    let failed = board
-        .keys
-        .sign_in_turns(&board.chain, &jobs, end, |signed| {
+    let failed = sign_in_turns!(
+        &board.keys,
+        &board.chain,
+        &jobs,
+        end,
+        |signed: crate::keys::Turn| {
             let mut messages = Vec::with_capacity(signed.len());
             for (place, signature) in signed {
                 if let Some(duty) = duties.get(place) {
@@ -130,7 +133,8 @@ fn sign(
             log(&format!(
                 "slot {slot}: {count} payload votes: the payload {seen}, after {late} ms"
             ));
-        });
+        }
+    );
     for (place, reason) in failed {
         if let Some(duty) = duties.get(place) {
             let index = duty.validator_index;
