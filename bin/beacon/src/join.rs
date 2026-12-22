@@ -26,7 +26,7 @@ use kzg::Setup;
 use p2p_address::SecretKey;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Arc;
 use types::Root;
@@ -43,7 +43,11 @@ pub struct Place<'a> {
     pub udp: u16,
     /// The UDP port of QUIC, unless it is off.
     pub quic: Option<u16>,
-    pub ip: Option<IpAddr>,
+    /// Where to listen, `::` for all addresses of both families, and where others reach
+    /// this node, if the user says.
+    pub listen: IpAddr,
+    pub ip: Option<Ipv4Addr>,
+    pub ip6: Option<Ipv6Addr>,
     /// Whether to ask the router to map the ports.
     pub maps_ports: bool,
     pub bootnodes: Vec<Record>,
@@ -183,19 +187,27 @@ fn saved_groups(folder: &str) -> u64 {
 /// How others know this node, but for its record.
 fn identity(
     peer: &str,
-    ip: Option<IpAddr>,
+    ips: (Option<Ipv4Addr>, Option<Ipv6Addr>),
     ports: (u16, u16, Option<u16>),
     groups: u64,
 ) -> Identity {
     let (tcp, udp, quic) = ports;
     let mut p2p_addresses = Vec::new();
     let mut discovery_addresses = Vec::new();
-    if let Some(ip) = ip {
-        p2p_addresses.push(format!("/ip4/{ip}/tcp/{tcp}/p2p/{peer}"));
+    let (ip4, ip6) = ips;
+    let mut known = Vec::new();
+    if let Some(ip) = ip4 {
+        known.push(("ip4", IpAddr::V4(ip)));
+    }
+    if let Some(ip) = ip6 {
+        known.push(("ip6", IpAddr::V6(ip)));
+    }
+    for (family, ip) in known {
+        p2p_addresses.push(format!("/{family}/{ip}/tcp/{tcp}/p2p/{peer}"));
         if let Some(quic) = quic {
-            p2p_addresses.push(format!("/ip4/{ip}/udp/{quic}/quic-v1/p2p/{peer}"));
+            p2p_addresses.push(format!("/{family}/{ip}/udp/{quic}/quic-v1/p2p/{peer}"));
         }
-        discovery_addresses.push(format!("/ip4/{ip}/udp/{udp}/p2p/{peer}"));
+        discovery_addresses.push(format!("/{family}/{ip}/udp/{udp}/p2p/{peer}"));
     }
     Identity {
         peer_id: peer.to_string(),
@@ -314,7 +326,7 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
             peers: Vec::new(),
             identity: identity(
                 &peer.text(),
-                place.ip,
+                (place.ip, place.ip6),
                 (place.tcp, place.udp, place.quic),
                 groups,
             ),
@@ -355,7 +367,9 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         tcp: place.tcp,
         udp: place.udp,
         quic: place.quic,
+        listen: place.listen,
         ip: place.ip,
+        ip6: place.ip6,
         bootnodes: place.bootnodes,
         target: place.target,
         groups,

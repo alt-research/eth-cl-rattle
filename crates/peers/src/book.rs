@@ -54,6 +54,15 @@ impl Fault {
     }
 }
 
+/// Where else a node can be reached: in the other family of addresses, with its ports there.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Elsewhere {
+    pub ip: Vec<u8>,
+    pub port: u16,
+    /// Its UDP port for QUIC there, or 0 if it has none.
+    pub quic: u16,
+}
+
 /// A node, and where it can be reached.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Contact {
@@ -63,6 +72,8 @@ pub struct Contact {
     pub port: u16,
     /// Its UDP port for QUIC, or 0 if it has none.
     pub quic: u16,
+    /// Its address of the other family, if it has both: to dial if the first fails.
+    pub elsewhere: Option<Elsewhere>,
     /// The subnets that it says to be in, with one bit for each: those of votes, those of
     /// the sync committee, and those of the columns that it keeps.
     pub votes: u64,
@@ -241,6 +252,7 @@ impl Book {
                 ip: Vec::new(),
                 port: 0,
                 quic: 0,
+                elsewhere: None,
                 votes: 0,
                 sync: 0,
                 columns: 0,

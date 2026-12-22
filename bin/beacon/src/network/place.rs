@@ -8,7 +8,7 @@ use crate::network::subnets::Subnets;
 use beacon_api::MetaData;
 use gossip::Topic;
 use reqresp::MetaDataV3;
-use std::net::IpAddr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use types::Bits;
 
 /// How many subnets for votes there are, and how many for the sync committee.
@@ -24,7 +24,11 @@ pub struct Place {
     /// The long-lived subnets of votes, and all those of sync committees.
     pub subnets: Subnets,
     pub groups: u64,
-    pub ip: Option<IpAddr>,
+    pub ip: Option<Ipv4Addr>,
+    pub ip6: Option<Ipv6Addr>,
+    /// Whether it listens over IPv4, and over IPv6.
+    pub v4: bool,
+    pub v6: bool,
     pub tcp: u16,
     pub udp: u16,
     pub quic: Option<u16>,
@@ -41,6 +45,9 @@ impl Place {
             subnets: self.subnets,
             groups: self.groups,
             ip: self.ip,
+            ip6: self.ip6,
+            v4: self.v4,
+            v6: self.v6,
             tcp: self.tcp,
             udp: self.udp,
             quic: self.quic,

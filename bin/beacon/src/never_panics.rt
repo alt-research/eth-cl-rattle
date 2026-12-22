@@ -103,6 +103,40 @@ mod signals {
     }
 }
 
+/// Options of sockets that Rust's library can't read. `main.rs` has stand-ins for Cargo's
+/// builds.
+mod sockets {
+    use std::net::{TcpListener, UdpSocket};
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::linux;
+
+    /// IPPROTO_IPV6 and IPV6_V6ONLY.
+    const IPV6: u32 = 41;
+    const V6_ONLY: u32 = 26;
+
+    /// Whether a socket of IPv6 takes nothing of IPv4, if Linux says.
+    #[unconfined]
+    fn is_v6_only(descriptor: u32) -> Option<bool> {
+        let mut value = [0; 128];
+        let mut length = [128, 0, 0, 0];
+        if linux::getsockopt_ipv6_v6only(descriptor, IPV6, V6_ONLY, &mut value, &mut length) < 0 {
+            return None;
+        }
+        let bytes = value.first_chunk::<4>()?;
+        Some(u32::from_le_bytes(*bytes) != 0)
+    }
+
+    #[unconfined]
+    pub fn udp_is_v6_only(socket: &UdpSocket) -> Option<bool> {
+        is_v6_only(socket.as_fd().as_raw_fd().cast_unsigned())
+    }
+
+    #[unconfined]
+    pub fn tcp_is_v6_only(listener: &TcpListener) -> Option<bool> {
+        is_v6_only(listener.as_fd().as_raw_fd().cast_unsigned())
+    }
+}
+
 /// The library's own lock, whose contract says that it never panics.
 mod locks {
     pub use std::lang::rust::native::sync::Mutex;

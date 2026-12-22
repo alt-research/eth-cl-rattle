@@ -5,6 +5,7 @@
 
 use crate::clock::pause;
 use crate::network::Random;
+use crate::network::listen::{self, Families};
 use crate::queue::Queue;
 use p2p_address::SecretKey;
 use quic::{CID_LENGTH, Config, ConnectionId, Endpoint};
@@ -38,6 +39,8 @@ const BATCH: usize = 256;
 
 pub struct Quic {
     socket: Arc<UdpSocket>,
+    /// The families that the socket takes.
+    pub families: Families,
     /// The datagrams that came, and from where.
     arrived: Queue<(Vec<u8>, SocketAddr)>,
     pub endpoint: Endpoint,
@@ -71,14 +74,20 @@ pub fn entropy(random: &mut Random) -> Result<Entropy, String> {
 }
 
 impl Quic {
-    pub fn open(port: u16, key: &SecretKey, random: &mut Random) -> Result<Quic, String> {
+    pub fn open(
+        ip: IpAddr,
+        port: u16,
+        key: &SecretKey,
+        random: &mut Random,
+    ) -> Result<Quic, String> {
         let fail = |error: std::io::Error| format!("UDP port {port} for QUIC: {error}");
-        let socket = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], port))).map_err(fail)?;
+        let (socket, families) = listen::udp(ip, port).map_err(fail)?;
         socket.set_nonblocking(true).map_err(fail)?;
         let identity = p2p_quic::identity(key, &random.take()?, &random.take()?, &random.take()?)
             .ok_or_else(|| "the certificate for QUIC can't be made".to_string())?;
         Ok(Quic {
             socket: Arc::new(socket),
+            families,
             arrived: Queue::new(),
             endpoint: Endpoint::new(random.take()?, random.take()?),
             identity,
@@ -101,7 +110,17 @@ impl Quic {
 
     /// Sends a datagram. One that can't go now is lost, as any datagram can be.
     pub fn send(&self, datagram: &[u8], to: SocketAddr) {
-        let _ = self.socket.send_to(datagram, to);
+        let _ = self
+            .socket
+            .send_to(datagram, listen::to_send(to, self.families.v6));
+    }
+
+    /// Whether the socket can send to an address.
+    pub fn takes(&self, ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(_) => self.families.v4,
+            IpAddr::V6(_) => self.families.v6,
+        }
     }
 }
 
@@ -118,6 +137,7 @@ impl Reader {
             for _ in 0..BATCH {
                 match self.socket.recv_from(&mut buffer) {
                     Ok((size, from)) => {
+                        let from = listen::canonical(from);
                         batch.push((buffer.get(..size).unwrap_or(&[]).to_vec(), from));
                     }
                     // A datagram that couldn't get there may come back as an error: there is

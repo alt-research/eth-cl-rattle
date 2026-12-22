@@ -105,6 +105,28 @@ mod signals {
     }
 }
 
+/// The options of sockets of `never_panics.rt`, for Cargo's builds. Rust's library can't
+/// read IPV6_V6ONLY of a socket of UDP, so this is Linux's default for sockets that don't
+/// set it, as no socket here does. Other systems take both families by default.
+mod sockets {
+    use std::net::{TcpListener, UdpSocket};
+
+    fn is_v6_only() -> Option<bool> {
+        match std::fs::read_to_string("/proc/sys/net/ipv6/bindv6only") {
+            Ok(text) => Some(text.trim() != "0"),
+            Err(_) => Some(false),
+        }
+    }
+
+    pub fn udp_is_v6_only(_: &UdpSocket) -> Option<bool> {
+        is_v6_only()
+    }
+
+    pub fn tcp_is_v6_only(_: &TcpListener) -> Option<bool> {
+        is_v6_only()
+    }
+}
+
 /// The lock of Rattle's library, for Cargo's builds: it can't fail.
 mod locks {
     use std::sync::{self, MutexGuard};

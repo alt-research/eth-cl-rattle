@@ -1,13 +1,14 @@
 // Finds other nodes with discv5, and tells them where this one is.
 
 use crate::network::custody_columns;
+use crate::network::listen::{self, Families};
 use crate::network::mapping::Outside;
 use crate::network::subnets::Subnets;
 use discv5::{Discovery, Family, Found, Settings};
 use enr::{Address, Builder, Endpoint, ForkId, Record, count, fork_id};
 use p2p_address::{PeerId, PublicKey};
-use peers::Contact;
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use peers::{Contact, Elsewhere};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use types::Spec;
 
 /// How many milliseconds there are between two lookups if nodes are missing, if only some
@@ -27,6 +28,8 @@ const READS: usize = 64;
 
 pub struct Finder {
     socket: UdpSocket,
+    /// Whether the socket is of IPv6, for both families or for IPv6 alone.
+    is_v6: bool,
     discovery: Discovery,
     next_tick: u64,
     last_lookup: u64,
@@ -34,7 +37,7 @@ pub struct Finder {
 }
 
 fn endpoint(address: SocketAddr) -> Option<Endpoint> {
-    let ip = match address.ip() {
+    let ip = match listen::canonical(address).ip() {
         IpAddr::V4(ip) => Address::read(&ip.octets())?,
         IpAddr::V6(ip) => Address::read(&ip.octets())?,
     };
@@ -73,23 +76,42 @@ pub fn groups_of(s: &Spec, record: &Record) -> u64 {
     count(record, b"cgc").unwrap_or(least).clamp(least, most)
 }
 
-/// Where a node can be dialed, if it is on this fork and takes connections over TCP. The
-/// subnets of its columns are only those of forks from Fulu on, which `s` has the rules of.
+/// Where a node takes connections over TCP in one family, if it does, and its QUIC there.
+fn reach(endpoint: Option<Endpoint>, tcp: Option<u16>, quic: Option<u16>) -> Option<Elsewhere> {
+    let endpoint = endpoint?;
+    let address = endpoint.address;
+    if address.is_special() || listen::is_mapped(socket_address(&endpoint)) {
+        return None;
+    }
+    Some(Elsewhere {
+        ip: address.to_vec(),
+        port: tcp?,
+        quic: quic.unwrap_or(0),
+    })
+}
+
+/// Where a node can be dialed, if it is on this fork and takes connections over TCP: at
+/// its IPv4 address first, and else at its IPv6 one. Without `tcp6` and `quic6`, `tcp` and
+/// `quic` count for IPv6 too, as EIP-778 says of `tcp6`. The subnets of its columns are
+/// only those of forks from Fulu on, which `s` has the rules of.
 pub fn contact(s: &Spec, record: &Record, digest: [u8; 4]) -> Option<Contact> {
     if fork_id(record)?.digest != digest {
         return None;
     }
-    let (ip, port, quic) = match (record.endpoint4(), record.port(b"tcp")) {
-        (Some(endpoint), Some(port)) => (endpoint.address, port, record.port(b"quic")),
-        _ => (
-            record.endpoint6()?.address,
-            record.port(b"tcp6")?,
-            record.port(b"quic6"),
-        ),
+    let four = reach(
+        record.endpoint4(),
+        record.port(b"tcp"),
+        record.port(b"quic"),
+    );
+    let six = reach(
+        record.endpoint6(),
+        record.port(b"tcp6").or(record.port(b"tcp")),
+        record.port(b"quic6").or(record.port(b"quic")),
+    );
+    let (first, elsewhere) = match four {
+        Some(four) => (four, six),
+        None => (six?, None),
     };
-    if ip.is_special() || port == 0 {
-        return None;
-    }
     let votes = record.bytes(b"attnets").and_then(|bits| bits.first_chunk());
     let sync = record.bytes(b"syncnets").and_then(|bits| bits.first());
     let mut columns = 0;
@@ -99,9 +121,10 @@ pub fn contact(s: &Spec, record: &Record, digest: [u8; 4]) -> Option<Contact> {
     }
     Some(Contact {
         name: peer_id(record)?,
-        ip: ip.to_vec(),
-        port,
-        quic: quic.unwrap_or(0),
+        ip: first.ip,
+        port: first.port,
+        quic: first.quic,
+        elsewhere,
         votes: u64::from_le_bytes(votes.copied().unwrap_or([0; 8])),
         sync: sync.copied().unwrap_or(0),
         columns,
@@ -114,7 +137,13 @@ pub struct Card {
     pub next_digest: [u8; 4],
     pub subnets: Subnets,
     pub groups: u64,
-    pub ip: Option<IpAddr>,
+    /// Where others reach this node, if that is known: over IPv4 from the user, and over
+    /// IPv6 from the user or by this machine's address.
+    pub ip: Option<Ipv4Addr>,
+    pub ip6: Option<Ipv6Addr>,
+    /// Whether it listens over IPv4, and over IPv6, on the same ports.
+    pub v4: bool,
+    pub v6: bool,
     pub tcp: u16,
     pub udp: u16,
     /// The UDP port of QUIC, unless it is off.
@@ -124,8 +153,9 @@ pub struct Card {
 }
 
 impl Card {
-    /// Fills in a record. Its address is left alone if it isn't given. The router's
-    /// address outside is taken if the user gave none, and its ports outside always.
+    /// Fills in a record. Its addresses are left alone if they aren't given. The router's
+    /// address outside is taken if the user gave none, and its ports outside always. The
+    /// router maps nothing of IPv6, whose ports are the same as inside.
     pub fn write(&self, builder: &mut Builder) {
         let outside = self.outside.unwrap_or(Outside::NONE);
         builder.set(b"eth2", &self.fork.write());
@@ -137,14 +167,22 @@ impl Card {
         if let Some(quic) = self.quic {
             builder.set_number(b"quic", outside.quic.unwrap_or(quic) as u64);
         }
-        let ip = match (self.ip, outside.ip) {
-            (Some(ip), _) => Some(ip),
-            (None, Some(ip)) => Some(IpAddr::V4(ip)),
-            (None, None) => None,
-        };
         let udp = outside.udp.unwrap_or(self.udp);
-        if let Some(ip) = ip
-            && let Some(endpoint) = endpoint(SocketAddr::new(ip, udp))
+        if self.v4
+            && let Some(ip) = self.ip.or(outside.ip)
+            && let Some(endpoint) = endpoint(SocketAddr::new(IpAddr::V4(ip), udp))
+        {
+            builder.set_endpoint(&endpoint);
+        }
+        if !self.v6 {
+            return;
+        }
+        builder.set_number(b"tcp6", self.tcp as u64);
+        if let Some(quic) = self.quic {
+            builder.set_number(b"quic6", quic as u64);
+        }
+        if let Some(ip) = self.ip6
+            && let Some(endpoint) = endpoint(SocketAddr::new(IpAddr::V6(ip), self.udp))
         {
             builder.set_endpoint(&endpoint);
         }
@@ -152,31 +190,43 @@ impl Card {
 }
 
 impl Finder {
-    /// `sequence` has to be higher than in an earlier run with the same key.
+    /// `sequence` has to be higher than in an earlier run with the same key. The socket
+    /// takes `families`, and others are reached in `reached`. Votes of other nodes move
+    /// this node's address if `may_move`.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         secret: &[u8; 32],
         seed: &[u8; 32],
         sequence: u64,
         card: &Card,
         bootnodes: Vec<Record>,
+        socket: UdpSocket,
+        families: Families,
+        reached: Families,
+        may_move: bool,
     ) -> Result<Finder, String> {
         let mut builder = Builder::new(sequence);
         card.write(&mut builder);
         let record = builder
             .sign(secret, seed)
             .ok_or_else(|| "the node's key isn't in the range for keys".to_string())?;
-        let address = SocketAddr::from(([0, 0, 0, 0], card.udp));
-        let fail = |error: std::io::Error| format!("UDP port {}: {error}", card.udp);
-        let socket = UdpSocket::bind(address).map_err(fail)?;
-        socket.set_nonblocking(true).map_err(fail)?;
+        socket
+            .set_nonblocking(true)
+            .map_err(|error| format!("UDP port {}: {error}", card.udp))?;
+        let family = match (reached.v4, reached.v6) {
+            (true, true) => Family::Both,
+            (false, true) => Family::V6,
+            _ => Family::V4,
+        };
         let settings = Settings {
-            family: Family::V4,
+            family,
             bootnodes,
             protocols: Vec::new(),
-            may_move: card.ip.is_none(),
+            may_move,
         };
         Ok(Finder {
             socket,
+            is_v6: families.v6,
             discovery: Discovery::new(secret, &record, seed, settings),
             next_tick: 0,
             last_lookup: 0,
@@ -222,8 +272,14 @@ impl Finder {
             self.discovery.random_lookup(now);
         }
         for (to, packet) in self.discovery.take_packets() {
+            let to = socket_address(&to);
+            if listen::is_mapped(to) {
+                continue;
+            }
             // A packet that gets lost is sent again.
-            let _ = self.socket.send_to(&packet, socket_address(&to));
+            let _ = self
+                .socket
+                .send_to(&packet, listen::to_send(to, self.is_v6));
         }
         let mut records = Vec::new();
         for found in self.discovery.take_found() {

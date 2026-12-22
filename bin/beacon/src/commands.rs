@@ -14,7 +14,7 @@ use json::{Json, to_hex};
 use payload_hash::block_hash;
 use std::env;
 use std::io::{Write, stderr, stdout};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::process::ExitCode;
 use std::thread::available_parallelism;
 use transition::{KeyBatch, Shared, Step};
@@ -39,7 +39,8 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                    [--start finalized|genesis]
                    [--wss-checkpoint ROOT:EPOCH] [--ignore-ws-check]
                    [--bootnodes ENR,...] [--node-key FILE] [--gossipsub-port PORT]
-                   [--discovery.port PORT] [--discovery.advertise-ip IP] [--disable-upnp]
+                   [--discovery.port PORT] [--listen-address IP]
+                   [--discovery.advertise-ip IP[,IP]] [--disable-upnp]
                    [--discovery.target-peers N] [--custody-group-count N]
                    [--threads N] [--light-client-server true|false]
                    [--http-address IP] [--api-port PORT] [--metrics-port PORT]
@@ -72,9 +73,12 @@ a node with a Beacon API, or the state of the genesis: --network names a folder 
 the network's config.yaml and genesis.ssz. --trusted-setup names the file trusted_setup_4096.json of
 the consensus specs. It listens on TCP port 9001 and UDP port 9000, unless other
 ports are given, and for QUIC on UDP port 9001, or --quic-port, unless
---disable-quic. Behind a home router, it asks the router to pass these ports on,
-with UPnP or NAT-PMP, unless --disable-upnp. It wants to be connected with 64
-nodes. It keeps the columns of 8 custody groups, or of up to 128 with --custody-group-count, and more if its
+--disable-quic. It listens on these ports over IPv4 and IPv6, or on the address
+of --listen-address, and 0.0.0.0 there is IPv4 alone. Others reach it at the
+addresses of --discovery.advertise-ip, one of each family, or at what they see and
+at this machine's public IPv6 address. Behind a home router, it asks the router to
+pass the ports of IPv4 on, with UPnP or NAT-PMP, unless --disable-upnp. It wants to
+be connected with 64 nodes. It keeps the columns of 8 custody groups, or of up to 128 with --custody-group-count, and more if its
 validators have more than 256 ETH: one for each 32 ETH. Its key is in FOLDER,
 unless --node-key names another file. With --api-port it serves a part of the Beacon
 API, and with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless
@@ -124,7 +128,10 @@ struct Options {
     /// is off.
     quic: Option<u16>,
     no_quic: bool,
-    ip: Option<IpAddr>,
+    /// Where to listen, and where others reach this node, if the user knows.
+    listen: IpAddr,
+    ip: Option<Ipv4Addr>,
+    ip6: Option<Ipv6Addr>,
     /// Whether to ask the router to map the ports.
     maps_ports: bool,
     bootnodes: Vec<Record>,
@@ -250,9 +257,18 @@ impl Options {
             "quic-port" => self.quic = Some(number(name, &value)?),
             "discovery.target-peers" => self.target = number(name, &value)?,
             "custody-group-count" => self.groups = number(name, &value)?,
-            "discovery.advertise-ip" => match value.parse::<Ipv4Addr>() {
-                Ok(ip) => self.ip = Some(IpAddr::V4(ip)),
-                Err(_) => return Err(format!("{value} isn't an IPv4 address")),
+            "discovery.advertise-ip" => {
+                for text in value.split(',') {
+                    match text.trim().parse::<IpAddr>() {
+                        Ok(IpAddr::V4(ip)) => self.ip = Some(ip),
+                        Ok(IpAddr::V6(ip)) => self.ip6 = Some(ip),
+                        Err(_) => return Err(format!("{text} isn't an IP address")),
+                    }
+                }
+            }
+            "listen-address" => match value.parse::<IpAddr>() {
+                Ok(ip) => self.listen = ip,
+                Err(_) => return Err(format!("{value} isn't an IP address")),
             },
             "bootnodes" => {
                 for text in value.split(',') {
@@ -286,7 +302,9 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         udp: 9000,
         quic: None,
         no_quic: false,
+        listen: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
         ip: None,
+        ip6: None,
         maps_ports: true,
         bootnodes: Vec::new(),
         target: 64,
@@ -551,7 +569,9 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         tcp: options.tcp,
         udp: options.udp,
         quic: options.quic_port(),
+        listen: options.listen,
         ip: options.ip,
+        ip6: options.ip6,
         maps_ports: options.maps_ports,
         bootnodes,
         target: options.target,
