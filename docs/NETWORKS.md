@@ -573,6 +573,27 @@ tools/check_validators.py rates $(kurtosis port print hegota cl-03-teku-besu htt
 `CLIENT` is eth-rattle's program, built from a version with the rules of `hegota-devnet-1`.
 [TESTS.md](TESTS.md#hegota) has the results.
 
+### Over QUIC
+
+`beacon node` speaks libp2p over QUIC as well as over TCP, with
+[quic-rattle](https://github.com/jiayaoqijia/quic-rattle). It listens for QUIC on the UDP port
+of the same number as its TCP port, as ethlambda and Prysm do, or on `--quic-port`, and puts
+that port in its record as `quic`. `--disable-quic` turns QUIC off. A node whose record has
+`quic` is dialed over QUIC first, and over TCP if it hasn't said who it is after 2 seconds;
+then it is dialed over TCP only, for an hour. `libp2p_peers_multi` counts the peers by
+direction and transport, as in Lighthouse.
+
+[`devnet/quic.yaml`](../devnet/quic.yaml) has the six other clients and ethlambda, all of which
+speak QUIC, and two of this node with eth-rattle. It needs eth-rattle's image, as in
+[Hegota](#hegota), and the image of this node as above with the name eth-cl-rattle:quic:
+
+```sh
+kurtosis run --enclave quicnet --args-file ../eth-cl-rattle/devnet/quic.yaml PACKAGE
+```
+
+`PACKAGE` is the copy of the package that eth-rattle's `tools/devnet/package.py` made.
+[TESTS.md](TESTS.md#over-quic) has the results, also with TCP or QUIC blocked.
+
 ### What the node can't do
 
 `--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`

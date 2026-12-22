@@ -19,6 +19,18 @@ into them.
 `crates/bls/tools/constants.py` derives the other constants of the curve from its
 parameter, and checks them.
 
+## Libraries
+
+| Library | Used for | License |
+|---|---|---|
+| [discv5-rattle](https://github.com/jiayaoqijia/discv5-rattle) | Finding nodes | GPL-3.0-only |
+| [libp2p-rattle](https://github.com/jiayaoqijia/libp2p-rattle) | Talking to nodes | GPL-3.0-only |
+| [quic-rattle](https://github.com/jiayaoqijia/quic-rattle) | Talking to nodes over QUIC | GPL-3.0-only |
+| [tls-rattle](https://github.com/jiayaoqijia/tls-rattle) | TLS 1.3, under QUIC | GPL-3.0-only |
+
+They are written in Rattle. quic-rattle and tls-rattle name what went into them in their
+own THIRD_PARTY.md.
+
 ## Not in this repository
 
 - **Test vectors.** [docs/TESTS.md](docs/TESTS.md) says where each set is from. You
