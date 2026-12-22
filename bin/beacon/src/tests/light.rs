@@ -29,8 +29,9 @@ fn with_restart<T>(
     let file = folder.join("genesis.ssz");
     std::fs::write(&file, encode(spec, &state)).unwrap();
     let data = folder.join("data");
+    let rules = as_from_a_file(spec);
     let settings = Settings {
-        spec,
+        spec: &rules,
         folder: data.to_str().unwrap(),
         start: "",
         engine: None,
@@ -58,6 +59,12 @@ fn with_restart<T>(
     after(&mut node, &roots, seen);
     drop(node);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The rules of a network as they come from its `config.yaml`: those of Phase 0, with the
+/// epochs of the later forks.
+fn as_from_a_file(spec: &Spec) -> Spec {
+    spec.at(Fork::Phase0)
 }
 
 /// The sync committees change after a period, which needs keys that are points.
@@ -196,7 +203,7 @@ fn light_clients_start_follow_and_come_again() {
             assert!(api.light_finality_update().unwrap() == seen.finality);
 
             // The disk alone has what became final.
-            let light = Light::open(&s, &node.database);
+            let light = Light::open(&as_from_a_file(&s), &node.database);
             for epoch in 0..=8 {
                 let root = roots[(epoch * per_epoch) as usize];
                 let (_, bootstrap) = light.bootstrap(&root, &node.database).unwrap().unwrap();
