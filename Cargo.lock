@@ -542,6 +542,7 @@ dependencies = [
 name = "validator"
 version = "0.1.0"
 dependencies = [
+ "beacon_api",
  "bls",
  "config",
  "http",
@@ -562,6 +563,7 @@ dependencies = [
  "hashes",
  "json",
  "slashing_protection",
+ "table",
  "transition",
  "types",
 ]

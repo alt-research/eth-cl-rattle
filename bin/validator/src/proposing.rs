@@ -3,6 +3,7 @@
 
 use crate::board::{Board, log};
 use crate::clock::{now, pause};
+use crate::keys::Job;
 use crate::nodes::{JSON, Nodes, SSZ};
 use http::Response;
 use types::{Fork, Spec};
@@ -10,6 +11,7 @@ use validator_core::answers::BlockDuty;
 use validator_core::bodies;
 use validator_core::checks::{Contents, check_block};
 use validator_core::clock::Moment;
+use validator_core::signing::Message;
 
 /// How long to wait before the next look at the clock.
 const LOOK_MS: u64 = 5;
@@ -63,10 +65,12 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
     let slot = duty.slot;
     let s = chain.spec_at(slot);
     let end = board.end_of(slot);
+    let harmless = chain.randao(slot);
     let randao = board
         .keys
-        .sign_harmless(&duty.pubkey, &chain.randao(slot))
-        .ok_or("its key is missing")?;
+        .sign(chain, &Job::harmless(&duty.pubkey, &harmless), end)?;
+    let fee_recipient = board.fee_recipient_of(&duty.pubkey);
+    let graffiti = board.graffiti_of(&duty.pubkey);
     let read = |response: &Response| {
         if let Some(blinded) = response.field(BLINDED)
             && !blinded.eq_ignore_ascii_case("false")
@@ -80,11 +84,11 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
             return Err("the block came without its payload".to_string());
         }
         let contents = Contents::read(&s, &response.body)?;
-        check_block(&s, &contents, duty, &randao, &board.fee_recipient)?;
+        check_block(&s, &contents, duty, &randao, &fee_recipient)?;
         Ok(response.body.clone())
     };
     let bytes = if s.has(Fork::Gloas) {
-        let path = bodies::new_late_block(slot, &randao, &board.graffiti);
+        let path = bodies::new_late_block(slot, &randao, &graffiti);
         let fields = [
             ("Content-Type", JSON),
             ("Accept", SSZ),
@@ -92,7 +96,7 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
         ];
         nodes.post(&path, &fields, bodies::NO_BUILDERS, read, end)?
     } else {
-        let path = bodies::new_block(slot, &randao, &board.graffiti);
+        let path = bodies::new_block(slot, &randao, &graffiti);
         nodes.get(&path, SSZ, read, end)?
     };
     let made = now().saturating_sub(board.clock.start_of(slot));
@@ -110,7 +114,10 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
         Some(Err(danger)) => return Err(format!("slashing protection says {danger:?}")),
         None => return Err("slashing protection says nothing".to_string()),
     };
-    let signature = board.keys.sign(&approved).ok_or("its key is missing")?;
+    let message = Message::block(&s, &contents.block);
+    let signature = board
+        .keys
+        .sign(chain, &Job::approved(&approved, &message), end)?;
     let body = contents.signed(&signature);
     let status = nodes.publish(bodies::BLOCKS, SSZ, s.fork.name(), &body, end)?;
     let late = now().saturating_sub(board.clock.start_of(slot));
@@ -158,10 +165,10 @@ fn publish_payload(
     contents: &Contents,
 ) -> Result<u64, String> {
     let envelope = contents.envelope.as_ref().ok_or("there is none")?;
-    let signature = board
-        .keys
-        .sign_harmless(&duty.pubkey, &board.chain.payload(envelope))
-        .ok_or("its key is missing")?;
+    let end = board.end_of(duty.slot);
+    let harmless = board.chain.payload(envelope);
+    let job = Job::harmless(&duty.pubkey, &harmless);
+    let signature = board.keys.sign(&board.chain, &job, end)?;
     let fields = [
         ("Content-Type", SSZ),
         ("Accept", JSON),
@@ -169,7 +176,6 @@ fn publish_payload(
         ("Eth-Blob-Data-Included", "true"),
     ];
     let body = contents.signed_payload(&signature);
-    let end = board.end_of(duty.slot);
     let read = |_: &Response| Ok(());
     nodes.post(bodies::PAYLOADS, &fields, &body, read, end)?;
     Ok(now().saturating_sub(board.clock.start_of(duty.slot)))

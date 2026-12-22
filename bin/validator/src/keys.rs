@@ -1,30 +1,129 @@
-// The secret keys, and all that is signed with them.
+// The keys, and all that is signed with them.
 //
-// A key signs two kinds of things only: what `Keeper` has approved, and what is harmless.
+// A key is local, opened from a keystore, or remote, in a signer that speaks the Remote Signing
+// API. Either way, it signs two kinds of things only: what `Keeper` has approved, and what is
+// harmless. Keys can come and go while the program runs, through the key manager.
+//
+// A remote signer is asked only after all local keys have signed, so a signer that is slow or
+// away holds up nobody but its own keys, and those only until the duty's end. Each signer gets
+// threads of its own. What it answers is used only if it is a signature of the right root by
+// the right key, and only if the key is still here.
 
+use crate::clock::now;
+use crate::connection::Connection;
 use crate::keeper::{Approved, lock};
+use crate::locks::Mutex;
 use crate::threads::both;
-use bls::SecretKey;
+use bls::{PublicKey, SecretKey, verify};
+use http::{Address, post_to};
 use keystore::Keystore;
 use std::fs::{self, File};
 use table::Table;
-use types::{Pubkey, Signature};
-use validator_core::signing::Harmless;
+use types::{Pubkey, Root, Signature};
+use validator_core::remote::{read_signature, request, sign_path};
+use validator_core::signing::{Chain, Harmless, Message};
 
 /// The name of a keystore in a folder of its own, which most clients give it.
-const FILE: &str = "voting-keystore.json";
+pub const FILE: &str = "voting-keystore.json";
+
+/// How many requests go to one signer at once.
+const WAYS: usize = 8;
+/// The most connections that are kept open for later.
+const MOST_KEPT: usize = 64;
+/// The longest answer of a signer.
+const MOST_BODY: usize = 64 << 10;
+
+/// Where a key is.
+#[derive(Clone)]
+pub enum Place {
+    /// The key itself, and the files that it came from, if any.
+    Local {
+        secret: SecretKey,
+        keystore: Option<String>,
+        password: Option<String>,
+        /// As the keystore says.
+        derivation_path: String,
+    },
+    Remote(Remote),
+}
+
+/// A key in a signer.
+#[derive(Clone)]
+pub struct Remote {
+    pub signer: Address,
+    /// The signer's address as it was given.
+    pub url: String,
+    pub key: PublicKey,
+    /// Given when the program started, so the key manager can't remove it.
+    pub is_fixed: bool,
+}
+
+#[derive(Clone)]
+struct Entry {
+    place: Place,
+    /// Each key that comes gets a new number, so that an answer for a key that has gone in the
+    /// meantime, and perhaps come back, is never taken.
+    number: u64,
+}
+
+struct Set {
+    keys: Table<Pubkey, Entry>,
+    next: u64,
+}
 
 pub struct Keys {
-    keys: Table<Pubkey, SecretKey>,
+    set: Mutex<Set>,
+    /// Connections to signers that are free.
+    connections: Mutex<Vec<Connection>>,
+    /// How long a signer has for one signature.
+    pub timeout_ms: u64,
+    /// Where the keystores and their passwords are.
+    pub folder: String,
+    pub passwords: String,
     /// Another program that asks can't use the same keystores.
     _lock: File,
 }
 
+/// What a key is asked to sign. Only an `Approved` or a `Harmless` makes one.
+#[derive(Clone, Copy)]
+pub struct Job<'a> {
+    pubkey: Pubkey,
+    signing_root: Root,
+    message: &'a Message,
+}
+
+impl<'a> Job<'a> {
+    /// A block or a vote. `message` is what was approved.
+    pub fn approved(approved: &Approved, message: &'a Message) -> Job<'a> {
+        Job {
+            pubkey: *approved.pubkey(),
+            signing_root: *approved.signing_root(),
+            message,
+        }
+    }
+
+    pub fn harmless(pubkey: &Pubkey, harmless: &'a Harmless) -> Job<'a> {
+        Job {
+            pubkey: *pubkey,
+            signing_root: *harmless.signing_root(),
+            message: harmless.message(),
+        }
+    }
+}
+
+/// A job for a remote key: its place in the list, the key, and the key's number.
+struct Asked {
+    place: usize,
+    remote: Remote,
+    number: u64,
+}
+
 /// A keystore and its password. Neither is ever printed.
-struct Sealed {
-    path: String,
-    keystore: Keystore,
-    password: String,
+pub struct Sealed {
+    pub path: String,
+    pub keystore: Keystore,
+    pub password: String,
+    pub password_path: String,
 }
 
 /// Where a folder says that keystores are: `NAME/voting-keystore.json` or `NAME.json`.
@@ -49,7 +148,8 @@ fn find(folder: &str) -> Result<Vec<(String, String)>, String> {
     Ok(found)
 }
 
-fn unseal(sealed: &Sealed) -> Result<(Pubkey, SecretKey), String> {
+/// Opens a keystore with its password.
+pub fn unseal(sealed: &Sealed) -> Result<(Pubkey, SecretKey), String> {
     let told = |error| format!("{}: {error:?}", sealed.path);
     let secret = sealed.keystore.open_key(&sealed.password).map_err(told)?;
     let Some(key) = SecretKey::from_bytes(&secret) else {
@@ -58,33 +158,88 @@ fn unseal(sealed: &Sealed) -> Result<(Pubkey, SecretKey), String> {
     Ok((key.public_key().to_bytes(), key))
 }
 
-type Opened = Vec<Result<(Pubkey, SecretKey), String>>;
-
-/// Opens keystores on up to so many threads. Each takes about a second.
-fn unseal_all(sealed: &[Sealed], threads: usize) -> Opened {
-    let half = sealed.len() / 2;
-    let (Some(left), Some(right)) = (sealed.get(..half), sealed.get(half..)) else {
+/// Does some work for each item, on up to so many threads, and gives the results in order.
+pub fn parallel<T: Sync, R: Send>(
+    items: &[T],
+    threads: usize,
+    work: &(impl Fn(&T) -> R + Sync),
+) -> Vec<R> {
+    let half = items.len() / 2;
+    let (Some(left), Some(right)) = (items.get(..half), items.get(half..)) else {
         return Vec::new();
     };
     if threads < 2 || half == 0 {
-        let mut opened = Vec::with_capacity(sealed.len());
-        for one in sealed {
-            opened.push(unseal(one));
+        let mut done = Vec::with_capacity(items.len());
+        for item in items {
+            done.push(work(item));
         }
-        return opened;
+        return done;
     }
-    let (mut opened, more) = both(
-        || unseal_all(left, threads / 2),
-        || unseal_all(right, threads - threads / 2),
+    let (mut done, more) = both(
+        || parallel(left, threads / 2, work),
+        || parallel(right, threads - threads / 2, work),
     );
-    opened.extend(more);
-    opened
+    done.extend(more);
+    done
+}
+
+/// The password of a keystore `NAME`, in the file `NAME` or `NAME.txt`.
+fn password_of(passwords: &str, name: &str) -> Result<(String, String), String> {
+    let mut path = format!("{passwords}/{name}");
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            path = format!("{passwords}/{name}.txt");
+            fs::read(&path).map_err(|error| format!("{passwords}/{name}: {error}"))?
+        }
+    };
+    let Ok(password) = String::from_utf8(bytes) else {
+        return Err(format!("{passwords}/{name} isn't text"));
+    };
+    Ok((password.trim_end_matches(['\r', '\n']).to_string(), path))
+}
+
+/// Asks a signer once.
+fn ask(
+    connection: &mut Connection,
+    chain: &Chain,
+    job: &Job,
+    remote: &Remote,
+    end: u64,
+) -> Result<Signature, String> {
+    let body = request(chain, job.message, &job.signing_root);
+    let fields = [
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json"),
+    ];
+    let path = sign_path(&job.pubkey);
+    let asked = post_to(&remote.signer, &path, &fields, &body);
+    let answer = connection.ask(&asked, MOST_BODY, end)?;
+    match answer.status {
+        200 => {}
+        404 => return Err("the signer doesn't have the key".to_string()),
+        412 => return Err("the signer's own slashing protection refuses".to_string()),
+        status => return Err(format!("the signer answered {status}")),
+    }
+    let Some(signature) = read_signature(&answer.body) else {
+        return Err("the signer's answer isn't a signature".to_string());
+    };
+    if !verify(&remote.key, &job.signing_root, &signature) {
+        return Err("the signer gave a signature that isn't the key's".to_string());
+    }
+    Ok(signature)
 }
 
 impl Keys {
     /// Opens all keystores of a folder. The password for `NAME` is in the file `NAME` or
-    /// `NAME.txt` of the other folder.
-    pub fn open(folder: &str, passwords: &str, threads: usize) -> Result<Keys, String> {
+    /// `NAME.txt` of the other folder. The folder may have none. A signer has so long for
+    /// each signature.
+    pub fn open(
+        folder: &str,
+        passwords: &str,
+        threads: usize,
+        timeout_ms: u64,
+    ) -> Result<Keys, String> {
         let file = File::open(folder).map_err(|error| format!("{folder}: {error}"))?;
         let lock = lock(file, folder)?;
         let mut sealed = Vec::new();
@@ -92,56 +247,285 @@ impl Keys {
             let text = fs::read(&path).map_err(|error| format!("{path}: {error}"))?;
             let keystore =
                 Keystore::from_json(&text).map_err(|error| format!("{path}: {error:?}"))?;
-            let password = match fs::read(format!("{passwords}/{name}")) {
-                Ok(bytes) => bytes,
-                Err(_) => fs::read(format!("{passwords}/{name}.txt"))
-                    .map_err(|error| format!("{passwords}/{name}: {error}"))?,
-            };
-            let Ok(password) = String::from_utf8(password) else {
-                return Err(format!("{passwords}/{name} isn't text"));
-            };
+            let (password, password_path) = password_of(passwords, &name)?;
             sealed.push(Sealed {
                 path,
                 keystore,
-                password: password.trim_end_matches(['\r', '\n']).to_string(),
+                password,
+                password_path,
             });
         }
-        let mut keys = Table::new();
-        for opened in unseal_all(&sealed, threads) {
-            let (pubkey, key) = opened?;
-            keys.insert(pubkey, key);
+        let mut set = Set {
+            keys: Table::new(),
+            next: 0,
+        };
+        for (one, opened) in sealed.iter().zip(parallel(&sealed, threads, &unseal)) {
+            let (pubkey, secret) = opened?;
+            let place = Place::Local {
+                secret,
+                keystore: Some(one.path.clone()),
+                password: Some(one.password_path.clone()),
+                derivation_path: one.keystore.path.clone(),
+            };
+            set.add(pubkey, place);
         }
-        if keys.is_empty() {
-            return Err(format!("{folder} has no keystores"));
-        }
-        Ok(Keys { keys, _lock: lock })
+        Ok(Keys {
+            set: Mutex::new(set),
+            connections: Mutex::new(Vec::new()),
+            timeout_ms,
+            folder: folder.to_string(),
+            passwords: passwords.to_string(),
+            _lock: lock,
+        })
     }
 
     pub fn len(&self) -> usize {
-        self.keys.len()
+        self.set.lock().keys.len()
     }
 
     pub fn has(&self, pubkey: &Pubkey) -> bool {
-        self.keys.contains(pubkey)
+        self.set.lock().keys.contains(pubkey)
     }
 
     pub fn pubkeys(&self) -> Vec<Pubkey> {
-        let mut pubkeys = Vec::with_capacity(self.keys.len());
-        for (pubkey, _) in self.keys.entries() {
+        let set = self.set.lock();
+        let mut pubkeys = Vec::with_capacity(set.keys.len());
+        for (pubkey, _) in set.keys.entries() {
             pubkeys.push(*pubkey);
         }
         pubkeys
     }
 
-    /// Signs a block or a vote. `None` if the key isn't here.
-    pub fn sign(&self, approved: &Approved) -> Option<Signature> {
-        let key = self.keys.get(approved.pubkey())?;
-        Some(key.sign(approved.signing_root()).to_bytes())
+    /// The local keys, with their derivation paths.
+    pub fn locals(&self) -> Vec<(Pubkey, String)> {
+        let set = self.set.lock();
+        let mut found = Vec::new();
+        for (pubkey, entry) in set.keys.entries() {
+            if let Place::Local {
+                derivation_path, ..
+            } = &entry.place
+            {
+                found.push((*pubkey, derivation_path.clone()));
+            }
+        }
+        found
     }
 
-    /// Signs anything else.
-    pub fn sign_harmless(&self, pubkey: &Pubkey, message: &Harmless) -> Option<Signature> {
-        let key = self.keys.get(pubkey)?;
-        Some(key.sign(message.signing_root()).to_bytes())
+    pub fn remotes(&self) -> Vec<(Pubkey, Remote)> {
+        let set = self.set.lock();
+        let mut found = Vec::new();
+        for (pubkey, entry) in set.keys.entries() {
+            if let Place::Remote(remote) = &entry.place {
+                found.push((*pubkey, remote.clone()));
+            }
+        }
+        found
+    }
+
+    /// Adds a key, unless it is here already. Gives whether it was added.
+    pub fn add(&self, pubkey: Pubkey, place: Place) -> bool {
+        let mut set = self.set.lock();
+        if set.keys.contains(&pubkey) {
+            return false;
+        }
+        set.add(pubkey, place);
+        true
+    }
+
+    /// Takes keys away, if they are of the kind `is_remote` says. From when this returns, they
+    /// sign nothing. Gives where each was.
+    pub fn remove(&self, pubkeys: &[Pubkey], is_remote: bool) -> Vec<Option<Place>> {
+        let mut set = self.set.lock();
+        let mut removed = Vec::with_capacity(pubkeys.len());
+        for pubkey in pubkeys {
+            let is_kind = match set.keys.get(pubkey) {
+                Some(entry) => matches!(entry.place, Place::Remote(_)) == is_remote,
+                None => false,
+            };
+            if !is_kind {
+                removed.push(None);
+                continue;
+            }
+            removed.push(set.keys.get(pubkey).map(|entry| entry.place.clone()));
+            set.keys.retain(|key, _| key != pubkey);
+        }
+        removed
+    }
+
+    /// Signs with the local keys, and gives the places of the jobs whose keys are remote.
+    fn sign_local(&self, jobs: &[Job]) -> (Vec<(usize, Signature)>, Vec<Asked>) {
+        let set = self.set.lock();
+        let mut signed = Vec::with_capacity(jobs.len());
+        let mut asked = Vec::new();
+        let mut place: usize = 0;
+        for job in jobs {
+            let Some(entry) = set.keys.get(&job.pubkey) else {
+                place = place.saturating_add(1);
+                continue;
+            };
+            match &entry.place {
+                Place::Local { secret, .. } => {
+                    signed.push((place, secret.sign(&job.signing_root).to_bytes()));
+                }
+                Place::Remote(remote) => asked.push(Asked {
+                    place,
+                    remote: remote.clone(),
+                    number: entry.number,
+                }),
+            }
+            place = place.saturating_add(1);
+        }
+        (signed, asked)
+    }
+
+    /// A free connection to a signer.
+    fn connection(&self, signer: &Address) -> Connection {
+        let mut free = self.connections.lock();
+        let mut kept = Vec::with_capacity(free.len());
+        let mut found = None;
+        for connection in free.drain(..) {
+            if found.is_none() && connection.address == *signer {
+                found = Some(connection);
+            } else {
+                kept.push(connection);
+            }
+        }
+        *free = kept;
+        match found {
+            Some(connection) => connection,
+            None => Connection::new(signer.clone()),
+        }
+    }
+
+    fn give_back(&self, connection: Connection) {
+        let mut free = self.connections.lock();
+        if free.len() < MOST_KEPT {
+            free.push(connection);
+        }
+    }
+
+    /// Asks the signers, each on threads of its own, and keeps what comes for keys that are
+    /// still here.
+    fn sign_remote(
+        &self,
+        chain: &Chain,
+        jobs: &[Job],
+        asked: Vec<Asked>,
+        end: u64,
+    ) -> Vec<(usize, Result<Signature, String>)> {
+        // Those of each signer together.
+        let mut groups: Vec<Vec<Asked>> = Vec::new();
+        for one in asked {
+            let mut group = None;
+            for other in groups.iter_mut() {
+                if other.first().map(|first| &first.remote.signer) == Some(&one.remote.signer) {
+                    group = Some(other);
+                    break;
+                }
+            }
+            match group {
+                Some(group) => group.push(one),
+                None => groups.push(vec![one]),
+            }
+        }
+        let timeout = self.timeout_ms;
+        let work = |one: &Asked| {
+            let Some(job) = jobs.get(one.place) else {
+                return Err("there is no such job".to_string());
+            };
+            let end = end.min(now().saturating_add(timeout));
+            let mut connection = self.connection(&one.remote.signer);
+            let signed = ask(&mut connection, chain, job, &one.remote, end);
+            self.give_back(connection);
+            signed
+        };
+        let each = |group: &Vec<Asked>| parallel(group, WAYS, &work);
+        let answers = parallel(&groups, groups.len(), &each);
+        let set = self.set.lock();
+        let mut done = Vec::new();
+        for (group, answers) in groups.iter().zip(answers) {
+            for (one, answer) in group.iter().zip(answers) {
+                let pubkey = jobs.get(one.place).map(|job| job.pubkey);
+                let is_here = match pubkey.and_then(|pubkey| set.keys.get(&pubkey)) {
+                    Some(entry) => entry.number == one.number,
+                    None => false,
+                };
+                let answer = match answer {
+                    Ok(_) if !is_here => Err("the key has been removed".to_string()),
+                    other => other,
+                };
+                done.push((one.place, answer));
+            }
+        }
+        done
+    }
+
+    /// Signs jobs, and hands the signatures over in two turns: first those of the local keys,
+    /// then those of the remote ones, which have until `end`. Gives the places of the jobs that
+    /// weren't signed by a key that is here, and why. Jobs whose keys aren't here are left
+    /// out.
+    pub fn sign_in_turns(
+        &self,
+        chain: &Chain,
+        jobs: &[Job],
+        end: u64,
+        mut take: impl FnMut(Vec<(usize, Signature)>),
+    ) -> Vec<(usize, String)> {
+        let (signed, asked) = self.sign_local(jobs);
+        if !signed.is_empty() {
+            take(signed);
+        }
+        if asked.is_empty() {
+            return Vec::new();
+        }
+        let mut signed = Vec::new();
+        let mut failed = Vec::new();
+        for (place, answer) in self.sign_remote(chain, jobs, asked, end) {
+            match answer {
+                Ok(signature) => signed.push((place, signature)),
+                Err(reason) => failed.push((place, reason)),
+            }
+        }
+        if !signed.is_empty() {
+            take(signed);
+        }
+        failed
+    }
+
+    /// Signs one job.
+    pub fn sign(&self, chain: &Chain, job: &Job, end: u64) -> Result<Signature, String> {
+        let mut found = Err("its key is missing".to_string());
+        let jobs = [*job];
+        let failed = self.sign_in_turns(chain, &jobs, end, |mut signed| {
+            if let Some((_, signature)) = signed.pop() {
+                found = Ok(signature);
+            }
+        });
+        for (_, reason) in failed {
+            found = Err(reason);
+        }
+        found
+    }
+
+    /// Signs all jobs, and gives the signatures in their order. A key that is missing or that
+    /// failed gives `None`.
+    pub fn sign_all(&self, chain: &Chain, jobs: &[Job], end: u64) -> Vec<Option<Signature>> {
+        let mut found = vec![None; jobs.len()];
+        self.sign_in_turns(chain, jobs, end, |signed| {
+            for (place, signature) in signed {
+                if let Some(slot) = found.get_mut(place) {
+                    *slot = Some(signature);
+                }
+            }
+        });
+        found
+    }
+}
+
+impl Set {
+    fn add(&mut self, pubkey: Pubkey, place: Place) {
+        let number = self.next;
+        self.next = self.next.saturating_add(1);
+        self.keys.insert(pubkey, Entry { place, number });
     }
 }

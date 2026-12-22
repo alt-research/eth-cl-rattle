@@ -6,6 +6,7 @@ rattle_binary(
     o3 = True,
     whole_program = True,
     deps = [
+        "//crates/beacon_api",
         "//crates/bls",
         "//crates/config",
         "//crates/http",

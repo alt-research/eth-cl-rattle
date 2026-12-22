@@ -3,6 +3,7 @@
 
 use crate::board::{Board, log};
 use crate::clock::now;
+use crate::keys::Job;
 use crate::nodes::{JSON, Nodes};
 use crate::voting::{next_slot, wait_until};
 use types::Root;
@@ -67,25 +68,50 @@ fn sign_head(
         }
     };
     let harmless = board.chain.sync_message(slot, &head);
-    let mut messages = Vec::with_capacity(duties.len());
+    let mut jobs = Vec::with_capacity(duties.len());
     for duty in duties {
-        if let Some(signature) = board.keys.sign_harmless(&duty.pubkey, &harmless) {
-            messages.push(SyncCommitteeMessage {
-                slot,
-                beacon_block_root: head,
-                validator_index: duty.validator_index,
-                signature,
-            });
+        jobs.push(Job::harmless(&duty.pubkey, &harmless));
+    }
+    let end = board.end_of(slot);
+    let mut failure = None;
+    let failed = board
+        .keys
+        .sign_in_turns(&board.chain, &jobs, end, |signed| {
+            let mut messages = Vec::with_capacity(signed.len());
+            for (place, signature) in signed {
+                if let Some(duty) = duties.get(place) {
+                    messages.push(SyncCommitteeMessage {
+                        slot,
+                        beacon_block_root: head,
+                        validator_index: duty.validator_index,
+                        signature,
+                    });
+                }
+            }
+            let count = messages.len();
+            let body = bodies::sync_messages(&s, messages);
+            if let Err(reason) =
+                nodes.publish(bodies::SYNC_MESSAGES, JSON, s.fork.name(), &body, end)
+            {
+                failure = Some(reason);
+                return;
+            }
+            let late = now().saturating_sub(board.clock.start_of(slot));
+            log(&format!(
+                "slot {slot}: {count} sync messages, after {late} ms"
+            ));
+        });
+    for (place, reason) in failed {
+        if let Some(duty) = duties.get(place) {
+            let index = duty.validator_index;
+            log(&format!(
+                "slot {slot}: validator {index} has no sync message: {reason}"
+            ));
         }
     }
-    let count = messages.len();
-    let body = bodies::sync_messages(&s, messages);
-    let end = board.end_of(slot);
-    nodes.publish(bodies::SYNC_MESSAGES, JSON, s.fork.name(), &body, end)?;
-    let late = now().saturating_sub(board.clock.start_of(slot));
-    log(&format!(
-        "slot {slot}: {count} sync messages, after {late} ms"
-    ));
+    if let Some(reason) = failure {
+        return Err(reason);
+    }
     Ok(head)
 }
 
@@ -113,15 +139,24 @@ fn contribute(
 ) -> Result<(), String> {
     let chain = &board.chain;
     let s = chain.spec_at(slot);
-    let mut chosen = Vec::new();
+    let mut asked = Vec::new();
     for duty in duties {
         for subcommittee in subcommittees(board, duty) {
-            let harmless = chain.sync_selection(slot, subcommittee);
-            if let Some(proof) = board.keys.sign_harmless(&duty.pubkey, &harmless)
-                && is_sync_aggregator(&s, &proof)
-            {
-                chosen.push((subcommittee, duty, proof));
-            }
+            asked.push((subcommittee, duty, chain.sync_selection(slot, subcommittee)));
+        }
+    }
+    let mut jobs = Vec::with_capacity(asked.len());
+    for (_, duty, harmless) in &asked {
+        jobs.push(Job::harmless(&duty.pubkey, harmless));
+    }
+    let due = board.clock.due(&s, slot, Moment::Contribution);
+    let proofs = board.keys.sign_all(chain, &jobs, due);
+    let mut chosen = Vec::new();
+    for ((subcommittee, duty, _), proof) in asked.iter().zip(proofs) {
+        if let Some(proof) = proof
+            && is_sync_aggregator(&s, &proof)
+        {
+            chosen.push((*subcommittee, *duty, proof));
         }
     }
     if chosen.is_empty() {
@@ -129,7 +164,7 @@ fn contribute(
     }
     wait_until(board, board.clock.due(&s, slot, Moment::Contribution));
     let end = board.end_of(slot);
-    let mut signed = Vec::new();
+    let mut messages = Vec::new();
     for subcommittee in 0..SUBCOMMITTEES {
         if !chosen.iter().any(|(other, _, _)| *other == subcommittee) {
             continue;
@@ -160,16 +195,36 @@ fn contribute(
                 selection_proof: *proof,
             };
             let harmless = chain.contribution(&message);
-            if let Some(signature) = board.keys.sign_harmless(&duty.pubkey, &harmless) {
-                signed.push(SignedContributionAndProof { message, signature });
-            }
+            messages.push((duty.pubkey, message, harmless));
         }
     }
-    let count = signed.len();
-    if count > 0 {
-        let body = bodies::contributions(&s, signed);
-        nodes.publish(bodies::CONTRIBUTIONS, JSON, s.fork.name(), &body, end)?;
-        log(&format!("slot {slot}: {count} contributions"));
+    let mut jobs = Vec::with_capacity(messages.len());
+    for (pubkey, _, harmless) in &messages {
+        jobs.push(Job::harmless(pubkey, harmless));
     }
-    Ok(())
+    let mut failure = Ok(());
+    let failed = board.keys.sign_in_turns(chain, &jobs, end, |signed| {
+        let mut list = Vec::with_capacity(signed.len());
+        for (place, signature) in signed {
+            if let Some((_, message, _)) = messages.get(place) {
+                let message = message.clone();
+                list.push(SignedContributionAndProof { message, signature });
+            }
+        }
+        let count = list.len();
+        let body = bodies::contributions(&s, list);
+        match nodes.publish(bodies::CONTRIBUTIONS, JSON, s.fork.name(), &body, end) {
+            Ok(_) => log(&format!("slot {slot}: {count} contributions")),
+            Err(reason) => failure = Err(reason),
+        }
+    });
+    for (place, reason) in failed {
+        if let Some((_, message, _)) = messages.get(place) {
+            let index = message.aggregator_index;
+            log(&format!(
+                "slot {slot}: validator {index} has no contribution: {reason}"
+            ));
+        }
+    }
+    failure
 }

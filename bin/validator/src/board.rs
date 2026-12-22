@@ -17,6 +17,7 @@ use validator_core::doppelganger::Lookout;
 use validator_core::duties::Duties;
 use validator_core::events::{NewHead, NewPayload};
 use validator_core::health::{Health, order};
+use validator_core::per_key::PerKey;
 use validator_core::signing::Chain;
 
 /// The last fork whose rules this program knows.
@@ -36,6 +37,8 @@ pub struct Facts {
     pub payload: Option<NewPayload>,
     /// A new head says that duties have changed.
     pub is_stale: bool,
+    /// Keys have come or gone, or what is chosen for them.
+    pub has_new_keys: bool,
     pub lookout: Lookout,
     /// Why the program has to end.
     reason: Option<String>,
@@ -45,9 +48,9 @@ pub struct Board {
     pub chain: Chain,
     pub clock: Clock,
     pub nodes: Vec<Address>,
-    pub fee_recipient: types::Address,
-    pub graffiti: Root,
     pub keys: Keys,
+    /// Fee recipients, gas limits and graffiti, for each key and for all.
+    pub per_key: Mutex<PerKey>,
     pub keeper: Mutex<Keeper>,
     pub facts: Mutex<Facts>,
     /// Nothing is signed before this slot.
@@ -69,6 +72,7 @@ impl Facts {
             head: None,
             payload: None,
             is_stale: false,
+            has_new_keys: false,
             lookout,
             reason: None,
         }
@@ -83,6 +87,23 @@ impl Board {
 
     pub fn end_of(&self, slot: u64) -> u64 {
         self.clock.start_of(slot.saturating_add(1))
+    }
+
+    pub fn fee_recipient_of(&self, pubkey: &Pubkey) -> types::Address {
+        self.per_key.lock().fee_recipient(pubkey)
+    }
+
+    pub fn graffiti_of(&self, pubkey: &Pubkey) -> Root {
+        self.per_key.lock().graffiti(pubkey)
+    }
+
+    /// Keys have come or gone, so the duties and what the nodes know have to be found anew.
+    pub fn keys_have_changed(&self) {
+        let pubkeys = self.keys.pubkeys();
+        let mut facts = self.facts.lock();
+        facts.indices.retain(|(pubkey, _)| pubkeys.contains(pubkey));
+        facts.is_stale = true;
+        facts.has_new_keys = true;
     }
 
     /// Ends the program, for the first reason that is given.

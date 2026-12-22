@@ -1,0 +1,52 @@
+// Files that are written whole or not at all, and removed for good: whatever moment a crash
+// comes, the next start finds either the old file or the new one.
+
+use crate::disk::sync;
+use std::fs::{self, File};
+use std::io::Write;
+
+/// Waits until the names in a folder are on the disk.
+pub fn sync_folder(path: &str) -> Result<(), String> {
+    File::open(path)
+        .and_then(|folder| sync(&folder))
+        .map_err(|error| format!("{path}: {error}"))
+}
+
+/// Writes a file under a new name, waits until it is on the disk, and only then gives it its
+/// name. The folder has to be there.
+pub fn save(folder: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let path = format!("{folder}/{name}");
+    let new = format!("{path}.new");
+    let told = |error| format!("{new}: {error}");
+    let mut file = File::create(&new).map_err(told)?;
+    file.write_all(bytes).map_err(told)?;
+    sync(&file).map_err(told)?;
+    fs::rename(&new, &path).map_err(told)?;
+    sync_folder(folder)
+}
+
+/// Makes a folder, if it isn't there, so that it stays after a crash.
+pub fn make_folder(path: &str, parent: &str) -> Result<(), String> {
+    if fs::metadata(path).is_ok() {
+        return Ok(());
+    }
+    fs::create_dir(path).map_err(|error| format!("{path}: {error}"))?;
+    sync_folder(parent)
+}
+
+/// Removes a file, if it is there, and waits until that is on the disk.
+pub fn remove(folder: &str, path: &str) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => sync_folder(folder),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{path}: {error}")),
+    }
+}
+
+/// The folder that a path is in.
+pub fn folder_of(path: &str) -> &str {
+    match path.rsplit_once('/') {
+        Some((folder, _)) if !folder.is_empty() => folder,
+        _ => ".",
+    }
+}

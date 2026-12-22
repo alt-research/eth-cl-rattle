@@ -3,6 +3,7 @@
 use crate::aggregating::aggregate;
 use crate::board::{Board, log};
 use crate::clock::{now, pause};
+use crate::keys::Job;
 use crate::nodes::{JSON, Nodes};
 use types::AttestationData;
 use types::network::SingleAttestation;
@@ -11,6 +12,7 @@ use validator_core::bodies;
 use validator_core::checks::check_vote;
 use validator_core::clock::Moment;
 use validator_core::duties::Vote;
+use validator_core::signing::Message;
 
 /// How long to wait before the next look at the clock.
 const LOOK_MS: u64 = 5;
@@ -94,19 +96,15 @@ fn vote(
             return Err(reason);
         }
     };
-    let mut signed = Vec::with_capacity(votes.len());
+    let message = Message::Vote(data);
+    let mut jobs = Vec::with_capacity(votes.len());
+    let mut duties = Vec::with_capacity(votes.len());
     for (vote, answer) in votes.iter().zip(answers) {
         let duty = &vote.duty;
         match answer {
             Ok(approved) => {
-                if let Some(signature) = board.keys.sign(&approved) {
-                    signed.push(SingleAttestation {
-                        committee_index: duty.committee_index,
-                        attester_index: duty.validator_index,
-                        data,
-                        signature,
-                    });
-                }
+                jobs.push(Job::approved(&approved, &message));
+                duties.push(duty);
             }
             Err(danger) => log(&format!(
                 "slot {slot}: validator {} doesn't vote, since slashing protection says {danger:?}",
@@ -114,11 +112,26 @@ fn vote(
             )),
         }
     }
-    let count = signed.len();
-    if count > 0 {
-        let body = bodies::votes(&s, signed);
-        let end = board.end_of(slot);
-        nodes.publish(bodies::VOTES, JSON, s.fork.name(), &body, end)?;
+    let mut failure = None;
+    let failed = board.keys.sign_in_turns(chain, &jobs, end, |signed| {
+        let mut list = Vec::with_capacity(signed.len());
+        for (place, signature) in signed {
+            if let Some(duty) = duties.get(place) {
+                list.push(SingleAttestation {
+                    committee_index: duty.committee_index,
+                    attester_index: duty.validator_index,
+                    data,
+                    signature,
+                });
+            }
+        }
+        let count = list.len();
+        let body = bodies::votes(&s, list);
+        let until = board.end_of(slot);
+        if let Err(reason) = nodes.publish(bodies::VOTES, JSON, s.fork.name(), &body, until) {
+            failure = Some(reason);
+            return;
+        }
         let late = now().saturating_sub(board.clock.start_of(slot));
         log(&format!(
             "slot {slot}: {count} votes for {}, epochs {} to {}, after {late} ms",
@@ -126,6 +139,17 @@ fn vote(
             data.source.epoch,
             data.target.epoch
         ));
+    });
+    for (place, reason) in failed {
+        if let Some(duty) = duties.get(place) {
+            log(&format!(
+                "slot {slot}: validator {} doesn't vote: {reason}",
+                duty.validator_index
+            ));
+        }
+    }
+    if let Some(reason) = failure {
+        return Err(reason);
     }
     Ok(data)
 }

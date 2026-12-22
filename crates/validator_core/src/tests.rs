@@ -593,7 +593,7 @@ fn requests() {
     );
     for body in [
         bodies::subscriptions(&[(vote_duty(3, 1), true)]),
-        bodies::preparations(&[1, 2], &[3; 20]),
+        bodies::preparations(&[(1, [3; 20]), (2, [3; 20])]),
     ] {
         assert!(json::parse(&body).is_ok());
     }

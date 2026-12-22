@@ -4,6 +4,10 @@
 // `Promise`, which slashing protection has to have on the disk before anyone signs it. The
 // roots of all others come as `Harmless`, which only this file can make. So a program that
 // signs nothing but these two types can't sign a vote or a block by mistake.
+//
+// A remote signer wants the message itself, and not only its root, so each comes with a
+// `Message` too. The signer's signature is checked against the root that is made here, so a
+// `Message` that isn't the root's can't get anything else signed.
 
 use hashes::sha256;
 use slashing_protection::Pubkey;
@@ -15,8 +19,8 @@ use transition::constants::{
 use transition::signing::{domain, signing_root};
 use types::network::{AggregateAndProof, ContributionAndProof, SyncAggregatorSelectionData};
 use types::{
-    AttestationData, BeaconBlock, ExecutionPayloadEnvelope, PayloadAttestationData, Root,
-    Signature, Spec, Ssz,
+    AttestationData, BeaconBlock, BeaconBlockHeader, ExecutionPayloadEnvelope,
+    PayloadAttestationData, Root, Signature, Spec, Ssz,
 };
 
 /// `TARGET_AGGREGATORS_PER_COMMITTEE` of the consensus specs.
@@ -41,15 +45,57 @@ pub struct Promise {
     pub signing_root: Root,
 }
 
-/// The signing root of a message that nobody gets slashed for.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// What is signed, as the Remote Signing API names it. A block is only its header, whose root
+/// is the block's.
+#[derive(Clone, PartialEq)]
+pub enum Message {
+    Block(BeaconBlockHeader),
+    Vote(AttestationData),
+    Randao {
+        epoch: u64,
+    },
+    /// Whether one aggregates in a slot.
+    Selection {
+        slot: u64,
+    },
+    Aggregate(AggregateAndProof),
+    SyncMessage {
+        slot: u64,
+        root: Root,
+    },
+    SyncSelection(SyncAggregatorSelectionData),
+    Contribution(ContributionAndProof),
+    Payload(ExecutionPayloadEnvelope),
+    PayloadVote(PayloadAttestationData),
+}
+
+impl Message {
+    /// The message of a block.
+    pub fn block(s: &Spec, block: &BeaconBlock) -> Message {
+        Message::Block(BeaconBlockHeader {
+            slot: block.slot,
+            proposer_index: block.proposer_index,
+            parent_root: block.parent_root,
+            state_root: block.state_root,
+            body_root: block.body.root(s),
+        })
+    }
+}
+
+/// The signing root of a message that nobody gets slashed for, and the message.
+#[derive(Clone, PartialEq)]
 pub struct Harmless {
     signing_root: Root,
+    message: Message,
 }
 
 impl Harmless {
     pub fn signing_root(&self) -> &Root {
         &self.signing_root
+    }
+
+    pub fn message(&self) -> &Message {
+        &self.message
     }
 }
 
@@ -78,6 +124,22 @@ impl Chain {
         self.spec.at(self.spec.fork_at(self.epoch_of(slot)))
     }
 
+    /// The epoch whose fork a message is signed in, as in the roots below.
+    pub fn epoch_of_message(&self, message: &Message) -> u64 {
+        let slot = match message {
+            Message::Vote(data) => return data.target.epoch,
+            Message::Randao { epoch } => return *epoch,
+            Message::Block(header) => header.slot,
+            Message::Selection { slot } | Message::SyncMessage { slot, .. } => *slot,
+            Message::Aggregate(message) => message.aggregate.data.slot,
+            Message::SyncSelection(data) => data.slot,
+            Message::Contribution(message) => message.contribution.slot,
+            Message::Payload(envelope) => envelope.payload.slot_number,
+            Message::PayloadVote(data) => data.slot,
+        };
+        self.epoch_of(slot)
+    }
+
     fn domain(&self, purpose: [u8; 4], epoch: u64) -> Root {
         let version = self.spec.version_of(self.spec.fork_at(epoch));
         domain(&self.spec, purpose, version, self.genesis_validators_root)
@@ -88,9 +150,16 @@ impl Chain {
         signing_root(&self.spec_at(slot), object, &domain)
     }
 
-    fn harmless<T: Ssz>(&self, object: &T, purpose: [u8; 4], slot: u64) -> Harmless {
+    fn harmless<T: Ssz>(
+        &self,
+        object: &T,
+        purpose: [u8; 4],
+        slot: u64,
+        message: Message,
+    ) -> Harmless {
         Harmless {
             signing_root: self.root(object, purpose, slot),
+            message,
         }
     }
 
@@ -116,22 +185,27 @@ impl Chain {
     }
 
     pub fn randao(&self, slot: u64) -> Harmless {
-        self.harmless(&self.epoch_of(slot), DOMAIN_RANDAO, slot)
+        let epoch = self.epoch_of(slot);
+        let message = Message::Randao { epoch };
+        self.harmless(&epoch, DOMAIN_RANDAO, slot, message)
     }
 
     /// Its signature says who aggregates the votes of a committee.
     pub fn selection(&self, slot: u64) -> Harmless {
-        self.harmless(&slot, DOMAIN_SELECTION_PROOF, slot)
+        let message = Message::Selection { slot };
+        self.harmless(&slot, DOMAIN_SELECTION_PROOF, slot, message)
     }
 
     pub fn aggregate(&self, message: &AggregateAndProof) -> Harmless {
         let slot = message.aggregate.data.slot;
-        self.harmless(message, DOMAIN_AGGREGATE_AND_PROOF, slot)
+        let whole = Message::Aggregate(message.clone());
+        self.harmless(message, DOMAIN_AGGREGATE_AND_PROOF, slot, whole)
     }
 
     /// A member of a sync committee signs the root of the head.
     pub fn sync_message(&self, slot: u64, head: &Root) -> Harmless {
-        self.harmless(head, DOMAIN_SYNC_COMMITTEE, slot)
+        let message = Message::SyncMessage { slot, root: *head };
+        self.harmless(head, DOMAIN_SYNC_COMMITTEE, slot, message)
     }
 
     pub fn sync_selection(&self, slot: u64, subcommittee: u64) -> Harmless {
@@ -139,24 +213,28 @@ impl Chain {
             slot,
             subcommittee_index: subcommittee,
         };
-        self.harmless(&data, DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF, slot)
+        let message = Message::SyncSelection(data.clone());
+        self.harmless(&data, DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF, slot, message)
     }
 
     pub fn contribution(&self, message: &ContributionAndProof) -> Harmless {
         let slot = message.contribution.slot;
-        self.harmless(message, DOMAIN_CONTRIBUTION_AND_PROOF, slot)
+        let whole = Message::Contribution(message.clone());
+        self.harmless(message, DOMAIN_CONTRIBUTION_AND_PROOF, slot, whole)
     }
 
     /// The payload for a block of ours. Only the one that the block promises is of use, so
     /// nobody gets slashed for another one.
     pub fn payload(&self, envelope: &ExecutionPayloadEnvelope) -> Harmless {
         let slot = envelope.payload.slot_number;
-        self.harmless(envelope, DOMAIN_BEACON_BUILDER, slot)
+        let message = Message::Payload(envelope.clone());
+        self.harmless(envelope, DOMAIN_BEACON_BUILDER, slot, message)
     }
 
     /// What a member of a payload committee has seen.
     pub fn payload_vote(&self, data: &PayloadAttestationData) -> Harmless {
-        self.harmless(data, DOMAIN_PTC_ATTESTER, data.slot)
+        let message = Message::PayloadVote(*data);
+        self.harmless(data, DOMAIN_PTC_ATTESTER, data.slot, message)
     }
 }
 

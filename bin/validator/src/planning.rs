@@ -3,8 +3,9 @@
 
 use crate::board::{Board, NEWEST, log};
 use crate::clock::{now, pause};
+use crate::keys::Job;
 use crate::nodes::Nodes;
-use types::Fork;
+use types::{Fork, Signature};
 use validator_core::answers::{
     VoteDuty, read_block_duties, read_genesis, read_liveness, read_payload_duties,
     read_sync_duties, read_syncing, read_validators, read_vote_duties,
@@ -84,11 +85,16 @@ impl Planner<'_> {
             board.stop(format!("this program doesn't know the rules of {name}"));
             return;
         }
-        board.facts.lock().is_stale = false;
+        let has_new_keys = {
+            let mut facts = board.facts.lock();
+            facts.is_stale = false;
+            std::mem::replace(&mut facts.has_new_keys, false)
+        };
         self.look_at_nodes();
         let is_new = is_before || self.epoch != Some(epoch);
-        if is_new {
+        if is_new || has_new_keys {
             self.find_indices(slot);
+            self.has_news |= has_new_keys;
         }
         let indices = self.indices();
         if indices.is_empty() {
@@ -98,7 +104,7 @@ impl Planner<'_> {
         // knows who gets the fees, and one can be due at once.
         let is_told = self.has_news;
         if is_told {
-            self.tell_fees(slot, &indices);
+            self.tell_fees(slot);
         }
         self.find_blocks(slot, epoch);
         for epoch in [epoch, epoch.saturating_add(1)] {
@@ -119,7 +125,7 @@ impl Planner<'_> {
         }
         self.find_sync_duties(slot, is_new, &indices);
         if !is_told {
-            self.tell_fees(slot, &indices);
+            self.tell_fees(slot);
         }
         if is_new || self.has_news {
             self.has_news = !self.subscribe(slot, epoch);
@@ -131,8 +137,13 @@ impl Planner<'_> {
     }
 
     /// Tells the nodes who gets the fees.
-    fn tell_fees(&mut self, slot: u64, indices: &[u64]) {
-        let preparations = bodies::preparations(indices, &self.board.fee_recipient);
+    fn tell_fees(&mut self, slot: u64) {
+        let known = self.board.facts.lock().indices.clone();
+        let mut recipients = Vec::with_capacity(known.len());
+        for (pubkey, index) in &known {
+            recipients.push((*index, self.board.fee_recipient_of(pubkey)));
+        }
+        let preparations = bodies::preparations(&recipients);
         let sent = self
             .nodes
             .tell_all(bodies::PREPARATIONS, &preparations, LONG_MS);
@@ -215,10 +226,12 @@ impl Planner<'_> {
     fn find_indices(&mut self, slot: u64) {
         let board = self.board;
         let count = board.facts.lock().indices.len();
-        if count == board.keys.len() {
+        let pubkeys = board.keys.pubkeys();
+        // An empty list would ask for all validators.
+        if count == pubkeys.len() || pubkeys.is_empty() {
             return;
         }
-        let body = bodies::who(&board.keys.pubkeys());
+        let body = bodies::who(&pubkeys);
         let end = self.end();
         let answer = self.nodes.post_json(
             bodies::VALIDATORS,
@@ -298,24 +311,62 @@ impl Planner<'_> {
             ));
         }
         let (root, duties) = self.ask_votes(epoch, indices)?;
-        let mut votes = Vec::with_capacity(duties.len());
+        let mut ours = Vec::with_capacity(duties.len());
         for duty in duties {
             if board.chain.epoch_of(duty.slot) != epoch {
                 return Err("it has a slot of another epoch".to_string());
             }
-            let harmless = board.chain.selection(duty.slot);
-            let Some(proof) = board.keys.sign_harmless(&duty.pubkey, &harmless) else {
-                continue;
-            };
-            let aggregates = if is_aggregator(duty.committee_length, &proof) {
-                Some(proof)
-            } else {
-                None
-            };
-            votes.push(Vote { duty, aggregates });
+            if board.keys.has(&duty.pubkey) {
+                ours.push(duty);
+            }
         }
-        let mut facts = board.facts.lock();
-        facts.duties.set_votes(epoch, root, count, votes);
+        let mut selections = Vec::with_capacity(ours.len());
+        for duty in &ours {
+            selections.push(board.chain.selection(duty.slot));
+        }
+        let mut jobs = Vec::with_capacity(ours.len());
+        for (duty, harmless) in ours.iter().zip(&selections) {
+            jobs.push(Job::harmless(&duty.pubkey, harmless));
+        }
+        // The duties are known as soon as the local keys have signed. A remote signer can only
+        // add the proofs of its own keys, which may aggregate then.
+        let mut proofs = vec![None; ours.len()];
+        let set = |proofs: &[Option<Signature>]| {
+            let mut votes = Vec::with_capacity(ours.len());
+            for (duty, proof) in ours.iter().zip(proofs) {
+                let aggregates = match proof {
+                    Some(proof) if is_aggregator(duty.committee_length, proof) => Some(*proof),
+                    _ => None,
+                };
+                votes.push(Vote {
+                    duty: *duty,
+                    aggregates,
+                });
+            }
+            board
+                .facts
+                .lock()
+                .duties
+                .set_votes(epoch, root, count, votes);
+        };
+        let end = self.end();
+        let failed = board
+            .keys
+            .sign_in_turns(&board.chain, &jobs, end, |signed| {
+                for (place, proof) in signed {
+                    if let Some(known) = proofs.get_mut(place) {
+                        *known = Some(proof);
+                    }
+                }
+                set(&proofs);
+            });
+        set(&proofs);
+        if let Some((_, reason)) = failed.first() {
+            log(&format!(
+                "slot {slot}: {} of our validators may not aggregate in epoch {epoch}: {reason}",
+                failed.len()
+            ));
+        }
         self.has_news = true;
         Ok(())
     }

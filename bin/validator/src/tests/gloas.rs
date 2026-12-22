@@ -5,7 +5,7 @@ use super::folder;
 use super::hostile::{
     AGE, OURS, SLOT, SLOTS_PER_EPOCH, THEIRS, bytes, new_block, query, serve, write_keystore,
 };
-use crate::running::{Settings, run};
+use crate::running::{Settings, Signer, run};
 use bls::SecretKey;
 use json::{Json, to_hex};
 use std::sync::{Arc, Mutex};
@@ -15,6 +15,7 @@ use types::{
     Spec, Ssz, encode,
 };
 use validator_core::bodies::NO_BUILDERS;
+use validator_core::per_key::Defaults;
 use validator_core::signing::Chain;
 
 /// The first epoch of Gloas is the one after that in which the program starts.
@@ -204,8 +205,17 @@ fn a_validator_goes_into_gloas() {
             folder: &data,
             keystores: &keys,
             passwords: &passwords,
-            fee_recipient: OURS,
-            graffiti: [6; 32],
+            defaults: Defaults {
+                fee_recipient: OURS,
+                gas_limit: 60_000_000,
+                graffiti: [6; 32],
+            },
+            signer: Signer {
+                url: None,
+                keys: None,
+                timeout_ms: 5000,
+            },
+            manager: None,
             spec: None,
             looks_out: false,
             may_be_new: true,
