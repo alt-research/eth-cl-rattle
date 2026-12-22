@@ -5,12 +5,16 @@
 #![never_panics]
 #![targets("x86_64-linux")]
 
+// First, since others use its macro.
+#[macro_use]
+mod keys;
 mod aggregating;
 mod board;
 mod commands;
 mod connection;
+mod files;
 mod keeper;
-mod keys;
+mod keymanager;
 mod listening;
 mod nodes;
 mod payload_committee;

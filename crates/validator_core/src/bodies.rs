@@ -171,10 +171,11 @@ pub fn sync_subscriptions(duties: &[SyncDuty], until: u64) -> Vec<u8> {
 }
 
 /// Says who gets the fees of the blocks of some validators.
-pub fn preparations(indices: &[u64], fee_recipient: &Address) -> Vec<u8> {
-    let recipient = to_hex(fee_recipient);
+/// Who gets the fees of each validator's blocks.
+pub fn preparations(recipients: &[(u64, Address)]) -> Vec<u8> {
     let mut items = Vec::new();
-    for index in indices {
+    for (index, recipient) in recipients {
+        let recipient = to_hex(recipient);
         items.push(format!(
             "{{\"validator_index\":\"{index}\",\"fee_recipient\":\"{recipient}\"}}"
         ));

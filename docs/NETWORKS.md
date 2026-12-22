@@ -235,6 +235,35 @@ If the old validator client has already signed something, export its slashing pr
 import that first. [The README of `bin/validator`](../bin/validator/README.md#what-is-tested)
 has the results.
 
+### With a remote signer and the key manager
+
+[`devnet/signer.yaml`](../devnet/signer.yaml) has three nodes with 32 validators each, and goes to
+Gloas at epoch 2. The third node's keys are in Web3Signer 26.9.0, which the package starts.
+`bin/validator` takes the place of that node's validator client, with half of the keys in the
+signer and the other half as keystores of its own. Then keys move to it from the first node's
+Lighthouse, through both key managers:
+
+```sh
+kurtosis run --enclave signer github.com/ethpandaops/ethereum-package@676b35b7ba2948121387b3793fb0464d76c5b5c1 \
+    --args-file devnet/signer.yaml
+# within two minutes, before the genesis
+kurtosis service stop signer vc-3-geth-lighthouse-teku
+kurtosis files download signer 3-lighthouse-geth-64-95 keys-3
+SIGNER=$(kurtosis port print signer signer-3-geth-lighthouse-teku http)
+validator run --beacon-nodes $(kurtosis port print signer cl-3-lighthouse-geth http) \
+    --data-dir data --validators-dir local/keys --secrets-dir local/secrets \
+    --validators-external-signer-url $SIGNER --validators-external-signer-public-keys KEYS \
+    --suggested-fee-recipient 0x0000000000000000000000000000000000000001 --init-slashing-protection \
+    --http --http-port 15062
+```
+
+`local` has the first 16 keystores of `keys-3`, and `KEYS` are the other 16 public keys. To move
+a key, `DELETE /eth/v1/keystores` on Lighthouse's key manager gives its slashing protection, and
+`POST /eth/v1/keystores` on ours takes that with the keystore from the first node's files.
+`tools/check_validators.py rates` and `watch` work as above. If the signer's service is stopped
+and started again, it gets another port, and `validator` has to be started again with it. The
+token of Lighthouse's key manager is in `/validator-keys/keys/api-token.txt` of its container.
+
 ## Finding a mistake
 
 If `beacon` refuses a block that the network has, or takes one that the node calls invalid,

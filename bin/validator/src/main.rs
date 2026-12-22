@@ -1,12 +1,16 @@
 // A validator client. It has the keys, and does what they have to do through the Beacon API
 // of any node.
 
+// First, since others use its macro.
+#[macro_use]
+mod keys;
 mod aggregating;
 mod board;
 mod commands;
 mod connection;
+mod files;
 mod keeper;
-mod keys;
+mod keymanager;
 mod listening;
 mod nodes;
 mod payload_committee;

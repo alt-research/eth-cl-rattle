@@ -190,7 +190,7 @@ the function branches on the fork, so each rule is in one place.
 | 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, and what validators need up to Gloas. The validator clients of Lighthouse and Teku work with it, too. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. |
 | 🟡 | Making blocks | `beacon node` makes blocks for validators, with votes and operations from its pools, payloads from its execution client, and the columns that go with a block. Blobs only from Fulu on. From Gloas on, without the bids of builders. |
-| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks from Electra to Gloas, through the Beacon API of `beacon node` or of other clients. |
+| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks from Electra to Gloas, through the Beacon API of `beacon node` or of other clients, with local keys or keys in a remote signer such as Web3Signer, and a key manager API. |
 
 So it can follow a network by itself up to Gloas, with validators of its own in private networks. It has
 followed the test networks Hoodi and Sepolia, for less than an hour each, but not yet mainnet.

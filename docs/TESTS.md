@@ -580,6 +580,54 @@ their votes, sync messages and blocks came into the chain. It was killed 74 time
 `kill -9`, and lost its nodes for a while. Nothing slashable was signed.
 [Its README](../bin/validator/README.md#what-is-tested) has the numbers, and what went wrong.
 
+### With Web3Signer and the key manager
+
+On December 22, 2026, in a private network of [`devnet/signer.yaml`](../devnet/signer.yaml) with the
+minimal preset, Gloas at epoch 2, and three nodes of Lighthouse and Teku with 32 validators each,
+`bin/validator` stood in for the third node's validator client from the genesis on. 16 of its keys
+were keystores of its own, and 16 were in Web3Signer 26.9.0. Until slot 297 it was built by Cargo
+from earlier sources, which asked the signers on threads in the same way but through a generic
+function that the proofs couldn't follow. From then on, it was the proved program, with the SHA-256
+hash `c7d758153b2c99ba0c2a36155c150746a899aa369cf74742b9b9d250e4a9aaa3`. In percent of the due votes
+and sync messages, and in blocks:
+
+| Validators | Source | Target | Head | Sync | Blocks | Payloads | Payload committee |
+|---|---|---|---|---|---|---|---|
+| Ours, half in Web3Signer | 100 | 100 | 94.4 | 97.4 | 27 of 27 | 26 of 26 | 223 of 226 |
+| Lighthouse's | 99.7 | 99.7 | 93.1 | 97.4 | 23 of 24 | 23 of 23 | 211 of 214 |
+| Teku's | 100 | 100 | 93.8 | 94.8 | 27 of 29 | 27 of 27 | 214 of 216 |
+
+Those are epochs 2 to 11. The blocks of keys in the signer came into the chain like the others, from
+Gloas on with their payloads, and so did their payload votes. In epochs 18 to 35, after a restart,
+all three had 100 percent of everything, ours with 42 of 42 blocks and 421 of 421 payload votes. So
+had they in epochs 38 to 46 with the proved program: 26 of 26 blocks, 25 of 25 payloads and 217 of
+217 payload votes.
+
+- **Turns:** in 90 slots, the votes of the keys in the signer left 8 to 61 ms after those of the
+  local keys, 18 in the median. Those left 82 ms after the head in the median.
+- **A key moved** from Lighthouse's validator client to ours in slot 28, with the key managers of
+  both: Lighthouse's `DELETE` took 8.6 seconds and ours took the key 79 ms later. Of four keys
+  moved, three had all their votes in epochs 2 to 11. The fourth missed one, that of slot 28: after
+  Lighthouse had stopped, before ours had the key.
+- **The signer away:** Web3Signer was stopped for 20 slots, from slot 116. In epochs 14 to 16, the
+  local keys had 100 percent of their votes and sync messages, 2 of 2 blocks and 25 of 25 payload
+  votes. Those in the signer had 25 percent of their votes, 24 of their sync messages, 2 of 6 blocks
+  and 7 of 26 payload votes. Docker gave the signer another port when it came back, so the program
+  had to be started again with it. It found its 4 imported keystores again.
+- **Slashings:** a [script](../tools/check_validators.py) that listened to the nodes heard nothing
+  slashable, no validator was slashed, and the chain became final.
+
+The two key managers got the same 26 requests. 15 answers had the same shape and status. Of the
+others, 4 were error bodies, where Lighthouse adds `code` and `stacktraces` to the `message` that
+the spec wants. Our command-line keys of the signer are `readonly`, which changes 2. A fee
+recipient of zero is refused by ours and taken by Lighthouse. For graffiti that was never set,
+Lighthouse answers 500 and ours the default. An unknown key gets `error` from Lighthouse and
+`not_found` from ours, as the spec says, twice. Lighthouse also listed a key twice in an export when
+the request named it twice, and ours took that.
+
+The small tests of [its README](../bin/validator/README.md#what-is-tested) cover a signer that is slow
+or gives wrong signatures, and kills while keys come and go.
+
 ### On our own node
 
 On December 21, 2026, three of `beacon node` served 32 validators each, beside nightly builds of

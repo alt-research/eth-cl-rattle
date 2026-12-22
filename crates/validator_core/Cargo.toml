@@ -14,5 +14,6 @@ config = { path = "../config" }
 hashes = { path = "../hashes" }
 json = { path = "../json" }
 slashing_protection = { path = "../slashing_protection" }
+table = { path = "../table" }
 transition = { path = "../transition" }
 types = { path = "../types" }
