@@ -181,6 +181,7 @@ pub fn make_blinded_block(
         contents,
         Some(&built),
         Some(&offer.header),
+        None,
     )?;
     let blinded = blind(s, &produced.block, &offer.header);
     Ok((blinded, produced))

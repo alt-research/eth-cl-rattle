@@ -3,9 +3,10 @@
 
 use crate::board::{Board, NEWEST, log};
 use crate::clock::{now, pause};
-use crate::nodes::Nodes;
+use crate::nodes::{JSON, Nodes};
 use types::Fork;
 use types::builder::{SignedValidatorRegistration, ValidatorRegistration};
+use types::network::{ProposerPreferences, SignedProposerPreferences};
 use validator_core::answers::{
     VoteDuty, read_block_duties, read_genesis, read_liveness, read_payload_duties,
     read_sync_duties, read_syncing, read_validators, read_vote_duties,
@@ -41,6 +42,9 @@ pub struct Planner<'a> {
     registrations: Vec<SignedValidatorRegistration>,
     /// The epoch in which the nodes last took them.
     registered: Option<u64>,
+    /// The slots, with the roots that their proposers depend on, whose preferences the nodes
+    /// took, from Gloas on.
+    preferred: Vec<(u64, types::Root)>,
 }
 
 pub fn run(board: &Board) {
@@ -52,6 +56,7 @@ pub fn run(board: &Board) {
         has_news: false,
         registrations: Vec::new(),
         registered: None,
+        preferred: Vec::new(),
     };
     let mut done = None;
     let mut next = 0;
@@ -132,6 +137,10 @@ impl Planner<'_> {
         if fork >= Fork::Bellatrix && fork < Fork::Gloas && self.registered != Some(epoch) {
             self.register(slot, epoch);
         }
+        let next = board.chain.spec.fork_at(epoch.saturating_add(1));
+        if board.builders.is_some() && next >= Fork::Gloas {
+            self.prefer(slot, epoch);
+        }
         if is_new || self.has_news {
             self.has_news = !self.subscribe(slot, epoch);
         }
@@ -200,6 +209,71 @@ impl Planner<'_> {
         .is_some()
         {
             self.registered = Some(epoch);
+        }
+    }
+
+    /// Tells the nodes, from the epoch before Gloas on, what our validators want of the bids
+    /// for their next blocks: who gets the fees, and the gas limit. Builders bid only then.
+    fn prefer(&mut self, slot: u64, epoch: u64) {
+        let board = self.board;
+        let Some(builders) = board.builders else {
+            return;
+        };
+        self.preferred.retain(|(wanted, _)| *wanted > slot);
+        let mut signed = Vec::new();
+        let mut noted = Vec::new();
+        for epoch in [epoch, epoch.saturating_add(1)] {
+            let path = bodies::late_block_duties(epoch);
+            let end = self.end();
+            let answer = self
+                .nodes
+                .get_json(&path, read_block_duties, "the list of blocks", end);
+            let Some((root, duties)) = told(slot, "no proposers to tell builders of", answer)
+            else {
+                continue;
+            };
+            for duty in duties {
+                let key = (duty.slot, root);
+                let is_late = board.chain.spec_at(duty.slot).fork >= Fork::Gloas;
+                if duty.slot <= slot
+                    || !is_late
+                    || !board.keys.has(&duty.pubkey)
+                    || self.preferred.contains(&key)
+                {
+                    continue;
+                }
+                let message = ProposerPreferences {
+                    dependent_root: root,
+                    proposal_slot: duty.slot,
+                    validator_index: duty.validator_index,
+                    fee_recipient: board.fee_recipient,
+                    target_gas_limit: builders.gas_limit,
+                };
+                let root = board.chain.preferences(&message);
+                let Some(signature) = board.keys.sign_harmless(&duty.pubkey, &root) else {
+                    continue;
+                };
+                signed.push(SignedProposerPreferences { message, signature });
+                noted.push(key);
+            }
+        }
+        if signed.is_empty() {
+            return;
+        }
+        let s = board.chain.spec.at(Fork::Gloas);
+        let body = bodies::preferences(&s, signed);
+        let end = self.end();
+        let sent = self
+            .nodes
+            .publish(bodies::PREFERENCES, JSON, s.fork.name(), &body, end);
+        if told(
+            slot,
+            "no node took what our proposers want of builders",
+            sent,
+        )
+        .is_some()
+        {
+            self.preferred.extend(noted);
         }
     }
 

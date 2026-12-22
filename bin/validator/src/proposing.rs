@@ -4,6 +4,8 @@
 // Up to Fulu, a node can give a blinded block, with only the header of a builder's payload,
 // if the validators want that. Once that is signed, only the builder can publish the block. If
 // it doesn't, the slot is lost: slashing protection refuses any other block of the slot.
+// From Gloas on, a block can take the bid of a builder instead, who publishes the payload
+// after it. If the payload doesn't come, the block stays, without it.
 
 use crate::board::{Board, log};
 use crate::clock::{now, pause};
@@ -11,10 +13,10 @@ use crate::keeper::Approved;
 use crate::nodes::{JSON, Nodes, SSZ};
 use http::Response;
 use types::builder::{BlindedBeaconBlock, SignedBlindedBeaconBlock};
-use types::{Fork, Spec, Ssz, encode};
+use types::{BeaconBlock, Fork, SignedBeaconBlock, Spec, Ssz, encode};
 use validator_core::answers::BlockDuty;
 use validator_core::bodies;
-use validator_core::checks::{Contents, check_blinded, check_block};
+use validator_core::checks::{Contents, check_bid_block, check_blinded, check_block};
 use validator_core::clock::Moment;
 use validator_core::signing::Promise;
 
@@ -25,6 +27,17 @@ const LOOK_MS: u64 = 5;
 const BLINDED: &str = "Eth-Execution-Payload-Blinded";
 /// The same from Gloas on, the other way round.
 const INCLUDED: &str = "Eth-Execution-Payload-Included";
+
+/// Whose payload a block that a node made has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Made {
+    /// The node's own.
+    Own,
+    /// A builder's, of which the block only has the header, up to Fulu.
+    Blinded,
+    /// A builder's, from Gloas on, whose bid the block takes.
+    Bid,
+}
 
 /// What a status of 202 means.
 const ALREADY: &str = ", but the node had it already or can't use it";
@@ -84,34 +97,45 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
             let block =
                 BlindedBeaconBlock::read(&s, &response.body).map_err(|fault| fault.name())?;
             check_blinded(&s, &block, duty, &randao)?;
-            return Ok((true, response.body.clone()));
+            return Ok((Made::Blinded, response.body.clone()));
         }
         if s.has(Fork::Gloas)
             && let Some(included) = response.field(INCLUDED)
             && !included.eq_ignore_ascii_case("true")
         {
-            return Err("the block came without its payload".to_string());
+            if board.builders.is_none() {
+                return Err("the block came without its payload".to_string());
+            }
+            let block = BeaconBlock::read(&s, &response.body).map_err(|fault| fault.name())?;
+            check_bid_block(&s, &block, duty, &randao, &board.fee_recipient)?;
+            return Ok((Made::Bid, response.body.clone()));
         }
         let contents = Contents::read(&s, &response.body)?;
         check_block(&s, &contents, duty, &randao, &board.fee_recipient)?;
-        Ok((false, response.body.clone()))
+        Ok((Made::Own, response.body.clone()))
     };
-    let (is_blinded, bytes) = if s.has(Fork::Gloas) {
+    let (whose, bytes) = if s.has(Fork::Gloas) {
         let path = bodies::new_late_block(slot, &randao, &board.graffiti);
         let fields = [
             ("Content-Type", JSON),
             ("Accept", SSZ),
             ("Eth-Consensus-Version", s.fork.name()),
         ];
-        nodes.post(&path, &fields, bodies::NO_BUILDERS, read, end)?
+        let body = match board.builders {
+            Some(builders) => bodies::builders(builders.boost_factor),
+            None => bodies::NO_BUILDERS.to_vec(),
+        };
+        nodes.post(&path, &fields, &body, read, end)?
     } else {
         let boost = board.builders.map_or(0, |builders| builders.boost_factor);
         let path = bodies::new_block(slot, &randao, &board.graffiti, boost);
         nodes.get(&path, SSZ, read, end)?
     };
     let made = now().saturating_sub(board.clock.start_of(slot));
-    if is_blinded {
-        return propose_blinded(board, nodes, &s, duty, &bytes, made);
+    match whose {
+        Made::Blinded => return propose_blinded(board, nodes, &s, duty, &bytes, made),
+        Made::Bid => return propose_bid(board, nodes, &s, duty, &bytes, made),
+        Made::Own => {}
     }
     let contents = Contents::read(&s, &bytes)?;
     let approved = approve(board, chain.block(&duty.pubkey, &contents.block))?;
@@ -202,6 +226,43 @@ fn propose_blinded(
             "{text}, but no node could hand it to the builder after {late} ms: {reason}"
         )),
     }
+}
+
+/// Signs a block that takes a builder's bid, and publishes it. The builder publishes the
+/// payload.
+fn propose_bid(
+    board: &Board,
+    nodes: &mut Nodes,
+    s: &Spec,
+    duty: &BlockDuty,
+    bytes: &[u8],
+    made: u64,
+) -> Result<String, String> {
+    let block = BeaconBlock::read(s, bytes).map_err(|fault| fault.name())?;
+    let approved = approve(board, board.chain.block(&duty.pubkey, &block))?;
+    let signature = board.keys.sign(&approved).ok_or("its key is missing")?;
+    let bid = &block.body.signed_execution_payload_bid.message;
+    let text = format!(
+        "the bid of builder {} for {} Gwei with {} blobs, made after {made} ms",
+        bid.builder_index,
+        bid.value,
+        bid.blob_kzg_commitments.len()
+    );
+    let signed = SignedBeaconBlock {
+        message: block,
+        signature,
+    };
+    let body = encode(s, &signed);
+    let status = nodes.publish(
+        bodies::BLOCKS,
+        SSZ,
+        s.fork.name(),
+        &body,
+        board.end_of(duty.slot),
+    )?;
+    let late = now().saturating_sub(board.clock.start_of(duty.slot));
+    let already = if status == 202 { ALREADY } else { "" };
+    Ok(format!("{text}, out after {late} ms{already}"))
 }
 
 /// Signs the payload of a block that is out, and publishes it with its blobs. Gives when, in

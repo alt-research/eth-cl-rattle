@@ -354,6 +354,19 @@ FAULTS = [
         ("part.penalties.get(index).copied().unwrap_or(0)", "part.penalties[index]")]),
     ("beacon", "commands.rs", "an index past the end", [
         ("paths.get(index.saturating_add(1))", "Some(&paths[index.saturating_add(1)])")]),
+    ("builder", "wei.rs", "a division by zero", [
+        ("        if by == 0 {\n            return Wei { parts };\n        }\n", "")]),
+    ("builder", "wei.rs", "an index past the end", [
+        ("let byte = bytes.get(place).copied().unwrap_or(0);", "let byte = bytes[place.saturating_add(1)];")]),
+    ("builder", "bids.rs", "an underflow", [
+        ("let step = (parent / 1024).saturating_sub(1);", "let step = parent / 1024 - 1;")]),
+    ("beacon", "builders.rs", "an index past the end", [
+        ("&& place < self.kept.len()", "&& place <= self.kept.len()")]),
+    ("beacon", "desk.rs", "an overflow", [
+        ("block_number: parent.block_number.saturating_add(1),", "block_number: parent.block_number + 1,")]),
+    ("validator", "planning.rs", "an overflow", [
+        ("for epoch in [epoch, epoch.saturating_add(1)] {\n            let path = bodies::late_block_duties(epoch);",
+         "for epoch in [epoch, epoch + 1] {\n            let path = bodies::late_block_duties(epoch);")]),
 ]
 
 HARMLESS = [
@@ -366,6 +379,8 @@ HARMLESS = [
     ("produce", "errand.rs", "it was checked to be later", [("from.saturating_sub(now)", "from - now")]),
     ("pools", "contents.rs", "it was checked to be above zero", [
         ("let root = step.block_root_at(slot - 1)?;", "let root = step.block_root_at(slot - 1)?;\n            let _ = 7 / slot;")]),
+    ("beacon", "builders.rs", "it was checked to be later", [
+        ("let wait = HEADER_MS.min(latest.saturating_sub(now));", "let wait = HEADER_MS.min(latest - now);")]),
 ]
 
 

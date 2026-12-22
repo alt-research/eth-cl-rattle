@@ -325,10 +325,19 @@ impl Chain<'_> {
 
     /// Has a block made, signed and published, and adds it. Gives the payload to sign.
     fn propose(&mut self, slot: u64) -> (Root, SignedBeaconBlock, ExecutionPayloadEnvelope) {
+        self.propose_with(slot, &beacon_api::Wishes::NONE)
+    }
+
+    /// The same, where the validator would take a builder's bid as it wishes.
+    fn propose_with(
+        &mut self,
+        slot: u64,
+        wishes: &beacon_api::Wishes,
+    ) -> (Root, SignedBeaconBlock, ExecutionPayloadEnvelope) {
         let epoch = slot / 8;
         let randao = self.sign(0, &epoch, DOMAIN_RANDAO, slot);
         let new = self
-            .api(|api| api.new_block(slot, &randao, &[9; 32], &beacon_api::Wishes::NONE))
+            .api(|api| api.new_block(slot, &randao, &[9; 32], wishes))
             .unwrap();
         assert!(new.fork == Fork::Gloas && new.blobs.len() == 1);
         assert_eq!(new.payload_value[31], 5);
@@ -602,8 +611,22 @@ fn validators_go_into_gloas() {
     assert!(known.unwrap().is_empty());
 
     // The next block builds on that payload, and has its requests and what the committee
-    // said.
-    let (second, signed, envelope) = chain.propose(FIRST + 2);
+    // said. A builder bids more than the node's own payload is worth, but the state has no
+    // such builder, so the node builds the payload itself.
+    let mut offer = types::SignedExecutionPayloadBid::zero(&s);
+    offer.message.slot = FIRST + 2;
+    offer.message.parent_block_root = first;
+    offer.message.parent_block_hash = first_hash;
+    offer.message.block_hash = [0xcc; 32];
+    offer.message.fee_recipient = [7; 20];
+    offer.message.value = 5;
+    chain.desk.keep_bid(&offer);
+    assert_eq!(chain.desk.pools.bids.len(), 1);
+    let wishes = beacon_api::Wishes {
+        boost_factor: u64::MAX,
+        min_bid: 0,
+    };
+    let (second, signed, envelope) = chain.propose_with(FIRST + 2, &wishes);
     let body = &signed.message.body;
     let bid = &body.signed_execution_payload_bid.message;
     assert_eq!(bid.parent_block_hash, first_hash);

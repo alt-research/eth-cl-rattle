@@ -273,3 +273,37 @@ pub fn check_blinded(
     }
     Ok(())
 }
+
+/// Whether a block that takes a builder's bid is the one that was asked for, and pays whom it
+/// should, from Gloas on. The builder publishes the payload.
+pub fn check_bid_block(
+    s: &Spec,
+    block: &BeaconBlock,
+    duty: &BlockDuty,
+    randao: &Signature,
+    fee_recipient: &Address,
+) -> Result<(), &'static str> {
+    if !s.has(Fork::Gloas) {
+        return Err("builders bid on the chain only from Gloas on");
+    }
+    if block.slot != duty.slot {
+        return Err("the block is for another slot");
+    }
+    if block.proposer_index != duty.validator_index {
+        return Err("the block is another validator's");
+    }
+    if block.body.randao_reveal != *randao {
+        return Err("the block has another randao reveal");
+    }
+    let bid = &block.body.signed_execution_payload_bid.message;
+    if bid.builder_index == SELF_BUILD {
+        return Err("the block came without its payload");
+    }
+    if bid.slot != block.slot || bid.parent_block_root != block.parent_root {
+        return Err("the block's bid is for another block");
+    }
+    if bid.fee_recipient != *fee_recipient {
+        return Err("the block's fees go to someone else");
+    }
+    Ok(())
+}

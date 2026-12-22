@@ -9,12 +9,15 @@ use hashes::sha256;
 use slashing_protection::Pubkey;
 use transition::constants::{
     DOMAIN_AGGREGATE_AND_PROOF, DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_BUILDER,
-    DOMAIN_BEACON_PROPOSER, DOMAIN_CONTRIBUTION_AND_PROOF, DOMAIN_PTC_ATTESTER, DOMAIN_RANDAO,
-    DOMAIN_SELECTION_PROOF, DOMAIN_SYNC_COMMITTEE, DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
+    DOMAIN_BEACON_PROPOSER, DOMAIN_CONTRIBUTION_AND_PROOF, DOMAIN_PROPOSER_PREFERENCES,
+    DOMAIN_PTC_ATTESTER, DOMAIN_RANDAO, DOMAIN_SELECTION_PROOF, DOMAIN_SYNC_COMMITTEE,
+    DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
 };
 use transition::signing::{domain, signing_root};
 use types::builder::{BlindedBeaconBlock, ValidatorRegistration};
-use types::network::{AggregateAndProof, ContributionAndProof, SyncAggregatorSelectionData};
+use types::network::{
+    AggregateAndProof, ContributionAndProof, ProposerPreferences, SyncAggregatorSelectionData,
+};
 use types::{
     AttestationData, BeaconBlock, ExecutionPayloadEnvelope, Fork, PayloadAttestationData, Root,
     Signature, Spec, Ssz,
@@ -124,6 +127,12 @@ impl Chain {
         Harmless {
             signing_root: signing_root(&self.spec, registration, &domain),
         }
+    }
+
+    /// What a proposer wants of builders' bids, from Gloas on.
+    pub fn preferences(&self, preferences: &ProposerPreferences) -> Harmless {
+        let slot = preferences.proposal_slot;
+        self.harmless(preferences, DOMAIN_PROPOSER_PREFERENCES, slot)
     }
 
     pub fn vote(&self, pubkey: &Pubkey, data: &AttestationData) -> Promise {

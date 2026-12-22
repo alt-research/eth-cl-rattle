@@ -7,7 +7,7 @@ use slashing_protection::Pubkey;
 use types::builder::SignedValidatorRegistration;
 use types::network::{
     PayloadAttestationMessage, SignedAggregateAndProof, SignedContributionAndProof,
-    SingleAttestation, SyncCommitteeMessage,
+    SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
 };
 use types::{Address, Root, Seq, Signature, Spec};
 
@@ -31,6 +31,7 @@ pub const SYNC_SUBSCRIPTIONS: &str = "/eth/v1/validator/sync_committee_subscript
 pub const PREPARATIONS: &str = "/eth/v1/validator/prepare_beacon_proposer";
 pub const REGISTRATIONS: &str = "/eth/v1/validator/register_validator";
 pub const BLINDED_BLOCKS: &str = "/eth/v2/beacon/blinded_blocks";
+pub const PREFERENCES: &str = "/eth/v1/validator/proposer_preferences";
 
 pub fn vote_duties(epoch: u64) -> String {
     format!("/eth/v1/validator/duties/attester/{epoch}")
@@ -38,6 +39,11 @@ pub fn vote_duties(epoch: u64) -> String {
 
 pub fn block_duties(epoch: u64) -> String {
     format!("/eth/v1/validator/duties/proposer/{epoch}")
+}
+
+/// The same, with the root that the proposers depend on as the gossip of Gloas has it.
+pub fn late_block_duties(epoch: u64) -> String {
+    format!("/eth/v2/validator/duties/proposer/{epoch}")
 }
 
 pub fn payload_duties(epoch: u64) -> String {
@@ -101,6 +107,13 @@ pub fn new_late_block(slot: u64, randao: &Signature, graffiti: &Root) -> String 
 /// payload of the node's own.
 pub const NO_BUILDERS: &[u8] =
     b"{\"min_bid\":\"0\",\"builder_boost_factor\":\"0\",\"builders\":[]}";
+
+/// Goes with a late block, if builders may bid: a builder's payload is taken if it pays more
+/// than the node's own, in percent of `boost`.
+pub fn builders(boost: u64) -> Vec<u8> {
+    format!("{{\"min_bid\":\"0\",\"builder_boost_factor\":\"{boost}\",\"builders\":[]}}")
+        .into_bytes()
+}
 
 /// Joins texts into a list.
 fn list(items: &[String]) -> Vec<u8> {
@@ -203,6 +216,10 @@ pub fn sync_messages(s: &Spec, messages: Vec<SyncCommitteeMessage>) -> Vec<u8> {
 
 pub fn payload_votes(s: &Spec, messages: Vec<PayloadAttestationMessage>) -> Vec<u8> {
     to_json(s, &Seq::<_, Any>::new(messages))
+}
+
+pub fn preferences(s: &Spec, preferences: Vec<SignedProposerPreferences>) -> Vec<u8> {
+    to_json(s, &Seq::<_, Any>::new(preferences))
 }
 
 pub fn registrations(s: &Spec, registrations: Vec<SignedValidatorRegistration>) -> Vec<u8> {

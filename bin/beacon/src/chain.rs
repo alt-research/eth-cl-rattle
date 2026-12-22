@@ -403,7 +403,9 @@ impl<'a> Chain<'a> {
             }
             Topic::Bid => {
                 let bid: SignedExecutionPayloadBid = read(&s, &data)?;
-                self.gate().bid(&bid)
+                self.gate().bid(&bid)?;
+                self.desk.keep_bid(&bid);
+                Ok(())
             }
             Topic::Preferences => {
                 let preferences: SignedProposerPreferences = read(&s, &data)?;
