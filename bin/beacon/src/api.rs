@@ -11,6 +11,7 @@ use fork_choice::{Entry, Verdict};
 use gossip::{Seen, Topic};
 use json::Json;
 use kzg::Setup;
+use peers::Pool;
 use transition::{Shared, Step};
 use types::{
     Attestation, BeaconState, Checkpoint, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope,
@@ -27,6 +28,8 @@ pub struct Api<'n, 'a> {
     /// Votes for the fork choice.
     pub votes: &'n mut Vec<Attestation>,
     pub orders: &'n Queue<Order>,
+    /// The blocks that came and wait for their columns or parents.
+    pub held: &'n Pool,
     pub setup: &'n Setup,
     /// The columns that this node keeps.
     pub columns: &'n [u64],
