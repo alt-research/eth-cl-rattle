@@ -206,7 +206,7 @@ before:
 - [ ] **Gloas.** Left to do: asking builders for bids directly.
 - [ ] **Beacon API.** Left to do: `builder_preferences`, and serving the API from
   `beacon follow`.
-- [ ] **Database.** Left to do: starting with the decompressed public keys that it saved.
+- [ ] **Database.** Left to do: an archive of old states, for the Beacon API's questions about them.
 - [ ] **Sync.** Left to do: proving columns on several threads, the columns of older blocks
   after a node keeps more of them, blobs by gossip, and older blocks for `beacon follow`.
   A node that keeps all 128 groups now adds about three blocks a second.

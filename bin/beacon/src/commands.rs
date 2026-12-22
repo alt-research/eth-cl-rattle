@@ -344,7 +344,7 @@ const FEWEST_KEYS: usize = 1024;
 const FEWEST_BLOCKS: usize = 4;
 
 /// Decompresses public keys on up to `threads` threads.
-fn decompress(pubkeys: &[Pubkey], threads: usize) -> Vec<KeyBatch> {
+pub(crate) fn decompress(pubkeys: &[Pubkey], threads: usize) -> Vec<KeyBatch> {
     let half = pubkeys.len() / 2;
     let (Some(left), Some(right)) = (pubkeys.get(..half), pubkeys.get(half..)) else {
         return vec![KeyBatch::of(pubkeys)];

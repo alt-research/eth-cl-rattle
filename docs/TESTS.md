@@ -163,6 +163,7 @@ tools/break_proofs.py ../eth-cl-rattle-broken
 
 The complete list was run on December 22, 2026 (UTC), on the sources of commit b7a47db, in four parts.
 The changes to `http`, `link`, `peers` and `beacon` were run again on the sources named above.
+The three for the saved keys were run on the sources of their commit, and all were refused.
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -570,6 +571,40 @@ weren't connected again when the test ended. A node left like that is now dialed
 minutes and not after two hours. That change came after the run.
 
 These runs had no validators on this node. [Others](#on-our-own-node) did.
+
+## Starting again
+
+At a start, `beacon node` decompresses the public keys of the active validators of its first
+state before the first block, on all threads. It saves them, and the next start
+[takes them from the disk](../crates/store/README.md#the-files), after it has checked each
+point. On December 22, 2026, it started 24 times from copies of one folder of Hoodi: a final
+state of slot 4,637,632 with 1,089,157 active validators, and the blocks after it up to slot
+4,637,823, which it applies again. Each start had a new copy of the folder, and only the file of
+keys stayed from one start to the next. The builds were those with proofs of commit f131762 and
+of this one, on a virtual machine with 32 threads on 16 cores. These are the seconds until the
+log named the head:
+
+| Threads | Before | The first start, which saves the keys | With saved keys |
+|---|---|---|---|
+| 32 | 40.1, 40.4, 41.2 | 44.0 | 39.0, 39.3, 39.6 |
+| 4 | 47.6, 47.7, 48.4, 48.7, 50.6 | 50.2 | 39.2, 39.3, 39.8, 40.4, 41.7 |
+
+So a start with 4 threads takes 8.6 s less in the median, and one with 32 takes 1.1 s less. The
+keys took 6.5 s with 32 threads and 12.8 s with 4 the first time, which includes writing the
+file of 157 MB, and 2.0 to 2.2 s from the disk with either. Of those, the SHA-256 of the file
+and putting the keys in place take the most, each on one thread. Most of a start is applying the
+blocks again. With 4 threads, the two builds took turns, on a machine with nothing else to do.
+In an earlier series of three with each, one of the starts with saved keys took 50.3 s, while
+the machine had other work: its keys were there after 11.9 s, as in the others.
+
+[`keys.rs`](../bin/beacon/src/tests/keys.rs) of `beacon` starts four times on one folder.
+The keys come from the disk the second time, also with one thread, and when ten validators come
+along, only theirs are decompressed and saved. Then the folder gets a file with a right checksum,
+but with another key's point for one key, zeros for another, and the point of a key that no
+validator has, and a file of the others has a bit flipped. All keys still come out right, and
+the stranger's point is left out. In `crates/bls`, every flipped bit of a point or of the key's
+bytes is refused, and so are another key's point, the other root and infinity. A point outside
+G1 isn't, which is why only points that were checked come this way.
 
 ## Older blocks
 

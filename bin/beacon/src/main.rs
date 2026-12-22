@@ -13,6 +13,7 @@ mod fetcher;
 mod files;
 mod follow;
 mod join;
+mod keys;
 mod light;
 mod network;
 mod news;

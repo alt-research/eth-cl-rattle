@@ -8,6 +8,7 @@ mod execution;
 mod explorer;
 mod gloas;
 mod join;
+mod keys;
 mod late;
 mod light;
 mod network;

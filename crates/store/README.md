@@ -75,6 +75,16 @@ One file is also faster. On a virtual machine's disk, saving 128 columns of 29 K
 with a file for each and 11 ms with one for all (medians of nine), since each file has to be
 synced. A node can do nothing else with its chain meanwhile.
 
+**Keys** are the public keys that `beacon node` decompressed, with 48 bytes for each key and 96
+for its point: 157 MB for the 1,089,157 active validators of Hoodi. A start takes a point only for a key
+of its state's registry, and only if the point lies on the curve and is compressed to that
+key's bytes. Only the right point does that, and the check costs about 0.3 µs, where
+decompressing costs about 30. Whether the point is in G1 isn't checked again: only points
+that were checked are saved, and [`keys.rs`](../../bin/beacon/src/keys.rs) says why that is
+enough. A damaged file counts as missing, so its keys are decompressed again, and the point of a
+key that the registry doesn't have is left out. More than 16 files, or one that is damaged,
+become one file.
+
 Each has a head of 136 bytes, which [`record.rs`](src/record.rs) describes, and then the
 SSZ as it came. The head repeats the name and has a SHA-256 of everything, or for columns of
 their table, so a file that was cut short, changed or swapped is noticed, and counts as

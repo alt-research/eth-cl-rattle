@@ -5,10 +5,11 @@
 
 use crate::backfill::kept_epochs;
 use crate::clock::{milliseconds, pause};
-use crate::commands::{check_payload_hash, learn_keys, print};
+use crate::commands::{check_payload_hash, print};
 use crate::execution::{Engine, Trouble, Watcher, word};
 use crate::fetcher::{Fetcher, Fetching};
 use crate::files::{parse_block, parse_envelope, parse_state, read};
+use crate::keys::learn_keys;
 use crate::light::{Light, period_of};
 use crate::queue::Queue;
 use crate::source::Source;
@@ -401,9 +402,17 @@ pub fn open<'a>(
         light,
         trusted: settings.trusted,
     };
-    let _ = node
-        .store
-        .at_block(0, |step| learn_keys(step, settings.threads, usize::MAX));
+    if let Some(entry) = node.store.entries.first() {
+        let state = entry.state();
+        let epoch = state.slot.checked_div(settings.spec.slots_per_epoch);
+        learn_keys(
+            &mut node.database,
+            &mut node.store.shared,
+            &state.validators,
+            epoch.unwrap_or(0),
+            settings.threads,
+        );
+    }
     node.add_again(&again)?;
     node.settle()?;
     if let Some(old_head) = old_head

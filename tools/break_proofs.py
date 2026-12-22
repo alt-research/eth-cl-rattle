@@ -243,6 +243,11 @@ FAULTS = [
     ("beacon", "commands.rs", "an index into an empty list", [
         ("    let [first, paths @ ..] = options.paths.as_slice() else {\n        return Err(\"no state is given\".to_string());\n    };",
          "    let (first, paths) = (&options.paths[0], &options.paths[1..]);")]),
+    ("beacon", "keys.rs", "a slice past the end, on two threads", [
+        ("(saved.get(..half), saved.get(half..))", "(Some(&saved[..half + 1]), saved.get(half..))")]),
+    ("beacon", "keys.rs", "an overflow", [("found = found.saturating_add(batch.len());", "found += batch.len();")]),
+    ("bls", "signatures.rs", "a copy of another length", [
+        ("let (x, y) = out.split_at_mut(48);", "let (x, y) = out.split_at_mut(47);")]),
     ("store", "era.rs", "a slice past the end", [
         ("rest.split_at_checked(length)?", "rest.split_at(length)")]),
     ("store", "era.rs", "a loop without an end", [

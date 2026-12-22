@@ -156,3 +156,59 @@ fn keys_in_batches() {
     }
     assert_eq!(shared.key(&[0xff; 48]), None);
 }
+
+/// Saved keys come back as they were, and a saved point that isn't the key's is left out,
+/// so that the key is decompressed again.
+#[test]
+fn saved_keys_come_back() {
+    use crate::{KeyBatch, Shared};
+    use bls::{PublicKey, SecretKey};
+    use types::Tracked;
+
+    let mut pubkeys = Vec::new();
+    for number in 1..=12u8 {
+        let mut secret = [0; 32];
+        secret[31] = number;
+        pubkeys.push(
+            SecretKey::from_bytes(&secret)
+                .unwrap()
+                .public_key()
+                .to_bytes(),
+        );
+    }
+    // Bytes that are no key aren't saved.
+    pubkeys.push([0xff; 48]);
+    let batch = KeyBatch::of(&pubkeys);
+    assert_eq!(batch.len(), 13);
+    let mut saved = batch.saved();
+    assert_eq!(saved.len(), 12);
+    // Damage that a checksum would have missed: another key's point, and a changed bit.
+    saved[3].1 = saved[4].1;
+    saved[7].1[50] ^= 4;
+    let back = KeyBatch::of_saved(&saved);
+    assert_eq!(back.len(), 10);
+    let mut shared = Shared::new();
+    shared.take_keys(&back);
+    let mut validators = Vec::new();
+    for pubkey in &pubkeys {
+        validators.push(types::Validator {
+            pubkey: *pubkey,
+            withdrawal_credentials: [0; 32],
+            effective_balance: 32_000_000_000,
+            slashed: false,
+            activation_eligibility_epoch: 0,
+            activation_epoch: 0,
+            exit_epoch: u64::MAX,
+            withdrawable_epoch: u64::MAX,
+        });
+    }
+    let list = Tracked::new(validators);
+    // Those that were left out are decompressed again.
+    assert_eq!(
+        shared.new_keys(&list, 0),
+        [pubkeys[3], pubkeys[7], pubkeys[12]]
+    );
+    for pubkey in &pubkeys {
+        assert_eq!(shared.key(pubkey), PublicKey::from_bytes(pubkey));
+    }
+}
