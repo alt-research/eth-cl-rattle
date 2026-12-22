@@ -23,7 +23,7 @@ use payload_hash::block_hash;
 use std::io::{Write, stderr};
 use std::sync::Arc;
 use store::{Keep, Pointers, Record};
-use transition::Invalid;
+use transition::{Invalid, Shared, Step};
 use types::network::PowBlock;
 use types::{
     BeaconBlock, BeaconState, Checkpoint, Fork, NewPayloadRequest, Root, SignedBeaconBlock, Spec,
@@ -351,6 +351,7 @@ pub fn open<'a>(
             ));
         }
     };
+    let state = at_epoch_start(settings.spec, state)?;
     let slot = anchor.slot;
     print(&format!(
         "starts from slot {slot}, block {}\n",
@@ -434,6 +435,25 @@ pub fn add_data(
         records.push(record);
     }
     Ok(())
+}
+
+/// A final state as the fork choice starts from it: at the first slot of an epoch. If that was
+/// empty, what is final is the last block before it, whose own state is still in the epoch
+/// before. As in Lighthouse, such a state goes on through the empty slots.
+fn at_epoch_start(spec: &Spec, mut state: BeaconState) -> Result<BeaconState, String> {
+    let per_epoch = spec.slots_per_epoch;
+    let into = state.slot.checked_rem(per_epoch).unwrap_or(0);
+    if into == 0 {
+        return Ok(state);
+    }
+    let start = state.slot.saturating_sub(into).saturating_add(per_epoch);
+    let epoch = state.slot.checked_div(per_epoch).unwrap_or(0);
+    let s = spec.at(spec.fork_at(epoch));
+    let mut shared = Shared::new();
+    Step::new(&s, &mut state, &mut shared)
+        .process_slots(start)
+        .map_err(|invalid| format!("the first state can't go on to slot {start}: {}", invalid.0))?;
+    Ok(state)
 }
 
 /// The block of a saved state.
@@ -1073,6 +1093,12 @@ impl Node<'_> {
         let Some(entry) = self.store.entries.get(place) else {
             return Ok(());
         };
+        let start = self.store.finalized.epoch.saturating_mul(per_epoch);
+        if self.spec_at(start).fork != entry.fork {
+            // The fork's first slot was empty, and the fork choice can't start from a block and
+            // a state of two forks. The next final epoch will do.
+            return Ok(());
+        }
         let s = self.settings.spec.at(entry.fork);
         let state = entry.state();
         let anchor = store::Place {

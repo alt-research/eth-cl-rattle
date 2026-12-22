@@ -68,7 +68,7 @@ fn as_from_a_file(spec: &Spec) -> Spec {
 }
 
 /// The sync committees change after a period, which needs keys that are points.
-fn with_real_keys(s: &Spec, mut state: BeaconState) -> BeaconState {
+pub(super) fn with_real_keys(s: &Spec, mut state: BeaconState) -> BeaconState {
     for index in 0..state.validators.len() {
         let mut secret = [0; 32];
         secret[24..].copy_from_slice(&(index as u64 + 1).to_be_bytes());

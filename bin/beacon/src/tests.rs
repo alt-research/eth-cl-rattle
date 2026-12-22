@@ -12,6 +12,7 @@ mod late;
 mod light;
 mod network;
 mod news;
+mod restart;
 mod secure;
 mod serve;
 mod trusted;
