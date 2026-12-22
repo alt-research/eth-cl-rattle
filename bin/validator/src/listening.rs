@@ -5,9 +5,9 @@
 
 use crate::board::{Board, log};
 use crate::clock::{now, pause};
-use crate::connection::connect;
+use crate::connection::Connection;
 use http::{Response, get};
-use std::io::{ErrorKind, Read, Write};
+use std::io::ErrorKind;
 use std::time::Duration;
 use types::{FAR_FUTURE, Fork};
 use validator_core::bodies::{EVENTS, LATE_EVENTS};
@@ -46,7 +46,8 @@ fn listen(board: &Board, place: usize) -> Result<(), String> {
     };
     let host = &address.host;
     let told = |error: std::io::Error| format!("{host}: {error}");
-    let mut stream = connect(address, now().saturating_add(CONNECT_MS))?;
+    // With TLS for an https:// node, as for its other requests
+    let mut stream = Connection::new(address.clone()).open(now().saturating_add(CONNECT_MS))?;
     let _ = stream.set_write_timeout(Some(Duration::from_millis(CONNECT_MS)));
     let _ = stream.set_read_timeout(Some(Duration::from_millis(LOOK_MS)));
     // A node that has never heard of Gloas may refuse the second one as a whole.

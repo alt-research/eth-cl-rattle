@@ -165,6 +165,26 @@ fn https() {
     );
     assert!(server.join().unwrap());
 
+    // A stream of its own, as the one of events, has TLS too.
+    let (port, server) = serve(identity.clone(), None, false);
+    let events = address(port, "localhost", &files);
+    let mut stream = Connection::new(events.clone()).open(now() + 5000).unwrap();
+    assert!(matches!(stream, crate::secure::Stream::Secure(_)));
+    stream
+        .write_all(&get(&events, "/eth/v1/events", "text/event-stream"))
+        .unwrap();
+    let mut heard = Vec::new();
+    let mut buffer = [0; 4096];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => heard.extend_from_slice(&buffer[..count]),
+            Err(error) => panic!("{error}"),
+        }
+    }
+    assert!(heard.starts_with(b"HTTP/1.1 200"), "{heard:?}");
+    assert!(server.join().unwrap());
+
     // Another name
     let (port, server) = serve(identity.clone(), None, false);
     let error = ask(address(port, "127.0.0.1", &files)).unwrap_err();
