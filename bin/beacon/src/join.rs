@@ -56,6 +56,8 @@ pub struct Place<'a> {
     pub builder_roots: Option<String>,
     /// The same for an https:// --checkpoint-sync-url.
     pub source_roots: Option<String>,
+    /// How the slasher runs, if it does.
+    pub slasher: Option<crate::slashing::Options>,
 }
 
 /// Where this node shows itself.
@@ -363,9 +365,18 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         Some((fetcher, fetching)) => (Some(fetcher), Some(fetching)),
         None => (None, None),
     };
+    let (slasher, slashing) = match place.slasher {
+        Some(options) => {
+            let slot_ms = spec.slot_duration_ms;
+            let (worker, link) = crate::slashing::start(options, genesis.time, slot_ms)?;
+            (Some(worker), Some(link))
+        }
+        None => (None, None),
+    };
     let mut chain = Chain::new(node, front, setup, columns, earliest, events, orders);
     chain.set_builders(builders);
     chain.set_fetching(fetching);
+    chain.set_slashing(slashing);
     let (_, outcome) = both(
         move || {
             both(
@@ -380,9 +391,18 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
                                     }
                                 },
                                 move || {
-                                    if let Some(fetcher) = fetcher {
-                                        fetcher.run();
-                                    }
+                                    both(
+                                        move || {
+                                            if let Some(fetcher) = fetcher {
+                                                fetcher.run();
+                                            }
+                                        },
+                                        move || {
+                                            if let Some(slasher) = slasher {
+                                                slasher.run();
+                                            }
+                                        },
+                                    )
                                 },
                             )
                         },

@@ -21,7 +21,7 @@ mod topics;
 
 pub use gate::{Gate, Refusal, Verdict};
 pub use light::{LightSent, has_most_signers};
-pub use seen::Seen;
+pub use seen::{Seen, Signed};
 pub use signed::{Unsettled, which_are_signed};
 pub use topics::Topic;
 

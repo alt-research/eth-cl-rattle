@@ -4,6 +4,7 @@ use crate::desk::Desk;
 use crate::network::Order;
 use crate::node::{NO_ROOT, Node};
 use crate::queue::Queue;
+use crate::slashing::Report;
 use beacon_api::{
     BlockPlace, ClientVersion, Event, Genesis, HeadChange, Id, Identity, Peer, Reorg, StatePlace,
     Stored, Syncing,
@@ -42,6 +43,8 @@ pub struct Api<'n, 'a> {
     pub subnet_peers: &'n [(Topic, usize)],
     /// How often the execution client was asked for blobs, and how often it had them.
     pub blobs: Option<(u64, u64)>,
+    /// What the slasher has done, if it runs.
+    pub slasher: Option<Report>,
     pub is_syncing: bool,
 }
 
@@ -243,6 +246,9 @@ impl Api<'_, '_> {
                 let name = format!("beacon_engine_getBlobsV2_{what}_total");
                 text += &format!("# TYPE {name} counter\n{name} {count}\n");
             }
+        }
+        if let Some(report) = &self.slasher {
+            text += &report.metrics();
         }
         text
     }

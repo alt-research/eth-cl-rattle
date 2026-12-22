@@ -152,6 +152,8 @@ impl Index {
                     self.periods.push(name.number);
                 }
             }
+            // The slasher's files aren't in the node's folder.
+            Kind::Cells | Kind::Votes | Kind::Proposals | Kind::Progress => {}
         }
     }
 
@@ -227,6 +229,7 @@ impl Index {
                 }
                 Kind::Light => light.insert(name.root, ()),
                 Kind::Period => self.periods.retain(|number| *number != name.number),
+                Kind::Cells | Kind::Votes | Kind::Proposals | Kind::Progress => {}
             }
         }
         if !light.is_empty() {

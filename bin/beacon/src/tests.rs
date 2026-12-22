@@ -14,4 +14,5 @@ mod network;
 mod news;
 mod secure;
 mod serve;
+mod slashing;
 mod trusted;

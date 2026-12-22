@@ -6,6 +6,7 @@ use crate::files::{self, read_block, read_state};
 use crate::follow::follow;
 use crate::join::{Place, Shows, join};
 use crate::node::Settings;
+use crate::slashing;
 use crate::threads::both;
 use crate::trusted::read_checkpoint;
 use engine::Status;
@@ -46,6 +47,10 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                    [--http-tls-cert FILE --http-tls-key FILE]
                    [--execution-endpoint URL --execution-jwt-secret FILE]
                    [--builder URL [--builder-tls-certs FILE]]
+                   [--slasher [--slasher-dir FOLDER] [--slasher-broadcast [true|false]]
+                    [--slasher-history-length EPOCHS] [--slasher-chunk-size EPOCHS]
+                    [--slasher-validator-chunk-size N] [--slasher-update-period SECONDS]
+                    [--slasher-slot-offset SECONDS]]
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
 before them, and checks each one, but not what its transactions do unless
@@ -85,6 +90,15 @@ It serves light clients too, on the network and on the API, unless
 --light-client-server is false.
 With --builder, up to Fulu, it asks a relay or MEV-Boost at URL for payloads, as
 http://HOST:PORT or http://0xKEY@HOST:PORT with the key that signs the bids.
+With --slasher, it looks for validators that signed two blocks for one slot, two
+votes for one target, or a vote that surrounds another, in the blocks and messages
+that it checked. It compares votes of the last 4096 epochs, or of
+--slasher-history-length, and keeps them in FOLDER/slasher, or in --slasher-dir. Its
+proposers put the slashings into blocks, and unless --slasher-broadcast is false it
+sends them to other nodes. Every 12 seconds, or --slasher-update-period, 10.5 seconds
+into a slot, or --slasher-slot-offset, it compares what came. A folder is read only
+with the --slasher-chunk-size and --slasher-validator-chunk-size that made it: 16
+epochs and 256 validators to a file, unless others are given.
 
 Both refuse to go on from a state that is so old that another chain could have been made
 up since then, unless --ignore-ws-check is given. With --wss-checkpoint, they stop if
@@ -142,6 +156,16 @@ struct Options {
     light: bool,
     ignores_age: bool,
     trusted: Option<Checkpoint>,
+    slasher: bool,
+    slasher_dir: Option<String>,
+    /// The slasher's history, the epochs and the validators of a file, and when it
+    /// compares, in milliseconds.
+    slasher_history: u64,
+    slasher_epochs: u64,
+    slasher_validators: u64,
+    slasher_update_ms: u64,
+    slasher_offset_ms: u64,
+    slasher_broadcast: bool,
 }
 
 /// Prints a text. Unlike `println!`, this doesn't panic if nobody reads it.
@@ -174,14 +198,59 @@ fn number<T: std::str::FromStr + PartialOrd + From<u8>>(
     }
 }
 
+/// Seconds, with up to three decimals, in milliseconds.
+pub fn seconds_in_ms(name: &str, value: &str) -> Result<u64, String> {
+    let wrong = || format!("--{name} needs a number of seconds");
+    let (whole, part) = value.split_once('.').unwrap_or((value, ""));
+    if whole.is_empty() || part.len() > 3 {
+        return Err(wrong());
+    }
+    let whole: u64 = whole.parse().map_err(|_| wrong())?;
+    let mut thousandths = 0u64;
+    let mut scale = 100u64;
+    for digit in part.bytes() {
+        if !digit.is_ascii_digit() {
+            return Err(wrong());
+        }
+        thousandths =
+            thousandths.saturating_add(u64::from(digit.saturating_sub(b'0')).saturating_mul(scale));
+        scale /= 10;
+    }
+    Ok(whole.saturating_mul(1000).saturating_add(thousandths))
+}
+
+fn slasher_options(options: &Options, folder: &str) -> Option<slashing::Options> {
+    if !options.slasher {
+        return None;
+    }
+    let mut config = slasher::Config::new(options.spec.slots_per_epoch);
+    config.history = options.slasher_history;
+    config.epochs = options.slasher_epochs;
+    config.validators = options.slasher_validators;
+    Some(slashing::Options {
+        folder: match &options.slasher_dir {
+            Some(dir) => dir.clone(),
+            None => format!("{folder}/slasher"),
+        },
+        config,
+        update_ms: options.slasher_update_ms,
+        offset_ms: options.slasher_offset_ms,
+        broadcast: options.slasher_broadcast,
+    })
+}
+
+/// The options that are true or false, and true without a value, as in Lighthouse.
+const BOOLEANS: [&str; 1] = ["slasher-broadcast"];
+
 /// The options that take no value.
-const FLAGS: [&str; 2] = ["disable-quic", "ignore-ws-check"];
+const FLAGS: [&str; 3] = ["disable-quic", "ignore-ws-check", "slasher"];
 
 impl Options {
     fn set_flag(&mut self, name: &str) {
         match name {
             "disable-quic" => self.no_quic = true,
             "ignore-ws-check" => self.ignores_age = true,
+            "slasher" => self.slasher = true,
             _ => {}
         }
     }
@@ -236,6 +305,19 @@ impl Options {
             "node-key" => self.key = Some(value),
             "trusted-setup" => self.setup = Some(value),
             "threads" => self.threads = number(name, &value)?,
+            "slasher-dir" => self.slasher_dir = Some(value),
+            "slasher-history-length" => self.slasher_history = number(name, &value)?,
+            "slasher-chunk-size" => self.slasher_epochs = number(name, &value)?,
+            "slasher-validator-chunk-size" => self.slasher_validators = number(name, &value)?,
+            "slasher-update-period" => {
+                self.slasher_update_ms = seconds_in_ms(name, &value)?.max(1);
+            }
+            "slasher-slot-offset" => self.slasher_offset_ms = seconds_in_ms(name, &value)?,
+            "slasher-broadcast" => match value.as_str() {
+                "true" => self.slasher_broadcast = true,
+                "false" => self.slasher_broadcast = false,
+                _ => return Err("--slasher-broadcast is true or false".to_string()),
+            },
             "light-client-server" => match value.as_str() {
                 "true" => self.light = true,
                 "false" => self.light = false,
@@ -300,16 +382,29 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         light: true,
         ignores_age: false,
         trusted: None,
+        slasher: false,
+        slasher_dir: None,
+        slasher_history: 4096,
+        slasher_epochs: 16,
+        slasher_validators: 256,
+        slasher_update_ms: 12_000,
+        slasher_offset_ms: 10_500,
+        slasher_broadcast: true,
     };
-    let mut arguments = arguments.into_iter();
+    let mut arguments = arguments.into_iter().peekable();
     while let Some(argument) = arguments.next() {
         if let Some(name) = argument.strip_prefix("--") {
             if FLAGS.contains(&name) {
                 options.set_flag(name);
                 continue;
             }
+            let is_bare = |next: Option<&String>| {
+                BOOLEANS.contains(&name)
+                    && !matches!(next.map(String::as_str), Some("true" | "false"))
+            };
             let (name, value) = match name.split_once('=') {
                 Some((name, value)) => (name, Some(value.to_string())),
+                None if is_bare(arguments.peek()) => (name, Some("true".to_string())),
                 None => (name, arguments.next()),
             };
             let Some(value) = value else {
@@ -555,6 +650,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         builder: options.builder.clone(),
         builder_roots: options.builder_roots.clone(),
         source_roots: options.source_roots.clone(),
+        slasher: slasher_options(&options, folder),
     };
     join(&settings, options.source.as_deref(), place)
 }

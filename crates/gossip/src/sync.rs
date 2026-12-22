@@ -57,7 +57,11 @@ impl<'a> Gate<'a> {
         let epoch = self.store.epoch_of(signed.slot);
         let message = self.message(&signed.beacon_block_root, DOMAIN_SYNC_COMMITTEE, epoch);
         let sets = self.signature_of(index, &message, &signed.signature)?;
-        Ok(Unsettled { sets, note })
+        Ok(Unsettled {
+            sets,
+            note,
+            vote: None,
+        })
     }
 
     /// `sync_committee_contribution_and_proof`
@@ -121,6 +125,10 @@ impl<'a> Gate<'a> {
             must(step.expect_signature(&signers, &messages[2], &contribution.signature))?;
             Ok(step.take_signatures())
         })?;
-        Ok(Unsettled { sets, note })
+        Ok(Unsettled {
+            sets,
+            note,
+            vote: None,
+        })
     }
 }

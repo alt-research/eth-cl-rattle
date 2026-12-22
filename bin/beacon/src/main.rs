@@ -23,6 +23,7 @@ mod rewards;
 mod secure;
 mod serve;
 mod server;
+mod slashing;
 mod source;
 mod trusted;
 mod validating;

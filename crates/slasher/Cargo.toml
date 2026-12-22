@@ -1,0 +1,16 @@
+[package]
+name = "slasher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hashes = { path = "../hashes" }
+store = { path = "../store" }
+table = { path = "../table" }
+transition = { path = "../transition" }
+types = { path = "../types" }

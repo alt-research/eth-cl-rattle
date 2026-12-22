@@ -38,6 +38,7 @@ produce = { path = "../../crates/produce" }
 quic = { workspace = true }
 reqresp = { path = "../../crates/reqresp" }
 sidecars = { path = "../../crates/sidecars" }
+slasher = { path = "../../crates/slasher" }
 snappy = { path = "../../crates/snappy" }
 store = { path = "../../crates/store" }
 table = { path = "../../crates/table" }

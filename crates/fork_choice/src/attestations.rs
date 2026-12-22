@@ -3,7 +3,9 @@
 use crate::store::{Message, Store};
 use crate::tree::pending;
 use transition::{Invalid, Outcome, ensure, is_slashable_data};
-use types::{Attestation, AttestationData, AttesterSlashing, BeaconBlock, Fork, Ssz};
+use types::{
+    Attestation, AttestationData, AttesterSlashing, BeaconBlock, Fork, IndexedAttestation, Ssz,
+};
 
 impl Store {
     /// Whether a vote can count now. Those from blocks can be older.
@@ -76,26 +78,35 @@ impl Store {
 
     /// Counts the votes in a block that was just added, and stops counting those that it
     /// slashes. Applying the block has checked the signatures, with the committees of its
-    /// own chain, so these are used here as well.
-    pub fn take_votes(&mut self, block: &BeaconBlock) {
+    /// own chain, so these are used here as well. If asked, gives all of the votes with
+    /// their validators, as a slasher takes them.
+    pub fn take_votes(&mut self, block: &BeaconBlock, gives: bool) -> Vec<IndexedAttestation> {
+        let mut given = Vec::new();
         let s = self.s.at(self.s.fork_at(self.epoch_of(block.slot)));
         let Some(place) = self.find(&block.root(&s)) else {
-            return;
+            return given;
         };
         for slashing in block.body.attester_slashings.iter() {
             self.stop_counting(slashing);
         }
         for attestation in block.body.attestations.iter() {
             let data = &attestation.data;
-            // Votes that this store can't count don't matter.
-            let Ok(voted) = self.check_vote(data, true) else {
+            // Votes that this store can't count matter only to a slasher.
+            let voted = self.check_vote(data, true);
+            if voted.is_err() && !gives {
                 continue;
-            };
+            }
             let attesters = self.at_block(place, |step| step.index_attestation(attestation));
             if let Ok(Ok(attesters)) = attesters {
-                self.count_votes(data, voted, &attesters.attesting_indices);
+                if let Ok(voted) = voted {
+                    self.count_votes(data, voted, &attesters.attesting_indices);
+                }
+                if gives {
+                    given.push(attesters);
+                }
             }
         }
+        given
     }
 
     fn count_votes(&mut self, data: &AttestationData, place: usize, attesters: &[u64]) {

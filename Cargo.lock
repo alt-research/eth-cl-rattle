@@ -36,6 +36,7 @@ dependencies = [
  "quic",
  "reqresp",
  "sidecars",
+ "slasher",
  "snappy",
  "store",
  "table",
@@ -520,6 +521,17 @@ dependencies = [
  "hashes",
  "kzg",
  "ssz",
+ "types",
+]
+
+[[package]]
+name = "slasher"
+version = "0.1.0"
+dependencies = [
+ "hashes",
+ "store",
+ "table",
+ "transition",
  "types",
 ]
 
