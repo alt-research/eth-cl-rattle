@@ -111,6 +111,14 @@ while it runs: only on 127.0.0.1 unless told otherwise, and only to requests wit
 - Remote keys that the key manager added are in `remote-keys.json`, and the choices for each key
   in `per-key.json`, both in the data folder. Remote keys given on the command line can't be
   deleted through it.
+- A remote key is only deleted once `remote-keys.json` without it is on the disk. If that file
+  can't be written, the key stays and signs on, and the answer is `error`, since it would sign
+  again after a restart.
+- **Rights:** every file that the program writes, the token, the passwords, the keystores and
+  the lists, is made with the rights 0600 from the start, so other users of the machine can't
+  read it. The token is made in `--http-token-path`, or `api-token.txt` in the data folder, if it
+  isn't there. A token file that all users may read or write is refused, and the program doesn't
+  start: `chmod 600 FILE`, or 640 for a group that has to read it.
 
 ## How it works
 

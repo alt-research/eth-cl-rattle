@@ -12,6 +12,7 @@ use json::{Json, to_hex};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -195,6 +196,40 @@ fn start(node: u16, base: &str, port: u16, token_path: Option<String>) {
     });
 }
 
+/// The rights of a file, without its kind.
+fn rights(path: &str) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// Whether a folder can't be written to, by this user: not if it runs as root.
+fn is_closed(folder: &str) -> bool {
+    let probe = format!("{folder}/probe");
+    let is_closed = fs::write(&probe, b"").is_err();
+    let _ = fs::remove_file(&probe);
+    is_closed
+}
+
+#[test]
+fn a_token_open_to_others_is_refused() {
+    let base = folder("token");
+    fs::create_dir_all(&base).unwrap();
+    let path = format!("{base}/token.txt");
+    let made = crate::keymanager::token(&path).unwrap();
+    assert_eq!(rights(&path), 0o600);
+    assert_eq!(crate::keymanager::token(&path).unwrap(), made);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(crate::keymanager::token(&path).unwrap(), made);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let refused = crate::keymanager::token(&path).unwrap_err();
+    assert!(refused.contains("open to all users"), "{refused}");
+    // Nor is a file that a crash left under the new name used with its rights.
+    let other = format!("{base}/other.txt");
+    fs::write(format!("{other}.new"), b"old").unwrap();
+    fs::set_permissions(format!("{other}.new"), fs::Permissions::from_mode(0o666)).unwrap();
+    crate::keymanager::token(&other).unwrap();
+    assert_eq!(rights(&other), 0o600);
+}
+
 /// Waits until something is true, for a few seconds at most.
 fn wait_for(what: &str, mut is_done: impl FnMut() -> bool) {
     let begin = Instant::now();
@@ -212,6 +247,7 @@ fn a_key_moves_with_what_it_signed() {
     // The first one has the key from the start, as a file of its own.
     write_keystore(&format!("{from}/keys"), &format!("{from}/passwords"));
     fs::write(format!("{base}/token"), "a-token-of-ours\n").unwrap();
+    fs::set_permissions(format!("{base}/token"), fs::Permissions::from_mode(0o600)).unwrap();
     let genesis = (now() - AGE * SLOT) / 1000;
     let (sent_from, sent_to): (Sent, Sent) = (Arc::default(), Arc::default());
     // They get votes for other blocks, so that a vote of each would be slashable.
@@ -321,6 +357,14 @@ fn a_key_moves_with_what_it_signed() {
     let stored = format!("{to}/keys/{pubkey}/voting-keystore.json");
     assert!(fs::exists(&stored).unwrap());
     assert!(fs::exists(format!("{to}/passwords/{pubkey}")).unwrap());
+    // Only this user may read what the key manager wrote.
+    for path in [
+        stored.clone(),
+        format!("{to}/passwords/{pubkey}"),
+        format!("{to}/data/api-token.txt"),
+    ] {
+        assert_eq!(rights(&path), 0o600, "{path}");
+    }
 
     // Its own fee recipient, which the node hears of.
     let path = format!("/eth/v1/validator/{pubkey}/feerecipient");
@@ -383,6 +427,47 @@ fn a_key_moves_with_what_it_signed() {
             .unwrap()
             .contains(&remote)
     );
+    assert_eq!(rights(&format!("{to}/data/remote-keys.json")), 0o600);
+
+    // A remote key that can't be taken off the list on the disk isn't deleted: after a restart,
+    // it would sign again.
+    let body = format!(r#"{{"remote_keys":[{{"pubkey":"{remote}","url":"http://127.0.0.1:1"}}]}}"#);
+    let (_, answer) = call(port_to, "POST", "/eth/v1/remotekeys", Some(token_to), &body).unwrap();
+    assert_eq!(statuses(&answer), ["imported"]);
+    let data = format!("{to}/data");
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o555)).unwrap();
+    if is_closed(&data) {
+        let body = format!(r#"{{"pubkeys":["{remote}"]}}"#);
+        let asked = call(
+            port_to,
+            "DELETE",
+            "/eth/v1/remotekeys",
+            Some(token_to),
+            &body,
+        );
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        let (_, answer) = asked.unwrap();
+        assert_eq!(statuses(&answer), ["error"], "{answer}");
+        assert!(
+            fs::read_to_string(format!("{data}/remote-keys.json"))
+                .unwrap()
+                .contains(&remote)
+        );
+        let (_, listed) = call(port_to, "GET", "/eth/v1/remotekeys", Some(token_to), "").unwrap();
+        assert!(listed.contains(&remote));
+    } else {
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let body = format!(r#"{{"pubkeys":["{remote}"]}}"#);
+    let (_, answer) = call(
+        port_to,
+        "DELETE",
+        "/eth/v1/remotekeys",
+        Some(token_to),
+        &body,
+    )
+    .unwrap();
+    assert_eq!(statuses(&answer), ["deleted"]);
 
     // Two more epochs: it votes where the first one stopped, never for the same targets.
     std::thread::sleep(Duration::from_millis(2 * SLOTS_PER_EPOCH * SLOT));
@@ -427,6 +512,7 @@ fn killed_while_keys_come_and_go() {
     let (text, pubkey) = keystore(&base);
     let key: [u8; 48] = json::hex(&pubkey).unwrap().try_into().unwrap();
     fs::write(format!("{base}/token"), "token").unwrap();
+    fs::set_permissions(format!("{base}/token"), fs::Permissions::from_mode(0o600)).unwrap();
     let protection = format!(
         r#"{{"metadata":{{"interchange_format_version":"5","genesis_validators_root":"{}"}},
         "data":[{{"pubkey":"{pubkey}","signed_blocks":[],

@@ -2,8 +2,13 @@
 // comes, the next start finds either the old file or the new one.
 
 use crate::disk::sync;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+
+/// The rights of the files that are written here: only their owner may read them, since they
+/// hold the key manager's token, passwords and keystores.
+pub const RIGHTS: u32 = 0o600;
 
 /// Waits until the names in a folder are on the disk.
 pub fn sync_folder(path: &str) -> Result<(), String> {
@@ -13,12 +18,23 @@ pub fn sync_folder(path: &str) -> Result<(), String> {
 }
 
 /// Writes a file under a new name, waits until it is on the disk, and only then gives it its
-/// name. The folder has to be there.
+/// name. The folder has to be there. The file is made with the rights `RIGHTS`, so it is never
+/// open to others, not even for a moment.
 pub fn save(folder: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
     let path = format!("{folder}/{name}");
     let new = format!("{path}.new");
     let told = |error| format!("{new}: {error}");
-    let mut file = File::create(&new).map_err(told)?;
+    // What a crash left behind may have other rights, which a new file under its name would keep.
+    match fs::remove_file(&new) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(told(error)),
+        _ => {}
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(RIGHTS)
+        .open(&new)
+        .map_err(told)?;
     file.write_all(bytes).map_err(told)?;
     sync(&file).map_err(told)?;
     fs::rename(&new, &path).map_err(told)?;

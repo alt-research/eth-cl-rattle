@@ -27,6 +27,7 @@ use keystore::Keystore;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 use types::Pubkey;
 use validator_core::keymanager::{
@@ -73,6 +74,13 @@ pub fn listen(address: &str, port: u16) -> Result<TcpListener, String> {
 /// Reads the token from its file, or makes one there if there is none. It is 32 random bytes in
 /// hexadecimal.
 pub fn token(path: &str) -> Result<String, String> {
+    if let Ok(found) = fs::metadata(path)
+        && found.mode() & 0o007 != 0
+    {
+        return Err(format!(
+            "{path} is open to all users of this machine: give it the rights 0600, or 0640"
+        ));
+    }
     match fs::read(path) {
         Ok(bytes) => match String::from_utf8(bytes) {
             Ok(text) if !text.trim().is_empty() => return Ok(text.trim().to_string()),
@@ -492,7 +500,14 @@ impl Manager<'_> {
                 done.push(None);
             }
         }
-        let mut removed = keys.remove(&asked, true).into_iter();
+        let removed = keys.remove(&asked, true);
+        let mut gone = Vec::new();
+        for (pubkey, place) in asked.iter().zip(&removed) {
+            if let Some(place) = place {
+                gone.push((*pubkey, place.clone()));
+            }
+        }
+        let mut removed = removed.into_iter();
         let mut out = Vec::with_capacity(done.len());
         for status in done {
             out.push(match status {
@@ -503,12 +518,26 @@ impl Manager<'_> {
                 },
             });
         }
-        if out.contains(&Status::Deleted) {
-            if let Err(reason) = self.save_remote() {
-                log(&format!("the remote keys can't be written: {reason}"));
-            }
-            self.board.keys_have_changed();
+        if gone.is_empty() {
+            return out;
         }
+        if let Err(reason) = self.save_remote() {
+            // After a restart they would sign again from the old list, so they aren't deleted:
+            // they come back, and their owner hears that they weren't.
+            log(&format!("the remote keys can't be written: {reason}"));
+            for (pubkey, place) in gone {
+                keys.add(pubkey, place);
+            }
+            for status in out.iter_mut() {
+                if *status == Status::Deleted {
+                    *status = Status::Error(format!(
+                        "the list of remote keys can't be written: {reason}"
+                    ));
+                }
+            }
+            return out;
+        }
+        self.board.keys_have_changed();
         out
     }
 
