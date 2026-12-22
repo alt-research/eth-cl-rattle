@@ -2,7 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.gossip.crate.given use
-    attestations-impl-Gate-a-aggregate-given, operations-impl-Gate-a-attester_slashing-given,
+    attestations-impl-Gate-a-aggregate_unsettled-given, operations-impl-Gate-a-attester_slashing-given,
     operations-is_increasing-given, seen-chosen-given, seen-impl-Votes-include-given
 from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
 
@@ -12,8 +12,8 @@ seen-chosen generics = record {
   loop-i-measure = λ now. length now.members - now.i;
 }
 
-abbrev pub attestations-impl-Gate-a-aggregate {𝓁} : attestations-impl-Gate-a-aggregate-given {𝓁, _}
-attestations-impl-Gate-a-aggregate = record {
+abbrev pub attestations-impl-Gate-a-aggregate_unsettled {𝓁} : attestations-impl-Gate-a-aggregate_unsettled-given {𝓁, _}
+attestations-impl-Gate-a-aggregate_unsettled = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. now.count - now.i;
 }
