@@ -610,12 +610,11 @@ Hegota is Heze and Bogota together. [`devnet/hegota.yaml`](../devnet/hegota.yaml
 eth-rattle and eth-cl-rattle, and [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml)
 puts them beside other clients. Both have the rules of `hegota-devnet-1`, which are those of
 v1.7.0. ethereum-package doesn't know eth-rattle, so its `tools/devnet/package.py` adds it to a
-copy of the package. For this node, the list of names in its `tools/devnet/start.py` also needs
-`ethlambda`:
+copy of the package. eth-rattle has to be at d9e87e6 or later, which also knows the name `ethlambda`
+that this node goes by there:
 
 ```sh
-# the image as above, with the name eth-cl-rattle:hegota, and in a copy of eth-rattle:
-sed -i 's/^CONSENSUS = "/&ethlambda /' tools/devnet/start.py
+# the image as above, with the name eth-cl-rattle:hegota, and in eth-rattle:
 tools/devnet/up.sh CLIENT hegota ../eth-cl-rattle/devnet/hegota.yaml
 tools/check_validators.py rates $(kurtosis port print hegota cl-03-teku-besu http) 5 14 32 NAME...
 ```
