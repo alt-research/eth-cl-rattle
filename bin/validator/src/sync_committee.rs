@@ -161,7 +161,9 @@ fn contribute(
         for (subcommittee, duty, _) in &asked {
             places.push((duty.validator_index, *subcommittee));
         }
-        proofs = combine_sync(board, slot, &places, &proofs, due);
+        // Others may send their parts only when contributions are due, as Teku does, and the
+        // middleware answers once it has enough. So this waits until the slot ends.
+        proofs = combine_sync(board, slot, &places, &proofs, board.end_of(slot));
     }
     let mut chosen = Vec::new();
     for ((subcommittee, duty, _), proof) in asked.iter().zip(proofs) {

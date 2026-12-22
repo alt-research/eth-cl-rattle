@@ -602,6 +602,7 @@ fn shares_aggregate_by_the_combined_proofs() {
                         .parse()
                         .unwrap();
                     assert_eq!(part, index - 1);
+                    assert!(late - slot * SLOT < SLOT, "slot {slot}: {late}");
                     let root = chain.sync_selection(slot, part).signing_root().to_vec();
                     assert!(
                         verify(&master(index).public_key(), &root, &proof),
@@ -668,11 +669,11 @@ fn shares_aggregate_by_the_combined_proofs() {
             assert_eq!(sync_messages.get(&slot), Some(&4), "slot {slot}");
             let mut parts = contributed.get(&slot).cloned().unwrap_or_default();
             parts.sort();
-            // In the minimal preset, every proof chooses, so all contribute if the proofs come.
-            let wanted: &[u64] = if way(epoch) == Way::Good {
-                &VALIDATORS
-            } else {
-                &[]
+            // In the minimal preset, every proof chooses, so all contribute if the proofs come,
+            // even after contributions were due.
+            let wanted: &[u64] = match way(epoch) {
+                Way::Good | Way::Late => &VALIDATORS,
+                Way::Wrong | Way::Silent => &[],
             };
             assert_eq!(parts, wanted, "{:?}: slot {slot}", way(epoch));
         }
