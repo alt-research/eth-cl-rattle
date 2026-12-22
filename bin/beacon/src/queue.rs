@@ -31,6 +31,17 @@ impl<T> Queue<T> {
         self.items.lock().push(item);
     }
 
+    /// Puts in as many as fit below `most` items in the queue, and drops the others.
+    pub fn put_below(&self, items: Vec<T>, most: usize) {
+        let mut kept = self.items.lock();
+        for item in items {
+            if kept.len() >= most {
+                break;
+            }
+            kept.push(item);
+        }
+    }
+
     /// Takes out all that is in the queue, the oldest first.
     pub fn take(&self) -> Vec<T> {
         std::mem::take(&mut *self.items.lock())

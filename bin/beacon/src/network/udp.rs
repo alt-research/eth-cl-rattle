@@ -1,11 +1,16 @@
 // The UDP socket of QUIC beside the TCP one: the datagrams of all connections over QUIC
-// go through it, and the endpoint says which connection each is for.
+// go through it, and the endpoint says which connection each is for. A thread of its own
+// takes them from the socket as they come, since the socket holds only about 90 of them,
+// and the network's thread may be busy for longer than they take to come.
 
+use crate::clock::pause;
 use crate::network::Random;
+use crate::queue::Queue;
 use p2p_address::SecretKey;
 use quic::{CID_LENGTH, Config, ConnectionId, Endpoint};
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::sync::Arc;
 use tls::{Entropy, Identity};
 
 /// How long nothing may come, and how often to send something when nothing else goes, in
@@ -24,8 +29,17 @@ pub const CONFIG: Config = Config {
     datagram_size: 1350,
 };
 
+/// The most datagrams that wait for the network's thread, about 11 MB. More are lost, as
+/// they would be in the socket.
+const MOST_WAITING: usize = 8192;
+
+/// The most datagrams that the reader takes from the socket before it hands them on.
+const BATCH: usize = 256;
+
 pub struct Quic {
-    socket: UdpSocket,
+    socket: Arc<UdpSocket>,
+    /// The datagrams that came, and from where.
+    arrived: Queue<(Vec<u8>, SocketAddr)>,
     pub endpoint: Endpoint,
     /// This node's certificate, with its key for libp2p in it.
     pub identity: Identity,
@@ -64,28 +78,59 @@ impl Quic {
         let identity = p2p_quic::identity(key, &random.take()?, &random.take()?, &random.take()?)
             .ok_or_else(|| "the certificate for QUIC can't be made".to_string())?;
         Ok(Quic {
-            socket,
+            socket: Arc::new(socket),
+            arrived: Queue::new(),
             endpoint: Endpoint::new(random.take()?, random.take()?),
             identity,
         })
     }
 
-    /// The next datagram that has come, if there is one.
-    pub fn receive(&self, buffer: &mut [u8]) -> Option<(usize, SocketAddr)> {
-        match self.socket.recv_from(buffer) {
-            Ok(got) => Some(got),
-            // A datagram that couldn't get there may come back as an error: there is more.
-            Err(error) if error.kind() == ErrorKind::ConnectionRefused => self.receive_once(buffer),
-            Err(_) => None,
+    /// What takes the datagrams from the socket, on a thread of its own. It stops when this
+    /// is gone.
+    pub fn reader(&self) -> Reader {
+        Reader {
+            socket: Arc::clone(&self.socket),
+            arrived: self.arrived.other_end(),
         }
     }
 
-    fn receive_once(&self, buffer: &mut [u8]) -> Option<(usize, SocketAddr)> {
-        self.socket.recv_from(buffer).ok()
+    /// The datagrams that have come, the oldest first, and from where.
+    pub fn take(&self) -> Vec<(Vec<u8>, SocketAddr)> {
+        self.arrived.take()
     }
 
     /// Sends a datagram. One that can't go now is lost, as any datagram can be.
     pub fn send(&self, datagram: &[u8], to: SocketAddr) {
         let _ = self.socket.send_to(datagram, to);
+    }
+}
+
+pub struct Reader {
+    socket: Arc<UdpSocket>,
+    arrived: Queue<(Vec<u8>, SocketAddr)>,
+}
+
+impl Reader {
+    pub fn run(self) {
+        let mut buffer = vec![0; 1 << 16];
+        while !self.arrived.is_alone() {
+            let mut batch = Vec::new();
+            for _ in 0..BATCH {
+                match self.socket.recv_from(&mut buffer) {
+                    Ok((size, from)) => {
+                        batch.push((buffer.get(..size).unwrap_or(&[]).to_vec(), from));
+                    }
+                    // A datagram that couldn't get there may come back as an error: there is
+                    // more.
+                    Err(error) if error.kind() == ErrorKind::ConnectionRefused => {}
+                    Err(_) => break,
+                }
+            }
+            if batch.is_empty() {
+                pause(1);
+            } else {
+                self.arrived.put_below(batch, MOST_WAITING);
+            }
+        }
     }
 }

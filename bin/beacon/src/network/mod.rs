@@ -19,6 +19,7 @@ pub use messages::{Event, Order};
 use crate::clock::{microseconds, milliseconds, pause};
 use crate::node::log;
 use crate::queue::Queue;
+use crate::threads::both;
 use beacon_api::Peer;
 use call::{Call, Purpose};
 use discover::{Finder, LATER, SOME_TIME, SOON, contact};
@@ -60,9 +61,6 @@ const QUIC_REST: u64 = HOUR;
 
 /// How many nodes are remembered as having no QUIC.
 const MOST_WITHOUT_QUIC: usize = 1024;
-
-/// How many datagrams are taken in before others have their turn.
-const DATAGRAMS: usize = 256;
 
 /// With more handshakes over QUIC than this at once, new clients have to come back with a
 /// token, which proves that they are at their address (RFC 9000, section 8.1).
@@ -385,7 +383,10 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         without_quic: Vec::new(),
     };
     network.tell(Event::MetaData(network.place.metadata()));
-    network.run(&listener, now)
+    match network.quic.as_ref().map(Quic::reader) {
+        Some(reader) => both(move || reader.run(), move || network.run(&listener, now)).1,
+        None => network.run(&listener, now),
+    }
 }
 
 impl Network {
@@ -406,7 +407,7 @@ impl Network {
             self.follow_clock(now);
             self.accept(listener, now)?;
             self.take_dialed(now)?;
-            if self.take_datagrams(&mut buffer, now)? {
+            if self.take_datagrams(now)? {
                 is_idle = false;
             }
             for record in self.finder.run(now, self.lookup_time, self.searches) {
@@ -779,20 +780,17 @@ impl Network {
     }
 
     /// Takes in the datagrams that have come over QUIC. Gives whether there were any.
-    fn take_datagrams(&mut self, buffer: &mut [u8], now: u64) -> Result<bool, String> {
-        let mut has_some = false;
-        for _ in 0..DATAGRAMS {
-            let Some(quic) = &self.quic else {
-                break;
-            };
-            let Some((size, from)) = quic.receive(buffer) else {
-                break;
-            };
-            has_some = true;
-            let datagram = buffer.get(..size).unwrap_or(&[]);
+    fn take_datagrams(&mut self, now: u64) -> Result<bool, String> {
+        let arrived = match &self.quic {
+            Some(quic) => quic.take(),
+            None => Vec::new(),
+        };
+        let has_some = !arrived.is_empty();
+        let mut handshakes = self.quic_handshakes();
+        for (datagram, from) in arrived {
+            let datagram = datagram.as_slice();
             let micros = microseconds();
             let random = self.random.take()?;
-            let handshakes = self.quic_handshakes();
             let accepts = self.calls.len() < self.most_calls();
             let Some(quic) = &self.quic else {
                 break;
@@ -820,6 +818,7 @@ impl Network {
                     }
                 }
                 Route::New(accepted) => {
+                    handshakes = handshakes.saturating_add(1);
                     let datagram = datagram.to_vec();
                     self.accept_quic(&accepted, from, &datagram, now)?;
                 }
