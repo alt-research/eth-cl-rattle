@@ -203,8 +203,6 @@ So it can follow a network by itself up to Heze, with validators of its own in p
 What a node needs and the core doesn't have yet, in the order that each builds on the one
 before:
 
-- [ ] **Gloas.** Left to do: a private network in which a real builder bids when the node asks
-  it.
 - [ ] **Beacon API.** Left to do: serving the API from `beacon follow`.
 - [ ] **Database.** Left to do: starting with the decompressed public keys that it saved.
 - [ ] **Sync.** Left to do: proving columns on several threads, the columns of older blocks

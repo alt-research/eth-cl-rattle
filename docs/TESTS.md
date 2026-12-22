@@ -1103,9 +1103,43 @@ The tests do the rest, with a made-up builder and execution client over HTTP:
   a block of Gloas goes to the builder that the header names, but not before Gloas, not if the
   node had it, and not with two such headers. The validator client names the builder again when
   it publishes a block with a bid.
-- **Not tested:** a real builder that bids by gossip in Gloas, since only buildoor does, a
-  builder's payload with blobs before Fulu, which the node refuses, and v1 of handing in a blinded
-  block in Fulu.
+
+On December 22, 2026, [`bids.yaml`](../devnet/bids.yaml) ran as
+[NETWORKS.md](NETWORKS.md#with-a-builder) says, once as it is and once with Gloas from the genesis,
+`builder_count: 1` and Heze from epoch 8. Our node and validator client had 64 validators, and Lighthouse, Teku and
+Lodestar 32 each. buildoor (`main-19987e3`) was the honest builder, beside the made-up ones of
+[`hostile_builder.sh`](../devnet/hostile_builder.sh). The image had the proved programs of commit
+31e03d5. In slots 1 to 110 of each network, all four nodes had the same block in each slot, and
+each block's payload is in the chain, but perhaps the last one's, which the check can't see.
+
+| Gloas from | Blocks in Gloas | With buildoor's payload | Blocks in Heze | Empty slots | Final |
+|---|---|---|---|---|---|
+| Epoch 1 (slot 8), Heze from slot 80 | 72 of 72 | 17 | 31 of 31 | Slot 1 | Epoch 12, at slot 116 |
+| The genesis, Heze from slot 64 | 62 of 63 | 11 | 47 of 47 | Slot 1 | Epoch 12, at slot 117 |
+
+- **buildoor** bid only when our node asked it, and each of its 17 and 11 bids went into a block.
+  Each such block also went to buildoor, which took it. Its other answers had no bid: before its
+  deposit was active (19 and 14 times), or without a payload for the parent that was asked (24
+  and 29). It took the proposers' preferences 63 and 58 times.
+- **The made-up builders:** at each of the 60 and 56 proposals from Gloas on, the node refused
+  the bid with the wrong randomness, the answer that came too late, the one that never came, and
+  the name that no machine has. Our validators proposed in each slot that was theirs but slot 1 of
+  both networks, where the node had no payload of eth-rattle in time. In the first network, slot 1
+  is before Gloas, when no builder is asked. From Gloas on, their blocks were out after 543 and
+  544 ms on average and at most 600 ms, since the node waits up to 500 ms for builders. Before
+  Gloas, after 214 ms.
+- **Heze:** buildoor built no payload from the first slot of Heze on. Reth doesn't know its call
+  of `engine_forkchoiceUpdated` (-32601), and it can't read Lighthouse's state of Heze.
+- **Found:** before the first block of an epoch, the node refused preferences for the next epoch
+  as of proposers that aren't known yet. Commit 31e03d5 fixed it, with a test.
+- **Earlier runs:** each network ran twice before with Cargo builds, the first time without
+  31e03d5. In both runs with Gloas from epoch 1, Teku lost its peers and stopped, at slot 8 and at
+  slot 4, so its 32 validators missed their slots. In the second, it refused its peers for their
+  score and never handed the block of slot 5 to Besu. Why wasn't found. There, the circuit breaker
+  refused three of buildoor's bids, since the chain hadn't been final for too long.
+- **Not tested:** a real builder that bids by gossip in Gloas, since only buildoor does, bids in
+  Heze, since buildoor makes no payloads there, a builder's payload with blobs before Fulu, which
+  the node refuses, and v1 of handing in a blinded block in Fulu.
 
 ## Hegota
 

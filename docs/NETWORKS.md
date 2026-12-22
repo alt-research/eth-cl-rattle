@@ -640,6 +640,32 @@ a bid is read up to 1 MiB. Builders aren't asked any more once a sixth of the sl
 request for the block waits for them, but the chain goes on meanwhile, and the bids of a head that
 has moved on don't count.
 
+[`devnet/bids.yaml`](../devnet/bids.yaml) has a network that goes into Gloas at epoch 1 and Heze
+at 10, with eth-rattle under our node and validator client, beside Lighthouse, Teku and Lodestar,
+and buildoor as the builder that the validators name. buildoor follows Lighthouse, joins as a
+builder by a deposit once Gloas is there, and bids only when it is asked, not on gossip. It adds
+0.1 ether to what its payloads are worth, so that its bids beat the node's own. The image's
+`start.sh` copies `builder_definitions.yml` from where the package mounts it into the validator
+client's folder, and the node is started with `--allow-private-builder-urls`.
+[`devnet/hostile_builder.sh`](../devnet/hostile_builder.sh) adds three made-up builders in a
+container of their own: one bids a lot with a wrong signature and made-up fields, one answers too
+late, and one never answers. A fourth address names no machine. The container has to be in the
+enclave's network before Gloas, so the enclave is made first. Its address is fixed and high in
+the enclave's network, since Kurtosis gives the low ones to its services. The package is a copy
+with eth-rattle, as for [Hegota](#hegota):
+
+```sh
+kurtosis enclave add --name bids
+docker network inspect kt-bids --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'  # 172.16.4.0/22
+docker run -d --name bids-hostile --network kt-bids --ip 172.16.7.250 \
+    -v "$PWD/devnet/hostile_builder.sh:/hostile_builder.sh:ro" alpine:3.24 sh /hostile_builder.sh
+kurtosis run --enclave bids --args-file devnet/bids.yaml PACKAGE
+```
+
+`PACKAGE` is the copy of ethereum-package at 676b35b that eth-rattle's `tools/devnet/package.py`
+made, and the image is `eth-cl-rattle:bids`, made as
+[above](#as-a-participant-of-ethereum-package). [TESTS.md](TESTS.md#builders) has the results.
+
 [`devnet/builders.yaml`](../devnet/builders.yaml) has ethereum-package's builder (rbuilder), its
 relay and an MEV-Boost for each node, as in ethereum-package's own test of Fulu with builders. Its
 made-up builder can't read the configuration of today's clients. ethereum-package gives each
