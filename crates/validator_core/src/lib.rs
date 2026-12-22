@@ -16,6 +16,7 @@ pub mod keymanager;
 pub mod per_key;
 mod read;
 pub mod remote;
+pub mod selections;
 pub mod signing;
 
 #[cfg(test)]

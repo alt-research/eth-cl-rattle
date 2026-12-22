@@ -18,6 +18,7 @@ use validator_core::duties::Duties;
 use validator_core::events::{NewHead, NewPayload};
 use validator_core::health::{Health, order};
 use validator_core::per_key::PerKey;
+use validator_core::selections::Selections;
 use validator_core::signing::Chain;
 
 /// The last fork whose rules this program knows.
@@ -51,6 +52,8 @@ pub struct Facts {
     /// address meanwhile.
     pub promised: Vec<(u64, Pubkey, types::Address)>,
     pub lookout: Lookout,
+    /// The selection proofs of our votes, with `--distributed`.
+    pub selections: Selections,
     /// Why the program has to end.
     reason: Option<String>,
 }
@@ -68,6 +71,8 @@ pub struct Board {
     pub facts: Mutex<Facts>,
     /// Nothing is signed before this slot.
     pub first_slot: u64,
+    /// The keys are shares of distributed validators, and the nodes are middleware.
+    pub distributed: bool,
 }
 
 /// Writes a line for the user. If this fails, there is nobody to tell.
@@ -88,6 +93,7 @@ impl Facts {
             has_new_keys: false,
             promised: Vec::new(),
             lookout,
+            selections: Selections::new(),
             reason: None,
         }
     }

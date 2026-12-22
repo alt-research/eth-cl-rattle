@@ -587,6 +587,7 @@ fn the_key_manager_signs_exits() {
                 may_be_new: true,
                 threads: 1,
                 tls: Default::default(),
+                distributed: false,
             });
             eprintln!("it has ended: {ended:?}");
         });

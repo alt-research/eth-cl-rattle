@@ -323,6 +323,7 @@ fn key_manager_with_tls() {
                     api: Some((cert, key)),
                     ..Default::default()
                 },
+                distributed: false,
             });
             eprintln!("it has ended: {ended:?}");
         });

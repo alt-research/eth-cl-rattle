@@ -9,7 +9,9 @@ use crate::keys::{Keys, Place};
 use crate::locks::Mutex;
 use crate::secure::{self, Files};
 use crate::threads::both;
-use crate::{listening, payload_committee, planning, proposing, sync_committee, voting};
+use crate::{
+    distributed, listening, payload_committee, planning, proposing, sync_committee, voting,
+};
 use http::{Address, get};
 use std::fs;
 use std::io::ErrorKind;
@@ -70,6 +72,8 @@ pub struct Settings<'a> {
     pub threads: usize,
     /// The files of TLS for https://
     pub tls: secure::Options,
+    /// The keys are shares of distributed validators, behind middleware such as Charon.
+    pub distributed: bool,
 }
 
 fn addresses(nodes: &str, tls: &Files) -> Result<Vec<Address>, String> {
@@ -210,6 +214,12 @@ fn add_remote_keys(keys: &Keys, settings: &Settings) -> Result<(), String> {
 
 /// Signs what our validators have to, until something makes that impossible. Gives the reason.
 pub fn run(settings: &Settings) -> Result<String, String> {
+    if settings.distributed && settings.looks_out {
+        // The other operators sign with the same validators, so the lookout would see them.
+        return Err(
+            "--enable-doppelganger-protection can't be used with --distributed".to_string(),
+        );
+    }
     let nodes = addresses(settings.nodes, &settings.tls.nodes)?;
     let signer = &settings.signer;
     let keys = Keys::open(
@@ -297,7 +307,11 @@ pub fn run(settings: &Settings) -> Result<String, String> {
         keeper: Mutex::new(keeper),
         facts: Mutex::new(Facts::new(count, lookout)),
         first_slot,
+        distributed: settings.distributed,
     };
+    if board.distributed {
+        log("the keys are shares of distributed validators, and the nodes are middleware");
+    }
     let _ = both(
         || {
             both(
@@ -305,7 +319,12 @@ pub fn run(settings: &Settings) -> Result<String, String> {
                 || {
                     both(
                         || sync_committee::run(&board),
-                        || payload_committee::run(&board),
+                        || {
+                            both(
+                                || payload_committee::run(&board),
+                                || distributed::run(&board),
+                            )
+                        },
                     )
                 },
             )

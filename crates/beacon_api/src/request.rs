@@ -1,5 +1,7 @@
 // Reading requests of HTTP/1.1.
 
+use crate::chunks::{Chunked, unchunk};
+
 /// The most bytes in the lines before a body.
 const MOST_HEAD: usize = 16 << 10;
 /// The longest body of a request that needs none.
@@ -33,8 +35,12 @@ pub struct Request {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Head {
     pub request: Request,
-    /// How long the body is.
+    /// How long the body is, unless it comes in chunks.
     pub length: usize,
+    /// Whether the body comes in chunks, whose lengths are told one by one.
+    pub chunked: bool,
+    /// How long the body may be.
+    pub most: usize,
     /// Whether the client waits for a word before it sends the body.
     pub waits: bool,
 }
@@ -119,12 +125,28 @@ pub fn parse_request(bytes: &[u8]) -> Parsed {
     let Head {
         mut request,
         length,
+        chunked,
+        most,
         ..
     } = match parse_head(bytes, end) {
         Ok(head) => head,
         Err((status, reason)) => return Parsed::Bad(status, reason),
     };
     let start = end.saturating_add(4);
+    if chunked {
+        let rest = bytes.get(start..).unwrap_or(&[]);
+        return match unchunk(rest, most) {
+            Ok(Chunked::More) => Parsed::More,
+            Ok(Chunked::Done { body, used }) => {
+                request.body = body;
+                Parsed::Done {
+                    request,
+                    used: start.saturating_add(used),
+                }
+            }
+            Err((status, reason)) => Parsed::Bad(status, reason),
+        };
+    }
     let used = start.saturating_add(length);
     let Some(body) = bytes.get(start..used) else {
         return Parsed::More;
@@ -191,6 +213,7 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
     }
     let mut has_host = false;
     let mut length = None;
+    let mut chunked = false;
     let mut waits = false;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -218,7 +241,21 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
                 return Err((400, "the length isn't a number"));
             }
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            return Err((501, "bodies have to come in one piece, with their length"));
+            // Only chunks are understood, and only once: readers that took other codings
+            // could disagree about where the body ends.
+            if chunked {
+                return Err((400, "there are two transfer codings"));
+            }
+            if !value.eq_ignore_ascii_case("chunked") {
+                return Err((
+                    501,
+                    "bodies come in one piece or in chunks, and not otherwise",
+                ));
+            }
+            if !is_newer {
+                return Err((400, "HTTP/1.0 has no chunks"));
+            }
+            chunked = true;
         } else if name.eq_ignore_ascii_case("expect") {
             // Clients want to know whether a large body is welcome.
             if !value.eq_ignore_ascii_case("100-continue") {
@@ -264,13 +301,20 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
     if is_newer && !has_host {
         return Err((400, "there is no host"));
     }
+    // With both, a proxy and this could disagree about where the next request starts.
+    if chunked && length.is_some() {
+        return Err((400, "a body comes in chunks or with its length, not both"));
+    }
     let length = length.unwrap_or(0);
-    if length > most_body(method, &request.target) {
+    let most = most_body(method, &request.target);
+    if length > most {
         return Err((413, "the body is too long"));
     }
     Ok(Head {
         request,
         length,
+        chunked,
+        most,
         waits,
     })
 }
