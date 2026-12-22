@@ -86,7 +86,8 @@ struct Arrival {
 /// The state that a block starts from, which is that of its parent, moved on to its slot.
 pub struct Ready {
     slot: u64,
-    head: Root,
+    /// The block that it builds on.
+    pub parent: Root,
     s: Spec,
     state: BeaconState,
     /// The same state, but from Gloas on it knows the parent's payload if the block builds on
@@ -126,8 +127,10 @@ pub struct Desk {
     arrivals: Table<Root, Arrival>,
     /// By the slot and the root that they depend on.
     preferences: Table<(u64, Root), SignedProposerPreferences>,
-    /// When it was looked up last whether a block after this head builds on its payload.
-    looked: Option<(u64, Root, u64, bool)>,
+    /// When it was looked up last what a block after this head builds on, for which slot.
+    looked: Option<(u64, Root, u64, (Root, PayloadStatus))>,
+    /// The slot and the head for which its proposer was looked up last.
+    asked: Option<(u64, Root)>,
 }
 
 impl Desk {
@@ -149,6 +152,7 @@ impl Desk {
             arrivals: Table::new(),
             preferences: Table::new(),
             looked: None,
+            asked: None,
         }
     }
 
@@ -166,6 +170,7 @@ impl Desk {
             // It can be the next one's.
             self.ready = None;
             self.failed = None;
+            self.asked = None;
         }
     }
 
@@ -285,6 +290,8 @@ impl Desk {
         let key = (signed.message.proposal_slot, signed.message.dependent_root);
         if self.preferences.len() < MOST_PREFERENCES || self.preferences.contains(&key) {
             self.preferences.insert(key, signed.clone());
+            // Its proposer can be one of ours.
+            self.asked = None;
         }
     }
 
@@ -374,6 +381,7 @@ impl Desk {
     /// payload, if that block is one of ours.
     pub fn prepare(&mut self, node: &mut Node) {
         self.look_at_head(node);
+        self.look_for_proposer(node);
         if self.recipients.is_empty() && self.preferences.is_empty()
             || !node.has_engine()
             || node.is_engine_away()
@@ -412,24 +420,47 @@ impl Desk {
         }
     }
 
-    /// Whether the block of a slot builds on the head's payload. Before Gloas, and right
-    /// after, there is no choice.
-    fn builds_on_payload(&mut self, node: &mut Node, slot: u64) -> Result<bool, String> {
-        if !node.spec_at(slot).has(Fork::Gloas) {
-            return Ok(true);
+    /// Tells the node whether the next slot's proposer is one of ours. From Fulu on, the
+    /// head's state knows that.
+    fn look_for_proposer(&mut self, node: &mut Node) {
+        let slot = node.store.current_slot().saturating_add(1);
+        if self.asked == Some((slot, node.head)) || !node.spec_at(slot).has(Fork::Fulu) {
+            return;
         }
-        if let Some((_, head, wanted, is_full)) = self.looked
+        self.asked = Some((slot, node.head));
+        let Some(place) = node.store.find(&node.head) else {
+            return;
+        };
+        let answer = node.store.at_block(place, |step| step.proposer_at(slot));
+        let is_own = match answer {
+            Ok(Ok(proposer)) => self.wishes_of(slot, proposer).0.is_some(),
+            _ => false,
+        };
+        node.note_proposer(slot, is_own);
+    }
+
+    /// What the block of a slot builds on: the head, or the block before if this one can
+    /// replace the head. From Gloas on, it also says whether to build on the payload.
+    fn base(&mut self, node: &mut Node, slot: u64) -> Result<(Root, PayloadStatus), String> {
+        if let Some((_, head, wanted, base)) = self.looked
             && head == node.head
             && wanted == slot
         {
-            return Ok(is_full);
+            return Ok(base);
         }
         let head = head_node(node)?;
-        let store = &node.store;
-        let is_full =
-            head.status == PayloadStatus::Pending || store.should_build_on_full(head, slot);
-        self.looked = Some((milliseconds(), node.head, slot, is_full));
-        Ok(is_full)
+        let (place, status) = match node.replacing_parent(head, slot) {
+            Some(parent) => (parent.place, parent.status),
+            None if head.status == PayloadStatus::Pending => (head.place, head.status),
+            None if node.store.should_build_on_full(head, slot) => {
+                (head.place, PayloadStatus::Full)
+            }
+            None => (head.place, PayloadStatus::Empty),
+        };
+        let entry = node.store.entry(place).map_err(|e| e.0.to_string())?;
+        let base = (entry.root, status);
+        self.looked = Some((milliseconds(), node.head, slot, base));
+        Ok(base)
     }
 
     /// Who gets the fees of a block, and its gas limit if the proposer has said that.
@@ -448,10 +479,11 @@ impl Desk {
 
     /// Moves the head's state on to a slot, unless that is done.
     pub fn make_ready(&mut self, node: &mut Node, slot: u64) -> Result<(), String> {
-        let is_full = self.builds_on_payload(node, slot)?;
+        let (parent, status) = self.base(node, slot)?;
+        let is_full = status != PayloadStatus::Empty;
         if let Some(ready) = &self.ready
             && ready.slot == slot
-            && ready.head == node.head
+            && ready.parent == parent
             && (!ready.s.has(Fork::Gloas) || ready.parent_requests.is_some() == is_full)
         {
             return Ok(());
@@ -459,7 +491,7 @@ impl Desk {
         self.ready = None;
         let start = start_of(node, slot);
         let store = &mut node.store;
-        let Some(place) = store.find(&node.head) else {
+        let Some(place) = store.find(&parent) else {
             return Err("there is no head".to_string());
         };
         let parent_gas_limit = store.gas_limit(place).unwrap_or(0);
@@ -515,7 +547,7 @@ impl Desk {
         };
         self.ready = Some(Ready {
             slot,
-            head: node.head,
+            parent,
             s,
             state,
             applied,

@@ -178,7 +178,7 @@ impl<'a> Chain<'a> {
             let now = milliseconds();
             self.node.tick();
             self.start_slot()?;
-            if self.node.finds_engine() {
+            if self.node.finds_engine() || self.node.has_held_enough() {
                 self.node.settle()?;
             }
             self.add_ready()?;

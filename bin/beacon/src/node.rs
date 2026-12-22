@@ -20,7 +20,7 @@ use store::{Keep, Pointers, Record};
 use transition::Invalid;
 use types::network::PowBlock;
 use types::{
-    BeaconBlock, BeaconState, NewPayloadRequest, Root, SignedBeaconBlock, Spec, Ssz, encode,
+    BeaconBlock, BeaconState, Fork, NewPayloadRequest, Root, SignedBeaconBlock, Spec, Ssz, encode,
 };
 
 /// The first wait after an error, and the longest one.
@@ -265,6 +265,11 @@ pub struct Node<'a> {
     /// The slot in which the execution client was last told the head, and the hash that it
     /// was told. `None` if it may not know any.
     pub told: Option<(u64, Root)>,
+    /// The slots, of this one and the next, whose proposers work through this node.
+    pub own_slots: Vec<u64>,
+    /// Until when the execution client isn't told of a head that came late, in milliseconds
+    /// since 1970, since the next block may replace it.
+    held_until: Option<u64>,
     final_epoch: u64,
     /// The genesis block, if the chain started from it.
     pub first_block: Option<FirstBlock>,
@@ -344,6 +349,8 @@ pub fn open<'a>(
         head: NO_ROOT,
         is_full: false,
         told: None,
+        own_slots: Vec::new(),
+        held_until: None,
         final_epoch: 0,
         first_block,
         state_roots: vec![(anchor.root, state_root)],
@@ -443,6 +450,57 @@ impl Node<'_> {
 
     pub fn is_engine_away(&self) -> bool {
         self.payloads.is_away()
+    }
+
+    /// Notes whether the proposer of a slot works through this node.
+    pub fn note_proposer(&mut self, slot: u64, is_own: bool) {
+        let now = self.store.current_slot();
+        self.own_slots
+            .retain(|known| *known >= now && *known != slot);
+        if is_own {
+            self.own_slots.push(slot);
+        }
+    }
+
+    /// What a block of a slot should build on if it can replace the head. An execution
+    /// client that has heard of the head may not build on an older payload any more, so then
+    /// it stays the head.
+    pub fn replacing_parent(
+        &mut self,
+        head: fork_choice::Node,
+        slot: u64,
+    ) -> Option<fork_choice::Node> {
+        // Before that, the next proposer isn't always known in time.
+        if !self.spec_at(slot).has(Fork::Fulu) || !self.own_slots.contains(&slot) {
+            return None;
+        }
+        let hash = self.store.entries.get(head.place)?.block_hash;
+        if self.told.is_some_and(|(_, told)| told == hash) {
+            return None;
+        }
+        self.store.replacing_parent(head, slot).ok().flatten()
+    }
+
+    /// Whether the execution client wasn't told of the head, and now has to be.
+    pub fn has_held_enough(&self) -> bool {
+        self.held_until.is_some_and(|end| milliseconds() > end)
+    }
+
+    /// Whether the execution client shouldn't hear of the head yet.
+    fn holds(&mut self, head: fork_choice::Node, slot: u64) -> bool {
+        self.held_until = None;
+        let next = slot.saturating_add(1);
+        if self.replacing_parent(head, next).is_none() {
+            return false;
+        }
+        let cutoff = self.store.moment_ms(self.store.s.proposer_reorg_cutoff_bps);
+        let start = next.saturating_mul(self.settings.spec.slot_duration_ms);
+        self.held_until = Some(
+            start
+                .saturating_add(self.store.genesis_time_ms)
+                .saturating_add(cutoff),
+        );
+        true
     }
 
     /// Whether the execution client was away, and is there again. Then `settle` has to tell
@@ -764,6 +822,9 @@ impl Node<'_> {
         }
         if self.is_engine_away() {
             self.told = None;
+            return Ok(true);
+        }
+        if head.status != PayloadStatus::Empty && self.holds(head, slot) {
             return Ok(true);
         }
         let safe = self.payload_of(&self.store.justified.root);

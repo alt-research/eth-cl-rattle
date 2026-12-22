@@ -32,7 +32,7 @@ static SETUP: LazyLock<Setup> = LazyLock::new(|| {
 });
 
 /// All forks up to one have started.
-fn spec(fork: Fork) -> Spec {
+pub fn spec(fork: Fork) -> Spec {
     let mut spec = Spec::minimal(fork);
     for other in FORKS {
         spec.epochs[other.index()] = if other <= fork { 0 } else { FAR_FUTURE };
@@ -42,7 +42,7 @@ fn spec(fork: Fork) -> Spec {
 }
 
 /// A state that a chain can begin with, some slots ago.
-fn genesis(s: &Spec, slots: u64) -> BeaconState {
+pub fn genesis(s: &Spec, slots: u64) -> BeaconState {
     let mut state = BeaconState::zero(s);
     state.genesis_time = milliseconds() / 1000 - slots * s.slot_duration_ms / 1000 - 1;
     state.fork.current_version = s.version_of(s.fork);
@@ -83,6 +83,17 @@ fn genesis(s: &Spec, slots: u64) -> BeaconState {
 
 /// Opens a node that begins with a state.
 fn with_genesis(name: &str, spec: &Spec, state: &BeaconState, look: impl FnOnce(&mut Node)) {
+    with_client(name, spec, state, None, look);
+}
+
+/// The same with an execution client.
+pub fn with_client(
+    name: &str,
+    spec: &Spec,
+    state: &BeaconState,
+    engine: Option<(&str, &str)>,
+    look: impl FnOnce(&mut Node),
+) {
     let folder = std::env::temp_dir().join(format!("explorer-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
@@ -93,7 +104,7 @@ fn with_genesis(name: &str, spec: &Spec, state: &BeaconState, look: impl FnOnce(
         spec,
         folder: data.to_str().unwrap(),
         start: "",
-        engine: None,
+        engine,
         threads: 1,
     };
     let genesis = Genesis {
@@ -230,7 +241,7 @@ fn extend(node: &mut Node, slot: u64) -> Root {
     root
 }
 
-fn save(
+pub fn save(
     node: &mut Node,
     s: &Spec,
     root: Root,

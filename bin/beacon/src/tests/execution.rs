@@ -23,16 +23,16 @@ enum Mood {
 }
 
 /// A made-up execution client on a port of its own.
-struct Client {
-    url: String,
-    secret: String,
+pub struct Client {
+    pub url: String,
+    pub secret: String,
     mood: Arc<Mutex<Mood>>,
     /// How often it was told a head, and answered.
-    heads: Arc<AtomicUsize>,
+    pub heads: Arc<AtomicUsize>,
 }
 
 impl Client {
-    fn new(name: &str) -> Client {
+    pub fn new(name: &str) -> Client {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let file = format!("engine-{name}-{}.hex", std::process::id());
