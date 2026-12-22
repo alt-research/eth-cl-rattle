@@ -20,3 +20,5 @@ types = { path = "../types" }
 
 [dev-dependencies]
 bls = { path = "../bls" }
+snappy = { path = "../snappy" }
+yaml = { path = "../yaml" }

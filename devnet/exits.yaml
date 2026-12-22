@@ -1,0 +1,55 @@
+# A private network for voluntary exits. Validators leave through `validator exit` of
+# eth-cl-rattle and through the exit commands of Lighthouse and Teku, through the nodes of all
+# three, with keystores and with Web3Signer, in Fulu, Gloas and Heze. A validator may leave after
+# one epoch, and withdraw eight epochs after it has left. The rules are those of hegota-devnet-1
+# (consensus specs v1.7.0). The package doesn't know eth-rattle: see docs/NETWORKS.md.
+
+participants:
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:hegota-devnet-1
+    vc_type: lighthouse
+    vc_image: ethpandaops/lighthouse:hegota-devnet-1
+    use_separate_vc: true
+    keymanager_enabled: true
+    supernode: true
+  - el_type: reth
+    el_image: ethpandaops/reth:hegota-devnet-1
+    cl_type: teku
+    cl_image: ethpandaops/teku:hegota-devnet-1
+    vc_type: teku
+    vc_image: ethpandaops/teku:hegota-devnet-1
+    use_separate_vc: true
+    keymanager_enabled: true
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:exit
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:exit
+    keymanager_enabled: true
+    supernode: true
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:exit
+    vc_type: teku
+    vc_image: ethpandaops/teku:hegota-devnet-1
+    use_remote_signer: true
+    remote_signer_type: web3signer
+    remote_signer_image: consensys/web3signer:26.9.0
+
+network_params:
+  preset: minimal
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 0
+  gloas_fork_epoch: 4
+  heze_fork_epoch: 8
+  shard_committee_period: 1
+  min_validator_withdrawability_delay: 8
+  num_validator_keys_per_node: 32
+  genesis_delay: 120
+
+ethereum_genesis_generator_params:
+  image: ethpandaops/ethereum-genesis-generator:6.2.15

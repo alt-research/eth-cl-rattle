@@ -579,9 +579,11 @@ dependencies = [
  "hashes",
  "json",
  "slashing_protection",
+ "snappy",
  "table",
  "transition",
  "types",
+ "yaml",
 ]
 
 [[package]]

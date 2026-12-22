@@ -380,9 +380,9 @@ fn only(found: Vec<Standing>, pubkey: &Pubkey) -> Option<Standing> {
 /// The partial withdrawals that wait, as the node's answer has them, or `None` if it has no such
 /// route. Then the node's own checks have to do.
 fn pending(node: &mut Node) -> Result<Option<Vec<u8>>, String> {
-    let answer = node.get("/eth/v1/beacon/states/head/pending_partial_withdrawals")?;
+    let mut answer = node.get("/eth/v1/beacon/states/head/pending_partial_withdrawals")?;
     match answer.status {
-        200 => Ok(Some(answer.body)),
+        200 => Ok(Some(std::mem::take(&mut answer.body))),
         404 | 405 | 501 => Ok(None),
         status => Err(format!(
             "{} answered {status} for the partial withdrawals",
