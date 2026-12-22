@@ -125,6 +125,7 @@ pub(super) struct Rest {
     desk: Desk,
     votes: Vec<Attestation>,
     orders: Queue<Order>,
+    held: peers::Pool,
     identity: Identity,
     config: Json,
 }
@@ -136,6 +137,7 @@ impl Rest {
             desk: Desk::new(),
             votes: Vec::new(),
             orders: Queue::new(),
+            held: peers::Pool::new(0),
             config: Json::Null,
             identity: Identity {
                 peer_id: String::new(),
@@ -159,6 +161,7 @@ impl Rest {
             desk: &mut self.desk,
             votes: &mut self.votes,
             orders: &self.orders,
+            held: &self.held,
             setup: &SETUP,
             columns: &[],
             config: &self.config,

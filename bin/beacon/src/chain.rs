@@ -253,6 +253,7 @@ impl<'a> Chain<'a> {
             desk: &mut self.desk,
             votes: &mut self.votes,
             orders: &self.orders,
+            held: &self.pool,
             setup: &self.setup,
             columns: &self.columns,
             config: &front.config,

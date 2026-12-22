@@ -556,8 +556,13 @@ impl Validating for Api<'_, '_> {
         };
         // From now on, no other block of the slot is published here.
         builders.note_signed(slot, &root);
-        if self.desk.published == Some(root) || self.node.store.find(&root).is_some() {
-            // A client can ask again if it got no answer.
+        if self.desk.published == Some(root)
+            || self.node.store.find(&root).is_some()
+            || self.held.block(&root).is_some()
+        {
+            // A client can ask again if it got no answer. The operators of a distributed
+            // validator each hand in the same block, through nodes of their own, so it may also
+            // have come by gossip, and wait for its columns.
             return Ok(true);
         }
         if s.has(Fork::Fulu) {
@@ -680,8 +685,13 @@ impl Validating for Api<'_, '_> {
         if self.desk.made != Some(root) && !is_bundle_proved(&s, self.setup, &bundle) {
             return Err(bad("the proofs of the blobs are wrong"));
         }
-        if self.desk.published == Some(root) || self.node.store.find(&root).is_some() {
-            // A client can ask again if it got no answer.
+        if self.desk.published == Some(root)
+            || self.node.store.find(&root).is_some()
+            || self.held.block(&root).is_some()
+        {
+            // A client can ask again if it got no answer. The operators of a distributed
+            // validator each hand in the same block, through nodes of their own, so it may also
+            // have come by gossip, and wait for its columns.
             return Ok(true);
         }
         accepted(self.gate().block(&signed))?;
