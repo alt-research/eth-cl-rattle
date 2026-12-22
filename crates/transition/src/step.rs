@@ -65,6 +65,12 @@ impl<'a> Step<'a> {
         ensure(is_valid, "a signature is wrong")
     }
 
+    /// Gives all signatures since the last time instead, for a caller that checks them together
+    /// with others.
+    pub fn take_signatures(&mut self) -> Vec<SignatureSet> {
+        std::mem::take(&mut self.signatures)
+    }
+
     /// Notes that a message has to be signed by all of these validators.
     pub fn expect_signature(
         &mut self,

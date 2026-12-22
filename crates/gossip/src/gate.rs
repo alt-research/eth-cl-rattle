@@ -1,6 +1,7 @@
 // What all checks share: the verdicts, and what the node knows when a message comes.
 
 use crate::Seen;
+use bls::SignatureSet;
 use fork_choice::{Entry, Store};
 use transition::{Invalid, Outcome, Step, signing};
 use types::{Root, Signature, Ssz};
@@ -111,6 +112,20 @@ impl<'a> Gate<'a> {
                 must(step.expect_signature(&pubkey, message, signature))?;
             }
             must(step.settle())
+        })
+    }
+
+    /// What has to hold for a validator's signature, to be checked later.
+    pub(crate) fn signature_of(
+        &mut self,
+        index: u64,
+        message: &Root,
+        signature: &Signature,
+    ) -> Verdict<Vec<SignatureSet>> {
+        self.at_head(|step| {
+            let pubkey = [must(step.validator(index))?.pubkey];
+            must(step.expect_signature(&pubkey, message, signature))?;
+            Ok(step.take_signatures())
         })
     }
 

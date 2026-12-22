@@ -24,6 +24,7 @@ mod server;
 mod source;
 mod trusted;
 mod validating;
+mod votes;
 
 #[cfg(test)]
 mod tests;

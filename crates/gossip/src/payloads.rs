@@ -2,6 +2,7 @@
 // what proposers want from builders, and who saw them in time (EIP-7732).
 
 use crate::gate::{Gate, Verdict, must, or_ignore, or_known, or_reject, should};
+use crate::signed::{Note, Unsettled};
 use payload_hash::block_hash;
 use transition::constants::{
     DOMAIN_PROPOSER_PREFERENCES, DOMAIN_PTC_ATTESTER, PAYLOAD_BUILDER_VERSION,
@@ -114,17 +115,23 @@ impl<'a> Gate<'a> {
 
     /// `payload_attestation_message`
     pub fn payload_attestation(&mut self, signed: &PayloadAttestationMessage) -> Verdict {
+        let message = self.payload_attestation_unsettled(signed)?;
+        self.settle_alone(message)
+    }
+
+    /// The first part of `payload_attestation`: all but whether it's signed.
+    pub fn payload_attestation_unsettled(
+        &mut self,
+        signed: &PayloadAttestationMessage,
+    ) -> Verdict<Unsettled> {
         let data = &signed.data;
         let index = signed.validator_index;
         or_reject(
             self.is_gloas(data.slot),
             "a payload attestation is from before Gloas",
         )?;
-        let key = (data.slot, index);
-        or_known(
-            !self.seen.payload_attesters.contains(&key),
-            "a validator has attested to the payload already",
-        )?;
+        let note = Note::PayloadVote((data.slot, index));
+        self.expect_new(&note)?;
         or_ignore(
             self.is_now(data.slot),
             "a payload attestation isn't for this slot",
@@ -141,9 +148,8 @@ impl<'a> Gate<'a> {
                 "a validator isn't in the payload committee",
             )
         })?;
-        self.check_signer(index, &[(message, signed.signature)])?;
-        self.seen.payload_attesters.insert(key, ());
-        Ok(())
+        let sets = self.signature_of(index, &message, &signed.signature)?;
+        Ok(Unsettled { sets, note })
     }
 
     /// `proposer_preferences`

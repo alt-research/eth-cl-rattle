@@ -17,10 +17,11 @@ use crate::node::{NO_ROOT, Node, log};
 use crate::queue::Queue;
 use crate::serve::Library;
 use crate::server::Server;
+use crate::votes::Vote;
 use beacon_api::{Identity, Peer};
 use follow::{Block, Place};
 use fork_choice::Verdict as PayloadVerdict;
-use gossip::{Gate, Refusal, Seen, Topic};
+use gossip::{Gate, Refusal, Seen, Topic, which_are_signed};
 use gossipsub::{MessageId, Verdict};
 use json::{Json, to_hex};
 use kzg::Setup;
@@ -31,10 +32,7 @@ use sidecars::{
     is_column_whole, which_columns_are_proved,
 };
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
-use types::network::{
-    DataColumnSidecar, PayloadAttestationMessage, SignedAggregateAndProof,
-    SignedContributionAndProof, SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
-};
+use types::network::{DataColumnSidecar, SignedProposerPreferences};
 use types::{
     Attestation, AttesterSlashing, BeaconBlock, Fork, ProposerSlashing, Pubkey, Root,
     SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadBid,
@@ -51,6 +49,10 @@ const TURN: u64 = 20;
 /// How many columns are proved together at most. More would hardly take less time for each,
 /// and all else waits meanwhile.
 const MOST_AT_ONCE: usize = 32;
+
+/// How many signatures of votes are checked together at most, or two more. If the validators
+/// signed the same, each of them takes about a tenth of the time that it takes alone.
+const MOST_SIGNATURES: usize = 32;
 
 /// How many blocks are added before the head is looked for and saved, while others are far
 /// ahead.
@@ -166,7 +168,7 @@ fn is_column_right(s: &Spec, sidecar: &DataColumnSidecar, commitments: &[Pubkey]
 
 const UNREADABLE: Refusal = Refusal::Reject("it can't be read");
 
-fn read<T: Ssz>(s: &Spec, data: &[u8]) -> Result<T, Refusal> {
+pub fn read<T: Ssz>(s: &Spec, data: &[u8]) -> Result<T, Refusal> {
     match T::read(s, data) {
         Ok(value) => Ok(value),
         Err(_) => Err(UNREADABLE),
@@ -426,10 +428,21 @@ impl<'a> Chain<'a> {
         }
         let columns = self.news.next_columns(MOST_AT_ONCE);
         self.judge_columns(columns);
-        // At least one of the others has its turn, however much else there is.
-        while let Some(event) = self.news.next_other() {
-            self.take(event)?;
-            if milliseconds() >= end {
+        // Some votes and one of the others have their turn, however much else there is.
+        loop {
+            let votes = self.news.next_votes(MOST_SIGNATURES);
+            self.judge_votes(votes);
+            let mut count = 0usize;
+            while count < MOST_AT_ONCE
+                && let Some(event) = self.news.next_other()
+            {
+                self.take(event)?;
+                count = count.saturating_add(1);
+                if milliseconds() >= end {
+                    break;
+                }
+            }
+            if milliseconds() >= end || self.news.has_only_urgent() {
                 break;
             }
         }
@@ -540,18 +553,14 @@ impl<'a> Chain<'a> {
         let s = self.node.settings.spec.at(fork);
         match topic {
             Topic::Block => self.judge_block(fork, from, data),
-            // They are judged together, by `judge_columns`.
-            Topic::Column(_) => Err(Refusal::Ignore("a column came alone")),
+            // They are judged together, by `judge_columns` and `judge_votes`.
+            Topic::Column(_)
+            | Topic::Vote(_)
+            | Topic::Aggregate
+            | Topic::SyncMessage(_)
+            | Topic::Contribution
+            | Topic::PayloadVote => Err(Refusal::Ignore("a message came alone")),
             Topic::Payload => self.judge_payload(&s, from, data),
-            Topic::PayloadVote => {
-                let message: PayloadAttestationMessage = read(&s, &data)?;
-                self.gate().payload_attestation(&message)?;
-                // It was checked, so it counts.
-                let _ = self.node.store.on_payload_attestation_message(&message);
-                let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
-                self.desk.keep_payload_vote(&mut gate, &message);
-                Ok(())
-            }
             Topic::Bid => {
                 let bid: SignedExecutionPayloadBid = read(&s, &data)?;
                 self.gate().bid(&bid)?;
@@ -562,17 +571,6 @@ impl<'a> Chain<'a> {
                 let preferences: SignedProposerPreferences = read(&s, &data)?;
                 self.gate().proposer_preferences(&preferences)?;
                 self.desk.keep_preferences(&preferences);
-                Ok(())
-            }
-            Topic::Aggregate => {
-                let signed: SignedAggregateAndProof = read(&s, &data)?;
-                self.gate().aggregate(&signed)?;
-                let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
-                self.desk
-                    .keep_aggregate(&mut gate, &signed.message.aggregate);
-                if self.votes.len() < MOST_VOTES {
-                    self.votes.push(signed.message.aggregate);
-                }
                 Ok(())
             }
             Topic::AttesterSlashing => {
@@ -601,14 +599,6 @@ impl<'a> Chain<'a> {
                 self.desk.pools.operations.add_credentials_change(&change);
                 Ok(())
             }
-            Topic::Contribution => {
-                let signed: SignedContributionAndProof = read(&s, &data)?;
-                self.gate().contribution(&signed)?;
-                self.desk
-                    .keep_contribution(&s, &signed.message.contribution);
-                Ok(())
-            }
-            Topic::Vote(subnet) => self.judge_vote(&s, subnet, &data),
             Topic::LightFinality => {
                 let update: LightClientFinalityUpdate = read(&s, &data)?;
                 let Some(light) = &mut self.node.light else {
@@ -634,13 +624,6 @@ impl<'a> Chain<'a> {
                 let verdict = gate.light_optimistic(&update, fork, local, &mut sent);
                 light.sent = sent;
                 verdict
-            }
-            Topic::SyncMessage(subnet) => {
-                let message: SyncCommitteeMessage = read(&s, &data)?;
-                self.gate().sync_message(&message, subnet)?;
-                let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
-                self.desk.keep_sync(&mut gate, &message, subnet);
-                Ok(())
             }
         }
     }
@@ -889,20 +872,69 @@ impl<'a> Chain<'a> {
         result
     }
 
-    /// The vote of one validator. Until Deneb, it looks like one of many.
-    fn judge_vote(&mut self, s: &Spec, subnet: u64, data: &[u8]) -> Result<(), Refusal> {
-        if s.has(Fork::Electra) {
-            let vote: SingleAttestation = read(s, data)?;
-            self.gate().single_attestation(&vote, subnet)?;
-            let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
-            self.desk.keep_vote(&mut gate, &vote);
-        } else {
-            let vote: Attestation = read(s, data)?;
-            self.gate().attestation(&vote, subnet)?;
-            let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
-            self.desk.keep_aggregate(&mut gate, &vote);
+    /// Decides about votes that came by gossip. Their signatures are checked together.
+    fn judge_votes(&mut self, events: Vec<Event>) {
+        if events.is_empty() {
+            return;
         }
-        Ok(())
+        self.node.tick();
+        let mut votes = Vec::new();
+        let mut unsettled = Vec::new();
+        for event in events {
+            let Event::Message {
+                id,
+                topic,
+                fork,
+                data,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let s = self.node.settings.spec.at(fork);
+            let checked = Vote::read(&s, topic, &data)
+                .and_then(|vote| Ok((vote.check(&mut self.gate())?, vote)));
+            match checked {
+                Ok((message, vote)) => {
+                    unsettled.push(message);
+                    votes.push((id, s, vote));
+                }
+                Err(refusal) => self.orders.put(Order::Verdict(id, verdict(&Err(refusal)))),
+            }
+        }
+        let signed = which_are_signed(&unsettled);
+        for (((id, s, vote), message), is_signed) in votes.into_iter().zip(unsettled).zip(signed) {
+            let result = self.gate().settle(message, is_signed);
+            if result.is_ok() {
+                self.use_vote(&s, vote);
+            }
+            self.orders.put(Order::Verdict(id, verdict(&result)));
+        }
+    }
+
+    /// Uses a vote that was checked.
+    fn use_vote(&mut self, s: &Spec, vote: Vote) {
+        if let Vote::Payload(message) = &vote {
+            // It was checked, so it counts.
+            let _ = self.node.store.on_payload_attestation_message(message);
+        }
+        let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
+        match vote {
+            Vote::Early(vote, _) => self.desk.keep_aggregate(&mut gate, &vote),
+            Vote::One(vote, _) => self.desk.keep_vote(&mut gate, &vote),
+            Vote::Aggregate(signed) => {
+                let aggregate = signed.message.aggregate;
+                self.desk.keep_aggregate(&mut gate, &aggregate);
+                if self.votes.len() < MOST_VOTES {
+                    self.votes.push(aggregate);
+                }
+            }
+            Vote::Sync(message, subnet) => self.desk.keep_sync(&mut gate, &message, subnet),
+            Vote::Contribution(signed) => {
+                self.desk.keep_contribution(s, &signed.message.contribution);
+            }
+            Vote::Payload(message) => self.desk.keep_payload_vote(&mut gate, &message),
+        }
     }
 
     fn judge_block(&mut self, fork: Fork, from: u64, ssz: Vec<u8>) -> Result<(), Refusal> {

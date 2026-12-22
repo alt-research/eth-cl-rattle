@@ -125,6 +125,8 @@ FAULTS = [
     ("sidecars", "custody.rs", "a division by zero", [
         (".checked_div(s.balance_per_additional_custody_group)\n        .unwrap_or(0)", " / s.balance_per_additional_custody_group")]),
     ("sidecars", "custody.rs", "an overflow", [("total = total.saturating_add(*balance);", "total += *balance;")]),
+    ("gossip", "signed.rs", "groups of no messages", [
+        ("messages.chunks(GROUP)", "messages.chunks(GROUP.saturating_sub(messages.len()))")]),
     ("sidecars", "checks.rs", "groups of no columns", [
         ("sidecars.chunks(GROUP)", "sidecars.chunks(GROUP.saturating_sub(sidecars.len()))")]),
     ("deposits", "tree.rs", "an underflow", [

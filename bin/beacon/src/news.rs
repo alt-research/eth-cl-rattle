@@ -1,8 +1,9 @@
 // What has come from the network and waits for the chain. A payload counts only if it's here
-// early in its slot, so blocks and payloads go first, then columns, and then all else, such
-// as votes, of which there are many. Within each of the three, the oldest goes first.
+// early in its slot, so blocks and payloads go first, then columns, and then votes, of which
+// there are many, in turns with all else. Within each of the four, the oldest goes first.
 
 use crate::network::Event;
+use crate::votes::Vote;
 use gossip::Topic;
 
 /// Things in the order in which they came.
@@ -40,6 +41,7 @@ impl<T> Line<T> {
 pub struct News {
     urgent: Line<Event>,
     columns: Line<Event>,
+    votes: Line<Event>,
     rest: Line<Event>,
 }
 
@@ -48,6 +50,7 @@ impl News {
         News {
             urgent: Line::new(),
             columns: Line::new(),
+            votes: Line::new(),
             rest: Line::new(),
         }
     }
@@ -58,6 +61,7 @@ impl News {
                 Event::Message { topic, .. } => match topic {
                     Topic::Block | Topic::Payload => &mut self.urgent,
                     Topic::Column(_) => &mut self.columns,
+                    topic if Vote::has_topic(*topic) => &mut self.votes,
                     _ => &mut self.rest,
                 },
                 _ => &mut self.rest,
@@ -67,7 +71,7 @@ impl News {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.urgent.is_empty() && self.columns.is_empty() && self.rest.is_empty()
+        self.urgent.is_empty() && self.columns.is_empty() && self.has_only_urgent()
     }
 
     /// The next block or payload.
@@ -85,6 +89,27 @@ impl News {
             out.push(event);
         }
         out
+    }
+
+    /// The next votes, with not many more than `most` signatures.
+    pub fn next_votes(&mut self, most: usize) -> Vec<Event> {
+        let mut out = Vec::new();
+        let mut count = 0usize;
+        while count < most {
+            let Some(event) = self.votes.next() else {
+                break;
+            };
+            if let Event::Message { topic, .. } = &event {
+                count = count.saturating_add(Vote::signatures_in(*topic));
+            }
+            out.push(event);
+        }
+        out
+    }
+
+    /// Whether there are no votes and nothing else that can wait.
+    pub fn has_only_urgent(&self) -> bool {
+        self.votes.is_empty() && self.rest.is_empty()
     }
 
     /// The next of all others.
