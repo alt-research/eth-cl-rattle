@@ -1,17 +1,21 @@
 // https:// from the beacon node to a server of tls-rattle in a thread: for the node of
 // --checkpoint-sync-url, a builder and an execution client alike.
 
+use super::explorer::{Rest, genesis, spec, with_client};
 use crate::builders::Builders;
 use crate::connection::Connection;
+use crate::secure::server_config;
+use crate::server::Server;
 use crate::source::Source;
 use http::{Address, get};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tls::{Entropy, Identity, ServerConfig, Session, SigningKey, Suite, Verify};
 use tls_x509::{Params, self_signed};
+use types::Fork;
 
 fn seconds() -> u64 {
     SystemTime::now()
@@ -47,6 +51,16 @@ fn pem(label: &str, der: &[u8]) -> String {
     }
     out.push_str(&format!("-----END {label}-----\n"));
     out
+}
+
+/// An Ed25519 key in PKCS#8 (RFC 8410).
+fn ed25519_pkcs8(seed: &[u8; 32]) -> Vec<u8> {
+    let mut der = vec![
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+        0x20,
+    ];
+    der.extend_from_slice(seed);
+    der
 }
 
 /// A self-signed certificate for `name`, in PEM, and its identity.
@@ -186,5 +200,116 @@ fn https() {
     assert!(builders.check(Some(&missing)).is_err());
     assert!(builders.check(Some(&roots)).is_ok());
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A port that was free a moment ago.
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// The Beacon API with TLS gives the same answers as without, a state among them.
+#[test]
+fn api_with_tls() {
+    let dir = folder("api");
+    let (pem_text, _) = made("localhost", 9);
+    let (cert, key, roots) = (
+        format!("{dir}/cert.pem"),
+        format!("{dir}/key.pem"),
+        format!("{dir}/roots.pem"),
+    );
+    fs::write(&cert, &pem_text).unwrap();
+    fs::write(&roots, &pem_text).unwrap();
+    fs::write(&key, pem("PRIVATE KEY", &ed25519_pkcs8(&[9; 32]))).unwrap();
+    assert!(server_config(&cert, &format!("{dir}/none.pem")).is_err());
+    let config = server_config(&cert, &key).unwrap();
+    let (plain_port, secure_port) = (free_port(), free_port());
+    let mut plain = Server::new("127.0.0.1", Some(plain_port), None, None).unwrap();
+    let mut secure = Server::new("127.0.0.1", Some(secure_port), None, Some(config)).unwrap();
+    let paths = [
+        ("/eth/v1/node/version", "application/json"),
+        ("/eth/v1/beacon/genesis", "application/json"),
+        (
+            "/eth/v2/debug/beacon/states/head",
+            "application/octet-stream",
+        ),
+        ("/eth/v1/beacon/headers/head", "application/json"),
+    ];
+    let s = spec(Fork::Altair);
+    // Many validators, so that the state is larger than what is sealed at once.
+    let mut state = genesis(&s, 34);
+    let first = state.validators.get(0).unwrap().clone();
+    for index in 0..8000u32 {
+        let mut validator = first.clone();
+        validator.pubkey[..4].copy_from_slice(&index.to_be_bytes());
+        validator.pubkey[4] = 0xee;
+        state.validators.push(validator);
+        state.balances.push(32_000_000_000);
+        state.previous_epoch_participation.push(0);
+        state.current_epoch_participation.push(0);
+        state.inactivity_scores.push(0);
+    }
+    with_client("tls", &s, &state, None, |node| {
+        let mut rest = Rest::new();
+        let client = thread::spawn(move || {
+            // Plain HTTP on the port of TLS gets an alert and the end, and holds up nobody.
+            let mut tcp = std::net::TcpStream::connect(("127.0.0.1", secure_port)).unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            tcp.write_all(b"GET /eth/v1/node/version HTTP/1.1\r\n\r\n")
+                .unwrap();
+            let mut heard = Vec::new();
+            tcp.read_to_end(&mut heard).unwrap();
+            assert_eq!(heard.first(), Some(&21), "{heard:?}");
+            let mut answers = Vec::new();
+            for (url, roots) in [
+                (format!("http://127.0.0.1:{plain_port}"), None),
+                (
+                    format!("https://localhost:{secure_port}"),
+                    Some(roots.clone()),
+                ),
+                // Another name than the certificate's
+                (
+                    format!("https://127.0.0.1:{secure_port}"),
+                    Some(roots.clone()),
+                ),
+            ] {
+                let address = Address::parse(&url, 5052)
+                    .unwrap()
+                    .with_roots(roots.as_deref());
+                let mut connection = Connection::new(address.clone(), 1 << 30);
+                for (path, format) in paths {
+                    answers.push(connection.ask(&get(&address, path, format), 10_000));
+                }
+            }
+            answers
+        });
+        while !client.is_finished() {
+            let mut api = rest.api(node);
+            plain.round(&mut api, &|_| String::new(), seconds());
+            secure.round(&mut api, &|_| String::new(), seconds());
+            thread::sleep(Duration::from_millis(1));
+        }
+        let answers = client.join().unwrap();
+        let (over_tcp, rest) = answers.split_at(paths.len());
+        let (over_tls, wrong_name) = rest.split_at(paths.len());
+        for (one, other) in over_tcp.iter().zip(over_tls) {
+            let (status, body) = one.as_ref().unwrap();
+            assert_eq!(*status, 200);
+            assert_eq!(Ok((*status, body.clone())), *other);
+        }
+        // More than is sealed at once, in many records of at most 16 KiB.
+        let state = &over_tls[2].as_ref().unwrap().1;
+        assert!(state.len() > 1 << 20, "{}", state.len());
+        for answer in wrong_name {
+            assert!(
+                answer.as_ref().unwrap_err().contains("WrongName"),
+                "{answer:?}"
+            );
+        }
+    });
     let _ = fs::remove_dir_all(&dir);
 }

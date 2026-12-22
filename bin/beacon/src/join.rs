@@ -13,6 +13,7 @@ use crate::network::{
 };
 use crate::node::{Origin, Settings, insist, log, open};
 use crate::queue::Queue;
+use crate::secure::server_config;
 use crate::server::Server;
 use crate::source::Source;
 use crate::threads::both;
@@ -59,6 +60,8 @@ pub struct Shows {
     pub ip: String,
     pub api: Option<u16>,
     pub metrics: Option<u16>,
+    /// The files of the API's certificate and key, for TLS.
+    pub tls: Option<(String, String)>,
     /// The network's configuration file.
     pub config: Json,
 }
@@ -277,7 +280,13 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
 
     let front = match place.shows {
         Some(shows) => Some(Front {
-            server: Server::new(&shows.ip, shows.api, shows.metrics)?,
+            server: {
+                let tls = match &shows.tls {
+                    Some((cert, key)) => Some(server_config(cert, key)?),
+                    None => None,
+                };
+                Server::new(&shows.ip, shows.api, shows.metrics, tls)?
+            },
             config: shows.config,
             numbers: Vec::new(),
             peers: Vec::new(),

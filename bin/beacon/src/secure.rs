@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tls::{ClientConfig, Entropy, Identity, Roots, ServerName, Session};
+use tls::{ClientConfig, Entropy, Identity, Roots, ServerConfig, ServerName, Session};
 
 /// Where systems keep their roots, as Go's crypto/x509 and others look for them. The
 /// first that exists is read, unless `SSL_CERT_FILE` names another file.
@@ -105,6 +105,26 @@ pub fn trust(tls: &Tls) -> Result<Trust, String> {
     Ok(Trust { config, name })
 }
 
+/// What a new session needs of chance.
+pub fn entropy() -> Result<Entropy, String> {
+    Ok(Entropy {
+        random: random()?,
+        share: random()?,
+        signing: random()?,
+    })
+}
+
+/// A server of TLS with the certificate in the file `cert` and its key in `key`.
+pub fn server_config(cert: &str, key: &str) -> Result<ServerConfig, String> {
+    Ok(ServerConfig {
+        suites: Vec::new(),
+        alpn: vec![b"http/1.1".to_vec()],
+        identity: identity_of(cert, key)?,
+        client_auth: None,
+        quic: None,
+    })
+}
+
 fn random() -> Result<[u8; 32], String> {
     let mut bytes = [0; 32];
     File::open("/dev/urandom")
@@ -174,11 +194,7 @@ impl Secure {
 impl Stream {
     /// Makes the handshake on a new connection, which waits at most `wait` for each piece.
     pub fn secure(tcp: TcpStream, trust: &Trust, wait: Duration) -> Result<Stream, String> {
-        let entropy = Entropy {
-            random: random()?,
-            share: random()?,
-            signing: random()?,
-        };
+        let entropy = entropy()?;
         let session = Session::client(&trust.config, &trust.name, &entropy, seconds());
         let mut secure = Secure {
             tcp,

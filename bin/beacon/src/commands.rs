@@ -39,6 +39,7 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                    [--discovery.target-peers N] [--custody-group-count N]
                    [--threads N] [--light-client-server true|false]
                    [--http-address IP] [--api-port PORT] [--metrics-port PORT]
+                   [--http-tls-cert FILE --http-tls-key FILE]
                    [--execution-endpoint URL --execution-jwt-secret FILE]
                    [--builder URL [--builder-tls-certs FILE]]
 
@@ -72,6 +73,9 @@ validators have more than 256 ETH: one for each 32 ETH. Its key is in FOLDER,
 unless --node-key names another file. With --api-port it serves a part of the Beacon
 API, and with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless
 --http-address says otherwise. Whoever can reach the API can ask for whole states.
+With --http-tls-cert and --http-tls-key, PEM files of a certificate and its key (P-256
+or Ed25519, where P-256 works with more clients), the API has TLS 1.3, and the metrics
+don't.
 It serves light clients too, on the network and on the API, unless
 --light-client-server is false.
 With --builder, up to Fulu, it asks a relay or MEV-Boost at URL for payloads, as
@@ -119,6 +123,8 @@ struct Options {
     builder: Option<String>,
     builder_roots: Option<String>,
     source_roots: Option<String>,
+    api_cert: Option<String>,
+    api_key: Option<String>,
     paths: Vec<String>,
     light: bool,
 }
@@ -174,6 +180,8 @@ impl Options {
                 Err(_) => return Err(format!("{value} isn't an IPv4 address")),
             },
             "api-port" => self.api = Some(number(name, &value)?),
+            "http-tls-cert" => self.api_cert = Some(value),
+            "http-tls-key" => self.api_key = Some(value),
             "metrics-port" => self.metrics = Some(number(name, &value)?),
             "out" => self.out = Some(value),
             "payload-dir" => self.payload_dir = Some(value),
@@ -243,6 +251,8 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         builder: None,
         builder_roots: None,
         source_roots: None,
+        api_cert: None,
+        api_key: None,
         paths: Vec::new(),
         light: true,
     };
@@ -444,6 +454,14 @@ fn follow_node(options: &Options) -> Result<bool, String> {
 
 fn join_network(mut options: Options) -> Result<bool, String> {
     let bootnodes = std::mem::take(&mut options.bootnodes);
+    let tls = match (options.api_cert.take(), options.api_key.take()) {
+        (Some(cert), Some(key)) => Some((cert, key)),
+        (None, None) => None,
+        _ => return Err("--http-tls-cert and --http-tls-key go together".to_string()),
+    };
+    if tls.is_some() && options.api.is_none() {
+        return Err("--http-tls-cert needs --api-port".to_string());
+    }
     let shows = if options.api.is_some() || options.metrics.is_some() {
         let Some(config) = options.config.take() else {
             return Err("--api-port and --metrics-port need --config or --network".to_string());
@@ -452,6 +470,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
             ip: options.http.clone(),
             api: options.api,
             metrics: options.metrics,
+            tls,
             config,
         })
     } else {
