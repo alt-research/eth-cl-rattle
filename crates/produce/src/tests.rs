@@ -913,7 +913,7 @@ impl Network {
         );
         let full = full.unwrap();
         let offer = Offer {
-            header: header_of(&s, &built.payload),
+            header: types::builder::header_of(&s, &built.payload),
             commitments: built.blobs.commitments.clone(),
             requests: built.requests.clone(),
         };

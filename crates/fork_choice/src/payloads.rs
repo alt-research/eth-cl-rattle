@@ -206,6 +206,24 @@ impl Store {
         Ok(weight < limit)
     }
 
+    /// Whether a payload is what its block says, as far as can be said without its blobs and
+    /// without an execution client. Gives the block's place, and what to ask such a client.
+    pub fn check_envelope(
+        &mut self,
+        signed: &SignedExecutionPayloadEnvelope,
+    ) -> Outcome<(usize, NewPayloadRequest)> {
+        let Some(place) = self.find(&signed.message.beacon_block_root) else {
+            return Err(Invalid("a payload's block isn't known"));
+        };
+        // The state after the first block may have gone through empty slots since.
+        let entry = self.entry(place)?;
+        let (root, parent_root, slot) = (entry.root, entry.parent_root, entry.slot);
+        let request = self.at_block(place, |step| {
+            verify_envelope(step, signed, &root, &parent_root, slot)
+        })??;
+        Ok((place, request))
+    }
+
     /// Adds the payload of a block that is known. Its blobs have to be there.
     pub fn on_execution_payload_envelope<E: Execution>(
         &mut self,
@@ -213,17 +231,8 @@ impl Store {
         is_data_available: bool,
         execution: &mut E,
     ) -> Outcome {
-        let envelope = &signed.message;
-        let Some(place) = self.find(&envelope.beacon_block_root) else {
-            return Err(Invalid("a payload's block isn't known"));
-        };
+        let (place, request) = self.check_envelope(signed)?;
         ensure(is_data_available, "a payload's blobs aren't available")?;
-        // The state after the first block may have gone through empty slots since.
-        let entry = self.entry(place)?;
-        let (root, parent_root, slot) = (entry.root, entry.parent_root, entry.slot);
-        let request = self.at_block(place, |step| {
-            verify_envelope(step, signed, &root, &parent_root, slot)
-        })??;
         let Some(entry) = self.entries.get_mut(place) else {
             return Err(UNKNOWN);
         };

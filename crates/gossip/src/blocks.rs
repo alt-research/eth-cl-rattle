@@ -6,8 +6,11 @@ use fork_choice::PayloadStatus;
 use transition::Step;
 use transition::constants::DOMAIN_BEACON_PROPOSER;
 use types::{
-    BeaconBlock, BeaconBlockHeader, Fork, SignedBeaconBlock, SignedBeaconBlockHeader, Ssz,
+    BeaconBlock, BeaconBlockHeader, Fork, Root, SignedBeaconBlock, SignedBeaconBlockHeader, Ssz,
 };
+
+/// How many more blocks of a slot and a proposer are looked at.
+const MOST_MORE_BLOCKS: u64 = 4;
 
 impl<'a> Gate<'a> {
     /// Looks at the state after a block, moved on to a later slot. Keeps the
@@ -102,8 +105,8 @@ impl<'a> Gate<'a> {
         )?;
         // Many sidecars have the same header.
         let root = header.root(&self.store.s);
-        if let Some((_, signature)) = self.seen.headers.get(&root)
-            && *signature == signed.signature
+        if let Some(known) = self.seen.headers.get(&root)
+            && known.signature == signed.signature
         {
             return Ok(parent);
         }
@@ -114,10 +117,62 @@ impl<'a> Gate<'a> {
             self.proposer_after(parent, header.slot)? == header.proposer_index,
             "a block is from the wrong proposer",
         )?;
-        self.seen
-            .headers
-            .insert(root, (header.slot, signed.signature));
+        self.seen.headers.insert(root, *signed);
         Ok(parent)
+    }
+
+    fn header_of(&self, signed: &SignedBeaconBlock) -> SignedBeaconBlockHeader {
+        let block = &signed.message;
+        let s = self
+            .store
+            .s
+            .at(self.store.s.fork_at(self.store.epoch_of(block.slot)));
+        SignedBeaconBlockHeader {
+            message: BeaconBlockHeader {
+                slot: block.slot,
+                proposer_index: block.proposer_index,
+                parent_root: block.parent_root,
+                state_root: block.state_root,
+                body_root: block.body.root(&s),
+            },
+            signature: signed.signature,
+        }
+    }
+
+    /// Notes another block of a proposer and a slot, if the proposer has signed it. Anyone can
+    /// send ones that it hasn't signed, so only a few are looked at.
+    fn note_more(&mut self, signed: &SignedBeaconBlock) {
+        let key = (signed.message.slot, signed.message.proposer_index);
+        let count = match self.seen.more_blocks.get(&key) {
+            Some(count) => *count,
+            None => 0,
+        };
+        if count < MOST_MORE_BLOCKS {
+            self.seen.more_blocks.insert(key, count.saturating_add(1));
+            let header = self.header_of(signed);
+            // A wrong one isn't noted, and that is all that has to be done about it.
+            let _ = self.check_header(&header);
+        }
+    }
+
+    /// Whether the proposer of a block has signed another one of the same slot, as far as this
+    /// node knows.
+    pub fn has_other_block(&self, slot: u64, proposer: u64, root: &Root) -> bool {
+        for (other, header) in self.seen.headers.entries() {
+            let header = &header.message;
+            if header.slot == slot && header.proposer_index == proposer && other != root {
+                return true;
+            }
+        }
+        for entry in &self.store.entries {
+            if entry.slot == slot
+                && entry.root != *root
+                && entry.state().latest_block_header.proposer_index == proposer
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// What follows from the parent's payload, until Fulu.
@@ -164,10 +219,10 @@ impl<'a> Gate<'a> {
     pub fn block(&mut self, signed: &SignedBeaconBlock) -> Verdict {
         let block = &signed.message;
         let key = (block.slot, block.proposer_index);
-        or_ignore(
-            !self.seen.blocks.contains(&key),
-            "a proposer has made another block",
-        )?;
+        if self.seen.blocks.contains(&key) {
+            self.note_more(signed);
+            return or_ignore(false, "a proposer has made another block");
+        }
         self.check_age(block.slot)?;
         let epoch = self.store.epoch_of(block.slot);
         let fork = self.store.s.fork_at(epoch);
@@ -208,16 +263,7 @@ impl<'a> Gate<'a> {
                 )?;
             }
         }
-        let header = SignedBeaconBlockHeader {
-            message: BeaconBlockHeader {
-                slot: block.slot,
-                proposer_index: block.proposer_index,
-                parent_root: block.parent_root,
-                state_root: block.state_root,
-                body_root: block.body.root(&s),
-            },
-            signature: signed.signature,
-        };
+        let header = self.header_of(signed);
         self.check_header(&header)?;
         if fork >= Fork::Bellatrix && fork < Fork::Gloas {
             let head = Some(self.head()?.place);

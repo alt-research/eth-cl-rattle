@@ -1,11 +1,11 @@
 // A block from its parts. From Gloas on, its payload comes apart from it (EIP-7732): the
 // block only has a bid for it, here always the proposer's own one.
 
-use crate::blinded::blind;
 use engine::{BuiltPayload, PayloadAttributes};
 use pools::Contents;
 use transition::constants::{DOMAIN_RANDAO, INFINITY_SIGNATURE, SELF_BUILD};
 use transition::{Outcome, Shared, Step, ensure, has_whole_transactions};
+use types::builder::blind;
 use types::{
     Address, BeaconBlock, BeaconState, Deposit, Eth1Data, ExecutionPayloadBid,
     ExecutionPayloadEnvelope, ExecutionPayloadHeader, ExecutionRequests, Fork, Root, Seq,

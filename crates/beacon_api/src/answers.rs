@@ -16,7 +16,8 @@ use crate::text::{Object, put_text};
 use crate::uri::Target;
 use crate::validating::Validating;
 use crate::values::ToJson;
-use types::{BeaconState, Fork, Spec, Ssz};
+use types::builder::blind_signed;
+use types::{BeaconState, Fork, SignedBeaconBlock, Spec, Ssz};
 
 /// An answer, and the topics if events follow it.
 pub(crate) struct Answer {
@@ -80,6 +81,7 @@ pub(crate) fn answer<N: Node + Validating + Exploring>(node: &mut N, request: &R
         ["eth", "v1", "beacon", "headers", id] => header(node, id),
         ["eth", "v1", "beacon", "blocks", id, "root"] => block_root(node, id),
         ["eth", "v2", "beacon", "blocks", id] => block(node, id, kind),
+        ["eth", "v1", "beacon", "blinded_blocks", id] => blinded_block(node, id, kind),
         ["eth", "v1", "beacon", "execution_payload_envelopes", id] => envelope(node, id, kind),
         ["eth", "v1", "beacon", "states", id, "finality_checkpoints"] => checkpoints(node, id),
         ["eth", "v1", "beacon", "states", id, "fork"] => fork(node, id),
@@ -177,7 +179,13 @@ fn has_ssz(parts: &[&str]) -> bool {
     matches!(
         parts,
         ["eth", "v2", "beacon", "blocks", _]
-            | ["eth", "v1", "beacon", "execution_payload_envelopes", _]
+            | [
+                "eth",
+                "v1",
+                "beacon",
+                "blinded_blocks" | "execution_payload_envelopes",
+                _
+            ]
             | ["eth", "v2", "debug", "beacon", "states", _]
             | [
                 "eth",
@@ -540,6 +548,30 @@ fn block<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
     };
     let s = spec_at(node, place.slot);
     versioned(&s, block, place.is_optimistic, place.is_finalized, kind)
+}
+
+/// A block with the header of its payload instead of the payload, up to Fulu.
+fn blinded_block<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
+    let Some(id) = Id::of_block(id) else {
+        return bad_block_id(id);
+    };
+    let Some(place) = node.find_block(&id) else {
+        return no_block();
+    };
+    let s = spec_at(node, place.slot);
+    if s.has(Fork::Gloas) {
+        return Response::error(400, "Blocks since Gloas have no blinded form");
+    }
+    let blinded = match node.block(&place.root) {
+        None => return no_block(),
+        Some(Stored::Value(signed)) => blind_signed(&s, signed),
+        Some(Stored::Encoded(bytes)) => match SignedBeaconBlock::read(&s, &bytes) {
+            Ok(signed) => blind_signed(&s, &signed),
+            Err(_) => return Response::error(500, "the stored data can't be read"),
+        },
+    };
+    let blinded = Stored::Value(&blinded);
+    versioned(&s, blinded, place.is_optimistic, place.is_finalized, kind)
 }
 
 fn envelope<N: Node>(node: &N, id: &str, kind: Kind) -> Response {

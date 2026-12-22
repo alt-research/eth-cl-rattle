@@ -10,7 +10,7 @@ use crate::network::Order;
 use crate::node::{Origin, Settings, open};
 use crate::queue::Queue;
 use beacon_api::{
-    FromJson, NewBlock, Refusal, SignedBlinded, SignedContents, Validating, Wishes, to_json,
+    FromJson, Level, NewBlock, Refusal, SignedBlinded, SignedContents, Validating, Wishes, to_json,
 };
 use builder::builder_root;
 use follow::Genesis;
@@ -181,7 +181,7 @@ impl Made {
             }
             let payload = self.payload(&parent, true);
             let mut bid = BuilderBid::zero(&s);
-            bid.header = produce::header_of(&s, &payload);
+            bid.header = types::builder::header_of(&s, &payload);
             let value = if way == Way::Low {
                 LOCAL_VALUE - 2
             } else {
@@ -501,7 +501,10 @@ fn builders_bid_for_payloads() {
         fork: Fork::Electra,
         signed: signed.clone(),
     };
-    assert_eq!(chain.api(|api| api.take_blinded(taken)), Ok(true));
+    assert_eq!(
+        chain.api(|api| api.take_blinded(taken, Level::Gossip)),
+        Ok(true)
+    );
     let published = chain.published.take();
     assert!(matches!(
         &published[..],
@@ -520,7 +523,10 @@ fn builders_bid_for_payloads() {
         fork: Fork::Electra,
         signed,
     };
-    assert_eq!(chain.api(|api| api.take_blinded(again)), Ok(true));
+    assert_eq!(
+        chain.api(|api| api.take_blinded(again, Level::Gossip)),
+        Ok(true)
+    );
 
     // A builder that keeps the payload costs the slot: no other block may be signed for it.
     chain.wait_for(2);
@@ -541,7 +547,7 @@ fn builders_bid_for_payloads() {
             signature,
         },
     };
-    let lost = chain.api(|api| api.take_blinded(taken));
+    let lost = chain.api(|api| api.take_blinded(taken, Level::Gossip));
     assert!(matches!(lost, Err(Refusal::Failed(_))), "{lost:?}");
     made.lock().unwrap().way = Way::Good;
     let randao = sign(&chain, index, &0u64, DOMAIN_RANDAO);
@@ -557,7 +563,7 @@ fn builders_bid_for_payloads() {
         proofs: Vec::new(),
         blobs: Vec::new(),
     };
-    let refused = chain.api(|api| api.take_block(contents));
+    let refused = chain.api(|api| api.take_block(contents, Level::Gossip));
     assert!(matches!(refused, Err(Refusal::Bad(_))));
     assert!(chain.published.take().is_empty());
     let _ = std::fs::remove_dir_all(&folder);

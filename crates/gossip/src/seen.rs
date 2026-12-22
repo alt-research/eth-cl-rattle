@@ -3,7 +3,7 @@
 
 use table::{Key, Set, Table};
 use types::network::{PartialDataColumnHeader, ProposerPreferences};
-use types::{BeaconState, Bits, Fork, Root, Signature};
+use types::{BeaconState, Bits, Fork, Root, SignedBeaconBlockHeader};
 
 /// The votes in an aggregate, eight to a byte, and how many there could be.
 #[derive(Clone)]
@@ -58,7 +58,9 @@ pub struct Seen {
     /// The slots and proposers of blocks.
     pub(crate) blocks: Set<(u64, u64)>,
     /// Headers with a right proposer and signature, by their roots.
-    pub(crate) headers: Table<Root, (u64, Signature)>,
+    pub(crate) headers: Table<Root, SignedBeaconBlockHeader>,
+    /// How many more blocks of a slot and a proposer were looked at.
+    pub(crate) more_blocks: Table<(u64, u64), u64>,
     /// By the target's epoch and the validator.
     pub(crate) attesters: Set<(u64, u64)>,
     pub(crate) aggregators: Set<(u64, u64)>,
@@ -128,6 +130,7 @@ impl Seen {
             failed: Table::new(),
             blocks: Table::new(),
             headers: Table::new(),
+            more_blocks: Table::new(),
             attesters: Table::new(),
             aggregators: Table::new(),
             aggregates: Table::new(),
@@ -182,7 +185,8 @@ impl Seen {
         let epoch = slot.checked_div(slots_per_epoch).unwrap_or(0);
         self.failed.retain(|_, failed| failed.0 >= slot);
         self.blocks.retain(|key, _| key.0 >= slot);
-        self.headers.retain(|_, header| header.0 >= slot);
+        self.headers.retain(|_, header| header.message.slot >= slot);
+        self.more_blocks.retain(|key, _| key.0 >= slot);
         self.attesters.retain(|key, _| key.0 >= epoch);
         self.aggregators.retain(|key, _| key.0 >= epoch);
         self.aggregates.retain(|key, _| key.0 >= slot);

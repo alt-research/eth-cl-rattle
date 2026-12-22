@@ -6,7 +6,7 @@ use crate::desk::{Own, OwnPayload, head_node, start_of};
 use crate::network::Order;
 use crate::node::{NO_ROOT, log};
 use beacon_api::{
-    BlockDuty, CommitteeWish, Duties, Handed, NewBlock, PayloadDuty, Refusal, SignedBlinded,
+    BlockDuty, CommitteeWish, Duties, Handed, Level, NewBlock, PayloadDuty, Refusal, SignedBlinded,
     SignedContents, SignedEnvelope, SyncDuty, SyncWish, Validating, VoteDuty, Wishes,
 };
 use builder::{is_registration_signed, read_accepted, read_revealed};
@@ -21,7 +21,7 @@ use keystore::{
 use produce::{column_sidecars, is_bundle_proved, late_column_sidecars, unblind};
 use transition::constants::SYNC_COMMITTEE_SUBNET_COUNT;
 use transition::math::remainder;
-use transition::{Outcome, Step};
+use transition::{Invalid, Outcome, Step};
 use types::builder::SignedValidatorRegistration;
 use types::network::{DataColumnSidecar, SignedProposerPreferences, SyncCommitteeContribution};
 use types::{
@@ -69,6 +69,11 @@ fn is_new(verdict: Verdict) -> Result<bool, Refusal> {
     }
     accepted(verdict)?;
     Ok(true)
+}
+
+/// What is wrong with a block or a payload is the fault of whoever hands it in.
+fn valid<T>(outcome: Outcome<T>) -> Result<T, Refusal> {
+    outcome.map_err(|Invalid(reason)| bad(reason))
 }
 
 /// The subnet for the votes of a committee.
@@ -152,6 +157,29 @@ impl Api<'_, '_> {
             cells.push(of_blob.map_err(|_| failed("a blob has no cells"))?);
         }
         Ok(cells)
+    }
+
+    fn proposer_of(&self, root: &Root) -> Option<u64> {
+        let store = &self.node.store;
+        let entry = store.entries.get(store.find(root)?)?;
+        Some(entry.state().latest_block_header.proposer_index)
+    }
+
+    /// Refuses a block, or its payload, whose proposer has signed another one of the slot, if
+    /// that has to be checked.
+    fn expect_only_block(
+        &mut self,
+        level: Level,
+        slot: u64,
+        proposer: u64,
+        root: &Root,
+    ) -> Result<(), Refusal> {
+        if level == Level::ConsensusAndEquivocation
+            && self.gate().has_other_block(slot, proposer, root)
+        {
+            return Err(bad("the proposer has signed another block of the slot"));
+        }
+        Ok(())
     }
 
     /// What a block has promised its payload to come with. `None` if the block isn't in the
@@ -394,7 +422,7 @@ impl Validating for Api<'_, '_> {
         }
     }
 
-    fn take_envelope(&mut self, envelope: SignedEnvelope) -> Result<bool, Refusal> {
+    fn take_envelope(&mut self, envelope: SignedEnvelope, level: Level) -> Result<bool, Refusal> {
         self.node.tick();
         let SignedEnvelope {
             fork,
@@ -428,6 +456,12 @@ impl Validating for Api<'_, '_> {
         }
         if !is_own && !is_bundle_proved(&s, self.setup, &bundle) {
             return Err(bad("the proofs of the blobs are wrong"));
+        }
+        if level != Level::Gossip {
+            valid(self.node.store.check_envelope(&signed))?;
+        }
+        if let Some(proposer) = self.proposer_of(&root) {
+            self.expect_only_block(level, slot, proposer, &root)?;
         }
         if !is_new(self.gate().envelope(&signed))? {
             return Ok(true);
@@ -542,7 +576,8 @@ impl Validating for Api<'_, '_> {
     /// Hands a signed blinded block to the builder. From Fulu on, the builder publishes the
     /// block and its columns itself. Before, or if it can't, it gives the payload, and this
     /// node publishes the block. If it gives nothing, the slot is lost.
-    fn take_blinded(&mut self, blinded: SignedBlinded) -> Result<bool, Refusal> {
+    /// A block that the builder publishes is checked by the builder.
+    fn take_blinded(&mut self, blinded: SignedBlinded, level: Level) -> Result<bool, Refusal> {
         self.node.tick();
         let SignedBlinded { fork, signed } = blinded;
         let slot = signed.message.slot;
@@ -600,12 +635,13 @@ impl Validating for Api<'_, '_> {
         {
             return Err(lost("its blobs aren't those of the block".to_string()));
         }
-        self.take_block(SignedContents {
+        let contents = SignedContents {
             fork,
             signed: full,
             proofs: revealed.proofs,
             blobs: revealed.blobs,
-        })
+        };
+        self.take_block(contents, level)
     }
 
     /// Keeps the registrations of validators that are known and haven't left, and hands the
@@ -647,7 +683,7 @@ impl Validating for Api<'_, '_> {
         Ok(())
     }
 
-    fn take_block(&mut self, contents: SignedContents) -> Result<bool, Refusal> {
+    fn take_block(&mut self, contents: SignedContents, level: Level) -> Result<bool, Refusal> {
         self.node.tick();
         let SignedContents {
             fork,
@@ -694,6 +730,11 @@ impl Validating for Api<'_, '_> {
             // have come by gossip, and wait for its columns.
             return Ok(true);
         }
+        // These come first, since what gossip has accepted counts as seen.
+        if level != Level::Gossip {
+            valid(self.node.store.check_block(&signed))?;
+        }
+        self.expect_only_block(level, slot, signed.message.proposer_index, &root)?;
         accepted(self.gate().block(&signed))?;
         let epoch = self.epoch_of(slot);
         let ssz = encode(&s, &signed);
@@ -795,6 +836,15 @@ impl Validating for Api<'_, '_> {
                 let _ = self.node.store.on_payload_attestation_message(&message);
                 let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
                 self.desk.keep_payload_vote(&mut gate, &message);
+            }
+            Handed::Bid(signed) => {
+                if !is_new(self.gate().bid(&signed))? {
+                    return Ok(());
+                }
+                self.desk.keep_bid(&signed);
+                let slot = signed.message.slot;
+                let (s, epoch) = (self.node.spec_at(slot), self.epoch_of(slot));
+                self.publish(Topic::Bid, epoch, encode(&s, &signed));
             }
             Handed::Preferences(signed) => {
                 if !is_new(self.gate().proposer_preferences(&signed))? {

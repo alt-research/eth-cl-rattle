@@ -7,7 +7,7 @@ use types::network::{SyncCommitteeContribution, SyncCommitteeMessage};
 use types::{
     Address, Attestation, AttestationData, BeaconBlock, ExecutionPayloadEnvelope, Fork,
     PayloadAttestation, PayloadAttestationData, Pubkey, Root, Signature, SignedBeaconBlock,
-    SignedExecutionPayloadEnvelope, SignedVoluntaryExit,
+    SignedExecutionPayloadBid, SignedExecutionPayloadEnvelope, SignedVoluntaryExit,
 };
 
 /// Why a node doesn't do what it's asked for.
@@ -161,6 +161,18 @@ pub enum Handed {
     Exit(SignedVoluntaryExit),
     PayloadVote(PayloadAttestationMessage),
     Preferences(SignedProposerPreferences),
+    Bid(SignedExecutionPayloadBid),
+}
+
+/// What has to be checked of a block or a payload before it is published.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Level {
+    /// What every node checks before it hands one on.
+    Gossip,
+    /// All that can be checked without an execution client.
+    Consensus,
+    /// Also that the proposer hasn't signed another block of the slot, as far as is known.
+    ConsensusAndEquivocation,
 }
 
 /// What a node does for validators. A node that serves none leaves all of this out.
@@ -219,7 +231,7 @@ pub trait Validating {
     }
 
     /// Publishes a payload. `false` is as with `take_block`.
-    fn take_envelope(&mut self, _envelope: SignedEnvelope) -> Result<bool, Refusal> {
+    fn take_envelope(&mut self, _envelope: SignedEnvelope, _level: Level) -> Result<bool, Refusal> {
         Err(Refusal::Missing)
     }
 
@@ -259,7 +271,7 @@ pub trait Validating {
 
     /// Publishes a block whose payload a builder has, which the builder gives or publishes
     /// itself. `false` is as with `take_block`.
-    fn take_blinded(&mut self, _blinded: SignedBlinded) -> Result<bool, Refusal> {
+    fn take_blinded(&mut self, _blinded: SignedBlinded, _level: Level) -> Result<bool, Refusal> {
         Err(Refusal::Missing)
     }
 
@@ -271,7 +283,7 @@ pub trait Validating {
 
     /// Publishes a block. `false` says that it went out, but that this node can't use it
     /// (202).
-    fn take_block(&mut self, _contents: SignedContents) -> Result<bool, Refusal> {
+    fn take_block(&mut self, _contents: SignedContents, _level: Level) -> Result<bool, Refusal> {
         Err(Refusal::Missing)
     }
 

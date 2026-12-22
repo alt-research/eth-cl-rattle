@@ -29,6 +29,8 @@ pub struct Serving {
     pub blocks: Vec<SignedContents>,
     pub envelopes: Vec<SignedEnvelope>,
     pub blinded: Vec<SignedBlinded>,
+    /// What had to be checked of the blocks and the payloads.
+    pub levels: Vec<Level>,
     pub registrations: Vec<types::builder::SignedValidatorRegistration>,
     /// There is a block in the slot that the payload committee asks for.
     pub has_block: bool,
@@ -200,20 +202,23 @@ impl Validating for Small {
         Ok(payloads::envelope(&self.spec).message)
     }
 
-    fn take_envelope(&mut self, envelope: SignedEnvelope) -> Result<bool, Refusal> {
+    fn take_envelope(&mut self, envelope: SignedEnvelope, level: Level) -> Result<bool, Refusal> {
         self.hears("envelope".to_string())?;
+        self.serving.levels.push(level);
         self.serving.envelopes.push(envelope);
         Ok(!self.serving.is_useless)
     }
 
-    fn take_block(&mut self, contents: SignedContents) -> Result<bool, Refusal> {
+    fn take_block(&mut self, contents: SignedContents, level: Level) -> Result<bool, Refusal> {
         self.hears("block".to_string())?;
+        self.serving.levels.push(level);
         self.serving.blocks.push(contents);
         Ok(!self.serving.is_useless)
     }
 
-    fn take_blinded(&mut self, blinded: SignedBlinded) -> Result<bool, Refusal> {
+    fn take_blinded(&mut self, blinded: SignedBlinded, level: Level) -> Result<bool, Refusal> {
         self.hears("blinded".to_string())?;
+        self.serving.levels.push(level);
         self.serving.blinded.push(blinded);
         Ok(!self.serving.is_useless)
     }
@@ -897,6 +902,8 @@ fn blocks_to_publish() {
         node.serving.is_useless = true;
         assert_eq!(post_versioned(&mut node, first, SSZ, &ssz), empty(202));
         assert_eq!(node.serving.blocks.len(), 5);
+        let (strict, plain) = (Level::Consensus, Level::Gossip);
+        assert_eq!(node.serving.levels, [strict, strict, plain, plain, plain]);
         for taken in &node.serving.blocks {
             assert!(*taken == contents, "{}", fork.name());
         }
@@ -948,6 +955,14 @@ fn blocks_to_publish() {
         post_versioned(&mut node, path, SSZ, &ssz),
         error(400, "Invalid broadcast validation: none")
     );
+    node.serving.levels.clear();
+    for level in ["gossip", "consensus", "consensus_and_equivocation"] {
+        let path = format!("/eth/v2/beacon/blocks?broadcast_validation={level}");
+        assert_eq!(post_versioned(&mut node, &path, SSZ, &ssz), empty(200));
+    }
+    let strictest = Level::ConsensusAndEquivocation;
+    let all = [Level::Gossip, Level::Consensus, strictest];
+    assert_eq!(node.serving.levels, all);
 }
 
 #[test]

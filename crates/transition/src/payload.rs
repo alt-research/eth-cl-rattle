@@ -4,6 +4,7 @@ use crate::constants::BLOB_HASH_VERSION;
 use crate::math::{Outcome, add, ensure, multiply, remainder};
 use crate::step::Step;
 use hashes::sha256;
+use types::builder::header_of;
 use types::{
     BeaconBlock, BeaconBlockBody, BuilderPendingWithdrawal, ExecutionPayload,
     ExecutionPayloadHeader, ExecutionRequests, Fork, NewPayloadRequest, Pubkey, Root, Seq, Ssz,
@@ -87,34 +88,8 @@ impl<'a> Step<'a> {
         request.execution_requests = body.execution_requests.clone();
         request.execution_payload = payload.clone();
         self.payload_request = Some(request);
-        self.state.latest_execution_payload_header = self.header_of(payload);
+        self.state.latest_execution_payload_header = header_of(&self.s, payload);
         Ok(())
-    }
-
-    fn header_of(&self, payload: &ExecutionPayload) -> ExecutionPayloadHeader {
-        ExecutionPayloadHeader {
-            parent_hash: payload.parent_hash,
-            fee_recipient: payload.fee_recipient,
-            state_root: payload.state_root,
-            receipts_root: payload.receipts_root,
-            logs_bloom: payload.logs_bloom,
-            prev_randao: payload.prev_randao,
-            block_number: payload.block_number,
-            gas_limit: payload.gas_limit,
-            gas_used: payload.gas_used,
-            timestamp: payload.timestamp,
-            extra_data: payload.extra_data.clone(),
-            base_fee_per_gas: payload.base_fee_per_gas,
-            block_hash: payload.block_hash,
-            transactions_root: payload.transactions.root(&self.s),
-            withdrawals_root: if self.s.has(Fork::Capella) {
-                payload.withdrawals.root(&self.s)
-            } else {
-                [0; 32]
-            },
-            blob_gas_used: payload.blob_gas_used,
-            excess_blob_gas: payload.excess_blob_gas,
-        }
     }
 
     /// Takes over what the parent block's payload did, now that this block says

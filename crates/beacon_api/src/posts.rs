@@ -17,12 +17,12 @@ use crate::response::{Kind, Response};
 use crate::text::{Object, put_digits};
 use crate::uri::Target;
 use crate::validating::{
-    CommitteeWish, Handed, Refusal, SignedBlinded, SyncWish, Validating, Wishes,
+    CommitteeWish, Handed, Level, Refusal, SignedBlinded, SyncWish, Validating, Wishes,
 };
 use json::Json;
 use types::Shape::List;
 use types::builder::{SignedBlindedBeaconBlock, SignedValidatorRegistration};
-use types::{Fork, Seq, Spec, Ssz, shapes};
+use types::{Fork, Seq, SignedExecutionPayloadBid, Spec, Ssz, shapes};
 
 shapes! {
     /// What one node hands in at a time: at most one for each vote of a slot.
@@ -85,7 +85,12 @@ fn takes_ssz(parts: &[&str]) -> bool {
     matches!(
         parts,
         ["eth", "v1" | "v2", "beacon", "blocks" | "blinded_blocks"]
-            | ["eth", "v1", "beacon", "execution_payload_envelopes"]
+            | [
+                "eth",
+                "v1",
+                "beacon",
+                "execution_payload_envelopes" | "execution_payload_bids"
+            ]
             | ["eth", "v1", "beacon", "pool", "payload_attestations"]
             | ["eth", "v1", "validator", "proposer_preferences"]
             | ["eth", "v4", "validator", "blocks", _]
@@ -158,6 +163,7 @@ pub(crate) fn post<N: Node + Validating + Exploring>(
         ["eth", "v1", "beacon", "execution_payload_envelopes"] => {
             publish_envelope(node, target, request, form)
         }
+        ["eth", "v1", "beacon", "execution_payload_bids"] => bid(node, request, form),
         ["eth", "v1", "beacon", "pool", "payload_attestations"] => {
             payload_votes(node, request, form)
         }
@@ -400,6 +406,22 @@ fn preferences<N: Node + Validating>(node: &mut N, request: &Request, form: Kind
     })
 }
 
+/// Publishes what a builder bids for a block.
+fn bid<N: Node + Validating>(node: &mut N, request: &Request, form: Kind) -> Answered {
+    let s = late_spec(node, request)?;
+    let signed = if form == Kind::Ssz {
+        SignedExecutionPayloadBid::read(&s, &request.body)
+            .map_err(|fault| bad(&format!("the body is no signed bid: {}", fault.name())))?
+    } else {
+        let body = json::parse(&request.body).map_err(no_json)?;
+        SignedExecutionPayloadBid::from_json(&s, &body).map_err(misread)?
+    };
+    if spec_at(node, signed.message.slot).fork != s.fork {
+        return Err(bad("the bid's slot isn't in the fork of the header"));
+    }
+    done(node.take(Handed::Bid(signed)))
+}
+
 /// Hands in one item after the other, and names those that fail. If the node can't take
 /// any at the moment, the rest isn't tried.
 pub(crate) fn hand_in<N, T>(
@@ -467,14 +489,14 @@ fn late_spec<N: Node>(node: &N, request: &Request) -> Result<Spec, Response> {
     Ok(node.spec().at(fork))
 }
 
-/// The node decides how much it checks before it publishes.
-fn check_level(target: &Target) -> Result<(), Response> {
-    if let Some(level) = target.value("broadcast_validation") {
-        if !matches!(level, "gossip" | "consensus" | "consensus_and_equivocation") {
-            return Err(bad(&format!("Invalid broadcast validation: {level}")));
-        }
+/// What has to be checked before something is published.
+fn level(target: &Target) -> Result<Level, Response> {
+    match target.value("broadcast_validation") {
+        None | Some("gossip") => Ok(Level::Gossip),
+        Some("consensus") => Ok(Level::Consensus),
+        Some("consensus_and_equivocation") => Ok(Level::ConsensusAndEquivocation),
+        Some(other) => Err(bad(&format!("Invalid broadcast validation: {other}"))),
     }
-    Ok(())
 }
 
 /// What a body says of builders, as it has to: the least bid, the boost factor and which
@@ -528,7 +550,7 @@ fn publish_envelope<N: Node + Validating>(
     request: &Request,
     form: Kind,
 ) -> Answered {
-    check_level(target)?;
+    let level = level(target)?;
     let s = late_spec(node, request)?;
     let Some(has_blobs) = request.has_blobs else {
         return Err(bad("the header Eth-Blob-Data-Included is missing"));
@@ -544,7 +566,7 @@ fn publish_envelope<N: Node + Validating>(
     if spec_at(node, slot).fork != s.fork {
         return Err(bad("the payload's slot isn't in the fork of the header"));
     }
-    match node.take_envelope(envelope) {
+    match node.take_envelope(envelope, level) {
         Ok(is_used) => Ok(Response::empty(if is_used { 200 } else { 202 })),
         Err(refusal) => Err(refused(refusal)),
     }
@@ -559,7 +581,7 @@ fn publish<N: Node + Validating>(
     form: Kind,
     is_second: bool,
 ) -> Answered {
-    check_level(target)?;
+    let level = level(target)?;
     let named = if is_second || request.version.is_some() {
         Some(version(request)?)
     } else {
@@ -585,7 +607,7 @@ fn publish<N: Node + Validating>(
             "the block's slot is in {fork}, not in the fork of the header"
         )));
     }
-    match node.take_block(contents.ok_or_else(no_block)?) {
+    match node.take_block(contents.ok_or_else(no_block)?, level) {
         Ok(is_used) => Ok(Response::empty(if is_used { 200 } else { 202 })),
         Err(refusal) => Err(refused(refusal)),
     }
@@ -627,7 +649,7 @@ fn publish_blinded<N: Node + Validating>(
     form: Kind,
     is_second: bool,
 ) -> Answered {
-    check_level(target)?;
+    let level = level(target)?;
     let named = if is_second || request.version.is_some() {
         Some(version(request)?)
     } else {
@@ -654,7 +676,7 @@ fn publish_blinded<N: Node + Validating>(
     if fork < Fork::Bellatrix || fork >= Fork::Gloas {
         return Err(bad("blocks are blinded only from Bellatrix until Fulu"));
     }
-    match node.take_blinded(SignedBlinded { fork, signed }) {
+    match node.take_blinded(SignedBlinded { fork, signed }, level) {
         Ok(is_used) => Ok(Response::empty(if is_used { 200 } else { 202 })),
         Err(refusal) => Err(refused(refusal)),
     }
