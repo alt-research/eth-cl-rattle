@@ -333,6 +333,10 @@ FAULTS = [
          "let window = place.slot / self.layers.diffs;")]),
     ("beacon", "archive.rs", "an index past the end", [
         ("if let Some(name) = blocks.get(*place)", "if let Some(name) = Some(&blocks[*place])")]),
+    ("beacon", "older.rs", "an overflow", [
+        ("self.rest_until = now.saturating_add(REST_MS);", "self.rest_until = now + REST_MS;")]),
+    ("beacon", "older.rs", "an overflow", [
+        ("count = count.saturating_add(1);", "count += 1;")]),
     ("peers", "search.rs", "an overflow", [("self.pause.saturating_mul(2)", "(self.pause * 2)")]),
     ("peers", "book.rs", "an overflow", [
         ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),

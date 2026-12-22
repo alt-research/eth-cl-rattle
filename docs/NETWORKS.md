@@ -188,7 +188,10 @@ $B follow --config gen/config.yaml --start genesis --data-dir data \
 
 `--start genesis` hands every payload to the execution client, which then needs no peers.
 Without it, `follow` starts from the last final state, and the execution client has to get
-the blocks before that from its own peers. This compares the heads and what is final with
+the blocks before that from its own peers. Once it has the head, `follow` fetches the blocks
+and payloads from before that state too, walking back by the parents that blocks name, and
+checks the proposers' signatures. `tools/check_backfill.py data URL --blocks-only` compares
+them with another client's. This compares the heads and what is final with
 what other clients say:
 
 ```sh

@@ -65,7 +65,9 @@ A payload that the next block skips needs no file. The last block needs one.
 `follow` follows the chain of another node through its Beacon API. It
 starts from that node's last final state, or from the genesis, applies each block
 and checks it, hands the payloads to the execution client, and says which block is
-the head and what is final. All that it needs to go on after a restart is in
+the head and what is final. Once it has the head, it also fetches the blocks and
+payloads from before its first state, as far back as the specs want them kept,
+and checks their signatures. All that it needs to go on after a restart is in
 FOLDER. It has to trust the node for the first state, and for whether the blobs of
 a block can be had.
 `node` does the same without that trust: it joins the network, and gets the blocks,

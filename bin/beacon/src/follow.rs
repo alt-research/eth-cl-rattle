@@ -1,10 +1,12 @@
 // `beacon follow`: follows the chain of another node through its Beacon API.
 //
 // The other node is only trusted for the first state, for whether the blobs of a block are
-// there, and for not leaving out blocks.
+// there, and for not leaving out blocks. While nothing else is to be done, the blocks from
+// before the first state come from it too, as older.rs says.
 
 use crate::clock::pause;
 use crate::node::{Node, Origin, Patience, Settings, insist, open};
+use crate::older::Older;
 use crate::source::Source;
 use follow::{Ask, Block, Planner};
 use json::to_hex;
@@ -33,6 +35,7 @@ fn run(node: &mut Node, source: &mut Source) -> Result<bool, String> {
     let slot = node.newest_slot();
     let mut planner = Planner::new(slot);
     let mut patience = Patience::new();
+    let mut older = Older::new(node);
     let mut since = 0u64;
     loop {
         let ask = planner.next();
@@ -55,7 +58,9 @@ fn run(node: &mut Node, source: &mut Source) -> Result<bool, String> {
                             }
                             node.settle()?;
                         }
-                        pause(PAUSE_MS);
+                        if older.run(node, source) == 0 {
+                            pause(PAUSE_MS);
+                        }
                     } else {
                         planner.go_to(head);
                     }

@@ -39,7 +39,8 @@ use transition::constants::{DOMAIN_BEACON_BUILDER, DOMAIN_BEACON_PROPOSER, SELF_
 use transition::{Step, signing};
 use types::network::{BlobSidecar, DataColumnSidecar};
 use types::{
-    Fork, Pubkey, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
+    BeaconBlock, Fork, Pubkey, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz,
+    encode,
 };
 
 const NO_ROOT: Root = [0; 32];
@@ -48,7 +49,7 @@ const NO_ROOT: Root = [0; 32];
 const WALK: usize = 256;
 
 /// The share of a slot at its start in which the head has the node to itself, in percent.
-const HEAD_TIME: u64 = 40;
+pub(crate) const HEAD_TIME: u64 = 40;
 
 /// How many blocks of the disk wait for their columns at most, and how many are read in a
 /// turn.
@@ -170,7 +171,7 @@ pub struct Backfiller {
 }
 
 /// The parent of a block on the disk, and what is needed of the blocks before it.
-fn read_block(node: &Node, root: &Root) -> Option<(Link, SignedBeaconBlock)> {
+pub(crate) fn read_block(node: &Node, root: &Root) -> Option<(Link, SignedBeaconBlock)> {
     let ssz = node.database.block(root).ok()??;
     let (_, signed) = crate::files::parse_block(node.settings.spec, &ssz, "a saved block").ok()?;
     let link = Link {
@@ -274,7 +275,7 @@ impl Backfiller {
         }
     }
 
-    fn target(node: &Node) -> u64 {
+    pub(crate) fn target(node: &Node) -> u64 {
         let s = node.settings.spec;
         let epoch = node.store.current_epoch();
         start_ago(s, epoch, kept_epochs(s, epoch))
@@ -656,7 +657,11 @@ impl Backfiller {
     /// Saves blocks that have all that they need, the newest first, once their signatures
     /// are checked.
     fn save(&mut self, node: &mut Node, done: Vec<Done>) {
-        let good = good_signatures(node, &done);
+        let mut blocks = Vec::new();
+        for item in &done {
+            blocks.push(&item.block.signed);
+        }
+        let good = good_signatures(node, &blocks);
         let mut records = Vec::new();
         let mut oldest = None;
         let mut bad = None;
@@ -810,7 +815,7 @@ fn node_history(node: &mut Node, history: &History) -> Option<()> {
 }
 
 /// The root of the genesis block, if the newest state still knows it.
-fn genesis_root(node: &Node) -> Option<Root> {
+pub(crate) fn genesis_root(node: &Node) -> Option<Root> {
     let store = &node.store;
     let entry = store
         .find(&node.head)
@@ -823,17 +828,17 @@ fn genesis_root(node: &Node) -> Option<Root> {
 }
 
 /// How many of the blocks, from the first on, are signed by their proposers.
-fn good_signatures(node: &mut Node, done: &[Done]) -> usize {
-    let all_good = check_signatures(node, done.iter().map(|item| &item.block.signed));
+pub(crate) fn good_signatures(node: &mut Node, blocks: &[&SignedBeaconBlock]) -> usize {
+    let all_good = check_signatures(node, blocks.iter().copied());
     if all_good {
-        return done.len();
+        return blocks.len();
     }
-    for (place, item) in done.iter().enumerate() {
-        if !check_signatures(node, std::iter::once(&item.block.signed)) {
+    for (place, signed) in blocks.iter().enumerate() {
+        if !check_signatures(node, std::iter::once(*signed)) {
             return place;
         }
     }
-    done.len()
+    blocks.len()
 }
 
 fn check_signatures<'b>(
@@ -1051,6 +1056,23 @@ fn take_payload(
         return true;
     };
     let message = &block.signed.message;
+    if !is_right_payload(node, message, signed) {
+        return false;
+    }
+    let s = node.spec_at(message.slot);
+    // A payload that no block builds on may come too, and isn't kept.
+    plan.take_payload(number, &root, encode(&s, signed));
+    true
+}
+
+/// Whether an envelope holds the payload that a block's bid promised, signed by its builder
+/// where the key is known.
+pub(crate) fn is_right_payload(
+    node: &mut Node,
+    message: &BeaconBlock,
+    signed: &SignedExecutionPayloadEnvelope,
+) -> bool {
+    let envelope = &signed.message;
     let s = node.spec_at(message.slot);
     let bid = &message.body.signed_execution_payload_bid.message;
     let payload = &envelope.payload;
@@ -1073,12 +1095,7 @@ fn take_payload(
     }
     let proposer = message.proposer_index;
     let slot = message.slot;
-    if !is_signed_envelope(node, signed, proposer, slot) {
-        return false;
-    }
-    // A payload that no block builds on may come too, and isn't kept.
-    plan.take_payload(number, &root, encode(&s, signed));
-    true
+    is_signed_envelope(node, signed, proposer, slot)
 }
 
 /// Whether the builder signed a payload. It is known only for the proposer's own payloads

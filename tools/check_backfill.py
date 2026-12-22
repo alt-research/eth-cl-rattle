@@ -2,7 +2,7 @@
 """Compares the blocks, blobs and columns that `beacon node` fetched from before its first
 state with what another consensus client has:
 
-    tools/check_backfill.py DATA URL [FIRST LAST] [--columns COUNT]
+    tools/check_backfill.py DATA URL [FIRST LAST] [--columns COUNT] [--blocks-only]
 
 DATA is the node's `--data-dir`, and URL the Beacon API of another node of the same
 network. Each block from slot FIRST to LAST (by default all below the anchor, from the
@@ -11,9 +11,10 @@ blobs, or the columns that the node keeps. Every block of the other client's cha
 slots has to be there too, with a blob for each of its commitments before Fulu, and some
 columns from Fulu on if it has any, or COUNT of them. From Gloas on, those are wanted only
 if its payload envelope is here, since the next block can leave the payload out, and each
-envelope that is here has to be the same, if the other client serves envelopes. Columns may be in files of their
-own, as older versions saved them, or several in one file. It prints what it compared, and
-ends with 1 if anything differs.
+envelope that is here has to be the same, if the other client serves envelopes. Each payload
+that the next block builds on has to be here. Columns may be in files of their own, as older
+versions saved them, or several in one file. With --blocks-only, as for `beacon follow`, no
+blobs or columns are wanted. It prints what it compared, and ends with 1 if anything differs.
 """
 
 import hashlib
@@ -115,6 +116,8 @@ def anchor_slot(data):
 
 def main(arguments):
     count = None
+    blocks_only = "--blocks-only" in arguments
+    arguments = [one for one in arguments if one != "--blocks-only"]
     if len(arguments) >= 2 and arguments[-2] == "--columns":
         count = int(arguments[-1])
         arguments = arguments[:-2]
@@ -142,6 +145,9 @@ def main(arguments):
     counts = {"blocks": 0, "blobs": 0, "columns": 0, "envelopes": 0, "empty slots": 0}
     unserved = 0
     ours = {slot: root for slot, root, _ in blocks if first <= slot <= last}
+    # From Gloas on, the slot, the hash that the bid promises, the one that it builds on, and
+    # whether the envelope is here.
+    bids = []
     for slot in range(first, last + 1):
         header = get(url, f"/eth/v1/beacon/headers/{slot}", ssz=False)
         theirs = None
@@ -170,6 +176,9 @@ def main(arguments):
         has_columns = told["version"] not in ("deneb", "electra")
         # From Gloas on, the blobs belong to the payload, which the next block may leave out.
         # Then no columns are needed, and nor is its envelope.
+        if bid:
+            is_here = (slot, theirs, None) in envelopes
+            bids.append((slot, bid["block_hash"], bid["parent_block_hash"], is_here))
         if bid and (slot, theirs, None) not in envelopes:
             commitments = 0
         here = {n: path for (s, r, n), path in blobs.items() if s == slot and r == theirs}
@@ -204,6 +213,8 @@ def main(arguments):
                     wrong += 1
                 counts["envelopes"] += 1
         kept = {n: column for (s, r, n), column in columns.items() if s == slot and r == theirs}
+        if blocks_only:
+            continue
         if not has_columns and len(here) != commitments:
             print(f"slot {slot}: {len(here)} blobs here for {commitments} commitments")
             wrong += 1
@@ -228,6 +239,10 @@ def main(arguments):
                     print(f"slot {slot}: column {index} differs")
                     wrong += 1
                 counts["columns"] += 1
+    for (slot, promised, _, is_here), (_, _, built_on, _) in zip(bids, bids[1:]):
+        if built_on == promised and not is_here:
+            print(f"slot {slot}: the next block builds on its payload, which isn't here")
+            wrong += 1
     summary = ", ".join(f"{count} {what}" for what, count in counts.items())
     if unserved:
         summary += f", {unserved} columns that it doesn't send as SSZ"

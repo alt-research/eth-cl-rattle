@@ -30,9 +30,9 @@ static SETUP: LazyLock<Setup> = LazyLock::new(|| {
 });
 
 /// The slot of the block that the node starts from.
-const ANCHOR: u64 = 60;
+pub(super) const ANCHOR: u64 = 60;
 
-fn key(index: u64) -> SecretKey {
+pub(super) fn key(index: u64) -> SecretKey {
     let mut secret = [0; 32];
     secret[24..].copy_from_slice(&(index + 1).to_be_bytes());
     SecretKey::from_bytes(&secret).unwrap()
@@ -79,7 +79,7 @@ fn genesis(s: &Spec) -> BeaconState {
 }
 
 /// Nodes that start from the same genesis, each in its own folder.
-fn with_nodes(name: &str, count: usize, look: impl FnOnce(&mut [Node])) {
+pub(super) fn with_nodes(name: &str, count: usize, look: impl FnOnce(&mut [Node])) {
     let spec = spec();
     let state = genesis(&spec);
     let folder = std::env::temp_dir().join(format!("backfill-{name}-{}", std::process::id()));
@@ -123,15 +123,15 @@ fn with_nodes(name: &str, count: usize, look: impl FnOnce(&mut [Node])) {
 }
 
 /// A block and its blobs.
-struct Made {
-    signed: SignedBeaconBlock,
-    root: Root,
+pub(super) struct Made {
+    pub(super) signed: SignedBeaconBlock,
+    pub(super) root: Root,
     blobs: Vec<BlobSidecar>,
 }
 
 /// A chain of signed blocks after the genesis, with blobs in every fourth one. Some slots
 /// have no block.
-fn chain(node: &Node, until: u64) -> Vec<Made> {
+pub(super) fn chain(node: &Node, until: u64) -> Vec<Made> {
     let s = node.settings.spec.at(Fork::Electra);
     let genesis_root = node.store.genesis_validators_root;
     let mut parent = node.anchor.root;
@@ -204,7 +204,7 @@ fn save(node: &mut Node, made: &Made) {
 }
 
 /// Makes a node one that started from the block at `ANCHOR`, without its blobs.
-fn start_at_anchor(node: &mut Node, made: &[Made]) {
+pub(super) fn start_at_anchor(node: &mut Node, made: &[Made]) {
     let anchor = made.last().unwrap();
     let s = node.settings.spec.at(Fork::Electra);
     let record = Record::block(anchor.root, encode(&s, &anchor.signed)).unwrap();

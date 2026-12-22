@@ -163,8 +163,9 @@ tools/break_proofs.py ../eth-cl-rattle-broken
 
 The complete list was run on December 22, 2026 (UTC), on the sources of commit b7a47db, in four parts.
 The changes to `http`, `link`, `peers` and `beacon` were run again on the sources named above.
-The eleven for the saved keys, for the columns of older blocks and for the archive of old states
-were run on the sources of their commits, and all were refused.
+The thirteen for the saved keys, for the columns of older blocks, for the archive of old states
+and for the older blocks of `beacon follow` were run on the sources of their commits, and all
+were refused.
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -695,6 +696,47 @@ A node that sends a column with a wrong proof is blamed, and only that one. Noth
 while the blocks aren't final, and a node started again goes on. The planner's tests in
 [`tests_backfill.rs`](../crates/peers/src/tests_backfill.rs) ask only for columns, of blocks that
 are on the disk, from nodes that have them, and give new columns also to blocks that wait.
+
+### For `beacon follow`
+
+On December 22, 2026, `beacon follow` started from Teku's last final state of
+[`backfill.yaml`](../devnet/backfill.yaml), at slot 1,472, and fetched the blocks before it from
+Teku, as [NETWORKS.md](NETWORKS.md#following-a-chain) says. Within 45 s it had all of them, back
+to the genesis block. `tools/check_backfill.py --blocks-only` then compared them with Prysm and
+Teku: from slot 0 to 1,469, 1,055 blocks and 970 payload envelopes, at 415 empty slots, all byte
+for byte the same, and every payload that the next block builds on was there. The Lighthouse of
+that network had been alone on a fork since slot 281, as above, and wasn't compared. A second
+`follow` from slot 1,504 was killed with `kill -9` once it had 418 blocks on the disk. Started
+again, it went on from slot 925, where its history pointed, and had then all 1,078 blocks and 993
+envelopes, the same as Prysm's and Teku's.
+
+For public networks, [`tools/serve_blocks.py`](../tools/serve_blocks.py) served the two saved
+chains of [the samples above](#public-network-samples) over the Beacon API, from the state after
+the newest block, which `beacon blocks --out` made in 34 s on Hoodi. All blocks and envelopes
+came, byte for byte as saved:
+
+| Network | Blocks and envelopes | Active validators | Walk | Only from 40 to 80 % into a slot |
+|---|---|---|---|---|
+| Sepolia, slots 11,844,160 to 11,844,303 | 139 and 139 | 1,873 | 9.3 s | 21.3 s |
+| Hoodi, slots 4,637,536 to 4,637,653 | 111 and 111 | 1,089,157 | 10.4 s | 20.6 s |
+
+The walk is the time from the line that says that older blocks are asked for to the one that
+says that they wait, since the server has no more. Each batch of 32 blocks and their envelopes,
+fetched, checked and written with a sync of each file, took about 2 s, while the node does
+nothing else. So batches begin only from 40 to 80 % into a slot, as the head's block comes at
+its start, and that took twice as long. On Hoodi, the block of slot 4,637,600 with one bit of its signature flipped was refused
+("isn't signed by its proposer"), and the 50 blocks from slot 4,637,601 on were kept, with the
+history there. So was the envelope of slot 4,637,620 with one bit of its payload's parent hash
+flipped ("isn't the one that its bid promised"), and the 30 blocks from slot 4,637,621 on were
+kept. With its last byte flipped instead, it didn't parse.
+
+The unit tests in [`older.rs`](../bin/beacon/src/tests/older.rs) of `beacon` walk the signed
+chain of the backfill tests down to the genesis block, each block asked for once and saved byte
+for byte, with the history at the genesis. Nothing is asked in the first 40 % of a slot or its
+last 20 %. A block with another signature, another block for a root, and a block that the node
+doesn't have each stop the walk there, with all above kept. It asks again only after a minute,
+and then goes on. After a crash between saving blocks and noting them, a start goes on from the
+history and reads those blocks from the disk instead of asking for them.
 
 ## Old states
 

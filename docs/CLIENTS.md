@@ -133,10 +133,10 @@ of `store`. The code is written anew; the choices were measured as
 
 | Idea | Where it is known from |
 |---|---|
-| Whole states and diffs at numbers of slots that are powers of 2, in `--hierarchy-exponents` | Lighthouse, with seven layers by default and two here |
+| Whole states and diffs at numbers of slots that are powers of 2, in `--hierarchy-exponents` | Lighthouse, with seven layers by default and two here; Prysm (`--state-diff-exponents`) and Grandine (`--state-hierarchy`) |
 | Validators compared one by one, balances and inactivity scores as differences, the rest as a delta of bytes | Lighthouse, with xdelta3 for the rest |
-| States in between made from the nearest kept one and the blocks after it | Lighthouse, and Teku, Prysm, Lodestar and Nimbus, which keep only whole states |
-| `--archive` | Lighthouse, where it also makes the states from before the first one |
+| States in between made from the nearest kept one and the blocks after it | Lighthouse, Prysm, Teku, Lodestar and Nimbus, of which the last three keep only whole states |
+| `--archive` | Lighthouse, where it also makes the states from before the first one; Prysm has `--enable-archive` |
 
 For builders, in [builder](../crates/builder/src), [builders.rs](../bin/beacon/src/builders.rs)
 and [the validator client](../bin/validator/src/proposing.rs):

@@ -186,7 +186,7 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Hashes of payloads | Checked here. What the transactions do is up to an execution client. |
 | ✅ | Networking: discv5, and libp2p over TCP and QUIC | `beacon node`, with yamux and mplex over TCP. It dials over QUIC first when a node's record has `quic`, and over TCP after. It has [spoken QUIC](docs/TESTS.md#over-quic) with Lighthouse, Prysm, Teku, Nimbus, Lodestar, Grandine and ethlambda, and with all of them but Prysm while TCP was refused. Two thirds of its peers on Hoodi were over QUIC. |
 | ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads, blobs and columns by range and by root |
-| 🟡 | Sync | `beacon node` gets blocks, payloads, blobs and columns from other nodes, also those from before its first state, as far back as the specs want them kept. `beacon follow` gets blocks from one node's Beacon API, and none from before its first state. |
+| 🟡 | Sync | `beacon node` gets blocks, payloads, blobs and columns from other nodes, also those from before its first state, as far back as the specs want them kept. `beacon follow` gets blocks and payloads from one node's Beacon API, also those from before its first state, but no blobs or columns. |
 | ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits, Gloas's payloads and more are checked, used and passed on |
 | ✅ | Engine API | Payloads up to Heze, and the head, safe and final blocks go to an execution client, which can also be away for a while. From Gloas on, [`beacon blocks`](docs/NETWORKS.md#with-an-execution-client) reads signed envelopes with `--payload-dir`. |
 | 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, light clients, the fork choice, and what validators need up to Heze. The validator clients of Lighthouse and Teku work with it, too, and so does Charon, the middleware of distributed validators. |
@@ -208,8 +208,7 @@ before:
   `beacon follow`.
 - [ ] **Database.** Left to do: old states from before the first state, which take the
   genesis and all blocks since, as Lighthouse makes them with `--reconstruct-historic-states`.
-- [ ] **Sync.** Left to do: proving columns on several threads, blobs by gossip, and older
-  blocks for `beacon follow`.
+- [ ] **Sync.** Left to do: proving columns on several threads, and blobs by gossip.
   A node that keeps all 128 groups now adds about three blocks a second.
 - [ ] **Networking.** Left to do: UPnP, QUIC over IPv6, keeping the nodes of rare subnets when
   there are too many, and runs of days on public networks.

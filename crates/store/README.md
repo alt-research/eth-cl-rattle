@@ -63,7 +63,9 @@ beacon-db/history/00000000000000000070.history
 A history says how far back the blocks go from before the first state: the oldest block such
 that all after it are there, with their data, and the root of its parent, which is the next
 to fetch. It is written after the blocks that it names, so a crash leaves an older one, and
-the newest two stay. Blobs go when columns of the same slot would.
+the newest two stay. `beacon node` and `beacon follow` write the same history, so either goes on
+from the other's, but `follow` keeps no blobs or columns. Blobs go when columns of the same slot
+would.
 
 **Columns** of a block that are saved together are one file, whose name has a bit for each of
 them. So a listing says which columns are there. A table after the head has the size and the
