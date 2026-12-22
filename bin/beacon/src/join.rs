@@ -142,6 +142,23 @@ pub fn save_groups(folder: &str, groups: u64) -> Result<(), String> {
     files::write(&groups_path(folder), format!("{groups}\n").as_bytes())
 }
 
+/// Notes in the folder's beginning that the node keeps other columns from `earliest` on, so
+/// that after a restart it still tells the slot from which it has all of them.
+pub fn keep_beginning(folder: &str, earliest: u64, columns: &[u64]) -> Result<(), String> {
+    let path = format!("{folder}/beginning.txt");
+    let Some(old) = read_beginning(&path) else {
+        return Err(format!("{path} can't be read"));
+    };
+    write_beginning(
+        &path,
+        &Beginning {
+            genesis: old.genesis,
+            earliest,
+            columns: columns.to_vec(),
+        },
+    )
+}
+
 fn saved_groups(folder: &str) -> u64 {
     let text = read_text(&groups_path(folder)).unwrap_or_default();
     text.trim().parse().unwrap_or(0)

@@ -9,7 +9,7 @@ use crate::api::{Api, Told};
 use crate::clock::{milliseconds, pause, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
 use crate::files::parse_block;
-use crate::join::save_groups;
+use crate::join::{keep_beginning, save_groups};
 use crate::network::{Event, Order};
 use crate::node::{NO_ROOT, Node, log};
 use crate::queue::Queue;
@@ -328,6 +328,10 @@ impl<'a> Chain<'a> {
         self.columns = columns;
         let next = self.node.store.current_slot().saturating_add(1);
         self.earliest = self.earliest.max(next);
+        let folder = self.node.settings.folder;
+        if let Err(reason) = keep_beginning(folder, self.earliest, &self.columns) {
+            log(&format!("The columns that are kept aren't noted: {reason}"));
+        }
     }
 
     fn publish(&mut self, event: &beacon_api::Event) {
