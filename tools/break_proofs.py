@@ -464,6 +464,16 @@ FAULTS = [
         ("secure.sent = secure.sent.saturating_add(count);", "secure.sent += count;")]),
     ("validator", "secure.rs", "a subtraction below zero", [
         ("let left = end.saturating_sub(now());", "let left = end - now();")]),
+    # distributed validators
+    ("beacon_api", "chunks.rs", "an overflow", [("total = total.saturating_add(length);", "total += length;")]),
+    ("beacon_api", "chunks.rs", "a slice past the end", [
+        ("body.extend_from_slice(bytes.get(start..end).unwrap_or(&[]));", "body.extend_from_slice(&bytes[start..end]);")]),
+    ("validator_core", "selections.rs", "an index past the end", [
+        ("for (wanted, answer) in asked.iter().zip(answers) {", "for (place, wanted) in asked.iter().enumerate() {\n            let answer = &answers[place];")]),
+    ("validator", "distributed.rs", "an overflow", [
+        ("let after = clock.first_slot(epoch.saturating_add(2));", "let after = clock.first_slot(epoch + 2);")]),
+    ("validator", "distributed.rs", "an underflow", [
+        ("let late = now().saturating_sub(board.clock.start_of(slot));", "let late = now() - board.clock.start_of(slot);")]),
 ]
 
 HARMLESS = [

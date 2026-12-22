@@ -1,0 +1,74 @@
+# Distributed validators: a private network that goes from Fulu to Gloas, beside which
+# devnet/charon.sh starts three Charon clusters of four operators each. The last three
+# participants give their keys to the clusters, and their validator clients are stopped
+# before the genesis. The first four keep theirs, to compare with. See docs/NETWORKS.md.
+
+participants:
+  # 1 to 4 keep their validators.
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lighthouse
+    cl_image: sigp/lighthouse:v8.4.0-rc.2
+    supernode: true
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: teku
+    cl_image: consensys/teku:26.12.0
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lodestar
+    cl_image: chainsafe/lodestar:v2.0.0
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    el_extra_params: [--blobpool.fetchprobability=100]
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:dvt
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:dvt
+    supernode: true
+  # 5: the keys of the cluster whose operators all run our validator client, through Charon
+  # on our nodes 4 and 5.
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    el_extra_params: [--blobpool.fetchprobability=100]
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:dvt
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:dvt
+  # 6: those of the cluster of ours, Lighthouse, Teku and Lodestar, through Charon on the
+  # nodes of others.
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lighthouse
+    cl_image: sigp/lighthouse:v8.4.0-rc.2
+    vc_type: lighthouse
+    vc_image: sigp/lighthouse:v8.4.0-rc.2
+  # 7: those of the cluster of ours, ethlambda, Lighthouse and Teku, through Charon on our
+  # nodes and on others.
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    el_extra_params: [--blobpool.fetchprobability=100]
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:dvt
+    vc_type: teku
+    vc_image: consensys/teku:26.12.0
+
+network_params:
+  preset: mainnet
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 0
+  gloas_fork_epoch: 10
+  num_validator_keys_per_node: 32
+  genesis_delay: 480
+
+additional_services:
+  - spamoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 10
+    - scenario: blob-combined
+      config:
+        throughput: 1
