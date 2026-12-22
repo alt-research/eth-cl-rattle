@@ -35,9 +35,10 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                    [--bootnodes ENR,...] [--node-key FILE] [--gossipsub-port PORT]
                    [--discovery.port PORT] [--discovery.advertise-ip IP]
                    [--discovery.target-peers N] [--custody-group-count N]
-                   [--threads N]
+                   [--threads N] [--light-client-server true|false]
                    [--http-address IP] [--api-port PORT] [--metrics-port PORT]
                    [--execution-endpoint URL --execution-jwt-secret FILE]
+                   [--builder URL]
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
 before them, and checks each one, but not what its transactions do unless
@@ -64,10 +65,15 @@ a node with a Beacon API, or the state of the genesis: --network names a folder 
 the network's config.yaml and genesis.ssz. --trusted-setup names the file trusted_setup_4096.json of
 the consensus specs. It listens on TCP port 9001 and UDP port 9000, unless other
 ports are given, and wants to be connected with 64 nodes. It keeps the columns of 8
-custody groups, or of up to 128 with --custody-group-count. Its key is in FOLDER,
+custody groups, or of up to 128 with --custody-group-count, and more if its
+validators have more than 256 ETH: one for each 32 ETH. Its key is in FOLDER,
 unless --node-key names another file. With --api-port it serves a part of the Beacon
 API, and with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless
 --http-address says otherwise. Whoever can reach the API can ask for whole states.
+It serves light clients too, on the network and on the API, unless
+--light-client-server is false.
+With --builder, up to Fulu, it asks a relay or MEV-Boost at URL for payloads, as
+http://HOST:PORT or http://0xKEY@HOST:PORT with the key that signs the bids.
 
 An option's value can also come after an equals sign, as in --threads=4.
 
@@ -102,7 +108,9 @@ struct Options {
     http: String,
     api: Option<u16>,
     metrics: Option<u16>,
+    builder: Option<String>,
     paths: Vec<String>,
+    light: bool,
 }
 
 /// Prints a text. Unlike `println!`, this doesn't panic if nobody reads it.
@@ -161,12 +169,18 @@ impl Options {
             "payload-dir" => self.payload_dir = Some(value),
             "execution-endpoint" => self.engine = Some(value),
             "execution-jwt-secret" => self.jwt = Some(value),
+            "builder" => self.builder = Some(value),
             "checkpoint-sync-url" => self.source = Some(value),
             "data-dir" => self.folder = Some(value),
             "start" => self.start = Some(value),
             "node-key" => self.key = Some(value),
             "trusted-setup" => self.setup = Some(value),
             "threads" => self.threads = number(name, &value)?,
+            "light-client-server" => match value.as_str() {
+                "true" => self.light = true,
+                "false" => self.light = false,
+                _ => return Err("--light-client-server is true or false".to_string()),
+            },
             "gossipsub-port" => self.tcp = number(name, &value)?,
             "discovery.port" => self.udp = number(name, &value)?,
             "discovery.target-peers" => self.target = number(name, &value)?,
@@ -214,7 +228,9 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         http: "127.0.0.1".to_string(),
         api: None,
         metrics: None,
+        builder: None,
         paths: Vec::new(),
+        light: true,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -407,6 +423,7 @@ fn follow_node(options: &Options) -> Result<bool, String> {
         start: start(options)?,
         engine: engine_options(options)?,
         threads: options.threads,
+        light: false,
     };
     follow(&settings, url)
 }
@@ -435,6 +452,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         start: start(&options)?,
         engine: engine_options(&options)?,
         threads: options.threads,
+        light: options.light,
     };
     let place = Place {
         key: options.key.as_deref(),
@@ -447,6 +465,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         groups: options.groups,
         genesis: options.genesis.clone(),
         shows,
+        builder: options.builder.clone(),
     };
     join(&settings, options.source.as_deref(), place)
 }

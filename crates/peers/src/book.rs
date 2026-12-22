@@ -61,10 +61,11 @@ pub struct Contact {
     /// The bytes of its address. There are none if only it has ever called.
     pub ip: Vec<u8>,
     pub port: u16,
-    /// The subnets that it says to be in, with one bit for each: those of votes, and those
-    /// of the sync committee.
+    /// The subnets that it says to be in, with one bit for each: those of votes, those of
+    /// the sync committee, and those of the columns that it keeps.
     pub votes: u64,
     pub sync: u8,
+    pub columns: u128,
 }
 
 struct Entry {
@@ -149,6 +150,28 @@ impl Book {
         }
     }
 
+    /// Whether a node could be dialed now.
+    fn is_free(entry: &Entry, now: u64) -> bool {
+        !entry.is_here
+            && !entry.contact.ip.is_empty()
+            && entry.wait_until <= now
+            && entry.banned_until <= now
+    }
+
+    /// How many nodes that suit could be dialed now, up to `most`.
+    pub fn free(&self, now: u64, most: usize, suits: &impl Fn(&Contact) -> bool) -> usize {
+        let mut count = 0usize;
+        for entry in &self.entries {
+            if count >= most {
+                break;
+            }
+            if Book::is_free(entry, now) && suits(&entry.contact) {
+                count = count.saturating_add(1);
+            }
+        }
+        count
+    }
+
     /// Up to `count` nodes to dial now that suit. Whoever wasn't tried for longest comes
     /// first.
     pub fn to_dial(
@@ -161,11 +184,7 @@ impl Book {
         for _ in 0..count {
             let mut best: Option<&mut Entry> = None;
             for entry in self.entries.iter_mut() {
-                let is_free = !entry.is_here
-                    && !entry.contact.ip.is_empty()
-                    && entry.wait_until <= now
-                    && entry.banned_until <= now
-                    && suits(&entry.contact);
+                let is_free = Book::is_free(entry, now) && suits(&entry.contact);
                 let is_better = match &best {
                     Some(best) => entry.wait_until < best.wait_until,
                     None => true,
@@ -221,6 +240,7 @@ impl Book {
                 port: 0,
                 votes: 0,
                 sync: 0,
+                columns: 0,
             };
             self.add(contact, now);
         }

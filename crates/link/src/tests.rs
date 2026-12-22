@@ -304,7 +304,7 @@ fn nonsense() {
                 }
             }
             if bad.is_ready() {
-                let protocol = reqresp::PROTOCOLS[next() % 15];
+                let protocol = reqresp::PROTOCOLS[next() % reqresp::PROTOCOLS.len()];
                 let name = match next() % 4 {
                     0 => b"/meshsub/1.1.0".to_vec(),
                     1 => b"/ipfs/id/1.0.0".to_vec(),

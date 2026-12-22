@@ -4,6 +4,7 @@
 
 mod actions;
 pub mod era;
+mod history;
 mod index;
 mod names;
 mod pointers;
@@ -11,6 +12,7 @@ mod record;
 mod recovery;
 
 pub use actions::{Action, removals, writes};
+pub use history::History;
 pub use index::{Index, Keep, Missing, Place};
 pub use names::{FOLDERS, Kind, Name, Root, is_unfinished};
 pub use pointers::{Checkpoint, Pointers};

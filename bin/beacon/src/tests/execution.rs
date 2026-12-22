@@ -23,16 +23,18 @@ enum Mood {
 }
 
 /// A made-up execution client on a port of its own.
-struct Client {
-    url: String,
-    secret: String,
+pub struct Client {
+    pub url: String,
+    pub secret: String,
     mood: Arc<Mutex<Mood>>,
     /// How often it was told a head, and answered.
-    heads: Arc<AtomicUsize>,
+    pub heads: Arc<AtomicUsize>,
+    /// The last call that told it a head.
+    last: Arc<Mutex<String>>,
 }
 
 impl Client {
-    fn new(name: &str) -> Client {
+    pub fn new(name: &str) -> Client {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let file = format!("engine-{name}-{}.hex", std::process::id());
@@ -40,10 +42,12 @@ impl Client {
         std::fs::write(&secret, "11".repeat(32)).unwrap();
         let mood = Arc::new(Mutex::new(Mood::Well));
         let heads = Arc::new(AtomicUsize::new(0));
-        let (shared, counter) = (Arc::clone(&mood), Arc::clone(&heads));
+        let last = Arc::new(Mutex::new(String::new()));
+        let (shared, counter, told) = (Arc::clone(&mood), Arc::clone(&heads), Arc::clone(&last));
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let (mood, heads) = (Arc::clone(&shared), Arc::clone(&counter));
+                let last = Arc::clone(&told);
                 std::thread::spawn(move || {
                     let mut stream = stream.unwrap();
                     let mut buffer = vec![0; 1 << 16];
@@ -63,6 +67,7 @@ impl Client {
                             "\"error\":{\"code\":-32603,\"message\":\"I'm confused\"}".to_string()
                         } else if asked.contains("forkchoiceUpdated") {
                             heads.fetch_add(1, SeqCst);
+                            *last.lock().unwrap() = asked;
                             format!("\"result\":{{\"payloadStatus\":{status},\"payloadId\":null}}")
                         } else {
                             format!("\"result\":{status}")
@@ -80,6 +85,7 @@ impl Client {
             secret: secret.to_str().unwrap().to_string(),
             mood,
             heads,
+            last,
         }
     }
 
@@ -184,4 +190,25 @@ fn the_head_is_told_again_when_the_client_is_back() {
         assert!(!node.is_engine_away());
         assert_eq!(client.heads.load(SeqCst), first + 1);
     });
+}
+
+#[test]
+fn the_client_hears_which_columns_are_kept_from_gloas_on() {
+    let client = Client::new("columns");
+    let mut engine = client.connect(1000);
+    engine.custody = Some(engine::custody_columns(&[0, 9, 127]));
+    let last = || client.last.lock().unwrap().clone();
+    let s = Spec::minimal(Fork::Gloas);
+    assert!(engine.forkchoice(&s, &[1; 32], &[0; 32], &[0; 32]).is_ok());
+    assert!(last().contains("engine_forkchoiceUpdatedV4"));
+    assert!(last().contains(",null,\"0x01020000000000000000000000000080\"]"));
+    // Before, the call has no such parameter.
+    let s = Spec::minimal(Fork::Fulu);
+    assert!(engine.forkchoice(&s, &[1; 32], &[0; 32], &[0; 32]).is_ok());
+    assert!(last().contains("engine_forkchoiceUpdatedV3") && !last().contains("0x0102"));
+    // A node that keeps no columns says nothing about them.
+    engine.custody = None;
+    let s = Spec::minimal(Fork::Gloas);
+    assert!(engine.forkchoice(&s, &[1; 32], &[0; 32], &[0; 32]).is_ok());
+    assert!(last().ends_with("null]}"));
 }

@@ -122,6 +122,9 @@ FAULTS = [
     ("sidecars", "checks.rs", "a division by zero", [
         ("slot.checked_div(s.slots_per_epoch).unwrap_or(0)", "slot / s.slots_per_epoch")]),
     ("sidecars", "checks.rs", "a loop without an end", [("        tries -= 1;\n", "")]),
+    ("sidecars", "custody.rs", "a division by zero", [
+        (".checked_div(s.balance_per_additional_custody_group)\n        .unwrap_or(0)", " / s.balance_per_additional_custody_group")]),
+    ("sidecars", "custody.rs", "an overflow", [("total = total.saturating_add(*balance);", "total += *balance;")]),
     ("deposits", "tree.rs", "an underflow", [
         ("index.checked_sub(first_kept(self.finalized_count, height))?", "index - first_kept(self.finalized_count, height)")]),
     ("deposits", "tree.rs", "a loop without an end", [
@@ -142,6 +145,18 @@ FAULTS = [
     ("light", "collector.rs", "an index past the end", [
         ("let mut i = self.entries.len();", "let mut i = self.entries.len().saturating_add(1);")]),
     ("light", "places.rs", "an underflow", [("depth_of(index).saturating_sub(branch.len())", "depth_of(index) - branch.len()")]),
+    ("gossip", "light.rs", "an overflow", [
+        ("bits.count().saturating_mul(3) >= bits.len().saturating_mul(2)", "bits.count() * 3 >= bits.len() * 2")]),
+    ("beacon_api", "light.rs", "an index past the end", [
+        ("let Some(block) = root(id) else {", "let Some(block) = root(parts[6]) else {")]),
+    ("beacon", "light.rs", "an index past the end", [
+        ("    FORKS.get(byte as usize).copied()", "    Some(FORKS[byte as usize])")]),
+    ("beacon", "light.rs", "a slice past the end", [
+        ("let (committee, rest) = rest.split_at_checked(length)?;", "let (committee, rest) = rest.split_at(length);")]),
+    ("beacon", "light.rs", "a division by zero", [
+        ("        .checked_div(s.epochs_per_sync_committee_period)\n        .unwrap_or(0)", "        / s.epochs_per_sync_committee_period")]),
+    ("beacon", "light.rs", "an overflow", [
+        ("start..start.saturating_add(count.min(MOST_LIGHT_UPDATES))", "start..start + count.min(MOST_LIGHT_UPDATES)")]),
     ("json", "read.rs", "a recursion without a visible end", [
         ("            Some(inner) => inner,\n", "            Some(_) => levels,\n")]),
     ("json", "read.rs", "an index past the end", [
@@ -189,6 +204,9 @@ FAULTS = [
     ("beacon", "node.rs", "an index past the end", [
         ("        let Some(entry) = self.store.entries.get(place) else {\n            return Ok(());\n        };\n        let s",
          "        let entry = &self.store.entries[place];\n        let s")]),
+    ("beacon", "node.rs", "an overflow", [
+        (".saturating_add(self.store.genesis_time_ms)\n                .saturating_add(cutoff)",
+         ".saturating_add(self.store.genesis_time_ms + cutoff)")]),
     ("beacon", "node.rs", "a division by zero", [
         ("self.anchor.slot.checked_div(per_epoch).unwrap_or(0)", "self.anchor.slot / per_epoch")]),
     ("beacon", "source.rs", "a slice past the end", [
@@ -256,6 +274,18 @@ FAULTS = [
         ("self.rest_until = now.saturating_add(pause);", "self.rest_until = now + pause;")]),
     ("peers", "pool.rs", "a loop without an end", [
         ("        for _ in 0..BUFFER {\n", "        loop {\n")]),
+    ("peers", "backfill.rs", "an overflow", [
+        ("self.number = self.number.saturating_add(1);", "self.number += 1;")]),
+    ("peers", "backfill.rs", "an underflow", [
+        ("first.saturating_add(count.saturating_sub(1))", "first + count - 1")]),
+    ("peers", "backfill.rs", "a loop without an end", [
+        ("        for _ in 0..MOST_BATCHES {\n", "        loop {\n")]),
+    ("beacon", "backfill.rs", "a division by zero", [
+        ("since.checked_rem(store.s.slot_duration_ms).unwrap_or(0)", "since % store.s.slot_duration_ms")]),
+    ("beacon", "backfill.rs", "an underflow", [
+        ("    epoch\n        .saturating_sub(epochs)\n        .saturating_mul(s.slots_per_epoch)",
+         "    (epoch - epochs) * s.slots_per_epoch")]),
+    ("peers", "search.rs", "an overflow", [("self.pause.saturating_mul(2)", "(self.pause * 2)")]),
     ("peers", "book.rs", "an overflow", [
         ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),
     ("link", "link.rs", "a slice past the end", [
@@ -290,6 +320,18 @@ FAULTS = [
          "    graffiti[..text.len()].copy_from_slice(text.as_bytes());\n")]),
     ("validator", "keeper.rs", "an overflow", [
         ("self.length.saturating_add(bytes.len() as u64)", "self.length + bytes.len() as u64")]),
+    ("validator", "keys.rs", "a slice past the end", [
+        ("(asked.get(..half), asked.get(half..))", "(Some(&asked[..half + 1]), asked.get(half..))")]),
+    ("validator", "keys.rs", "an overflow", [("self.next = self.next.saturating_add(1);", "self.next += 1;")]),
+    ("validator", "keymanager.rs", "an underflow", [
+        ("bytes.len().saturating_sub(request.body.len())", "bytes.len() - request.body.len()")]),
+    ("validator_core", "keymanager.rs", "an index past the end", [
+        ("let theirs = given.get(i).copied().unwrap_or(0);", "let theirs = given[i];")]),
+    ("validator_core", "per_key.rs", "a slice past the end", [
+        ("    graffiti\n        .get_mut(..text.len())?\n        .copy_from_slice(text.as_bytes());",
+         "    graffiti[..text.len()].copy_from_slice(text.as_bytes());")]),
+    ("validator_core", "remote.rs", "an underflow", [
+        ("match fork.index().checked_sub(1) {", "match Some(fork.index() - 1) {")]),
     ("pools", "votes.rs", "an index past the end", [
         ("            if place >= kept.len() {\n                return false;\n            }\n", "")]),
     ("pools", "votes.rs", "an overflow", [("i = i.saturating_add(1);", "i += 1 << 62;")]),
@@ -354,9 +396,52 @@ FAULTS = [
         ("part.penalties.get(index).copied().unwrap_or(0)", "part.penalties[index]")]),
     ("beacon", "commands.rs", "an index past the end", [
         ("paths.get(index.saturating_add(1))", "Some(&paths[index.saturating_add(1)])")]),
+    ("fork_choice", "tree.rs", "an index past the end", [
+        ("        while validator < balances.len() {\n            let balance = balances[validator];",
+         "        while validator <= balances.len() {\n            let balance = balances[validator];")]),
+    ("fork_choice", "proposer.rs", "an overflow", [
+        ("before.slot.checked_add(1) == Some(entry.slot)", "before.slot + 1 == entry.slot")]),
+    ("fork_choice", "proposer.rs", "an index past the end", [
+        ("        let Some(entry) = self.entries.get(place) else {\n            return false;\n        };",
+         "        let entry = &self.entries[place];")]),
+    ("fork_choice", "tree.rs", "an overflow", [
+        ("rest.saturating_add(empty).saturating_add(full)", "rest + empty + full")]),
+    ("beacon_api", "state_parts.rs", "a division by zero", [
+        ("slot.checked_div(s.slots_per_epoch).unwrap_or(0)", "slot / s.slots_per_epoch")]),
+    ("beacon_api", "state_parts.rs", "a division by zero", [
+        ("epoch.checked_rem(length).unwrap_or(0)", "epoch % length")]),
+    ("pools", "payloads.rs", "an overflow", [
+        ("key.0.saturating_add(SLOTS_KEPT)", "key.0 + SLOTS_KEPT")]),
+    ("transition", "income.rs", "an underflow", [
+        ("self.balance(proposer)?.saturating_sub(before)", "self.balance(proposer)? - before")]),
+    ("validator_core", "checks.rs", "a slice past the end", [
+        ("bytes.get(block..after).ok_or(CUT)?", "&bytes[block..after]")]),
+    ("beacon", "rewards.rs", "an overflow", [
+        ("epoch\n            .checked_add(2)", "Some(epoch + 2)")]),
+    ("beacon", "network/subnets.rs", "a shift by too much", [
+        ("Topic::Column(subnet) if subnet < 128 =>", "Topic::Column(subnet) =>")]),
+    ("beacon", "chain.rs", "a division by zero", [
+        ("(columns.len() as u64).checked_div(per_group.unwrap_or(1).max(1))", "Some(columns.len() as u64 / per_group.unwrap_or(1))")]),
+    ("beacon", "network/mod.rs", "an index past the end", [
+        ("    words.truncate(8);\n", "    words.truncate(8);\n    let _ = &words[7];\n")]),
+    ("builder", "wei.rs", "a division by zero", [
+        ("        if by == 0 {\n            return Wei { parts };\n        }\n", "")]),
+    ("builder", "wei.rs", "an index past the end", [
+        ("let byte = bytes.get(place).copied().unwrap_or(0);", "let byte = bytes[place.saturating_add(1)];")]),
+    ("builder", "bids.rs", "an underflow", [
+        ("let step = (parent / 1024).saturating_sub(1);", "let step = parent / 1024 - 1;")]),
+    ("beacon", "builders.rs", "an index past the end", [
+        ("&& place < self.kept.len()", "&& place <= self.kept.len()")]),
+    ("beacon", "desk.rs", "an overflow", [
+        ("block_number: parent.block_number.saturating_add(1),", "block_number: parent.block_number + 1,")]),
+    ("validator", "planning.rs", "an overflow", [
+        ("for epoch in [epoch, epoch.saturating_add(1)] {\n            let path = bodies::late_block_duties(epoch);",
+         "for epoch in [epoch, epoch + 1] {\n            let path = bodies::late_block_duties(epoch);")]),
 ]
 
 HARMLESS = [
+    ("beacon_api", "light.rs", "a length is far below 2^64, so adding 4 can't overflow", [
+        ("(ssz.len() as u64).saturating_add(4)", "ssz.len() as u64 + 4")]),
     ("bls", "signatures.rs", "both lists were checked to be as long", [
         ("while i < keys.len() && i < messages.len() {", "while i < keys.len() {")]),
     ("gossip", "seen.rs", "both lists were checked to be as long", [
@@ -366,6 +451,12 @@ HARMLESS = [
     ("produce", "errand.rs", "it was checked to be later", [("from.saturating_sub(now)", "from - now")]),
     ("pools", "contents.rs", "it was checked to be above zero", [
         ("let root = step.block_root_at(slot - 1)?;", "let root = step.block_root_at(slot - 1)?;\n            let _ = 7 / slot;")]),
+    ("pools", "payloads.rs", "no number is above the largest", [
+        ("usize::MAX.saturating_sub(*count)", "usize::MAX - *count")]),
+    ("peers", "book.rs", "the loop ends before it could be too many", [
+        ("count = count.saturating_add(1);", "count += 1;")]),
+    ("beacon", "builders.rs", "it was checked to be later", [
+        ("let wait = HEADER_MS.min(latest.saturating_sub(now));", "let wait = HEADER_MS.min(latest - now);")]),
 ]
 
 

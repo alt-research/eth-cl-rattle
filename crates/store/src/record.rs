@@ -13,6 +13,7 @@
 //    104 32  the SHA-256 of the 104 bytes before, followed by that of the content
 //    136     the content
 
+use crate::history::History;
 use crate::names::{Kind, Name, Root};
 use hashes::{Hasher, sha256};
 
@@ -101,6 +102,27 @@ impl Record {
     /// A data column in SSZ, with the slot and the root of its block.
     pub fn column(slot: u64, block: Root, column: u64, ssz: Vec<u8>) -> Record {
         Record::plain(Name::of_column(slot, block, column), ssz)
+    }
+
+    /// A blob sidecar in SSZ, with the slot and the root of its block, and its index.
+    pub fn blob(slot: u64, block: Root, index: u64, ssz: Vec<u8>) -> Record {
+        Record::plain(Name::of_blob(slot, block, index), ssz)
+    }
+
+    /// How far back the blocks go.
+    pub fn history(number: u64, history: &History) -> Record {
+        history.to_record(number)
+    }
+
+    /// What a light client gets to know of a block, with the block's slot and root.
+    pub fn light(slot: u64, block: Root, content: Vec<u8>) -> Record {
+        Record::plain(Name::of_block(Kind::Light, slot, block), content)
+    }
+
+    /// What light clients get for a period of the sync committee. A newer record of the
+    /// same period takes the place of the old one.
+    pub fn period(period: u64, content: Vec<u8>) -> Record {
+        Record::plain(Name::numbered(Kind::Period, period), content)
     }
 
     /// Public keys that were decompressed.

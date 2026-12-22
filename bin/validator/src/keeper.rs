@@ -13,6 +13,7 @@ use slashing_protection::{Danger, Protection, Pubkey, Root};
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Write};
 use validator_core::journal::{self, Broken, note};
+use validator_core::keymanager::only;
 use validator_core::signing::Promise;
 
 /// While it's locked, no other program that asks can use the folder.
@@ -212,5 +213,11 @@ impl Keeper {
 
     pub fn export(&self) -> String {
         self.protection.export()
+    }
+
+    /// What some keys have signed (EIP-3076), and which of them it knows of.
+    pub fn export_of(&self, pubkeys: &[Pubkey]) -> Result<(String, Vec<bool>), String> {
+        only(self.protection.export().as_bytes(), pubkeys)
+            .ok_or_else(|| "what was signed can't be written".to_string())
     }
 }

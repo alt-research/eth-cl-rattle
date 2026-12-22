@@ -16,14 +16,19 @@ use crate::request::Request;
 use crate::response::{Kind, Response};
 use crate::text::{Object, put_digits};
 use crate::uri::Target;
-use crate::validating::{CommitteeWish, Handed, Refusal, SyncWish, Validating};
+use crate::validating::{
+    CommitteeWish, Handed, Refusal, SignedBlinded, SyncWish, Validating, Wishes,
+};
 use json::Json;
 use types::Shape::List;
+use types::builder::{SignedBlindedBeaconBlock, SignedValidatorRegistration};
 use types::{Fork, Seq, Spec, Ssz, shapes};
 
 shapes! {
     /// What one node hands in at a time: at most one for each vote of a slot.
     Handful(s) = List(s.max_validators_per_committee.saturating_mul(s.max_committees_per_slot));
+    /// The registrations of all validators.
+    Everyone(s) = List(s.validator_registry_limit);
 }
 
 /// Whether an endpoint takes a body.
@@ -64,7 +69,7 @@ pub(crate) fn is_post(parts: &[&str]) -> bool {
 fn takes_ssz(parts: &[&str]) -> bool {
     matches!(
         parts,
-        ["eth", "v1" | "v2", "beacon", "blocks"]
+        ["eth", "v1" | "v2", "beacon", "blocks" | "blinded_blocks"]
             | ["eth", "v1", "beacon", "execution_payload_envelopes"]
             | ["eth", "v1", "beacon", "pool", "payload_attestations"]
             | ["eth", "v1", "validator", "proposer_preferences"]
@@ -121,10 +126,12 @@ pub(crate) fn post<N: Node + Validating + Exploring>(
         return Response::error(406, "Accepted media type not supported");
     }
     either(match parts {
-        // There are no builders here who would want to know.
-        ["eth", "v1", "validator", "register_validator"] => Ok(Response::empty(200)),
+        ["eth", "v1", "validator", "register_validator"] => register(node, request, form),
         ["eth", version, "beacon", "blocks"] => {
             publish(node, target, request, form, *version == "v2")
+        }
+        ["eth", version, "beacon", "blinded_blocks"] => {
+            publish_blinded(node, target, request, form, *version == "v2")
         }
         ["eth", "v1", "beacon", "execution_payload_envelopes"] => {
             publish_envelope(node, target, request, form)
@@ -448,18 +455,30 @@ fn check_level(target: &Target) -> Result<(), Response> {
     Ok(())
 }
 
-/// Whether a body says which builders to ask, as it has to. The bytes are two numbers and a
-/// list.
-fn names_builders(request: &Request, form: Kind) -> bool {
-    if form == Kind::Ssz {
-        return request.body.get(16..20) == Some(&[20, 0, 0, 0]);
-    }
-    let Ok(body) = json::parse(&request.body) else {
-        return false;
+/// What a body says of builders, as it has to: the least bid, the boost factor and which
+/// builders to ask. The bytes are two numbers and a list.
+fn builder_wishes(request: &Request, form: Kind) -> Option<Wishes> {
+    let at = |start: usize| {
+        let bytes = request.body.get(start..start.checked_add(8)?)?;
+        Some(u64::from_le_bytes(<[u8; 8]>::try_from(bytes).ok()?))
     };
-    body.get("min_bid").and_then(number).is_some()
-        && body.get("builder_boost_factor").and_then(number).is_some()
-        && matches!(body.get("builders"), Some(Json::List(_)))
+    if form == Kind::Ssz {
+        if request.body.get(16..20) != Some(&[20, 0, 0, 0]) {
+            return None;
+        }
+        return Some(Wishes {
+            min_bid: at(0)?,
+            boost_factor: at(8)?,
+        });
+    }
+    let body = json::parse(&request.body).ok()?;
+    if !matches!(body.get("builders"), Some(Json::List(_))) {
+        return None;
+    }
+    Some(Wishes {
+        min_bid: body.get("min_bid").and_then(number)?,
+        boost_factor: body.get("builder_boost_factor").and_then(number)?,
+    })
 }
 
 /// A block to sign, from Gloas on. This is only asked with a body since builders need one.
@@ -473,11 +492,11 @@ fn late_block<N: Node + Validating>(
     let Some(kind) = choose(request.accept.as_deref(), &[Kind::Json, Kind::Ssz]) else {
         return Err(Response::error(406, "Accepted media type not supported"));
     };
-    if !names_builders(request, form) {
+    let Some(wishes) = builder_wishes(request, form) else {
         return Err(bad("the body doesn't say which builders to ask"));
-    }
+    };
     let s = late_spec(node, request)?;
-    duties::late_block(node, &s, slot, target, kind)
+    duties::late_block(node, &s, slot, target, kind, wishes)
 }
 
 /// Publishes the payload of a block.
@@ -545,6 +564,75 @@ fn publish<N: Node + Validating>(
         )));
     }
     match node.take_block(contents.ok_or_else(no_block)?) {
+        Ok(is_used) => Ok(Response::empty(if is_used { 200 } else { 202 })),
+        Err(refusal) => Err(refused(refusal)),
+    }
+}
+
+/// Hands on registrations to builders.
+fn register<N: Node + Validating>(node: &mut N, request: &Request, form: Kind) -> Answered {
+    let s = node.spec().clone();
+    let registrations = if form == Kind::Ssz {
+        match Seq::<SignedValidatorRegistration, Everyone>::read(&s, &request.body) {
+            Ok(items) => items.into_vec(),
+            Err(fault) => return Err(bad(&format!("the body can't be read: {}", fault.name()))),
+        }
+    } else {
+        let body = json::parse(&request.body).map_err(no_json)?;
+        let mut found = Vec::new();
+        for (i, entry) in list(&body)?.iter().enumerate() {
+            match SignedValidatorRegistration::from_json(&s, entry) {
+                Ok(registration) => found.push(registration),
+                Err(Misread(place)) => {
+                    return Err(bad(&format!(
+                        "registration {i} can't be read{}",
+                        at_place(&place)
+                    )));
+                }
+            }
+        }
+        found
+    };
+    done(node.register(&registrations))
+}
+
+/// Publishes a block whose payload a builder has, up to Fulu. Since version 2, a header has to
+/// name its fork.
+fn publish_blinded<N: Node + Validating>(
+    node: &mut N,
+    target: &Target,
+    request: &Request,
+    form: Kind,
+    is_second: bool,
+) -> Answered {
+    check_level(target)?;
+    let named = if is_second || request.version.is_some() {
+        Some(version(request)?)
+    } else {
+        None
+    };
+    let no_block = || bad("the body is no signed blinded block");
+    let signed = if form == Kind::Ssz {
+        let slot = slot_in_ssz(&request.body).ok_or_else(no_block)?;
+        let s = spec_at(node, slot);
+        SignedBlindedBeaconBlock::read(&s, &request.body).map_err(|_| no_block())?
+    } else {
+        let body = json::parse(&request.body).map_err(no_json)?;
+        let slot = slot_in_json(&body).ok_or_else(no_block)?;
+        let s = spec_at(node, slot);
+        SignedBlindedBeaconBlock::from_json(&s, &body).map_err(misread)?
+    };
+    let fork = spec_at(node, signed.message.slot).fork;
+    if named.is_some_and(|named| named != fork) {
+        let fork = fork.name();
+        return Err(bad(&format!(
+            "the block's slot is in {fork}, not in the fork of the header"
+        )));
+    }
+    if fork < Fork::Bellatrix || fork >= Fork::Gloas {
+        return Err(bad("blocks are blinded only from Bellatrix until Fulu"));
+    }
+    match node.take_blinded(SignedBlinded { fork, signed }) {
         Ok(is_used) => Ok(Response::empty(if is_used { 200 } else { 202 })),
         Err(refusal) => Err(refused(refusal)),
     }

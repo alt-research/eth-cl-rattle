@@ -35,7 +35,7 @@ pub struct Entry {
     pub parent: Option<usize>,
     pub parent_root: Root,
     /// Which node of the parent it builds on.
-    pub(crate) parent_status: PayloadStatus,
+    pub parent_status: PayloadStatus,
     pub slot: u64,
     pub proposer_index: u64,
     /// The hash of the block's payload, whether it came or not.
@@ -254,7 +254,7 @@ impl Store {
         self.epoch_of(self.current_slot())
     }
 
-    pub(crate) fn time_into_slot_ms(&self) -> u64 {
+    pub fn time_into_slot_ms(&self) -> u64 {
         let since_genesis = self.time_ms.saturating_sub(self.genesis_time_ms);
         remainder(since_genesis, self.s.slot_duration_ms)
     }

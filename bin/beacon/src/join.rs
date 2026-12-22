@@ -5,6 +5,7 @@
 // connections.
 
 use crate::api::Told;
+use crate::builders::Builders;
 use crate::chain::{Chain, Front};
 use crate::files;
 use crate::network::{
@@ -45,6 +46,8 @@ pub struct Place<'a> {
     /// The file with the state of the genesis.
     pub genesis: Option<String>,
     pub shows: Option<Shows>,
+    /// The address of a builder, up to Fulu.
+    pub builder: Option<String>,
 }
 
 /// Where this node shows itself.
@@ -132,6 +135,38 @@ fn write_beginning(path: &str, beginning: &Beginning) -> Result<(), String> {
     files::write(path, text.as_bytes())
 }
 
+/// The file with the most custody groups that the node has kept for its validators. It
+/// keeps as many after a restart, as the specs want.
+fn groups_path(folder: &str) -> String {
+    format!("{folder}/custody.txt")
+}
+
+pub fn save_groups(folder: &str, groups: u64) -> Result<(), String> {
+    files::write(&groups_path(folder), format!("{groups}\n").as_bytes())
+}
+
+/// Notes in the folder's beginning that the node keeps other columns from `earliest` on, so
+/// that after a restart it still tells the slot from which it has all of them.
+pub fn keep_beginning(folder: &str, earliest: u64, columns: &[u64]) -> Result<(), String> {
+    let path = format!("{folder}/beginning.txt");
+    let Some(old) = read_beginning(&path) else {
+        return Err(format!("{path} can't be read"));
+    };
+    write_beginning(
+        &path,
+        &Beginning {
+            genesis: old.genesis,
+            earliest,
+            columns: columns.to_vec(),
+        },
+    )
+}
+
+fn saved_groups(folder: &str) -> u64 {
+    let text = read_text(&groups_path(folder)).unwrap_or_default();
+    text.trim().parse().unwrap_or(0)
+}
+
 /// How others know this node, but for its record.
 fn identity(peer: &str, ip: Option<IpAddr>, tcp: u16, udp: u16, groups: u64) -> Identity {
     let mut p2p_addresses = Vec::new();
@@ -204,8 +239,15 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         .ok_or_else(|| "the node's key isn't in the range for keys".to_string())?;
     let name = custody_name(&peer).ok_or_else(|| "the node's key has no name".to_string())?;
     let spec = settings.spec;
+    let saved = saved_groups(settings.folder);
+    if saved > place.groups.max(spec.samples_per_slot) {
+        log(&format!(
+            "Keeps the columns of {saved} custody groups, as before for its validators"
+        ));
+    }
     let groups = place
         .groups
+        .max(saved)
         .max(spec.samples_per_slot)
         .min(spec.number_of_custody_groups);
     let columns = custody_columns(spec, &name, groups);
@@ -213,8 +255,8 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         Some(old) if columns.iter().all(|column| old.columns.contains(column)) => old.earliest,
         // The older blocks lack some of the columns.
         Some(_) => node.newest_slot().saturating_add(1),
-        None if node.anchor.slot == 0 => 0,
-        None => node.anchor.slot.saturating_add(1),
+        // Older blocks come with all of their columns.
+        None => 0,
     };
     let genesis = Genesis {
         time: clock.genesis_time,
@@ -271,15 +313,35 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         dialed,
     };
     let watcher = node.watcher();
-    let chain = Chain::new(node, front, setup, columns, earliest, events, orders);
+    let (builders, couriers) = match place.builder.as_deref() {
+        Some(url) => {
+            let Some((builders, fast, slow)) = Builders::new(url) else {
+                return Err(format!("{url} isn't the address of a builder"));
+            };
+            log(&format!("Asking {} for payloads", builders.relay.host));
+            (Some(builders), Some((fast, slow)))
+        }
+        None => (None, None),
+    };
+    let mut chain = Chain::new(node, front, setup, columns, earliest, events, orders);
+    chain.set_builders(builders);
     let (_, outcome) = both(
         move || {
             both(
                 move || run_with(dialers, network, queues),
                 move || {
-                    if let Some(watcher) = watcher {
-                        watcher.run();
-                    }
+                    both(
+                        move || {
+                            if let Some(watcher) = watcher {
+                                watcher.run();
+                            }
+                        },
+                        move || {
+                            if let Some((fast, slow)) = couriers {
+                                both(move || fast.run(), move || slow.run());
+                            }
+                        },
+                    )
                 },
             )
         },

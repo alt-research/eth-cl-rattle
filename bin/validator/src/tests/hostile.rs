@@ -2,7 +2,7 @@
 // to get something slashable signed. A second node, which is asked first, is broken.
 
 use super::folder;
-use crate::running::{Settings, run};
+use crate::running::{Settings, Signer, run};
 use json::{Json, to_hex};
 use keystore::{Derivation, Keystore, Random};
 use std::collections::HashMap;
@@ -12,6 +12,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 use types::{BeaconBlock, Fork, Spec, Ssz, encode};
+use validator_core::per_key::Defaults;
 
 /// In milliseconds. A slot is short, so that the test is too.
 pub const SLOT: u64 = 700;
@@ -258,8 +259,18 @@ fn a_hostile_node_gets_nothing_slashable() {
             folder: &data,
             keystores: &keys,
             passwords: &passwords,
-            fee_recipient: OURS,
-            graffiti: [6; 32],
+            defaults: Defaults {
+                fee_recipient: OURS,
+                gas_limit: 60_000_000,
+                graffiti: [6; 32],
+            },
+            signer: Signer {
+                url: None,
+                keys: None,
+                timeout_ms: 5000,
+            },
+            manager: None,
+            builders: None,
             spec: None,
             looks_out: false,
             may_be_new: true,

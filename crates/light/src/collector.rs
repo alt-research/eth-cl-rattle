@@ -3,9 +3,9 @@
 
 use crate::client::{is_better, period_of};
 use crate::places::{
-    CURRENT_COMMITTEE, NEXT_COMMITTEE, branch_of_field, branch_of_finalized_root, header_of,
-    header_to, update_to,
+    CURRENT_COMMITTEE, FINALIZED_CHECKPOINT, NEXT_COMMITTEE, header_of, header_to, update_to,
 };
+use ssz::merkle::number_chunk;
 use transition::math::divide;
 use transition::{Invalid, Outcome, ensure};
 use types::light::{
@@ -54,20 +54,26 @@ pub struct Collector {
 }
 
 impl Entry {
-    /// `s` has the fork of the state.
+    /// `s` has the fork of the state. The roots of the state's fields are worked out once,
+    /// and those of its long lists are known already once the state's root is.
     fn new(s: &Spec, block: &BeaconBlock, state: &BeaconState) -> Entry {
+        let header = header_of(s, block);
+        let leaves = state.leaves(s);
+        let mut finality_branch = vec![number_chunk(state.finalized_checkpoint.epoch)];
+        finality_branch.extend_from_slice(&leaves.branch(FINALIZED_CHECKPOINT));
         Entry {
-            root: block.root(s),
+            // The block has the same root as its header.
+            root: header.beacon.root(s),
             slot: block.slot,
             parent: None,
             s: s.clone(),
-            header: header_of(s, block),
+            header,
             sync_aggregate: block.body.sync_aggregate.clone(),
             current_committee: (*state.current_sync_committee).clone(),
             next_committee: (*state.next_sync_committee).clone(),
-            current_branch: branch_of_field(s, state, CURRENT_COMMITTEE),
-            next_branch: branch_of_field(s, state, NEXT_COMMITTEE),
-            finality_branch: branch_of_finalized_root(s, state),
+            current_branch: leaves.branch(CURRENT_COMMITTEE),
+            next_branch: leaves.branch(NEXT_COMMITTEE),
+            finality_branch,
             finalized_epoch: state.finalized_checkpoint.epoch,
             finalized_root: state.finalized_checkpoint.root,
             best: None,
@@ -308,6 +314,24 @@ impl Collector {
         }
         self.entries = kept;
         self.head = moved(&places, Some(self.head)).unwrap_or(0);
+    }
+
+    /// The best update of the period of the last final block, up to that block. Nothing
+    /// can change it any more.
+    pub fn final_best(&self) -> Option<(u64, Forked<LightClientUpdate>)> {
+        let first = self.entries.first()?;
+        let best = first.best.clone()?;
+        Some((period_of(&self.s, first.slot), best))
+    }
+
+    /// The slot of the last final block.
+    pub fn final_slot(&self) -> Option<u64> {
+        Some(self.entries.first()?.slot)
+    }
+
+    /// The root of the head.
+    pub fn head(&self) -> Option<Root> {
+        Some(self.entries.get(self.head)?.root)
     }
 
     /// The latest header that a committee has signed, and what was final then.

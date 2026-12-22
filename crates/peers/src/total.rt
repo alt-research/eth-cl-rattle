@@ -5,12 +5,16 @@
 #![total]
 #![targets("x86_64-linux")]
 
+mod backfill;
 mod book;
 mod judge;
 mod pool;
+mod search;
 mod shelf;
 
+pub use backfill::{Backfill, Bid, DataKind, Done, Link, Needs, Windows};
 pub use book::{Book, Contact, Fault};
 pub use judge::{is_ahead, judge};
+pub use search::{LOOKUPS, Search};
 pub use pool::{Ask, Blame, Flaw, Pool, Ready};
 pub use shelf::ReadyPayload;

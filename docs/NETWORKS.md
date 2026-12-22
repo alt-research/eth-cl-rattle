@@ -59,6 +59,11 @@ curl -O $R/metadata/genesis.ssz
 tools/check_network.py replay $B https://beacon.hegota-devnet-0.ethpandaops.io FOLDER genesis.ssz 3000
 ```
 
+`beacon node` with this patch can also join that network, as [any other](#as-a-node), with the
+`config.yaml` and `bootstrap_nodes.txt` of the same folder, and
+[eth-rattle](https://github.com/jiayaoqijia/eth-rattle) or another execution client with its
+`genesis.json` and `enodes.txt`.
+
 ## Private networks
 
 [`ethereum-package`](https://github.com/ethpandaops/ethereum-package) starts a network of
@@ -75,6 +80,11 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/follow.yaml`](../devnet/follow.yaml) | All six clients at Fulu, for [following a chain](#following-a-chain) |
 | [`devnet/node.yaml`](../devnet/node.yaml) | Three clients at Fulu with detailed logs, for [a node](#as-a-node) that joins them |
 | [`devnet/node-forks.yaml`](../devnet/node-forks.yaml) | Three clients with the minimal preset that go from Electra to Fulu, and then allow more blobs twice, for the same |
+| [`devnet/electra.yaml`](../devnet/electra.yaml) | Three clients that stay at Electra, with nine blobs in most blocks, for [older blocks](#older-blocks) and their blobs |
+| [`devnet/backfill.yaml`](../devnet/backfill.yaml) | Three clients that go from Electra to Fulu at epoch 6 and to Gloas at epoch 10, for the same with columns and payloads |
+| [`devnet/builders.yaml`](../devnet/builders.yaml) | Two of this node beside Lighthouse and Teku, from Electra to Fulu, with a builder and a relay, for [builders](#with-a-builder) |
+| [`devnet/hegota.yaml`](../devnet/hegota.yaml) | Four pairs of this node and eth-rattle alone, from Gloas to Heze at epoch 4, for [Hegota](#hegota) |
+| [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml) | Six other consensus clients and four of this node, with five execution clients, for the same |
 | [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
 
 ```sh
@@ -213,6 +223,57 @@ With another address it still works, but nodes that it hasn't called don't find 
 `tools/check_follow.py` compares its heads as well. [TESTS.md](TESTS.md#as-a-node-of-a-network)
 has the results.
 
+### Older blocks
+
+A node that starts from a final state fetches the blocks before it from other nodes, with
+their blobs before Fulu, the columns that it keeps from Fulu on and the payloads from Gloas
+on, as far back as the specs want them kept. This compares what it saved with what another
+client serves, byte for byte, once its log says that the blocks from some slot on are here:
+
+```sh
+kurtosis run --enclave electra github.com/ethpandaops/ethereum-package --args-file devnet/electra.yaml
+# $B node as above, once a state after the first blobs is final, and then
+tools/check_backfill.py data $(kurtosis port print electra cl-2-teku-reth http)
+```
+
+Kill it on the way, and it goes on from what it had saved. Lighthouse's
+`/lighthouse/peers` shows the `earliest_available_slot` that the node tells others.
+[TESTS.md](TESTS.md#older-blocks) has the results.
+### For light clients
+
+`beacon node` serves light clients unless `--light-client-server false` is given: on the
+two gossip topics, by request, and on the Beacon API. In
+[`devnet/light.yaml`](../devnet/light.yaml), Lighthouse, Lodestar, Nimbus and Prysm do so as
+well. This compares what they all give for the same periods and blocks, with the node's
+address as `N`:
+
+```sh
+kurtosis run --enclave light github.com/ethpandaops/ethereum-package --args-file devnet/light.yaml
+tools/check_light.py compare ours=$N lighthouse=URL lodestar=URL nimbus=URL prysm=URL --periods 8
+```
+
+The light client of `crates/light` follows what one node gives, with every signature
+checked. This works on public networks too:
+
+```sh
+tools/check_light.py fetch https://lodestar-sepolia.chainsafe.io FOLDER --periods 3
+speed client CONFIG FOLDER          # tests/speed, with the network's config.yaml
+```
+
+And Lodestar's light client follows the node, with nothing else to ask. Lodestar 2 has no
+command for it any more, but its image still has the code. `tools/lodestar_light.mjs` uses
+it for 100 slots, once a slot:
+
+```sh
+docker run --rm --network host -e LODESTAR_PRESET=minimal \
+    -v $PWD/tools/lodestar_light.mjs:/usr/app/packages/cli/light.mjs \
+    --entrypoint node ethpandaops/lodestar:unstable packages/cli/light.mjs $N ROOT 100
+```
+
+`ROOT` is the root of a final checkpoint. Other enclaves on the same machine use the same
+names for their containers, so pick yours with `--filter network=kt-light`. Geth stops itself
+when the disk has less than 2 GB free, and then the chain stands still: check `df -h` first.
+
 ## Validators
 
 `bin/validator` can take the place of any validator client. Here it does that for the first
@@ -234,6 +295,35 @@ tools/check_validators.py rates URL6 1 3 128 ours-1 ours-2 ours-3 nimbus lodesta
 If the old validator client has already signed something, export its slashing protection and
 import that first. [The README of `bin/validator`](../bin/validator/README.md#what-is-tested)
 has the results.
+
+### With a remote signer and the key manager
+
+[`devnet/signer.yaml`](../devnet/signer.yaml) has three nodes with 32 validators each, and goes to
+Gloas at epoch 2. The third node's keys are in Web3Signer 26.9.0, which the package starts.
+`bin/validator` takes the place of that node's validator client, with half of the keys in the
+signer and the other half as keystores of its own. Then keys move to it from the first node's
+Lighthouse, through both key managers:
+
+```sh
+kurtosis run --enclave signer github.com/ethpandaops/ethereum-package@676b35b7ba2948121387b3793fb0464d76c5b5c1 \
+    --args-file devnet/signer.yaml
+# within two minutes, before the genesis
+kurtosis service stop signer vc-3-geth-lighthouse-teku
+kurtosis files download signer 3-lighthouse-geth-64-95 keys-3
+SIGNER=$(kurtosis port print signer signer-3-geth-lighthouse-teku http)
+validator run --beacon-nodes $(kurtosis port print signer cl-3-lighthouse-geth http) \
+    --data-dir data --validators-dir local/keys --secrets-dir local/secrets \
+    --validators-external-signer-url $SIGNER --validators-external-signer-public-keys KEYS \
+    --suggested-fee-recipient 0x0000000000000000000000000000000000000001 --init-slashing-protection \
+    --http --http-port 15062
+```
+
+`local` has the first 16 keystores of `keys-3`, and `KEYS` are the other 16 public keys. To move
+a key, `DELETE /eth/v1/keystores` on Lighthouse's key manager gives its slashing protection, and
+`POST /eth/v1/keystores` on ours takes that with the keystore from the first node's files.
+`tools/check_validators.py rates` and `watch` work as above. If the signer's service is stopped
+and started again, it gets another port, and `validator` has to be started again with it. The
+token of Lighthouse's key manager is in `/validator-keys/keys/api-token.txt` of its container.
 
 ## Finding a mistake
 
@@ -360,13 +450,137 @@ cmp replay.ssz saved/states/before.ssz
 By default, geth fetches only some of the blobs as a whole. A node that has to publish them
 needs all, so its geth gets `--blobpool.fetchprobability=100`.
 
+### Late blocks
+
+`check_late_blocks.py` pauses the validator clients of others through Docker, so that their
+blocks come late, and says whether the next proposer replaces them. It needs the network above,
+with `gloas_fork_epoch: 14` to see both kinds of slots. A block can only be replaced while the
+chain becomes final, so begin at epoch 4:
+
+```sh
+tools/check_late_blocks.py $(kurtosis port print serving cl-2-teku-nethermind http) 4 26 32 \
+    lighthouse teku lodestar nimbus prysm ours+ours ours+lighthouse ours+teku
+```
+
+### Custody of validators
+
+The more balance a node's validators have, the more custody groups it keeps: one for each
+32 ETH, at least 8 and at most 128, as `get_validators_custody_requirement` in Fulu's
+`validator.md` says. The node counts the effective balances of the validators that it has heard
+of in the last three epochs, through `prepare_beacon_proposer` or the subnet routes, in the
+last final state. A higher count goes at once into its record (`cgc`) and metadata, it joins
+the new column subnets, and it notes the count in `custody.txt` in its folder, so that it keeps
+as many after a restart. The count never goes down. Its status tells other nodes the first slot
+from which it has all of these columns.
+[`devnet/custody.yaml`](../devnet/custody.yaml) is `serving.yaml` without the supernode among
+our nodes, and with Gloas from epoch 3, from when on the execution clients hear which columns
+are kept (EIP-8070):
+
+```sh
+kurtosis run --enclave custody --args-file devnet/custody.yaml \
+    github.com/ethpandaops/ethereum-package@676b35b7ba2948121387b3793fb0464d76c5b5c1
+O="$(for n in 6-ethlambda-geth 7-ethlambda-geth 8-ethlambda-reth; do
+    kurtosis port print custody cl-$n http; done)"
+tools/check_custody.py nodes $O
+tools/check_custody.py peers $(kurtosis port print custody cl-1-lighthouse-geth http) $O
+tools/check_custody.py columns $(kurtosis port print custody cl-6-ethlambda-geth http) 40 41 42
+```
+
+`nodes` prints the count in each record and metadata, and the columns that other clients take
+the node to keep. `peers` asks Lighthouse what it knows of our nodes: the count in their
+metadata, the column subnets that they have joined, and their earliest slot. Lighthouse keeps
+the subnets of a peer without the fork's digest. When the peer leaves the old fork's topics a
+few epochs after a fork, Lighthouse forgets the new ones too, until the peer connects again. So
+`peers` is only to be trusted for a connection made after the fork. `columns` says whether
+the node has exactly the columns of its record, for each slot.
+
+When a subnet that it needs has fewer than 3 nodes, the node looks for nodes of that subnet.
+It does up to 4 lookups at once, and if there are still too few, waits 30 seconds, then twice
+as long each time, up to 8 minutes. Its metrics have `network_subnet_peer_count`, with the
+same labels as Teku's, and `tools/check_custody.py subnets URL...` sums them up once:
+
+```sh
+"$B" node --config hoodi/config.yaml --data-dir data --checkpoint-sync-url "$URL" \
+    --bootnodes "$ENRS" --metrics-port 5054
+tools/check_custody.py subnets http://127.0.0.1:5054
+### With a builder
+
+`beacon node --builder URL` asks a builder, or an MEV-Boost in front of relays, for payloads up
+to Fulu. `validator run --builder-proposals` registers its validators with the builder once an
+epoch, through the node, and lets the node take a builder's payload. `--builder-boost-factor`
+says how much a builder's payload counts against the node's own, in percent, 100 by default:
+the node's own wins if it is worth at least as much. `--gas-limit` is what the validators want,
+60,000,000 by default. Both programs leave builders alone without these options.
+
+For each block, the node asks the builder and its own execution client at once. It takes the
+builder's payload only if it came within 950 ms and at most two seconds into the slot, is
+signed by the key in the builder's address, builds on the right payload with the right number,
+randomness, time and withdrawals, moves the gas limit towards the validator's, has transactions
+and no more blobs than allowed, and is worth more than the node's own and at least what the
+validator wants. The fee recipient isn't checked, since a builder may pay the proposer by a
+transaction. It doesn't ask while the
+chain has missed more than three slots in a row or eight in the last epoch, or hasn't finalized
+for more than three epochs, nor for a validator that isn't registered. Whenever in doubt, the
+node makes the block with its own payload.
+
+The validator then signs a blinded block, with only the payload's header, and the node gives it
+to the builder. Up to Electra the builder gives the payload back, which the node checks against
+the header and publishes with the block. From Fulu on the node asks the builder to publish the
+block itself, and asks for the payload back as before if the builder doesn't know that.
+**Once a blinded block is signed, the slot is lost if the builder doesn't give the payload back
+or publish the block.** No other block can be signed for that slot without being slashable, and
+both the node and the validator client refuse to. Each other failure costs nothing but the
+builder's payload: no answer in time, a wrong bid, a builder that is away or a chain that missed
+slots.
+
+From Gloas on, builders send their bids to all nodes by gossip, and the node keeps the highest
+for each slot and parent. A block takes the best bid when the validator lets it, the bid pays the
+validator's fee recipient and is worth more than the node's own payload, and the chain is
+healthy. The builder publishes the payload after the block. If it doesn't, the block stays
+without a payload, and the circuit breaker counts that slot as missed. The validator client tells
+the nodes what its validators want of the bids for their next blocks, from the epoch before
+Gloas on.
+
+[`devnet/builders.yaml`](../devnet/builders.yaml) has ethereum-package's builder (rbuilder), its
+relay and an MEV-Boost for each node, as in ethereum-package's own test of Fulu with builders. Its
+made-up builder can't read the configuration of today's clients. ethereum-package gives each
+`beacon node` `--builder` and each validator client `--builder-proposals` by itself. The relay
+knows the validators only some minutes after the genesis, and refuses their registrations until
+then. A registration that a builder refused goes again in the next epoch. Use only made-up builders and private networks
+for tests: registering with a public relay tells it about real validators.
+
+```sh
+kurtosis run --enclave builders --args-file devnet/builders.yaml \
+    github.com/ethpandaops/ethereum-package@676b35b7ba2948121387b3793fb0464d76c5b5c1
+```
+
+### Hegota
+
+Hegota is Heze and Bogota together. [`devnet/hegota.yaml`](../devnet/hegota.yaml) has only
+eth-rattle and eth-cl-rattle, and [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml)
+puts them beside other clients. Both have the rules of `hegota-devnet-1`, which are those of
+v1.7.0. ethereum-package doesn't know eth-rattle, so its `tools/devnet/package.py` adds it to a
+copy of the package. For this node, the list of names in its `tools/devnet/start.py` also needs
+`ethlambda`:
+
+```sh
+# the image as above, with the name eth-cl-rattle:hegota, and in a copy of eth-rattle:
+sed -i 's/^CONSENSUS = "/&ethlambda /' tools/devnet/start.py
+tools/devnet/up.sh CLIENT hegota ../eth-cl-rattle/devnet/hegota.yaml
+tools/check_validators.py rates $(kurtosis port print hegota cl-03-teku-besu http) 5 14 32 NAME...
+```
+
+`CLIENT` is eth-rattle's program, built from a version with the rules of `hegota-devnet-1`.
+[TESTS.md](TESTS.md#hegota) has the results.
+
 ### What the node can't do
 
 `--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`
 and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both listen on
 127.0.0.1, unless `--http-address` says otherwise, and have no password. What the API can't do:
 
-- No payloads of builders from Gloas on, and no blocks with blobs from before Fulu.
+- From Gloas on, no bids that it asks builders for itself, only those that came by gossip. No
+  blocks with blobs from before Fulu, also from builders.
 - Only states since the last final one are there, and those of empty slots only by their
   number.
 - While the execution client is away, the node answers and says so, but adds no blocks.

@@ -3,8 +3,11 @@
 
 use crate::board::{Board, NEWEST, log};
 use crate::clock::{now, pause};
-use crate::nodes::Nodes;
-use types::Fork;
+use crate::keys::Job;
+use crate::nodes::{JSON, Nodes};
+use types::builder::{SignedValidatorRegistration, ValidatorRegistration};
+use types::network::{ProposerPreferences, SignedProposerPreferences};
+use types::{Fork, Signature};
 use validator_core::answers::{
     VoteDuty, read_block_duties, read_genesis, read_liveness, read_payload_duties,
     read_sync_duties, read_syncing, read_validators, read_vote_duties,
@@ -35,6 +38,14 @@ pub struct Planner<'a> {
     looked: Option<u64>,
     /// A node may have just started, or doesn't know of some committees yet.
     has_news: bool,
+    /// What our validators have told builders. Each is signed once, so that builders see the
+    /// same registration again.
+    registrations: Vec<SignedValidatorRegistration>,
+    /// The epoch in which the nodes last took them.
+    registered: Option<u64>,
+    /// The slots, with the roots that their proposers depend on, whose preferences the nodes
+    /// took, from Gloas on.
+    preferred: Vec<(u64, types::Root)>,
 }
 
 pub fn run(board: &Board) {
@@ -44,6 +55,9 @@ pub fn run(board: &Board) {
         epoch: None,
         looked: None,
         has_news: false,
+        registrations: Vec::new(),
+        registered: None,
+        preferred: Vec::new(),
     };
     let mut done = None;
     let mut next = 0;
@@ -84,11 +98,20 @@ impl Planner<'_> {
             board.stop(format!("this program doesn't know the rules of {name}"));
             return;
         }
-        board.facts.lock().is_stale = false;
+        let has_new_keys = {
+            let mut facts = board.facts.lock();
+            facts.is_stale = false;
+            std::mem::replace(&mut facts.has_new_keys, false)
+        };
         self.look_at_nodes();
         let is_new = is_before || self.epoch != Some(epoch);
-        if is_new {
+        if is_new || has_new_keys {
             self.find_indices(slot);
+            self.has_news |= has_new_keys;
+            if has_new_keys {
+                // Builders have to hear of it, too.
+                self.registered = None;
+            }
         }
         let indices = self.indices();
         if indices.is_empty() {
@@ -98,7 +121,7 @@ impl Planner<'_> {
         // knows who gets the fees, and one can be due at once.
         let is_told = self.has_news;
         if is_told {
-            self.tell_fees(slot, &indices);
+            self.tell_fees(slot);
         }
         self.find_blocks(slot, epoch);
         for epoch in [epoch, epoch.saturating_add(1)] {
@@ -119,7 +142,14 @@ impl Planner<'_> {
         }
         self.find_sync_duties(slot, is_new, &indices);
         if !is_told {
-            self.tell_fees(slot, &indices);
+            self.tell_fees(slot);
+        }
+        if fork >= Fork::Bellatrix && fork < Fork::Gloas && self.registered != Some(epoch) {
+            self.register(slot, epoch);
+        }
+        let next = board.chain.spec.fork_at(epoch.saturating_add(1));
+        if board.builders.is_some() && next >= Fork::Gloas {
+            self.prefer(slot, epoch);
         }
         if is_new || self.has_news {
             self.has_news = !self.subscribe(slot, epoch);
@@ -131,12 +161,184 @@ impl Planner<'_> {
     }
 
     /// Tells the nodes who gets the fees.
-    fn tell_fees(&mut self, slot: u64, indices: &[u64]) {
-        let preparations = bodies::preparations(indices, &self.board.fee_recipient);
+    fn tell_fees(&mut self, slot: u64) {
+        let known = self.board.facts.lock().indices.clone();
+        let mut recipients = Vec::with_capacity(known.len());
+        for (pubkey, index) in &known {
+            recipients.push((*index, self.board.fee_recipient_of(pubkey)));
+        }
+        let preparations = bodies::preparations(&recipients);
         let sent = self
             .nodes
             .tell_all(bodies::PREPARATIONS, &preparations, LONG_MS);
         told(slot, "a node doesn't know who gets the fees", sent);
+    }
+
+    /// Tells the nodes, once in each epoch and whenever the user chooses anew, what our
+    /// validators want of builders.
+    fn register(&mut self, slot: u64, epoch: u64) {
+        let board = self.board;
+        if board.builders.is_none() {
+            return;
+        }
+        let pubkeys: Vec<_> = board
+            .facts
+            .lock()
+            .indices
+            .iter()
+            .map(|(pubkey, _)| *pubkey)
+            .collect();
+        self.registrations
+            .retain(|known| board.keys.has(&known.message.pubkey));
+        let mut signed = Vec::new();
+        let mut new = Vec::new();
+        for pubkey in pubkeys {
+            let (fee_recipient, gas_limit) = {
+                let per_key = board.per_key.lock();
+                (per_key.fee_recipient(&pubkey), per_key.gas_limit(&pubkey))
+            };
+            let known = self.registrations.iter().find(|known| {
+                known.message.pubkey == pubkey
+                    && known.message.fee_recipient == fee_recipient
+                    && known.message.gas_limit == gas_limit
+            });
+            if let Some(known) = known {
+                signed.push(*known);
+                continue;
+            }
+            new.push(ValidatorRegistration {
+                fee_recipient,
+                gas_limit,
+                // Relays refuse a registration from before the genesis.
+                timestamp: (now() / 1000).max(board.clock.genesis / 1000),
+                pubkey,
+            });
+        }
+        if !new.is_empty() {
+            let mut harmless = Vec::with_capacity(new.len());
+            for message in &new {
+                harmless.push(board.chain.registration(message));
+            }
+            let mut jobs = Vec::with_capacity(new.len());
+            for (message, harmless) in new.iter().zip(&harmless) {
+                jobs.push(Job::harmless(&message.pubkey, harmless));
+            }
+            let signatures = board.keys.sign_all(&board.chain, &jobs, self.end());
+            for (message, signature) in new.iter().zip(signatures) {
+                let Some(signature) = signature else {
+                    log(&format!(
+                        "slot {slot}: a validator isn't registered with builders, since its key didn't sign"
+                    ));
+                    continue;
+                };
+                let registration = SignedValidatorRegistration {
+                    message: *message,
+                    signature,
+                };
+                self.registrations
+                    .retain(|known| known.message.pubkey != message.pubkey);
+                self.registrations.push(registration);
+                signed.push(registration);
+            }
+        }
+        if signed.is_empty() {
+            return;
+        }
+        let body = bodies::registrations(&board.chain.spec, signed);
+        let sent = self.nodes.tell_all(bodies::REGISTRATIONS, &body, LONG_MS);
+        if told(
+            slot,
+            "a node didn't take the registrations for builders",
+            sent,
+        )
+        .is_some()
+        {
+            self.registered = Some(epoch);
+        }
+    }
+
+    /// Tells the nodes, from the epoch before Gloas on, what our validators want of the bids
+    /// for their next blocks: who gets the fees, and the gas limit. Builders bid only then.
+    fn prefer(&mut self, slot: u64, epoch: u64) {
+        let board = self.board;
+        self.preferred.retain(|(wanted, _)| *wanted > slot);
+        board
+            .facts
+            .lock()
+            .promised
+            .retain(|(wanted, _, _)| *wanted >= slot);
+        let mut wanted = Vec::new();
+        for epoch in [epoch, epoch.saturating_add(1)] {
+            let path = bodies::late_block_duties(epoch);
+            let end = self.end();
+            let answer = self
+                .nodes
+                .get_json(&path, read_block_duties, "the list of blocks", end);
+            let Some((root, duties)) = told(slot, "no proposers to tell builders of", answer)
+            else {
+                continue;
+            };
+            for duty in duties {
+                let key = (duty.slot, root);
+                let is_late = board.chain.spec_at(duty.slot).fork >= Fork::Gloas;
+                if duty.slot <= slot
+                    || !is_late
+                    || !board.keys.has(&duty.pubkey)
+                    || self.preferred.contains(&key)
+                {
+                    continue;
+                }
+                let per_key = board.per_key.lock();
+                let message = ProposerPreferences {
+                    dependent_root: root,
+                    proposal_slot: duty.slot,
+                    validator_index: duty.validator_index,
+                    fee_recipient: per_key.fee_recipient(&duty.pubkey),
+                    target_gas_limit: per_key.gas_limit(&duty.pubkey),
+                };
+                drop(per_key);
+                wanted.push((duty.pubkey, board.chain.preferences(&message), message));
+            }
+        }
+        let mut jobs = Vec::with_capacity(wanted.len());
+        for (pubkey, harmless, _) in &wanted {
+            jobs.push(Job::harmless(pubkey, harmless));
+        }
+        let signatures = board.keys.sign_all(&board.chain, &jobs, self.end());
+        let mut signed = Vec::new();
+        let mut noted = Vec::new();
+        for ((pubkey, _, message), signature) in wanted.iter().zip(signatures) {
+            let Some(signature) = signature else {
+                continue;
+            };
+            let (slot, message) = (message.proposal_slot, message.clone());
+            noted.push((slot, message.dependent_root));
+            let promise = (slot, *pubkey, message.fee_recipient);
+            board.facts.lock().promised.push(promise);
+            signed.push(SignedProposerPreferences { message, signature });
+        }
+        if signed.is_empty() {
+            return;
+        }
+        // In the epoch before Gloas, they are of that fork already.
+        let s = board
+            .chain
+            .spec
+            .at(board.chain.spec_at(slot).fork.max(Fork::Gloas));
+        let body = bodies::preferences(&s, signed);
+        let end = self.end();
+        let sent = self
+            .nodes
+            .publish(bodies::PREFERENCES, JSON, s.fork.name(), &body, end);
+        if told(
+            slot,
+            "no node took what our proposers want of builders",
+            sent,
+        )
+        .is_some()
+        {
+            self.preferred.extend(noted);
+        }
     }
 
     /// How long to wait for an answer that begins now. If there is none by then, the next slot
@@ -215,10 +417,12 @@ impl Planner<'_> {
     fn find_indices(&mut self, slot: u64) {
         let board = self.board;
         let count = board.facts.lock().indices.len();
-        if count == board.keys.len() {
+        let pubkeys = board.keys.pubkeys();
+        // An empty list would ask for all validators.
+        if count == pubkeys.len() || pubkeys.is_empty() {
             return;
         }
-        let body = bodies::who(&board.keys.pubkeys());
+        let body = bodies::who(&pubkeys);
         let end = self.end();
         let answer = self.nodes.post_json(
             bodies::VALIDATORS,
@@ -298,24 +502,66 @@ impl Planner<'_> {
             ));
         }
         let (root, duties) = self.ask_votes(epoch, indices)?;
-        let mut votes = Vec::with_capacity(duties.len());
+        let mut ours = Vec::with_capacity(duties.len());
         for duty in duties {
             if board.chain.epoch_of(duty.slot) != epoch {
                 return Err("it has a slot of another epoch".to_string());
             }
-            let harmless = board.chain.selection(duty.slot);
-            let Some(proof) = board.keys.sign_harmless(&duty.pubkey, &harmless) else {
-                continue;
-            };
-            let aggregates = if is_aggregator(duty.committee_length, &proof) {
-                Some(proof)
-            } else {
-                None
-            };
-            votes.push(Vote { duty, aggregates });
+            if board.keys.has(&duty.pubkey) {
+                ours.push(duty);
+            }
         }
-        let mut facts = board.facts.lock();
-        facts.duties.set_votes(epoch, root, count, votes);
+        let mut selections = Vec::with_capacity(ours.len());
+        for duty in &ours {
+            selections.push(board.chain.selection(duty.slot));
+        }
+        let mut jobs = Vec::with_capacity(ours.len());
+        for (duty, harmless) in ours.iter().zip(&selections) {
+            jobs.push(Job::harmless(&duty.pubkey, harmless));
+        }
+        // The duties are known as soon as the local keys have signed. A remote signer can only
+        // add the proofs of its own keys, which may aggregate then.
+        let mut proofs = vec![None; ours.len()];
+        let set = |proofs: &[Option<Signature>]| {
+            let mut votes = Vec::with_capacity(ours.len());
+            for (duty, proof) in ours.iter().zip(proofs) {
+                let aggregates = match proof {
+                    Some(proof) if is_aggregator(duty.committee_length, proof) => Some(*proof),
+                    _ => None,
+                };
+                votes.push(Vote {
+                    duty: *duty,
+                    aggregates,
+                });
+            }
+            board
+                .facts
+                .lock()
+                .duties
+                .set_votes(epoch, root, count, votes);
+        };
+        let end = self.end();
+        let failed = sign_in_turns!(
+            &board.keys,
+            &board.chain,
+            &jobs,
+            end,
+            |signed: crate::keys::Turn| {
+                for (place, proof) in signed {
+                    if let Some(known) = proofs.get_mut(place) {
+                        *known = Some(proof);
+                    }
+                }
+                set(&proofs);
+            }
+        );
+        set(&proofs);
+        if let Some((_, reason)) = failed.first() {
+            log(&format!(
+                "slot {slot}: {} of our validators may not aggregate in epoch {epoch}: {reason}",
+                failed.len()
+            ));
+        }
         self.has_news = true;
         Ok(())
     }
@@ -368,6 +614,10 @@ impl Planner<'_> {
         let next = this.saturating_add(1);
         for (period, epoch) in [(this, epoch), (next, next.saturating_mul(length))] {
             if !is_new && !board.facts.lock().duties.needs_period(period, count) {
+                continue;
+            }
+            // In the last slot of a period, nobody knows the one after the next yet.
+            if period > self.period(board.chain.epoch_of(slot)).saturating_add(1) {
                 continue;
             }
             let path = bodies::sync_duties(epoch);

@@ -1,6 +1,7 @@
 // Aggregates: about sixteen members of each committee add up its votes.
 
 use crate::board::{Board, log};
+use crate::keys::Job;
 use crate::nodes::{JSON, Nodes};
 use crate::voting::wait_until;
 use types::network::{AggregateAndProof, SignedAggregateAndProof};
@@ -35,7 +36,7 @@ pub fn aggregate(
     wait_until(board, board.clock.due(&s, slot, Moment::Aggregate));
     let end = board.end_of(slot);
     let root = data.root(&s);
-    let mut signed = Vec::new();
+    let mut messages = Vec::new();
     for committee in committees {
         let read = |response: &http::Response| {
             let aggregate =
@@ -66,16 +67,42 @@ pub fn aggregate(
                 selection_proof: proof,
             };
             let harmless = chain.aggregate(&message);
-            if let Some(signature) = board.keys.sign_harmless(&vote.duty.pubkey, &harmless) {
-                signed.push(SignedAggregateAndProof { message, signature });
-            }
+            messages.push((vote.duty.pubkey, message, harmless));
         }
     }
-    let count = signed.len();
-    if count > 0 {
-        let body = bodies::aggregates(&s, signed);
-        nodes.publish(bodies::AGGREGATES, JSON, s.fork.name(), &body, end)?;
-        log(&format!("slot {slot}: {count} aggregates"));
+    let mut jobs = Vec::with_capacity(messages.len());
+    for (pubkey, _, harmless) in &messages {
+        jobs.push(Job::harmless(pubkey, harmless));
     }
-    Ok(())
+    let mut failure = Ok(());
+    let failed = sign_in_turns!(
+        &board.keys,
+        chain,
+        &jobs,
+        end,
+        |signed: crate::keys::Turn| {
+            let mut list = Vec::with_capacity(signed.len());
+            for (place, signature) in signed {
+                if let Some((_, message, _)) = messages.get(place) {
+                    let message = message.clone();
+                    list.push(SignedAggregateAndProof { message, signature });
+                }
+            }
+            let count = list.len();
+            let body = bodies::aggregates(&s, list);
+            match nodes.publish(bodies::AGGREGATES, JSON, s.fork.name(), &body, end) {
+                Ok(_) => log(&format!("slot {slot}: {count} aggregates")),
+                Err(reason) => failure = Err(reason),
+            }
+        }
+    );
+    for (place, reason) in failed {
+        if let Some((_, message, _)) = messages.get(place) {
+            let index = message.aggregator_index;
+            log(&format!(
+                "slot {slot}: validator {index} doesn't aggregate: {reason}"
+            ));
+        }
+    }
+    failure
 }

@@ -56,6 +56,50 @@ impl Store {
         *parent_root == entry.root && parent_hash == expected
     }
 
+    /// Whether a block of `slot` could replace the head, as far as that is
+    /// known without the votes: only the last slot's block, which came late.
+    fn is_late_head(&self, head: usize, parent: usize, slot: u64) -> Outcome<bool> {
+        let entry = self.entry(head)?;
+        let before = self.entry(parent)?;
+        // The proposers could change with the epoch, before EIP-7917.
+        let is_shuffling_stable =
+            self.s.fork_at(self.epoch_of(slot)) >= Fork::Fulu || !self.is_epoch_start(slot);
+        let since_final = self.epoch_of(slot).saturating_sub(self.finalized.epoch);
+        Ok(!entry.is_timely
+            && is_shuffling_stable
+            && entry.unrealized_justified == before.unrealized_justified
+            && since_final <= self.s.reorg_max_epochs_since_finalization
+            && before.slot.checked_add(1) == Some(entry.slot)
+            && entry.slot.checked_add(1) == Some(slot))
+    }
+
+    /// The node that a block of a slot should build on instead of the head, if
+    /// there is one. In the slot itself that is what `proposer_head` says. In
+    /// the slot before, the votes for the head aren't in yet, so then it is a
+    /// guess for those who have to get ready.
+    pub fn replacing_parent(&mut self, head: Node, slot: u64) -> Outcome<Option<Node>> {
+        let entry = self.entry(head.place)?;
+        let now = self.current_slot();
+        if entry.slot.checked_add(1) != Some(slot) || self.boosted == Some(head.place) {
+            return Ok(None);
+        }
+        let Some(parent) = self.parent_node(head.place) else {
+            return Ok(None);
+        };
+        if now == slot {
+            let found = self.proposer_head(head, slot)?;
+            return Ok(if found.place == head.place {
+                None
+            } else {
+                Some(found)
+            });
+        }
+        let is_likely = now.checked_add(1) == Some(slot)
+            && (self.is_late_head(head.place, parent.place, slot)?
+                || self.is_equivocation(head.place));
+        Ok(if is_likely { Some(parent) } else { None })
+    }
+
     /// The node to build on in a slot. That is the head, unless it came late
     /// and has few votes, so that a new block can replace it.
     pub fn proposer_head(&mut self, head: Node, slot: u64) -> Outcome<Node> {
@@ -72,21 +116,10 @@ impl Store {
         let strength = percent_of(per_slot, self.s.reorg_parent_weight_threshold);
         let is_parent_strong = score_of(&scores, parent.place) > strength;
 
-        let entry = self.entry(head.place)?;
-        let before = self.entry(parent.place)?;
-        // The proposers could change with the epoch, before EIP-7917.
-        let is_shuffling_stable =
-            self.s.fork_at(self.epoch_of(slot)) >= Fork::Fulu || !self.is_epoch_start(slot);
-        let is_next_slot = entry.slot.checked_add(1) == Some(slot);
-        let since_final = self.epoch_of(slot).saturating_sub(self.finalized.epoch);
+        let is_next_slot = self.entry(head.place)?.slot.checked_add(1) == Some(slot);
         let cutoff = self.moment_ms(self.s.proposer_reorg_cutoff_bps);
-        let can_replace_late_head = !entry.is_timely
-            && is_shuffling_stable
-            && entry.unrealized_justified == before.unrealized_justified
-            && since_final <= self.s.reorg_max_epochs_since_finalization
+        let can_replace_late_head = self.is_late_head(head.place, parent.place, slot)?
             && self.time_into_slot_ms() <= cutoff
-            && before.slot.checked_add(1) == Some(entry.slot)
-            && is_next_slot
             && is_head_weak
             && is_parent_strong;
         if can_replace_late_head || is_head_weak && is_next_slot && self.is_equivocation(head.place)

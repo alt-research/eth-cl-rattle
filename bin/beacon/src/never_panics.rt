@@ -6,6 +6,8 @@
 #![targets("x86_64-linux")]
 
 mod api;
+mod backfill;
+mod builders;
 mod chain;
 mod commands;
 mod connection;
@@ -15,6 +17,7 @@ mod explorer;
 mod files;
 mod follow;
 mod join;
+mod light;
 mod network;
 mod node;
 mod queue;

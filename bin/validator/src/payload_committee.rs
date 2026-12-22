@@ -6,6 +6,7 @@
 
 use crate::board::{Board, log};
 use crate::clock::{now, pause};
+use crate::keys::Job;
 use crate::nodes::{JSON, Nodes};
 use types::PayloadAttestationData;
 use types::network::PayloadAttestationMessage;
@@ -90,37 +91,60 @@ fn sign(
 ) -> Result<(), String> {
     let s = board.chain.spec_at(slot);
     let harmless = board.chain.payload_vote(data);
-    let mut messages = Vec::with_capacity(duties.len());
+    let mut jobs = Vec::with_capacity(duties.len());
     for duty in duties {
-        if let Some(signature) = board.keys.sign_harmless(&duty.pubkey, &harmless) {
-            messages.push(PayloadAttestationMessage {
-                validator_index: duty.validator_index,
-                data: *data,
-                signature,
-            });
-        }
+        jobs.push(Job::harmless(&duty.pubkey, &harmless));
     }
-    let count = messages.len();
-    if count == 0 {
-        return Err("their keys are missing".to_string());
-    }
-    let body = bodies::payload_votes(&s, messages);
     let end = board.end_of(slot);
-    if let Err(reason) = nodes.publish(bodies::PAYLOAD_VOTES, JSON, s.fork.name(), &body, end) {
-        // They are signed, so they aren't made anew.
-        log(&format!(
-            "slot {slot}: {count} payload votes lost: {reason}"
-        ));
-        return Ok(());
-    }
-    let late = now().saturating_sub(board.clock.start_of(slot));
     let seen = match (data.payload_present, data.blob_data_available) {
         (true, true) => "is there",
         (true, false) => "lacks blobs",
         (false, _) => "isn't there",
     };
-    log(&format!(
-        "slot {slot}: {count} payload votes: the payload {seen}, after {late} ms"
-    ));
+    let mut total = 0usize;
+    let failed = sign_in_turns!(
+        &board.keys,
+        &board.chain,
+        &jobs,
+        end,
+        |signed: crate::keys::Turn| {
+            let mut messages = Vec::with_capacity(signed.len());
+            for (place, signature) in signed {
+                if let Some(duty) = duties.get(place) {
+                    messages.push(PayloadAttestationMessage {
+                        validator_index: duty.validator_index,
+                        data: *data,
+                        signature,
+                    });
+                }
+            }
+            let count = messages.len();
+            total = total.saturating_add(count);
+            let body = bodies::payload_votes(&s, messages);
+            let sent = nodes.publish(bodies::PAYLOAD_VOTES, JSON, s.fork.name(), &body, end);
+            if let Err(reason) = sent {
+                // They are signed, so they aren't made anew.
+                log(&format!(
+                    "slot {slot}: {count} payload votes lost: {reason}"
+                ));
+                return;
+            }
+            let late = now().saturating_sub(board.clock.start_of(slot));
+            log(&format!(
+                "slot {slot}: {count} payload votes: the payload {seen}, after {late} ms"
+            ));
+        }
+    );
+    for (place, reason) in failed {
+        if let Some(duty) = duties.get(place) {
+            let index = duty.validator_index;
+            log(&format!(
+                "slot {slot}: validator {index} has no payload vote: {reason}"
+            ));
+        }
+    }
+    if total == 0 {
+        return Err("none of them was signed".to_string());
+    }
     Ok(())
 }

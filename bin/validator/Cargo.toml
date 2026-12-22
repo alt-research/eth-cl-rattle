@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+beacon_api = { path = "../../crates/beacon_api" }
 bls = { path = "../../crates/bls" }
 config = { path = "../../crates/config" }
 http = { path = "../../crates/http" }

@@ -11,6 +11,7 @@ rattle_library(
         "//crates/hashes",
         "//crates/json",
         "//crates/slashing_protection",
+        "//crates/table",
         "//crates/transition",
         "//crates/types",
     ],

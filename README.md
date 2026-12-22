@@ -49,7 +49,7 @@ it builds.
 | Claim | Basis |
 |---|---|
 | No run has undefined behavior, whatever its input | **Proved** by Rattle, for whole programs |
-| No message, block or file makes it panic or run forever | **Proved**, for [all 31 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
+| No message, block or file makes it panic or run forever | **Proved**, for [all 32 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
 | It follows Ethereum's rules | **Tested** with all 88,511 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
 
 ## Features
@@ -58,9 +58,9 @@ it builds.
   withdrawals, slashings, sync committees, builders, and the step from each fork to the next.
 - 🌿 **Fork choice**, with proposer boost, late blocks, payloads that come apart from their
   blocks (EIP-7732), and the fast confirmation rule.
-- 📡 **Checks of gossip**: accept, ignore or reject, for all topics but the two for light
-  clients.
-- 💡 **Light clients**: making and checking bootstraps and updates.
+- 📡 **Checks of gossip**: accept, ignore or reject, for all topics.
+- 💡 **Light clients**: making and checking bootstraps and updates, and serving them from
+  `beacon node`.
 - 🧊 **Blobs and data columns** (EIP-4844 and EIP-7594), with which columns a node keeps.
 - 🔐 **Its own cryptography**: BLS signatures in batches, KZG proofs, cells and their
   recovery, SHA-256 and Keccak-256.
@@ -177,43 +177,44 @@ the function branches on the fork, so each rule is in one place.
 |---|---|---|
 | ✅ | State transition, genesis, changes of forks | Phase 0 to Heze |
 | ✅ | Fork choice | The same, with the fast confirmation rule |
-| ✅ | Validation of gossip | All topics but the two for light clients, with partial data columns |
-| ✅ | Light client protocol | Both sides |
+| ✅ | Validation of gossip | All topics, with partial data columns |
+| ✅ | Light client protocol | Both sides. `beacon node` serves light clients on gossip, by request and on the Beacon API. |
 | ✅ | Blobs, data columns, custody | Checks, proofs and recovery |
 | ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
 | ✅ | Hashes of payloads | Checked here. What the transactions do is up to an execution client. |
 | ✅ | Networking: discv5 and libp2p over TCP | `beacon node`, with yamux and mplex. Not QUIC, which is optional. |
-| ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads and columns by range and by root |
-| 🟡 | Sync | `beacon node` gets blocks, payloads and columns from other nodes, and `beacon follow` from one node's Beacon API. Neither gets blocks from before its first state. |
+| ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads, blobs and columns by range and by root |
+| 🟡 | Sync | `beacon node` gets blocks, payloads, blobs and columns from other nodes, also those from before its first state, as far back as the specs want them kept. `beacon follow` gets blocks from one node's Beacon API, and none from before its first state. |
 | ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits, Gloas's payloads and more are checked, used and passed on |
-| ✅ | Engine API | Payloads up to Gloas, and the head, safe and final blocks go to an execution client, which can also be away for a while. From Gloas on, [`beacon blocks`](docs/NETWORKS.md#with-an-execution-client) reads signed envelopes with `--payload-dir`. |
-| 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, and what validators need up to Gloas. The validator clients of Lighthouse and Teku work with it, too. |
+| ✅ | Engine API | Payloads up to Heze, and the head, safe and final blocks go to an execution client, which can also be away for a while. From Gloas on, [`beacon blocks`](docs/NETWORKS.md#with-an-execution-client) reads signed envelopes with `--payload-dir`. |
+| 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, light clients, the fork choice, and what validators need up to Heze. The validator clients of Lighthouse and Teku work with it, too. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. |
-| 🟡 | Making blocks | `beacon node` makes blocks for validators, with votes and operations from its pools, payloads from its execution client, and the columns that go with a block. Blobs only from Fulu on. From Gloas on, without the bids of builders. |
-| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks from Electra to Gloas, through the Beacon API of `beacon node` or of other clients. |
+| 🟡 | Making blocks | `beacon node` makes blocks for validators, with votes and operations from its pools, payloads from its execution client or [from builders](docs/NETWORKS.md#with-a-builder), and the columns that go with a block. Blobs only from Fulu on. From Gloas on, builders' bids come only by gossip. |
+| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks from Electra to Heze, through the Beacon API of `beacon node` or of other clients, with local keys or keys in a remote signer such as Web3Signer, and a key manager API. |
 
-So it can follow a network by itself up to Gloas, with validators of its own in private networks. It has
-followed the test networks Hoodi and Sepolia, for less than an hour each, but not yet mainnet.
+So it can follow a network by itself up to Heze, with validators of its own in private networks,
+[beside six other consensus clients](docs/TESTS.md#hegota) and with
+[eth-rattle](https://github.com/jiayaoqijia/eth-rattle) as its execution client.
 
 ### To do
 
 What a node needs and the core doesn't have yet, in the order that each builds on the one
 before:
 
-- [ ] **Gloas.** Left to do: the bids of builders and telling the execution client which
-  columns are kept.
-- [ ] **Beacon API.** Left to do: what builders need, the routes for light clients
-  and for the weights of the fork choice, and serving it from `beacon follow`.
+- [ ] **Gloas.** Left to do: asking builders for bids directly.
+- [ ] **Beacon API.** Left to do: the execution client in `node/version` v2, and serving it
+  from `beacon follow`.
 - [ ] **Database.** Left to do: starting with the decompressed public keys that it saved.
-- [ ] **Sync.** Left to do: the blocks from before the first state, which other nodes may ask
-  for, blobs from before Fulu, and proving columns on several threads. A node that keeps all
-  128 groups now adds about three blocks a second.
-- [ ] **Networking.** Left to do: looking for nodes in a certain subnet, QUIC, and long
-  runs on public networks.
-- [ ] **Serving validators.** Left to do: keeping more columns for more validators, as the specs
-  want, building on the parent of a block that came late, and builders.
-- [ ] **Validator client.** Left to do: builders, remote signers and HTTPS.
-- [ ] **Mainnet.** Run all of it on mainnet's own blocks.
+- [ ] **Sync.** Left to do: proving columns on several threads, the columns of older blocks
+  after a node keeps more of them, blobs by gossip, and older blocks for `beacon follow`.
+  A node that keeps all 128 groups now adds about three blocks a second.
+- [ ] **Networking.** Left to do: QUIC, UPnP, keeping the nodes of rare subnets when there are
+  too many, and runs of days on public networks.
+- [ ] **Serving validators.** Left to do: fetching the older columns of the groups that it
+  keeps for more validators.
+- [ ] **Validator client.** Left to do: HTTPS.
+- [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
+  execution client. Left to do: longer runs with one, and validators.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) says how to help.
 
@@ -222,7 +223,7 @@ before:
 | Code | Property | Tool | Caveats |
 |---|---|---|---|
 | `beacon`, `validator`, `conformance` and `speed`, with all crates and library code in them | No undefined behavior, for any input | Rattle, at commit [`3237c1496`][commit] | Trust, Resources, Build |
-| The 31 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
+| The 32 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
 | `beacon` and `validator` | Neither panics, whatever the arguments and files, on any thread | The same | Trust, Resources, Build |
 | `crates/store/database`, which reads and writes the files | It never panics, whatever is in them | The same | Trust, Resources, Time, Build |
 
@@ -241,7 +242,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 175 faults were put into the code one at a time over two runs, and
+control, 215 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.

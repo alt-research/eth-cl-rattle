@@ -1,0 +1,40 @@
+# A private network for remote signers and the key manager of `bin/validator`. It takes the
+# place of the third node's validator client, Teku's, whose keys are in Web3Signer, and has keystores
+# of its own too. Keys move to it from Lighthouse's validator client, whose key manager is on.
+# The network goes to Gloas in epoch 2. See docs/NETWORKS.md.
+
+participants:
+  - el_type: geth
+    el_image: ethpandaops/geth:master
+    cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:unstable
+    use_separate_vc: true
+    vc_type: lighthouse
+    vc_image: ethpandaops/lighthouse:unstable
+    keymanager_enabled: true
+    supernode: true
+  - el_type: geth
+    el_image: ethpandaops/geth:master
+    cl_type: teku
+    cl_image: ethpandaops/teku:master
+    use_separate_vc: true
+    vc_type: teku
+    vc_image: ethpandaops/teku:master
+  - el_type: geth
+    el_image: ethpandaops/geth:master
+    cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:unstable
+    use_separate_vc: true
+    vc_type: teku
+    vc_image: ethpandaops/teku:master
+    use_remote_signer: true
+    remote_signer_type: web3signer
+    remote_signer_image: consensys/web3signer:26.9.0
+
+network_params:
+  preset: minimal
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 0
+  gloas_fork_epoch: 2
+  num_validator_keys_per_node: 32
+  genesis_delay: 120

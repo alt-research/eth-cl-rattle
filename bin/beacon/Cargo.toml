@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 beacon_api = { path = "../../crates/beacon_api" }
+builder = { path = "../../crates/builder" }
 config = { path = "../../crates/config" }
 database = { path = "../../crates/store/database" }
 discv5 = { workspace = true }
@@ -25,6 +26,7 @@ http = { path = "../../crates/http" }
 json = { path = "../../crates/json" }
 keystore = { path = "../../crates/keystore" }
 kzg = { path = "../../crates/kzg" }
+light = { path = "../../crates/light" }
 link = { path = "../../crates/link" }
 noise = { workspace = true }
 p2p_address = { workspace = true }

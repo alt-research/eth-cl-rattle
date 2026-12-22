@@ -3,10 +3,12 @@
 // Every block is applied and checked here, its payload goes to the execution client, and
 // the fork choice says which block is the head. `follow` and `chain` bring the blocks.
 
+use crate::backfill::kept_epochs;
 use crate::clock::{milliseconds, pause};
 use crate::commands::{check_payload_hash, learn_keys, print};
 use crate::execution::{Engine, Trouble, Watcher, word};
 use crate::files::{parse_block, parse_envelope, parse_state, read};
+use crate::light::{Light, period_of};
 use crate::queue::Queue;
 use crate::source::Source;
 use database::Database;
@@ -20,7 +22,7 @@ use store::{Keep, Pointers, Record};
 use transition::Invalid;
 use types::network::PowBlock;
 use types::{
-    BeaconBlock, BeaconState, NewPayloadRequest, Root, SignedBeaconBlock, Spec, Ssz, encode,
+    BeaconBlock, BeaconState, Fork, NewPayloadRequest, Root, SignedBeaconBlock, Spec, Ssz, encode,
 };
 
 /// The first wait after an error, and the longest one.
@@ -37,10 +39,6 @@ const EXECUTION_MS: u64 = 8000;
 /// blocks since then again, and a large network's state has hundreds of megabytes.
 const ANCHOR_EPOCHS: u64 = 32;
 
-/// How many epochs blocks stay after they are final. The specs ask nodes to serve so many
-/// (`MIN_EPOCHS_FOR_BLOCK_REQUESTS`).
-const KEPT_EPOCHS: u64 = 33_024;
-
 /// The root of no block.
 pub const NO_ROOT: Root = [0; 32];
 
@@ -52,6 +50,8 @@ pub struct Settings<'a> {
     /// The execution client's address and the file with the secret.
     pub engine: Option<(&'a str, &'a str)>,
     pub threads: usize,
+    /// Whether it keeps what light clients need, and serves them.
+    pub light: bool,
 }
 
 pub fn log(text: &str) {
@@ -265,11 +265,18 @@ pub struct Node<'a> {
     /// The slot in which the execution client was last told the head, and the hash that it
     /// was told. `None` if it may not know any.
     pub told: Option<(u64, Root)>,
+    /// The slots, of this one and the next, whose proposers work through this node.
+    pub own_slots: Vec<u64>,
+    /// Until when the execution client isn't told of a head that came late, in milliseconds
+    /// since 1970, since the next block may replace it.
+    held_until: Option<u64>,
     final_epoch: u64,
     /// The genesis block, if the chain started from it.
     pub first_block: Option<FirstBlock>,
     /// The roots of blocks and of the states after them, for all in the fork choice.
     state_roots: Vec<(Root, Root)>,
+    /// What light clients need, if they are served.
+    pub light: Option<Light>,
 }
 
 /// Opens the folder, and goes on from what is in it. If that is nothing, the first state
@@ -334,6 +341,14 @@ pub fn open<'a>(
     });
     let store = Store::new(settings.spec, state, &block.message)
         .map_err(|invalid| format!("can't start: {}", invalid.0))?;
+    let mut light = settings
+        .light
+        .then(|| Light::open(settings.spec, &database));
+    if let Some(light) = &mut light
+        && let Some(entry) = store.entries.first()
+    {
+        light.start(&block.message, entry.state());
+    }
     let mut node = Node {
         settings,
         genesis,
@@ -344,9 +359,12 @@ pub fn open<'a>(
         head: NO_ROOT,
         is_full: false,
         told: None,
+        own_slots: Vec::new(),
+        held_until: None,
         final_epoch: 0,
         first_block,
         state_roots: vec![(anchor.root, state_root)],
+        light,
     };
     let _ = node
         .store
@@ -445,6 +463,61 @@ impl Node<'_> {
         self.payloads.is_away()
     }
 
+    /// Notes whether the proposer of a slot works through this node.
+    pub fn note_proposer(&mut self, slot: u64, is_own: bool) {
+        let now = self.store.current_slot();
+        self.own_slots
+            .retain(|known| *known >= now && *known != slot);
+        if is_own {
+            self.own_slots.push(slot);
+        }
+    }
+
+    /// What a block of a slot should build on if it can replace the head. An execution
+    /// client that has heard of the head may not build on an older payload any more, so then
+    /// it stays the head.
+    pub fn replacing_parent(
+        &mut self,
+        head: fork_choice::Node,
+        slot: u64,
+    ) -> Option<fork_choice::Node> {
+        // Before that, the next proposer isn't always known in time.
+        if !self.spec_at(slot).has(Fork::Fulu) || !self.own_slots.contains(&slot) {
+            return None;
+        }
+        let hash = self.store.entries.get(head.place)?.block_hash;
+        if self.told.is_some_and(|(_, told)| told == hash) {
+            return None;
+        }
+        self.store.replacing_parent(head, slot).ok().flatten()
+    }
+
+    /// Whether the execution client wasn't told of the head, and now has to be.
+    pub fn has_held_enough(&self) -> bool {
+        self.held_until.is_some_and(|end| milliseconds() > end)
+    }
+
+    /// Whether the execution client shouldn't hear of the head yet.
+    fn holds(&mut self, head: fork_choice::Node, slot: u64) -> bool {
+        self.held_until = None;
+        let next = slot.saturating_add(1);
+        if self.replacing_parent(head, next).is_none() {
+            return false;
+        }
+        let cutoff = self.store.moment_ms(self.store.s.proposer_reorg_cutoff_bps);
+        // If the head's proposer signed two blocks, the rule has no time limit. This does.
+        if self.store.current_slot() >= next && self.store.time_into_slot_ms() > cutoff {
+            return false;
+        }
+        let start = next.saturating_mul(self.settings.spec.slot_duration_ms);
+        self.held_until = Some(
+            start
+                .saturating_add(self.store.genesis_time_ms)
+                .saturating_add(cutoff),
+        );
+        true
+    }
+
     /// Whether the execution client was away, and is there again. Then `settle` has to tell
     /// it the head.
     pub fn finds_engine(&mut self) -> bool {
@@ -500,6 +573,12 @@ impl Node<'_> {
         }
         self.store.take_votes(&signed.message);
         let root = signed.message.root(&s);
+        if let Some(light) = &mut self.light
+            && let Some(place) = self.store.find(&root)
+            && let Some(entry) = self.store.entries.get(place)
+        {
+            light.on_block(&signed.message, entry.state());
+        }
         self.state_roots.push((root, signed.message.state_root));
         Ok(true)
     }
@@ -631,18 +710,30 @@ impl Node<'_> {
         Ok(())
     }
 
-    /// Saves a block that was added, with its columns.
+    /// Saves a block that was added, with its columns, or before Fulu its blobs.
     pub fn save(&mut self, block: Block, columns: Vec<(u64, Vec<u8>)>) -> Result<(), String> {
         let follow::Place { slot, root } = block.place;
         let Some(record) = Record::block(root, block.ssz) else {
             return Err("a block is too short".to_string());
         };
+        let has_columns = self.spec_at(slot).has(Fork::Fulu);
         let mut records = Vec::new();
         for (column, ssz) in columns {
-            records.push(Record::column(slot, root, column, ssz));
+            records.push(if has_columns {
+                Record::column(slot, root, column, ssz)
+            } else {
+                Record::blob(slot, root, column, ssz)
+            });
         }
         records.push(record);
         self.database.save(&records)
+    }
+
+    /// Tells the execution client from now on which columns this node keeps.
+    pub fn keep_columns(&mut self, columns: &[u64]) {
+        if let Some(engine) = &mut self.payloads.engine {
+            engine.custody = Some(engine::custody_columns(columns));
+        }
     }
 
     pub fn has_engine(&self) -> bool {
@@ -766,6 +857,9 @@ impl Node<'_> {
             self.told = None;
             return Ok(true);
         }
+        if head.status != PayloadStatus::Empty && self.holds(head, slot) {
+            return Ok(true);
+        }
         let safe = self.payload_of(&self.store.justified.root);
         let finalized = self.payload_of(&self.store.finalized.root);
         let s = self.spec_at(slot);
@@ -829,6 +923,9 @@ impl Node<'_> {
         }
         self.head = head.root;
         self.is_full = is_full;
+        if let Some(light) = &mut self.light {
+            light.on_head(&head.root, &mut self.database)?;
+        }
         let is_new = self.store.finalized.epoch > self.final_epoch;
         if is_new {
             self.move_anchor()?;
@@ -879,9 +976,15 @@ impl Node<'_> {
                     .saturating_sub(kept)
                     .saturating_mul(spec.slots_per_epoch)
             };
+            let blocks_from = start_of(kept_epochs(spec, epoch));
+            let periods_from = period_of(spec, blocks_from);
+            if let Some(light) = &mut self.light {
+                light.prune(periods_from);
+            }
             self.database.prune(&Keep {
-                blocks_from: start_of(KEPT_EPOCHS),
+                blocks_from,
                 columns_from: start_of(spec.min_epochs_for_data_column_sidecars_requests),
+                periods_from,
             })?;
         }
         Ok(())

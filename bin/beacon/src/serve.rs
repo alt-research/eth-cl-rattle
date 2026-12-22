@@ -1,10 +1,11 @@
-// Answers other nodes' requests for blocks, payloads and columns from the database.
+// Answers other nodes' requests for blocks, payloads, blobs and columns from the database,
+// and those of light clients.
 
 use crate::files::{parse_block, parse_envelope};
 use crate::node::Node;
 use reqresp::{Answer, Code, Request, write_answer, write_error};
 use store::Place;
-use types::network::DataColumnSidecar;
+use types::network::{BlobSidecar, DataColumnSidecar};
 use types::shape::Columns;
 use types::{Fork, Root, Seq, SignedExecutionPayloadEnvelope, Ssz};
 
@@ -57,6 +58,25 @@ impl Library<'_, '_> {
                     self.put_block(root, &mut chunks)?;
                 }
             }
+            Request::BlobsByRange(range) => {
+                if range.start_slot < self.first_slot() {
+                    return Ok(vec![unavailable()]);
+                }
+                for place in self.places(range.start_slot, range.count) {
+                    self.put_blobs(&place, None, &mut chunks)?;
+                }
+            }
+            Request::BlobsByRoot(ids) => {
+                for id in ids.iter() {
+                    if let Some(name) = self.node.database.index().block(&id.block_root) {
+                        let place = Place {
+                            slot: name.slot,
+                            root: id.block_root,
+                        };
+                        self.put_blobs(&place, Some(id.index), &mut chunks)?;
+                    }
+                }
+            }
             Request::ColumnsByRange(range) => {
                 if range.start_slot < self.first_slot() {
                     return Ok(vec![unavailable()]);
@@ -82,6 +102,38 @@ impl Library<'_, '_> {
                         self.put_payload(signed, &mut chunks);
                     }
                 }
+            }
+            Request::LightBootstrap(root) => {
+                let light = self.node.light.as_ref();
+                match light.map(|light| light.bootstrap(root, &self.node.database)) {
+                    Some(Ok(Some((_, bootstrap)))) => {
+                        chunks.push(self.write(&Answer::LightBootstrap(bootstrap)));
+                    }
+                    Some(Err(reason)) => return Err(reason),
+                    _ => return Ok(vec![unavailable()]),
+                }
+            }
+            Request::LightUpdates(range) => {
+                let Some(light) = &self.node.light else {
+                    return Ok(vec![unavailable()]);
+                };
+                for (_, update) in light.updates(range.start_period, range.count) {
+                    chunks.push(self.write(&Answer::LightUpdate(update)));
+                }
+            }
+            Request::LightFinality => {
+                let light = self.node.light.as_ref();
+                let Some((_, update)) = light.and_then(|light| light.finality()) else {
+                    return Ok(vec![unavailable()]);
+                };
+                chunks.push(self.write(&Answer::LightFinality(update.clone())));
+            }
+            Request::LightOptimistic => {
+                let light = self.node.light.as_ref();
+                let Some((_, update)) = light.and_then(|light| light.optimistic()) else {
+                    return Ok(vec![unavailable()]);
+                };
+                chunks.push(self.write(&Answer::LightOptimistic(update.clone())));
             }
             _ => return Ok(vec![unavailable()]),
         }
@@ -119,6 +171,11 @@ impl Library<'_, '_> {
             && let Ok((_, signed)) = parse_block(self.node.settings.spec, &ssz, "")
         {
             chunks.push(self.write(&Answer::Block(signed)));
+        } else if let Some(first) = &self.node.first_block
+            && first.root == *root
+        {
+            // The genesis block isn't on the disk, but others need it to end at the genesis.
+            chunks.push(self.write(&Answer::Block(first.signed.clone())));
         }
         Ok(())
     }
@@ -225,6 +282,34 @@ impl Library<'_, '_> {
                 && let Ok(sidecar) = DataColumnSidecar::read(&s, &ssz)
             {
                 chunks.push(self.write(&Answer::Column(sidecar)));
+            }
+        }
+        Ok(())
+    }
+
+    /// The blobs of a block from before Fulu, in the order of their indices, or one of them.
+    fn put_blobs(
+        &self,
+        place: &Place,
+        only: Option<u64>,
+        chunks: &mut Chunks,
+    ) -> Result<(), String> {
+        let s = self.node.spec_at(place.slot);
+        if !s.has(Fork::Deneb) || s.has(Fork::Fulu) {
+            return Ok(());
+        }
+        let epoch = place.slot.checked_div(s.slots_per_epoch).unwrap_or(0);
+        for index in 0..s.max_blobs(epoch) {
+            if chunks.is_full() {
+                return Ok(());
+            }
+            if only.is_some_and(|only| only != index) {
+                continue;
+            }
+            if let Some(ssz) = self.node.database.blob(&place.root, index)?
+                && let Ok(sidecar) = BlobSidecar::read(&s, &ssz)
+            {
+                chunks.push(self.write(&Answer::Blob(sidecar)));
             }
         }
         Ok(())

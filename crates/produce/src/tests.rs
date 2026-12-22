@@ -537,7 +537,17 @@ fn bad_contents_cost_no_block() {
 /// A chain into Gloas, in which some payloads never come and some request something.
 #[test]
 fn a_chain_with_late_payloads() {
-    let mut net = network_until(Fork::Gloas);
+    late_payloads(Fork::Gloas, 10, 4);
+}
+
+/// The same chain into Heze. Its first block has the requests of a payload of Gloas.
+#[test]
+fn a_chain_into_heze() {
+    late_payloads(Fork::Heze, 12, 8);
+}
+
+fn late_payloads(newest: Fork, epochs: u64, expected_missing: usize) {
+    let mut net = network_until(newest);
     let slots = net.s.slots_per_epoch;
     // The first validators get their addresses in Capella, and more than they need, so that
     // there is something to withdraw.
@@ -547,7 +557,7 @@ fn a_chain_with_late_payloads() {
     }
     let mut withdrawn = 0;
     let mut missing = 0;
-    while net.state.slot < 10 * slots {
+    while net.state.slot < epochs * slots {
         let next = net.state.slot + 1;
         let was_missing = net.s.has(Fork::Gloas) && net.envelope.is_none();
         let last_hash = net.state.latest_block_hash;
@@ -571,15 +581,15 @@ fn a_chain_with_late_payloads() {
         }
         net.judge();
     }
-    assert_eq!(net.s.fork, Fork::Gloas);
-    assert_eq!(missing, 4);
+    assert_eq!(net.s.fork, newest);
+    assert_eq!(missing, expected_missing);
     assert!(withdrawn > 0);
     // All votes come with the next block, and so does what the payload committee says.
     let count = |name| net.seen.iter().filter(|seen| **seen == name).count();
-    assert_eq!(count("payload attestation") as u64, 3 * slots);
+    assert_eq!(count("payload attestation") as u64, (epochs - 7) * slots);
     let last = net.last + 1;
     assert_eq!(count("attestation"), net.expected - last);
-    assert!(net.state.finalized_checkpoint.epoch >= 7);
+    assert!(net.state.finalized_checkpoint.epoch >= epochs - 3);
 }
 
 /// What the parent's payload requests comes before all else in a block, and can make an
@@ -876,4 +886,168 @@ fn errands() {
         .withdrawals
         .push(Withdrawal::zero(&Spec::minimal(Fork::Fulu)));
     assert!(!errand.is_for(&[3; 32], &other));
+}
+
+impl Network {
+    /// Makes the next block twice, once with its payload and once blinded with only the
+    /// payload's header, and finds both the same.
+    fn blinded_is_the_same(&mut self) {
+        let (s, state, wish, built) = self.start();
+        let Some(mut built) = built else {
+            return;
+        };
+        // The roots of transactions have to be right too.
+        built.payload.transactions = Seq::new(vec![Seq::new(vec![2, 0xf8, 1])]);
+        let contents = {
+            let mut state = state.clone();
+            let mut step = Step::new(&s, &mut state, &mut self.shared);
+            self.pools.choose(&mut step).unwrap()
+        };
+        let full = make_block(
+            &s,
+            &state,
+            &mut self.shared,
+            &wish,
+            contents.clone(),
+            Some(&built),
+        );
+        let full = full.unwrap();
+        let offer = Offer {
+            header: header_of(&s, &built.payload),
+            commitments: built.blobs.commitments.clone(),
+            requests: built.requests.clone(),
+        };
+        let made = make_blinded_block(
+            &s,
+            &state,
+            &mut self.shared,
+            &wish,
+            contents.clone(),
+            &offer,
+        );
+        let (blinded, made) = made.unwrap();
+        assert!(
+            blinded.root(&s) == full.block.root(&s),
+            "slot {}",
+            state.slot
+        );
+        assert!(blinded.state_root == full.block.state_root);
+        assert!(encode(&s, &made.state) == encode(&s, &full.state));
+        let signed = builder::SignedBlindedBeaconBlock {
+            message: blinded,
+            signature: [7; 96],
+        };
+        let unblinded = unblind(&s, &signed, &built.payload).unwrap();
+        assert!(unblinded.message == full.block);
+        assert!(unblinded.signature == signed.signature);
+        // Another payload isn't the one that was signed.
+        let mut other = built.payload.clone();
+        other.transactions.push(Seq::new(vec![1]));
+        assert!(unblind(&s, &signed, &other).is_none());
+        // A builder that pays out other withdrawals gets no block.
+        if s.has(Fork::Capella) {
+            let mut wrong = offer.clone();
+            wrong.header.withdrawals_root = [1; 32];
+            let made = make_blinded_block(&s, &state, &mut self.shared, &wish, contents, &wrong);
+            assert!(made.is_err());
+        }
+    }
+}
+
+#[test]
+fn blinded_blocks_are_the_full_ones() {
+    let mut net = network();
+    let mut checked = 0;
+    while net.state.slot < 7 * net.s.slots_per_epoch {
+        let (s, _) = net.at_next();
+        if s.has(Fork::Bellatrix) {
+            net.blinded_is_the_same();
+            checked += 1;
+        }
+        assert_eq!(net.next(), Kept::All);
+        net.vote();
+    }
+    assert_eq!(net.s.fork, Fork::Fulu);
+    assert!(checked > 4 * net.s.slots_per_epoch);
+}
+
+/// A block of Gloas can take the bid of a builder, who publishes the payload after it: there
+/// is nothing for the proposer to sign but the block, and the builder owes the proposer.
+#[test]
+fn blocks_take_bids_of_builders() {
+    let mut net = network_until(Fork::Gloas);
+    while net.state.finalized_checkpoint.epoch < 1 || !net.s.has(Fork::Gloas) {
+        net.next();
+        net.vote();
+        if net.s.has(Fork::Gloas) {
+            net.judge();
+        }
+    }
+    let builder_key = key(1000);
+    net.state.builders.push(Builder {
+        pubkey: builder_key.public_key().to_bytes(),
+        version: PAYLOAD_BUILDER_VERSION,
+        execution_address: [0xbb; 20],
+        balance: 100 * ETH,
+        deposit_epoch: 0,
+        withdrawable_epoch: FAR_FUTURE,
+    });
+    let (s, mut state, wish, built) = net.start();
+    let built = built.unwrap();
+    let contents = Contents::empty(&s);
+    let mut signed = SignedExecutionPayloadBid::zero(&s);
+    let bid = &mut signed.message;
+    bid.parent_block_hash = built.payload.parent_hash;
+    bid.parent_block_root = state.latest_block_header.root(&s);
+    bid.block_hash = [0xcc; 32];
+    bid.prev_randao = built.payload.prev_randao;
+    bid.fee_recipient = FEES_TO;
+    bid.gas_limit = GAS_LIMIT;
+    bid.builder_index = 0;
+    bid.slot = state.slot;
+    bid.value = 2 * ETH;
+    bid.execution_requests_root = ExecutionRequests::zero(&s).root(&s);
+    let epoch = state.slot / s.slots_per_epoch;
+    let mut copy = state.clone();
+    let step = Step::new(&s, &mut copy, &mut net.shared);
+    let root = step.message(&signed.message, DOMAIN_BEACON_BUILDER, epoch);
+    signed.signature = builder_key.sign(&root).to_bytes();
+
+    // A bid that isn't a builder's, or is for another slot, makes no block here.
+    for change in [
+        |bid: &mut ExecutionPayloadBid| bid.builder_index = SELF_BUILD,
+        |bid: &mut ExecutionPayloadBid| bid.slot += 1,
+    ] {
+        let mut wrong = signed.clone();
+        change(&mut wrong.message);
+        let made =
+            make_block_with_bid(&s, &state, &mut net.shared, &wish, contents.clone(), &wrong);
+        assert!(made.is_err());
+    }
+    // Nor one whose builder hasn't signed it.
+    let mut unsigned = signed.clone();
+    unsigned.signature = INFINITY_SIGNATURE;
+    let made = make_block_with_bid(
+        &s,
+        &state,
+        &mut net.shared,
+        &wish,
+        contents.clone(),
+        &unsigned,
+    );
+    assert!(made.is_err());
+
+    let made = make_block_with_bid(&s, &state, &mut net.shared, &wish, contents, &signed).unwrap();
+    assert!(made.envelope.is_none());
+    assert!(made.block.body.signed_execution_payload_bid == signed);
+    let block = net.sign(&s, &mut state, made.block);
+    let mut shared = Shared::new();
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    step.apply(&block).unwrap();
+    assert!(encode(&s, &state) == encode(&s, &made.state));
+    // The builder owes the proposer once the block is in.
+    let place = (s.slots_per_epoch + state.slot % s.slots_per_epoch) as usize;
+    let payment = state.builder_pending_payments.get(place).unwrap();
+    assert_eq!(payment.withdrawal.amount, 2 * ETH);
+    assert_eq!(payment.withdrawal.fee_recipient, FEES_TO);
 }

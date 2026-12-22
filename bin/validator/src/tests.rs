@@ -2,6 +2,8 @@
 
 mod gloas;
 mod hostile;
+mod manager;
+mod remote;
 
 use crate::keeper::{Keeper, Start};
 use slashing_protection::Root;

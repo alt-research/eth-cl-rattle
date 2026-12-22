@@ -1,6 +1,9 @@
-// The names of topics.
+// The names of topics, and the checks of light clients' updates.
 
-use crate::Topic;
+use crate::{Gate, LightSent, Refusal, Seen, Topic, has_most_signers};
+use fork_choice::Store;
+use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
+use types::{BeaconBlock, BeaconState, FAR_FUTURE, Fork, Spec, Ssz};
 
 #[test]
 fn names_are_read_back() {
@@ -17,6 +20,8 @@ fn names_are_read_back() {
         Topic::PayloadVote,
         Topic::Bid,
         Topic::Preferences,
+        Topic::LightFinality,
+        Topic::LightOptimistic,
     ];
     for subnet in [0, 9, 10, 127] {
         topics.push(Topic::Column(subnet));
@@ -33,6 +38,10 @@ fn names_are_read_back() {
     assert_eq!(
         Topic::Vote(63).name(digest),
         b"/eth2/6a95a109/beacon_attestation_63/ssz_snappy"
+    );
+    assert_eq!(
+        Topic::LightOptimistic.name(digest),
+        b"/eth2/6a95a109/light_client_optimistic_update/ssz_snappy"
     );
     assert_eq!(
         Topic::SyncMessage(3).name(digest),
@@ -56,4 +65,119 @@ fn other_names_are_refused() {
     ] {
         assert_eq!(Topic::read(name.as_bytes()), None, "{name}");
     }
+}
+
+/// A chain of minimal's Altair since the genesis, and of Bellatrix from epoch 1 on.
+fn altair_store() -> Store {
+    let mut s = Spec::minimal(Fork::Bellatrix);
+    s.epochs = [FAR_FUTURE; 9];
+    s.epochs[Fork::Phase0 as usize] = 0;
+    s.epochs[Fork::Altair as usize] = 0;
+    s.epochs[Fork::Bellatrix as usize] = 1;
+    let altair = s.at(Fork::Altair);
+    let state = BeaconState::zero(&altair);
+    let mut block = BeaconBlock::zero(&altair);
+    block.state_root = state.root(&altair);
+    Store::new(&s, state, &block).unwrap()
+}
+
+fn finality(s: &Spec, finalized: u64, signers: usize) -> LightClientFinalityUpdate {
+    let mut update = LightClientFinalityUpdate::zero(s);
+    update.attested_header.beacon.slot = 5;
+    update.finalized_header.beacon.slot = finalized;
+    update.signature_slot = 6;
+    for i in 0..signers {
+        update.sync_aggregate.sync_committee_bits.set(i, true);
+    }
+    update
+}
+
+#[test]
+fn updates_come_late_enough() {
+    let mut store = altair_store();
+    let s = store.s.at(Fork::Altair);
+    let update = finality(&s, 0, 32);
+    let mut seen = Seen::new();
+    let due = Gate::new(&mut store, &mut seen, 0).sync_message_due_ms(6);
+    // A third of minimal's 6 seconds after the slot's start.
+    assert_eq!(due, 6 * 6000 + 2000);
+    let early = due - s.maximum_gossip_clock_disparity - 1;
+    let mut sent = LightSent::default();
+    let mut gate = Gate::new(&mut store, &mut seen, early);
+    let verdict = gate.light_finality(&update, Fork::Altair, Some(&update), &mut sent);
+    assert!(matches!(verdict, Err(Refusal::Ignore(_))), "{verdict:?}");
+    assert_eq!(sent, LightSent::default());
+    let mut gate = Gate::new(&mut store, &mut seen, early + 1);
+    assert_eq!(
+        gate.light_finality(&update, Fork::Altair, Some(&update), &mut sent),
+        Ok(())
+    );
+    assert_eq!(sent.finality, Some((0, true)));
+}
+
+#[test]
+fn only_what_this_node_has_goes_on() {
+    let mut store = altair_store();
+    let s = store.s.at(Fork::Altair);
+    let mut seen = Seen::new();
+    let now = 60_000;
+    let mut sent = LightSent::default();
+    let mine = finality(&s, 3, 20);
+    let other = finality(&s, 4, 32);
+    let mut gate = Gate::new(&mut store, &mut seen, now);
+    for local in [None, Some(&mine)] {
+        let verdict = gate.light_finality(&other, Fork::Altair, local, &mut sent);
+        assert!(matches!(verdict, Err(Refusal::Ignore(_))), "{verdict:?}");
+    }
+    assert_eq!(
+        gate.light_finality(&mine, Fork::Altair, Some(&mine), &mut sent),
+        Ok(())
+    );
+    // The same again isn't news.
+    let verdict = gate.light_finality(&mine, Fork::Altair, Some(&mine), &mut sent);
+    assert!(matches!(verdict, Err(Refusal::Known(_))), "{verdict:?}");
+    // Nor is the same final header with fewer signers, but more than two thirds is.
+    assert!(!has_most_signers(&mine.sync_aggregate.clone()));
+    let most = finality(&s, 3, 22);
+    assert!(has_most_signers(&most.sync_aggregate));
+    assert!(sent.is_new_finality(&most));
+    assert!(!sent.is_new_finality(&finality(&s, 3, 21)));
+    assert!(!sent.is_new_finality(&finality(&s, 2, 32)));
+    assert_eq!(
+        gate.light_finality(&most, Fork::Altair, Some(&most), &mut sent),
+        Ok(())
+    );
+    assert!(!sent.is_new_finality(&finality(&s, 3, 32)));
+    assert!(sent.is_new_finality(&finality(&s, 4, 1)));
+}
+
+#[test]
+fn updates_are_of_the_fork_of_their_header() {
+    let mut store = altair_store();
+    let altair = store.s.at(Fork::Altair);
+    let bellatrix = store.s.at(Fork::Bellatrix);
+    let mut seen = Seen::new();
+    let mut gate = Gate::new(&mut store, &mut seen, 600_000);
+    let mut sent = LightSent::default();
+    let mut update = LightClientOptimisticUpdate::zero(&altair);
+    update.attested_header.beacon.slot = 7;
+    update.signature_slot = 8;
+    assert_eq!(
+        gate.light_optimistic(&update, Fork::Altair, Some(&update), &mut sent),
+        Ok(())
+    );
+    assert_eq!(sent.optimistic, Some(7));
+    let verdict = gate.light_optimistic(&update, Fork::Altair, Some(&update), &mut sent);
+    assert!(matches!(verdict, Err(Refusal::Known(_))), "{verdict:?}");
+    // Signed in Bellatrix, but about a header of Altair.
+    let mut later = LightClientOptimisticUpdate::zero(&bellatrix);
+    later.attested_header.beacon.slot = 8;
+    later.signature_slot = 9;
+    let verdict = gate.light_optimistic(&later, Fork::Altair, Some(&later), &mut sent);
+    assert!(matches!(verdict, Err(Refusal::Reject(_))), "{verdict:?}");
+    assert_eq!(
+        gate.light_optimistic(&later, Fork::Bellatrix, Some(&later), &mut sent),
+        Ok(())
+    );
+    assert_eq!(sent.optimistic, Some(8));
 }

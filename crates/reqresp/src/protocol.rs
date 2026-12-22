@@ -20,9 +20,15 @@ pub enum Protocol {
     ColumnsByRoot,
     PayloadsByRange,
     PayloadsByRoot,
+    /// What a light client starts from, by the root of a block.
+    LightBootstrap,
+    /// The best update of each period in a range.
+    LightUpdates,
+    LightFinality,
+    LightOptimistic,
 }
 
-pub const PROTOCOLS: [Protocol; 15] = [
+pub const PROTOCOLS: [Protocol; 19] = [
     Protocol::StatusV1,
     Protocol::StatusV2,
     Protocol::Goodbye,
@@ -38,6 +44,10 @@ pub const PROTOCOLS: [Protocol; 15] = [
     Protocol::ColumnsByRoot,
     Protocol::PayloadsByRange,
     Protocol::PayloadsByRoot,
+    Protocol::LightBootstrap,
+    Protocol::LightUpdates,
+    Protocol::LightFinality,
+    Protocol::LightOptimistic,
 ];
 
 impl Protocol {
@@ -72,6 +82,18 @@ impl Protocol {
             Protocol::PayloadsByRoot => {
                 "/eth2/beacon_chain/req/execution_payload_envelopes_by_root/1/ssz_snappy"
             }
+            Protocol::LightBootstrap => {
+                "/eth2/beacon_chain/req/light_client_bootstrap/1/ssz_snappy"
+            }
+            Protocol::LightUpdates => {
+                "/eth2/beacon_chain/req/light_client_updates_by_range/1/ssz_snappy"
+            }
+            Protocol::LightFinality => {
+                "/eth2/beacon_chain/req/light_client_finality_update/1/ssz_snappy"
+            }
+            Protocol::LightOptimistic => {
+                "/eth2/beacon_chain/req/light_client_optimistic_update/1/ssz_snappy"
+            }
         }
     }
 
@@ -105,6 +127,10 @@ impl Protocol {
                 fork >= Fork::Fulu
             }
             Protocol::PayloadsByRange | Protocol::PayloadsByRoot => fork >= Fork::Gloas,
+            Protocol::LightBootstrap
+            | Protocol::LightUpdates
+            | Protocol::LightFinality
+            | Protocol::LightOptimistic => fork >= Fork::Altair,
         }
     }
 

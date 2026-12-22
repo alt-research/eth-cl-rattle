@@ -90,6 +90,54 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | A block from before Gloas counts as one whose payload is there, in votes and for the first block of the fork | The consensus specs, Lodestar |
 | Checking an envelope against the post-state and applying its requests only when a later block builds on it | [Gloas fork choice](https://github.com/ethereum/consensus-specs/blob/v1.7.0/specs/gloas/fork-choice.md#new-verify_execution_payload_envelope), [Lighthouse](https://github.com/sigp/lighthouse/blob/v8.4.0-rc.2/consensus/state_processing/src/envelope_processing.rs) |
 | Saying that a payload came in time as soon as the node has it, and trying again when it's due | Lighthouse |
+| Building on the parent of a block that came late and got few votes | The consensus specs, and Lighthouse, Prysm and Teku |
+| Not telling the execution client of such a block while the next proposer works through this node, but no longer than until the next slot's re-org cutoff | Lighthouse, up to Fulu |
+
+For the blocks from before the first state, in [backfill.rs](../crates/peers/src/backfill.rs)
+of `peers` and [backfill.rs](../bin/beacon/src/backfill.rs) of `beacon`. On December 22, 2026,
+the backfill of Lighthouse, Prysm, Teku, Nimbus, Lodestar and Grandine was read again; the
+code here is written anew.
+
+| Idea | Where it is known from |
+|---|---|
+| Ranges of 32 slots, newest first, from the oldest block that is there, with a few open at once | Lighthouse (one epoch, five open), Prysm (32 slots, two), Nimbus (32 slots) |
+| A block counts only if its root is what the block after it names, back from the anchor's block | All clients |
+| Proposers' signatures checked in one batch, with the keys of a newer state and the fork of each block's epoch, and not whether the proposer was the right one | Lighthouse, Prysm, Teku; Nimbus checks them one at a time |
+| A parent that an answer leaves out is asked for by its root, which shows who left it out | Teku asks by root after an empty range, Nimbus blames a node that withheld blocks once a later one doesn't link |
+| A range that a node said was empty is asked for again, from another, once a block in it turns up | Lighthouse, Prysm |
+| The oldest block and its parent, written after the blocks, so that a crash only repeats work | Lighthouse (`AnchorInfo`), Prysm (`BackfillStatus`), Grandine |
+| A restart looks for blocks that were saved before that note | Nimbus, which finds its oldest block from the database |
+| As far back as `compute_min_epochs_for_block_requests`, which counts from now and is shorter from Gloas on | The consensus specs, Lighthouse, Prysm, Grandine |
+| Only while the head needs nothing from other nodes, and not early in a slot | Lighthouse (pauses during range sync, works at set times in a slot), Teku, Grandine |
+| Telling other nodes the oldest slot as it moves, as `earliest_available_slot` | Lighthouse, Teku, Grandine; the consensus specs |
+| Blobs by range before Fulu within their window, checked against the block's commitments, their inclusion proof and KZG | Lighthouse, Prysm, Teku |
+| Columns by range from nodes that keep them, and only those that this node keeps | Prysm, Nimbus |
+| From Gloas on, a payload only if the bid of the block after it builds on it, checked against the bid and its hash | The consensus specs, Lighthouse, Prysm, Teku |
+| A payload's signature only where the key is known: the proposer's own, or a builder that was in the registry before | The consensus specs, Prysm (`DepositEpoch`), Lighthouse checks only the proposer's own |
+| Neither the execution client nor the fork choice hears of older blocks | All clients |
+| Keeping more custody groups for the effective balances of validators in the last final state, counted from those that registered in the last few epochs, never fewer, and as many after a restart | The consensus specs, Lighthouse, Teku, Lodestar, Prysm, Grandine |
+| Saying so at once, in the record and the metadata, and that only later slots have all columns | The consensus specs, Teku, Lodestar, Grandine |
+| The subnets of a node's columns from its record's name and `cgc` | All clients |
+| Lookups of random nodes that keep the records of subnets that lack nodes, four at once | Lighthouse, Prysm, Nimbus, Lodestar |
+| Pauses between searches that find nothing, as small networks never have all subnets | Lighthouse, which tries three times |
+| The number of nodes in each subnet as `network_subnet_peer_count` | Teku |
+| Telling the execution client the columns that are kept, with the lowest bit first | Lighthouse, Prysm, Geth, Reth |
+
+For builders, in [builder](../crates/builder/src), [builders.rs](../bin/beacon/src/builders.rs)
+and [the validator client](../bin/validator/src/proposing.rs):
+
+| Idea | Where it is known from |
+|---|---|
+| Asking the builder and the node's own execution client at once, and taking the node's own payload whenever in doubt | Lighthouse, Teku, and the [builder specs](https://github.com/ethereum/builder-specs/blob/main/specs/bellatrix/validator.md) |
+| The node's own payload wins if it is worth at least the builder's times the boost factor, in percent | The Beacon API's `builder_boost_factor`, Lighthouse |
+| Asking for no bid for a validator that hasn't registered | Prysm |
+| No builders after more than three missed slots in a row, eight in an epoch, or three epochs without finality | Lighthouse's defaults |
+| Checking the bid in the node, and not trusting MEV-Boost to, since it can be told not to | The builder specs; ethereum-package turns MEV-Boost's check off |
+| 950 ms for a bid, none after two seconds into the slot, and four seconds for the payload | MEV-Boost |
+| The second version of handing in a blinded block from Fulu on, where the builder publishes, and the first before | The builder specs, Lighthouse |
+| Never a second block for a slot whose blinded block was signed | The builder specs |
+| Signing registrations without waiting for doppelganger protection, since they are harmless | Lighthouse |
+| From Gloas on, the highest bid by gossip for each slot and parent, and the bid's worth against the node's own payload | The Gloas specs, Lighthouse |
 
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),

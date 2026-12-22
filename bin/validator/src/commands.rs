@@ -1,5 +1,6 @@
 // The commands of `validator`.
 
+use crate::board::Builders;
 use crate::keeper::{Keeper, Start};
 use crate::running::{self, Settings};
 use json::hex;
@@ -9,17 +10,23 @@ use std::io::{Write, stderr};
 use std::process::ExitCode;
 use std::thread::available_parallelism;
 use types::{Root, Spec};
+use validator_core::per_key::Defaults;
 
 const USAGE: &str = "usage: validator run --beacon-nodes URL[,URL...] --data-dir FOLDER
                      --validators-dir FOLDER --secrets-dir FOLDER
-                     --suggested-fee-recipient ADDRESS [--graffiti TEXT]
+                     --suggested-fee-recipient ADDRESS [--graffiti TEXT] [--gas-limit N]
                      [--init-slashing-protection] [--enable-doppelganger-protection]
                      [--config FILE] [--threads N]
+                     [--validators-external-signer-url URL]
+                     [--validators-external-signer-public-keys KEY[,KEY...]|external-signer]
+                     [--validators-external-signer-timeout MS]
+                     [--http] [--http-address IP] [--http-port PORT] [--http-token-path FILE]
+                     [--builder-proposals [--builder-boost-factor N]]
        validator import --data-dir FOLDER FILE
        validator export --data-dir FOLDER FILE
 
 `run` does what validators have to do, through the Beacon API of a node: it votes,
-aggregates, signs for sync committees, and makes blocks, up to Gloas. Of several
+aggregates, signs for sync committees, and makes blocks, up to Heze. Of several
 nodes it asks the best one, and the others when that one fails.
 
 Keystores are in --validators-dir as NAME/voting-keystore.json or NAME.json, and the
@@ -31,8 +38,25 @@ wants a folder that is there, unless --init-slashing-protection is given. Never 
 two programs with the same keys. To move keys from another client, stop it for good,
 export its slashing protection (EIP-3076), and import that here.
 
+With --builder-proposals, up to Fulu, the validators register with the builders of the
+nodes, and a builder's payload goes into their blocks if it pays more than the node's
+own, in percent of --builder-boost-factor (100 unless given). Their payloads should
+come closer to a gas limit of --gas-limit (60000000 unless given). Only the builder
+can publish such a block: if it doesn't, the slot is lost, since no other block may be
+signed for it.
+
 With --enable-doppelganger-protection, nothing is signed for two to three epochs, and
 the program ends if it sees anyone else sign with one of its keys.
+
+Keys can also be in a remote signer that speaks the Remote Signing API, such as
+Web3Signer: --validators-external-signer-public-keys names them, or external-signer
+takes all that the signer has. Slashing protection is here for them too, and each
+signature is checked before it is used. Local keys never wait for a signer, and a signer
+has --validators-external-signer-timeout milliseconds for each signature (5000).
+
+--http starts the key manager API on --http-address (127.0.0.1) and --http-port
+(5062). Each request needs the token in --http-token-path, which is made if it isn't
+there (FOLDER/api-token.txt in --data-dir).
 
 Without --config, the node says what the network's settings are. `import` and `export`
 read and write the file of EIP-3076.";
@@ -49,7 +73,30 @@ struct Options {
     looks_out: bool,
     may_be_new: bool,
     threads: usize,
+    gas_limit: u64,
+    signer: Option<String>,
+    signer_keys: Option<String>,
+    timeout_ms: u64,
+    http: bool,
+    http_address: Option<String>,
+    http_port: u16,
+    token_path: Option<String>,
+    wants_builders: bool,
+    boost_factor: Option<String>,
     paths: Vec<String>,
+}
+
+/// The gas limit that our blocks ask builders for, if nothing else is chosen.
+const GAS_LIMIT: u64 = 60_000_000;
+/// The port of the key manager, as in other clients.
+const HTTP_PORT: u16 = 5062;
+
+/// Reads a number above zero.
+fn positive(value: Option<String>, name: &str) -> Result<u64, String> {
+    match value.map(|text| text.parse::<u64>()) {
+        Some(Ok(number)) if number > 0 => Ok(number),
+        _ => Err(format!("{name} needs a number above zero")),
+    }
 }
 
 fn arguments() -> Result<Vec<String>, String> {
@@ -94,14 +141,26 @@ fn options() -> Result<Options, String> {
         looks_out: false,
         may_be_new: false,
         threads: cores(),
+        gas_limit: GAS_LIMIT,
+        signer: None,
+        signer_keys: None,
+        timeout_ms: 5000,
+        http: false,
+        http_address: None,
+        http_port: HTTP_PORT,
+        token_path: None,
+        wants_builders: false,
+        boost_factor: None,
         paths: Vec::new(),
     };
     let mut arguments = arguments()?.into_iter();
     while let Some(argument) = arguments.next() {
         let (argument, joined) = parted(argument);
         if joined.is_some()
-            && let "--enable-doppelganger-protection" | "--init-slashing-protection" =
-                argument.as_str()
+            && let "--enable-doppelganger-protection"
+            | "--init-slashing-protection"
+            | "--builder-proposals"
+            | "--http" = argument.as_str()
         {
             return Err(format!("{argument} takes no value"));
         }
@@ -113,6 +172,35 @@ fn options() -> Result<Options, String> {
             "--suggested-fee-recipient" => &mut options.fee_recipient,
             "--graffiti" => &mut options.graffiti,
             "--config" => &mut options.config,
+            "--validators-external-signer-url" => &mut options.signer,
+            "--validators-external-signer-public-keys" => &mut options.signer_keys,
+            "--http-address" => &mut options.http_address,
+            "--http-token-path" => &mut options.token_path,
+            "--http" => {
+                options.http = true;
+                continue;
+            }
+            "--gas-limit" => {
+                options.gas_limit = positive(joined.or_else(|| arguments.next()), &argument)?;
+                continue;
+            }
+            "--validators-external-signer-timeout" => {
+                options.timeout_ms = positive(joined.or_else(|| arguments.next()), &argument)?;
+                continue;
+            }
+            "--http-port" => {
+                let port = positive(joined.or_else(|| arguments.next()), &argument)?;
+                options.http_port = match u16::try_from(port) {
+                    Ok(port) => port,
+                    Err(_) => return Err("--http-port is too large".to_string()),
+                };
+                continue;
+            }
+            "--builder-boost-factor" => &mut options.boost_factor,
+            "--builder-proposals" => {
+                options.wants_builders = true;
+                continue;
+            }
             "--enable-doppelganger-protection" => {
                 options.looks_out = true;
                 continue;
@@ -171,6 +259,25 @@ fn graffiti(text: &str) -> Result<Root, String> {
     Ok(graffiti)
 }
 
+/// A whole number, or the default.
+fn whole(value: &Option<String>, name: &str, default: u64) -> Result<u64, String> {
+    match value {
+        None => Ok(default),
+        Some(text) => text
+            .parse()
+            .map_err(|_| format!("{name} needs a whole number")),
+    }
+}
+
+/// What the validators want of builders.
+fn builders(options: &Options) -> Result<Option<Builders>, String> {
+    let boost_factor = whole(&options.boost_factor, "--builder-boost-factor", 100)?;
+    if !options.wants_builders {
+        return Ok(None);
+    }
+    Ok(Some(Builders { boost_factor }))
+}
+
 fn read(path: &str) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|error| format!("{path}: {error}"))
 }
@@ -187,15 +294,53 @@ fn run(options: &Options) -> Result<(), String> {
         Some(path) => Some(config::read(&read(path)?).map_err(|error| format!("{path}: {error}"))?),
         None => None,
     };
+    let signer_keys = match options.signer_keys.as_deref() {
+        None => Some(Vec::new()),
+        Some("external-signer") => None,
+        Some(list) => {
+            let mut keys = Vec::new();
+            for text in list.split(',') {
+                match fixed(text.trim()) {
+                    Some(key) => keys.push(key),
+                    None => return Err(format!("{text} isn't a public key")),
+                }
+            }
+            Some(keys)
+        }
+    };
+    if options.signer.is_none() && options.signer_keys.is_some() {
+        return Err("--validators-external-signer-public-keys needs \
+                    --validators-external-signer-url"
+            .to_string());
+    }
+    let manager = if options.http {
+        Some(running::Manager {
+            address: options.http_address.as_deref().unwrap_or("127.0.0.1"),
+            port: options.http_port,
+            token_path: options.token_path.as_deref(),
+        })
+    } else {
+        None
+    };
     let reason = running::run(&Settings {
         nodes: needed(&options.nodes, "--beacon-nodes")?,
         folder: needed(&options.folder, "--data-dir")?,
         keystores: needed(&options.keystores, "--validators-dir")?,
         passwords: needed(&options.passwords, "--secrets-dir")?,
-        fee_recipient,
-        graffiti: graffiti(options.graffiti.as_deref().unwrap_or(""))?,
+        defaults: Defaults {
+            fee_recipient,
+            gas_limit: options.gas_limit,
+            graffiti: graffiti(options.graffiti.as_deref().unwrap_or(""))?,
+        },
+        signer: running::Signer {
+            url: options.signer.as_deref(),
+            keys: signer_keys,
+            timeout_ms: options.timeout_ms,
+        },
+        manager,
         spec,
         looks_out: options.looks_out,
+        builders: builders(options)?,
         may_be_new: options.may_be_new,
         threads: options.threads,
     })?;

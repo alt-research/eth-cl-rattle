@@ -1,0 +1,82 @@
+# Our node and validator client in Heze beside six other consensus clients, and eth-rattle beside
+# four other execution clients, with the rules of hegota-devnet-1 (consensus specs v1.7.0).
+# The image of ethlambda under `cl_type: ethlambda` is its own one here. See docs/NETWORKS.md.
+
+participants:
+  - el_type: ethrex
+    el_image: ethpandaops/ethrex:hegota-devnet-1
+    cl_type: ethlambda
+    cl_image: ethpandaops/ethlambda:hegota-devnet-1
+    vc_type: ethlambda
+    vc_image: ethpandaops/ethlambda:hegota-devnet-1
+    supernode: true
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:hegota-devnet-1
+    supernode: true
+  - el_type: besu
+    el_image: ethpandaops/besu:hegota-devnet-1
+    cl_type: teku
+    cl_image: ethpandaops/teku:hegota-devnet-1
+  - el_type: reth
+    el_image: ethpandaops/reth:hegota-devnet-1
+    cl_type: lodestar
+    cl_image: ethpandaops/lodestar:hegota-devnet-1
+  - el_type: nethermind
+    el_image: ethpandaops/nethermind:hegota-devnet-1
+    cl_type: prysm
+    cl_image: ethpandaops/prysm-beacon-chain:hegota-devnet-1-minimal
+    vc_image: ethpandaops/prysm-validator:hegota-devnet-1-minimal
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: nimbus
+    cl_image: ethpandaops/nimbus-eth2:hegota-devnet-1-minimal
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:hegota
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:hegota
+    supernode: true
+  - el_type: ethrex
+    el_image: ethpandaops/ethrex:hegota-devnet-1
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:hegota
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:hegota
+  - el_type: nethermind
+    el_image: ethpandaops/nethermind:hegota-devnet-1
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:hegota
+    vc_type: lighthouse
+    vc_image: ethpandaops/lighthouse:hegota-devnet-1
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:hegota
+    vc_type: teku
+    vc_image: ethpandaops/teku:hegota-devnet-1
+
+network_params:
+  preset: minimal
+  gloas_fork_epoch: 0
+  heze_fork_epoch: 4
+  num_validator_keys_per_node: 32
+  genesis_delay: 60
+
+ethereum_genesis_generator_params:
+  image: ethpandaops/ethereum-genesis-generator:6.2.15
+
+additional_services:
+  - dora
+  - spamoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 20
+    - scenario: blob-combined
+      config:
+        throughput: 2

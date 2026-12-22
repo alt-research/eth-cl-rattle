@@ -1,19 +1,26 @@
 // Starts everything, and ends it when there is a reason to.
 
-use crate::board::{Board, Facts, NEWEST, log};
+use crate::board::{Board, Builders, Facts, NEWEST, log};
 use crate::clock::{now, pause};
 use crate::connection::Connection;
 use crate::keeper::{Keeper, Start};
-use crate::keys::Keys;
+use crate::keymanager::{self, PER_KEY, listen, read_remote_keys, remote, signer_address, token};
+use crate::keys::{Keys, Place};
 use crate::locks::Mutex;
 use crate::threads::both;
 use crate::{listening, payload_committee, planning, proposing, sync_committee, voting};
 use http::{Address, get};
-use types::{FAR_FUTURE, FORKS, Root, Spec};
+use std::fs;
+use std::io::ErrorKind;
+use std::net::TcpListener;
+use types::Pubkey;
+use types::{FAR_FUTURE, FORKS, Spec};
 use validator_core::answers::{Genesis, read_genesis, read_spec};
 use validator_core::bodies;
 use validator_core::clock::Clock;
 use validator_core::doppelganger::Lookout;
+use validator_core::per_key::{Defaults, PerKey};
+use validator_core::remote::{PUBLIC_KEYS, read_public_keys};
 use validator_core::signing::Chain;
 
 /// The port of a Beacon API, if none is given.
@@ -24,17 +31,39 @@ const WAIT_MS: u64 = 5000;
 const PAUSE_MS: u64 = 2000;
 /// The longest answer to the first questions.
 const MOST_BODY: usize = 4 << 20;
+/// The file of the key manager's token in the data folder, if no other is given.
+const TOKEN: &str = "api-token.txt";
+
+/// Where the keys of a remote signer are.
+pub struct Signer<'a> {
+    pub url: Option<&'a str>,
+    /// Its keys that we use. `None` asks the signer for all of them.
+    pub keys: Option<Vec<Pubkey>>,
+    /// How long it has for each signature.
+    pub timeout_ms: u64,
+}
+
+/// Where the key manager listens, and the file of its token.
+pub struct Manager<'a> {
+    pub address: &'a str,
+    pub port: u16,
+    pub token_path: Option<&'a str>,
+}
 
 pub struct Settings<'a> {
     pub nodes: &'a str,
     pub folder: &'a str,
     pub keystores: &'a str,
     pub passwords: &'a str,
-    pub fee_recipient: types::Address,
-    pub graffiti: Root,
+    /// What a key has if nothing else was chosen for it.
+    pub defaults: Defaults,
+    pub signer: Signer<'a>,
+    /// `None` if there is no key manager.
+    pub manager: Option<Manager<'a>>,
     /// `None` takes what the node says.
     pub spec: Option<Spec>,
     pub looks_out: bool,
+    pub builders: Option<Builders>,
     /// The folder may be new.
     pub may_be_new: bool,
     pub threads: usize,
@@ -99,11 +128,75 @@ fn find_network(nodes: &[Address], spec: Option<&Spec>) -> (Genesis, Spec) {
     }
 }
 
+/// The key manager's thread, if there is one.
+fn manage(board: &Board, manager: Option<(TcpListener, String)>, settings: &Settings) {
+    let Some((listener, token)) = manager else {
+        return;
+    };
+    let manager = keymanager::Manager {
+        board,
+        listener,
+        token,
+        folder: settings.folder.to_string(),
+        signer: settings.signer.url.map(str::to_string),
+        threads: settings.threads,
+    };
+    manager.run();
+}
+
+/// Asks a signer which keys it has.
+fn signer_keys(url: &str) -> Result<Vec<Pubkey>, String> {
+    let address = signer_address(url)?;
+    let mut connection = Connection::new(address.clone());
+    let end = now().saturating_add(WAIT_MS);
+    let asked = get(&address, PUBLIC_KEYS, "application/json");
+    let answer = connection.ask(&asked, MOST_BODY, end)?;
+    match read_public_keys(&answer.body) {
+        Some(keys) if answer.status == 200 => Ok(keys),
+        _ => Err(format!(
+            "{url} doesn't list its keys, status {}",
+            answer.status
+        )),
+    }
+}
+
+/// Adds the keys of the signer that was given, and those that the key manager added before.
+fn add_remote_keys(keys: &Keys, settings: &Settings) -> Result<(), String> {
+    let mut count: usize = 0;
+    if let Some(url) = settings.signer.url {
+        let pubkeys = match &settings.signer.keys {
+            Some(pubkeys) => pubkeys.clone(),
+            None => signer_keys(url).map_err(|error| format!("the signer: {error}"))?,
+        };
+        for pubkey in pubkeys {
+            let remote = remote(&pubkey, url, true)?;
+            if keys.add(pubkey, Place::Remote(remote)) {
+                count = count.saturating_add(1);
+            }
+        }
+    }
+    for (pubkey, remote) in read_remote_keys(settings.folder)? {
+        if keys.add(pubkey, Place::Remote(remote)) {
+            count = count.saturating_add(1);
+        }
+    }
+    if count > 0 {
+        log(&format!("{count} keys are in remote signers"));
+    }
+    Ok(())
+}
+
 /// Signs what our validators have to, until something makes that impossible. Gives the reason.
 pub fn run(settings: &Settings) -> Result<String, String> {
     let nodes = addresses(settings.nodes)?;
-    let keys = Keys::open(settings.keystores, settings.passwords, settings.threads)?;
-    log(&format!("{} keys are open", keys.len()));
+    let signer = &settings.signer;
+    let keys = Keys::open(
+        settings.keystores,
+        settings.passwords,
+        settings.threads,
+        signer.timeout_ms,
+    )?;
+    log(&format!("{} keystores are open", keys.len()));
     let start = if settings.may_be_new {
         Start::OldOrNew
     } else {
@@ -112,6 +205,36 @@ pub fn run(settings: &Settings) -> Result<String, String> {
     let (genesis, spec) = find_network(&nodes, settings.spec.as_ref());
     let network = genesis.validators_root;
     let (keeper, was_cut) = Keeper::open(settings.folder, Some(&network), start)?;
+    add_remote_keys(&keys, settings)?;
+    let mut per_key = PerKey::new(settings.defaults);
+    let path = format!("{}/{PER_KEY}", settings.folder);
+    match fs::read(&path) {
+        Ok(text) => per_key.read(&text).ok_or(format!("{path} can't be read"))?,
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("{path}: {error}")),
+    }
+    let manager = match &settings.manager {
+        Some(manager) => {
+            let path = match manager.token_path {
+                Some(path) => path.to_string(),
+                None => format!("{}/{TOKEN}", settings.folder),
+            };
+            let token = token(&path)?;
+            let listener = listen(manager.address, manager.port)?;
+            log(&format!(
+                "the key manager listens on {}:{}, with the token in {path}",
+                manager.address, manager.port
+            ));
+            Some((listener, token))
+        }
+        None => None,
+    };
+    if keys.len() == 0 && manager.is_none() {
+        return Err(format!(
+            "there are no keys: {} has no keystores, and no signer was given",
+            settings.keystores
+        ));
+    }
     let clock = Clock::new(&spec, genesis.time);
     let epoch = clock.slot_at(now()).map(|slot| clock.epoch_of(slot));
     let mut first_slot = 0;
@@ -146,9 +269,9 @@ pub fn run(settings: &Settings) -> Result<String, String> {
         },
         clock,
         nodes,
-        fee_recipient: settings.fee_recipient,
-        graffiti: settings.graffiti,
+        builders: settings.builders,
         keys,
+        per_key: Mutex::new(per_key),
         keeper: Mutex::new(keeper),
         facts: Mutex::new(Facts::new(count, lookout)),
         first_slot,
@@ -168,7 +291,17 @@ pub fn run(settings: &Settings) -> Result<String, String> {
         || {
             both(
                 || proposing::run(&board),
-                || both(|| listening::run(&board), || planning::run(&board)),
+                || {
+                    both(
+                        || listening::run(&board),
+                        || {
+                            both(
+                                || planning::run(&board),
+                                || manage(&board, manager, settings),
+                            )
+                        },
+                    )
+                },
             )
         },
     );

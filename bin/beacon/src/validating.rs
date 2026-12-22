@@ -4,11 +4,12 @@ use crate::api::Api;
 use crate::clock::milliseconds;
 use crate::desk::{Own, OwnPayload, head_node, start_of};
 use crate::network::Order;
-use crate::node::NO_ROOT;
+use crate::node::{NO_ROOT, log};
 use beacon_api::{
-    BlockDuty, CommitteeWish, Duties, Handed, NewBlock, PayloadDuty, Refusal, SignedContents,
-    SignedEnvelope, SyncDuty, SyncWish, Validating, VoteDuty,
+    BlockDuty, CommitteeWish, Duties, Handed, NewBlock, PayloadDuty, Refusal, SignedBlinded,
+    SignedContents, SignedEnvelope, SyncDuty, SyncWish, Validating, VoteDuty, Wishes,
 };
+use builder::{is_registration_signed, read_accepted, read_revealed};
 use engine::BlobsBundle;
 use follow::{Block, Place};
 use fork_choice::PayloadStatus;
@@ -17,10 +18,11 @@ use keystore::{
     attester_duties, dependent_root, proposer_dependent_root, proposer_duties, ptc_dependent_root,
     ptc_duties, sync_duties,
 };
-use produce::{column_sidecars, is_bundle_proved, late_column_sidecars};
+use produce::{column_sidecars, is_bundle_proved, late_column_sidecars, unblind};
 use transition::constants::SYNC_COMMITTEE_SUBNET_COUNT;
 use transition::math::remainder;
 use transition::{Outcome, Step};
+use types::builder::SignedValidatorRegistration;
 use types::network::{DataColumnSidecar, SignedProposerPreferences, SyncCommitteeContribution};
 use types::{
     Address, Attestation, AttestationData, Checkpoint, ExecutionPayloadEnvelope, Fork,
@@ -519,6 +521,7 @@ impl Validating for Api<'_, '_> {
         slot: u64,
         randao: &Signature,
         graffiti: &Root,
+        wishes: &Wishes,
     ) -> Result<NewBlock, Refusal> {
         self.expect_ready()?;
         if !self.node.has_engine() {
@@ -532,7 +535,111 @@ impl Validating for Api<'_, '_> {
         if slot < now || slot > now.saturating_add(1) {
             return Err(bad("it isn't time for the block of this slot"));
         }
-        self.desk.new_block(self.node, slot, randao, graffiti)
+        self.desk
+            .new_block(self.node, slot, randao, graffiti, wishes)
+    }
+
+    /// Hands a signed blinded block to the builder. From Fulu on, the builder publishes the
+    /// block and its columns itself. Before, or if it can't, it gives the payload, and this
+    /// node publishes the block. If it gives nothing, the slot is lost.
+    fn take_blinded(&mut self, blinded: SignedBlinded) -> Result<bool, Refusal> {
+        self.node.tick();
+        let SignedBlinded { fork, signed } = blinded;
+        let slot = signed.message.slot;
+        let s = self.node.spec_at(slot);
+        if s.fork != fork {
+            return Err(bad("the block is of another fork than its slot"));
+        }
+        let root = signed.message.root(&s);
+        let Some(builders) = &mut self.desk.builders else {
+            return Err(bad("this node has no builder"));
+        };
+        // From now on, no other block of the slot is published here.
+        builders.note_signed(slot, &root);
+        if self.desk.published == Some(root) || self.node.store.find(&root).is_some() {
+            // A client can ask again if it got no answer.
+            return Ok(true);
+        }
+        if s.has(Fork::Fulu) {
+            match builders.submit(&s, &signed, true) {
+                Ok(answer) if read_accepted(&answer).is_ok() => {
+                    log(&format!("The builder publishes the block of slot {slot}"));
+                    self.desk.published = Some(root);
+                    return Ok(true);
+                }
+                // As MEV-Boost does, a builder that can't is asked by the first version.
+                Ok(answer) => log(&format!(
+                    "The builder didn't take the block of slot {slot} by the second version ({}), so the first is tried",
+                    answer.status
+                )),
+                Err(reason) => {
+                    return Err(failed(&format!(
+                        "the builder didn't answer for the block of slot {slot} ({reason}); only it can publish the block"
+                    )));
+                }
+            }
+        }
+        let lost = |reason: String| {
+            log(&format!(
+                "The block of slot {slot} is lost, since the builder didn't give its payload: {reason}"
+            ));
+            failed(&format!("the builder didn't give the payload: {reason}"))
+        };
+        let answer = builders.submit(&s, &signed, false).map_err(lost)?;
+        let revealed = read_revealed(&s, &answer).map_err(lost)?;
+        let Some(full) = unblind(&s, &signed, &revealed.payload) else {
+            return Err(lost("its payload isn't the one of the header".to_string()));
+        };
+        if s.has(Fork::Deneb)
+            && revealed.commitments != full.message.body.blob_kzg_commitments.to_vec()
+        {
+            return Err(lost("its blobs aren't those of the block".to_string()));
+        }
+        self.take_block(SignedContents {
+            fork,
+            signed: full,
+            proofs: revealed.proofs,
+            blobs: revealed.blobs,
+        })
+    }
+
+    /// Keeps the registrations of validators that are known and haven't left, and hands the
+    /// new ones to the builder.
+    fn register(&mut self, registrations: &[SignedValidatorRegistration]) -> Result<(), Refusal> {
+        self.desk.open();
+        if self.desk.builders.is_none() {
+            return Ok(());
+        }
+        let s = self.node.settings.spec.clone();
+        let known = answered(self.gate().at_head(|step| {
+            let epoch = step.current_epoch();
+            let mut known = Vec::new();
+            for signed in registrations {
+                let pubkey = &signed.message.pubkey;
+                let place = step.shared.place(&step.state.validators, pubkey);
+                let validator = place.and_then(|place| step.state.validators.get(place));
+                known.push(validator.is_some_and(|validator| validator.exit_epoch > epoch));
+            }
+            Ok((epoch, known))
+        }))?;
+        let (epoch, known) = known;
+        let mut given = Vec::new();
+        for (signed, is_known) in registrations.iter().zip(known) {
+            if is_known && is_registration_signed(&s, signed) {
+                given.push(*signed);
+            }
+        }
+        let Some(builders) = &mut self.desk.builders else {
+            return Ok(());
+        };
+        let due = builders.registry.take(epoch, &given);
+        builders.register(&s, &due);
+        if given.len() < registrations.len() {
+            return Err(bad(
+                "some registrations are of unknown validators, or wrongly signed",
+            ));
+        }
+        Ok(())
     }
 
     fn take_block(&mut self, contents: SignedContents) -> Result<bool, Refusal> {
@@ -549,6 +656,16 @@ impl Validating for Api<'_, '_> {
             return Err(bad("the block is of another fork than its slot"));
         }
         let root = signed.message.root(&s);
+        if self
+            .desk
+            .builders
+            .as_ref()
+            .is_some_and(|builders| builders.has_signed_other(slot, Some(&root)))
+        {
+            return Err(bad(
+                "a blinded block of this slot is signed, and a second block would be slashable",
+            ));
+        }
         let bundle = BlobsBundle {
             commitments: signed.message.body.blob_kzg_commitments.to_vec(),
             proofs,
@@ -686,6 +803,8 @@ impl Validating for Api<'_, '_> {
         self.desk.open();
         let s = self.node.settings.spec;
         for wish in wishes {
+            let epoch = wish.slot.checked_div(s.slots_per_epoch).unwrap_or(0);
+            self.desk.attach(wish.validator_index, epoch);
             // The others only need nodes to send their votes to.
             if wish.is_aggregator {
                 let place = remainder(wish.slot, s.slots_per_epoch);
@@ -702,7 +821,9 @@ impl Validating for Api<'_, '_> {
 
     fn join_sync_committees(&mut self, wishes: &[SyncWish]) -> Result<(), Refusal> {
         self.desk.open();
+        let epoch = self.node.store.current_epoch();
         for wish in wishes {
+            self.desk.attach(wish.validator_index, epoch);
             self.desk.need_sync(self.node.settings.spec, wish);
         }
         Ok(())
@@ -710,7 +831,9 @@ impl Validating for Api<'_, '_> {
 
     fn prepare(&mut self, recipients: &[(u64, Address)]) -> Result<(), Refusal> {
         self.desk.open();
+        let epoch = self.node.store.current_epoch();
         for (validator, recipient) in recipients {
+            self.desk.attach(*validator, epoch);
             self.desk.pay(*validator, *recipient);
         }
         Ok(())

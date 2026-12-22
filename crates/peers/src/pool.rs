@@ -1,7 +1,8 @@
 // The blocks that wait for something, and what to ask other nodes for.
 //
 // All blocks go through here, whether they came by gossip, for a range of slots, or by
-// their roots. A block is ready once its parent is in the chain and its columns are here.
+// their roots. A block is ready once its parent is in the chain and its columns are here,
+// or before Fulu its blobs.
 // From Gloas on, it is the payload that needs the columns, and the block needs the payload
 // that it builds on. The `Shelf` has the payloads.
 // Far behind the others, blocks are asked for by their slots. A parent that is missing
@@ -11,7 +12,7 @@
 use crate::shelf::{ReadyPayload, Shelf};
 use follow::Block;
 use reqresp::{BlocksByRange, ColumnIds, Request, StatusV2};
-use types::network::DataColumnsByRootIdentifier;
+use types::network::{BlobIdentifier, DataColumnsByRootIdentifier};
 use types::{BeaconBlock, Root, Seq, Spec};
 
 /// How many slots are asked for at once, and how many blocks may wait while there are
@@ -27,6 +28,9 @@ const MOST_HELD: usize = 512;
 
 /// So many blocks of one node may wait that it has sent without being asked.
 const MOST_GIFTS: usize = 16;
+
+/// How many blobs are asked for at once, of `MAX_REQUEST_BLOB_SIDECARS`.
+const MOST_BLOBS: usize = 128;
 
 /// How many columns may wait for their blocks.
 const MOST_EARLY: usize = 1024;
@@ -123,6 +127,8 @@ struct Held {
     from: u64,
     is_gift: bool,
     missing: Vec<u64>,
+    /// Whether what is missing are blobs, which all nodes have, rather than columns.
+    is_blobs: bool,
     columns: Vec<(u64, Vec<u8>)>,
     /// Who was asked for its columns.
     tried: Vec<u64>,
@@ -214,6 +220,15 @@ impl Pool {
     }
 
     /// A block that waits.
+    /// The block that waits for these, from before Fulu, needs blobs rather than columns.
+    pub fn needs_blobs(&mut self, root: &Root) {
+        for held in self.held.iter_mut() {
+            if held.block.place.root == *root {
+                held.is_blobs = true;
+            }
+        }
+    }
+
     pub fn block(&self, root: &Root) -> Option<&BeaconBlock> {
         for held in &self.held {
             if held.block.place.root == *root {
@@ -230,6 +245,11 @@ impl Pool {
             blocks.push((held.block.place.root, held.from, &held.block.signed.message));
         }
         blocks
+    }
+
+    /// Whether anything that was asked for isn't here yet.
+    pub fn is_busy(&self) -> bool {
+        self.helpers.iter().any(|helper| helper.open > 0)
     }
 
     pub fn helper_count(&self) -> usize {
@@ -400,6 +420,7 @@ impl Pool {
             from,
             is_gift,
             missing: needs,
+            is_blobs: false,
             columns: Vec::new(),
             tried: Vec::new(),
             is_asked: false,
@@ -670,6 +691,7 @@ impl Pool {
             from: ready.from,
             is_gift: ready.is_gift,
             missing: Vec::new(),
+            is_blobs: false,
             columns: ready.columns,
             tried: Vec::new(),
             is_asked: false,
@@ -1085,10 +1107,48 @@ impl Pool {
 
     fn ask_for_columns(&mut self, now: u64, asks: &mut Vec<Ask>) {
         for _ in 0..self.helpers.len().saturating_mul(MOST_OPEN as usize) {
-            if !self.ask_for_some_columns(now, asks) {
+            if !self.ask_for_some_blobs(now, asks) && !self.ask_for_some_columns(now, asks) {
                 return;
             }
         }
+    }
+
+    /// Makes one request for the blobs of blocks from before Fulu. Gives whether there was
+    /// something to ask for.
+    fn ask_for_some_blobs(&mut self, now: u64, asks: &mut Vec<Ask>) -> bool {
+        let suits = |helper: &Helper| {
+            self.held
+                .iter()
+                .any(|held| !blobs_from(held, helper, now).is_empty())
+        };
+        let Some(peer) = self.choose(now, &suits) else {
+            return false;
+        };
+        let mut roots = Vec::new();
+        let mut ids = Vec::new();
+        if let Some(helper) = self.helpers.iter().find(|helper| helper.peer == peer) {
+            for held in self.held.iter_mut() {
+                let blobs = blobs_from(held, helper, now);
+                if blobs.is_empty() || ids.len().saturating_add(blobs.len()) > MOST_BLOBS {
+                    continue;
+                }
+                held.is_asked = true;
+                let root = held.block.place.root;
+                roots.push(root);
+                for index in blobs {
+                    ids.push(BlobIdentifier {
+                        block_root: root,
+                        index,
+                    });
+                }
+            }
+        }
+        if ids.is_empty() {
+            return false;
+        }
+        let request = Request::BlobsByRoot(Seq::new(ids));
+        self.ask(peer, Goal::Columns(roots), request, asks);
+        true
     }
 
     /// Makes one request for columns, for as many blocks as fit. Gives whether there was
@@ -1191,7 +1251,8 @@ fn put_column(held: &mut Held, index: u64, ssz: Vec<u8>) {
 fn columns_from(held: &Held, helper: &Helper, now: u64) -> Vec<u64> {
     let mut columns = Vec::new();
     let slot = held.block.place.slot;
-    if held.is_asked
+    if held.is_blobs
+        || held.is_asked
         || held.ask_at > now
         || held.tried.contains(&helper.peer)
         || helper.status.earliest_available_slot > slot
@@ -1204,4 +1265,18 @@ fn columns_from(held: &Held, helper: &Helper, now: u64) -> Vec<u64> {
         }
     }
     columns
+}
+
+/// The blobs of a block from before Fulu to ask a node for now.
+fn blobs_from(held: &Held, helper: &Helper, now: u64) -> Vec<u64> {
+    let slot = held.block.place.slot;
+    if !held.is_blobs
+        || held.is_asked
+        || held.ask_at > now
+        || held.tried.contains(&helper.peer)
+        || helper.status.earliest_available_slot > slot
+    {
+        return Vec::new();
+    }
+    held.missing.clone()
 }

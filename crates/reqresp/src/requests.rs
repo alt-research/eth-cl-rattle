@@ -18,9 +18,16 @@ pub fn write_request(s: &Spec, request: &Request) -> Vec<u8> {
     out
 }
 
-/// Asking for metadata sends nothing, not even a length.
+/// Asking for metadata or the latest updates of light clients sends nothing, not even a
+/// length.
 fn has_payload(protocol: Protocol) -> bool {
-    !matches!(protocol, Protocol::MetaDataV2 | Protocol::MetaDataV3)
+    !matches!(
+        protocol,
+        Protocol::MetaDataV2
+            | Protocol::MetaDataV3
+            | Protocol::LightFinality
+            | Protocol::LightOptimistic
+    )
 }
 
 /// Reads a request as it comes in.

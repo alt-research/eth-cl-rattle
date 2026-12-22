@@ -7,6 +7,7 @@ rattle_binary(
     whole_program = True,
     deps = [
         "//crates/beacon_api",
+        "//crates/builder",
         "//crates/config",
         "//crates/engine",
         "//crates/follow",
@@ -17,6 +18,7 @@ rattle_binary(
         "//crates/json",
         "//crates/keystore",
         "//crates/kzg",
+        "//crates/light",
         "//crates/link",
         "//crates/payload_hash",
         "//crates/peers",

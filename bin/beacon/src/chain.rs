@@ -6,9 +6,11 @@
 // its block, so it can't be judged before that is here.
 
 use crate::api::{Api, Told};
+use crate::backfill::Backfiller;
 use crate::clock::{milliseconds, pause, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
 use crate::files::parse_block;
+use crate::join::{keep_beginning, save_groups};
 use crate::network::{Event, Order};
 use crate::node::{NO_ROOT, Node, log};
 use crate::queue::Queue;
@@ -23,7 +25,11 @@ use json::{Json, to_hex};
 use kzg::Setup;
 use peers::{Blame, Fault, Flaw, Pool, Ready, ReadyPayload};
 use reqresp::{Answer, StatusV2};
-use sidecars::{are_columns_proved, is_column_included, is_column_proved, is_column_whole};
+use sidecars::{
+    Custody, are_columns_proved, is_blob_included, is_blob_proved, is_column_included,
+    is_column_proved, is_column_whole,
+};
+use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::{
     DataColumnSidecar, PayloadAttestationMessage, SignedAggregateAndProof,
     SignedContributionAndProof, SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
@@ -109,8 +115,13 @@ pub struct Chain<'a> {
     /// The slot when the last votes were counted.
     slot: u64,
     follows: bool,
-    has_told_blobs: bool,
     next_status: u64,
+    /// Fetches the blocks from before the first state.
+    backfill: Backfiller,
+    /// How many nodes are in each subnet, for the metrics.
+    subnet_peers: Vec<(Topic, usize)>,
+    /// The epoch and the number of validators for which the custody was last counted.
+    custody_counted: (u64, usize),
 }
 
 fn verdict(result: &Result<(), Refusal>) -> Verdict {
@@ -140,21 +151,30 @@ fn read<T: Ssz>(s: &Spec, data: &[u8]) -> Result<T, Refusal> {
 
 impl<'a> Chain<'a> {
     pub fn new(
-        node: Node<'a>,
+        mut node: Node<'a>,
         front: Option<Front>,
         setup: Setup,
         columns: Vec<u64>,
-        earliest: u64,
+        custody_from: u64,
         events: Queue<Event>,
         orders: Queue<Order>,
     ) -> Chain<'a> {
         let pool = Pool::new(node.newest_slot());
+        let backfill = Backfiller::new(&node, columns.clone(), custody_from);
+        let earliest = backfill.earliest(&node);
+        node.keep_columns(&columns);
+        // The groups that are kept already, so that the file always has the most.
+        let s = node.settings.spec;
+        let per_group = s.number_of_columns.checked_div(s.number_of_custody_groups);
+        let groups = (columns.len() as u64).checked_div(per_group.unwrap_or(1).max(1));
+        let mut desk = Desk::new();
+        desk.custody = Custody::new(groups.unwrap_or(0));
         Chain {
             node,
             front,
             pool,
             seen: Seen::new(),
-            desk: Desk::new(),
+            desk,
             setup,
             columns,
             earliest,
@@ -166,9 +186,15 @@ impl<'a> Chain<'a> {
             votes: Vec::new(),
             slot: 0,
             follows: false,
-            has_told_blobs: false,
             next_status: 0,
+            backfill,
+            subnet_peers: Vec::new(),
+            custody_counted: (u64::MAX, 0),
         }
+    }
+
+    pub fn set_builders(&mut self, builders: Option<crate::builders::Builders>) {
+        self.desk.builders = builders;
     }
 
     /// Goes on until something is wrong with this node, or the network has failed.
@@ -178,12 +204,17 @@ impl<'a> Chain<'a> {
             let now = milliseconds();
             self.node.tick();
             self.start_slot()?;
-            if self.node.finds_engine() {
+            if self.node.finds_engine() || self.node.has_held_enough() {
                 self.node.settle()?;
             }
             self.add_ready()?;
             self.ask(now);
+            let may_ask = self.follows && !self.pool.is_busy();
+            self.backfill
+                .run(&mut self.node, &self.orders, now, may_ask);
+            self.earliest = self.backfill.earliest(&self.node);
             self.show();
+            self.publish_light(now);
             self.serve_validators();
             for (peer, blame) in self.pool.take_blames() {
                 let fault = match blame {
@@ -211,6 +242,11 @@ impl<'a> Chain<'a> {
         for event in front.told.news(&self.node) {
             front.server.publish(&event);
         }
+        if let Some(light) = &mut self.node.light {
+            for event in light.events() {
+                front.server.publish(&event);
+            }
+        }
         let mut api = Api {
             node: &mut self.node,
             seen: &mut self.seen,
@@ -222,6 +258,7 @@ impl<'a> Chain<'a> {
             config: &front.config,
             identity: &front.identity,
             peers: &front.peers,
+            subnet_peers: &self.subnet_peers,
             is_syncing,
         };
         front
@@ -265,6 +302,76 @@ impl<'a> Chain<'a> {
         let (slot, epoch) = (store.current_slot(), store.current_epoch());
         if let Some((votes, sync)) = self.desk.new_subnets(slot, epoch) {
             self.orders.put(Order::Subnets { votes, sync });
+        }
+        self.count_custody();
+    }
+
+    /// Has the network keep more custody groups if the validators here need more (Fulu,
+    /// `validator.md`). It counts in each epoch and for each new validator, with the effective
+    /// balances of the last final state, as the specs want.
+    fn count_custody(&mut self) {
+        let store = &self.node.store;
+        let epoch = store.current_epoch();
+        let s = self.node.spec_at(store.current_slot());
+        let validators = self.desk.custody.validators(epoch);
+        if !s.has(Fork::Fulu) || self.custody_counted == (epoch, validators.len()) {
+            return;
+        }
+        self.custody_counted = (epoch, validators.len());
+        let Some(place) = store.find(&store.finalized.root) else {
+            return;
+        };
+        let Ok(state) = store.state(place) else {
+            return;
+        };
+        // Those that the state doesn't know yet have no balance in it.
+        let mut balances = Vec::new();
+        for index in validators {
+            if let Some(validator) = state.validators.get(index as usize) {
+                balances.push(validator.effective_balance);
+            }
+        }
+        if let Some(groups) = self.desk.custody.update(&s, &balances) {
+            self.orders.put(Order::Custody(groups));
+            if let Err(reason) = save_groups(self.node.settings.folder, groups) {
+                log(&format!(
+                    "The number of custody groups isn't kept: {reason}"
+                ));
+            }
+        }
+    }
+
+    /// The network keeps more columns now. Those of older blocks aren't here, so other nodes
+    /// hear that only later slots have all.
+    fn keep_columns(&mut self, columns: Vec<u64>) {
+        self.node.keep_columns(&columns);
+        self.columns = columns;
+        let next = self.node.store.current_slot().saturating_add(1);
+        self.backfill.keep_columns(self.columns.clone(), next);
+        self.earliest = self.backfill.earliest(&self.node);
+        let folder = self.node.settings.folder;
+        if let Err(reason) = keep_beginning(folder, next, &self.columns) {
+            log(&format!("The columns that are kept aren't noted: {reason}"));
+        }
+    }
+
+    /// Sends new updates for light clients to other nodes, once this node follows the
+    /// chain.
+    fn publish_light(&mut self, now: u64) {
+        let Some(light) = &mut self.node.light else {
+            return;
+        };
+        if !self.follows {
+            return;
+        }
+        let slot = self.node.store.current_slot();
+        let gate = Gate::new(&mut self.node.store, &mut self.seen, now);
+        for message in light.messages(now, slot, |slot| gate.sync_message_due_ms(slot)) {
+            self.orders.put(Order::Publish {
+                topic: message.topic,
+                epoch: message.epoch,
+                data: message.data,
+            });
         }
     }
 
@@ -318,7 +425,10 @@ impl<'a> Chain<'a> {
                     front.peers.push(peer);
                 }
             }
-            Event::Status(peer, status, columns) => self.pool.update(peer, status, columns),
+            Event::Status(peer, status, columns) => {
+                self.backfill.update(peer, status, columns.clone());
+                self.pool.update(peer, status, columns);
+            }
             Event::Gone(peer) => {
                 let all = std::mem::take(&mut self.unproved);
                 for unproved in all {
@@ -327,6 +437,7 @@ impl<'a> Chain<'a> {
                     }
                 }
                 self.pool.remove(peer, now);
+                self.backfill.remove(peer, now);
                 if let Some(front) = &mut self.front
                     && let Some(place) = front.numbers.iter().position(|number| *number == peer)
                     && place < front.peers.len()
@@ -347,9 +458,20 @@ impl<'a> Chain<'a> {
             }
             Event::Part {
                 number,
+                from: _,
+                answer,
+            } if Backfiller::owns(number) => {
+                self.backfill
+                    .take_part(&mut self.node, &self.setup, number, answer);
+            }
+            Event::Part {
+                number,
                 from,
                 answer,
             } => self.take_part(number, from, answer),
+            Event::End(number, is_good) if Backfiller::owns(number) => {
+                self.backfill.end(number, is_good, now);
+            }
             Event::End(number, is_good) => {
                 self.prove_columns(number);
                 self.pool.end(number, is_good, now);
@@ -371,6 +493,8 @@ impl<'a> Chain<'a> {
                     chunks,
                 });
             }
+            Event::SubnetPeers(counts) => self.subnet_peers = counts,
+            Event::Columns(columns) => self.keep_columns(columns),
             Event::Failed(reason) => return Err(reason),
         }
         Ok(())
@@ -399,7 +523,9 @@ impl<'a> Chain<'a> {
             }
             Topic::Bid => {
                 let bid: SignedExecutionPayloadBid = read(&s, &data)?;
-                self.gate().bid(&bid)
+                self.gate().bid(&bid)?;
+                self.desk.keep_bid(&bid);
+                Ok(())
             }
             Topic::Preferences => {
                 let preferences: SignedProposerPreferences = read(&s, &data)?;
@@ -452,6 +578,32 @@ impl<'a> Chain<'a> {
                 Ok(())
             }
             Topic::Vote(subnet) => self.judge_vote(&s, subnet, &data),
+            Topic::LightFinality => {
+                let update: LightClientFinalityUpdate = read(&s, &data)?;
+                let Some(light) = &mut self.node.light else {
+                    return Err(Refusal::Ignore("light clients aren't served here"));
+                };
+                let local = light.finality().filter(|(own, _)| *own == fork);
+                let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
+                let mut sent = light.sent;
+                let verdict =
+                    gate.light_finality(&update, fork, local.map(|(_, own)| own), &mut sent);
+                light.sent = sent;
+                verdict
+            }
+            Topic::LightOptimistic => {
+                let update: LightClientOptimisticUpdate = read(&s, &data)?;
+                let Some(light) = &mut self.node.light else {
+                    return Err(Refusal::Ignore("light clients aren't served here"));
+                };
+                let local = light.optimistic().filter(|(own, _)| *own == fork);
+                let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
+                let mut sent = light.sent;
+                let local = local.map(|(_, own)| own);
+                let verdict = gate.light_optimistic(&update, fork, local, &mut sent);
+                light.sent = sent;
+                verdict
+            }
             Topic::SyncMessage(subnet) => {
                 let message: SyncCommitteeMessage = read(&s, &data)?;
                 self.gate().sync_message(&message, subnet)?;
@@ -677,9 +829,13 @@ impl<'a> Chain<'a> {
             return;
         }
         let needs = self.needs(s, &signed);
+        let is_blobs = !needs.is_empty() && !s.has(Fork::Fulu);
         let block = Block { place, signed, ssz };
         self.pool
             .take_block(number, from, block, needs, milliseconds());
+        if is_blobs {
+            self.pool.needs_blobs(&place.root);
+        }
         self.expect(&place.root);
     }
 
@@ -692,22 +848,24 @@ impl<'a> Chain<'a> {
         self.node.store.current_slot() > slot.saturating_add(kept)
     }
 
-    /// The columns without which a block can't be added. From Gloas on, it is the payload that
-    /// needs them.
-    fn needs(&mut self, s: &Spec, signed: &SignedBeaconBlock) -> Vec<u64> {
+    /// The columns without which a block can't be added, or before Fulu the indices of its
+    /// blobs. From Gloas on, it is the payload that needs the columns.
+    fn needs(&self, s: &Spec, signed: &SignedBeaconBlock) -> Vec<u64> {
         let message = &signed.message;
         if !s.has(Fork::Deneb) || message.body.blob_kzg_commitments.is_empty() {
             return Vec::new();
         }
+        // Blobs are kept as long as columns are.
         if self.is_old(message.slot) {
             return Vec::new();
         }
         if !s.has(Fork::Fulu) {
-            if !self.has_told_blobs {
-                self.has_told_blobs = true;
-                log("Whether blobs from before Fulu can be had isn't checked");
+            let count = message.body.blob_kzg_commitments.len() as u64;
+            let mut blobs = Vec::new();
+            for index in 0..count {
+                blobs.push(index);
             }
-            return Vec::new();
+            return blobs;
         }
         self.columns.clone()
     }
@@ -731,6 +889,25 @@ impl<'a> Chain<'a> {
                 };
                 if is_column_right(&s, &sidecar, &commitments) {
                     self.collect_column(number, from, root, commitments, sidecar);
+                } else {
+                    self.orders.put(Order::Blame(from, Fault::Wrong));
+                }
+            }
+            Answer::Blob(sidecar) => {
+                let header = &sidecar.signed_block_header.message;
+                let s = self.node.spec_at(header.slot);
+                let root = header.root(&s);
+                if !self.pool.needs_column(&root, sidecar.index) {
+                    return;
+                }
+                let is_right = self.pool.block(&root).is_some_and(|block| {
+                    let commitments = &block.body.blob_kzg_commitments;
+                    commitments.get(sidecar.index as usize) == Some(&sidecar.kzg_commitment)
+                }) && is_blob_included(&s, &sidecar)
+                    && is_blob_proved(&self.setup, &sidecar);
+                if is_right {
+                    let ssz = encode(&s, &sidecar);
+                    self.pool.take_column(&root, sidecar.index, ssz);
                 } else {
                     self.orders.put(Order::Blame(from, Fault::Wrong));
                 }

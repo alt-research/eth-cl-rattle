@@ -23,10 +23,19 @@ target/release/validator run \
 | `--beacon-nodes` | The nodes, all of the same network. The best one is asked first, and the others when it fails. |
 | `--data-dir` | Where it keeps what was signed. Two programs can't use one folder. |
 | `--validators-dir`, `--secrets-dir` | Keystores (EIP-2335) as `NAME/voting-keystore.json` or `NAME.json`, and the password of each as `NAME` or `NAME.txt` |
-| `--suggested-fee-recipient` | Who gets the fees. A block that pays someone else isn't signed. |
+| `--suggested-fee-recipient` | Who gets the fees, unless the key manager chose another for a key. A block that pays someone else isn't signed. |
 | `--init-slashing-protection` | The data folder may be new. Without this, a folder that is missing stops the program, since what was signed is then unknown. |
 | `--enable-doppelganger-protection` | Signs nothing for two to three epochs, and stops if anyone else signs with one of the keys |
-| `--graffiti` | Up to 32 bytes for the blocks |
+| `--graffiti` | Up to 32 bytes for the blocks, unless the key manager chose other ones for a key |
+| `--validators-external-signer-url` | A remote signer with the [Remote Signing API](https://github.com/ethereum/remote-signing-api), such as Web3Signer |
+| `--validators-external-signer-public-keys` | Its keys that are used, comma-separated, or `external-signer` for all that it has. Without this, none are, unless the key manager adds them. |
+| `--validators-external-signer-timeout` | How long a signer has for one signature, in milliseconds: 5000 unless given |
+| `--http` | Starts the [key manager](#the-key-manager) |
+| `--http-address`, `--http-port` | Where it listens: 127.0.0.1 and 5062 unless given |
+| `--http-token-path` | The file of its token: `api-token.txt` in the data folder unless given. If there is none, one is made. |
+| `--builder-proposals` | Registers the validators with the node's builder once an epoch, and lets the node give blocks a builder's payload. From the epoch before Gloas on, it tells the nodes what the validators want of builders' bids. Off by default. |
+| `--builder-boost-factor` | How much a builder's payload counts against the node's own, in percent; 100 by default |
+| `--gas-limit` | The gas limit that the validators want of builders, unless the key manager chose another for a key: 60,000,000 by default |
 | `--config` | The network's `config.yaml`. Without it, the node says what the settings are. |
 | `--threads` | How many keystores are opened at once |
 
@@ -55,6 +64,63 @@ validator export --data-dir data slashing-protection.json    # and back
 
 None of this helps if the same keys run in a second place, or if an old copy of the data folder
 is put back.
+
+## Remote signers
+
+A key can also be in a remote signer that speaks the
+[Remote Signing API](https://github.com/ethereum/remote-signing-api) (v1.4.0), such as
+[Web3Signer](https://github.com/Consensys/web3signer). The program sends what it wants signed,
+with the fork and the root, for every message from Electra to Gloas: blocks (`BLOCK_V2`, with the
+block's header), votes, randao, selection proofs, aggregates, sync committee messages, selection
+proofs and contributions, payloads (`EXECUTION_PAYLOAD_ENVELOPE`) and payload votes.
+
+- **Slashing protection stays here.** A remote key gets an `Approved` like a local one, so the
+  journal has the message on the disk before the signer is even asked. The signer's own slashing
+  protection, if it has any, comes on top.
+- **Each signature is checked** against the key and the root before it is used. A signer that
+  answers with another key's signature, or with garbage, gets nothing published.
+- **No key waits for a signer.** The local keys sign first, and their messages leave at once.
+  Each signer is then asked on threads of its own, up to eight requests at a time, and each
+  signature is handed over within 5 ms of its coming. A signer has until the timeout, or the end
+  of the duty if that is sooner; then the program gives up, says so, and goes on. A signer that
+  is away costs one refused connection.
+- A key that the key manager removes signs nothing more, even if its signer answers later.
+
+A signature that came too late is lost, but its message stays in the journal. That is safe: the
+message can only be signed again as it was.
+
+## The key manager
+
+With `--http`, the program serves the [key manager API](https://github.com/ethereum/keymanager-APIs)
+while it runs: only on 127.0.0.1 unless told otherwise, and only to requests with the token
+(`Authorization: Bearer TOKEN`), which is compared in constant time.
+
+| Route | What it does |
+|---|---|
+| `GET`, `POST`, `DELETE /eth/v1/keystores` | Lists the local keys, imports keystores with their slashing protection (EIP-3076), and deletes keys, giving theirs |
+| `GET`, `POST`, `DELETE /eth/v1/remotekeys` | The same for keys in remote signers |
+| `GET`, `POST`, `DELETE /eth/v1/validator/{pubkey}/feerecipient`, `gas_limit`, `graffiti` | What each key uses instead of the options |
+
+- **Importing:** all keystores are opened first. Then the slashing protection goes into the
+  journal and onto the disk, then each password, and then each keystore as
+  `VALIDATORS_DIR/0xPUBKEY/voting-keystore.json`, written to a new file, synced with its folder and
+  only then named. Only after that does a key sign. So a key that is there after a crash always
+  has its history.
+- **Deleting:** the key is removed first, and from then on it signs nothing. Then its slashing
+  protection is taken from the journal, then its keystore and password are deleted, and only then
+  does the answer go out. So what it gives has every message that the key could still sign, and
+  the key can't sign in two places.
+- Remote keys that the key manager added are in `remote-keys.json`, and the choices for each key
+  in `per-key.json`, both in the data folder. Remote keys given on the command line can't be
+  deleted through it.
+- A remote key is only deleted once `remote-keys.json` without it is on the disk. If that file
+  can't be written, the key stays and signs on, and the answer is `error`, since it would sign
+  again after a restart.
+- **Rights:** every file that the program writes, the token, the passwords, the keystores and
+  the lists, is made with the rights 0600 from the start, so other users of the machine can't
+  read it. The token is made in `--http-token-path`, or `api-token.txt` in the data folder, if it
+  isn't there. A token file that all users may read or write is refused, and the program doesn't
+  start: `chmod 600 FILE`, or 640 for a group that has to read it.
 
 ## How it works
 
@@ -119,11 +185,30 @@ small for this test. What `crates/keystore` does with a password hasn't been loo
 - **A hostile node** asks for two votes in one epoch, votes around others, votes for epochs that
   are far ahead, and wrong blocks. Another node is out of order. Nothing slashable is signed.
 
+- **Remote signers:** a made-up signer has one key that it signs well, one slowly, and one with
+  another key, and the signer of a fourth isn't there. The local key votes at a third of the slot,
+  as without a signer, and the good one 8 ms later, though the slow one takes longer than the
+  timeout. Only good signatures are published. A second vote for the same target is refused before
+  the signer hears of it.
+- **The key manager:** a key moves from one running program to another with its slashing
+  protection, through HTTP. Afterwards the first signs nothing, and the second never signs for the
+  targets of the first, though its node asks it to vote for other blocks. Tokens, statuses,
+  remote keys and fee recipients are checked too.
+- **Killed while keys come and go:** a program is killed 60 times at random moments while it
+  imports or deletes a key. Afterwards a keystore that is there always has its password and its
+  slashing protection, and one whose deletion was answered is gone.
 - **The fork Gloas:** a made-up node goes from Fulu to Gloas while the program runs, with payloads that
-  aren't the block's or pay others, a builder's bid, and slots without a block. Gloas has only been
-  tested like this, and not in a network yet.
+  aren't the block's or pay others, a builder's bid, and slots without a block.
 
 Slashing protection also went to Lighthouse and back, for 128 keys, with nothing lost.
+
+### With Web3Signer
+
+In a private network that went to Gloas, it had half of its keys in Web3Signer 26.9.0. All their
+votes, blocks and payloads came into the chain, and their votes left 18 ms after those of the local
+keys in the median. A key moved to it from Lighthouse with both key managers, and while the signer
+was away, the local keys missed nothing. [TESTS.md](../../docs/TESTS.md#with-web3signer-and-the-key-manager)
+has the numbers, and how its key manager's answers compare with Lighthouse's.
 
 ### In a network
 
@@ -188,12 +273,32 @@ The code is written anew. These clients were read first:
 | [Nimbus](https://github.com/status-im/nimbus-eth2) `51b25eb` | Noting all votes of a slot at once. Not signing heads that the node hasn't checked. That an empty list of validators asks for all of them. |
 | [Lodestar](https://github.com/ChainSafe/lodestar) `02a513b` | Storing before signing. Telling the nodes of the committees again in each epoch, in case they have started anew. Refusing a block whose fees go elsewhere. That a missing answer about a validator doesn't mean that it was silent. |
 
+For remote signers and the key manager, the same clients and Grandine were read in December 2026,
+with the [Remote Signing API](https://github.com/ethereum/remote-signing-api) (v1.4.0) and the
+[key manager API](https://github.com/ethereum/keymanager-APIs):
+
+| Client | What it taught |
+|---|---|
+| Lighthouse | The key manager's options, its port 5062 and its token file. A default gas limit of 60,000,000. The statuses when one deletion names a key twice. Testing with a pinned Web3Signer, Gloas included. |
+| Teku | The names of the options for a signer, `external-signer` for all of its keys, and a timeout of 5 seconds. That the fork of a request is the one of the message's epoch. |
+| Prysm | That `signingRoot` is always sent, and the same names for the options |
+| Nimbus | Asking for each key with a deadline of its own, so that a slow key holds up no other. Keeping a message in the slashing protection when its signer fails. |
+| Lodestar | What not to do: there, one slow signer holds up the votes of all keys of the slot, local ones too |
+
+None of them checks the signature that a signer gives back. This program does.
+
 ## What is missing
 
-- **Builders.** Blocks always have the payload of the node's own execution client.
 - **Forks.** It signs nothing before Electra, and ends at Heze, which is still a draft.
 - **Preferences.** It doesn't announce what its proposers want from builders (`proposer_preferences`), since it
   signs no block with a builder's payload.
+- **HTTPS** to the nodes, to signers and for the key manager. Use it on one machine or in a network that
+  you trust, or put a TLS proxy such as stunnel in front.
+- **The key manager** has no route for voluntary exits. Its token can't be changed while it runs.
+- **Builders.** One boost factor and gas limit for all validators. A blinded block is
+  signed like any other block: once it is, no other block of the slot can be, and the slot is lost
+  if the builder doesn't publish it. [NETWORKS.md](../../docs/NETWORKS.md#with-a-builder) has the
+  rest.
 - **Remote signers, and an API to manage keys** while it runs.
 - **HTTPS** to the nodes. Use it on one machine or in a network that you trust.
 - One fee recipient for all validators, and one graffiti.

@@ -176,6 +176,41 @@ impl Exploring for Small {
         }
         self.hears(format!("{name} {index}"))
     }
+
+    fn light_bootstrap(
+        &mut self,
+        block: &Root,
+    ) -> Result<(Fork, types::light::LightClientBootstrap), Refusal> {
+        self.hears(format!("bootstrap {}", block[0]))?;
+        if *block != BLOCK {
+            return Err(Refusal::Unknown("not final".to_string()));
+        }
+        Ok((self.spec.fork, super::light::bootstrap(&self.spec)))
+    }
+
+    fn light_updates(&mut self, start: u64, count: u64) -> Result<Vec<LightUpdate>, Refusal> {
+        self.hears(format!("updates {start} {count}"))?;
+        Ok(super::light::updates(&self.spec, count.min(2)))
+    }
+
+    fn light_finality_update(
+        &mut self,
+    ) -> Result<(Fork, types::light::LightClientFinalityUpdate), Refusal> {
+        self.hears("finality".to_string())?;
+        Ok((self.spec.fork, super::light::finality(&self.spec)))
+    }
+
+    fn light_optimistic_update(
+        &mut self,
+    ) -> Result<(Fork, types::light::LightClientOptimisticUpdate), Refusal> {
+        self.hears("optimistic".to_string())?;
+        Err(Refusal::Unknown("none yet".to_string()))
+    }
+
+    fn fork_choice(&mut self) -> Result<ForkChoice, Refusal> {
+        self.hears("fork choice".to_string())?;
+        Ok(super::light::fork_choice())
+    }
 }
 
 /// What the node was asked since the last call.

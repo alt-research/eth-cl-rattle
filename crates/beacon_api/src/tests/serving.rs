@@ -4,6 +4,7 @@ use super::{Small, exchange, get, get_as, payloads, small, split};
 use crate::contents::{BlockContents, SignedBlockContents};
 use crate::*;
 use json::Json;
+use types::builder::{BlindedBeaconBlock, SignedBlindedBeaconBlock, SignedValidatorRegistration};
 use types::network::*;
 use types::{
     Address, Attestation, AttestationData, BeaconBlock, Bits, Capacity, ExecutionPayloadEnvelope,
@@ -27,6 +28,8 @@ pub struct Serving {
     pub handed: Vec<Handed>,
     pub blocks: Vec<SignedContents>,
     pub envelopes: Vec<SignedEnvelope>,
+    pub blinded: Vec<SignedBlinded>,
+    pub registrations: Vec<types::builder::SignedValidatorRegistration>,
     /// There is a block in the slot that the payload committee asks for.
     pub has_block: bool,
 }
@@ -122,8 +125,22 @@ impl Validating for Small {
         slot: u64,
         randao: &Signature,
         graffiti: &Root,
+        wishes: &Wishes,
     ) -> Result<NewBlock, Refusal> {
-        self.hears(format!("new block {slot} {} {}", randao[95], graffiti[0]))?;
+        self.hears(format!(
+            "new block {slot} {} {} {} {}",
+            randao[95], graffiti[0], wishes.boost_factor, wishes.min_bid
+        ))?;
+        let s = &self.spec;
+        // The largest boost factor gets a builder's payload, where there are builders.
+        let blinded =
+            (wishes.boost_factor == u64::MAX && s.has(Fork::Bellatrix) && !s.has(Fork::Gloas))
+                .then(|| {
+                    let mut blinded = types::builder::BlindedBeaconBlock::zero(s);
+                    blinded.slot = slot;
+                    blinded.body.execution_payload_header.gas_limit = 7;
+                    blinded
+                });
         let mut payload_value = [0; 32];
         payload_value[30] = 1;
         let signed = signed_contents(&self.spec);
@@ -137,6 +154,7 @@ impl Validating for Small {
                 .spec
                 .has(Fork::Gloas)
                 .then(|| payloads::envelope(&self.spec).message),
+            blinded,
         })
     }
 
@@ -192,6 +210,21 @@ impl Validating for Small {
         self.hears("block".to_string())?;
         self.serving.blocks.push(contents);
         Ok(!self.serving.is_useless)
+    }
+
+    fn take_blinded(&mut self, blinded: SignedBlinded) -> Result<bool, Refusal> {
+        self.hears("blinded".to_string())?;
+        self.serving.blinded.push(blinded);
+        Ok(!self.serving.is_useless)
+    }
+
+    fn register(
+        &mut self,
+        registrations: &[types::builder::SignedValidatorRegistration],
+    ) -> Result<(), Refusal> {
+        self.hears("register".to_string())?;
+        self.serving.registrations.extend_from_slice(registrations);
+        Ok(())
     }
 
     fn take(&mut self, handed: Handed) -> Result<(), Refusal> {
@@ -808,7 +841,7 @@ fn new_blocks() {
         }
         assert_eq!(
             node.serving.asked,
-            ["new block 9 15 12", "new block 9 15 0"]
+            ["new block 9 15 12 0 0", "new block 9 15 0 100 0"]
         );
     }
 
@@ -1061,9 +1094,95 @@ fn wishes() {
     );
 
     let path = "/eth/v1/validator/register_validator";
-    assert_eq!(post(&mut node, path, "[{}]"), empty(200));
+    let message = "registration 0 can't be read: message is wrong or missing";
+    assert_eq!(post(&mut node, path, "[{}]"), error(400, message));
     let form = format!("Content-Type: {SSZ}\r\n");
     assert_eq!(post_as(&mut node, path, &form, &[1; 180]), empty(200));
+    assert_eq!(post_as(&mut node, path, &form, &[1; 181]).0, 400);
+    let s = node.spec.clone();
+    let mut registration = SignedValidatorRegistration::zero(&s);
+    registration.message.gas_limit = 36_000_000;
+    registration.message.timestamp = 5;
+    registration.message.fee_recipient = [0xab; 20];
+    let text = list(&s, vec![registration, registration]);
+    assert_eq!(post(&mut node, path, &text), empty(200));
+    assert_eq!(post(&mut node, path, "[]"), empty(200));
+    assert_eq!(node.serving.registrations.len(), 3);
+    assert!(
+        node.serving.registrations[0] == SignedValidatorRegistration::read(&s, &[1; 180]).unwrap()
+    );
+    assert!(node.serving.registrations[1..] == [registration, registration]);
+}
+
+#[test]
+fn blinded_blocks() {
+    let randao = format!("0x{}", "0f".repeat(96));
+    for fork in types::FORKS {
+        if fork >= Fork::Gloas {
+            continue;
+        }
+        let mut node = small(fork);
+        let s = node.spec.clone();
+        let most = u64::MAX;
+        let path = format!(
+            "/eth/v3/validator/blocks/9?randao_reveal={randao}&builder_boost_factor={most}"
+        );
+        let (status, head, body) = get_as(&mut node, &path, SSZ);
+        assert_eq!(status, 200);
+        let is_blinded = fork >= Fork::Bellatrix;
+        let field = format!("Eth-Execution-Payload-Blinded: {is_blinded}");
+        assert!(head.lines().any(|line| line == field), "{head}");
+        if is_blinded {
+            let blinded = BlindedBeaconBlock::read(&s, &body).unwrap();
+            assert!(blinded.slot == 9 && blinded.body.execution_payload_header.gas_limit == 7);
+            let (status, _, body) = get_as(&mut node, &path, JSON);
+            assert_eq!(status, 200);
+            let body = json::parse(&body).unwrap();
+            assert!(body.get("execution_payload_blinded").unwrap().is_true());
+            let data = body.get("data").unwrap();
+            assert!(BlindedBeaconBlock::from_json(&s, data).unwrap() == blinded);
+
+            // Signed, it comes back to be published.
+            let signed = SignedBlindedBeaconBlock {
+                message: blinded,
+                signature: Signature::zero(&s),
+            };
+            let ssz = encode(&s, &signed);
+            let text = to_json(&s, &signed);
+            let second = "/eth/v2/beacon/blinded_blocks";
+            assert_eq!(post_versioned(&mut node, second, SSZ, &ssz), empty(200));
+            assert_eq!(post_versioned(&mut node, second, JSON, &text), empty(200));
+            let first = "/eth/v1/beacon/blinded_blocks";
+            let field = format!("Content-Type: {SSZ}\r\n");
+            assert_eq!(post_as(&mut node, first, &field, &ssz), empty(200));
+            let message = "the header Eth-Consensus-Version is missing";
+            assert_eq!(
+                post_as(&mut node, second, &field, &ssz),
+                error(400, message)
+            );
+            node.serving.is_useless = true;
+            assert_eq!(post_versioned(&mut node, first, SSZ, &ssz), empty(202));
+            assert_eq!(post_versioned(&mut node, second, SSZ, &ssz[..90]).0, 400);
+            assert_eq!(node.serving.blinded.len(), 4);
+            for taken in &node.serving.blinded {
+                assert!(taken.fork == fork && taken.signed == signed);
+            }
+        } else {
+            // Before Bellatrix there are no payloads to blind.
+            assert!(BeaconBlock::read(&s, &body).unwrap() == signed_block(&s).message);
+        }
+    }
+    // The header has to name the fork of the block's slot.
+    let path = "/eth/v2/beacon/blinded_blocks";
+    let mut node = small(Fork::Fulu);
+    let ssz = encode(&node.spec, &SignedBlindedBeaconBlock::zero(&node.spec));
+    let message = "the block's slot is in fulu, not in the fork of the header";
+    let field = format!("Content-Type: {SSZ}\r\nEth-Consensus-Version: electra\r\n");
+    assert_eq!(post_as(&mut node, path, &field, &ssz), error(400, message));
+    // Since Gloas, builders bid on gossip instead.
+    let mut node = small(Fork::Gloas);
+    assert_eq!(post_versioned(&mut node, path, SSZ, &ssz).0, 400);
+    assert!(node.serving.blinded.is_empty());
 }
 
 #[test]

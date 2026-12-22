@@ -17,10 +17,18 @@ use validator_core::doppelganger::Lookout;
 use validator_core::duties::Duties;
 use validator_core::events::{NewHead, NewPayload};
 use validator_core::health::{Health, order};
+use validator_core::per_key::PerKey;
 use validator_core::signing::Chain;
 
 /// The last fork whose rules this program knows.
-pub const NEWEST: Fork = Fork::Gloas;
+pub const NEWEST: Fork = Fork::Heze;
+
+/// What our validators want of builders, up to Fulu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Builders {
+    /// How much a builder's payload counts against the node's own, in percent.
+    pub boost_factor: u64,
+}
 
 /// What changes while the program runs.
 pub struct Facts {
@@ -36,6 +44,12 @@ pub struct Facts {
     pub payload: Option<NewPayload>,
     /// A new head says that duties have changed.
     pub is_stale: bool,
+    /// Keys have come or gone, or what is chosen for them.
+    pub has_new_keys: bool,
+    /// Who gets the fees of coming blocks, as our proposers have signed it for builders: the
+    /// slot, the key and the address. Nodes keep to it even if the user chooses another
+    /// address meanwhile.
+    pub promised: Vec<(u64, Pubkey, types::Address)>,
     pub lookout: Lookout,
     /// Why the program has to end.
     reason: Option<String>,
@@ -45,9 +59,11 @@ pub struct Board {
     pub chain: Chain,
     pub clock: Clock,
     pub nodes: Vec<Address>,
-    pub fee_recipient: types::Address,
-    pub graffiti: Root,
+    /// `None` if builders' payloads aren't wanted.
+    pub builders: Option<Builders>,
     pub keys: Keys,
+    /// Fee recipients, gas limits and graffiti, for each key and for all.
+    pub per_key: Mutex<PerKey>,
     pub keeper: Mutex<Keeper>,
     pub facts: Mutex<Facts>,
     /// Nothing is signed before this slot.
@@ -69,6 +85,8 @@ impl Facts {
             head: None,
             payload: None,
             is_stale: false,
+            has_new_keys: false,
+            promised: Vec::new(),
             lookout,
             reason: None,
         }
@@ -83,6 +101,42 @@ impl Board {
 
     pub fn end_of(&self, slot: u64) -> u64 {
         self.clock.start_of(slot.saturating_add(1))
+    }
+
+    pub fn fee_recipient_of(&self, pubkey: &Pubkey) -> types::Address {
+        self.per_key.lock().fee_recipient(pubkey)
+    }
+
+    /// Who has to get the fees of a block that pays `found`: the address that is chosen for
+    /// the key, unless another one was signed for this slot before.
+    pub fn fee_recipient_in(
+        &self,
+        slot: u64,
+        pubkey: &Pubkey,
+        found: &types::Address,
+    ) -> types::Address {
+        if self
+            .facts
+            .lock()
+            .promised
+            .contains(&(slot, *pubkey, *found))
+        {
+            return *found;
+        }
+        self.fee_recipient_of(pubkey)
+    }
+
+    pub fn graffiti_of(&self, pubkey: &Pubkey) -> Root {
+        self.per_key.lock().graffiti(pubkey)
+    }
+
+    /// Keys have come or gone, so the duties and what the nodes know have to be found anew.
+    pub fn keys_have_changed(&self) {
+        let pubkeys = self.keys.pubkeys();
+        let mut facts = self.facts.lock();
+        facts.indices.retain(|(pubkey, _)| pubkeys.contains(pubkey));
+        facts.is_stale = true;
+        facts.has_new_keys = true;
     }
 
     /// Ends the program, for the first reason that is given.
