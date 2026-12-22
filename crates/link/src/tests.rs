@@ -479,6 +479,10 @@ fn both_say_who_they_are_and_gossip_over_quic() {
         assert_eq!(info.unwrap().agent, agent.as_bytes());
         assert!(news.iter().any(|item| matches!(item, News::Gossips(_))));
     }
+    // Both agree on ChaCha20-Poly1305, which is much faster here than AES-GCM.
+    for link in [&first, &second] {
+        assert_eq!(link.suite(), Some("TLS_CHACHA20_POLY1305_SHA256"));
+    }
     // An RPC sent as soon as gossip is agreed on comes after the news of that on the other
     // side too, however the datagrams are ordered, since gossipsub drops what comes from a
     // node that it doesn't know yet. Both send at once, as gossipsub does.

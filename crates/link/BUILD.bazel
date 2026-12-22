@@ -17,5 +17,6 @@ rattle_library(
         "@quic_rattle//crates/p2p_quic",
         "@quic_rattle//crates/quic",
         "@rattle//library/std",
+        "@tls_rattle//crates/tls",
     ],
 )

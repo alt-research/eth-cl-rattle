@@ -1133,6 +1133,8 @@ impl Network {
                     name != self.key.public().peer_id() && self.book.arrive(&name, now);
                 if !call.has_arrived {
                     call.fail("it is here already, or isn't let in");
+                } else if let Some(suite) = call.link.suite() {
+                    log(&format!("{} is here over QUIC, with {suite}", name.text()));
                 }
             }
             News::Ready => {
