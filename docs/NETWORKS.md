@@ -245,7 +245,8 @@ docker run --rm --network host -e LODESTAR_PRESET=minimal \
 ```
 
 `ROOT` is the root of a final checkpoint. Other enclaves on the same machine use the same
-names for their containers, so pick yours with `--filter network=kt-light`.
+names for their containers, so pick yours with `--filter network=kt-light`. Geth stops itself
+when the disk has less than 2 GB free, and then the chain stands still: check `df -h` first.
 
 ## Validators
 

@@ -605,41 +605,29 @@ bytes for a start and for the best updates of periods 1444 to 1446.
 **In a private network.** On December 22, 2026, [`devnet/light.yaml`](../devnet/light.yaml)
 ran Lighthouse v8.4.0-rc.2, Lodestar v2.0.0, Nimbus v26.12.0 and Prysm v7.4.1-rc.0, which
 serve light clients, and Teku, from Fulu to Gloas at epoch 12. The proved `beacon node`, with
-no execution client, started from the final state at slot 272, in Gloas.
-`tools/check_light.py compare` asked all five the same:
+no execution client, started from the final state at slot 272, in Gloas. Twice, at 05:22
+and 05:37 UTC, geth stopped itself because the machine's disk had less than 2 GB free, and
+the chain stood still. What was measured around those times isn't counted here. After the
+execution clients were started again, `tools/check_light.py compare` asked all five the same:
 
 | What | Same bytes as ours |
 |---|---|
-| Starts at the final epochs 45 and 53, in Gloas | All four |
+| The start at the final epoch 53, in Gloas | All four |
 | Best updates of periods 5 and 6, the first that the node saw whole | All four |
-| The latest optimistic update, three times | All four |
+| The latest optimistic update | All four |
 | The latest finality update | Lighthouse, Nimbus and Prysm. Lodestar's was two slots older. |
 | The JSON of all four routes | Lighthouse's, after parsing |
 
 Period 4 began before the node's first state, and for it the node didn't know the final
-block of the update that the others chose. In period 0, which the node didn't see, Prysm
-chose an update other than the three other clients did, against the specs' rule to prefer the
+block of the update that the others chose. In period 0, before the node joined, Prysm chose
+an update other than the three other clients did, against the specs' rule to prefer the
 older one. After the node was started again on its folder, the best updates of periods 4 to 7
-were the same bytes as before. Lighthouse counted the node among the five on both topics of
-light clients and gave it a gossip score of 5.8.
+were the same bytes as before.
 
-Two light clients followed the node, and nothing else:
-
-- **Ours.** `speed client` started at slot 292 and took the best updates of periods 4 to 6
-  and the latest finality update, with all signatures checked. It did the same with what
-  each of the four other clients gave.
-- **Lodestar's.** `tools/lodestar_light.mjs` took the start, the best updates and the latest
-  updates from the node once a slot. A first run went for 134 slots from period 5 into
-  period 8, and refused none of the node's updates. It ended at slot 512 on a mistake in the
-  script, which handed back an update of a period whose committee Lodestar no longer kept.
-  After that was fixed, and the node was started again with the fix for the fork choice
-  below, a second run went from slot 528 for 100 slots into period 9. It took 327 updates
-  and refused none. Its final header at the end, at slot 616, was the block that Lighthouse
-  had there.
-
-During the run, another test on the same machine stopped all execution clients of that name
-twice. The chain stood still for ten and then for five minutes, and became final again after
-each.
+**Lodestar's light client** followed the node, and nothing else. `tools/lodestar_light.mjs`
+took the start, the best updates and the latest updates from the node once a slot, from slot
+528 for 100 slots into period 9. It took 327 updates and refused none. Its final header at
+the end, at slot 616, was the block that Lighthouse had there.
 
 **`debug/fork_choice` and `node/version`.** For the same 18 blocks, version 1 gave the same
 slots, payload hashes and parents as all five clients. Nimbus and Prysm give a zero parent for
