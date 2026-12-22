@@ -290,6 +290,17 @@ FAULTS = [
         ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),
     ("link", "link.rs", "a slice past the end", [
         ("            input.get(used..).unwrap_or(&[]).to_vec()\n", "            input[used..].to_vec()\n")]),
+    ("link", "link.rs", "an overflow", [
+        ("self.held_bytes = self.held_bytes.saturating_add(rpc.len());", "self.held_bytes += rpc.len();")]),
+    ("beacon", "network/udp.rs", "a slice past the end", [
+        ("batch.push((buffer.get(..size).unwrap_or(&[]).to_vec(), from));", "batch.push((buffer[..size].to_vec(), from));")]),
+    ("beacon", "network/mod.rs", "an overflow", [
+        ("handshakes = handshakes.saturating_add(1);", "handshakes += 1;")]),
+    ("beacon", "network/mod.rs", "an overflow", [
+        ("                count = count.saturating_add(1);\n            }\n        }\n        count",
+         "                count += 1;\n            }\n        }\n        count")]),
+    ("beacon", "network/mod.rs", "an overflow", [
+        (".push((name, now.saturating_add(QUIC_REST)));", ".push((name, now + QUIC_REST));")]),
     ("beacon", "join.rs", "limits the wrong way around", [
         ("""        .max(spec.samples_per_slot)
         .min(spec.number_of_custody_groups);""",
