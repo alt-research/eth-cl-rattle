@@ -213,8 +213,6 @@ FAULTS = [
     ("engine", "version.rs", "an index into an empty list", [
         ("    let Some(client) = list.items().first() else {\n        return Err(EngineError::Answer(\"there is no client\"));\n    };",
          "    let client = &list.items()[0];")]),
-    ("beacon", "trusted.rs", "a division by zero", [
-        ("slot.checked_rem(kept).unwrap_or(0)", "(slot % kept)")]),
     ("beacon", "validating.rs", "an index past the end", [
         ("        let entry = store.entries.get(store.find(root)?)?;\n        Some(entry.state().latest_block_header",
          "        let entry = &store.entries[store.find(root)?];\n        Some(entry.state().latest_block_header")]),
@@ -513,6 +511,8 @@ HARMLESS = [
     ("bls", "signatures.rs", "both lists were checked to be as long", [
         ("while i < keys.len() && i < messages.len() {", "while i < keys.len() {")]),
     ("gossip", "blocks.rs", "it was checked to be small", [("count.saturating_add(1)", "count + 1")]),
+    ("beacon", "trusted.rs", "it was checked not to be zero", [
+        ("slot.checked_rem(kept).unwrap_or(0)", "(slot % kept)")]),
     ("gossip", "seen.rs", "both lists were checked to be as long", [
         ("while i < self.bits.len() && i < others.bits.len() {", "while i < self.bits.len() {")]),
     ("beacon_api", "uri.rs", "it was checked to be above zero", [

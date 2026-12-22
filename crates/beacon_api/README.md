@@ -200,7 +200,6 @@ unusual requests, such as 404 instead of 400 for the ID `0x12`.
 - Selections, which only middleware for distributed validators has to answer.
 - Rewards of single blocks in Phase 0, where a proposer gets them at the end of an epoch.
 - `/v1/validator/builder_preferences`, which tells builders what a proposer wants of them.
-- `skip_randao_verification` isn't looked at.
 - `Access-Control-Allow-Origin`, so web pages can't use the API.
 - Any check of `Host`, which matters if a browser runs on the same machine.
 - Compressed answers. A state of mainnet has several hundred megabytes, and the whole

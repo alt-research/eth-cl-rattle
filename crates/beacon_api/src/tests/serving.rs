@@ -855,6 +855,7 @@ fn new_blocks() {
 
     let mut node = small(Fork::Fulu);
     let path = "/eth/v3/validator/blocks";
+    let infinity = format!("0xc0{}", "00".repeat(95));
     for (path, message) in [
         (
             format!("{path}/a?randao_reveal={randao}"),
@@ -864,6 +865,14 @@ fn new_blocks() {
         (
             format!("{path}/9?randao_reveal=0x00"),
             "Invalid randao_reveal",
+        ),
+        (
+            format!("{path}/9?randao_reveal={infinity}"),
+            "randao_reveal is no signature, and skip_randao_verification isn't set",
+        ),
+        (
+            format!("{path}/9?randao_reveal={randao}&skip_randao_verification"),
+            "With skip_randao_verification, randao_reveal has to be the point at infinity",
         ),
         (
             format!("{path}/9?randao_reveal={randao}&graffiti=0x"),
@@ -877,6 +886,12 @@ fn new_blocks() {
         assert_eq!(get(&mut node, &path), error(400, message));
     }
     assert!(node.serving.asked.is_empty());
+    for flag in ["skip_randao_verification", "skip_randao_verification="] {
+        let path = format!("{path}/9?randao_reveal={infinity}&{flag}");
+        let _ = get(&mut node, &path);
+        assert_eq!(node.serving.asked.len(), 1, "{path}");
+        node.serving.asked.clear();
+    }
 }
 
 #[test]

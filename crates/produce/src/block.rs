@@ -15,6 +15,8 @@ use types::{
 /// What the proposer has to say, and what isn't in the pools.
 #[derive(Clone)]
 pub struct Wish {
+    /// With the signature at infinity, the block is made without a check of this. Nobody would
+    /// accept it, but it shows what a block would be like.
     pub randao_reveal: Signature,
     pub graffiti: Root,
     /// The vote on the deposit contract. `None` repeats what the state has, which is
@@ -286,10 +288,12 @@ pub(crate) fn make(
     let pubkey = step.validator(proposer)?.pubkey;
     let epoch = step.current_epoch();
     let message = step.message(&epoch, DOMAIN_RANDAO, epoch);
-    let is_revealed = step
-        .expect_signature(&[pubkey], &message, &wish.randao_reveal)
-        .is_ok()
-        && step.settle().is_ok();
+    let is_sample = wish.randao_reveal == INFINITY_SIGNATURE;
+    let is_revealed = is_sample
+        || step
+            .expect_signature(&[pubkey], &message, &wish.randao_reveal)
+            .is_ok()
+            && step.settle().is_ok();
     ensure(is_revealed, "the RANDAO reveal is wrong")?;
     if s.has(Fork::Gloas)
         && let Some(requests) = &wish.parent_requests
@@ -298,6 +302,14 @@ pub(crate) fn make(
         step.apply_parent_execution_payload(requests)?;
     }
 
+    let mut contents = contents;
+    let mut rules = s.clone();
+    if is_sample {
+        // The block itself would fail for its reveal, so what it has is checked before.
+        contents.keep_signed(&mut step);
+        rules.checks_signatures = false;
+    }
+    let s = &rules;
     let block = assemble(s, state, proposer, wish, contents.clone(), built, bid);
     if let Ok(produced) = finish(s, state, step.shared, block, Kept::All, built, header) {
         return Ok(produced);

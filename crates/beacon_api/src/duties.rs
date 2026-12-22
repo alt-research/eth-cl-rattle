@@ -335,7 +335,15 @@ pub(crate) fn preferences<N: Validating>(
     Ok(values(&s, &found.map_err(refused)?, kind))
 }
 
-/// The randao reveal in the query, which isn't checked here.
+/// The signature that nobody made: the point at infinity.
+const NO_SIGNATURE: Signature = {
+    let mut bytes = [0; 96];
+    bytes[0] = 0xc0;
+    bytes
+};
+
+/// The randao reveal in the query. Whether it's the proposer's isn't checked here. The signature
+/// at infinity says that there is none, which the client has to mean.
 fn randao(target: &Target) -> Result<Signature, Response> {
     let Some(text) = target.value("randao_reveal") else {
         return Err(missing("randao_reveal"));
@@ -343,7 +351,16 @@ fn randao(target: &Target) -> Result<Signature, Response> {
     if text.len() == 194 && text.starts_with("0x") {
         let bytes = json::hex(text).unwrap_or_default();
         if let Ok(signature) = <Signature>::try_from(bytes.as_slice()) {
-            return Ok(signature);
+            let is_none = signature == NO_SIGNATURE;
+            return match target.value("skip_randao_verification") {
+                None if is_none => Err(bad(
+                    "randao_reveal is no signature, and skip_randao_verification isn't set",
+                )),
+                Some(_) if !is_none => Err(bad(
+                    "With skip_randao_verification, randao_reveal has to be the point at infinity",
+                )),
+                _ => Ok(signature),
+            };
         }
     }
     Err(bad("Invalid randao_reveal"))
