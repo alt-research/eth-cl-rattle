@@ -134,12 +134,14 @@ pub struct Wishes {
 
 impl Wishes {
     /// What the Beacon API says when a validator doesn't say anything.
-    pub const NONE: Wishes = Wishes {
-        boost_factor: 100,
-        min_bid: 0,
-        builders: Vec::new(),
-        ticket: None,
-    };
+    pub fn none() -> Wishes {
+        Wishes {
+            boost_factor: 100,
+            min_bid: 0,
+            builders: Vec::new(),
+            ticket: None,
+        }
+    }
 }
 
 /// A signed blinded block, up to Fulu.

@@ -368,7 +368,7 @@ impl Chain<'_> {
         &mut self,
         slot: u64,
     ) -> (Root, SignedBeaconBlock, ExecutionPayloadEnvelope) {
-        self.propose_with(slot, &beacon_api::Wishes::NONE)
+        self.propose_with(slot, &beacon_api::Wishes::none())
     }
 
     /// The same, where the validator would take a builder's bid as it wishes.
@@ -856,7 +856,7 @@ fn validators_go_into_gloas() {
     assert_eq!(chain.desk.pools.bids.len(), 1);
     let wishes = beacon_api::Wishes {
         boost_factor: u64::MAX,
-        ..beacon_api::Wishes::NONE
+        ..beacon_api::Wishes::none()
     };
     let (second, signed, envelope) = chain.propose_with(FIRST + 2, &wishes);
     let body = &signed.message.body;

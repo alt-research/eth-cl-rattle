@@ -374,31 +374,41 @@ pub fn ipv6_groups(text: &str) -> Option<[u16; 8]> {
 /// longest run of two or more zero groups, the first of those, as `::`. Never with IPv4.
 pub fn ipv6_text(groups: &[u16; 8]) -> String {
     let (mut best_start, mut best_length) = (0usize, 0usize);
-    let mut i = 0usize;
-    while i < 8 {
-        let mut end = i;
-        while end < 8 && groups.get(end) == Some(&0) {
-            end = end.saturating_add(1);
+    let (mut start, mut length) = (0usize, 0usize);
+    for (i, group) in groups.iter().enumerate() {
+        if *group != 0 {
+            length = 0;
+            continue;
         }
-        let length = end.saturating_sub(i);
+        if length == 0 {
+            start = i;
+        }
+        length = length.saturating_add(1);
         if length > best_length {
-            (best_start, best_length) = (i, length);
+            (best_start, best_length) = (start, length);
         }
-        i = end.max(i.saturating_add(1));
     }
-    let hex = |groups: &[u16]| {
-        let words: Vec<String> = groups.iter().map(|group| format!("{group:x}")).collect();
-        words.join(":")
-    };
     if best_length < 2 {
-        return hex(groups);
+        return hex_groups(groups);
     }
     let end = best_start.saturating_add(best_length);
     format!(
         "{}::{}",
-        hex(groups.get(..best_start).unwrap_or(&[])),
-        hex(groups.get(end..).unwrap_or(&[]))
+        hex_groups(groups.get(..best_start).unwrap_or(&[])),
+        hex_groups(groups.get(end..).unwrap_or(&[]))
     )
+}
+
+/// Groups of IPv6 in lowercase hexadecimal, between colons.
+fn hex_groups(groups: &[u16]) -> String {
+    let mut text = String::new();
+    for (i, group) in groups.iter().enumerate() {
+        if i > 0 {
+            text.push(':');
+        }
+        text.push_str(&format!("{group:x}"));
+    }
+    text
 }
 
 /// Why a builder answered with an error, if it said so in a few words.

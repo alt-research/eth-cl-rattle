@@ -711,8 +711,10 @@ impl Validating for Api<'_, '_> {
                 slots.push(slot);
             }
         }
-        // The proposers that the head's state knows: those of this epoch and the next.
-        let proposers = answered(self.gate().at_head(|step| {
+        // The proposers of this epoch and the next. Before the first block of an epoch, the
+        // head's state doesn't know those of the next yet, so it is taken into this epoch.
+        let last = first.saturating_add(s.min_seed_lookahead);
+        let proposers = answered(self.gate().at_duties(last, |step| {
             let mut found = Vec::new();
             for slot in &slots {
                 let proposer = step.proposer_at(*slot).ok();

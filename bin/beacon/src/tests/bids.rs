@@ -24,7 +24,7 @@ use transition::constants::{
     DOMAIN_BEACON_BUILDER, DOMAIN_BEACON_PROPOSER, DOMAIN_RANDAO, PAYLOAD_BUILDER_VERSION,
     SELF_BUILD,
 };
-use types::builder::{BuilderConfig, BuilderEntry};
+use types::builder::{BuilderConfig, BuilderEntry, BuilderPreferencesEntry, PreferencesEntries};
 use types::{
     BeaconBlock, Builder, Checkpoint, ExecutionPayloadBid, FAR_FUTURE, FORKS, Fork, Pubkey, Root,
     Seq, Signature, SignedBeaconBlock, SignedExecutionPayloadBid, Spec, Ssz, encode,
@@ -539,7 +539,7 @@ fn builders_are_asked_for_bids() {
     let randao = chain.sign(index, &1u64, DOMAIN_RANDAO, slot);
     let wishes = Wishes {
         builders: builders.hostile_entries(),
-        ..Wishes::NONE
+        ..Wishes::none()
     };
     let new = ask_block(&mut chain, slot, &randao, wishes);
     assert!(new.builder_url.is_none() && new.envelope.is_some());
@@ -552,11 +552,44 @@ fn builders_are_asked_for_bids() {
     let wishes = Wishes {
         builders: builders.hostile_entries(),
         ticket: Some(12_345),
-        ..Wishes::NONE
+        ..Wishes::none()
     };
     let new = chain.api(|api| api.new_block(slot, &randao, &[9; 32], &wishes));
     assert!(new.unwrap().builder_url.is_none());
     for builder in &builders.hostile {
         assert_eq!(builder.made.lock().unwrap().asked.len(), 1);
     }
+
+    // Before the first block of an epoch, the head's state doesn't know the proposers of the
+    // next one yet. Their preferences go to the builder all the same.
+    let per_epoch = chain.node.settings.spec.slots_per_epoch;
+    chain.wait_for(2 * per_epoch);
+    assert_eq!(chain.node.store.epoch_of(head_slot(&chain)), 1);
+    let later = 3 * per_epoch;
+    let duties = chain.api(|api| api.block_duties(3, 1)).unwrap();
+    let duty = duties.list.iter().find(|duty| duty.slot == later).unwrap();
+    let taker = Made::new(Way::Takes);
+    let url = listen(&taker);
+    let s = chain.node.spec_at(later);
+    let mut entry = BuilderPreferencesEntry::zero(&s);
+    entry.proposer_pubkey = duty.pubkey;
+    entry.url = Seq::new(url.as_bytes().to_vec());
+    entry.auth.message.data = Seq::new(b"127.0.0.1".to_vec());
+    entry.auth.message.slot = later;
+    let entries = Seq::<_, PreferencesEntries>::new(vec![entry]);
+    let path = "/eth/v1/validator/builder_preferences";
+    let answer = chain.post(
+        path,
+        "application/octet-stream",
+        "false",
+        &encode(&s, &entries),
+    );
+    let body = String::from_utf8_lossy(&answer.body).to_string();
+    assert_eq!(answer.status, 200, "{body}");
+    assert_eq!(taker.lock().unwrap().asked.len(), 1);
+}
+
+fn head_slot(chain: &Chain) -> u64 {
+    let place = chain.node.store.find(&chain.node.head).unwrap();
+    chain.node.store.entry(place).unwrap().slot
 }

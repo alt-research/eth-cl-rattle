@@ -388,7 +388,7 @@ fn ask_block<N: Validating>(
         Some(wishes) => wishes,
         None => Wishes {
             boost_factor: asked(target, "builder_boost_factor")?.unwrap_or(100),
-            ..Wishes::NONE
+            ..Wishes::none()
         },
     };
     node.new_block(slot, &randao, &graffiti, &wishes)
