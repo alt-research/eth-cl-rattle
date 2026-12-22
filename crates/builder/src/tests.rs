@@ -303,8 +303,18 @@ fn addresses_of_relays() {
         (plain.host.as_str(), plain.base.as_str(), plain.pubkey),
         ("mev-boost:18550", "", None)
     );
+    assert!(!relay.is_tls && !plain.is_tls);
+    let secure = Relay::parse(&format!("https://{}@relay.example", json::to_hex(&pubkey))).unwrap();
+    assert_eq!(secure.host, "relay.example:443");
+    assert!(secure.is_tls && secure.pubkey == Some(pubkey));
+    let secure = Relay::parse("https://relay.example:9062/x").unwrap();
+    assert_eq!(
+        (secure.host.as_str(), secure.base.as_str()),
+        ("relay.example:9062", "/x")
+    );
     for bad in [
-        "https://relay",
+        "ftp://relay",
+        "https://",
         "http://",
         "http://0x12@relay",
         "http://a@b@c",

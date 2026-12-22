@@ -39,6 +39,8 @@ sidecars = { path = "../../crates/sidecars" }
 snappy = { path = "../../crates/snappy" }
 store = { path = "../../crates/store" }
 table = { path = "../../crates/table" }
+tls = { workspace = true }
+tls_x509 = { workspace = true }
 transition = { path = "../../crates/transition" }
 types = { path = "../../crates/types" }
 yaml = { path = "../../crates/yaml" }

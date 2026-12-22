@@ -27,18 +27,20 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                      [--payload-dir FOLDER] STATE BLOCK...
        beacon diff [--config FILE] STATE STATE
        beacon follow [--config FILE] --checkpoint-sync-url URL --data-dir FOLDER
+                     [--checkpoint-sync-tls-certs FILE]
                      [--start finalized|genesis] [--threads N]
                      [--execution-endpoint URL --execution-jwt-secret FILE]
        beacon node [--network FOLDER | --config FILE]
                    --data-dir FOLDER --trusted-setup FILE
-                   [--checkpoint-sync-url URL] [--start finalized|genesis]
+                   [--checkpoint-sync-url URL [--checkpoint-sync-tls-certs FILE]]
+                   [--start finalized|genesis]
                    [--bootnodes ENR,...] [--node-key FILE] [--gossipsub-port PORT]
                    [--discovery.port PORT] [--discovery.advertise-ip IP]
                    [--discovery.target-peers N] [--custody-group-count N]
                    [--threads N] [--light-client-server true|false]
                    [--http-address IP] [--api-port PORT] [--metrics-port PORT]
                    [--execution-endpoint URL --execution-jwt-secret FILE]
-                   [--builder URL]
+                   [--builder URL [--builder-tls-certs FILE]]
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
 before them, and checks each one, but not what its transactions do unless
@@ -75,6 +77,12 @@ It serves light clients too, on the network and on the API, unless
 With --builder, up to Fulu, it asks a relay or MEV-Boost at URL for payloads, as
 http://HOST:PORT or http://0xKEY@HOST:PORT with the key that signs the bids.
 
+The node of --checkpoint-sync-url, the builder and the execution client can be at
+https:// addresses, with TLS 1.3. Their certificates are always checked: against the
+roots of --checkpoint-sync-tls-certs or --builder-tls-certs, which replace the
+system's, or else against the system's roots (SSL_CERT_FILE, or the usual file of the
+system). Several files can be given with commas between them.
+
 An option's value can also come after an equals sign, as in --threads=4.
 
 States and blocks are SSZ files, as the Beacon API gives them. Files that end in
@@ -109,6 +117,8 @@ struct Options {
     api: Option<u16>,
     metrics: Option<u16>,
     builder: Option<String>,
+    builder_roots: Option<String>,
+    source_roots: Option<String>,
     paths: Vec<String>,
     light: bool,
 }
@@ -170,7 +180,9 @@ impl Options {
             "execution-endpoint" => self.engine = Some(value),
             "execution-jwt-secret" => self.jwt = Some(value),
             "builder" => self.builder = Some(value),
+            "builder-tls-certs" => self.builder_roots = Some(value),
             "checkpoint-sync-url" => self.source = Some(value),
+            "checkpoint-sync-tls-certs" => self.source_roots = Some(value),
             "data-dir" => self.folder = Some(value),
             "start" => self.start = Some(value),
             "node-key" => self.key = Some(value),
@@ -229,6 +241,8 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         api: None,
         metrics: None,
         builder: None,
+        builder_roots: None,
+        source_roots: None,
         paths: Vec::new(),
         light: true,
     };
@@ -425,7 +439,7 @@ fn follow_node(options: &Options) -> Result<bool, String> {
         threads: options.threads,
         light: false,
     };
-    follow(&settings, url)
+    follow(&settings, url, options.source_roots.as_deref())
 }
 
 fn join_network(mut options: Options) -> Result<bool, String> {
@@ -466,6 +480,8 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         genesis: options.genesis.clone(),
         shows,
         builder: options.builder.clone(),
+        builder_roots: options.builder_roots.clone(),
+        source_roots: options.source_roots.clone(),
     };
     join(&settings, options.source.as_deref(), place)
 }

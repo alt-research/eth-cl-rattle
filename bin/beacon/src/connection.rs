@@ -1,7 +1,8 @@
-// A connection to an HTTP server.
+// A connection to an HTTP server. An `https://` address has TLS (secure.rs).
 
+use crate::secure::{Stream, Trust, trust};
 use http::{Address, Response};
-use std::io::{Error, ErrorKind, Read, Write};
+use std::io::{Error, ErrorKind};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
@@ -40,8 +41,10 @@ fn failure(error: &Error) -> Failure {
 pub struct Connection {
     pub address: Address,
     /// It stays open between requests.
-    stream: Option<TcpStream>,
+    stream: Option<Stream>,
     most_body: usize,
+    /// For TLS: the roots, read from their file at the first connection.
+    trust: Option<Trust>,
 }
 
 impl Connection {
@@ -51,6 +54,23 @@ impl Connection {
             address,
             stream: None,
             most_body,
+            trust: None,
+        }
+    }
+
+    /// Opens the connection, with TLS if the address asks for it.
+    fn open(&mut self, wait: Duration) -> Result<Stream, String> {
+        let tcp = connect(&self.address.host, wait)?;
+        let _ = tcp.set_nodelay(true);
+        let Some(tls) = &self.address.tls else {
+            return Ok(Stream::Plain(tcp));
+        };
+        if self.trust.is_none() {
+            self.trust = Some(trust(tls)?);
+        }
+        match &self.trust {
+            Some(trust) => Stream::secure(tcp, trust, wait),
+            None => Err("TLS: no roots".to_string()),
         }
     }
 
@@ -69,9 +89,9 @@ impl Connection {
                 Err(Failure::Other(_)) => {}
             }
         }
-        let host = self.address.host.as_str();
-        let stream = connect(host, wait).map_err(|error| format!("{host}: {error}"))?;
-        let _ = stream.set_nodelay(true);
+        let stream = self
+            .open(wait)
+            .map_err(|error| format!("{}: {error}", self.address.host))?;
         self.exchange(stream, request, wait)
             .map_err(|failure| match failure {
                 Failure::Silent => "it took too long".to_string(),
@@ -83,7 +103,7 @@ impl Connection {
     /// Writes a request and reads its answer.
     fn exchange(
         &mut self,
-        mut stream: TcpStream,
+        mut stream: Stream,
         request: &[u8],
         wait: Duration,
     ) -> Result<(u16, Vec<u8>), Failure> {

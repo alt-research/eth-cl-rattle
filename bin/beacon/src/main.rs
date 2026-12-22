@@ -17,6 +17,7 @@ mod network;
 mod node;
 mod queue;
 mod rewards;
+mod secure;
 mod serve;
 mod server;
 mod source;

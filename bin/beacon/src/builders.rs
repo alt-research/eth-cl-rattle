@@ -13,7 +13,7 @@ use crate::connection::Connection;
 use crate::node::log;
 use crate::queue::Queue;
 use builder::{Answer, Breaker, Registry, Relay, Slot, read_registered, read_status};
-use http::Address;
+use http::{Address, Tls};
 use types::builder::{SignedBlindedBeaconBlock, SignedBuilderBid, SignedValidatorRegistration};
 use types::{Pubkey, Root, Spec};
 
@@ -115,15 +115,32 @@ pub struct Builders {
     asked: u64,
 }
 
+/// Where the couriers ask, with the roots of TLS in the file `roots` for https://.
+fn address_of(relay: &Relay, roots: Option<&str>) -> Address {
+    let tls = if relay.is_tls {
+        Some(Tls::of(&relay.host))
+    } else {
+        None
+    };
+    Address {
+        host: relay.host.clone(),
+        path: relay.base.clone(),
+        tls,
+    }
+    .with_roots(roots)
+}
+
 impl Builders {
+    /// Reads the files of TLS now, so that a missing one is found at the start.
+    pub fn check(&self, roots: Option<&str>) -> Result<(), String> {
+        crate::secure::check(&address_of(&self.relay, roots))
+    }
+
     /// For a builder at `url`, with the couriers for its two queues. `None` if the address
     /// can't be read.
-    pub fn new(url: &str) -> Option<(Builders, Courier, Courier)> {
+    pub fn new(url: &str, roots: Option<&str>) -> Option<(Builders, Courier, Courier)> {
         let relay = Relay::parse(url)?;
-        let address = || Address {
-            host: relay.host.clone(),
-            path: relay.base.clone(),
-        };
+        let address = || address_of(&relay, roots);
         let (fast, slow, replies) = (Queue::new(), Queue::new(), Queue::new());
         let courier = |jobs: &Queue<Job>| Courier {
             connection: Connection::new(address(), MOST_BODY),

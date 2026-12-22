@@ -48,6 +48,10 @@ pub struct Place<'a> {
     pub shows: Option<Shows>,
     /// The address of a builder, up to Fulu.
     pub builder: Option<String>,
+    /// A file of the roots of TLS for an https:// builder, instead of the system's.
+    pub builder_roots: Option<String>,
+    /// The same for an https:// --checkpoint-sync-url.
+    pub source_roots: Option<String>,
 }
 
 /// Where this node shows itself.
@@ -199,7 +203,7 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
     let beginning_path = format!("{}/beginning.txt", settings.folder);
     let beginning = read_beginning(&beginning_path);
     let mut source = match (&beginning, url) {
-        (None, Some(url)) => Some(Source::new(url)?),
+        (None, Some(url)) => Some(Source::new(url, place.source_roots.as_deref())?),
         _ => None,
     };
     let (genesis, origin) = match (&beginning, &mut source, &place.genesis) {
@@ -315,9 +319,13 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
     let watcher = node.watcher();
     let (builders, couriers) = match place.builder.as_deref() {
         Some(url) => {
-            let Some((builders, fast, slow)) = Builders::new(url) else {
+            let Some((builders, fast, slow)) = Builders::new(url, place.builder_roots.as_deref())
+            else {
                 return Err(format!("{url} isn't the address of a builder"));
             };
+            builders
+                .check(place.builder_roots.as_deref())
+                .map_err(|error| format!("{url}: {error}"))?;
             log(&format!("Asking {} for payloads", builders.relay.host));
             (Some(builders), Some((fast, slow)))
         }
