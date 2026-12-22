@@ -116,17 +116,51 @@ kurtosis run --enclave engine github.com/ethpandaops/ethereum-package --args-fil
 tools/start_playbook.py $(kurtosis port print engine assertoor http) devnet/requests.yaml
 # after 40 minutes
 kurtosis files download engine el_cl_genesis_data genesis
-tools/check_network.py replay $B $(kurtosis port print engine cl-1-lighthouse-geth http) FOLDER genesis
+tools/check_network.py replay $B $(kurtosis port print engine cl-1-lighthouse-geth http) FOLDER genesis/genesis.ssz
 openssl rand -hex 32 > jwt.hex
 geth init --datadir data genesis/genesis.json
 geth --datadir data --networkid 3151908 --authrpc.jwtsecret jwt.hex --nodiscover --maxpeers 0 --syncmode full &
 $B blocks --config FOLDER/config.yaml \
     --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret jwt.hex \
-    FOLDER/states/start.ssz FOLDER/blocks/*.ssz
+    genesis/genesis.ssz FOLDER/blocks/*.ssz
 ```
 
 Reth and Nethermind take the same `genesis.json`, with `--chain` and
 `--Init.ChainSpecPath`.
+
+From Gloas on, each payload comes in a separate signed envelope. Save it as
+`SLOT.ssz`, with the decimal slot number and no leading zeros. For example, for a
+block in slot 9 on a private network with Gloas from epoch 1 and eight slots per epoch,
+set `N` to the Beacon API address of a node that has its payload.
+
+```sh
+mkdir -p envelopes
+curl -fH 'Accept: application/octet-stream' "$N/eth/v1/beacon/execution_payload_envelopes/9" -o envelopes/9.ssz
+$B blocks --config config.yaml --payload-dir envelopes before.ssz block-9.ssz
+$B blocks --config config.yaml --payload-dir envelopes \
+    --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret jwt.hex \
+    before.ssz block-9.ssz
+```
+
+The first command with `blocks` checks the envelope against the block and its state,
+including the signature and payload hash. The second also sends the payload to an
+execution client, which needs the execution history up to its parent. Neither checks
+blob availability. Without either option, `blocks` still checks the blocks alone.
+
+To save a whole range, use a fresh folder and add `--save-envelopes` to the replay
+command. It asks for each envelope by block root and reports missing ones. Check
+the saved files together so the next block can tell which payloads to skip.
+
+```sh
+tools/check_network.py replay "$B" "$N" FOLDER finalized --save-envelopes
+$B blocks --config FOLDER/config.yaml --payload-dir FOLDER/envelopes \
+    FOLDER/states/start.ssz FOLDER/blocks/*.ssz
+```
+
+In a run of several blocks, the next block's bid tells whether to use the current
+payload. If it skips the payload, `blocks` skips the file too. With `--payload-dir`,
+the last Gloas block always needs its file. A missing or invalid envelope stops the run.
+Blocks through Fulu still carry their own payloads and need no extra files.
 
 ## Following a chain
 
@@ -300,6 +334,28 @@ The second command says what part of the due votes, sync messages and blocks cam
 chain in epochs 2 to 6. It asks Teku, since Lighthouse and Lodestar soon forget old states. An
 epoch's numbers are there two epochs later. `check_validators.py watch` listens to the nodes for
 anything slashable.
+
+To repeat the [Gloas replay test](TESTS.md#replaying-gloas-envelopes), add
+`gloas_fork_epoch: 2` under `network_params` in a copy of `devnet/serving.yaml`
+and use that copy as the argument file. Once the head is past slot 39, save
+the chain from Lighthouse and the genesis files from the same network.
+
+```sh
+N=$(kurtosis port print serving cl-1-lighthouse-geth http)
+kurtosis files download serving el_cl_genesis_data genesis
+tools/check_network.py replay "$B" "$N" saved genesis/genesis.ssz 39 --save-envelopes
+```
+
+Start each fresh execution client with `genesis/genesis.json` and its own data
+directory as in [With an execution client](#with-an-execution-client). Run this
+once per client with its Engine API address and shared secret.
+
+```sh
+"$B" blocks --config saved/config.yaml --payload-dir saved/envelopes \
+    --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret jwt.hex \
+    --out replay.ssz genesis/genesis.ssz saved/blocks/*.ssz
+cmp replay.ssz saved/states/before.ssz
+```
 
 By default, geth fetches only some of the blobs as a whole. A node that has to publish them
 needs all, so its geth gets `--blobpool.fetchprobability=100`.

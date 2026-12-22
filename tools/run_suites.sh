@@ -5,7 +5,7 @@
 #
 # docs/TESTS.md says what VECTORS has to hold. Each suite writes its own file
 # in LOGS. With a PATTERN, only the suites whose names match it run.
-set -uo pipefail
+set -euo pipefail
 binary=$(realpath "$1")
 vectors=$(realpath "$2")
 pattern=${4:-.}
@@ -36,14 +36,27 @@ list() {
     echo "deposits deposits $vectors/deposits/test_cases.yaml"
 }
 
-# Quotes keep each suite's line together.
-list | grep -E "$pattern" | while read -r name rest; do
-    echo "'$binary' $rest > '$logs/$name.log' 2>&1 || echo 'FAILED $name'"
-done | xargs -P "${JOBS:-$(nproc)}" -I{} bash -c '{}'
+# Keep running the other suites after a failure, but report it to the caller.
+status=0
+list | grep -E "$pattern" | xargs -P "${JOBS:-$(nproc)}" -I{} bash -c '
+    read -r name runner folder part <<< "$3"
+    if ! "$1" "$runner" "$folder" ${part:+"$part"} > "$2/$name.log" 2>&1; then
+        echo "FAILED $name"
+        exit 1
+    fi
+' _ "$binary" "$logs" '{}' || status=1
 
-grep -h '^all:' "$logs"/*.log | awk '
-    { passed += $2; failed += $4; skipped += ($6 == "" ? 0 : $6); suites += 1 }
-    END { print suites " suites: " passed + 0 " passed, " failed + 0 " failed, " skipped + 0 " not run" }'
-started=$(ls "$logs"/*.log | wc -l)
-ended=$(grep -l '^all:' "$logs"/*.log | wc -l)
-[ "$started" = "$ended" ] || echo "$((started - ended)) suites stopped before their end"
+shopt -s nullglob
+files=("$logs"/*.log)
+if (( ${#files[@]} == 0 )); then
+    echo "No suites ran for pattern $pattern" >&2
+    exit 1
+fi
+awk '
+    /^all:/ { passed += $2; failed += $4; skipped += $6; suites++ }
+    END {
+        print suites + 0 " suites: " passed + 0 " passed, " failed + 0 " failed, " skipped + 0 " not run"
+        if (suites != ARGC - 1) print ARGC - 1 - suites " suites stopped before their end"
+        if (!passed || failed || skipped || suites != ARGC - 1) exit 1
+    }' "${files[@]}"
+exit "$status"

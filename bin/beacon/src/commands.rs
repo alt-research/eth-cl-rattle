@@ -17,12 +17,14 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::process::ExitCode;
 use std::thread::available_parallelism;
 use transition::{KeyBatch, Shared, Step};
-use types::{BeaconState, Fork, NewPayloadRequest, Pubkey, SignedBeaconBlock, Spec, Ssz, encode};
+use types::{
+    BeaconState, Fork, NewPayloadRequest, Pubkey, Root, SignedBeaconBlock, Spec, Ssz, encode,
+};
 
 const USAGE: &str = "usage: beacon state [--config FILE] STATE
        beacon blocks [--config FILE] [--out FILE] [--threads N]
                      [--execution-endpoint URL --execution-jwt-secret FILE]
-                     STATE BLOCK...
+                     [--payload-dir FOLDER] STATE BLOCK...
        beacon diff [--config FILE] STATE STATE
        beacon follow [--config FILE] --checkpoint-sync-url URL --data-dir FOLDER
                      [--start finalized|genesis] [--threads N]
@@ -44,10 +46,11 @@ gets the state after the last one. Before the first of four or more blocks, the
 public keys of the active validators are decompressed on N threads, or on as
 many as the machine has cores. With --threads 1 there are no threads, and each
 key is decompressed when it is first used.
-With --execution-endpoint, each payload up to Fulu goes to an execution client
-through the Engine API and becomes its head, and a block is valid only if the
-execution client says so. --execution-jwt-secret names the file with the secret
-that both share, in hexadecimal.
+With --execution-endpoint, each payload goes to the execution client through
+the Engine API. --execution-jwt-secret names their shared secret in hexadecimal.
+From Gloas on, give --payload-dir FOLDER to check signed payload envelopes in
+FOLDER/SLOT.ssz (decimal slot). This is required with --execution-endpoint.
+A payload that the next block skips needs no file. The last block needs one.
 `diff` says where two states differ.
 `follow` follows the chain of another node through its Beacon API. It
 starts from that node's last final state, or from the genesis, applies each block
@@ -81,6 +84,7 @@ struct Options {
     threads: usize,
     engine: Option<String>,
     jwt: Option<String>,
+    payload_dir: Option<String>,
     source: Option<String>,
     folder: Option<String>,
     start: Option<String>,
@@ -154,6 +158,7 @@ impl Options {
             "api-port" => self.api = Some(number(name, &value)?),
             "metrics-port" => self.metrics = Some(number(name, &value)?),
             "out" => self.out = Some(value),
+            "payload-dir" => self.payload_dir = Some(value),
             "execution-endpoint" => self.engine = Some(value),
             "execution-jwt-secret" => self.jwt = Some(value),
             "checkpoint-sync-url" => self.source = Some(value),
@@ -184,7 +189,7 @@ impl Options {
     }
 }
 
-fn options() -> Result<Options, String> {
+fn options(arguments: Vec<String>) -> Result<Options, String> {
     let mut options = Options {
         command: String::new(),
         spec: Spec::mainnet(Fork::Phase0),
@@ -192,6 +197,7 @@ fn options() -> Result<Options, String> {
         threads: cores(),
         engine: None,
         jwt: None,
+        payload_dir: None,
         source: None,
         folder: None,
         start: None,
@@ -210,7 +216,7 @@ fn options() -> Result<Options, String> {
         metrics: None,
         paths: Vec::new(),
     };
-    let mut arguments = arguments()?.into_iter();
+    let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
         if let Some(name) = argument.strip_prefix("--") {
             let (name, value) = match name.split_once('=') {
@@ -281,8 +287,11 @@ pub fn learn_keys(step: &mut Step, threads: usize, blocks: usize) {
     }
 }
 
-fn run() -> Result<bool, String> {
-    let options = options()?;
+pub(crate) fn run(arguments: Vec<String>) -> Result<bool, String> {
+    let options = options(arguments)?;
+    if options.payload_dir.is_some() && options.command != "blocks" {
+        return Err("--payload-dir is only for blocks".to_string());
+    }
     match options.command.as_str() {
         "state" => state(&options),
         "blocks" => blocks(&options),
@@ -296,7 +305,7 @@ fn run() -> Result<bool, String> {
 
 /// Does what the arguments say.
 pub fn main() -> ExitCode {
-    match run() {
+    match arguments().and_then(run) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
@@ -458,16 +467,14 @@ fn blocks(options: &Options) -> Result<bool, String> {
     let mut step = Step::new(&s, &mut state, &mut shared);
     learn_keys(&mut step, options.threads, paths.len());
     let mut is_valid = true;
-    for path in paths {
-        let (at, signed) = read_block(&options.spec, path)?;
-        // From Gloas on, a payload comes in an envelope of its own, which
-        // `blocks` doesn't read yet.
-        if engine.is_some() && at.has(Fork::Gloas) {
-            return Err(format!(
-                "{path}: --execution-endpoint can't hand over payloads of Gloas yet"
-            ));
-        }
-        let root = to_hex(&signed.message.root(&at));
+    let mut ahead = None;
+    for (index, path) in paths.iter().enumerate() {
+        let (at, signed) = match ahead.take() {
+            Some(block) => block,
+            None => read_block(&options.spec, path)?,
+        };
+        let block_root = signed.message.root(&at);
+        let root = to_hex(&block_root);
         let slot = signed.message.slot;
         // Without a clock, nothing else stops a slot that is far ahead.
         if slot > step.state.slot.saturating_add(MOST_SLOTS) {
@@ -478,6 +485,30 @@ fn blocks(options: &Options) -> Result<bool, String> {
             Err(invalid) => Err(invalid.0.to_string()),
         };
         let mut note = String::new();
+        if outcome.is_ok() && at.has(Fork::Gloas) {
+            if let Some(folder) = &options.payload_dir {
+                // A child can leave its parent's payload out. Look one block ahead
+                // before telling the execution client which payload is the head.
+                if let Some(next) = paths.get(index.saturating_add(1)) {
+                    ahead = Some(read_block(&options.spec, next)?);
+                }
+                let skipped = ahead.as_ref().is_some_and(|(_, next)| {
+                    let bid = &next.message.body.signed_execution_payload_bid.message;
+                    next.message.parent_root == block_root
+                        && bid.parent_block_hash == step.state.latest_block_hash
+                });
+                if skipped {
+                    note = ", payload skipped".to_string();
+                } else {
+                    let file = format!("{folder}/{slot}.ssz");
+                    step.payload_request = Some(read_payload(&mut step, &file, &block_root)?);
+                }
+            } else if engine.is_some() {
+                return Err(format!(
+                    "{path}: --execution-endpoint needs --payload-dir from Gloas on"
+                ));
+            }
+        }
         if outcome.is_ok()
             && let Some(engine) = &mut engine
             && let Some(request) = step.payload_request.take()
@@ -503,6 +534,21 @@ fn blocks(options: &Options) -> Result<bool, String> {
         files::write(path, &encode(&s, &state))?;
     }
     Ok(is_valid)
+}
+
+/// Reads a signed envelope for the block just applied. Its hash also covers
+/// the transactions, which only an execution client can execute.
+fn read_payload(step: &mut Step, path: &str, root: &Root) -> Result<NewPayloadRequest, String> {
+    let signed = files::parse_envelope(&step.s, &files::read(path)?, path)?;
+    let header = &step.state.latest_block_header;
+    let (parent, slot) = (header.parent_root, header.slot);
+    let request = fork_choice::verify_envelope(step, &signed, root, &parent, slot)
+        .map_err(|invalid| format!("{path}: {}", invalid.0))?;
+    let payload = &request.execution_payload;
+    if block_hash(&step.s, payload, &parent, &request.execution_requests) != payload.block_hash {
+        return Err(format!("{path}: its payload has another hash"));
+    }
+    Ok(request)
 }
 
 /// Hands a payload to the execution client and makes it the head. Gives

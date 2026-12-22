@@ -342,6 +342,18 @@ FAULTS = [
         ("let mut first = slot.saturating_add(1);", "let mut first = slot + 1;")]),
     ("beacon", "chain.rs", "an overflow", [
         ("milliseconds().saturating_add(RETRY_TIME)", "milliseconds() + RETRY_TIME")]),
+    ("fork_choice", "tree.rs", "an index past the end", [
+        ("balances.each.get(validator).copied().unwrap_or(0)", "balances.each[validator]")]),
+    ("fork_choice", "tree.rs", "an underflow", [
+        ("*score = score.saturating_sub(balance);", "*score -= balance;")]),
+    ("validator", "payload_committee.rs", "an underflow", [
+        ("now().saturating_sub(board.clock.start_of(slot))", "now() - board.clock.start_of(slot)")]),
+    ("beacon_api", "duties.rs", "a division by zero", [
+        ("slot.checked_div(s.slots_per_epoch).unwrap_or(0)", "slot / s.slots_per_epoch")]),
+    ("beacon", "rewards.rs", "an index past the end", [
+        ("part.penalties.get(index).copied().unwrap_or(0)", "part.penalties[index]")]),
+    ("beacon", "commands.rs", "an index past the end", [
+        ("paths.get(index.saturating_add(1))", "Some(&paths[index.saturating_add(1)])")]),
 ]
 
 HARMLESS = [

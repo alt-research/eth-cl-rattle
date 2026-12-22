@@ -30,6 +30,11 @@ target/release/beacon blocks --threads 1 state.ssz block.ssz [MORE_BLOCKS...]   
 target/release/beacon diff after.ssz other.ssz      # each field in which two states differ
 ```
 
+From Gloas on, `--payload-dir FOLDER` checks the signed envelopes saved as
+`FOLDER/SLOT.ssz` (decimal slot, no padding). A payload skipped by the next block
+needs no file. The last block needs one. This option is required from Gloas on when
+using `--execution-endpoint`. See [Networks](../../docs/NETWORKS.md#with-an-execution-client).
+
 With four or more blocks, `beacon blocks` first decompresses the active validators' public
 keys on all cores. That changes the time and nothing else.
 
@@ -46,8 +51,8 @@ URL of a node's Beacon API.
 ## What to say
 
 - *Valid* means that the block follows from that state by the consensus rules, with all
-  signatures and the state root. From Gloas on, the payload comes apart from the block, and
-  isn't checked.
+  signatures and the state root. From Gloas on, only `--payload-dir` also checks the signed
+  payload envelope. Blob availability is outside these checks.
 - It doesn't mean that the transactions are right. That is up to an execution client.
 - It is research that nobody has audited. It was tested on blocks of Hoodi and Sepolia, but
   not on mainnet's own. If it and an established client differ, the mistake is more likely here. Tell

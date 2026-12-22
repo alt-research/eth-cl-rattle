@@ -53,6 +53,7 @@ struct Building {
     /// The call with the last attributes.
     order: Option<String>,
     asked: Vec<String>,
+    reject_payload: bool,
     blob: (String, String, Vec<String>),
 }
 
@@ -81,7 +82,15 @@ impl Building {
                 format!(r#"{{"payloadStatus":{status},"payloadId":null}}"#)
             }
             "engine_getPayloadV6" => self.build(),
-            "engine_newPayloadV5" => status.to_string(),
+            "engine_newPayloadV5" => {
+                assert!(matches!(&params[1], Json::List(hashes) if hashes.len() == 1));
+                assert!(matches!(&params[3], Json::List(requests) if requests.len() == 1));
+                if self.reject_payload {
+                    status.replace("VALID", "INVALID")
+                } else {
+                    status.to_string()
+                }
+            }
             other => panic!("{other} isn't expected"),
         };
         self.asked.push(method);
@@ -428,6 +437,7 @@ fn validators_go_into_gloas() {
         spec: spec.clone(),
         order: None,
         asked: Vec::new(),
+        reject_payload: false,
         blob: (json::to_hex(&blob), json::to_hex(&commitment), proofs),
     }));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -534,6 +544,8 @@ fn validators_go_into_gloas() {
     }
     let s = chain.node.spec_at(FIRST + 1);
     let ssz = encode(&s, &own.signed);
+    std::fs::write(path("first.ssz"), encode(&s, &signed)).unwrap();
+    std::fs::write(path("9.ssz"), &ssz).unwrap();
     assert!(chain.letters(Topic::Payload) == [ssz.clone()]);
     let mut subnets = Vec::new();
     for order in chain.published.take() {
@@ -597,6 +609,7 @@ fn validators_go_into_gloas() {
     assert_eq!(body.parent_execution_requests.withdrawals.len(), 1);
     assert_eq!(body.payload_attestations.len(), 1);
     // Its payload never comes, so the third builds on the first one's.
+    std::fs::write(path("second.ssz"), encode(&s, &signed)).unwrap();
     drop(envelope);
     let data = chain
         .api(|api| api.payload_data(FIRST + 2))
@@ -608,7 +621,9 @@ fn validators_go_into_gloas() {
     assert_eq!((vote.index, vote.beacon_block_root), (0, second));
     let vote = chain.api(|api| api.vote_data(FIRST + 1, 0)).unwrap();
     assert_eq!((vote.index, vote.beacon_block_root), (0, first));
-    let (third, signed, _) = chain.propose(FIRST + 3);
+    let (third, signed, envelope) = chain.propose(FIRST + 3);
+    let last = chain.envelope(FIRST + 3, envelope).signed;
+    std::fs::write(path("third.ssz"), encode(&s, &signed)).unwrap();
     let body = &signed.message.body;
     let bid = &body.signed_execution_payload_bid.message;
     assert!(signed.message.parent_root == second && third != second);
@@ -626,8 +641,8 @@ fn validators_go_into_gloas() {
     };
     let sign = |index: u64, message: &Harmless| key(index).sign(message.signing_root()).to_bytes();
     let randao = sign(0, &keys.randao(slot));
-    let path = bodies::new_late_block(slot, &randao, &[3; 32]);
-    let answer = chain.post(&path, json, "false", bodies::NO_BUILDERS);
+    let route = bodies::new_late_block(slot, &randao, &[3; 32]);
+    let answer = chain.post(&route, json, "false", bodies::NO_BUILDERS);
     assert_eq!(answer.status, 200);
     assert_eq!(answer.field("Eth-Execution-Payload-Included"), Some("true"));
     let s = keys.spec_at(slot);
@@ -686,5 +701,74 @@ fn validators_go_into_gloas() {
     let count = |name: &str| asked.iter().filter(|asked| *asked == name).count();
     assert_eq!(count("engine_getPayloadV6"), 4);
     assert_eq!(count("engine_newPayloadV5"), 1);
+
+    // Replay the same chain from Fulu. Only slots 9 and 11 have payloads.
+    let mut config = format!("PRESET_BASE: minimal\nSLOT_DURATION_MS: {SLOT_MS}\n");
+    for fork in FORKS {
+        let name = fork.name().to_uppercase();
+        config += &format!("{name}_FORK_EPOCH: {}\n", spec.start_of(fork));
+    }
+    std::fs::write(path("config.yaml"), config).unwrap();
+    let replay = |payloads: bool, engine: bool| {
+        let mut args = vec![
+            "blocks".to_string(),
+            "--config".to_string(),
+            path("config.yaml"),
+        ];
+        if payloads {
+            args.push(format!("--payload-dir={}", folder.display()));
+        }
+        if engine {
+            args.extend([
+                "--execution-endpoint".to_string(),
+                url.clone(),
+                "--execution-jwt-secret".to_string(),
+                jwt.clone(),
+            ]);
+        }
+        args.extend([
+            file.clone(),
+            path("first.ssz"),
+            path("second.ssz"),
+            path("third.ssz"),
+        ]);
+        crate::commands::run(args)
+    };
+    assert_eq!(replay(false, false), Ok(true));
+    assert!(replay(false, true).unwrap_err().contains("--payload-dir"));
+    assert!(replay(true, false).unwrap_err().contains("11.ssz"));
+    std::fs::write(path("11.ssz"), encode(&s, &own.signed)).unwrap();
+    assert!(replay(true, false).unwrap_err().contains("another block"));
+    let mut wrong = last.clone();
+    wrong.signature = [0; 96];
+    std::fs::write(path("11.ssz"), encode(&s, &wrong)).unwrap();
+    assert!(replay(true, false).unwrap_err().contains("signature"));
+    let mut changed = last.message.clone();
+    changed.payload.gas_used = 1;
+    let changed = chain.envelope(FIRST + 3, changed).signed;
+    std::fs::write(path("11.ssz"), encode(&s, &changed)).unwrap();
+    assert!(replay(true, false).unwrap_err().contains("another hash"));
+    std::fs::write(path("11.ssz"), encode(&s, &last)).unwrap();
+    assert_eq!(replay(true, false), Ok(true));
+    building.lock().unwrap().asked.clear();
+    assert_eq!(replay(true, true), Ok(true));
+    assert_eq!(
+        building.lock().unwrap().asked,
+        [
+            "engine_exchangeCapabilities",
+            "engine_newPayloadV5",
+            "engine_forkchoiceUpdatedV4",
+            "engine_newPayloadV5",
+            "engine_forkchoiceUpdatedV4",
+        ]
+    );
+    // A refusal stops replay before the head changes or another payload is sent.
+    building.lock().unwrap().reject_payload = true;
+    building.lock().unwrap().asked.clear();
+    assert_eq!(replay(true, true), Ok(false));
+    assert_eq!(
+        building.lock().unwrap().asked,
+        ["engine_exchangeCapabilities", "engine_newPayloadV5"]
+    );
     std::fs::remove_dir_all(&folder).unwrap();
 }

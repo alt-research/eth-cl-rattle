@@ -2,11 +2,13 @@
 """Checks the blocks of a running network with `beacon`, through the Beacon API of
 one of its nodes.
 
-    tools/check_network.py replay BEACON URL FOLDER [START [LAST]]
+    tools/check_network.py replay BEACON URL FOLDER [START [LAST]] [--save-envelopes]
     tools/check_network.py follow BEACON URL FOLDER [MINUTES]
 
 `replay` takes the blocks of the node's chain after START, which is `finalized`,
 `genesis`, a slot, or a file with a state. Without LAST, it goes up to the head.
+With `--save-envelopes`, it also saves available Gloas payload envelopes by slot for
+a later run of `beacon blocks --payload-dir FOLDER/envelopes`.
 `follow` takes all blocks in the node's fork choice, also those that lose, and waits
 for more.
 
@@ -91,6 +93,7 @@ class Checker:
             file.write(write_settings(settings))
         # A block comes at most once in a slot, or twice if a proposer cheats.
         self.pause = int(settings.get("SLOT_DURATION_MS", 12000)) / 4000
+        self.settings = settings
         self.valid = self.refused = self.disagreements = 0
 
     def run(self, *arguments):
@@ -142,7 +145,22 @@ class Checker:
             file.write(text)
         print(f"See {place}", flush=True)
 
-    def replay(self, start="finalized", last=None):
+    def save_envelopes(self, lines):
+        """Ask by root so a change of head can't give us another block's payload."""
+        if "GLOAS_FORK_EPOCH" not in self.settings:
+            return
+        first = int(self.settings["GLOAS_FORK_EPOCH"]) * int(self.settings["SLOTS_PER_EPOCH"])
+        os.makedirs(f"{self.folder}/envelopes", exist_ok=True)
+        for line in lines:
+            match = re.fullmatch(r"(\d+) (0x[0-9a-f]{64}) is valid", line)
+            if not match or int(match[1]) < first:
+                continue
+            slot, root = match.groups()
+            name = f"envelopes/{slot}.ssz"
+            if not self.fetch(f"/eth/v1/beacon/execution_payload_envelopes/{root}", name):
+                print(f"slot {slot}: the node has no payload envelope", flush=True)
+
+    def replay(self, start="finalized", last=None, *, save_envelopes=False):
         state = start
         if not os.path.exists(start):
             path = f"/eth/v2/debug/beacon/states/{start}"
@@ -180,6 +198,8 @@ class Checker:
             count = sum(line.endswith(" is valid") for line in lines)
             self.valid += count
             if count == len(blocks):
+                if save_envelopes:
+                    self.save_envelopes(lines)
                 state = f"{self.folder}/states/before.ssz"
                 os.replace(after, state)
                 print(f"slot {slot}: {self.valid} valid, {empty} empty slots", flush=True)
@@ -250,7 +270,9 @@ def main():
         raise SystemExit(__doc__)
     checker = Checker(*sys.argv[2:5])
     if sys.argv[1] == "replay":
-        checker.replay(*sys.argv[5:])
+        arguments = sys.argv[5:]
+        save = arguments[-1:] == ["--save-envelopes"]
+        checker.replay(*(arguments[:-1] if save else arguments), save_envelopes=save)
     else:
         checker.follow(*sys.argv[5:])
     print(

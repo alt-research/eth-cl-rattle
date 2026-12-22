@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 110d00dc12b8fa28195941c3b5f672166cd31908df8f9f17758c09c5a6a05c9d
+# 5c2c60d43b10e4baa0fc45a0844926d4c66cd445a914970ee56fcd0c02a8f630
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# e9a1a4e02bd3f3b127fba814c04aca1c4b921560874998307b2ac6a8072199df
-# cc235a5c9997bf5e5bdd6f62a9ada623e124c7ce64b8dd1d64bd478843a705ef
-# 3f16e3259d06a6ef5b46a7f3ef5a85fdd81df7b4526db7e86d9ce1a2e9c9219c
+# 7566337ea09cf2414cc61c209650f1a2aa6896c4937b3a2ad14c752fef04bef2
+# 768a9307e43088d2292c8aa9f9249b025a6a6fbb7cfcb8081141a46a81ba9717
+# 9f560b1fb201f8f51fd2b34b497caccc3b93e861affede2dc8e38009214f0bb8
 ```
 
 ## The vectors
@@ -42,7 +42,12 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance VECTORS LOGS
 # 284 suites: 88511 passed, 0 failed, 0 not run
 ```
 
-That takes about four minutes on 32 vCPUs. One suite by itself, or one case:
+That takes about four minutes on 32 vCPUs. The script exits with a nonzero status
+if the pattern selects no suites, a suite stops early, or any case fails or is
+skipped. Run `python3 -B tools/test_reports.py` to check the suite runner and
+the validator report without downloading the vectors.
+
+To run one suite by itself, or one case:
 
 ```sh
 C=bazel-bin/tests/conformance/conformance
@@ -140,7 +145,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 163 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 175 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Five more changes look alike but do no harm, since another check
@@ -148,12 +153,18 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 163 | 163 | 0 |
-| Harmless | 5 | 0 | 5 |
+| Faults in the earlier run | 163 | 163 | 0 |
+| Harmless changes in that run | 5 | 0 | 5 |
+| Additional faults in the Gloas run | 12 | 12 | 0 |
+
+The Gloas run checked just the 12 additions. Six cover the network and execution
+client. The other six cover vote totals, the payload committee, the Beacon API,
+rewards and the look ahead in `beacon blocks`. The command below checks all 180
+changes together.
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 168 changes: 163 refused, 5 accepted, 0 not as expected
+# Expected for the complete list: 175 refused, 5 accepted, 0 not as expected
 ```
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -355,6 +366,58 @@ The blocks held 25,677 transactions with 2,729 blobs, 3,345 withdrawals and 19 r
 the execution layer, and used 2.03 billion gas. A fifth client, with another genesis, could
 only say `SYNCING`, which `beacon` puts beside its own verdict. With a wrong secret, it stops.
 [NETWORKS.md](NETWORKS.md#with-an-execution-client) says how to repeat this.
+
+### Replaying Gloas envelopes
+
+On December 21, 2026 (UTC), a fresh run of [the eight-node validator
+network](NETWORKS.md#with-validators) switched from Fulu to Gloas at epoch 2
+(slot 16). Lighthouse, Teku, Lodestar, Nimbus, Prysm and three nodes running
+`eth-cl-rattle` agreed on all 39 block roots from slots 1 through 39. All eight
+served the same bytes for each of the 24 signed Gloas envelopes.
+
+Starting from genesis, `beacon blocks --payload-dir` sent those blocks' payloads
+to three fresh execution clients. The chain included 352 blobs and 3,843
+transactions that used 489,425,379 gas.
+
+| Execution client | Fulu payloads valid | Gloas payloads valid |
+|---|---:|---:|
+| Geth 1.17.12-unstable (`07542c4a`) | 15/15 | 24/24 |
+| Reth 2.12.1-dev (`6b21efe6`) | 15/15 | 24/24 |
+| eth-rattle | 15/15 | 24/24 |
+
+All three reached the execution hash in slot 39's bid. Each replay produced
+the same final state bytes as Teku and the live `eth-cl-rattle` node at that slot.
+Flipping one bit in the signature of slot 16's envelope stopped replay at slot 16.
+Teku's rewards for epochs 2 through 4 showed 100% participation for source,
+target, head and sync messages in each of the eight groups. All 24 scheduled
+blocks were included, seven from validators using `eth-cl-rattle` nodes. There
+were no slashings.
+
+#### Public network samples
+
+On December 21, 2026, `beacon blocks --payload-dir` replayed two saved chains through
+a simulated Engine API. Each computed block root matched the one in the database.
+The final roots also matched the canonical headers from the public Beacon APIs.
+
+| Network | First slot | Last slot | Blocks | Signed envelopes checked |
+|---|---:|---:|---:|---:|
+| Sepolia | 11,844,161 | 11,844,303 | 138 | 138 |
+| Hoodi | 4,637,537 | 4,637,653 | 110 | 110 |
+
+The simulated client checked the chain of payload hashes and the head updates. It
+answered `VALID` without executing transactions. For the first five Sepolia blocks,
+`tools/check_network.py replay` with `--save-envelopes` fetched byte-for-byte matches
+from the public node.
+
+#### Local regression test
+
+The [local test](../bin/beacon/src/tests/gloas.rs) crosses the fork from Fulu.
+It leaves out the payload at slot 10, and the block in slot 11 builds on slot 9's
+payload. Only those two payloads go to the execution client. A missing file for slot
+11, another block's envelope, a bad signature and a changed payload all stop replay.
+If the client refuses a payload, it gets no head update for it.
+
+### Engine API fixtures
 
 The calls themselves were compared with 11,665 of the execution specs' own, for every fork
 from Paris to Bogota. Each was read, its block's hash was checked, and it was written again:
