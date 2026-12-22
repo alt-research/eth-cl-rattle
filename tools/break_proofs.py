@@ -331,6 +331,20 @@ FAULTS = [
         ("        checkpoint.epoch.saturating_mul(per_epoch)\n", "        checkpoint.epoch * per_epoch\n")]),
     ("beacon", "api.rs", "a division by zero", [
         ("entry.slot.checked_div(per_epoch).unwrap_or(0)", "entry.slot / per_epoch")]),
+    ("engine", "blobs.rs", "an overflow", [
+        ("s.field_elements_per_blob.checked_mul(32)", "Some(s.field_elements_per_blob * 32)")]),
+    ("beacon", "proving.rs", "a slice past the end, on two threads", [
+        ("(blobs.get(..half), blobs.get(half..))", "(Some(&blobs[..half + 2]), blobs.get(half..))")]),
+    ("beacon", "proving.rs", "an underflow", [
+        ("(setup, right, commitments, threads - threads / 2)", "(setup, right, commitments, threads / 2 - threads)")]),
+    ("beacon", "fetcher.rs", "an overflow", [("now.saturating_add(ASK_AGAIN)", "now + ASK_AGAIN")]),
+    ("beacon", "chain.rs", "a rotation past the end", [("made.rotate_left(start);", "made.rotate_left(now as usize);")]),
+    ("beacon", "chain.rs", "a division by zero", [
+        ("(now as usize).checked_rem(made.len()).unwrap_or(0)", "now as usize % made.len()")]),
+    ("beacon", "chain.rs", "a removal past the end", [
+        ("Some(place) if place < self.made.len() => {", "Some(place) if place <= self.made.len() => {")]),
+    ("beacon", "network/discover.rs", "an underflow", [
+        ("&& now.saturating_sub(self.last_lookup) >= APART", "&& now - self.last_lookup >= APART")]),
     ("beacon", "chain.rs", "a removal past the end", [
         ("\n                    && place < front.peers.len()\n", "\n")]),
     ("beacon", "server.rs", "a slice past the end", [
