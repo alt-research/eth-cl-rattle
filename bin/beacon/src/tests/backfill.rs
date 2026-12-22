@@ -299,7 +299,7 @@ fn run(
                 }
                 backfill.take_part(client, &SETUP, ask.number, answer);
             }
-            backfill.end(ask.number, true, now);
+            backfill.end(client, &SETUP, ask.number, true, now);
         }
         client.store.time_ms += 1_000;
         if backfill.earliest(client) == 0 {

@@ -207,13 +207,11 @@ before:
 - [ ] **Beacon API.** Left to do: `builder_preferences`, and serving the API from
   `beacon follow`.
 - [ ] **Database.** Left to do: an archive of old states, for the Beacon API's questions about them.
-- [ ] **Sync.** Left to do: proving columns on several threads, the columns of older blocks
-  after a node keeps more of them, blobs by gossip, and older blocks for `beacon follow`.
+- [ ] **Sync.** Left to do: proving columns on several threads, blobs by gossip, and older
+  blocks for `beacon follow`.
   A node that keeps all 128 groups now adds about three blocks a second.
 - [ ] **Networking.** Left to do: UPnP, QUIC over IPv6, keeping the nodes of rare subnets when
   there are too many, and runs of days on public networks.
-- [ ] **Serving validators.** Left to do: fetching the older columns of the groups that it
-  keeps for more validators.
 - [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
   execution client. Left to do: longer runs with one, and validators.
 

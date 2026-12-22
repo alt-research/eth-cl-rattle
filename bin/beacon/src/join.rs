@@ -142,7 +142,10 @@ fn write_beginning(path: &str, beginning: &Beginning) -> Result<(), String> {
         text += &format!(" {column}");
     }
     text.push('\n');
-    files::write(path, text.as_bytes())
+    // A crash while writing leaves the old file, or the new one, never a part.
+    let part = format!("{path}.part");
+    files::write(&part, text.as_bytes())?;
+    std::fs::rename(&part, path).map_err(|error| format!("{path}: {error}"))
 }
 
 /// The file with the most custody groups that the node has kept for its validators. It

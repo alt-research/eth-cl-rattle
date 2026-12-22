@@ -163,7 +163,8 @@ tools/break_proofs.py ../eth-cl-rattle-broken
 
 The complete list was run on December 22, 2026 (UTC), on the sources of commit b7a47db, in four parts.
 The changes to `http`, `link`, `peers` and `beacon` were run again on the sources named above.
-The three for the saved keys were run on the sources of their commit, and all were refused.
+The six for the saved keys and for the columns of older blocks were run on the sources of their
+commits, and all were refused.
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -643,6 +644,57 @@ before a node's first state with real keys, with 26 real blobs, and makes the no
 from another:
 byte for byte the same, in 12 requests at most. A copy with a bad signature or a bad proof of a
 blob is refused, the node that sent it is blamed, and the next node's copy is kept.
+
+### Columns of new custody groups
+
+On December 22, 2026, three nodes of ours joined [`backfill.yaml`](../devnet/backfill.yaml)
+from the genesis, outside Kurtosis, with 8 custody groups, and were started again with
+`--custody-group-count 128`, as [NETWORKS.md](NETWORKS.md#custody-of-validators) says. Each then
+fetched the 120 new columns of all older blocks with blobs, back to Fulu at slot 48.
+`tools/check_backfill.py` compared what they saved with Prysm, whose validators make it keep all
+128 columns:
+
+| Node | Started again at slot | Killed with `kill -9` | Blocks | Columns, byte for byte as Prysm's |
+|---|---|---|---|---|
+| A | 91 | No | 43 | 5,504 |
+| B, with the first build | 256 | 2 s and 20 s after its fill began | 187 | 23,936 |
+| C | 394 | 20 s after its fill began | 285 | 35,456 |
+
+Those of node A were also the same as those of Lighthouse, which then had
+`earliest_available_slot` 0 and `custody_group_count` 128 from it. Node B had saved nothing when it
+was killed, both times, and its third start ended the fill. Node C had saved the blocks back to slot
+222, and its next start went on from there. A block of Gloas whose payload the next block left
+out needs no columns, and none were fetched for it.
+
+The first build checked each column by itself, on the chain's thread. During its fill, node B
+fell 7 slots behind, and Lighthouse banned it when its requests by root timed out. This build
+checks the columns of a block that came in one answer together, on all threads, as the node
+does when it syncs forward. During its fill, from slot 431 to 440, node C named each head 201 to
+525 ms after the start of its slot, as in the 29 slots before (326 ms in the median). The one
+exception was the slot of its restart.
+
+**Others get them.** A new Lighthouse that keeps 64 groups, with eth-rattle as its execution
+client and node A as its only peer, started from the last final state of the other Lighthouse.
+Its backfill took 512 columns of each of epochs 6 to 9 from node A. It kept those of the 19 blocks
+of slots 72 to 90: 1,216 columns, the same as those of the other Lighthouse, and 1,140 of them of
+groups that node A got only by its fill. Then it stopped at epoch 5, before it had kept those of
+epochs 6 to 8. It asked for the blobs of Electra by range, and from Gloas on, the node no longer
+offers that method. A new Lighthouse that keeps all 128 groups got no further than epoch 16. The
+node ends an answer at 16 MiB, and 8 blocks of 128 columns with 6 blobs take about 19 MB.
+Lighthouse took the shorter answers as faults (`NotEnoughResponsesReturned`).
+
+From 20:09 on, the first Lighthouse lowered the scores of Teku and Prysm for the same fault, in
+answers to its own requests for columns, and banned both. It went on alone, on a fork from slot
+281 on, so it was compared with only up to slot 272.
+
+The unit tests in [`fill.rs`](../bin/beacon/src/tests/fill.rs) of `beacon` make 80 slots of Fulu
+with real blobs, and a node that kept 2 columns and keeps 4 now. Other nodes answer as `beacon
+node` does. In each round, the earliest slot that the node tells never goes up, and from that
+slot on, all of its columns are on the disk. In the end, it has them all, byte for byte as made.
+A node that sends a column with a wrong proof is blamed, and only that one. Nothing is asked
+while the blocks aren't final, and a node started again goes on. The planner's tests in
+[`tests_backfill.rs`](../crates/peers/src/tests_backfill.rs) ask only for columns, of blocks that
+are on the disk, from nodes that have them, and give new columns also to blocks that wait.
 
 ## Light clients
 

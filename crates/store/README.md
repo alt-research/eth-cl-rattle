@@ -75,6 +75,10 @@ One file is also faster. On a virtual machine's disk, saving 128 columns of 29 K
 with a file for each and 11 ms with one for all (medians of nine), since each file has to be
 synced. A node can do nothing else with its chain meanwhile.
 
+When `beacon node` keeps more custody groups than before, it fetches the new columns of older
+blocks too, back to where the specs want columns kept, and saves them in such files.
+[`backfill.rs`](../../bin/beacon/src/backfill.rs) says in which order, and when it tells others.
+
 **Keys** are the public keys that `beacon node` decompressed, with 48 bytes for each key and 96
 for its point: 157 MB for the 1,089,157 active validators of Hoodi. A start takes a point only for a key
 of its state's registry, and only if the point lies on the curve and is compressed to that

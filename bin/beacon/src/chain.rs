@@ -556,7 +556,8 @@ impl<'a> Chain<'a> {
                 answer,
             } => self.take_part(number, from, answer),
             Event::End(number, is_good) if Backfiller::owns(number) => {
-                self.backfill.end(number, is_good, now);
+                self.backfill
+                    .end(&self.node, &self.setup, number, is_good, now);
             }
             Event::End(number, is_good) => {
                 self.prove_columns(number);

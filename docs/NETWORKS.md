@@ -542,6 +542,24 @@ few epochs after a fork, Lighthouse forgets the new ones too, until the peer con
 `peers` is only to be trusted for a connection made after the fork. `columns` says whether
 the node has exactly the columns of its record, for each slot.
 
+After a higher count, the older blocks lack the columns of the new groups. Once the block from
+which the node has them all is final, and the blocks before its first state are all here, it
+fetches those columns from other nodes by range, the newest first, back to where the specs want
+columns kept. Each block gets a second file with them. The earliest slot of its status goes
+back only as they are saved, and `beginning.txt` in its folder notes it, so that a restart goes
+on from there. In [`devnet/backfill.yaml`](../devnet/backfill.yaml), with the node outside
+Kurtosis [as above](#as-a-node):
+
+```sh
+$B node ... --start genesis                      # 8 groups, until a slot after Fulu
+$B node ... --start genesis --custody-group-count 128
+# once its log says "The new columns of older blocks are here":
+tools/check_backfill.py data $(kurtosis port print backfill cl-1-lighthouse-geth http) 48 90 --columns 128
+```
+
+`--columns 128` wants that many in each block with blobs, byte for byte the same as the other
+client's. [TESTS.md](TESTS.md#columns-of-new-custody-groups) has the results.
+
 When a subnet that it needs has fewer than 3 nodes, the node looks for nodes of that subnet.
 It does up to 4 lookups at once, and if there are still too few, waits 30 seconds, then twice
 as long each time, up to 8 minutes. Its metrics have `network_subnet_peer_count`, with the

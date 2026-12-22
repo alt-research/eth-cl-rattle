@@ -11,9 +11,20 @@
 // What is saved is noted in a history, after the blocks, so that a restart goes on below
 // the oldest block. The slot that other nodes are told is that block's, once all after it
 // is on the disk.
+//
+// Once a node keeps more columns, the blocks on the disk lack the new ones. After the
+// older blocks are here and the blocks before the change are final, it walks down the chain
+// from the newest final block, and fetches what each block lacks, as far back as the specs
+// want columns served. Another file of the same block holds them. Only once they are saved
+// does the slot that other nodes are told go down, a few blocks at a time, as the specs
+// allow, and the folder's beginning notes it for a restart. A block can lack 120 columns,
+// so those that come in one answer are checked together, on all threads, and the chain's
+// thread waits for the proofs of one block at a time.
 
+use crate::join::keep_beginning;
 use crate::network::Order;
 use crate::node::{Node, add_data, log};
+use crate::proving::which_are_proved;
 use crate::queue::Queue;
 use follow::{Block, Place};
 use kzg::Setup;
@@ -38,6 +49,19 @@ const WALK: usize = 256;
 
 /// The share of a slot at its start in which the head has the node to itself, in percent.
 const HEAD_TIME: u64 = 40;
+
+/// How many blocks of the disk wait for their columns at most, and how many are read in a
+/// turn.
+const FILL_HELD: usize = 64;
+const FILL_READS: usize = 32;
+
+/// How many blocks' columns are saved at once, and how long it is until the next save, in
+/// milliseconds. Each block's columns are a file that is synced, while the chain waits.
+const FILL_SAVED: usize = 16;
+const FILL_PAUSE: u64 = 1_000;
+
+/// After columns couldn't be saved, how long it is until the walk begins again.
+const FILL_REST: u64 = 60_000;
 
 /// How many epochs of blocks nodes keep, by the specs' `compute_min_epochs_for_block_requests`.
 /// From Gloas on, validators leave sooner, and so it is less.
@@ -85,6 +109,36 @@ pub fn needs_of(s: &Spec, signed: &SignedBeaconBlock) -> Needs {
     needs
 }
 
+/// The walk down the chain for the columns that blocks on the disk lack.
+struct Fill {
+    plan: Backfill,
+    /// The next block to read: the parent of the last one.
+    next: Root,
+    /// The slot of the last block that was read. The next one is older.
+    above: u64,
+    /// From Gloas on, the hash of the payload that the last block builds on.
+    child_hash: Option<Root>,
+    /// Whether no more blocks are read.
+    is_read: bool,
+    /// Whether the walk ended where the blocks on the disk or the window of columns end, and
+    /// not at a block that can't be read.
+    is_bottom: bool,
+    /// Blocks that have their columns and wait to be saved, the newest first.
+    ready: Vec<Done>,
+    saved_at: u64,
+    /// Columns of one block from one answer, which are checked together.
+    unproved: Vec<Unproved>,
+}
+
+/// Columns of a block that came in one answer, and whose proofs aren't checked yet.
+struct Unproved {
+    number: u64,
+    slot: u64,
+    root: Root,
+    commitments: Vec<Pubkey>,
+    sidecars: Vec<DataColumnSidecar>,
+}
+
 /// Where fetching stands.
 enum Stage {
     /// After a restart, the blocks below the history's oldest that were saved before it was
@@ -108,8 +162,11 @@ pub struct Backfiller {
     columns: Vec<u64>,
     /// Before this slot, the columns aren't those kept now, since there were fewer.
     custody_from: u64,
-    /// Nodes that told their status before fetching began.
+    /// What the nodes told of themselves, for plans that begin later.
     statuses: Vec<(u64, StatusV2, Vec<u64>)>,
+    fill: Option<Fill>,
+    /// No walk for columns begins before this time.
+    fill_after: u64,
 }
 
 /// The parent of a block on the disk, and what is needed of the blocks before it.
@@ -135,6 +192,8 @@ impl Backfiller {
             columns: columns.clone(),
             custody_from,
             statuses: Vec::new(),
+            fill: None,
+            fill_after: 0,
         };
         let anchor = node.anchor;
         let at_anchor = Link {
@@ -169,6 +228,8 @@ impl Backfiller {
             columns,
             custody_from,
             statuses: Vec::new(),
+            fill: None,
+            fill_after: 0,
         }
     }
 
@@ -190,11 +251,18 @@ impl Backfiller {
         earliest.max(blocks_from)
     }
 
-    /// The node keeps more columns, from a slot on. Those of older blocks aren't fetched, so
-    /// `earliest` says that only later slots have all.
+    /// The node keeps more columns, from a slot on. Until those of older blocks are here,
+    /// `earliest` says that only later slots have all. Older blocks that are fetched now
+    /// come with all.
     pub fn keep_columns(&mut self, columns: Vec<u64>, from: u64) {
+        if let Stage::Fetching(plan) = &mut self.stage {
+            plan.keep_columns(columns.clone());
+        }
         self.columns = columns;
         self.custody_from = self.custody_from.max(from);
+        // What the walk saved stays. It begins again, for all columns, from the top.
+        self.fill = None;
+        self.fill_after = 0;
     }
 
     fn windows(node: &Node) -> Windows {
@@ -218,20 +286,23 @@ impl Backfiller {
     }
 
     pub fn update(&mut self, peer: u64, status: StatusV2, columns: Vec<u64>) {
-        match &mut self.stage {
-            Stage::Fetching(plan) => plan.update(peer, status, columns),
-            Stage::Walking { .. } => {
-                self.statuses.retain(|(other, _, _)| *other != peer);
-                self.statuses.push((peer, status, columns));
-            }
-            Stage::Over => {}
+        if let Stage::Fetching(plan) = &mut self.stage {
+            plan.update(peer, status, columns.clone());
         }
+        if let Some(fill) = &mut self.fill {
+            fill.plan.update(peer, status, columns.clone());
+        }
+        self.statuses.retain(|(other, _, _)| *other != peer);
+        self.statuses.push((peer, status, columns));
     }
 
     pub fn remove(&mut self, peer: u64, now: u64) {
         self.statuses.retain(|(other, _, _)| *other != peer);
         if let Stage::Fetching(plan) = &mut self.stage {
             plan.remove(peer, now);
+        }
+        if let Some(fill) = &mut self.fill {
+            fill.plan.remove(peer, now);
         }
     }
 
@@ -280,7 +351,141 @@ impl Backfiller {
                     self.stage = Stage::Over;
                 }
             }
-            Stage::Over => {}
+            Stage::Over => self.run_fill(node, orders, now, may_ask),
+        }
+    }
+
+    /// Fetches the columns that blocks on the disk lack, once older blocks are here.
+    fn run_fill(&mut self, node: &mut Node, orders: &Queue<Order>, now: u64, may_ask: bool) {
+        if self.fill.is_none() {
+            self.fill = self.begin_fill(node, now);
+        }
+        let windows = Backfiller::windows(node);
+        let Some(fill) = &mut self.fill else {
+            return;
+        };
+        if may_ask {
+            read_for_fill(
+                fill,
+                node,
+                &self.columns,
+                self.custody_from,
+                windows.columns_from,
+            );
+        }
+        for ask in fill.plan.next(now, &windows, may_ask) {
+            orders.put(Order::Ask(ask));
+        }
+        for (peer, _) in fill.plan.take_blames() {
+            orders.put(Order::Blame(peer, Fault::Wrong));
+        }
+        fill.ready.extend(fill.plan.take_done());
+        if may_ask && now >= fill.saved_at.saturating_add(FILL_PAUSE) {
+            fill.saved_at = now;
+            self.save_fill(node, now);
+        }
+    }
+
+    /// Begins to walk down the chain if blocks lack columns that the node keeps now, and
+    /// those before the change are final, so that the blocks on the disk are the chain's.
+    fn begin_fill(&self, node: &Node, now: u64) -> Option<Fill> {
+        let windows = Backfiller::windows(node);
+        if now < self.fill_after || self.custody_from <= windows.columns_from {
+            return None;
+        }
+        let finalized = node.store.finalized;
+        let final_slot = finalized
+            .epoch
+            .saturating_mul(node.settings.spec.slots_per_epoch);
+        if final_slot < self.custody_from || node.database.index().block(&finalized.root).is_none()
+        {
+            return None;
+        }
+        let mut plan = Backfill::for_columns(self.columns.clone());
+        for (peer, status, columns) in &self.statuses {
+            plan.update(*peer, *status, columns.clone());
+        }
+        log(&format!(
+            "The new columns of older blocks are asked for, from slot {} back to slot {}",
+            self.custody_from, windows.columns_from
+        ));
+        Some(Fill {
+            plan,
+            next: finalized.root,
+            above: u64::MAX,
+            child_hash: None,
+            is_read: false,
+            is_bottom: false,
+            ready: Vec::new(),
+            saved_at: 0,
+            unproved: Vec::new(),
+        })
+    }
+
+    /// Saves the columns of a few blocks that have them, and then tells that from the oldest
+    /// of these on all are here.
+    fn save_fill(&mut self, node: &mut Node, now: u64) {
+        let Some(fill) = &mut self.fill else {
+            return;
+        };
+        let mut count = 0usize;
+        let mut taken = 0usize;
+        for done in &fill.ready {
+            if !done.data.is_empty() {
+                if count >= FILL_SAVED {
+                    break;
+                }
+                count = count.saturating_add(1);
+            }
+            taken = taken.saturating_add(1);
+        }
+        let rest = fill.ready.split_off(taken.min(fill.ready.len()));
+        let ready = std::mem::replace(&mut fill.ready, rest);
+        let mut records = Vec::new();
+        let mut lowest = None;
+        for done in ready {
+            let place = done.block.place;
+            if add_data(&mut records, true, &place, done.data).is_err() {
+                break;
+            }
+            lowest = Some(place.slot);
+        }
+        let is_over = fill.is_read && fill.plan.is_done() && fill.ready.is_empty();
+        let is_bottom = fill.is_bottom;
+        if !records.is_empty()
+            && let Err(trouble) = node.database.save(&records)
+        {
+            log(&format!(
+                "Columns of older blocks can't be saved: {trouble}"
+            ));
+            self.fill = None;
+            self.fill_after = now.saturating_add(FILL_REST);
+            return;
+        }
+        let mut custody_from = self.custody_from;
+        if let Some(slot) = lowest {
+            custody_from = custody_from.min(slot);
+        }
+        if is_over {
+            self.fill = None;
+            if is_bottom {
+                // Below the walk, blocks came with all columns, or the specs want none.
+                custody_from = 0;
+                log("The new columns of older blocks are here, as far back as needed");
+            } else {
+                // A block that can't be read: not before a restart.
+                self.fill_after = u64::MAX;
+                log(&format!(
+                    "The new columns of older blocks are here from slot {custody_from} on"
+                ));
+            }
+        }
+        if custody_from < self.custody_from {
+            self.custody_from = custody_from;
+            let folder = node.settings.folder;
+            if let Err(reason) = keep_beginning(folder, custody_from, &self.columns) {
+                log(&format!("The columns that are kept aren't noted: {reason}"));
+            }
         }
     }
 
@@ -351,8 +556,8 @@ impl Backfiller {
             };
             plan.add_data_of(block, needs, missing);
         }
-        for (peer, status, columns) in std::mem::take(&mut self.statuses) {
-            plan.update(peer, status, columns);
+        for (peer, status, columns) in &self.statuses {
+            plan.update(*peer, *status, columns.clone());
         }
         if plan.is_done() {
             self.stage = Stage::Over;
@@ -388,9 +593,30 @@ impl Backfiller {
         missing
     }
 
+    /// The plan that a request belongs to.
+    fn plan_of(&mut self, number: u64) -> Option<&mut Backfill> {
+        if Backfill::is_for_columns(number) {
+            return self.fill.as_mut().map(|fill| &mut fill.plan);
+        }
+        match &mut self.stage {
+            Stage::Fetching(plan) => Some(plan),
+            _ => None,
+        }
+    }
+
     /// Takes a part of an answer: a block, a blob, a column or a payload.
     pub fn take_part(&mut self, node: &mut Node, setup: &Setup, number: u64, answer: Answer) {
-        let Stage::Fetching(plan) = &mut self.stage else {
+        // A block of the fill has many columns, which are checked together, and on other
+        // threads.
+        if Backfill::is_for_columns(number)
+            && let Answer::Column(sidecar) = answer
+        {
+            if let Some(fill) = &mut self.fill {
+                gather(node, setup, fill, number, sidecar);
+            }
+            return;
+        }
+        let Some(plan) = self.plan_of(number) else {
             return;
         };
         let is_right = match answer {
@@ -416,8 +642,13 @@ impl Backfiller {
         }
     }
 
-    pub fn end(&mut self, number: u64, is_good: bool, now: u64) {
-        if let Stage::Fetching(plan) = &mut self.stage {
+    pub fn end(&mut self, node: &Node, setup: &Setup, number: u64, is_good: bool, now: u64) {
+        if Backfill::is_for_columns(number)
+            && let Some(fill) = &mut self.fill
+        {
+            prove_gathered(node, setup, fill, number, None);
+        }
+        if let Some(plan) = self.plan_of(number) {
             plan.end(number, is_good, now);
         }
     }
@@ -489,6 +720,87 @@ impl Backfiller {
                 });
                 plan.start_again(self.saved, child_hash, (from != 0).then_some(from));
             }
+        }
+    }
+}
+
+/// Reads blocks down the chain, and gives those from before `custody_from` to the plan, with
+/// the columns that they lack.
+fn read_for_fill(
+    fill: &mut Fill,
+    node: &Node,
+    columns: &[u64],
+    custody_from: u64,
+    columns_from: u64,
+) {
+    for _ in 0..FILL_READS {
+        if fill.is_read || fill.plan.waiting() >= FILL_HELD {
+            return;
+        }
+        let index = node.database.index();
+        if index.block(&fill.next).is_none() {
+            // Older blocks come with all columns, if they come.
+            fill.is_read = true;
+            fill.is_bottom = true;
+            return;
+        }
+        let Some((link, signed)) = read_block(node, &fill.next) else {
+            fill.is_read = true;
+            return;
+        };
+        if link.slot >= fill.above {
+            fill.is_read = true;
+            return;
+        }
+        let s = node.spec_at(link.slot);
+        let needs = needs_of(&s, &signed);
+        let child_hash = fill.child_hash;
+        fill.child_hash = needs.bid.map(|bid| bid.parent_hash);
+        fill.above = link.slot;
+        fill.next = link.parent;
+        if link.slot < columns_from {
+            fill.is_read = true;
+            fill.is_bottom = true;
+            return;
+        }
+        if link.slot >= custody_from {
+            continue;
+        }
+        // From Gloas on, the columns are those of the payload, if the next block builds on
+        // it. For the first block, the saved envelope tells.
+        let has_columns = match needs.bid {
+            Some(bid) => {
+                bid.has_blobs
+                    && match child_hash {
+                        Some(hash) => hash == bid.block_hash,
+                        None => index.envelope(&link.root).is_some(),
+                    }
+            }
+            None => needs.columns,
+        };
+        let mut missing = Vec::new();
+        if has_columns {
+            let here = index.columns(&link.root, columns);
+            for column in columns {
+                if !here.contains(column) {
+                    missing.push(*column);
+                }
+            }
+        }
+        let block = Block {
+            place: Place {
+                slot: link.slot,
+                root: link.root,
+            },
+            signed,
+            // It isn't saved again.
+            ssz: Vec::new(),
+        };
+        fill.plan.add_wanted(block, needs, missing);
+        if link.slot == 0 {
+            fill.is_read = true;
+            fill.is_bottom = true;
+            return;
         }
     }
 }
@@ -637,6 +949,92 @@ fn take_column(
         );
     }
     is_right
+}
+
+/// Keeps a column of the fill for the others of its block in the same answer, if it is one
+/// that the block has. A part of another block lets those before it be checked.
+fn gather(node: &Node, setup: &Setup, fill: &mut Fill, number: u64, sidecar: DataColumnSidecar) {
+    let (slot, root) = if sidecar.beacon_block_root != NO_ROOT {
+        (sidecar.slot, sidecar.beacon_block_root)
+    } else {
+        let header = &sidecar.signed_block_header.message;
+        (header.slot, header.root(&node.spec_at(header.slot)))
+    };
+    let s = node.spec_at(slot);
+    let Some(block) = fill.plan.block(&root) else {
+        return;
+    };
+    let body = &block.signed.message.body;
+    let commitments: Vec<Pubkey> = if s.has(Fork::Gloas) {
+        body.signed_execution_payload_bid
+            .message
+            .blob_kzg_commitments
+            .to_vec()
+    } else {
+        body.blob_kzg_commitments.to_vec()
+    };
+    let is_right = block.place.slot == slot
+        && s.has(Fork::Fulu)
+        && is_column_whole(&s, &sidecar, &commitments)
+        && (s.has(Fork::Gloas) || is_column_included(&s, &sidecar));
+    if !is_right {
+        fill.plan.blame(number);
+        return;
+    }
+    let mut is_later = false;
+    for unproved in fill.unproved.iter_mut() {
+        if unproved.number == number {
+            if unproved.root == root {
+                if !unproved
+                    .sidecars
+                    .iter()
+                    .any(|other| other.index == sidecar.index)
+                {
+                    unproved.sidecars.push(sidecar);
+                }
+                return;
+            }
+            is_later = true;
+        }
+    }
+    if is_later {
+        prove_gathered(node, setup, fill, number, Some(root));
+    }
+    fill.unproved.push(Unproved {
+        number,
+        slot,
+        root,
+        commitments,
+        sidecars: vec![sidecar],
+    });
+}
+
+/// Checks the proofs of the columns of an answer that were gathered, for all blocks but
+/// `except`, and hands those that are right to the plan. One that isn't blames the node.
+fn prove_gathered(node: &Node, setup: &Setup, fill: &mut Fill, number: u64, except: Option<Root>) {
+    let all = std::mem::take(&mut fill.unproved);
+    for unproved in all {
+        if unproved.number != number || except == Some(unproved.root) {
+            fill.unproved.push(unproved);
+            continue;
+        }
+        let threads = node.settings.threads;
+        let proved = which_are_proved(setup, &unproved.sidecars, &unproved.commitments, threads);
+        let s = node.spec_at(unproved.slot);
+        for (sidecar, is_proved) in unproved.sidecars.iter().zip(proved) {
+            if is_proved {
+                fill.plan.take_data(
+                    number,
+                    DataKind::Columns,
+                    &unproved.root,
+                    sidecar.index,
+                    encode(&s, sidecar),
+                );
+            } else {
+                fill.plan.blame(number);
+            }
+        }
+    }
 }
 
 /// A payload's envelope, if it is what its block's bid promised, as the specs'

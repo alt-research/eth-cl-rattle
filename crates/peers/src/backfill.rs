@@ -9,6 +9,9 @@
 // them. A block is done once all of that is here, and blocks are done newest first, so
 // whatever is saved always reaches the anchor without a gap. What is checked, beyond
 // roots, is up to the caller: it knows the forks.
+//
+// A plan made by `for_columns` fetches no blocks. It is given blocks that are on the disk,
+// newest first, and fetches the columns that they lack, as after a node keeps more of them.
 
 use crate::pool::{Ask, Blame};
 use follow::Block;
@@ -38,6 +41,9 @@ const MOST_FAULTS: u64 = 6;
 
 /// The numbers of requests begin here, so that they aren't those of the pool.
 const FIRST_NUMBER: u64 = 1 << 62;
+
+/// Those of a plan that only fetches columns begin here.
+const FILL_NUMBER: u64 = FIRST_NUMBER + (1 << 61);
 
 const NO_ROOT: Root = [0; 32];
 
@@ -249,9 +255,27 @@ impl Backfill {
         }
     }
 
-    /// Whether the answer to a request belongs here.
+    /// Fetches only the columns of blocks that `add_wanted` gives it, which are on the disk.
+    /// Its requests have other numbers than those of `new`.
+    pub fn for_columns(columns: Vec<u64>) -> Backfill {
+        let none = Link {
+            slot: 0,
+            root: NO_ROOT,
+            parent: NO_ROOT,
+        };
+        let mut plan = Backfill::new(none, None, 0, None, columns);
+        plan.number = FILL_NUMBER;
+        plan
+    }
+
+    /// Whether the answer to a request belongs to a plan, of either kind.
     pub fn owns(number: u64) -> bool {
         number >= FIRST_NUMBER
+    }
+
+    /// Whether the answer to a request belongs to a plan of `for_columns`.
+    pub fn is_for_columns(number: u64) -> bool {
+        number >= FILL_NUMBER
     }
 
     /// The oldest block whose root is right.
@@ -288,6 +312,41 @@ impl Backfill {
             is_asked: false,
             ask_at: 0,
         });
+    }
+
+    /// A block on the disk whose columns are fetched, older than those before. Those that
+    /// lack nothing are done at once, after the newer ones.
+    pub fn add_wanted(&mut self, block: Block, needs: Needs, missing: Vec<u64>) {
+        self.linked.push(Linked {
+            block,
+            from: 0,
+            needs,
+            missing,
+            data: Vec::new(),
+            needs_payload: false,
+            payload: None,
+            tried: Vec::new(),
+            is_asked: false,
+            ask_at: 0,
+        });
+    }
+
+    /// The node keeps other columns now. The blocks that wait for columns wait for those
+    /// that are new as well, and so do blocks that come later.
+    pub fn keep_columns(&mut self, columns: Vec<u64>) {
+        for linked in self.linked.iter_mut() {
+            let has_columns = !linked.missing.is_empty() || !linked.data.is_empty();
+            if linked.needs.blobs > 0 || !has_columns {
+                continue;
+            }
+            for column in &columns {
+                let is_here = linked.data.iter().any(|(index, _)| index == column);
+                if !is_here && !linked.missing.contains(column) {
+                    linked.missing.push(*column);
+                }
+            }
+        }
+        self.columns = columns;
     }
 
     /// Starts again below a block that is on the disk, as after a block whose signature was

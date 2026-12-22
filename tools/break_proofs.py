@@ -314,6 +314,13 @@ FAULTS = [
     ("beacon", "backfill.rs", "an underflow", [
         ("    epoch\n        .saturating_sub(epochs)\n        .saturating_mul(s.slots_per_epoch)",
          "    (epoch - epochs) * s.slots_per_epoch")]),
+    ("peers", "backfill.rs", "an index past the end", [
+        ("let is_here = linked.data.iter().any(|(index, _)| index == column);",
+         "let is_here = linked.data[0].0 == *column;")]),
+    ("beacon", "backfill.rs", "a split past the end", [
+        ("fill.ready.split_off(taken.min(fill.ready.len()))", "fill.ready.split_off(taken.saturating_add(1))")]),
+    ("beacon", "backfill.rs", "an overflow", [
+        ("fill.saved_at.saturating_add(FILL_PAUSE)", "fill.saved_at + FILL_PAUSE")]),
     ("peers", "search.rs", "an overflow", [("self.pause.saturating_mul(2)", "(self.pause * 2)")]),
     ("peers", "book.rs", "an overflow", [
         ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),
