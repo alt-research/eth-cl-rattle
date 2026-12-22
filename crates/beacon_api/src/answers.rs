@@ -6,7 +6,7 @@ use crate::events::Topics;
 use crate::explorer;
 use crate::exploring::Exploring;
 use crate::ids::{Id, number, root};
-use crate::node::{BlockPlace, Identity, Node, Peer, StatePlace, Stored};
+use crate::node::{BlockPlace, ClientVersion, Identity, Node, Peer, StatePlace, Stored};
 use crate::posts::{is_post, post};
 use crate::registry::{Wanted, Who, put_one, put_validators};
 use crate::request::Request;
@@ -258,22 +258,35 @@ fn version<N: Node>(node: &N) -> Response {
     })
 }
 
-/// The name and version of this node, as the Engine API has them. Its code isn't taken by
-/// another client. Without the commit, that is zeros.
+fn put_client(out: &mut Vec<u8>, client: &ClientVersion) {
+    let mut object = Object::open(out);
+    object.text(out, "code", &client.code);
+    object.text(out, "name", &client.name);
+    object.text(out, "version", &client.version);
+    object.text(out, "commit", &client.commit);
+    object.close(out);
+}
+
+/// The names and versions of this node and its execution client, as the Engine API has them.
+/// Its code isn't taken by another client. Without the commit, that is zeros.
 fn version_v2<N: Node>(node: &N) -> Response {
     let text = node.version();
     let mut parts = text.split('/');
-    let name = parts.next().unwrap_or(text);
-    let number = parts.next().unwrap_or("");
+    let own = ClientVersion {
+        code: "RC".to_string(),
+        name: parts.next().unwrap_or(text).to_string(),
+        version: parts.next().unwrap_or("").to_string(),
+        commit: "0x00000000".to_string(),
+    };
+    let client = node.execution_client();
     data(|out| {
         let mut object = Object::open(out);
         object.name(out, "beacon_node");
-        let mut client = Object::open(out);
-        client.text(out, "code", "RC");
-        client.text(out, "name", name);
-        client.text(out, "version", number);
-        client.text(out, "commit", "0x00000000");
-        client.close(out);
+        put_client(out, &own);
+        if let Some(client) = &client {
+            object.name(out, "execution_client");
+            put_client(out, client);
+        }
         object.close(out);
     })
 }

@@ -11,8 +11,9 @@ use crate::files::{parse_block, parse_envelope, parse_state, read};
 use crate::light::{Light, period_of};
 use crate::queue::Queue;
 use crate::source::Source;
+use crate::trusted::{check_age, check_root};
 use database::Database;
-use engine::{BuiltPayload, PayloadAttributes, PayloadId, Status};
+use engine::{BuiltPayload, ClientVersion, PayloadAttributes, PayloadId, Status};
 use follow::{Block, Genesis, check_checkpoint, genesis_block, last_block};
 use fork_choice::{Execution, PayloadStatus, Store, Verdict};
 use json::to_hex;
@@ -22,7 +23,8 @@ use store::{Keep, Pointers, Record};
 use transition::Invalid;
 use types::network::PowBlock;
 use types::{
-    BeaconBlock, BeaconState, Fork, NewPayloadRequest, Root, SignedBeaconBlock, Spec, Ssz, encode,
+    BeaconBlock, BeaconState, Checkpoint, Fork, NewPayloadRequest, Root, SignedBeaconBlock, Spec,
+    Ssz, encode,
 };
 
 /// The first wait after an error, and the longest one.
@@ -52,6 +54,10 @@ pub struct Settings<'a> {
     pub threads: usize,
     /// Whether it keeps what light clients need, and serves them.
     pub light: bool,
+    /// Whether it starts from a state of any age.
+    pub ignores_age: bool,
+    /// A block that has to be in the chain, if the user names one.
+    pub trusted: Option<Checkpoint>,
 }
 
 pub fn log(text: &str) {
@@ -122,6 +128,8 @@ fn verdict(status: &engine::PayloadStatus) -> Verdict {
 /// Asks the execution client about payloads, if there is one.
 pub struct Payloads {
     engine: Option<Engine>,
+    /// Which program it is, if it says so.
+    pub client: Option<ClientVersion>,
     /// What it said about the last payload, if that isn't valid.
     pub complaint: String,
     is_away: bool,
@@ -131,13 +139,14 @@ pub struct Payloads {
     trouble: String,
     /// To the thread that looks for a client that is away, and from it. Without one, this
     /// looks itself.
-    watcher: Option<(Queue<()>, Queue<()>)>,
+    watcher: Option<(Queue<()>, Queue<Option<ClientVersion>>)>,
 }
 
 impl Payloads {
     pub fn new(engine: Option<Engine>) -> Payloads {
         Payloads {
             engine,
+            client: None,
             complaint: String::new(),
             is_away: false,
             lacks_answer: false,
@@ -193,7 +202,13 @@ impl Payloads {
             return false;
         }
         let is_there = match (&self.watcher, &mut self.engine) {
-            (Some((_, found)), _) => !found.take().is_empty(),
+            (Some((_, found)), _) => match found.take().pop() {
+                Some(client) => {
+                    self.client = client.or(self.client.take());
+                    true
+                }
+                None => false,
+            },
             (None, Some(engine)) => engine.probe().is_ok(),
             (None, None) => false,
         };
@@ -277,6 +292,8 @@ pub struct Node<'a> {
     state_roots: Vec<(Root, Root)>,
     /// What light clients need, if they are served.
     pub light: Option<Light>,
+    /// The block that the user trusts, until it is known to be in the chain.
+    trusted: Option<Checkpoint>,
 }
 
 /// Opens the folder, and goes on from what is in it. If that is nothing, the first state
@@ -292,7 +309,16 @@ pub fn open<'a>(
     if engine.is_none() {
         log("Without --execution-endpoint, nobody checks what transactions do");
     }
-    let payloads = Payloads::new(engine);
+    let mut payloads = Payloads::new(engine);
+    if let Some(engine) = &mut payloads.engine
+        && let Some(client) = engine.version()
+    {
+        log(&format!(
+            "The execution client is {} {}",
+            client.name, client.version
+        ));
+        payloads.client = Some(client);
+    }
     let restart = Database::open(settings.folder, genesis.validators_root)?;
     for name in &restart.broken {
         log(&format!("{} can't be read", name.path()));
@@ -339,8 +365,13 @@ pub fn open<'a>(
         root: anchor.root,
         signed: block.clone(),
     });
-    let store = Store::new(settings.spec, state, &block.message)
+    let mut store = Store::new(settings.spec, state, &block.message)
         .map_err(|invalid| format!("can't start: {}", invalid.0))?;
+    if !settings.ignores_age {
+        // As in Lighthouse, a chain that isn't final for long is no reason to stop.
+        let last = old_head.map_or(slot, |head: store::Place| head.slot.max(slot));
+        check_age(&mut store, last)?;
+    }
     let mut light = settings
         .light
         .then(|| Light::open(settings.spec, &database));
@@ -365,6 +396,7 @@ pub fn open<'a>(
         first_block,
         state_roots: vec![(anchor.root, state_root)],
         light,
+        trusted: settings.trusted,
     };
     let _ = node
         .store
@@ -928,6 +960,11 @@ impl Node<'_> {
         }
         let is_new = self.store.finalized.epoch > self.final_epoch;
         if is_new {
+            if let Some(trusted) = &self.trusted
+                && check_root(&self.store, trusted)?
+            {
+                self.trusted = None;
+            }
             self.move_anchor()?;
         }
         let (justified, finalized) = (self.store.justified, self.store.finalized);

@@ -22,6 +22,7 @@ mod secure;
 mod serve;
 mod server;
 mod source;
+mod trusted;
 mod validating;
 
 #[cfg(test)]

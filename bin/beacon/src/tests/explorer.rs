@@ -107,6 +107,8 @@ pub fn with_client(
         engine,
         threads: 1,
         light: true,
+        ignores_age: true,
+        trusted: None,
     };
     let genesis = Genesis {
         time: state.genesis_time,

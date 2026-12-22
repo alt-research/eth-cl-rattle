@@ -5,6 +5,7 @@ use crate::math::*;
 use crate::shuffle::Shuffle;
 
 mod rewards;
+mod trust;
 
 #[test]
 fn square_roots() {

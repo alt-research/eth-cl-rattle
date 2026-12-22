@@ -189,10 +189,6 @@ unusual requests, such as 404 instead of 400 for the ID `0x12`.
 
 ## What is missing
 
-- `/v1/debug/fork_choice` and `/v2/debug/fork_choice`, for which `fork_choice` would have to
-  show the weights of all blocks, and `/v1/beacon/light_client`, since the node keeps no
-  updates.
-- `/v2/node/version`, since the node doesn't know the version of the execution client.
 - Selections, which only middleware for distributed validators has to answer.
 - Rewards of single blocks in Phase 0, where a proposer gets them at the end of an epoch.
 - `broadcast_validation` has to have one of its three values, but the node isn't told it. It

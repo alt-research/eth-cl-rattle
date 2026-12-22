@@ -21,6 +21,7 @@ struct Small {
     state: BeaconState,
     envelope: SignedExecutionPayloadEnvelope,
     syncing: Syncing,
+    client: Option<ClientVersion>,
     has_genesis: bool,
     has_bad_data: bool,
     peers: Vec<Peer>,
@@ -69,6 +70,7 @@ fn small(fork: Fork) -> Small {
                 is_inbound: true,
             },
         ],
+        client: None,
         has_genesis: true,
         has_bad_data: false,
         serving: serving::Serving::default(),
@@ -86,6 +88,10 @@ impl Node for Small {
 
     fn version(&self) -> &str {
         "test/\"1\""
+    }
+
+    fn execution_client(&self) -> Option<ClientVersion> {
+        self.client.clone()
     }
 
     fn identity(&self) -> Identity {

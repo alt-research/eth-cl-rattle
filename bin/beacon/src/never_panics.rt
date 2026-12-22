@@ -27,6 +27,7 @@ mod secure;
 mod serve;
 mod server;
 mod source;
+mod trusted;
 mod validating;
 
 /// The time. `main.rs` has a stand-in for Cargo's builds, whose library has

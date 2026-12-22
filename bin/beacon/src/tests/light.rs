@@ -36,6 +36,8 @@ fn with_restart<T>(
         engine: None,
         threads: 1,
         light: true,
+        ignores_age: true,
+        trusted: None,
     };
     let network = || Genesis {
         time: state.genesis_time,
@@ -232,6 +234,8 @@ fn without_the_server_nothing_is_kept() {
         engine: None,
         threads: 1,
         light: false,
+        ignores_age: true,
+        trusted: None,
     };
     let network = Genesis {
         time: state.genesis_time,

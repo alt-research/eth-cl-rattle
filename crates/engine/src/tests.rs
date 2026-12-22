@@ -576,3 +576,59 @@ fn built_payloads() {
         ))
     );
 }
+
+#[test]
+fn versions_of_clients() {
+    let own = ClientVersion {
+        code: "RC".to_string(),
+        name: "eth-cl-rattle".to_string(),
+        version: "v1".to_string(),
+        commit: "0x00000000".to_string(),
+    };
+    let asked = get_client_version(&own, 7);
+    assert_eq!(
+        asked,
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"engine_getClientVersionV1\",\"params\":\
+         [{\"code\":\"RC\",\"name\":\"eth-cl-rattle\",\"version\":\"v1\",\"commit\":\"0x00000000\"}]}"
+    );
+    let read = |clients: &str| {
+        read_client_version(
+            format!("{{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{clients}}}").as_bytes(),
+        )
+    };
+    let client = |code: &str, name: &str, commit: &str| {
+        format!(
+            "{{\"code\":\"{code}\",\"name\":\"{name}\",\"version\":\"1\",\"commit\":\"{commit}\"}}"
+        )
+    };
+    // The first of several. A commit can lack the 0x, or be whole.
+    let (geth, besu) = (
+        client("GE", "geth", "fa4ff922"),
+        client("BU", "besu", "0x1234567890"),
+    );
+    let first = read(&format!("[{geth},{besu}]")).unwrap();
+    assert_eq!(
+        (first.name.as_str(), first.commit.as_str()),
+        ("geth", "0xfa4ff922")
+    );
+    assert_eq!(read(&format!("[{besu}]")).unwrap().commit, "0x12345678");
+    for wrong in [
+        "[]".to_string(),
+        "null".to_string(),
+        "[7]".to_string(),
+        geth.clone(),
+        format!("[{}]", client("GETH", "geth", "0xfa4ff922")),
+        format!("[{}]", client("\u{e9}", "geth", "0xfa4ff922")),
+        format!("[{}]", client("GE", "geth", "0xfa4f")),
+        format!("[{}]", client("GE", "geth", "unknown!")),
+        format!("[{}]", client("GE", &"g".repeat(129), "0xfa4ff922")),
+        geth.replace("version", "number"),
+    ] {
+        assert!(read(&wrong).is_err(), "{wrong}");
+    }
+    let error = br#"{"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"no such method"}}"#;
+    assert!(matches!(
+        read_client_version(error),
+        Err(EngineError::Call(..))
+    ));
+}

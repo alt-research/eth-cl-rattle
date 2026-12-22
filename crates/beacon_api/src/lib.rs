@@ -41,7 +41,9 @@ pub use exploring::{
     ForkChoice, IdealReward, Leaf, LightUpdate, Operation, PayloadState, Validity,
 };
 pub use ids::Id;
-pub use node::{BlockPlace, Genesis, Identity, MetaData, Node, Peer, StatePlace, Stored, Syncing};
+pub use node::{
+    BlockPlace, ClientVersion, Genesis, Identity, MetaData, Node, Peer, StatePlace, Stored, Syncing,
+};
 pub use reading::{FromJson, Misread};
 pub use request::{Parsed, Request, parse_request};
 pub use response::{Kind, Response};

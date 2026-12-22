@@ -120,6 +120,10 @@ impl Made {
             return r#"["engine_newPayloadV4","engine_forkchoiceUpdatedV3","engine_getPayloadV4"]"#
                 .to_string();
         }
+        // As a client that doesn't say which one it is.
+        if method == "engine_getClientVersionV1" {
+            return "[]".to_string();
+        }
         if method.starts_with("engine_forkchoiceUpdated") {
             let mut id = "null";
             if matches!(params[1], Json::Object(_)) {
@@ -410,6 +414,8 @@ fn builders_bid_for_payloads() {
         engine: Some((&engine_url, &jwt)),
         threads: 1,
         light: true,
+        ignores_age: true,
+        trusted: None,
     };
     let genesis = Genesis {
         time: state.genesis_time,

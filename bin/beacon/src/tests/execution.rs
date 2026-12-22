@@ -63,6 +63,9 @@ impl Client {
                         let status = "{\"status\":\"VALID\",\"latestValidHash\":null,\"validationError\":null}";
                         let result = if asked.contains("exchangeCapabilities") {
                             "\"result\":[\"engine_newPayloadV4\"]".to_string()
+                        } else if asked.contains("getClientVersion") {
+                            "\"result\":[{\"code\":\"XX\",\"name\":\"made up\",\"version\":\"1\",\"commit\":\"0x01020304\"}]"
+                                .to_string()
                         } else if now == Mood::Confused {
                             "\"error\":{\"code\":-32603,\"message\":\"I'm confused\"}".to_string()
                         } else if asked.contains("forkchoiceUpdated") {
@@ -161,10 +164,13 @@ fn a_watcher_finds_the_client_and_stops_with_the_node() {
     assert!(found.take().is_empty());
     client.be(Mood::Well);
     let begin = Instant::now();
-    while found.take().is_empty() {
+    let mut versions = found.take();
+    while versions.is_empty() {
         assert!(begin.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(10));
+        versions = found.take();
     }
+    assert_eq!(versions[0].as_ref().unwrap().name, "made up");
     drop((lost, found));
     thread.join().unwrap();
 }
@@ -173,6 +179,7 @@ fn a_watcher_finds_the_client_and_stops_with_the_node() {
 fn the_head_is_told_again_when_the_client_is_back() {
     let client = Client::new("head");
     with_engine("head", Some((&client.url, &client.secret)), |node| {
+        assert_eq!(node.payloads.client.as_ref().unwrap().code, "XX");
         node.store.entries[0].block_hash = [5; 32];
         node.settle().unwrap();
         let first = client.heads.load(SeqCst);

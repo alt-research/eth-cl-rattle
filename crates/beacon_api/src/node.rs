@@ -85,6 +85,17 @@ pub struct Peer {
     pub is_inbound: bool,
 }
 
+/// A program and its version, as the Engine API has them.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ClientVersion {
+    /// Two letters.
+    pub code: String,
+    pub name: String,
+    pub version: String,
+    /// The first four bytes of the commit's hash, in hexadecimal.
+    pub commit: String,
+}
+
 /// The node behind the API. Whatever it says is taken as it is.
 pub trait Node {
     /// The network's settings. Its fork doesn't matter.
@@ -95,6 +106,11 @@ pub trait Node {
 
     /// Name, version and platform.
     fn version(&self) -> &str;
+
+    /// The execution client, if there is one and it has said what it is.
+    fn execution_client(&self) -> Option<ClientVersion> {
+        None
+    }
 
     fn identity(&self) -> Identity;
 

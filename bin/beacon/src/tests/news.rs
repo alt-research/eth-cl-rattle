@@ -99,6 +99,8 @@ fn columns_are_judged_together() {
         engine: None,
         threads: 1,
         light: false,
+        ignores_age: true,
+        trusted: None,
     };
     let times = Genesis {
         time: state.genesis_time,

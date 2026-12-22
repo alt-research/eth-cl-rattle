@@ -123,6 +123,8 @@ pub fn with_gloas(
         engine,
         threads: 1,
         light: true,
+        ignores_age: true,
+        trusted: None,
     };
     let genesis = Genesis {
         time: state.genesis_time,

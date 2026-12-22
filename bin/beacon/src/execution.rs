@@ -4,8 +4,8 @@ use crate::clock::{milliseconds, pause};
 use crate::connection::Connection;
 use crate::queue::Queue;
 use engine::{
-    BuiltPayload, CustodyColumns, Forkchoice, ForkchoiceAnswer, PayloadAttributes, PayloadId,
-    PayloadStatus, Status,
+    BuiltPayload, ClientVersion, CustodyColumns, Forkchoice, ForkchoiceAnswer, PayloadAttributes,
+    PayloadId, PayloadStatus, Status,
 };
 use http::{Address, post};
 use types::{NewPayloadRequest, Root, Spec};
@@ -71,6 +71,22 @@ impl Engine {
         };
         engine.probe().map_err(Trouble::reason)?;
         Ok(engine)
+    }
+
+    /// Asks the client which program it is. That is only for people to read, so a client
+    /// that doesn't say is as good.
+    pub fn version(&mut self) -> Option<ClientVersion> {
+        let mut parts = crate::api::VERSION.split('/');
+        let own = ClientVersion {
+            code: "RC".to_string(),
+            name: parts.next().unwrap_or("").to_string(),
+            version: parts.next().unwrap_or("").to_string(),
+            commit: "0x00000000".to_string(),
+        };
+        let id = self.id();
+        let call = engine::get_client_version(&own, id);
+        let answer = self.call(&call, SHORT_MS).ok()?;
+        engine::read_client_version(&answer).ok()
     }
 
     /// Another connection to the same client.
@@ -199,8 +215,8 @@ pub struct Watcher {
     engine: Engine,
     /// Says that the client is away.
     lost: Queue<()>,
-    /// Says that it is there again.
-    found: Queue<()>,
+    /// Says that it is there again, and which program it is now, if it says that.
+    found: Queue<Option<ClientVersion>>,
 }
 
 /// How long the watcher rests, in milliseconds.
@@ -209,7 +225,7 @@ const FIRST_WAIT_MS: u64 = 250;
 const LONGEST_WAIT_MS: u64 = 4000;
 
 impl Watcher {
-    pub fn new(engine: Engine, lost: Queue<()>, found: Queue<()>) -> Watcher {
+    pub fn new(engine: Engine, lost: Queue<()>, found: Queue<Option<ClientVersion>>) -> Watcher {
         Watcher {
             engine,
             lost,
@@ -230,7 +246,8 @@ impl Watcher {
             if look_at.is_some_and(|time| time <= now) {
                 if self.engine.probe().is_ok() {
                     look_at = None;
-                    self.found.put(());
+                    let version = self.engine.version();
+                    self.found.put(version);
                 } else {
                     wait = wait.saturating_mul(2).min(LONGEST_WAIT_MS);
                     look_at = Some(milliseconds().saturating_add(wait));

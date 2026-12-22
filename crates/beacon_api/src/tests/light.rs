@@ -265,4 +265,14 @@ fn version_2() {
         get(&mut node, "/eth/v2/node/version"),
         (200, body.to_string())
     );
+    // With an execution client, whose name can have any characters.
+    node.client = Some(ClientVersion {
+        code: "NM".to_string(),
+        name: "Nether\"mind".to_string(),
+        version: "v1.35.8".to_string(),
+        commit: "0xc066aee2".to_string(),
+    });
+    let client = r#"{"code":"NM","name":"Nether\"mind","version":"v1.35.8","commit":"0xc066aee2"}"#;
+    let body = body.replace("}}}", &format!("}},\"execution_client\":{client}}}}}"));
+    assert_eq!(get(&mut node, "/eth/v2/node/version"), (200, body));
 }

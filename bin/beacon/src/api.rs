@@ -5,7 +5,8 @@ use crate::network::Order;
 use crate::node::{NO_ROOT, Node};
 use crate::queue::Queue;
 use beacon_api::{
-    BlockPlace, Event, Genesis, HeadChange, Id, Identity, Peer, Reorg, StatePlace, Stored, Syncing,
+    BlockPlace, ClientVersion, Event, Genesis, HeadChange, Id, Identity, Peer, Reorg, StatePlace,
+    Stored, Syncing,
 };
 use fork_choice::{Entry, Verdict};
 use gossip::{Seen, Topic};
@@ -249,6 +250,16 @@ impl beacon_api::Node for Api<'_, '_> {
 
     fn version(&self) -> &str {
         VERSION
+    }
+
+    fn execution_client(&self) -> Option<ClientVersion> {
+        let client = self.node.payloads.client.clone()?;
+        Some(ClientVersion {
+            code: client.code,
+            name: client.name,
+            version: client.version,
+            commit: client.commit,
+        })
     }
 
     fn identity(&self) -> Identity {

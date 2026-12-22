@@ -7,6 +7,7 @@ mod built;
 mod calls;
 mod payloads;
 mod token;
+mod version;
 
 pub use answers::{
     EngineError, ForkchoiceAnswer, PayloadStatus, Status, read_forkchoice_answer,
@@ -20,6 +21,7 @@ pub use calls::{
 };
 pub use payloads::{read_new_payload, read_payload, read_requests};
 pub use token::token;
+pub use version::{ClientVersion, get_client_version, read_client_version};
 
 #[cfg(test)]
 mod tests;

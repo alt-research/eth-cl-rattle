@@ -93,6 +93,9 @@ impl Building {
                     status.to_string()
                 }
             }
+            "engine_getClientVersionV1" => {
+                r#"[{"code":"XX","name":"building","version":"1","commit":"01020304"}]"#.to_string()
+            }
             other => panic!("{other} isn't expected"),
         };
         self.asked.push(method);
@@ -480,6 +483,8 @@ fn validators_go_into_gloas() {
         engine: Some((&url, &jwt)),
         threads: 1,
         light: true,
+        ignores_age: true,
+        trusted: None,
     };
     let genesis = Genesis {
         time: state.genesis_time,
