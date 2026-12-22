@@ -55,6 +55,7 @@ pub fn fork_choice() -> ForkChoice {
         weight: 30,
         validity: Validity::Valid,
         execution_block_hash: [9; 32],
+        block_hash: [9; 32],
         payload_votes: 0,
         payload_present: 0,
         payload_available: 0,
@@ -68,6 +69,7 @@ pub fn fork_choice() -> ForkChoice {
         weight: 20,
         validity: Validity::Optimistic,
         execution_block_hash: [9; 32],
+        block_hash: [8; 32],
         payload_votes: 3,
         payload_present: 2,
         payload_available: 1,
@@ -185,15 +187,17 @@ fn nodes_of_the_fork_choice() {
         concat!(
             r#"{{{c},"fork_choice_nodes":["#,
             r#"{{"slot":"7","block_root":"{seven}","parent_root":"{six}","justified_epoch":"1","finalized_epoch":"0","weight":"30","validity":"valid","execution_block_hash":"{nine}","extra_data":{{}}}},"#,
-            r#"{{"slot":"8","block_root":"{one}","parent_root":"{seven}","justified_epoch":"1","finalized_epoch":"0","weight":"20","validity":"optimistic","execution_block_hash":"{nine}","extra_data":{{}}}}"#,
+            r#"{{"slot":"8","block_root":"{one}","parent_root":"{seven}","justified_epoch":"1","finalized_epoch":"0","weight":"20","validity":"optimistic","execution_block_hash":"{eight}","extra_data":{{}}}}"#,
             r#"],"extra_data":{{}}}}"#
         ),
         c = checkpoints,
         seven = root("07"),
         six = root("06"),
         nine = root("09"),
+        eight = root("08"),
         one = one,
     );
+    // Version 1 shows the hash of the block's own payload, as all other clients do.
     assert_eq!(get(&mut node, "/eth/v1/debug/fork_choice"), (200, v1));
 
     let node_v2 = |slot,

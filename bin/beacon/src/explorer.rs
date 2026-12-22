@@ -406,6 +406,7 @@ impl Exploring for Api<'_, '_> {
                 weight: weight_of(PayloadStatus::Pending).unwrap_or(0),
                 validity,
                 execution_block_hash: entry.block_hash,
+                block_hash: entry.block_hash,
                 payload_votes: 0,
                 payload_present: 0,
                 payload_available: 0,

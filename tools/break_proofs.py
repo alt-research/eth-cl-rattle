@@ -144,8 +144,8 @@ FAULTS = [
     ("light", "places.rs", "an underflow", [("depth_of(index).saturating_sub(branch.len())", "depth_of(index) - branch.len()")]),
     ("gossip", "light.rs", "an overflow", [
         ("bits.count().saturating_mul(3) >= bits.len().saturating_mul(2)", "bits.count() * 3 >= bits.len() * 2")]),
-    ("beacon_api", "light.rs", "an overflow", [
-        ("(ssz.len() as u64).saturating_add(4)", "ssz.len() as u64 + 4")]),
+    ("beacon_api", "light.rs", "an index past the end", [
+        ("let Some(block) = root(id) else {", "let Some(block) = root(parts[6]) else {")]),
     ("beacon", "light.rs", "an index past the end", [
         ("    FORKS.get(byte as usize).copied()", "    Some(FORKS[byte as usize])")]),
     ("beacon", "light.rs", "a slice past the end", [
@@ -369,6 +369,8 @@ FAULTS = [
 ]
 
 HARMLESS = [
+    ("beacon_api", "light.rs", "a length is far below 2^64, so adding 4 can't overflow", [
+        ("(ssz.len() as u64).saturating_add(4)", "ssz.len() as u64 + 4")]),
     ("bls", "signatures.rs", "both lists were checked to be as long", [
         ("while i < keys.len() && i < messages.len() {", "while i < keys.len() {")]),
     ("gossip", "seen.rs", "both lists were checked to be as long", [

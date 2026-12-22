@@ -58,9 +58,9 @@ it builds.
   withdrawals, slashings, sync committees, builders, and the step from each fork to the next.
 - 🌿 **Fork choice**, with proposer boost, late blocks, payloads that come apart from their
   blocks (EIP-7732), and the fast confirmation rule.
-- 📡 **Checks of gossip**: accept, ignore or reject, for all topics but the two for light
-  clients.
-- 💡 **Light clients**: making and checking bootstraps and updates.
+- 📡 **Checks of gossip**: accept, ignore or reject, for all topics.
+- 💡 **Light clients**: making and checking bootstraps and updates, and serving them from
+  `beacon node`.
 - 🧊 **Blobs and data columns** (EIP-4844 and EIP-7594), with which columns a node keeps.
 - 🔐 **Its own cryptography**: BLS signatures in batches, KZG proofs, cells and their
   recovery, SHA-256 and Keccak-256.
@@ -177,17 +177,17 @@ the function branches on the fork, so each rule is in one place.
 |---|---|---|
 | ✅ | State transition, genesis, changes of forks | Phase 0 to Heze |
 | ✅ | Fork choice | The same, with the fast confirmation rule |
-| ✅ | Validation of gossip | All topics but the two for light clients, with partial data columns |
-| ✅ | Light client protocol | Both sides |
+| ✅ | Validation of gossip | All topics, with partial data columns |
+| ✅ | Light client protocol | Both sides. `beacon node` serves light clients on gossip, by request and on the Beacon API. |
 | ✅ | Blobs, data columns, custody | Checks, proofs and recovery |
 | ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
 | ✅ | Hashes of payloads | Checked here. What the transactions do is up to an execution client. |
 | ✅ | Networking: discv5 and libp2p over TCP | `beacon node`, with yamux and mplex. Not QUIC, which is optional. |
-| ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads and columns by range and by root |
+| ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, blocks, payloads and columns by range and by root, and what light clients need |
 | 🟡 | Sync | `beacon node` gets blocks, payloads and columns from other nodes, and `beacon follow` from one node's Beacon API. Neither gets blocks from before its first state. |
 | ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits, Gloas's payloads and more are checked, used and passed on |
 | ✅ | Engine API | Payloads up to Gloas, and the head, safe and final blocks go to an execution client, which can also be away for a while. From Gloas on, [`beacon blocks`](docs/NETWORKS.md#with-an-execution-client) reads signed envelopes with `--payload-dir`. |
-| 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, and what validators need up to Gloas. The validator clients of Lighthouse and Teku work with it, too. |
+| 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, light clients, the fork choice, and what validators need up to Gloas. The validator clients of Lighthouse and Teku work with it, too. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. |
 | 🟡 | Making blocks | `beacon node` makes blocks for validators, with votes and operations from its pools, payloads from its execution client, and the columns that go with a block. Blobs only from Fulu on. From Gloas on, without the bids of builders. |
 | ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks from Electra to Gloas, through the Beacon API of `beacon node` or of other clients. |
@@ -202,8 +202,8 @@ before:
 
 - [ ] **Gloas.** Left to do: the bids of builders and telling the execution client which
   columns are kept.
-- [ ] **Beacon API.** Left to do: what builders need, the routes for light clients
-  and for the weights of the fork choice, and serving it from `beacon follow`.
+- [ ] **Beacon API.** Left to do: what builders need, the execution client in
+  `node/version` v2, and serving it from `beacon follow`.
 - [ ] **Database.** Left to do: starting with the decompressed public keys that it saved.
 - [ ] **Sync.** Left to do: the blocks from before the first state, which other nodes may ask
   for, blobs from before Fulu, and proving columns on several threads. A node that keeps all

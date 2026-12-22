@@ -83,7 +83,7 @@ fn put_node(node: &ChoiceNode, out: &mut Vec<u8>) {
     object.number(out, "finalized_epoch", node.finalized.epoch);
     object.number(out, "weight", node.weight);
     object.text(out, "validity", validity_name(node.validity));
-    object.hex(out, "execution_block_hash", &node.execution_block_hash);
+    object.hex(out, "execution_block_hash", &node.block_hash);
     object.name(out, "extra_data");
     put(out, "{}");
     object.close(out);

@@ -56,11 +56,17 @@ try {
     if (known < current || !client.store.nextSyncCommittee) {
       const count = current - known + 1;
       const updates = (await api.lightclient.getLightClientUpdatesByRange({startPeriod: known, count})).value();
+      let used = 0;
       for (const update of updates) {
+        // The store keeps the committees of two periods. An update signed by an older one
+        // can't be checked any more, and Lodestar's own client doesn't ask for it.
+        const signer = computeSyncPeriodAtSlot(update.signatureSlot);
+        if (!client.store.syncCommittees.has(signer)) continue;
         client.onUpdate(slot, update);
         taken++;
+        used++;
       }
-      show(`${updates.length} best updates from period ${known}`);
+      show(`${used} of ${updates.length} best updates from period ${known}`);
     }
     const finality = await api.lightclient.getLightClientFinalityUpdate();
     if (finality.ok) {

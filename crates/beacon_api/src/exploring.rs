@@ -119,7 +119,10 @@ pub struct ChoiceNode {
     pub finalized: Checkpoint,
     pub weight: u64,
     pub validity: Validity,
+    /// For the nodes of a Gloas block without its payload, that of the parent.
     pub execution_block_hash: Root,
+    /// That of the block's own payload, which version 1 shows for all.
+    pub block_hash: Root,
     /// Of the payload committee: how many places have voted, how many say that the
     /// payload came in time, and how many that its blobs are there.
     pub payload_votes: u64,

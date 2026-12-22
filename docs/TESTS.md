@@ -145,10 +145,10 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 175 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 181 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
-each, and to name the place. Five more changes look alike but do no harm, since another check
+each, and to name the place. Six more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
@@ -156,18 +156,21 @@ makes up for them, and those have to be accepted.
 | Faults in the earlier run | 163 | 163 | 0 |
 | Harmless changes in that run | 5 | 0 | 5 |
 | Additional faults in the Gloas run | 12 | 12 | 0 |
+| Faults in the light client server's code | 6 | 6 | 0 |
+| A harmless change there | 1 | 0 | 1 |
 
 The Gloas run checked just the 12 additions. Six cover the network and execution
 client. The other six cover vote totals, the payload committee, the Beacon API,
-rewards and the look ahead in `beacon blocks`. The command below checks all 180
-changes together.
+rewards and the look ahead in `beacon blocks`. The run for the light client server checked
+its seven, in gossip, the Beacon API and `bin/beacon/src/light.rs`. The command below checks
+all 187 changes together.
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# Expected for the complete list: 175 refused, 5 accepted, 0 not as expected
+# Expected for the complete list: 181 refused, 6 accepted, 0 not as expected
 ```
 
-Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
+Three of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
 ## Fuzzing
 
@@ -574,6 +577,81 @@ weren't connected again when the test ended. A node left like that is now dialed
 minutes and not after two hours. That change came after the run.
 
 These runs had no validators on this node. [Others](#on-our-own-node) did.
+
+## Light clients
+
+`beacon node` serves light clients, as [NETWORKS.md](NETWORKS.md#for-light-clients) says.
+Its tests make 80 slots of Altair with real keys and sync committees. A light client starts
+from each final epoch and takes each period's best update and the latest finality update.
+The node is then started again from its disk and gives the same answers. Gossip messages go
+out once, when the sync messages of their slot are due, and old or early ones are ignored.
+
+**Following public networks.** On December 22, 2026, the light client of `crates/light`
+followed Sepolia and Hoodi from what Lighthouse v8.4.0-rc.2 and Lodestar v2.1.0 gave. Each
+run had a start in Gloas three periods back, four best updates and the latest finality update,
+and every signature was checked. Changed copies were refused: one flipped byte in a
+signature, one flipped bit of who signed, and a trusted root that wasn't the start's.
+
+| Network | From | Start, in period | Final slot at the end |
+|---|---|---|---|
+| Sepolia | Lighthouse | 11,821,056, in 1443 | 11,848,352 |
+| | Lodestar | the same | 11,848,352 |
+| Hoodi | Lighthouse | 4,612,096, in 563 | 4,641,696 |
+| | Lodestar | the same | 4,641,696 |
+
+On Sepolia, `tools/check_light.py compare` found that Lighthouse and Lodestar gave the same
+bytes for a start and for the best updates of periods 1444 to 1446.
+
+**In a private network.** On December 22, 2026, [`devnet/light.yaml`](../devnet/light.yaml)
+ran Lighthouse v8.4.0-rc.2, Lodestar v2.0.0, Nimbus v26.12.0 and Prysm v7.4.1-rc.0, which
+serve light clients, and Teku, from Fulu to Gloas at epoch 12. The proved `beacon node`, with
+no execution client, started from the final state at slot 272, in Gloas.
+`tools/check_light.py compare` asked all five the same:
+
+| What | Same bytes as ours |
+|---|---|
+| Starts at the final epochs 45 and 53, in Gloas | All four |
+| Best updates of periods 5 and 6, the first that the node saw whole | All four |
+| The latest optimistic update, three times | All four |
+| The latest finality update | Lighthouse, Nimbus and Prysm. Lodestar's was two slots older. |
+| The JSON of all four routes | Lighthouse's, after parsing |
+
+Period 4 began before the node's first state, and for it the node didn't know the final
+block of the update that the others chose. In period 0, which the node didn't see, Prysm
+chose an update other than the three other clients did, against the specs' rule to prefer the
+older one. After the node was started again on its folder, the best updates of periods 4 to 7
+were the same bytes as before. Lighthouse counted the node among the five on both topics of
+light clients and gave it a gossip score of 5.8.
+
+Two light clients followed the node, and nothing else:
+
+- **Ours.** `speed client` started at slot 292 and took the best updates of periods 4 to 6
+  and the latest finality update, with all signatures checked. It did the same with what
+  each of the four other clients gave.
+- **Lodestar's.** `tools/lodestar_light.mjs` took the start, the best updates and the latest
+  updates from the node once a slot, for 134 slots from period 5 into period 8, and refused
+  none of the node's updates. The run ended at slot 512 on a mistake in the script, which
+  handed back an update of a period whose committee Lodestar no longer kept.
+
+During the run, another test on the same machine stopped all execution clients of that name
+twice. The chain stood still for ten and then for five minutes, and became final again after
+each.
+
+**`debug/fork_choice` and `node/version`.** For the same 18 blocks, version 1 gave the same
+slots, payload hashes and parents as all five clients. Nimbus and Prysm give a zero parent for
+the oldest block. The justified and final epochs were those of Lighthouse and Lodestar, while
+Nimbus, Prysm and Teku give the newer ones for 4 blocks. Version 2 gave all fields of all 60
+nodes as Lodestar did, and the weights as all four. Lighthouse doesn't have version 2, and
+Prysm's leaves out the payload votes. Validity was always `optimistic`, as the node had no
+execution client. `node/version` v2 has the same fields as Lighthouse's.
+
+**Time.** `speed light` applies saved blocks and then does what a node does for light
+clients after each one. On a Mac with a build of Cargo:
+
+| Network | Blocks | Applying a block, median | For light clients, median and range |
+|---|---|---|---|
+| Sepolia | 422 | 4,659 µs | 327 µs, from 280 to 432 µs |
+| Hoodi, 1,737,025 validators | 402 | 40,756 µs | 629 µs, from 454 to 1,213 µs |
 
 ## Validators
 

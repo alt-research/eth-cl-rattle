@@ -163,13 +163,12 @@ def compare(arguments):
     current = nodes[0].period_of(nodes[0].head_slot())
     first = max(current - periods, 0)
     print(f"\nbest updates of periods {first} to {current}")
-    lists = {node.name: node.updates(first, current - first + 1) for node in nodes}
+    # One period at a time, as a node answers for periods in a row from the first it has.
     for period in range(first, current + 1):
-        at = period - first
         found = {}
         for node in nodes:
-            updates = lists[node.name]
-            found[node.name] = updates[at] if updates is not None and at < len(updates) else None
+            updates = node.updates(period, 1)
+            found[node.name] = updates[0] if updates else None
         values = [value for value in found.values() if value is not None]
         is_over = period < current
         if len(values) == len(nodes) and all(value == values[0] for value in values):
@@ -178,6 +177,9 @@ def compare(arguments):
         if is_over:
             differences += 1
         print(f"  {period}: they differ" + ("" if is_over else ", as the period isn't over"))
+        for name, value in found.items():
+            if value is not None:
+                print(f"    {name}: {len(value[1])} bytes, {hashlib.sha256(value[1]).hexdigest()[:16]}")
         path = f"/eth/v1/beacon/light_client/updates?start_period={period}&count=1"
         for node in nodes:
             status, _, text = node.get(path)

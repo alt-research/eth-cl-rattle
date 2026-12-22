@@ -213,6 +213,40 @@ With another address it still works, but nodes that it hasn't called don't find 
 `tools/check_follow.py` compares its heads as well. [TESTS.md](TESTS.md#as-a-node-of-a-network)
 has the results.
 
+### For light clients
+
+`beacon node` serves light clients unless `--light-client-server false` is given: on the
+two gossip topics, by request, and on the Beacon API. In
+[`devnet/light.yaml`](../devnet/light.yaml), Lighthouse, Lodestar, Nimbus and Prysm do so as
+well. This compares what they all give for the same periods and blocks, with the node's
+address as `N`:
+
+```sh
+kurtosis run --enclave light github.com/ethpandaops/ethereum-package --args-file devnet/light.yaml
+tools/check_light.py compare ours=$N lighthouse=URL lodestar=URL nimbus=URL prysm=URL --periods 8
+```
+
+The light client of `crates/light` follows what one node gives, with every signature
+checked. This works on public networks too:
+
+```sh
+tools/check_light.py fetch https://lodestar-sepolia.chainsafe.io FOLDER --periods 3
+speed client CONFIG FOLDER          # tests/speed, with the network's config.yaml
+```
+
+And Lodestar's light client follows the node, with nothing else to ask. Lodestar 2 has no
+command for it any more, but its image still has the code. `tools/lodestar_light.mjs` uses
+it for 100 slots, once a slot:
+
+```sh
+docker run --rm --network host -e LODESTAR_PRESET=minimal \
+    -v $PWD/tools/lodestar_light.mjs:/usr/app/packages/cli/light.mjs \
+    --entrypoint node ethpandaops/lodestar:unstable packages/cli/light.mjs $N ROOT 100
+```
+
+`ROOT` is the root of a final checkpoint. Other enclaves on the same machine use the same
+names for their containers, so pick yours with `--filter network=kt-light`.
+
 ## Validators
 
 `bin/validator` can take the place of any validator client. Here it does that for the first
