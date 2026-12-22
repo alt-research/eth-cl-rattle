@@ -19,14 +19,14 @@ use crate::board::{Board, log};
 use crate::clock::{now, pause};
 use crate::files::{folder_of, make_folder, remove, save};
 use crate::keys::{FILE, Place, Remote, Sealed, unseal_all};
-use crate::secure::Files;
+use crate::secure::{Files, Stream};
 use beacon_api::{Parsed, parse_request};
 use bls::PublicKey;
 use http::Address;
 use json::to_hex;
 use keystore::Keystore;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
@@ -62,6 +62,8 @@ pub struct Manager<'a> {
     /// The files of TLS for signers
     pub signer_tls: Files,
     pub threads: usize,
+    /// For TLS
+    pub tls: Option<tls::ServerConfig>,
 }
 
 /// Opens the socket.
@@ -156,7 +158,7 @@ fn until(end: u64) -> Option<Duration> {
 }
 
 /// Reads a whole request, or gives the answer to a bad one.
-fn receive(stream: &mut TcpStream, end: u64) -> Result<(Vec<u8>, beacon_api::Request), Vec<u8>> {
+fn receive(stream: &mut Stream, end: u64) -> Result<(Vec<u8>, beacon_api::Request), Vec<u8>> {
     let mut bytes = Vec::new();
     let mut buffer = vec![0; 1 << 16];
     loop {
@@ -232,9 +234,16 @@ impl Manager<'_> {
         }
     }
 
-    fn serve(&self, mut stream: TcpStream) {
+    fn serve(&self, tcp: TcpStream) {
         let end = now().saturating_add(CLIENT_MS);
-        let _ = stream.set_nonblocking(false);
+        let _ = tcp.set_nonblocking(false);
+        let mut stream = match &self.tls {
+            None => Stream::Plain(tcp),
+            Some(config) => match Stream::accept(tcp, config, end) {
+                Ok(stream) => stream,
+                Err(_) => return,
+            },
+        };
         let out = match receive(&mut stream, end) {
             Ok((bytes, request)) => {
                 let (status, body) = self.handle(&bytes, &request);
@@ -245,6 +254,7 @@ impl Manager<'_> {
         if let Some(left) = until(end) {
             let _ = stream.set_write_timeout(Some(left));
             let _ = stream.write_all(&out);
+            stream.finish();
         }
     }
 

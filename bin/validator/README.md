@@ -35,6 +35,7 @@ target/release/validator run \
 | `--validators-external-signer-tls-cert-file`, `--validators-external-signer-tls-key-file` | A certificate of our own for the signer, with its key, both PEM: for a signer that asks for one |
 | `--http` | Starts the [key manager](#the-key-manager) |
 | `--http-address`, `--http-port` | Where it listens: 127.0.0.1 and 5062 unless given |
+| `--http-tls-cert`, `--http-tls-key` | A certificate and its key, both PEM, for the key manager to serve with TLS 1.3 |
 | `--http-token-path` | The file of its token: `api-token.txt` in the data folder unless given. If there is none, one is made. |
 | `--builder-proposals` | Registers the validators with the node's builder once an epoch, and lets the node give blocks a builder's payload. From the epoch before Gloas on, it tells the nodes what the validators want of builders' bids. Off by default. |
 | `--builder-boost-factor` | How much a builder's payload counts against the node's own, in percent; 100 by default |
@@ -112,6 +113,10 @@ off.
 - A server that ends a connection without `close_notify` gets its answer refused, since it may
   have been cut off.
 - TLS 1.2 and older aren't spoken: a server has to offer TLS 1.3.
+- The key manager serves with TLS when `--http-tls-cert` and `--http-tls-key` name a certificate
+  and its key, as Teku's does with a keystore of its own. A P-256 key works with more clients
+  than Ed25519: macOS's curl doesn't take Ed25519. If the files can't be read when it starts,
+  the key manager doesn't start, rather than serve without TLS.
 
 ## The key manager
 
@@ -316,8 +321,6 @@ None of them checks the signature that a signer gives back. This program does.
 - **Forks.** It signs nothing before Electra, and ends at Heze, which is still a draft.
 - **Preferences.** It doesn't announce what its proposers want from builders (`proposer_preferences`), since it
   signs no block with a builder's payload.
-- **HTTPS for the key manager.** It is served over HTTP only. Use it on one machine, or put a TLS
-  proxy such as stunnel in front. Teku serves its key manager over TLS.
 - **TLS 1.2**, and client certificates with RSA keys or in PKCS#12 files.
 - **The key manager** has no route for voluntary exits. Its token can't be changed while it runs.
 - **Builders.** One boost factor and gas limit for all validators. A blinded block is

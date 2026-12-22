@@ -27,6 +27,7 @@ const USAGE: &str =
                      [--validators-external-signer-tls-cert-file FILE
                       --validators-external-signer-tls-key-file FILE]
                      [--http] [--http-address IP] [--http-port PORT] [--http-token-path FILE]
+                     [--http-tls-cert FILE --http-tls-key FILE]
                      [--builder-proposals [--builder-boost-factor N]]
        validator import --data-dir FOLDER FILE
        validator export --data-dir FOLDER FILE
@@ -62,7 +63,8 @@ has --validators-external-signer-timeout milliseconds for each signature (5000).
 
 --http starts the key manager API on --http-address (127.0.0.1) and --http-port
 (5062). Each request needs the token in --http-token-path, which is made if it isn't
-there (FOLDER/api-token.txt in --data-dir).
+there (FOLDER/api-token.txt in --data-dir). With --http-tls-cert and --http-tls-key,
+PEM files of a certificate and its key (P-256 or Ed25519), it has TLS 1.3.
 
 An address can be https://, with TLS 1.3. The server's certificate is always checked:
 against the roots in --beacon-nodes-tls-certs for the nodes and in
@@ -94,6 +96,8 @@ struct Options {
     signer_tls: Option<String>,
     signer_cert: Option<String>,
     signer_key: Option<String>,
+    api_cert: Option<String>,
+    api_key: Option<String>,
     timeout_ms: u64,
     http: bool,
     http_address: Option<String>,
@@ -166,6 +170,8 @@ fn options() -> Result<Options, String> {
         signer_tls: None,
         signer_cert: None,
         signer_key: None,
+        api_cert: None,
+        api_key: None,
         timeout_ms: 5000,
         http: false,
         http_address: None,
@@ -200,6 +206,8 @@ fn options() -> Result<Options, String> {
             "--validators-external-signer-tls-certs" => &mut options.signer_tls,
             "--validators-external-signer-tls-cert-file" => &mut options.signer_cert,
             "--validators-external-signer-tls-key-file" => &mut options.signer_key,
+            "--http-tls-cert" => &mut options.api_cert,
+            "--http-tls-key" => &mut options.api_key,
             "--http-address" => &mut options.http_address,
             "--http-token-path" => &mut options.token_path,
             "--http" => {
@@ -315,7 +323,20 @@ fn tls_options(options: &Options) -> Result<secure::Options, String> {
                 .to_string());
         }
     };
+    let api = match (&options.api_cert, &options.api_key) {
+        (Some(cert), Some(key)) => {
+            // Read now, so that a missing file stops the start.
+            secure::server_config(cert, key)?;
+            Some((cert.clone(), key.clone()))
+        }
+        (None, None) => None,
+        _ => return Err("--http-tls-cert and --http-tls-key go together".to_string()),
+    };
+    if api.is_some() && !options.http {
+        return Err("--http-tls-cert needs --http".to_string());
+    }
     Ok(secure::Options {
+        api,
         nodes: secure::Files {
             roots: options.nodes_tls.clone(),
             identity: None,

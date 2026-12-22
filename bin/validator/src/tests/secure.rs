@@ -2,9 +2,13 @@
 // holds, and every other case is refused.
 
 use super::folder;
+use super::hostile::{AGE, OURS};
+use super::manager::{Sent, node};
 use crate::clock::now;
 use crate::connection::Connection;
+use crate::running::{Manager, Settings, Signer, run};
 use crate::secure::Files;
+use crate::secure::Options;
 use http::{Address, get};
 use std::fs;
 use std::io::{Read, Write};
@@ -12,6 +16,7 @@ use std::net::TcpListener;
 use std::thread;
 use tls::{Entropy, Identity, ServerConfig, Session, SigningKey, Suite, Verify};
 use tls_x509::{Params, self_signed};
+use validator_core::per_key::Defaults;
 
 fn pem(label: &str, der: &[u8]) -> String {
     const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -231,4 +236,118 @@ fn https() {
     assert!(!server.join().unwrap());
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The key manager with TLS: our client gets its answer, plain HTTP gets an alert.
+#[test]
+fn key_manager_with_tls() {
+    let base = folder("manager-tls");
+    fs::create_dir_all(&base).unwrap();
+    let (pem_text, _) = made("localhost", 21);
+    let (cert, key, roots) = (
+        format!("{base}/cert.pem"),
+        format!("{base}/key.pem"),
+        format!("{base}/roots.pem"),
+    );
+    fs::write(&cert, &pem_text).unwrap();
+    fs::write(&roots, &pem_text).unwrap();
+    fs::write(&key, pem("PRIVATE KEY", &ed25519_pkcs8(&[21; 32]))).unwrap();
+    let genesis = now() / 1000 - AGE;
+    let sent = Sent::default();
+    let node = node(genesis, json::to_hex(&[0x11; 48]), 1, sent);
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let token_path = format!("{base}/token.txt");
+    {
+        let (base, token_path, cert, key) =
+            (base.clone(), token_path.clone(), cert.clone(), key.clone());
+        thread::spawn(move || {
+            let nodes = format!("http://127.0.0.1:{node}");
+            let (data, keys, passwords) = (
+                format!("{base}/data"),
+                format!("{base}/keys"),
+                format!("{base}/passwords"),
+            );
+            fs::create_dir_all(&keys).unwrap();
+            fs::create_dir_all(&passwords).unwrap();
+            let ended = run(&Settings {
+                nodes: &nodes,
+                folder: &data,
+                keystores: &keys,
+                passwords: &passwords,
+                defaults: Defaults {
+                    fee_recipient: OURS,
+                    gas_limit: 60_000_000,
+                    graffiti: [6; 32],
+                },
+                signer: Signer {
+                    url: None,
+                    keys: None,
+                    timeout_ms: 1000,
+                },
+                manager: Some(Manager {
+                    address: "127.0.0.1",
+                    port,
+                    token_path: Some(&token_path),
+                }),
+                builders: None,
+                spec: None,
+                looks_out: false,
+                may_be_new: true,
+                threads: 1,
+                tls: Options {
+                    api: Some((cert, key)),
+                    ..Default::default()
+                },
+            });
+            eprintln!("it has ended: {ended:?}");
+        });
+    }
+    let started = now();
+    let token = loop {
+        if let Ok(token) = fs::read_to_string(&token_path) {
+            break token;
+        }
+        assert!(now() < started + 20_000, "no token");
+        thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let url = format!("https://localhost:{port}");
+    let listed = loop {
+        let address = Address::parse(&url, 5062).unwrap().with_roots(Some(&roots));
+        let mut request =
+            String::from_utf8(get(&address, "/eth/v1/keystores", "application/json")).unwrap();
+        request.insert_str(
+            request.len() - 2,
+            &format!("Authorization: Bearer {}\r\n", token.trim()),
+        );
+        match Connection::new(address).ask(request.as_bytes(), 1 << 20, now() + 5000) {
+            Ok(answer) => break answer,
+            Err(error) => {
+                assert!(now() < started + 20_000, "{error}");
+                thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    };
+    assert_eq!(listed.status, 200);
+    assert!(String::from_utf8_lossy(&listed.body).contains("\"data\""));
+    // Another name, or plain HTTP, gets nothing.
+    let address = Address::parse(&format!("https://127.0.0.1:{port}"), 5062)
+        .unwrap()
+        .with_roots(Some(&roots));
+    let asked = get(&address, "/eth/v1/keystores", "application/json");
+    let Err(error) = Connection::new(address).ask(&asked, 1 << 20, now() + 5000) else {
+        panic!("a wrong name was taken");
+    };
+    assert!(error.contains("WrongName"), "{error}");
+    let mut tcp = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    tcp.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    tcp.write_all(b"GET /eth/v1/keystores HTTP/1.1\r\n\r\n")
+        .unwrap();
+    let mut heard = Vec::new();
+    let _ = tcp.read_to_end(&mut heard);
+    assert_eq!(heard.first(), Some(&21), "{heard:?}");
 }

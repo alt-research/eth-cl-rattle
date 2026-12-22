@@ -140,8 +140,20 @@ fn manage(board: &Board, manager: Option<(TcpListener, String)>, settings: &Sett
     let Some((listener, token)) = manager else {
         return;
     };
+    // The key manager doesn't start without the TLS that was asked for.
+    let tls = match &settings.tls.api {
+        Some((cert, key)) => match secure::server_config(cert, key) {
+            Ok(config) => Some(config),
+            Err(reason) => {
+                log(&format!("the key manager doesn't start: {reason}"));
+                return;
+            }
+        },
+        None => None,
+    };
     let manager = keymanager::Manager {
         board,
+        tls,
         listener,
         token,
         folder: settings.folder.to_string(),

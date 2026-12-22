@@ -2,12 +2,13 @@
 // certificate is always checked, against the roots of a file given by option or else the
 // system's: there is no way to turn that off.
 
+use crate::clock::now;
 use http::{Address, Tls};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tls::{ClientConfig, Entropy, Identity, Roots, ServerName, Session};
+use tls::{ClientConfig, Entropy, Identity, Roots, ServerConfig, ServerName, Session};
 
 /// Where systems keep their roots, as Go's crypto/x509 and others look for them. The
 /// first that exists is read, unless `SSL_CERT_FILE` names another file.
@@ -51,6 +52,8 @@ pub struct Options {
     pub nodes: Files,
     /// Of remote signers
     pub signer: Files,
+    /// The key manager's certificate and its key, for TLS
+    pub api: Option<(String, String)>,
 }
 
 /// Reads the files of an address now, so that a missing one is found at the start.
@@ -135,6 +138,26 @@ pub fn trust(tls: &Tls) -> Result<Trust, String> {
     Ok(Trust { config, name })
 }
 
+/// What a new session needs of chance.
+fn entropy() -> Result<Entropy, String> {
+    Ok(Entropy {
+        random: random()?,
+        share: random()?,
+        signing: random()?,
+    })
+}
+
+/// A server of TLS with the certificate in the file `cert` and its key in `key`.
+pub fn server_config(cert: &str, key: &str) -> Result<ServerConfig, String> {
+    Ok(ServerConfig {
+        suites: Vec::new(),
+        alpn: vec![b"http/1.1".to_vec()],
+        identity: identity_of(cert, key)?,
+        client_auth: None,
+        quic: None,
+    })
+}
+
 fn random() -> Result<[u8; 32], String> {
     let mut bytes = [0; 32];
     File::open("/dev/urandom")
@@ -204,11 +227,7 @@ impl Secure {
 impl Stream {
     /// Makes the handshake on a new connection, which waits at most `wait` for each piece.
     pub fn secure(tcp: TcpStream, trust: &Trust, wait: Duration) -> Result<Stream, String> {
-        let entropy = Entropy {
-            random: random()?,
-            share: random()?,
-            signing: random()?,
-        };
+        let entropy = entropy()?;
         let session = Session::client(&trust.config, &trust.name, &entropy, seconds());
         let mut secure = Secure {
             tcp,
@@ -232,6 +251,47 @@ impl Stream {
             }
         }
         Err("TLS: the handshake doesn't end".to_string())
+    }
+
+    /// Makes the handshake as a server, by the time `end` (milliseconds).
+    pub fn accept(tcp: TcpStream, config: &ServerConfig, end: u64) -> Result<Stream, String> {
+        let session = Session::server(config, &entropy()?, seconds());
+        let mut secure = Secure {
+            tcp,
+            session,
+            plain: Vec::new(),
+        };
+        for _ in 0..64 {
+            let left = end.saturating_sub(now());
+            if left == 0 {
+                return Err("TLS: the client takes too long".to_string());
+            }
+            let _ = secure
+                .tcp
+                .set_read_timeout(Some(Duration::from_millis(left)));
+            let _ = secure
+                .tcp
+                .set_write_timeout(Some(Duration::from_millis(left)));
+            secure.flush().map_err(|error| error.to_string())?;
+            if secure.session.is_ready() {
+                return Ok(Stream::Secure(Box::new(secure)));
+            }
+            match secure.fill() {
+                Ok(true) => {}
+                Ok(false) => return Err("TLS: the client closed during the handshake".to_string()),
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Err("TLS: the handshake doesn't end".to_string())
+    }
+
+    /// Says that nothing more comes: close_notify, with TLS.
+    pub fn finish(&mut self) {
+        if let Stream::Secure(secure) = self {
+            secure.session.close();
+            let _ = secure.flush();
+        }
     }
 
     fn tcp(&self) -> &TcpStream {

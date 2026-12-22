@@ -191,7 +191,7 @@ the function branches on the fork, so each rule is in one place.
 | 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, light clients, the fork choice, and what validators need up to Heze. The validator clients of Lighthouse and Teku work with it, too. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. |
 | 🟡 | Making blocks | `beacon node` makes blocks for validators, with votes and operations from its pools, payloads from its execution client or [from builders](docs/NETWORKS.md#with-a-builder), and the columns that go with a block. Blobs only from Fulu on. From Gloas on, builders' bids come only by gossip. |
-| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks from Electra to Heze, through the Beacon API of `beacon node` or of other clients, with local keys or keys in a remote signer such as Web3Signer, and a key manager API. |
+| ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks from Electra to Heze, through the Beacon API of `beacon node` or of other clients, over HTTP or HTTPS, with local keys or keys in a remote signer such as Web3Signer, and a key manager API. |
 
 So it can follow a network by itself up to Heze, with validators of its own in private networks,
 [beside six other consensus clients](docs/TESTS.md#hegota) and with
@@ -213,7 +213,6 @@ before:
   too many, and runs of days on public networks.
 - [ ] **Serving validators.** Left to do: fetching the older columns of the groups that it
   keeps for more validators.
-- [ ] **Validator client.** Left to do: HTTPS for the key manager.
 - [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
   execution client. Left to do: longer runs with one, and validators.
 
