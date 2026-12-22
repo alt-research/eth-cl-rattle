@@ -629,9 +629,13 @@ Two light clients followed the node, and nothing else:
   and the latest finality update, with all signatures checked. It did the same with what
   each of the four other clients gave.
 - **Lodestar's.** `tools/lodestar_light.mjs` took the start, the best updates and the latest
-  updates from the node once a slot, for 134 slots from period 5 into period 8, and refused
-  none of the node's updates. The run ended at slot 512 on a mistake in the script, which
-  handed back an update of a period whose committee Lodestar no longer kept.
+  updates from the node once a slot. A first run went for 134 slots from period 5 into
+  period 8, and refused none of the node's updates. It ended at slot 512 on a mistake in the
+  script, which handed back an update of a period whose committee Lodestar no longer kept.
+  After that was fixed, and the node was started again with the fix for the fork choice
+  below, a second run went from slot 528 for 100 slots into period 9. It took 327 updates
+  and refused none. Its final header at the end, at slot 616, was the block that Lighthouse
+  had there.
 
 During the run, another test on the same machine stopped all execution clients of that name
 twice. The chain stood still for ten and then for five minutes, and became final again after
