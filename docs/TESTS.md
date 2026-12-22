@@ -145,7 +145,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 221 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 227 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Nine more changes look alike but do no harm, since another check
@@ -153,12 +153,12 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 221 | 221 | 0 |
+| Faults | 227 | 227 | 0 |
 | Harmless | 9 | 0 | 9 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 230 changes: 221 refused, 9 accepted, 0 not as expected
+# 236 changes: 227 refused, 9 accepted, 0 not as expected
 ```
 
 The complete list was run on December 22, 2026 (UTC), on the sources named above, in five parts,

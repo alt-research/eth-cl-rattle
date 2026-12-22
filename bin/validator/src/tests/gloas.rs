@@ -225,6 +225,7 @@ fn a_validator_goes_into_gloas() {
             looks_out: false,
             may_be_new: true,
             threads: 1,
+            tls: Default::default(),
         });
         eprintln!("it has ended: {ended:?}");
     });

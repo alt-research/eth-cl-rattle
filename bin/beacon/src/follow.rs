@@ -21,8 +21,9 @@ const MOST_TRIES: u64 = 3;
 const BATCH: u64 = 32;
 
 /// Follows the chain until something is wrong with it.
-pub fn follow(settings: &Settings, url: &str) -> Result<bool, String> {
-    let mut source = Source::new(url)?;
+/// `roots` is a file of the roots of TLS for an https:// `url`, instead of the system's.
+pub fn follow(settings: &Settings, url: &str, roots: Option<&str>) -> Result<bool, String> {
+    let mut source = Source::new(url, roots)?;
     let genesis = insist(|| source.genesis());
     let mut node = open(settings, genesis, Origin::Source(&mut source))?;
     run(&mut node, &mut source)

@@ -17,6 +17,7 @@ use crate::connection::Connection;
 use crate::keymanager::{Manager, remote};
 use crate::keys::{Job, Remote, Sealed, ask, unseal_all};
 use crate::nodes::Nodes;
+use crate::secure::{self, Files};
 use beacon_api::to_json;
 use bls::{SecretKey, verify};
 use http::{Address, Response, get, post_to};
@@ -34,10 +35,14 @@ use validator_core::exits::{
 use validator_core::keymanager::{error, signed_exit};
 use validator_core::signing::Chain;
 
-pub const USAGE: &str = "usage: validator exit [--beacon-node URL]
+pub const USAGE: &str =
+    "usage: validator exit [--beacon-node URL [--beacon-nodes-tls-certs FILE[,FILE...]]]
                      [--keystore FILE --password-file FILE]...
                      [--validators-external-signer-url URL
-                      --validators-external-signer-public-keys KEY[,KEY...]]
+                      --validators-external-signer-public-keys KEY[,KEY...]
+                      [--validators-external-signer-tls-certs FILE]
+                      [--validators-external-signer-tls-cert-file FILE
+                       --validators-external-signer-tls-key-file FILE]]
                      [--epoch N] [--presign] [--no-confirmation] [--no-wait]
                      [--config FILE] [--genesis-validators-root ROOT]
 
@@ -59,6 +64,9 @@ the current one unless given. With --presign, the exits are only signed and writ
 the standard output, one in JSON on each line, for the Beacon API's
 POST /eth/v1/beacon/pool/voluntary_exits. Whoever has one can send it, also years later.
 
+The options for TLS are for https:// addresses, and mean what they do for
+`validator run`.
+
 --config names the network's config.yaml and --genesis-validators-root its root. If the
 node's are others, nothing is signed.";
 
@@ -79,6 +87,9 @@ struct Options {
     passwords: Vec<String>,
     signer: Option<String>,
     signer_keys: Vec<Pubkey>,
+    /// The files of TLS for the node and for the signer
+    node_tls: Files,
+    signer_tls: Files,
     epoch: Option<u64>,
     is_for_later: bool,
     asks: bool,
@@ -102,6 +113,8 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         passwords: Vec::new(),
         signer: None,
         signer_keys: Vec::new(),
+        node_tls: Files::default(),
+        signer_tls: Files::default(),
         epoch: None,
         is_for_later: false,
         asks: true,
@@ -109,6 +122,7 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         config: None,
         root: None,
     };
+    let (mut cert, mut key) = (None, None);
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
         let (argument, joined) = parted(argument);
@@ -151,6 +165,10 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
                     }
                 }
             }
+            "--beacon-nodes-tls-certs" => options.node_tls.roots = Some(value),
+            "--validators-external-signer-tls-certs" => options.signer_tls.roots = Some(value),
+            "--validators-external-signer-tls-cert-file" => cert = Some(value),
+            "--validators-external-signer-tls-key-file" => key = Some(value),
             "--epoch" => match value.parse::<u64>() {
                 Ok(epoch) if epoch < FAR_FUTURE => options.epoch = Some(epoch),
                 _ => return Err("--epoch needs a whole number".to_string()),
@@ -163,6 +181,15 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
             other => return Err(format!("there is no option {other}\n\n{USAGE}")),
         }
     }
+    options.signer_tls.identity = match (cert, key) {
+        (Some(cert), Some(key)) => Some((cert, key)),
+        (None, None) => None,
+        _ => {
+            return Err("--validators-external-signer-tls-cert-file and \
+                        --validators-external-signer-tls-key-file go together"
+                .to_string());
+        }
+    };
     let (keystores, passwords) = (options.keystores.len(), options.passwords.len());
     if passwords != keystores && !(passwords == 1 && keystores > 1) {
         return Err("each --keystore needs a --password-file, or one is for all".to_string());
@@ -219,7 +246,9 @@ fn keys(options: &Options) -> Result<Vec<(Pubkey, Key)>, String> {
     }
     if let Some(url) = &options.signer {
         for pubkey in &options.signer_keys {
-            found.push((*pubkey, Key::Remote(remote(pubkey, url, true)?)));
+            let remote = remote(pubkey, url, true, &options.signer_tls)?;
+            secure::check(&remote.signer)?;
+            found.push((*pubkey, Key::Remote(remote)));
         }
     }
     let mut seen: Vec<Pubkey> = Vec::with_capacity(found.len());
@@ -238,10 +267,14 @@ struct Node {
 }
 
 impl Node {
-    fn new(url: &str) -> Result<Node, String> {
+    fn new(url: &str, tls: &Files) -> Result<Node, String> {
         let Some(address) = Address::parse(url.trim(), NODE_PORT) else {
-            return Err(format!("{url} isn't an address like http://HOST:PORT"));
+            return Err(format!(
+                "{url} isn't an address like http://HOST:PORT or https://HOST"
+            ));
         };
+        let address = tls.apply(address);
+        secure::check(&address)?;
         Ok(Node {
             connection: Connection::new(address),
         })
@@ -525,7 +558,7 @@ fn wait(node: &mut Node, network: &Network, sent: &[Signed]) -> Result<(), Strin
 
 fn exit(options: &Options) -> Result<(), String> {
     let keys = keys(options)?;
-    let mut node = Node::new(&options.node)?;
+    let mut node = Node::new(&options.node, &options.node_tls)?;
     let network = network(&mut node, options)?;
     let s = &network.chain.spec;
     let epoch = options.epoch.unwrap_or(network.current);

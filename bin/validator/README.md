@@ -30,8 +30,12 @@ target/release/validator run \
 | `--validators-external-signer-url` | A remote signer with the [Remote Signing API](https://github.com/ethereum/remote-signing-api), such as Web3Signer |
 | `--validators-external-signer-public-keys` | Its keys that are used, comma-separated, or `external-signer` for all that it has. Without this, none are, unless the key manager adds them. |
 | `--validators-external-signer-timeout` | How long a signer has for one signature, in milliseconds: 5000 unless given |
+| `--beacon-nodes-tls-certs` | For `https://` nodes: PEM files of the roots to trust, comma-separated, instead of the system's |
+| `--validators-external-signer-tls-certs` | The same for an `https://` signer |
+| `--validators-external-signer-tls-cert-file`, `--validators-external-signer-tls-key-file` | A certificate of our own for the signer, with its key, both PEM: for a signer that asks for one |
 | `--http` | Starts the [key manager](#the-key-manager) |
 | `--http-address`, `--http-port` | Where it listens: 127.0.0.1 and 5062 unless given |
+| `--http-tls-cert`, `--http-tls-key` | A certificate and its key, both PEM, for the key manager to serve with TLS 1.3 |
 | `--http-token-path` | The file of its token: `api-token.txt` in the data folder unless given. If there is none, one is made. |
 | `--builder-proposals` | Registers the validators with the node's builder once an epoch, and lets the node give blocks a builder's payload. From the epoch before Gloas on, it tells the nodes what the validators want of builders' bids. Off by default. |
 | `--builder-boost-factor` | How much a builder's payload counts against the node's own, in percent; 100 by default |
@@ -104,6 +108,7 @@ validator exit --beacon-node http://127.0.0.1:5052 \
 | `--beacon-node` | The node that is asked and sent the exits: `http://localhost:5052` unless given |
 | `--keystore`, `--password-file` | A keystore, and its password. Each can be given more than once: one password for all keystores, or one for each. |
 | `--validators-external-signer-url`, `--validators-external-signer-public-keys` | Keys in a remote signer such as Web3Signer, comma-separated |
+| `--beacon-nodes-tls-certs`, `--validators-external-signer-tls-certs`, `--validators-external-signer-tls-cert-file`, `--validators-external-signer-tls-key-file` | For `https://` addresses, as [below](#https) |
 | `--epoch` | The first epoch in which the exit is valid: the current one unless given |
 | `--presign` | Only signs, and writes the exits to the standard output, one in JSON on each line, for `POST /eth/v1/beacon/pool/voluntary_exits` |
 | `--no-confirmation` | Sends without asking for `Exit my validator` to be typed |
@@ -141,6 +146,31 @@ and remote keys, and with `?epoch=N` for another epoch than the current one. It 
 for the validator's index, checks nothing else, since the exit may be meant for later, and answers
 with the signed exit. It never sends it. A key that it doesn't have gets 404, and so does one that
 the chain doesn't know.
+
+## HTTPS
+
+The nodes and the signer can be at `https://` addresses, with TLS 1.3 from
+[tls-rattle](https://github.com/jiayaoqijia/tls-rattle). Their certificates are always checked:
+the chain up to a root, the name, the dates and the key's use. There is no option to turn that
+off.
+
+- The roots are those of the files that `--beacon-nodes-tls-certs` or
+  `--validators-external-signer-tls-certs` name. These **replace** the system's roots, so that
+  a node with a certificate of its own CA can't be stood in for by anyone with a public
+  certificate. (Lighthouse adds them to the system's instead.) Without the option, the roots are
+  those of `SSL_CERT_FILE`, or of the system's usual file, such as
+  `/etc/ssl/certs/ca-certificates.crt`.
+- The files are read at the start, so a missing or empty one stops the program then.
+- A certificate of our own, for a signer that asks for one, has a P-256 or Ed25519 key, in PKCS#8
+  or SEC 1. Web3Signer's `--tls-known-clients-file` or `--tls-allow-ca-clients` takes it. The
+  signer's own certificate can have any key that TLS 1.3 allows on the web.
+- A server that ends a connection without `close_notify` gets its answer refused, since it may
+  have been cut off.
+- TLS 1.2 and older aren't spoken: a server has to offer TLS 1.3.
+- The key manager serves with TLS when `--http-tls-cert` and `--http-tls-key` name a certificate
+  and its key, as Teku's does with a keystore of its own. A P-256 key works with more clients
+  than Ed25519: macOS's curl doesn't take Ed25519. If the files can't be read when it starts,
+  the key manager doesn't start, rather than serve without TLS.
 
 ## The key manager
 
@@ -373,15 +403,13 @@ program does, since from Electra on an exit isn't valid while one waits.
 - **Forks.** It signs nothing before Electra, and ends at Heze, which is still a draft.
 - **Preferences.** It doesn't announce what its proposers want from builders (`proposer_preferences`), since it
   signs no block with a builder's payload.
-- **HTTPS** to the nodes, to signers and for the key manager. Use it on one machine or in a network that
-  you trust, or put a TLS proxy such as stunnel in front.
+- **TLS 1.2**, and client certificates with RSA keys or in PKCS#12 files.
 - **The key manager's** token can't be changed while it runs.
 - **Builders.** One boost factor and gas limit for all validators. A blinded block is
   signed like any other block: once it is, no other block of the slot can be, and the slot is lost
   if the builder doesn't publish it. [NETWORKS.md](../../docs/NETWORKS.md#with-a-builder) has the
   rest.
 - **Remote signers, and an API to manage keys** while it runs.
-- **HTTPS** to the nodes. Use it on one machine or in a network that you trust.
 - One fee recipient for all validators, and one graffiti.
 - Messages go to the first node that takes them, and not to all.
 - Slashing protection knows only the newest messages, so it can refuse one that would be safe. It never

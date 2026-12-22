@@ -449,6 +449,21 @@ FAULTS = [
         ("since.checked_div(epoch_ms).unwrap_or(0)", "since / epoch_ms")]),
     ("validator", "exits.rs", "an overflow", [
         ("let end = now().saturating_add(ASK_MS);", "let end = now() + ASK_MS;")]),
+    # HTTPS
+    ("http", "request.rs", "a slice past the end", [
+        ("Some(at) => host.get(..at).unwrap_or(host),", "Some(at) => &host[..at + 2],")]),
+    ("beacon", "secure.rs", "a slice past the end", [
+        ("self.session.receive(buffer.get(..count).unwrap_or(&[]))", "self.session.receive(&buffer[..count + 1])")]),
+    ("validator", "secure.rs", "a slice past the end", [
+        ("let count = buffer.len().min(secure.plain.len());", "let count = secure.plain.len();"),
+        ("if let Some(place) = buffer.get_mut(..count) {\n                    place.copy_from_slice(&taken);\n                }",
+         "buffer[..count].copy_from_slice(&taken);")]),
+    ("beacon", "server.rs", "a slice past the end", [
+        (".write(waiting.get(..count).unwrap_or(&[]))", ".write(&waiting[..MOST_SEALED])")]),
+    ("beacon", "server.rs", "an overflow", [
+        ("secure.sent = secure.sent.saturating_add(count);", "secure.sent += count;")]),
+    ("validator", "secure.rs", "a subtraction below zero", [
+        ("let left = end.saturating_sub(now());", "let left = end - now();")]),
 ]
 
 HARMLESS = [

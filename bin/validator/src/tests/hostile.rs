@@ -275,6 +275,7 @@ fn a_hostile_node_gets_nothing_slashable() {
             looks_out: false,
             may_be_new: true,
             threads: 1,
+            tls: Default::default(),
         });
         eprintln!("it has ended: {ended:?}");
     });

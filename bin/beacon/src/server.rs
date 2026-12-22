@@ -1,8 +1,11 @@
-// The sockets of the Beacon API and of the metrics. Nothing here waits for a client.
+// The sockets of the Beacon API and of the metrics. Nothing here waits for a client. The
+// API can have TLS.
 
+use crate::secure::entropy;
 use beacon_api::{Connection, Event, Exploring, Node, Validating};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use tls::{ServerConfig, Session};
 
 /// More clients than this have to wait until others are done.
 const MOST_CLIENTS: usize = 64;
@@ -18,6 +21,8 @@ const LAST_SECONDS: u64 = 2;
 const COMMENT_SECONDS: u64 = 15;
 /// The longest request for the metrics.
 const MOST_REQUEST: usize = 16 * 1024;
+/// With TLS, how much of an answer is sealed before it is sent: a state can be large.
+const MOST_SEALED: usize = 1 << 18;
 
 /// What is said to a client.
 enum Talk {
@@ -26,8 +31,36 @@ enum Talk {
     Metrics(Vec<u8>, Vec<u8>, usize),
 }
 
+/// The TLS of a client: what it sealed for the socket, and how much of that was sent.
+struct Secure {
+    session: Session,
+    sealed: Vec<u8>,
+    sent: usize,
+    /// Whether the socket was shut for writing, after close_notify.
+    is_down: bool,
+}
+
+impl Secure {
+    /// Takes what the session has for the socket.
+    fn take(&mut self) {
+        let output = self.session.take_output();
+        if self.sent >= self.sealed.len() {
+            self.sealed = output;
+            self.sent = 0;
+        } else {
+            self.sealed.extend_from_slice(&output);
+        }
+    }
+
+    fn waiting(&self) -> &[u8] {
+        self.sealed.get(self.sent..).unwrap_or(&[])
+    }
+}
+
 struct Client {
     stream: TcpStream,
+    /// For TLS. The talk is then in plain text.
+    secure: Option<Box<Secure>>,
     talk: Talk,
     /// When something was last written, or the client came. What the client sends
     /// doesn't count, or it could stay for ever with a byte now and then.
@@ -40,6 +73,8 @@ struct Client {
 pub struct Server {
     api: Option<TcpListener>,
     metrics: Option<TcpListener>,
+    /// For the API with TLS.
+    tls: Option<ServerConfig>,
     clients: Vec<Client>,
     buffer: Vec<u8>,
 }
@@ -64,10 +99,17 @@ fn accept(listener: Option<&TcpListener>) -> Option<TcpStream> {
 }
 
 impl Server {
-    pub fn new(ip: &str, api: Option<u16>, metrics: Option<u16>) -> Result<Server, String> {
+    /// `tls` gives the API TLS. The metrics have none, as in other clients.
+    pub fn new(
+        ip: &str,
+        api: Option<u16>,
+        metrics: Option<u16>,
+        tls: Option<ServerConfig>,
+    ) -> Result<Server, String> {
         Ok(Server {
             api: listen(ip, api)?,
             metrics: listen(ip, metrics)?,
+            tls,
             clients: Vec::new(),
             buffer: vec![0; 1 << 16],
         })
@@ -81,9 +123,10 @@ impl Server {
         }
     }
 
-    fn add(&mut self, stream: TcpStream, talk: Talk, now: u64) {
+    fn add(&mut self, stream: TcpStream, secure: Option<Box<Secure>>, talk: Talk, now: u64) {
         self.clients.push(Client {
             stream,
+            secure,
             talk,
             written: now,
             is_shut: false,
@@ -100,10 +143,25 @@ impl Server {
     ) {
         if self.clients.len() < MOST_CLIENTS {
             if let Some(stream) = accept(self.api.as_ref()) {
-                self.add(stream, Talk::Api(Connection::new()), now);
+                let secure = match &self.tls {
+                    None => Some(None),
+                    // Without chance, the client is turned away.
+                    Some(config) => entropy().ok().map(|entropy| {
+                        Some(Box::new(Secure {
+                            session: Session::server(config, &entropy, now),
+                            sealed: Vec::new(),
+                            sent: 0,
+                            is_down: false,
+                        }))
+                    }),
+                };
+                if let Some(secure) = secure {
+                    self.add(stream, secure, Talk::Api(Connection::new()), now);
+                }
             }
             if let Some(stream) = accept(self.metrics.as_ref()) {
-                self.add(stream, Talk::Metrics(Vec::new(), Vec::new(), 0), now);
+                let talk = Talk::Metrics(Vec::new(), Vec::new(), 0);
+                self.add(stream, None, talk, now);
             }
         }
         for client in &mut self.clients {
@@ -207,6 +265,10 @@ impl Client {
         now: u64,
         buffer: &mut [u8],
     ) {
+        if self.secure.is_some() {
+            self.secure_round(node, metrics, now, buffer);
+            return;
+        }
         for _ in 0..MOST_READS {
             if !self.is_shut && !self.talk.wants_input() {
                 break;
@@ -247,6 +309,100 @@ impl Client {
             self.is_gone |= self.stream.shutdown(Shutdown::Write).is_err();
             return;
         }
+        self.wait(now);
+    }
+
+    /// The same with TLS: the socket's bytes go through the session, both ways.
+    fn secure_round<N: Node + Validating + Exploring>(
+        &mut self,
+        node: &mut N,
+        metrics: &impl Fn(&N) -> String,
+        now: u64,
+        buffer: &mut [u8],
+    ) {
+        let Some(secure) = self.secure.as_mut() else {
+            return;
+        };
+        for _ in 0..MOST_READS {
+            let is_ready = secure.session.is_ready();
+            if is_ready && !self.is_shut && !self.talk.wants_input() {
+                break;
+            }
+            match self.stream.read(buffer) {
+                Ok(0) => {
+                    self.is_gone = true;
+                    return;
+                }
+                Ok(count) => {
+                    if secure
+                        .session
+                        .receive(buffer.get(..count).unwrap_or(&[]))
+                        .is_err()
+                    {
+                        // The alert goes if it can at once.
+                        secure.take();
+                        let _ = self.stream.write(secure.waiting());
+                        self.is_gone = true;
+                        return;
+                    }
+                    if count < buffer.len() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    self.is_gone |= !is_only_early(error.kind());
+                    break;
+                }
+            }
+        }
+        // After the last answer, the talk drops what still comes.
+        let plain = secure.session.read();
+        if !plain.is_empty() {
+            self.talk.receive(&plain);
+        }
+        self.talk.serve(node, metrics);
+        let waiting = self.talk.to_send();
+        if !waiting.is_empty() && secure.session.is_ready() && secure.waiting().len() < MOST_SEALED
+        {
+            let count = waiting.len().min(MOST_SEALED);
+            if secure
+                .session
+                .write(waiting.get(..count).unwrap_or(&[]))
+                .is_err()
+            {
+                self.is_gone = true;
+                return;
+            }
+            self.talk.sent(count);
+        }
+        if self.talk.is_over() && !self.is_shut && self.talk.to_send().is_empty() {
+            // close_notify goes after the answer. Closing at once could throw away what
+            // the client hasn't read yet.
+            secure.session.close();
+            self.is_shut = true;
+            self.written = now;
+        }
+        secure.take();
+        let waiting = secure.waiting();
+        if !waiting.is_empty() {
+            match self.stream.write(waiting) {
+                Ok(count) => {
+                    secure.sent = secure.sent.saturating_add(count);
+                    self.written = now;
+                }
+                Err(error) => self.is_gone |= !is_only_early(error.kind()),
+            }
+        }
+        if self.is_shut && !secure.is_down && secure.waiting().is_empty() {
+            secure.is_down = true;
+            self.is_gone |= self.stream.shutdown(Shutdown::Write).is_err();
+            return;
+        }
+        self.wait(now);
+    }
+
+    /// Ends a client that takes too long, and keeps a stream of events alive.
+    fn wait(&mut self, now: u64) {
         let silence = now.saturating_sub(self.written);
         if self.is_shut {
             self.is_gone |= silence > LAST_SECONDS;

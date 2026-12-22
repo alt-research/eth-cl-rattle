@@ -40,5 +40,7 @@ rattle_binary(
         "@libp2p_rattle//crates/noise",
         "@libp2p_rattle//crates/p2p_address",
         "@rattle//library/std",
+        "@tls_rattle//crates/tls",
+        "@tls_rattle//crates/tls_x509",
     ],
 )

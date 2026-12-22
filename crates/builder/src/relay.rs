@@ -12,6 +12,9 @@ use types::{ExecutionPayload, Fork, Pubkey, Root, Spec};
 /// Where MEV-Boost listens, if the address doesn't say.
 pub const PORT: u16 = 18550;
 
+/// The port of `https://` when the address has none.
+const HTTPS_PORT: u16 = 443;
+
 /// A builder, or MEV-Boost in front of some.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Relay {
@@ -21,6 +24,8 @@ pub struct Relay {
     pub base: String,
     /// The key that has to sign its bids, if the address names one, as relays' addresses do.
     pub pubkey: Option<Pubkey>,
+    /// For `https://`: the connection has TLS.
+    pub is_tls: bool,
 }
 
 /// What a builder answered, if it did.
@@ -42,10 +47,14 @@ fn is_hex_digit(byte: u8) -> bool {
 }
 
 impl Relay {
-    /// Reads `http://HOST:PORT`, with a key before the host as in `http://0xKEY@HOST` and
-    /// a path after it, or without. There is no TLS.
+    /// Reads `http://HOST:PORT` or `https://HOST:PORT`, with a key before the host as in
+    /// `https://0xKEY@HOST` and a path after it, or without. Without a port, `http://` has
+    /// MEV-Boost's and `https://` 443.
     pub fn parse(url: &str) -> Option<Relay> {
-        let rest = url.strip_prefix("http://")?;
+        let (rest, is_tls) = match url.strip_prefix("https://") {
+            Some(rest) => (rest, true),
+            None => (url.strip_prefix("http://")?, false),
+        };
         let (authority, path) = match rest.find('/') {
             Some(at) => (rest.get(..at)?, rest.get(at..)?),
             None => (rest, ""),
@@ -74,10 +83,16 @@ impl Relay {
         let host = if host.contains(':') && !host.ends_with(']') {
             host.to_string()
         } else {
-            format!("{host}:{PORT}")
+            let port = if is_tls { HTTPS_PORT } else { PORT };
+            format!("{host}:{port}")
         };
         let base = path.strip_suffix('/').unwrap_or(path).to_string();
-        Some(Relay { host, base, pubkey })
+        Some(Relay {
+            host,
+            base,
+            pubkey,
+            is_tls,
+        })
     }
 
     fn head(&self, method: &str, path: &str, fields: &[(&str, String)]) -> String {

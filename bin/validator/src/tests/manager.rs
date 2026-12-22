@@ -88,11 +88,11 @@ fn keystore(base: &str) -> (String, String) {
 }
 
 /// What was posted to a node: the path, the body, and when.
-type Sent = Arc<Mutex<Vec<(String, Vec<u8>, u64)>>>;
+pub(super) type Sent = Arc<Mutex<Vec<(String, Vec<u8>, u64)>>>;
 
 /// A node where our validator, if it has the key, votes in the second slot of each epoch, for
 /// a block whose root is `root`.
-fn node(genesis: u64, pubkey: String, root: u8, sent: Sent) -> u16 {
+pub(super) fn node(genesis: u64, pubkey: String, root: u8, sent: Sent) -> u16 {
     serve(Arc::new(move |path, body, _| {
         let duty_root = to_hex(&[9; 32]);
         let text = match path {
@@ -192,6 +192,7 @@ fn start(node: u16, base: &str, port: u16, token_path: Option<String>) {
             looks_out: false,
             may_be_new: true,
             threads: 1,
+            tls: Default::default(),
         });
         eprintln!("it has ended: {ended:?}");
     });

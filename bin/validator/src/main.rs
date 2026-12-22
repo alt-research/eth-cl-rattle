@@ -18,6 +18,7 @@ mod payload_committee;
 mod planning;
 mod proposing;
 mod running;
+mod secure;
 mod sync_committee;
 mod voting;
 

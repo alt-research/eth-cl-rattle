@@ -48,7 +48,7 @@ fn pubkey(number: u8) -> String {
 }
 
 /// A keystore of a secret, with the password `a password`.
-fn keystore(folder: &str, number: u8) -> String {
+pub(super) fn keystore(folder: &str, number: u8) -> String {
     let mut bytes = [0; 32];
     bytes[31] = number;
     bytes[30] = 3;
@@ -266,7 +266,7 @@ fn signer(world: Shared, numbers: Vec<u8>) -> u16 {
 
 /// Runs the command in a program of its own. Gives whether it succeeded, what it wrote to the
 /// standard output (only the lines of JSON), and to the standard error.
-fn exit_command(arguments: &[String], typed: &str) -> (bool, String, String) {
+pub(super) fn exit_command(arguments: &[String], typed: &str) -> (bool, String, String) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "tests::exits::child_that_exits", "--nocapture"])
         .env("VALIDATOR_EXIT_ARGUMENTS", arguments.join("\n"))
@@ -586,6 +586,7 @@ fn the_key_manager_signs_exits() {
                 looks_out: false,
                 may_be_new: true,
                 threads: 1,
+                tls: Default::default(),
             });
             eprintln!("it has ended: {ended:?}");
         });
