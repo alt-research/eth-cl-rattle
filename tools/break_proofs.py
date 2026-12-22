@@ -523,6 +523,22 @@ FAULTS = [
         ("let after = clock.first_slot(epoch.saturating_add(2));", "let after = clock.first_slot(epoch + 2);")]),
     ("validator", "distributed.rs", "an underflow", [
         ("let late = now().saturating_sub(board.clock.start_of(slot));", "let late = now() - board.clock.start_of(slot);")]),
+    # builders that the validators name
+    ("builder", "direct.rs", "an index past the end", [("*bytes.get_mut(count)? = value;", "bytes[count] = value;")]),
+    ("builder", "direct.rs", "an overflow", [
+        ("value.saturating_add(execution_payment.min(max_execution_payment))", "value + execution_payment.min(max_execution_payment)")]),
+    ("beacon", "direct.rs", "an underflow", [
+        ("let wait_ms = deadline_ms.saturating_sub(milliseconds());", "let wait_ms = deadline_ms - milliseconds();")]),
+    ("beacon", "direct.rs", "an overflow", [
+        ("errand.deadline_ms.min(now.saturating_add(errand.wait_ms))", "errand.deadline_ms.min(now + errand.wait_ms)")]),
+    ("beacon", "direct.rs", "an overflow", [
+        ("let deadline = milliseconds().saturating_add(SUBMIT_MS);", "let deadline = milliseconds() + SUBMIT_MS;")]),
+    ("beacon", "desk.rs", "an overflow", [
+        ("start_of(node, slot).saturating_add(node.settings.spec.slot_duration_ms / 6)",
+         "start_of(node, slot) + node.settings.spec.slot_duration_ms / 6")]),
+    ("beacon", "desk.rs", "an overflow", [("let deadline = now.saturating_add(BID_MS);", "let deadline = now + BID_MS;")]),
+    ("beacon_api", "posts.rs", "a slice past the end", [
+        ("let bytes = request.body.get(start..start.checked_add(8)?)?;", "let bytes = &request.body[start..start + 8];")]),
 ]
 
 HARMLESS = [
@@ -546,6 +562,8 @@ HARMLESS = [
         ("count = count.saturating_add(1);", "count += 1;")]),
     ("beacon", "builders.rs", "it was checked to be later", [
         ("let wait = HEADER_MS.min(latest.saturating_sub(now));", "let wait = HEADER_MS.min(latest - now);")]),
+    ("builder", "direct.rs", "no more than 8 groups were let through", [
+        ("let start = 8usize.saturating_sub(back.len());", "let start = 8 - back.len();")]),
 ]
 
 
