@@ -4,22 +4,37 @@ use crate::api::Api;
 use crate::clock::milliseconds;
 use crate::network::Order;
 use beacon_api::{
-    AttestationRewards, BlockPlace, BlockRewards, Committee, Exploring, Leaf, Operation, Refusal,
-    StatePlace,
+    AttestationRewards, BlockPlace, BlockRewards, ChoiceNode, Committee, Exploring, ForkChoice,
+    Leaf, LightUpdate, Operation, PayloadState, Refusal, StatePlace, Validity,
 };
-use fork_choice::PayloadStatus;
+use fork_choice::{PayloadStatus, Verdict as PayloadVerdict};
 use gossip::{Gate, Topic, Verdict};
 use transition::math::divide;
+use transition::signing::fork_digest;
 use transition::{Outcome, Step, versioned_hash};
+use types::light::{LightClientBootstrap, LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::DataColumnSidecar;
 use types::{
-    Attestation, AttesterSlashing, Fork, ProposerSlashing, Root, SignedBeaconBlock,
+    Attestation, AttesterSlashing, Checkpoint, Fork, ProposerSlashing, Root, SignedBeaconBlock,
     SignedBlsToExecutionChange, SignedVoluntaryExit, Ssz, encode,
 };
 
 /// For what a state doesn't say, such as something far ahead.
 fn known<T>(outcome: Outcome<T>) -> Result<T, Refusal> {
     outcome.map_err(|invalid| Refusal::Bad(invalid.0.to_string()))
+}
+
+/// Light clients aren't served here.
+fn no_light() -> Refusal {
+    Refusal::Unknown("Light client data is not kept here".to_string())
+}
+
+fn state_of(status: PayloadStatus) -> PayloadState {
+    match status {
+        PayloadStatus::Pending => PayloadState::Pending,
+        PayloadStatus::Empty => PayloadState::Empty,
+        PayloadStatus::Full => PayloadState::Full,
+    }
 }
 
 fn no_state() -> Refusal {
@@ -299,5 +314,145 @@ impl Exploring for Api<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    fn light_bootstrap(&mut self, block: &Root) -> Result<(Fork, LightClientBootstrap), Refusal> {
+        let Some(light) = &self.node.light else {
+            return Err(no_light());
+        };
+        match light.bootstrap(block, &self.node.database) {
+            Ok(Some(bootstrap)) => Ok(bootstrap),
+            Ok(None) => Err(Refusal::Unknown("LC bootstrap unavailable".to_string())),
+            Err(reason) => Err(Refusal::Failed(reason)),
+        }
+    }
+
+    fn light_updates(&mut self, start: u64, count: u64) -> Result<Vec<LightUpdate>, Refusal> {
+        let Some(light) = &self.node.light else {
+            return Err(no_light());
+        };
+        let s = self.node.settings.spec;
+        let root = self.node.genesis.validators_root;
+        let mut found = Vec::new();
+        for (fork, update) in light.updates(start, count) {
+            let epoch = divide(update.attested_header.beacon.slot, s.slots_per_epoch);
+            found.push(LightUpdate {
+                fork,
+                digest: fork_digest(s, epoch, root),
+                update,
+            });
+        }
+        Ok(found)
+    }
+
+    fn light_finality_update(&mut self) -> Result<(Fork, LightClientFinalityUpdate), Refusal> {
+        let light = self.node.light.as_ref().ok_or_else(no_light)?;
+        let update = light.finality().cloned();
+        update.ok_or_else(|| Refusal::Unknown("No finality update available".to_string()))
+    }
+
+    fn light_optimistic_update(&mut self) -> Result<(Fork, LightClientOptimisticUpdate), Refusal> {
+        let light = self.node.light.as_ref().ok_or_else(no_light)?;
+        let update = light.optimistic().cloned();
+        update.ok_or_else(|| Refusal::Unknown("No optimistic update available".to_string()))
+    }
+
+    fn fork_choice(&mut self) -> Result<ForkChoice, Refusal> {
+        let store = &mut self.node.store;
+        let weights = store
+            .node_weights()
+            .map_err(|invalid| Refusal::Failed(invalid.0.to_string()))?;
+        let mut nodes = Vec::new();
+        for (place, entry) in store.entries.iter().enumerate() {
+            let validity = match store.payload_verdict(place) {
+                Some(PayloadVerdict::Invalid(_)) => Validity::Invalid,
+                _ if store.is_optimistic(place) => Validity::Optimistic,
+                _ => Validity::Valid,
+            };
+            let votes = store.payload_votes(place);
+            let (mut voted, mut present, mut available) = (0u64, 0u64, 0u64);
+            for (is_present, is_available) in votes.iter().flatten() {
+                voted = voted.saturating_add(1);
+                present = present.saturating_add(u64::from(*is_present));
+                available = available.saturating_add(u64::from(*is_available));
+            }
+            let parent = entry.parent.and_then(|place| store.entries.get(place));
+            let parent_state = parent.map(|parent| {
+                if parent.has_late_payload() {
+                    state_of(entry.parent_status)
+                } else {
+                    PayloadState::Full
+                }
+            });
+            let weight_of = |status: PayloadStatus| {
+                let weights = weights.get(place);
+                weights.and_then(|all| all.get(status.index())).copied()
+            };
+            let finalized = entry.state().finalized_checkpoint;
+            let node = ChoiceNode {
+                slot: entry.slot,
+                root: entry.root,
+                state: PayloadState::Full,
+                parent_root: entry.parent_root,
+                parent_state,
+                justified: Checkpoint {
+                    epoch: entry.justified.epoch,
+                    root: entry.justified.root,
+                },
+                finalized: Checkpoint {
+                    epoch: finalized.epoch,
+                    root: finalized.root,
+                },
+                weight: weight_of(PayloadStatus::Pending).unwrap_or(0),
+                validity,
+                execution_block_hash: entry.block_hash,
+                payload_votes: 0,
+                payload_present: 0,
+                payload_available: 0,
+            };
+            if !entry.has_late_payload() {
+                nodes.push(node);
+                continue;
+            }
+            let pending = ChoiceNode {
+                state: PayloadState::Pending,
+                execution_block_hash: entry.parent_hash,
+                payload_votes: voted,
+                payload_present: present,
+                payload_available: available,
+                ..node
+            };
+            nodes.push(pending);
+            let mut statuses = vec![PayloadStatus::Empty];
+            if store.has_payload(place) {
+                statuses.push(PayloadStatus::Full);
+            }
+            for status in statuses {
+                nodes.push(ChoiceNode {
+                    state: state_of(status),
+                    parent_root: entry.root,
+                    parent_state: Some(PayloadState::Pending),
+                    weight: weight_of(status).unwrap_or(0),
+                    execution_block_hash: if status == PayloadStatus::Full {
+                        entry.block_hash
+                    } else {
+                        entry.parent_hash
+                    },
+                    ..pending
+                });
+            }
+        }
+        let (justified, finalized) = (store.justified, store.finalized);
+        Ok(ForkChoice {
+            justified: Checkpoint {
+                epoch: justified.epoch,
+                root: justified.root,
+            },
+            finalized: Checkpoint {
+                epoch: finalized.epoch,
+                root: finalized.root,
+            },
+            nodes,
+        })
     }
 }

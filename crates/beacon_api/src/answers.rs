@@ -68,6 +68,7 @@ pub(crate) fn answer<N: Node + Validating + Exploring>(node: &mut N, request: &R
     };
     match parts.as_slice() {
         ["eth", "v1", "node", "version"] => version(node),
+        ["eth", "v2", "node", "version"] => version_v2(node),
         ["eth", "v1", "node", "syncing"] => syncing(node),
         ["eth", "v1", "node", "identity"] => identity(&node.identity()),
         ["eth", "v1", "node", "peers"] => peers(node, &target),
@@ -150,6 +151,7 @@ fn is_path(parts: &[&str]) -> bool {
             "health" | "version" | "syncing" | "identity" | "peers" | "peer_count",
         ] => true,
         ["eth", "v1", "node", "peers", _] => true,
+        ["eth", "v2", "node", "version"] => true,
         ["eth", "v1", "config", "spec"] => true,
         ["eth", "v1", "events"] => true,
         ["eth", "v1", "beacon", "genesis" | "headers"] => true,
@@ -252,6 +254,26 @@ fn version<N: Node>(node: &N) -> Response {
     data(|out| {
         let mut object = Object::open(out);
         object.text(out, "version", version);
+        object.close(out);
+    })
+}
+
+/// The name and version of this node, as the Engine API has them. Its code isn't taken by
+/// another client. Without the commit, that is zeros.
+fn version_v2<N: Node>(node: &N) -> Response {
+    let text = node.version();
+    let mut parts = text.split('/');
+    let name = parts.next().unwrap_or(text);
+    let number = parts.next().unwrap_or("");
+    data(|out| {
+        let mut object = Object::open(out);
+        object.name(out, "beacon_node");
+        let mut client = Object::open(out);
+        client.text(out, "code", "RC");
+        client.text(out, "name", name);
+        client.text(out, "version", number);
+        client.text(out, "commit", "0x00000000");
+        client.close(out);
         object.close(out);
     })
 }

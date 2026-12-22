@@ -11,5 +11,6 @@ workspace = true
 [dependencies]
 bls = { path = "../../crates/bls" }
 config = { path = "../../crates/config" }
+light = { path = "../../crates/light" }
 transition = { path = "../../crates/transition" }
 types = { path = "../../crates/types" }

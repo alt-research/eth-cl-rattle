@@ -24,6 +24,7 @@ use kzg::Setup;
 use peers::{Blame, Fault, Flaw, Pool, Ready, ReadyPayload};
 use reqresp::{Answer, StatusV2};
 use sidecars::{are_columns_proved, is_column_included, is_column_proved, is_column_whole};
+use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::{
     DataColumnSidecar, PayloadAttestationMessage, SignedAggregateAndProof,
     SignedContributionAndProof, SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
@@ -184,6 +185,7 @@ impl<'a> Chain<'a> {
             self.add_ready()?;
             self.ask(now);
             self.show();
+            self.publish_light(now);
             self.serve_validators();
             for (peer, blame) in self.pool.take_blames() {
                 let fault = match blame {
@@ -210,6 +212,11 @@ impl<'a> Chain<'a> {
         }
         for event in front.told.news(&self.node) {
             front.server.publish(&event);
+        }
+        if let Some(light) = &mut self.node.light {
+            for event in light.events() {
+                front.server.publish(&event);
+            }
         }
         let mut api = Api {
             node: &mut self.node,
@@ -265,6 +272,26 @@ impl<'a> Chain<'a> {
         let (slot, epoch) = (store.current_slot(), store.current_epoch());
         if let Some((votes, sync)) = self.desk.new_subnets(slot, epoch) {
             self.orders.put(Order::Subnets { votes, sync });
+        }
+    }
+
+    /// Sends new updates for light clients to other nodes, once this node follows the
+    /// chain.
+    fn publish_light(&mut self, now: u64) {
+        let Some(light) = &mut self.node.light else {
+            return;
+        };
+        if !self.follows {
+            return;
+        }
+        let slot = self.node.store.current_slot();
+        let gate = Gate::new(&mut self.node.store, &mut self.seen, now);
+        for message in light.messages(now, slot, |slot| gate.sync_message_due_ms(slot)) {
+            self.orders.put(Order::Publish {
+                topic: message.topic,
+                epoch: message.epoch,
+                data: message.data,
+            });
         }
     }
 
@@ -452,6 +479,32 @@ impl<'a> Chain<'a> {
                 Ok(())
             }
             Topic::Vote(subnet) => self.judge_vote(&s, subnet, &data),
+            Topic::LightFinality => {
+                let update: LightClientFinalityUpdate = read(&s, &data)?;
+                let Some(light) = &mut self.node.light else {
+                    return Err(Refusal::Ignore("light clients aren't served here"));
+                };
+                let local = light.finality().filter(|(own, _)| *own == fork);
+                let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
+                let mut sent = light.sent;
+                let verdict =
+                    gate.light_finality(&update, fork, local.map(|(_, own)| own), &mut sent);
+                light.sent = sent;
+                verdict
+            }
+            Topic::LightOptimistic => {
+                let update: LightClientOptimisticUpdate = read(&s, &data)?;
+                let Some(light) = &mut self.node.light else {
+                    return Err(Refusal::Ignore("light clients aren't served here"));
+                };
+                let local = light.optimistic().filter(|(own, _)| *own == fork);
+                let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
+                let mut sent = light.sent;
+                let local = local.map(|(_, own)| own);
+                let verdict = gate.light_optimistic(&update, fork, local, &mut sent);
+                light.sent = sent;
+                verdict
+            }
             Topic::SyncMessage(subnet) => {
                 let message: SyncCommitteeMessage = read(&s, &data)?;
                 self.gate().sync_message(&message, subnet)?;

@@ -960,7 +960,11 @@ impl Network {
             | Request::ColumnsByRange(_)
             | Request::ColumnsByRoot(_)
             | Request::PayloadsByRange(_)
-            | Request::PayloadsByRoot(_) => {
+            | Request::PayloadsByRoot(_)
+            | Request::LightBootstrap(_)
+            | Request::LightUpdates(_)
+            | Request::LightFinality
+            | Request::LightOptimistic => {
                 self.queue(place, stream, request, protocol, now);
                 return;
             }

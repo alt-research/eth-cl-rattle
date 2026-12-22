@@ -17,6 +17,7 @@ rattle_binary(
         "//crates/json",
         "//crates/keystore",
         "//crates/kzg",
+        "//crates/light",
         "//crates/link",
         "//crates/payload_hash",
         "//crates/peers",

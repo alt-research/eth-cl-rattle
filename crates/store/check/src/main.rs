@@ -317,6 +317,7 @@ fn run(chain: &str, folder: &str) -> Result<(), String> {
             pruned += database.prune(&Keep {
                 blocks_from: u64::MAX,
                 columns_from: u64::MAX,
+                periods_from: u64::MAX,
             })?;
         }
     }

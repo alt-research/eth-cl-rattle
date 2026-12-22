@@ -21,7 +21,7 @@ fn memory() -> u64 {
 }
 
 /// Reads something whose slot is at a place in it.
-fn read<T: Ssz>(spec: &Spec, path: &str, place: usize) -> Result<(Spec, T), String> {
+pub fn read<T: Ssz>(spec: &Spec, path: &str, place: usize) -> Result<(Spec, T), String> {
     let bytes = fs::read(path).map_err(|error| format!("{path}: {error}"))?;
     let slot = bytes
         .get(place..)

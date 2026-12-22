@@ -102,6 +102,7 @@ fn a_restart_finds_what_was_saved() {
     let keep = Keep {
         blocks_from: u64::MAX,
         columns_from: u64::MAX,
+        periods_from: u64::MAX,
     };
     for anchor in [8, 16] {
         let record = Record::state([anchor; 32], state(anchor as u64)).unwrap();

@@ -456,6 +456,20 @@ members! {
         execution_block_hash [from Gloas];
         execution_branch [from Capella];
     }
+    LightClientBootstrap {
+        header;
+        current_sync_committee;
+        current_sync_committee_branch;
+    }
+    LightClientUpdate {
+        attested_header;
+        next_sync_committee;
+        next_sync_committee_branch;
+        finalized_header;
+        finality_branch;
+        sync_aggregate;
+        signature_slot;
+    }
     LightClientFinalityUpdate {
         attested_header;
         finalized_header;

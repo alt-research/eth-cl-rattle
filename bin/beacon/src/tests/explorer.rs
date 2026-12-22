@@ -32,7 +32,7 @@ static SETUP: LazyLock<Setup> = LazyLock::new(|| {
 });
 
 /// All forks up to one have started.
-fn spec(fork: Fork) -> Spec {
+pub(super) fn spec(fork: Fork) -> Spec {
     let mut spec = Spec::minimal(fork);
     for other in FORKS {
         spec.epochs[other.index()] = if other <= fork { 0 } else { FAR_FUTURE };
@@ -42,7 +42,7 @@ fn spec(fork: Fork) -> Spec {
 }
 
 /// A state that a chain can begin with, some slots ago.
-fn genesis(s: &Spec, slots: u64) -> BeaconState {
+pub(super) fn genesis(s: &Spec, slots: u64) -> BeaconState {
     let mut state = BeaconState::zero(s);
     state.genesis_time = milliseconds() / 1000 - slots * s.slot_duration_ms / 1000 - 1;
     state.fork.current_version = s.version_of(s.fork);
@@ -95,6 +95,7 @@ fn with_genesis(name: &str, spec: &Spec, state: &BeaconState, look: impl FnOnce(
         start: "",
         engine: None,
         threads: 1,
+        light: true,
     };
     let genesis = Genesis {
         time: state.genesis_time,
@@ -108,7 +109,7 @@ fn with_genesis(name: &str, spec: &Spec, state: &BeaconState, look: impl FnOnce(
 }
 
 /// Everything else that the API needs.
-struct Rest {
+pub(super) struct Rest {
     seen: Seen,
     desk: Desk,
     votes: Vec<Attestation>,
@@ -118,7 +119,7 @@ struct Rest {
 }
 
 impl Rest {
-    fn new() -> Rest {
+    pub(super) fn new() -> Rest {
         Rest {
             seen: Seen::new(),
             desk: Desk::new(),
@@ -140,7 +141,7 @@ impl Rest {
         }
     }
 
-    fn api<'n, 'a>(&'n mut self, node: &'n mut Node<'a>) -> Api<'n, 'a> {
+    pub(super) fn api<'n, 'a>(&'n mut self, node: &'n mut Node<'a>) -> Api<'n, 'a> {
         Api {
             node,
             seen: &mut self.seen,
@@ -157,7 +158,7 @@ impl Rest {
     }
 
     /// The topics and the data that were published since the last call.
-    fn published(&self) -> Vec<(Topic, Vec<u8>)> {
+    pub(super) fn published(&self) -> Vec<(Topic, Vec<u8>)> {
         let mut found = Vec::new();
         for order in self.orders.take() {
             if let Order::Publish { topic, data, .. } = order {
@@ -170,7 +171,7 @@ impl Rest {
 
 /// Adds a block on the head, with the votes of the slot before it. In the first half of an
 /// epoch, one validator stays away. So do some of the sync committee.
-fn extend(node: &mut Node, slot: u64) -> Root {
+pub(super) fn extend(node: &mut Node, slot: u64) -> Root {
     let s = node.spec_at(slot);
     let head = node.store.find(&node.head).unwrap();
     let mut state = node.store.state(head).unwrap().clone();

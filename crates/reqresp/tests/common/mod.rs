@@ -2,6 +2,9 @@
 #![allow(dead_code)]
 
 use reqresp::{Answer, AnswerReader, Chunk, Malformed, Protocol, Request, RequestReader};
+use types::light::{
+    LightClientBootstrap, LightClientFinalityUpdate, LightClientOptimisticUpdate, LightClientUpdate,
+};
 use types::network::{BlobIdentifier, BlobSidecar, DataColumnSidecar, DataColumnsByRootIdentifier};
 use types::{Fork, Root, Seq, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz};
 
@@ -99,6 +102,9 @@ pub fn request(s: &Spec, protocol: Protocol, most: usize, noise: &mut Noise) -> 
                 })
                 .collect(),
         )),
+        Protocol::LightBootstrap => Request::LightBootstrap(noise.root()),
+        Protocol::LightUpdates => plain(16),
+        Protocol::LightFinality | Protocol::LightOptimistic => plain(0),
     }
 }
 
@@ -158,6 +164,33 @@ pub fn answer(s: &Spec, protocol: Protocol, fork: Fork, noise: &mut Noise) -> Op
             payload.message.payload.slot_number = slot;
             payload.message.payload.block_hash = noise.root();
             Answer::Payload(payload)
+        }
+        Protocol::LightBootstrap => {
+            let mut bootstrap = LightClientBootstrap::zero(&at);
+            bootstrap.header.beacon.slot = slot;
+            bootstrap.header.beacon.state_root = noise.root();
+            bootstrap.current_sync_committee.aggregate_pubkey = [noise.next() as u8; 48];
+            Answer::LightBootstrap(bootstrap)
+        }
+        Protocol::LightUpdates => {
+            let mut update = LightClientUpdate::zero(&at);
+            update.attested_header.beacon.slot = slot;
+            update.finalized_header.beacon.body_root = noise.root();
+            update.signature_slot = slot + 1;
+            Answer::LightUpdate(update)
+        }
+        Protocol::LightFinality => {
+            let mut update = LightClientFinalityUpdate::zero(&at);
+            update.attested_header.beacon.slot = slot;
+            update.finalized_header.beacon.parent_root = noise.root();
+            update.signature_slot = slot + 1;
+            Answer::LightFinality(update)
+        }
+        Protocol::LightOptimistic => {
+            let mut update = LightClientOptimisticUpdate::zero(&at);
+            update.attested_header.beacon.slot = slot;
+            update.signature_slot = slot + noise.next() % 3;
+            Answer::LightOptimistic(update)
         }
     })
 }

@@ -5,5 +5,6 @@ mod desk;
 mod execution;
 mod explorer;
 mod gloas;
+mod light;
 mod network;
 mod serve;

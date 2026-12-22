@@ -109,6 +109,16 @@ impl Database {
         self.content(self.index.column(block, column))
     }
 
+    /// What a light client gets to know of a block.
+    pub fn light(&self, block: &Root) -> Result<Option<Vec<u8>>, String> {
+        self.content(self.index.light(block))
+    }
+
+    /// The data of light clients for a period.
+    pub fn period(&self, period: u64) -> Result<Option<Vec<u8>>, String> {
+        self.content(self.index.period(period))
+    }
+
     /// What is on the disk.
     pub fn index(&self) -> &Index {
         &self.index

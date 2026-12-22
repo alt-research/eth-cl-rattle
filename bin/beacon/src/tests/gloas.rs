@@ -464,6 +464,7 @@ fn validators_go_into_gloas() {
         start: "",
         engine: Some((&url, &jwt)),
         threads: 1,
+        light: true,
     };
     let genesis = Genesis {
         time: state.genesis_time,

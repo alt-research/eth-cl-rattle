@@ -391,6 +391,7 @@ fn check(
 const NOTHING_MORE: Keep = Keep {
     blocks_from: u64::MAX,
     columns_from: u64::MAX,
+    periods_from: u64::MAX,
 };
 
 /// Crashes before, during and after each action, and gives how often that was, and what
@@ -429,6 +430,7 @@ fn a_crash_at_any_step_loses_nothing_that_was_done() {
         Keep {
             blocks_from: 0,
             columns_from: 20,
+            periods_from: 0,
         },
     ] {
         let (crashes, wrong) = crash_everywhere(&deeds(48, &keep), |_| true);
@@ -682,6 +684,7 @@ fn pruning_keeps_what_is_asked_for() {
     let (index, newest) = blocks_of(&Keep {
         blocks_from: 0,
         columns_from: 20,
+        periods_from: 0,
     });
     let final_slot = index.block(&newest.finalized.root).unwrap().slot;
     for slot in 1..=56 {
@@ -741,6 +744,8 @@ fn only_the_names_that_it_writes_are_names() {
             Name::of_column(number, root, number),
             Name::numbered(Kind::Pointers, number),
             Name::numbered(Kind::Keys, number),
+            Name::of_block(Kind::Light, number, root),
+            Name::numbered(Kind::Period, number),
         ] {
             let path = name.path();
             let (folder, file) = path.split_once('/').unwrap();
@@ -818,4 +823,70 @@ fn an_era_file_comes_back() {
         era::file_name("mainnet", 1, &[0x40; 32]),
         "mainnet-00001-40404040.era"
     );
+}
+
+#[test]
+fn data_of_light_clients_goes_when_it_is_old() {
+    let mut index = Index::new();
+    for slot in [10, 20, 30] {
+        index.add_record(&Record::light(slot, root_of(slot), vec![1; 9]));
+    }
+    for period in [1, 2, 3] {
+        index.add_record(&Record::period(period, vec![2; 9]));
+    }
+    // A newer record of a period has the same name.
+    index.add_record(&Record::period(2, vec![3; 9]));
+    assert_eq!(index.periods(), [1, 2, 3]);
+    assert_eq!(index.light(&root_of(20)).map(|name| name.slot), Some(20));
+    assert_eq!(index.period(4), None);
+    // Without pointers nothing goes, as for all else.
+    assert!(
+        index
+            .prunable(&Keep {
+                blocks_from: 25,
+                columns_from: 0,
+                periods_from: 3,
+            })
+            .is_empty()
+    );
+    let pointers = Pointers {
+        network: [0; 32],
+        anchor: Place {
+            slot: 0,
+            root: [0; 32],
+        },
+        head: Place {
+            slot: 0,
+            root: [0; 32],
+        },
+        justified: Checkpoint {
+            epoch: 0,
+            root: [0; 32],
+        },
+        finalized: Checkpoint {
+            epoch: 0,
+            root: [0; 32],
+        },
+    };
+    index.add_record(&Record::state([0; 32], state_ssz(&[0; 32], 0)).unwrap());
+    index.add_record(&index.point(pointers).unwrap());
+    let mut gone = index.prunable(&Keep {
+        blocks_from: 25,
+        columns_from: 0,
+        periods_from: 3,
+    });
+    gone.retain(|name| matches!(name.kind, Kind::Light | Kind::Period));
+    assert_eq!(
+        gone,
+        [
+            Name::of_block(Kind::Light, 10, root_of(10)),
+            Name::of_block(Kind::Light, 20, root_of(20)),
+            Name::numbered(Kind::Period, 1),
+            Name::numbered(Kind::Period, 2),
+        ]
+    );
+    index.remove_all(&gone);
+    assert_eq!(index.periods(), [3]);
+    assert_eq!(index.light(&root_of(20)), None);
+    assert!(index.light(&root_of(30)).is_some());
 }

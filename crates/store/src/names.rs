@@ -18,25 +18,33 @@ pub enum Kind {
     Pointers,
     /// Public keys that were decompressed.
     Keys,
+    /// What a light client gets to know of a final block that begins an epoch.
+    Light,
+    /// What light clients get for a period of the sync committee, by its number.
+    Period,
 }
 
 /// One folder for each kind.
-pub const FOLDERS: [&str; 6] = [
+pub const FOLDERS: [&str; 8] = [
     "states",
     "blocks",
     "envelopes",
     "columns",
     "pointers",
     "keys",
+    "light",
+    "periods",
 ];
 
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 8] = [
     Kind::State,
     Kind::Block,
     Kind::Envelope,
     Kind::Column,
     Kind::Pointers,
     Kind::Keys,
+    Kind::Light,
+    Kind::Period,
 ];
 
 /// What the name of a file ends in until all of it is on the disk.
@@ -51,6 +59,8 @@ impl Kind {
             Kind::Column => "columns",
             Kind::Pointers => "pointers",
             Kind::Keys => "keys",
+            Kind::Light => "light",
+            Kind::Period => "periods",
         }
     }
 
@@ -62,6 +72,8 @@ impl Kind {
             Kind::Column => "column",
             Kind::Pointers => "pointers",
             Kind::Keys => "keys",
+            Kind::Light => "light",
+            Kind::Period => "period",
         }
     }
 
@@ -74,6 +86,8 @@ impl Kind {
             Kind::Column => 4,
             Kind::Pointers => 5,
             Kind::Keys => 6,
+            Kind::Light => 7,
+            Kind::Period => 8,
         }
     }
 }
@@ -86,7 +100,7 @@ pub struct Name {
     pub slot: u64,
     pub root: Root,
     /// Which column it is, or which of the pointers or keys. Later ones have higher
-    /// numbers. For all others it is zero.
+    /// numbers. For a period it is the period's. For all others it is zero.
     pub number: u64,
 }
 
@@ -124,7 +138,7 @@ impl Name {
     fn file(&self) -> String {
         let ending = self.kind.ending();
         match self.kind {
-            Kind::State | Kind::Block | Kind::Envelope => {
+            Kind::State | Kind::Block | Kind::Envelope | Kind::Light => {
                 format!("{:012}-{}.{ending}", self.slot, to_hex(&self.root))
             }
             Kind::Column => format!(
@@ -133,7 +147,9 @@ impl Name {
                 to_hex(&self.root),
                 self.number
             ),
-            Kind::Pointers | Kind::Keys => format!("{:020}.{ending}", self.number),
+            Kind::Pointers | Kind::Keys | Kind::Period => {
+                format!("{:020}.{ending}", self.number)
+            }
         }
     }
 
@@ -161,14 +177,14 @@ impl Name {
         let mut parts = stem.split('-');
         let first = number(parts.next()?)?;
         let name = match kind {
-            Kind::State | Kind::Block | Kind::Envelope => {
+            Kind::State | Kind::Block | Kind::Envelope | Kind::Light => {
                 Name::of_block(kind, first, from_hex(parts.next()?)?)
             }
             Kind::Column => {
                 let root = from_hex(parts.next()?)?;
                 Name::of_column(first, root, number(parts.next()?)?)
             }
-            Kind::Pointers | Kind::Keys => Name::numbered(kind, first),
+            Kind::Pointers | Kind::Keys | Kind::Period => Name::numbered(kind, first),
         };
         if name.file() == file {
             Some(name)

@@ -35,7 +35,7 @@ pub struct Entry {
     pub parent: Option<usize>,
     pub parent_root: Root,
     /// Which node of the parent it builds on.
-    pub(crate) parent_status: PayloadStatus,
+    pub parent_status: PayloadStatus,
     pub slot: u64,
     pub proposer_index: u64,
     /// The hash of the block's payload, whether it came or not.

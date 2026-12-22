@@ -28,6 +28,10 @@ pub fn quota(protocol: Protocol) -> (u64, u64) {
         Protocol::BlobsByRange | Protocol::BlobsByRoot => (896, 10 * SECOND),
         Protocol::ColumnsByRange | Protocol::ColumnsByRoot => (16_384, 10 * SECOND),
         Protocol::PayloadsByRange | Protocol::PayloadsByRoot => (128, 10 * SECOND),
+        // As in Lodestar. A light client asks for one of these at a time.
+        Protocol::LightBootstrap => (5, 15 * SECOND),
+        Protocol::LightUpdates => (128, 10 * SECOND),
+        Protocol::LightFinality | Protocol::LightOptimistic => (2, 12 * SECOND),
     }
 }
 
@@ -40,8 +44,8 @@ pub struct Limiter {
     /// How many times the quotas there is room for.
     share: u64,
     /// When each bucket will be full, in the order of `PROTOCOLS`.
-    full_at: [u64; 15],
-    open: [u64; 15],
+    full_at: [u64; 19],
+    open: [u64; 19],
 }
 
 impl Limiter {
@@ -54,8 +58,8 @@ impl Limiter {
     pub fn shared(share: u64) -> Limiter {
         Limiter {
             share: share.max(1),
-            full_at: [0; 15],
-            open: [0; 15],
+            full_at: [0; 19],
+            open: [0; 19],
         }
     }
 
