@@ -360,6 +360,18 @@ cmp replay.ssz saved/states/before.ssz
 By default, geth fetches only some of the blobs as a whole. A node that has to publish them
 needs all, so its geth gets `--blobpool.fetchprobability=100`.
 
+### Late blocks
+
+`check_late_blocks.py` pauses the validator clients of others through Docker, so that their
+blocks come late, and says whether the next proposer replaces them. It needs the network above,
+with `gloas_fork_epoch: 14` to see both kinds of slots. A block can only be replaced while the
+chain becomes final, so begin at epoch 4:
+
+```sh
+tools/check_late_blocks.py $(kurtosis port print serving cl-2-teku-nethermind http) 4 26 32 \
+    lighthouse teku lodestar nimbus prysm ours+ours ours+lighthouse ours+teku
+```
+
 ### What the node can't do
 
 `--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`

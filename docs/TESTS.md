@@ -639,6 +639,31 @@ answered, for less than an hour. Hoodi has 1.7 million validators.
 The machine was shared. Not tried: the mainnet preset with validators on this
 node, and more than 32 validators for each node.
 
+### Late blocks
+
+On December 22, 2026, blocks were made to come late in the same kind of network, with Fulu from
+the start and Gloas from epoch 14 on. In 49 slots, the validator client of another client's
+proposer was paused until the votes were due. Teku's and Nimbus's blocks came in time anyway, so
+32 blocks were late. The slot after each was due to:
+
+| Next proposer | Before Gloas | From Gloas on |
+|---|---|---|
+| Our node, with our validator client or those of Lighthouse and Teku | 3 of 3 replaced | 4 of 4 |
+| Lighthouse | 2 of 2 | 3 of 3 |
+| Teku | 1 of 1 | 4 of 4 |
+| Lodestar | 3 of 3 | 3 of 4 |
+| Prysm | 3 of 3 | 2 of 2 |
+| Nimbus | 0 of 1 | 0 of 2 |
+
+- **The 17 blocks that came in time** were all kept.
+- **Execution clients:** ours were geth and Reth. Each built on the older payload.
+- **The chain** went on becoming final, and all of our 24 blocks and payloads in epochs 15 to 22
+  are in it.
+
+[NETWORKS.md](NETWORKS.md#late-blocks) says how to repeat this. The rule itself is also in the
+official tests, as `get_proposer_head`. When to keep a late block from the execution client is not,
+so that has only tests of our own.
+
 ## The parts of a node
 
 `beacon` uses the database, the requests, the Beacon API, as [above](#as-a-node-of-a-network),

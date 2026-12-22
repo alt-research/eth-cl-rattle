@@ -211,7 +211,7 @@ before:
 - [ ] **Networking.** Left to do: looking for nodes in a certain subnet, QUIC, and long
   runs on public networks.
 - [ ] **Serving validators.** Left to do: keeping more columns for more validators, as the specs
-  want, building on the parent of a block that came late, and builders.
+  want, and builders.
 - [ ] **Validator client.** Left to do: builders, remote signers and HTTPS.
 - [ ] **Mainnet.** Run all of it on mainnet's own blocks.
 
