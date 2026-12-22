@@ -1,4 +1,4 @@
-use crate::{Address, Response, get, post, post_to};
+use crate::{Address, Response, Tls, get, host_name, post, post_to};
 
 /// Reads an answer in pieces of one size.
 fn read(answer: &[u8], size: usize) -> Result<Response, &'static str> {
@@ -17,7 +17,8 @@ fn requests() {
     assert_eq!(Address::parse("http://el/x", 8551).unwrap().host, "el:8551");
     let host = Address::parse("http://[::1]", 5052).unwrap().host;
     assert_eq!(host, "[::1]:5052");
-    assert!(Address::parse("https://el", 1).is_none());
+    assert!(Address::parse("ftp://el", 1).is_none());
+    assert_eq!(address.tls, None);
     assert!(Address::parse("http://user@el", 1).is_none());
 
     let request = String::from_utf8(post(&address, "T", "{}")).unwrap();
@@ -122,4 +123,42 @@ fn bad_answers() {
             assert!(read(bad, size).is_err(), "{text}");
         }
     }
+}
+
+#[test]
+fn secure_addresses() {
+    let address = Address::parse("https://node.example/x", 5052).unwrap();
+    assert_eq!(address.host, "node.example:443");
+    assert_eq!(address.path, "/x");
+    assert_eq!(address.tls, Some(Tls::of("node.example:443")));
+    assert_eq!(address.tls.as_ref().unwrap().name, "node.example");
+    let address = Address::parse("https://10.0.0.1:9000", 5052).unwrap();
+    assert_eq!(address.host, "10.0.0.1:9000");
+    assert_eq!(address.tls.as_ref().unwrap().name, "10.0.0.1");
+    let address = Address::parse("https://[::1]:9000", 5052).unwrap();
+    assert_eq!(address.tls.as_ref().unwrap().name, "::1");
+    let address = Address::parse("https://[::1]", 5052).unwrap();
+    assert_eq!(address.host, "[::1]:443");
+    assert_eq!(address.tls.as_ref().unwrap().name, "::1");
+    assert!(Address::parse("https://user@el", 1).is_none());
+
+    let address = Address::parse("https://el", 1)
+        .unwrap()
+        .with_roots(Some("ca.pem"))
+        .with_identity(Some(("me.pem", "me.key")));
+    let tls = address.tls.unwrap();
+    assert_eq!(tls.roots.as_deref(), Some("ca.pem"));
+    assert_eq!(
+        tls.identity,
+        Some(("me.pem".to_string(), "me.key".to_string()))
+    );
+    // Nothing changes for http://
+    let plain = Address::parse("http://el", 1)
+        .unwrap()
+        .with_roots(Some("ca.pem"));
+    assert_eq!(plain.tls, None);
+
+    assert_eq!(host_name("el:1"), "el");
+    assert_eq!(host_name("el"), "el");
+    assert_eq!(host_name("[::1]:2"), "::1");
 }

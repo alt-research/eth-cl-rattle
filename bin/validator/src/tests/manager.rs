@@ -192,6 +192,7 @@ fn start(node: u16, base: &str, port: u16, token_path: Option<String>) {
             looks_out: false,
             may_be_new: true,
             threads: 1,
+            tls: Default::default(),
         });
         eprintln!("it has ended: {ended:?}");
     });

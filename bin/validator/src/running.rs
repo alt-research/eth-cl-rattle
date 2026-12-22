@@ -7,6 +7,7 @@ use crate::keeper::{Keeper, Start};
 use crate::keymanager::{self, PER_KEY, listen, read_remote_keys, remote, signer_address, token};
 use crate::keys::{Keys, Place};
 use crate::locks::Mutex;
+use crate::secure::{self, Files};
 use crate::threads::both;
 use crate::{listening, payload_committee, planning, proposing, sync_committee, voting};
 use http::{Address, get};
@@ -67,14 +68,20 @@ pub struct Settings<'a> {
     /// The folder may be new.
     pub may_be_new: bool,
     pub threads: usize,
+    /// The files of TLS for https://
+    pub tls: secure::Options,
 }
 
-fn addresses(nodes: &str) -> Result<Vec<Address>, String> {
+fn addresses(nodes: &str, tls: &Files) -> Result<Vec<Address>, String> {
     let mut addresses = Vec::new();
     for url in nodes.split(',') {
         let Some(address) = Address::parse(url.trim(), PORT) else {
-            return Err(format!("{url} isn't an address like http://HOST:PORT"));
+            return Err(format!(
+                "{url} isn't an address like http://HOST:PORT or https://HOST"
+            ));
         };
+        let address = tls.apply(address);
+        secure::check(&address).map_err(|error| format!("{url}: {error}"))?;
         addresses.push(address);
     }
     Ok(addresses)
@@ -139,14 +146,15 @@ fn manage(board: &Board, manager: Option<(TcpListener, String)>, settings: &Sett
         token,
         folder: settings.folder.to_string(),
         signer: settings.signer.url.map(str::to_string),
+        signer_tls: settings.tls.signer.clone(),
         threads: settings.threads,
     };
     manager.run();
 }
 
 /// Asks a signer which keys it has.
-fn signer_keys(url: &str) -> Result<Vec<Pubkey>, String> {
-    let address = signer_address(url)?;
+fn signer_keys(url: &str, tls: &Files) -> Result<Vec<Pubkey>, String> {
+    let address = signer_address(url, tls)?;
     let mut connection = Connection::new(address.clone());
     let end = now().saturating_add(WAIT_MS);
     let asked = get(&address, PUBLIC_KEYS, "application/json");
@@ -163,19 +171,21 @@ fn signer_keys(url: &str) -> Result<Vec<Pubkey>, String> {
 /// Adds the keys of the signer that was given, and those that the key manager added before.
 fn add_remote_keys(keys: &Keys, settings: &Settings) -> Result<(), String> {
     let mut count: usize = 0;
+    let tls = &settings.tls.signer;
     if let Some(url) = settings.signer.url {
+        secure::check(&signer_address(url, tls)?).map_err(|error| format!("{url}: {error}"))?;
         let pubkeys = match &settings.signer.keys {
             Some(pubkeys) => pubkeys.clone(),
-            None => signer_keys(url).map_err(|error| format!("the signer: {error}"))?,
+            None => signer_keys(url, tls).map_err(|error| format!("the signer: {error}"))?,
         };
         for pubkey in pubkeys {
-            let remote = remote(&pubkey, url, true)?;
+            let remote = remote(&pubkey, url, true, tls)?;
             if keys.add(pubkey, Place::Remote(remote)) {
                 count = count.saturating_add(1);
             }
         }
     }
-    for (pubkey, remote) in read_remote_keys(settings.folder)? {
+    for (pubkey, remote) in read_remote_keys(settings.folder, tls)? {
         if keys.add(pubkey, Place::Remote(remote)) {
             count = count.saturating_add(1);
         }
@@ -188,7 +198,7 @@ fn add_remote_keys(keys: &Keys, settings: &Settings) -> Result<(), String> {
 
 /// Signs what our validators have to, until something makes that impossible. Gives the reason.
 pub fn run(settings: &Settings) -> Result<String, String> {
-    let nodes = addresses(settings.nodes)?;
+    let nodes = addresses(settings.nodes, &settings.tls.nodes)?;
     let signer = &settings.signer;
     let keys = Keys::open(
         settings.keystores,

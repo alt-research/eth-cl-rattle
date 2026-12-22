@@ -19,3 +19,5 @@ slashing_protection = { path = "../../crates/slashing_protection" }
 table = { path = "../../crates/table" }
 types = { path = "../../crates/types" }
 validator_core = { path = "../../crates/validator_core" }
+tls = { workspace = true }
+tls_x509 = { workspace = true }

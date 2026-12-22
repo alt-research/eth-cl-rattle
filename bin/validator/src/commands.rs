@@ -3,6 +3,7 @@
 use crate::board::Builders;
 use crate::keeper::{Keeper, Start};
 use crate::running::{self, Settings};
+use crate::secure;
 use json::hex;
 use std::env;
 use std::fs;
@@ -12,7 +13,9 @@ use std::thread::available_parallelism;
 use types::{Root, Spec};
 use validator_core::per_key::Defaults;
 
-const USAGE: &str = "usage: validator run --beacon-nodes URL[,URL...] --data-dir FOLDER
+const USAGE: &str =
+    "usage: validator run --beacon-nodes URL[,URL...] [--beacon-nodes-tls-certs FILE[,FILE...]]
+                     --data-dir FOLDER
                      --validators-dir FOLDER --secrets-dir FOLDER
                      --suggested-fee-recipient ADDRESS [--graffiti TEXT] [--gas-limit N]
                      [--init-slashing-protection] [--enable-doppelganger-protection]
@@ -20,6 +23,9 @@ const USAGE: &str = "usage: validator run --beacon-nodes URL[,URL...] --data-dir
                      [--validators-external-signer-url URL]
                      [--validators-external-signer-public-keys KEY[,KEY...]|external-signer]
                      [--validators-external-signer-timeout MS]
+                     [--validators-external-signer-tls-certs FILE]
+                     [--validators-external-signer-tls-cert-file FILE
+                      --validators-external-signer-tls-key-file FILE]
                      [--http] [--http-address IP] [--http-port PORT] [--http-token-path FILE]
                      [--builder-proposals [--builder-boost-factor N]]
        validator import --data-dir FOLDER FILE
@@ -58,6 +64,14 @@ has --validators-external-signer-timeout milliseconds for each signature (5000).
 (5062). Each request needs the token in --http-token-path, which is made if it isn't
 there (FOLDER/api-token.txt in --data-dir).
 
+An address can be https://, with TLS 1.3. The server's certificate is always checked:
+against the roots in --beacon-nodes-tls-certs for the nodes and in
+--validators-external-signer-tls-certs for signers, which replace the system's, or
+else against the system's roots (SSL_CERT_FILE, or the usual file of the system).
+A signer that asks for a certificate gets the one of
+--validators-external-signer-tls-cert-file, with its key in
+--validators-external-signer-tls-key-file, both in PEM; the key is P-256 or Ed25519.
+
 Without --config, the node says what the network's settings are. `import` and `export`
 read and write the file of EIP-3076.";
 
@@ -76,6 +90,10 @@ struct Options {
     gas_limit: u64,
     signer: Option<String>,
     signer_keys: Option<String>,
+    nodes_tls: Option<String>,
+    signer_tls: Option<String>,
+    signer_cert: Option<String>,
+    signer_key: Option<String>,
     timeout_ms: u64,
     http: bool,
     http_address: Option<String>,
@@ -144,6 +162,10 @@ fn options() -> Result<Options, String> {
         gas_limit: GAS_LIMIT,
         signer: None,
         signer_keys: None,
+        nodes_tls: None,
+        signer_tls: None,
+        signer_cert: None,
+        signer_key: None,
         timeout_ms: 5000,
         http: false,
         http_address: None,
@@ -174,6 +196,10 @@ fn options() -> Result<Options, String> {
             "--config" => &mut options.config,
             "--validators-external-signer-url" => &mut options.signer,
             "--validators-external-signer-public-keys" => &mut options.signer_keys,
+            "--beacon-nodes-tls-certs" => &mut options.nodes_tls,
+            "--validators-external-signer-tls-certs" => &mut options.signer_tls,
+            "--validators-external-signer-tls-cert-file" => &mut options.signer_cert,
+            "--validators-external-signer-tls-key-file" => &mut options.signer_key,
             "--http-address" => &mut options.http_address,
             "--http-token-path" => &mut options.token_path,
             "--http" => {
@@ -278,6 +304,29 @@ fn builders(options: &Options) -> Result<Option<Builders>, String> {
     Ok(Some(Builders { boost_factor }))
 }
 
+/// The files of TLS. A certificate goes with its key.
+fn tls_options(options: &Options) -> Result<secure::Options, String> {
+    let identity = match (&options.signer_cert, &options.signer_key) {
+        (Some(cert), Some(key)) => Some((cert.clone(), key.clone())),
+        (None, None) => None,
+        _ => {
+            return Err("--validators-external-signer-tls-cert-file and \
+                        --validators-external-signer-tls-key-file go together"
+                .to_string());
+        }
+    };
+    Ok(secure::Options {
+        nodes: secure::Files {
+            roots: options.nodes_tls.clone(),
+            identity: None,
+        },
+        signer: secure::Files {
+            roots: options.signer_tls.clone(),
+            identity,
+        },
+    })
+}
+
 fn read(path: &str) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|error| format!("{path}: {error}"))
 }
@@ -313,6 +362,7 @@ fn run(options: &Options) -> Result<(), String> {
                     --validators-external-signer-url"
             .to_string());
     }
+    let tls = tls_options(options)?;
     let manager = if options.http {
         Some(running::Manager {
             address: options.http_address.as_deref().unwrap_or("127.0.0.1"),
@@ -343,6 +393,7 @@ fn run(options: &Options) -> Result<(), String> {
         builders: builders(options)?,
         may_be_new: options.may_be_new,
         threads: options.threads,
+        tls,
     })?;
     Err(reason)
 }
