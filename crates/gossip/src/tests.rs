@@ -1,9 +1,12 @@
-// The names of topics, and the checks of light clients' updates.
+// The names of topics, the checks of light clients' updates, and exits that come again.
 
 use crate::{Gate, LightSent, Refusal, Seen, Topic, has_most_signers};
 use fork_choice::Store;
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
-use types::{BeaconBlock, BeaconState, FAR_FUTURE, Fork, Spec, Ssz};
+use types::{
+    BeaconBlock, BeaconState, FAR_FUTURE, Fork, SignedVoluntaryExit, Spec, Ssz, Validator,
+    VoluntaryExit,
+};
 
 #[test]
 fn names_are_read_back() {
@@ -180,4 +183,62 @@ fn updates_are_of_the_fork_of_their_header() {
         Ok(())
     );
     assert_eq!(sent.optimistic, Some(8));
+}
+
+/// A chain whose validator 0 leaves in epoch `exit_epoch`.
+fn store_with_exit(exit_epoch: u64) -> Store {
+    let mut s = Spec::minimal(Fork::Altair);
+    s.epochs = [FAR_FUTURE; 9];
+    s.epochs[Fork::Phase0 as usize] = 0;
+    s.epochs[Fork::Altair as usize] = 0;
+    let altair = s.at(Fork::Altair);
+    let mut state = BeaconState::zero(&altair);
+    state.validators.push(Validator {
+        pubkey: [0; 48],
+        withdrawal_credentials: [0; 32],
+        effective_balance: 32_000_000_000,
+        slashed: false,
+        activation_eligibility_epoch: 0,
+        activation_epoch: 0,
+        exit_epoch,
+        withdrawable_epoch: FAR_FUTURE,
+    });
+    state.balances.push(32_000_000_000);
+    let mut block = BeaconBlock::zero(&altair);
+    block.state_root = state.root(&altair);
+    Store::new(&s, state, &block).unwrap()
+}
+
+#[test]
+fn an_exit_that_comes_again() {
+    let exit = SignedVoluntaryExit {
+        message: VoluntaryExit {
+            epoch: 0,
+            validator_index: 0,
+        },
+        signature: [0; 96],
+    };
+    // Before a block has it, the exit that was seen is just known.
+    let mut store = store_with_exit(FAR_FUTURE);
+    let mut seen = Seen::default();
+    seen.exits.insert(0, ());
+    let mut gate = Gate::new(&mut store, &mut seen, 0);
+    assert_eq!(
+        gate.voluntary_exit(&exit),
+        Err(Refusal::Known("a validator's exit is known already"))
+    );
+    // Afterwards, the validator is leaving.
+    let mut store = store_with_exit(5);
+    let mut gate = Gate::new(&mut store, &mut seen, 0);
+    assert_eq!(
+        gate.voluntary_exit(&exit),
+        Err(Refusal::Ignore("a validator is leaving already"))
+    );
+    // One that wasn't seen is refused for the same reason.
+    let mut seen = Seen::default();
+    let mut gate = Gate::new(&mut store, &mut seen, 0);
+    assert_eq!(
+        gate.voluntary_exit(&exit),
+        Err(Refusal::Ignore("a validator is leaving already"))
+    );
 }

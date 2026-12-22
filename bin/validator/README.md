@@ -89,6 +89,59 @@ proofs and contributions, payloads (`EXECUTION_PAYLOAD_ENVELOPE`) and payload vo
 A signature that came too late is lost, but its message stays in the journal. That is safe: the
 message can only be signed again as it was.
 
+## Leaving the network
+
+`validator exit` makes validators leave for good. They stop earning, their stake goes to their
+withdrawal address some days later, and nothing undoes it, not even the same keys.
+
+```sh
+validator exit --beacon-node http://127.0.0.1:5052 \
+    --keystore keys/0xab12.../voting-keystore.json --password-file secrets/0xab12...
+```
+
+| Option | What it does |
+|---|---|
+| `--beacon-node` | The node that is asked and sent the exits: `http://localhost:5052` unless given |
+| `--keystore`, `--password-file` | A keystore, and its password. Each can be given more than once: one password for all keystores, or one for each. |
+| `--validators-external-signer-url`, `--validators-external-signer-public-keys` | Keys in a remote signer such as Web3Signer, comma-separated |
+| `--epoch` | The first epoch in which the exit is valid: the current one unless given |
+| `--presign` | Only signs, and writes the exits to the standard output, one in JSON on each line, for `POST /eth/v1/beacon/pool/voluntary_exits` |
+| `--no-confirmation` | Sends without asking for `Exit my validator` to be typed |
+| `--no-wait` | Doesn't wait until the chain has the exits |
+| `--config`, `--genesis-validators-root` | The network's `config.yaml` and its root. If the node's are others, nothing is signed. |
+
+Before it signs anything, it asks the node for the network, the time and each validator, and
+refuses all exits unless each one can be valid:
+
+- **The node** has to be synced, have checked its head's payload, and have its execution client.
+  Its head may be at most an epoch behind the clock.
+- **The network** has to be the one of `--config` and `--genesis-validators-root`, if they are
+  given: the root, each fork's version and epoch, and `SHARD_COMMITTEE_PERIOD`.
+- **Each validator** has to be known, active, not slashed and not leaving yet, and active for
+  `SHARD_COMMITTEE_PERIOD` epochs. From Electra on, no partial withdrawal of it may wait. An exit
+  for a later epoch is only signed with `--presign`.
+
+Each refusal says why, and when the exit could be valid if it can. Then the program says what an
+exit means, lists the validators, and sends only once `Exit my validator` is typed, as with
+Lighthouse and ethlambda. Afterwards it waits up to three epochs until the node's state has the
+exits, and says for each validator in which epoch it leaves and from which it can withdraw, and
+about how long that is from now. A validator has to keep running until it has left.
+
+- **The version** that an exit is signed for is the one of the fork at the later of its epoch and
+  now, since a block of now or later takes it. From Deneb on, that is always Capella's (EIP-7044),
+  so an exit signed once stays valid. Before Deneb, an epoch before the fork's start gets the
+  version before it, as `get_domain` gives.
+- **Remote keys** are signed with `VOLUNTARY_EXIT`. The fork that the signer is sent has the
+  signing version as both of its versions, so a signer that computes its own root gets the same
+  one. Every signature is checked against the key before it is sent.
+- Exits aren't slashable, so they don't go through slashing protection, and no journal is needed.
+
+The key manager signs exits too, with `POST /eth/v1/validator/{pubkey}/voluntary_exit`, for local
+and remote keys, and with `?epoch=N` for another epoch than the current one. It asks the node only
+for the validator's index, checks nothing else, since the exit may be meant for later, and answers
+with the signed exit. It never sends it. A key that it doesn't have gets 404, and so does one that
+the chain doesn't know.
+
 ## The key manager
 
 With `--http`, the program serves the [key manager API](https://github.com/ethereum/keymanager-APIs)
@@ -100,6 +153,7 @@ while it runs: only on 127.0.0.1 unless told otherwise, and only to requests wit
 | `GET`, `POST`, `DELETE /eth/v1/keystores` | Lists the local keys, imports keystores with their slashing protection (EIP-3076), and deletes keys, giving theirs |
 | `GET`, `POST`, `DELETE /eth/v1/remotekeys` | The same for keys in remote signers |
 | `GET`, `POST`, `DELETE /eth/v1/validator/{pubkey}/feerecipient`, `gas_limit`, `graffiti` | What each key uses instead of the options |
+| `POST /eth/v1/validator/{pubkey}/voluntary_exit` | Signs an exit and gives it, without sending it. See [Leaving the network](#leaving-the-network). |
 
 - **Importing:** all keystores are opened first. Then the slashing protection goes into the
   journal and onto the disk, then each password, and then each keystore as
@@ -294,7 +348,7 @@ None of them checks the signature that a signer gives back. This program does.
   signs no block with a builder's payload.
 - **HTTPS** to the nodes, to signers and for the key manager. Use it on one machine or in a network that
   you trust, or put a TLS proxy such as stunnel in front.
-- **The key manager** has no route for voluntary exits. Its token can't be changed while it runs.
+- **The key manager's** token can't be changed while it runs.
 - **Builders.** One boost factor and gas limit for all validators. A blinded block is
   signed like any other block: once it is, no other block of the slot can be, and the slot is lost
   if the builder doesn't publish it. [NETWORKS.md](../../docs/NETWORKS.md#with-a-builder) has the

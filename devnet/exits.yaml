@@ -3,6 +3,10 @@
 # three, with keystores and with Web3Signer, in Fulu, Gloas and Heze. A validator may leave after
 # one epoch, and withdraw eight epochs after it has left. The rules are those of hegota-devnet-1
 # (consensus specs v1.7.0). The package doesn't know eth-rattle: see docs/NETWORKS.md.
+#
+# Web3Signer 26.9.0 doesn't start with this network's config.yaml, since it wants constants of
+# an older draft of Heze, so it isn't one of the package's services here. It runs beside them for
+# exits only, as NETWORKS.md shows.
 
 participants:
   - el_type: eth-rattle
@@ -36,9 +40,8 @@ participants:
     cl_image: eth-cl-rattle:exit
     vc_type: teku
     vc_image: ethpandaops/teku:hegota-devnet-1
-    use_remote_signer: true
-    remote_signer_type: web3signer
-    remote_signer_image: consensys/web3signer:26.9.0
+    use_separate_vc: true
+    keymanager_enabled: true
 
 network_params:
   preset: minimal
