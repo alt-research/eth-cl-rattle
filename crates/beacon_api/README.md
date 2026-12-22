@@ -77,7 +77,7 @@ with 503:
 | `/v1/validator/attestation_data` | JSON or SSZ |
 | `/v2/validator/aggregate_attestation` | JSON or SSZ |
 | `/v1/validator/sync_committee_contribution` | JSON |
-| `/v3/validator/blocks/{slot}` | JSON or SSZ, always with the payload itself, up to Fulu |
+| `/v3/validator/blocks/{slot}` | JSON or SSZ, up to Fulu. With a builder's payload, a blinded block and `Eth-Execution-Payload-Blinded: true`. `builder_boost_factor` says how much that payload counts. |
 | `/v1/validator/execution_payload_envelopes/{slot}/{beacon_block_root}` | JSON or SSZ, from Gloas on, if the block was made here |
 | `/v1/validator/payload_attestation_data` | JSON or SSZ, or 204 if the slot has no block |
 | `/v1/beacon/pool/payload_attestations`, with `?slot=` | JSON |
@@ -89,7 +89,7 @@ And these are POST requests:
 |---|---|---|
 | `/v1/validator/duties/attester/{epoch}`, `/v1/validator/duties/sync/{epoch}` | JSON | JSON |
 | `/v1/validator/duties/ptc/{epoch}` | JSON | JSON |
-| `/v4/validator/blocks/{slot}`, from Gloas on | What builders may do, which only has to be readable, since none are asked | JSON or SSZ, with the payload and its blobs if `include_payload` is true |
+| `/v4/validator/blocks/{slot}`, from Gloas on | What builders may do: the boost factor and the least bid. The list of builders isn't used. | JSON or SSZ, with the payload and its blobs if `include_payload` is true |
 | `/v1/validator/liveness/{epoch}` | JSON | JSON |
 | `/v2/beacon/blocks`, `/v1/beacon/blocks` | JSON or SSZ | 200, or 202 if the node published the block but can't use it |
 | `/v1/beacon/execution_payload_envelopes` | JSON or SSZ, with blobs if `Eth-Blob-Data-Included` is true | 200, or 202 as for blocks |
@@ -106,7 +106,8 @@ And these are POST requests:
 | `/v1/beacon/states/{state_id}/builders` | `ids` and `statuses`, or nothing | JSON |
 | `/v1/validator/beacon_committee_subscriptions`, `/v1/validator/sync_committee_subscriptions` | JSON | A status |
 | `/v1/validator/prepare_beacon_proposer` | JSON | A status |
-| `/v1/validator/register_validator` | Not looked at | 200. There are no builders. |
+| `/v1/validator/register_validator` | JSON or SSZ, a list | 200, or 400 if one can't be read or is refused. The node hands them on to its builder. |
+| `/v2/beacon/blinded_blocks`, `/v1/beacon/blinded_blocks`, from Bellatrix to Fulu | JSON or SSZ; v2 needs `Eth-Consensus-Version` | 200 once the block is published, by the node or from Fulu on by the builder, or 202 as for blocks |
 
 `Accept` chooses between JSON and SSZ, and JSON wins if both are equally welcome. Where
 nothing on offer is accepted, the answer is 406.
@@ -188,8 +189,6 @@ unusual requests, such as 404 instead of 400 for the ID `0x12`.
 
 ## What is missing
 
-- Endpoints for builders and blinded blocks, and those that validators need from Gloas on,
-  such as `/v4/validator/blocks/{slot}`.
 - `/v1/debug/fork_choice` and `/v2/debug/fork_choice`, for which `fork_choice` would have to
   show the weights of all blocks, and `/v1/beacon/light_client`, since the node keeps no
   updates.

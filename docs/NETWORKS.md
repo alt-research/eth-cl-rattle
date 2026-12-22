@@ -75,6 +75,7 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/follow.yaml`](../devnet/follow.yaml) | All six clients at Fulu, for [following a chain](#following-a-chain) |
 | [`devnet/node.yaml`](../devnet/node.yaml) | Three clients at Fulu with detailed logs, for [a node](#as-a-node) that joins them |
 | [`devnet/node-forks.yaml`](../devnet/node-forks.yaml) | Three clients with the minimal preset that go from Electra to Fulu, and then allow more blobs twice, for the same |
+| [`devnet/builders.yaml`](../devnet/builders.yaml) | Two of this node beside Lighthouse and Teku, from Electra to Fulu, with a builder and a relay, for [builders](#with-a-builder) |
 | [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
 
 ```sh
@@ -360,13 +361,65 @@ cmp replay.ssz saved/states/before.ssz
 By default, geth fetches only some of the blobs as a whole. A node that has to publish them
 needs all, so its geth gets `--blobpool.fetchprobability=100`.
 
+### With a builder
+
+`beacon node --builder URL` asks a builder, or an MEV-Boost in front of relays, for payloads up
+to Fulu. `validator run --builder-proposals` registers its validators with the builder once an
+epoch, through the node, and lets the node take a builder's payload. `--builder-boost-factor`
+says how much a builder's payload counts against the node's own, in percent, 100 by default:
+the node's own wins if it is worth at least as much. `--gas-limit` is what the validators want,
+60,000,000 by default. Both programs leave builders alone without these options.
+
+For each block, the node asks the builder and its own execution client at once. It takes the
+builder's payload only if it came within 950 ms and at most two seconds into the slot, is
+signed by the key in the builder's address, builds on the right payload with the right number,
+randomness, time and withdrawals, moves the gas limit towards the validator's, has transactions
+and no more blobs than allowed, and is worth more than the node's own and at least what the
+validator wants. The fee recipient isn't checked, since a builder may pay the proposer by a
+transaction. It doesn't ask while the
+chain has missed more than three slots in a row or eight in the last epoch, or hasn't finalized
+for more than three epochs, nor for a validator that isn't registered. Whenever in doubt, the
+node makes the block with its own payload.
+
+The validator then signs a blinded block, with only the payload's header, and the node gives it
+to the builder. Up to Electra the builder gives the payload back, which the node checks against
+the header and publishes with the block. From Fulu on the node asks the builder to publish the
+block itself, and asks for the payload back as before if the builder doesn't know that.
+**Once a blinded block is signed, the slot is lost if the builder doesn't give the payload back
+or publish the block.** No other block can be signed for that slot without being slashable, and
+both the node and the validator client refuse to. Each other failure costs nothing but the
+builder's payload: no answer in time, a wrong bid, a builder that is away or a chain that missed
+slots.
+
+From Gloas on, builders send their bids to all nodes by gossip, and the node keeps the highest
+for each slot and parent. A block takes the best bid when the validator lets it, the bid pays the
+validator's fee recipient and is worth more than the node's own payload, and the chain is
+healthy. The builder publishes the payload after the block. If it doesn't, the block stays
+without a payload, and the circuit breaker counts that slot as missed. The validator client tells
+the nodes what its validators want of the bids for their next blocks, from the epoch before
+Gloas on.
+
+[`devnet/builders.yaml`](../devnet/builders.yaml) has ethereum-package's builder (rbuilder), its
+relay and an MEV-Boost for each node, as in ethereum-package's own test of Fulu with builders. Its
+made-up builder can't read the configuration of today's clients. ethereum-package gives each
+`beacon node` `--builder` and each validator client `--builder-proposals` by itself. The relay
+knows the validators only some minutes after the genesis, and refuses their registrations until
+then. A registration that a builder refused goes again in the next epoch. Use only made-up builders and private networks
+for tests: registering with a public relay tells it about real validators.
+
+```sh
+kurtosis run --enclave builders --args-file devnet/builders.yaml \
+    github.com/ethpandaops/ethereum-package@676b35b7ba2948121387b3793fb0464d76c5b5c1
+```
+
 ### What the node can't do
 
 `--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`
 and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both listen on
 127.0.0.1, unless `--http-address` says otherwise, and have no password. What the API can't do:
 
-- No payloads of builders from Gloas on, and no blocks with blobs from before Fulu.
+- From Gloas on, no bids that it asks builders for itself, only those that came by gossip. No
+  blocks with blobs from before Fulu, also from builders.
 - Only states since the last final one are there, and those of empty slots only by their
   number.
 - While the execution client is away, the node answers and says so, but adds no blocks.

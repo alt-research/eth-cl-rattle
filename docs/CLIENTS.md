@@ -91,6 +91,22 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Checking an envelope against the post-state and applying its requests only when a later block builds on it | [Gloas fork choice](https://github.com/ethereum/consensus-specs/blob/v1.7.0/specs/gloas/fork-choice.md#new-verify_execution_payload_envelope), [Lighthouse](https://github.com/sigp/lighthouse/blob/v8.4.0-rc.2/consensus/state_processing/src/envelope_processing.rs) |
 | Saying that a payload came in time as soon as the node has it, and trying again when it's due | Lighthouse |
 
+For builders, in [builder](../crates/builder/src), [builders.rs](../bin/beacon/src/builders.rs)
+and [the validator client](../bin/validator/src/proposing.rs):
+
+| Idea | Where it is known from |
+|---|---|
+| Asking the builder and the node's own execution client at once, and taking the node's own payload whenever in doubt | Lighthouse, Teku, and the [builder specs](https://github.com/ethereum/builder-specs/blob/main/specs/bellatrix/validator.md) |
+| The node's own payload wins if it is worth at least the builder's times the boost factor, in percent | The Beacon API's `builder_boost_factor`, Lighthouse |
+| Asking for no bid for a validator that hasn't registered | Prysm |
+| No builders after more than three missed slots in a row, eight in an epoch, or three epochs without finality | Lighthouse's defaults |
+| Checking the bid in the node, and not trusting MEV-Boost to, since it can be told not to | The builder specs; ethereum-package turns MEV-Boost's check off |
+| 950 ms for a bid, none after two seconds into the slot, and four seconds for the payload | MEV-Boost |
+| The second version of handing in a blinded block from Fulu on, where the builder publishes, and the first before | The builder specs, Lighthouse |
+| Never a second block for a slot whose blinded block was signed | The builder specs |
+| Signing registrations without waiting for doppelganger protection, since they are harmless | Lighthouse |
+| From Gloas on, the highest bid by gossip for each slot and parent, and the bid's worth against the node's own payload | The Gloas specs, Lighthouse |
+
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),
 [requests between nodes](../crates/reqresp/README.md) and

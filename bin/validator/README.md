@@ -27,6 +27,9 @@ target/release/validator run \
 | `--init-slashing-protection` | The data folder may be new. Without this, a folder that is missing stops the program, since what was signed is then unknown. |
 | `--enable-doppelganger-protection` | Signs nothing for two to three epochs, and stops if anyone else signs with one of the keys |
 | `--graffiti` | Up to 32 bytes for the blocks |
+| `--builder-proposals` | Registers the validators with the node's builder once an epoch, and lets the node give blocks a builder's payload. From the epoch before Gloas on, it tells the nodes what the validators want of builders' bids. Off by default. |
+| `--builder-boost-factor` | How much a builder's payload counts against the node's own, in percent; 100 by default |
+| `--gas-limit` | The gas limit that the validators want of builders, 60,000,000 by default |
 | `--config` | The network's `config.yaml`. Without it, the node says what the settings are. |
 | `--threads` | How many keystores are opened at once |
 
@@ -190,10 +193,11 @@ The code is written anew. These clients were read first:
 
 ## What is missing
 
-- **Builders.** Blocks always have the payload of the node's own execution client.
 - **Forks.** It signs nothing before Electra, and ends at Heze, which is still a draft.
-- **Preferences.** It doesn't announce what its proposers want from builders (`proposer_preferences`), since it
-  signs no block with a builder's payload.
+- **Builders.** One boost factor and gas limit for all validators. A blinded block is
+  signed like any other block: once it is, no other block of the slot can be, and the slot is lost
+  if the builder doesn't publish it. [NETWORKS.md](../../docs/NETWORKS.md#with-a-builder) has the
+  rest.
 - **Remote signers, and an API to manage keys** while it runs.
 - **HTTPS** to the nodes. Use it on one machine or in a network that you trust.
 - One fee recipient for all validators, and one graffiti.

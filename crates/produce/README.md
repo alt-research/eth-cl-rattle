@@ -18,7 +18,14 @@ There is no clock, socket or thread in here.
 From Gloas on (EIP-7732), the payload isn't in the block. `Made::envelope` has it, for the proposer
 to sign as well, and the block has a bid of the proposer to itself: with the builder's index
 `BUILDER_INDEX_SELF_BUILD`, for nothing, and without a signature. `make_block` checks
-the payload against the block as other nodes will. Bids of builders aren't taken.
+the payload against the block as other nodes will. `make_block_with_bid` takes the bid of a
+builder instead, who publishes the payload, so there is no envelope to sign.
+
+Up to Fulu, `make_blinded_block` makes a block with a builder's payload, of which it only knows
+the header. A payload that has the right withdrawals stands in for it, so that the block goes
+through the whole state transition as well. The header then takes its place in the state, and the
+root of the blinded block is that of the full one. `unblind` gives the full block once the builder
+reveals the payload, but only if it is the one that the header is of.
 
 ## Using it
 
@@ -161,6 +168,6 @@ Read on December 21, 2026, up to Fulu.
   everything before the proposer signs.
 - From **Nimbus** comes comparing the payload's withdrawals with those that were asked for. Here
   the state transition does that.
-- **Not done**: builders' payloads with their bids, reorganizing a late block away, which
+- **Not done**: reorganizing a late block away, which
   Lighthouse, Prysm, Teku, Lodestar and Grandine can do, and asking several execution clients at
   once (Nimbus). `BuiltPayload` has the value and the advice that a choice between payloads needs.

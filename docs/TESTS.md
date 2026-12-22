@@ -145,10 +145,10 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 175 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 181 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
-each, and to name the place. Five more changes look alike but do no harm, since another check
+each, and to name the place. Six more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
@@ -156,15 +156,19 @@ makes up for them, and those have to be accepted.
 | Faults in the earlier run | 163 | 163 | 0 |
 | Harmless changes in that run | 5 | 0 | 5 |
 | Additional faults in the Gloas run | 12 | 12 | 0 |
+| Additional faults in the builders run | 6 | 6 | 0 |
+| Harmless change in that run | 1 | 0 | 1 |
 
 The Gloas run checked just the 12 additions. Six cover the network and execution
 client. The other six cover vote totals, the payload committee, the Beacon API,
-rewards and the look ahead in `beacon blocks`. The command below checks all 180
-changes together.
+rewards and the look ahead in `beacon blocks`. The builders run, on December 22,
+2026, checked just its 7 additions: amounts of wei, the gas limit, the replies of the builder,
+the next payload's number, and the epochs of the validator client's preferences. The command
+below checks all 187 changes together.
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# Expected for the complete list: 175 refused, 5 accepted, 0 not as expected
+# Expected for the complete list: 181 refused, 6 accepted, 0 not as expected
 ```
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -641,6 +645,60 @@ answered, for less than an hour. Hoodi has 1.7 million validators.
 
 The machine was shared. Not tried: the mainnet preset with validators on this
 node, and more than 32 validators for each node.
+
+## Builders
+
+On December 22, 2026, two of `beacon node` took part in a private network beside Lighthouse
+and Teku, with ethereum-package's builder (rbuilder), relay (mev-boost-relay) and an MEV-Boost
+in front of each node, as [NETWORKS.md](NETWORKS.md#with-a-builder) describes. One node served
+our validator client, and the other Lighthouse's, with 32 validators each. The network used the
+mainnet preset, with Electra from the genesis and Fulu from epoch 3. The builder had a subsidy, so
+that each of its bids was worth more than the node's own payload.
+
+| Validators | Asked for a bid | Got one | Blocks with the builder's payload | In the chain |
+|---|---|---|---|---|
+| Ours, on our node | 30 | 10 | 6 in Electra, 4 in Fulu | 10 of 10 |
+| Lighthouse's, on our node | 33 | 10 | 4 in Electra, 6 in Fulu | 10 of 10 |
+
+- **Each bid that came was taken**, and each such block was in Lighthouse's chain with the
+  builder's payload, the hash of which the node had logged. In Electra the node got the payload
+  back from the relay and published the block, 1.25 to 1.94 seconds into the slot. In Fulu the
+  relay published it.
+- **No bid** came for the other asks, and the node made the block with its own payload. In the
+  relay's log of a first run, most asks came 5 to 14 ms into the slot, ours among them, and
+  mostly found no bid yet. Lighthouse's own node asked about 80 ms in.
+- **The relay stopped** at slot 129, killed with exit code 137, while the builder sent it bids
+  of 2.6 MB several times a second. From then on MEV-Boost said that no relay was there, and the nodes asked for
+  no bids and made all blocks with their own payloads.
+- **In epochs 1 to 3**, the validators of all four kinds had 100 percent of their votes and sync
+  messages in the chain, and all their 96 blocks. The chain was final at epoch 3. None of our
+  validators' blocks was missed, and no blinded block was signed without being published.
+- **The first run** found a mistake: our validator client had signed its registrations before
+  the genesis, and the relay refuses those. It now never gives a time before the genesis.
+  ethereum-package's made-up builder couldn't read the configuration of today's clients, in both of
+  its images, so the runs used rbuilder.
+
+The tests do the rest, with a made-up builder and execution client over HTTP:
+
+- **A node of Electra** asks a builder that answers late, signs with a wrong key, builds on
+  another payload, bids too little, has no bid, or doesn't give the payload back. In each case but
+  the last it makes the block with its own payload, the late answer in less than 1.2 seconds.
+  With a good bid it makes a blinded block, which the builder unblinds, and the node publishes the
+  block and has it as its head. Once a blinded block is signed whose payload the builder doesn't
+  give, the node refuses another block for the slot. A validator that hasn't registered gets no
+  bid asked for, and a wrong registration is refused.
+- **`crates/builder`** has ten tests: bids of all kinds, the boost factor, amounts of wei, the
+  gas limit, the circuit breaker, the registrations, the addresses of relays and their answers.
+- **A blinded block** has the same root as the full one, and the same state after it.
+- **From Gloas on**, a block with a builder's bid comes through the whole state transition, and
+  the builder owes the proposer what it bid. Wrong bids make no such block. A node whose state
+  has no such builder makes the block with its own payload. The pool keeps the highest bid for a
+  slot and parent. The validator client tells its node what its validators want of builders, once
+  for each of their blocks, and signs a block with a bid only if it is the right one and pays the
+  validator's address.
+- **Not tested:** a real builder that bids by gossip in Gloas, since only buildoor does, a
+  builder's payload with blobs before Fulu, which the node refuses, and v1 of handing in a blinded
+  block in Fulu.
 
 ## The parts of a node
 
