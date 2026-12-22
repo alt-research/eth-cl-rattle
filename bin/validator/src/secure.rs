@@ -7,7 +7,7 @@ use http::{Address, Tls};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Write};
 use std::net::TcpStream;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tls::{ClientConfig, Entropy, Identity, Roots, ServerConfig, ServerName, Session};
 
 /// Where systems keep their roots, as Go's crypto/x509 and others look for them. The
@@ -166,13 +166,6 @@ fn random() -> Result<[u8; 32], String> {
     Ok(bytes)
 }
 
-fn seconds() -> u64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(since) => since.as_secs(),
-        Err(_) => 0,
-    }
-}
-
 /// Words for an error of TLS.
 fn describe(error: &tls::Error) -> String {
     match error {
@@ -228,7 +221,7 @@ impl Stream {
     /// Makes the handshake on a new connection, which waits at most `wait` for each piece.
     pub fn secure(tcp: TcpStream, trust: &Trust, wait: Duration) -> Result<Stream, String> {
         let entropy = entropy()?;
-        let session = Session::client(&trust.config, &trust.name, &entropy, seconds());
+        let session = Session::client(&trust.config, &trust.name, &entropy, now() / 1000);
         let mut secure = Secure {
             tcp,
             session,
@@ -255,7 +248,7 @@ impl Stream {
 
     /// Makes the handshake as a server, by the time `end` (milliseconds).
     pub fn accept(tcp: TcpStream, config: &ServerConfig, end: u64) -> Result<Stream, String> {
-        let session = Session::server(config, &entropy()?, seconds());
+        let session = Session::server(config, &entropy()?, now() / 1000);
         let mut secure = Secure {
             tcp,
             session,
