@@ -34,6 +34,10 @@ target/release/validator run \
 | `--http` | Starts the [key manager](#the-key-manager) |
 | `--http-address`, `--http-port` | Where it listens: 127.0.0.1 and 5062 unless given |
 | `--http-token-path` | The file of its token: `api-token.txt` in the data folder unless given. If there is none, one is made. |
+| `--graffiti` | Up to 32 bytes for the blocks |
+| `--builder-proposals` | Registers the validators with the node's builder once an epoch, and lets the node give blocks a builder's payload. From the epoch before Gloas on, it tells the nodes what the validators want of builders' bids. Off by default. |
+| `--builder-boost-factor` | How much a builder's payload counts against the node's own, in percent; 100 by default |
+| `--gas-limit` | The gas limit that the validators want of builders, 60,000,000 by default |
 | `--config` | The network's `config.yaml`. Without it, the node says what the settings are. |
 | `--threads` | How many keystores are opened at once |
 
@@ -287,13 +291,19 @@ None of them checks the signature that a signer gives back. This program does.
 
 ## What is missing
 
-- **Builders.** Blocks always have the payload of the node's own execution client.
 - **Forks.** It signs nothing before Electra, and ends at Heze, which is still a draft.
 - **Preferences.** It doesn't announce what its proposers want from builders (`proposer_preferences`), since it
   signs no block with a builder's payload.
 - **HTTPS** to the nodes, to signers and for the key manager. Use it on one machine or in a network that
   you trust, or put a TLS proxy such as stunnel in front.
 - **The key manager** has no route for voluntary exits. Its token can't be changed while it runs.
+- **Builders.** One boost factor and gas limit for all validators. A blinded block is
+  signed like any other block: once it is, no other block of the slot can be, and the slot is lost
+  if the builder doesn't publish it. [NETWORKS.md](../../docs/NETWORKS.md#with-a-builder) has the
+  rest.
+- **Remote signers, and an API to manage keys** while it runs.
+- **HTTPS** to the nodes. Use it on one machine or in a network that you trust.
+- One fee recipient for all validators, and one graffiti.
 - Messages go to the first node that takes them, and not to all.
 - Slashing protection knows only the newest messages, so it can refuse one that would be safe. It never
   lets one through that isn't.

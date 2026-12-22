@@ -1,5 +1,6 @@
 // What validators ask of a node, and what they hand in.
 
+use types::builder::{BlindedBeaconBlock, SignedBlindedBeaconBlock, SignedValidatorRegistration};
 use types::network::{PayloadAttestationMessage, SignedProposerPreferences};
 use types::network::{SignedAggregateAndProof, SignedContributionAndProof, SingleAttestation};
 use types::network::{SyncCommitteeContribution, SyncCommitteeMessage};
@@ -102,6 +103,34 @@ pub struct NewBlock {
     pub payload_value: [u8; 32],
     /// The payload, which is signed on its own. From Gloas on.
     pub envelope: Option<ExecutionPayloadEnvelope>,
+    /// The same block with only the header of a builder's payload, up to Fulu. If it is
+    /// there, it is what the validator signs, and `block` and the blobs are left out.
+    pub blinded: Option<BlindedBeaconBlock>,
+}
+
+/// What a validator wants of builders for a block.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Wishes {
+    /// How much a builder's payload counts against the node's own, in percent: 0 for never
+    /// a builder's, `u64::MAX` for one whenever possible.
+    pub boost_factor: u64,
+    /// The least that a builder has to pay, in Gwei, from Gloas on.
+    pub min_bid: u64,
+}
+
+impl Wishes {
+    /// What the Beacon API says when a validator doesn't say anything.
+    pub const NONE: Wishes = Wishes {
+        boost_factor: 100,
+        min_bid: 0,
+    };
+}
+
+/// A signed blinded block, up to Fulu.
+#[derive(Clone, PartialEq)]
+pub struct SignedBlinded {
+    pub fork: Fork,
+    pub signed: SignedBlindedBeaconBlock,
 }
 
 /// A signed block and its blobs.
@@ -223,8 +252,21 @@ pub trait Validating {
         _slot: u64,
         _randao: &Signature,
         _graffiti: &Root,
+        _wishes: &Wishes,
     ) -> Result<NewBlock, Refusal> {
         Err(Refusal::Missing)
+    }
+
+    /// Publishes a block whose payload a builder has, which the builder gives or publishes
+    /// itself. `false` is as with `take_block`.
+    fn take_blinded(&mut self, _blinded: SignedBlinded) -> Result<bool, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// Tells builders who gets the fees of some validators' blocks. A node without builders
+    /// has nobody to tell.
+    fn register(&mut self, _registrations: &[SignedValidatorRegistration]) -> Result<(), Refusal> {
+        Ok(())
     }
 
     /// Publishes a block. `false` says that it went out, but that this node can't use it

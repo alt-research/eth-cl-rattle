@@ -13,15 +13,22 @@ use hashes::sha256;
 use slashing_protection::Pubkey;
 use transition::constants::{
     DOMAIN_AGGREGATE_AND_PROOF, DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_BUILDER,
-    DOMAIN_BEACON_PROPOSER, DOMAIN_CONTRIBUTION_AND_PROOF, DOMAIN_PTC_ATTESTER, DOMAIN_RANDAO,
-    DOMAIN_SELECTION_PROOF, DOMAIN_SYNC_COMMITTEE, DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
+    DOMAIN_BEACON_PROPOSER, DOMAIN_CONTRIBUTION_AND_PROOF, DOMAIN_PROPOSER_PREFERENCES,
+    DOMAIN_PTC_ATTESTER, DOMAIN_RANDAO, DOMAIN_SELECTION_PROOF, DOMAIN_SYNC_COMMITTEE,
+    DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
 };
 use transition::signing::{domain, signing_root};
-use types::network::{AggregateAndProof, ContributionAndProof, SyncAggregatorSelectionData};
+use types::builder::{BlindedBeaconBlock, ValidatorRegistration};
+use types::network::{
+    AggregateAndProof, ContributionAndProof, ProposerPreferences, SyncAggregatorSelectionData,
+};
 use types::{
-    AttestationData, BeaconBlock, BeaconBlockHeader, ExecutionPayloadEnvelope,
+    AttestationData, BeaconBlock, BeaconBlockHeader, ExecutionPayloadEnvelope, Fork,
     PayloadAttestationData, Root, Signature, Spec, Ssz,
 };
+
+/// `DOMAIN_APPLICATION_BUILDER` of the builder specs.
+const DOMAIN_APPLICATION_BUILDER: [u8; 4] = [0, 0, 0, 1];
 
 /// `TARGET_AGGREGATORS_PER_COMMITTEE` of the consensus specs.
 const AGGREGATORS: u64 = 16;
@@ -67,11 +74,26 @@ pub enum Message {
     Contribution(ContributionAndProof),
     Payload(ExecutionPayloadEnvelope),
     PayloadVote(PayloadAttestationData),
+    /// What a validator tells builders, up to Fulu.
+    Registration(ValidatorRegistration),
+    /// The same for one block, from Gloas on.
+    Preferences(ProposerPreferences),
 }
 
 impl Message {
     /// The message of a block.
     pub fn block(s: &Spec, block: &BeaconBlock) -> Message {
+        Message::Block(BeaconBlockHeader {
+            slot: block.slot,
+            proposer_index: block.proposer_index,
+            parent_root: block.parent_root,
+            state_root: block.state_root,
+            body_root: block.body.root(s),
+        })
+    }
+
+    /// The same for a block with a builder's payload, whose body has the root of the whole one.
+    pub fn blinded_block(s: &Spec, block: &BlindedBeaconBlock) -> Message {
         Message::Block(BeaconBlockHeader {
             slot: block.slot,
             proposer_index: block.proposer_index,
@@ -136,6 +158,9 @@ impl Chain {
             Message::Contribution(message) => message.contribution.slot,
             Message::Payload(envelope) => envelope.payload.slot_number,
             Message::PayloadVote(data) => data.slot,
+            Message::Preferences(preferences) => preferences.proposal_slot,
+            // It is of no fork.
+            Message::Registration(_) => return 0,
         };
         self.epoch_of(slot)
     }
@@ -170,6 +195,33 @@ impl Chain {
             saying: Saying::Block { slot: block.slot },
             signing_root: self.root(block, DOMAIN_BEACON_PROPOSER, block.slot),
         }
+    }
+
+    /// The same block with only the header of a builder's payload. It has the same root, so
+    /// slashing protection sees it as the same block.
+    pub fn blinded_block(&self, pubkey: &Pubkey, block: &BlindedBeaconBlock) -> Promise {
+        Promise {
+            pubkey: *pubkey,
+            saying: Saying::Block { slot: block.slot },
+            signing_root: self.root(block, DOMAIN_BEACON_PROPOSER, block.slot),
+        }
+    }
+
+    /// What a validator tells builders. It is signed for the network, but not for a fork.
+    pub fn registration(&self, registration: &ValidatorRegistration) -> Harmless {
+        let version = self.spec.version_of(Fork::Phase0);
+        let domain = domain(&self.spec, DOMAIN_APPLICATION_BUILDER, version, [0; 32]);
+        Harmless {
+            signing_root: signing_root(&self.spec, registration, &domain),
+            message: Message::Registration(*registration),
+        }
+    }
+
+    /// What a proposer wants of builders' bids, from Gloas on.
+    pub fn preferences(&self, preferences: &ProposerPreferences) -> Harmless {
+        let slot = preferences.proposal_slot;
+        let message = Message::Preferences(preferences.clone());
+        self.harmless(preferences, DOMAIN_PROPOSER_PREFERENCES, slot, message)
     }
 
     pub fn vote(&self, pubkey: &Pubkey, data: &AttestationData) -> Promise {

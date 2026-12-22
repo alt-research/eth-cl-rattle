@@ -262,6 +262,7 @@ fn remote_keys_that_are_good_slow_wrong_or_away() {
                 timeout_ms: TIMEOUT_MS,
             },
             manager: None,
+            builders: None,
             spec: None,
             looks_out: false,
             may_be_new: true,

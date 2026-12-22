@@ -1,0 +1,25 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod bids;
+mod breaker;
+mod registry;
+mod relay;
+mod wei;
+
+pub use bids::{
+    Choice, DOMAIN_APPLICATION_BUILDER, Expected, builder_root, check_bid, choose,
+    gas_limit_towards, is_registration_signed,
+};
+pub use breaker::{Breaker, Slot};
+pub use registry::{MOST_REGISTRATIONS, Registry};
+pub use relay::{
+    Answer, PORT, Relay, Revealed, read_accepted, read_bid, read_registered, read_revealed,
+    read_status,
+};
+pub use wei::{Wei, prefers_local};
+

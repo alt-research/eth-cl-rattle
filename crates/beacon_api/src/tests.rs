@@ -220,7 +220,10 @@ fn status_of(bytes: &str) -> u16 {
 #[test]
 fn members_are_those_of_ssz() {
     for fork in FORKS {
-        for (name, members, fields) in member_counts(&Spec::minimal(fork)) {
+        let s = Spec::minimal(fork);
+        let mut counts = member_counts(&s);
+        counts.extend(crate::blinded::member_counts(&s));
+        for (name, members, fields) in counts {
             assert_eq!(members, fields, "{name} in {}", fork.name());
         }
     }

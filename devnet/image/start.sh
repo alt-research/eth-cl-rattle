@@ -11,7 +11,7 @@ for option; do
     shift
     case $option in
     --metrics-port=*) nc -lk -p "${option#*=}" -e echo >/dev/null 2>&1 & ;;
-    --http-address=* | --gas-limit=*) ;;
+    --http-address=*) ;;
     *) set -- "$@" "$option" ;;
     esac
 done

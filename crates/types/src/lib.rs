@@ -10,6 +10,7 @@ pub mod lists;
 pub mod spec;
 
 pub mod beacon;
+pub mod builder;
 pub mod light;
 pub mod network;
 pub mod shape;

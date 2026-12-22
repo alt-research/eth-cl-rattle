@@ -5,6 +5,7 @@
 // connections.
 
 use crate::api::Told;
+use crate::builders::Builders;
 use crate::chain::{Chain, Front};
 use crate::files;
 use crate::network::{
@@ -45,6 +46,8 @@ pub struct Place<'a> {
     /// The file with the state of the genesis.
     pub genesis: Option<String>,
     pub shows: Option<Shows>,
+    /// The address of a builder, up to Fulu.
+    pub builder: Option<String>,
 }
 
 /// Where this node shows itself.
@@ -310,15 +313,35 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         dialed,
     };
     let watcher = node.watcher();
-    let chain = Chain::new(node, front, setup, columns, earliest, events, orders);
+    let (builders, couriers) = match place.builder.as_deref() {
+        Some(url) => {
+            let Some((builders, fast, slow)) = Builders::new(url) else {
+                return Err(format!("{url} isn't the address of a builder"));
+            };
+            log(&format!("Asking {} for payloads", builders.relay.host));
+            (Some(builders), Some((fast, slow)))
+        }
+        None => (None, None),
+    };
+    let mut chain = Chain::new(node, front, setup, columns, earliest, events, orders);
+    chain.set_builders(builders);
     let (_, outcome) = both(
         move || {
             both(
                 move || run_with(dialers, network, queues),
                 move || {
-                    if let Some(watcher) = watcher {
-                        watcher.run();
-                    }
+                    both(
+                        move || {
+                            if let Some(watcher) = watcher {
+                                watcher.run();
+                            }
+                        },
+                        move || {
+                            if let Some((fast, slow)) = couriers {
+                                both(move || fast.run(), move || slow.run());
+                            }
+                        },
+                    )
                 },
             )
         },

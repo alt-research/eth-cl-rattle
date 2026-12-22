@@ -2,6 +2,7 @@
 
 mod api;
 mod backfill;
+mod builders;
 mod chain;
 mod commands;
 mod connection;

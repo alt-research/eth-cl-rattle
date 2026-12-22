@@ -187,9 +187,9 @@ fn blocks_and_payloads() {
     assert_eq!(
         node.serving.asked,
         [
-            "new block 9 15 12",
-            "new block 9 15 12",
-            "new block 9 15 0",
+            "new block 9 15 12 100 0",
+            "new block 9 15 12 0 0",
+            "new block 9 15 0 100 0",
             "envelope 9 7",
             "envelope 9 7"
         ]

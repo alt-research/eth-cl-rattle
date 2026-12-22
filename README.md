@@ -49,7 +49,7 @@ it builds.
 | Claim | Basis |
 |---|---|
 | No run has undefined behavior, whatever its input | **Proved** by Rattle, for whole programs |
-| No message, block or file makes it panic or run forever | **Proved**, for [all 31 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
+| No message, block or file makes it panic or run forever | **Proved**, for [all 32 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
 | It follows Ethereum's rules | **Tested** with all 88,511 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
 
 ## Features
@@ -222,7 +222,7 @@ before:
 | Code | Property | Tool | Caveats |
 |---|---|---|---|
 | `beacon`, `validator`, `conformance` and `speed`, with all crates and library code in them | No undefined behavior, for any input | Rattle, at commit [`3237c1496`][commit] | Trust, Resources, Build |
-| The 31 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
+| The 32 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
 | `beacon` and `validator` | Neither panics, whatever the arguments and files, on any thread | The same | Trust, Resources, Build |
 | `crates/store/database`, which reads and writes the files | It never panics, whatever is in them | The same | Trust, Resources, Time, Build |
 

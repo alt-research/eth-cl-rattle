@@ -187,6 +187,7 @@ fn start(node: u16, base: &str, port: u16, token_path: Option<String>) {
                 port,
                 token_path: token_path.as_deref(),
             }),
+            builders: None,
             spec: None,
             looks_out: false,
             may_be_new: true,

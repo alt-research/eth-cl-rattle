@@ -597,8 +597,9 @@ fn requests() {
     ] {
         assert!(json::parse(&body).is_ok());
     }
-    let path = bodies::new_block(4, &[1; 96], &[2; 32]);
+    let path = bodies::new_block(4, &[1; 96], &[2; 32], 0);
     assert!(path.starts_with("/eth/v3/validator/blocks/4?randao_reveal=0x0101"));
+    assert!(path.ends_with("&builder_boost_factor=0"));
     assert!(!path.contains(' '));
     let path = bodies::new_late_block(4, &[1; 96], &[2; 32]);
     assert!(path.starts_with("/eth/v4/validator/blocks/4?randao_reveal=0x0101"));
@@ -1215,4 +1216,53 @@ fn choices_for_single_keys() {
     again.set(&[7; 48], Choices::default());
     assert_eq!(again.to_json(), "[]");
     assert_eq!(graffiti_text(&[0xff; 32]), json::to_hex(&[0xff; 32]));
+}
+
+/// A block of Gloas that takes a builder's bid is signed only if it is the one asked for, and
+/// pays the validator's address.
+#[test]
+fn blocks_with_bids() {
+    let s = Spec::minimal(Fork::Gloas);
+    let mut block = new_block(&s);
+    let bid = &mut block.body.signed_execution_payload_bid.message;
+    bid.slot = 77;
+    bid.parent_block_root = [4; 32];
+    bid.fee_recipient = [3; 20];
+    bid.builder_index = 2;
+    let check = |block: &BeaconBlock| check_bid_block(&s, block, &DUTY, &[8; 96], &[3; 20]);
+    assert_eq!(check(&block), Ok(()));
+    let changes: [fn(&mut BeaconBlock); 6] = [
+        |block| block.slot = 78,
+        |block| block.proposer_index = 5,
+        |block| block.body.randao_reveal = [9; 96],
+        |block| {
+            block
+                .body
+                .signed_execution_payload_bid
+                .message
+                .builder_index = u64::MAX
+        },
+        |block| {
+            block
+                .body
+                .signed_execution_payload_bid
+                .message
+                .parent_block_root = [5; 32]
+        },
+        |block| {
+            block
+                .body
+                .signed_execution_payload_bid
+                .message
+                .fee_recipient = [4; 20]
+        },
+    ];
+    for change in changes {
+        let mut wrong = block.clone();
+        change(&mut wrong);
+        assert!(check(&wrong).is_err());
+    }
+    let fulu = Spec::minimal(Fork::Fulu);
+    let before = new_block(&fulu);
+    assert!(check_bid_block(&fulu, &before, &DUTY, &[8; 96], &[3; 20]).is_err());
 }

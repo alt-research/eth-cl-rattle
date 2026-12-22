@@ -23,6 +23,13 @@ use validator_core::signing::Chain;
 /// The last fork whose rules this program knows.
 pub const NEWEST: Fork = Fork::Gloas;
 
+/// What our validators want of builders, up to Fulu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Builders {
+    /// How much a builder's payload counts against the node's own, in percent.
+    pub boost_factor: u64,
+}
+
 /// What changes while the program runs.
 pub struct Facts {
     pub duties: Duties,
@@ -39,6 +46,10 @@ pub struct Facts {
     pub is_stale: bool,
     /// Keys have come or gone, or what is chosen for them.
     pub has_new_keys: bool,
+    /// Who gets the fees of coming blocks, as our proposers have signed it for builders: the
+    /// slot, the key and the address. Nodes keep to it even if the user chooses another
+    /// address meanwhile.
+    pub promised: Vec<(u64, Pubkey, types::Address)>,
     pub lookout: Lookout,
     /// Why the program has to end.
     reason: Option<String>,
@@ -48,6 +59,8 @@ pub struct Board {
     pub chain: Chain,
     pub clock: Clock,
     pub nodes: Vec<Address>,
+    /// `None` if builders' payloads aren't wanted.
+    pub builders: Option<Builders>,
     pub keys: Keys,
     /// Fee recipients, gas limits and graffiti, for each key and for all.
     pub per_key: Mutex<PerKey>,
@@ -73,6 +86,7 @@ impl Facts {
             payload: None,
             is_stale: false,
             has_new_keys: false,
+            promised: Vec::new(),
             lookout,
             reason: None,
         }
@@ -91,6 +105,25 @@ impl Board {
 
     pub fn fee_recipient_of(&self, pubkey: &Pubkey) -> types::Address {
         self.per_key.lock().fee_recipient(pubkey)
+    }
+
+    /// Who has to get the fees of a block that pays `found`: the address that is chosen for
+    /// the key, unless another one was signed for this slot before.
+    pub fn fee_recipient_in(
+        &self,
+        slot: u64,
+        pubkey: &Pubkey,
+        found: &types::Address,
+    ) -> types::Address {
+        if self
+            .facts
+            .lock()
+            .promised
+            .contains(&(slot, *pubkey, *found))
+        {
+            return *found;
+        }
+        self.fee_recipient_of(pubkey)
     }
 
     pub fn graffiti_of(&self, pubkey: &Pubkey) -> Root {

@@ -4,28 +4,37 @@
 // From Gloas on, a block's payload is signed and published after it, so the payloads of the
 // last blocks are kept here until then. The desk also notes when each payload came, for the
 // committees that have to say so.
+//
+// Up to Fulu, a builder can bid for a block's payload, as `builders` says.
 
+use crate::builders::Builders;
 use crate::clock::{milliseconds, pause};
 use crate::node::{Node, log};
-use beacon_api::{NewBlock, Refusal, SyncWish};
+use beacon_api::{NewBlock, Refusal, SyncWish, Wishes};
+use builder::{Breaker, Choice, Expected, Wei, check_bid, choose};
 use engine::{BlobsBundle, BuiltPayload};
 use follow::Block;
 use fork_choice::PayloadStatus;
 use gossip::Gate;
 use payload_hash::block_hash;
-use pools::Pools;
-use produce::{Errand, Next, Wish, make_block, parent_hash, payload_attributes};
+use pools::{Bids, Contents, Pools};
+use produce::{
+    Errand, Next, Offer, Wish, make_blinded_block, make_block, make_block_with_bid, parent_hash,
+    payload_attributes,
+};
 use sidecars::Custody;
 use table::Table;
 use transition::Step;
 use transition::constants::SYNC_COMMITTEE_SUBNET_COUNT;
+use types::SignedExecutionPayloadBid;
+use types::builder::SignedBuilderBid;
 use types::network::{
     PayloadAttestationMessage, SignedProposerPreferences, SingleAttestation,
     SyncCommitteeContribution, SyncCommitteeMessage,
 };
 use types::{
-    Address, Attestation, BeaconState, ExecutionPayloadEnvelope, ExecutionRequests, Fork, Root,
-    Signature, Spec, Ssz,
+    Address, Attestation, BeaconState, ExecutionPayload, ExecutionPayloadEnvelope,
+    ExecutionRequests, Fork, Root, Seq, Signature, Spec, Ssz,
 };
 
 /// For how many slots before a vote its subnet is joined, so that others know it by then.
@@ -138,6 +147,8 @@ pub struct Desk {
     pub looked: Option<(u64, Root, u64, (Root, PayloadStatus))>,
     /// The slot and the head for which its proposer was looked up last.
     asked: Option<(u64, Root)>,
+    /// The builder that bids for payloads, if there is one.
+    pub builders: Option<Builders>,
 }
 
 impl Desk {
@@ -161,6 +172,7 @@ impl Desk {
             preferences: Table::new(),
             looked: None,
             asked: None,
+            builders: None,
         }
     }
 
@@ -233,6 +245,9 @@ impl Desk {
 
     pub fn on_slot(&mut self, s: &Spec, slot: u64) {
         self.pools.on_slot(s, slot);
+        if let Some(builders) = &mut self.builders {
+            builders.on_slot(slot);
+        }
         self.drafts
             .retain(|draft| draft.slot.saturating_add(NOTED_SLOTS) >= slot);
         self.payloads.retain(|own| {
@@ -296,6 +311,13 @@ impl Desk {
         if self.is_open {
             let votes = &mut self.pools.payloads;
             let _ = gate.at_head(|step| Ok(votes.add(step, message).is_ok()));
+        }
+    }
+
+    /// Keeps the bid of a builder, if it is the best one so far for its slot and parent.
+    pub fn keep_bid(&mut self, bid: &SignedExecutionPayloadBid) {
+        if self.is_open {
+            self.pools.bids.add(bid);
         }
     }
 
@@ -575,35 +597,71 @@ impl Desk {
     }
 
     /// Makes the block of a slot that builds on the head. Waits for its payload, if that
-    /// isn't there yet.
+    /// isn't there yet. Up to Fulu, a builder's payload can win, and then the block is blinded.
     pub fn new_block(
         &mut self,
         node: &mut Node,
         slot: u64,
         randao: &Signature,
         graffiti: &Root,
+        wishes: &Wishes,
     ) -> Result<NewBlock, Refusal> {
+        if self
+            .builders
+            .as_ref()
+            .is_some_and(|builders| builders.has_signed_other(slot, None))
+        {
+            return Err(Refusal::Bad(format!(
+                "a blinded block of slot {slot} is signed, and a second block would be slashable"
+            )));
+        }
         self.looked = None;
         self.make_ready(node, slot).map_err(Refusal::Failed)?;
-        let Some(ready) = &mut self.ready else {
-            return Err(Refusal::Failed("there is no state".to_string()));
-        };
-        if ready.errand.is_none() {
+        if let Some(ready) = &self.ready
+            && ready.errand.is_none()
+        {
             let proposer = ready.proposer;
             return Err(Refusal::Bad(format!(
                 "nobody has said who gets the fees of validator {proposer}'s blocks"
             )));
         }
-        ready.fetch(node)?;
-        let Some(built) = &ready.built else {
-            return Err(Refusal::Failed("there is no payload".to_string()));
+        let base = self.base(node, slot).map_err(Refusal::Failed)?;
+        let recent = recent_slots(node, base, slot);
+        // The builder works on its bid while the execution client finishes the payload.
+        let asked = self.ask_builder(node, slot, wishes, &recent);
+        let Some(ready) = &mut self.ready else {
+            return Err(Refusal::Failed("there is no state".to_string()));
         };
-        if !ready.s.has(Fork::Fulu) && !built.blobs.blobs.is_empty() {
-            // Said before anything is signed, so that the client can ask another node.
-            return Err(Refusal::Failed(
-                "blobs from before Fulu aren't published here".to_string(),
+        let local = ready.fetch(node);
+        let bid = match (asked, &mut self.builders) {
+            (Some((asked, expected)), Some(builders)) => {
+                good_bid(builders, &ready.s, slot, asked, &expected)
+            }
+            _ => None,
+        };
+        let choice = match (&bid, &ready.built) {
+            (None, _) => Choice::Local,
+            (Some(_), None) => Choice::Builder,
+            (Some(bid), Some(built)) => choose(
+                &Wei::from_be(&built.value),
+                &Wei::from_le(&bid.message.value),
+                wishes.boost_factor,
+                built.should_override_builder,
+            ),
+        };
+        if bid.is_some() && choice == Choice::Local {
+            log(&format!(
+                "The node's own payload for slot {slot} is worth more than the builder's"
             ));
         }
+        // From Gloas on, builders bid over the gossip.
+        let late = if ready.s.has(Fork::Gloas) && wishes.boost_factor > 0 {
+            let epoch = node.store.epoch_of(slot);
+            let unfinalized = epoch.saturating_sub(node.store.finalized.epoch);
+            late_bid(&self.pools.bids, ready, slot, wishes, &recent, unfinalized)
+        } else {
+            None
+        };
         let failed = |invalid: transition::Invalid| Refusal::Failed(invalid.0.to_string());
         let shared = &mut node.store.shared;
         let mut step = Step::new(&ready.s, &mut ready.applied, shared);
@@ -615,6 +673,38 @@ impl Desk {
             deposits: Vec::new(),
             parent_requests: ready.parent_requests.clone(),
         };
+        if let (Choice::Builder, Some(bid)) = (choice, &bid) {
+            match blinded_block(ready, shared, &wish, contents.clone(), bid) {
+                Ok(new) => return Ok(new),
+                // Any doubt means the node's own payload.
+                Err(reason) => log(&format!(
+                    "The builder's payload can't go into the block of slot {slot}: {}",
+                    reason.0
+                )),
+            }
+        }
+        if let Some(bid) = &late {
+            match bid_block(ready, shared, &wish, contents.clone(), bid) {
+                Ok(new) => {
+                    self.made = Some(new.block.root(&ready.s));
+                    return Ok(new);
+                }
+                Err(reason) => log(&format!(
+                    "The builder's bid can't go into the block of slot {slot}: {}",
+                    reason.0
+                )),
+            }
+        }
+        local?;
+        let Some(built) = &ready.built else {
+            return Err(Refusal::Failed("there is no payload".to_string()));
+        };
+        if !ready.s.has(Fork::Fulu) && !built.blobs.blobs.is_empty() {
+            // Said before anything is signed, so that the client can ask another node.
+            return Err(Refusal::Failed(
+                "blobs from before Fulu aren't published here".to_string(),
+            ));
+        }
         let made = make_block(&ready.s, &ready.state, shared, &wish, contents, Some(built))
             .map_err(failed)?;
         let root = made.block.root(&ready.s);
@@ -649,8 +739,251 @@ impl Desk {
             blobs: built.blobs.blobs.clone(),
             payload_value: built.value,
             envelope: made.envelope,
+            blinded: None,
         })
     }
+
+    /// Asks the builder for a bid, if it may bid for the block that is ready. Gives until when
+    /// the bid may come, and what it has to be.
+    fn ask_builder(
+        &mut self,
+        node: &mut Node,
+        slot: u64,
+        wishes: &Wishes,
+        recent: &[builder::Slot],
+    ) -> Option<((u64, u64), Expected)> {
+        let ready = self.ready.as_ref()?;
+        let s = &ready.s;
+        if self.builders.is_none()
+            || !s.has(Fork::Bellatrix)
+            || s.has(Fork::Gloas)
+            || wishes.boost_factor == 0
+        {
+            return None;
+        }
+        let errand = ready.errand.as_ref()?;
+        let state = &ready.state;
+        let parent = &state.latest_execution_payload_header;
+        if parent.block_hash == [0; 32] {
+            // Payloads haven't begun.
+            return None;
+        }
+        let pubkey = state.validators.get(ready.proposer as usize)?.pubkey;
+        let epoch = node.store.epoch_of(slot);
+        let unfinalized = epoch.saturating_sub(node.store.finalized.epoch);
+        let start = start_of(node, slot);
+        let builders = self.builders.as_mut()?;
+        let Some(registration) = builders.registry.of(&pubkey).copied() else {
+            log(&format!(
+                "No bid is asked for slot {slot}: its proposer isn't registered with the builder"
+            ));
+            return None;
+        };
+        let asked = builders
+            .can_bid(recent, s.slots_per_epoch, unfinalized)
+            .and_then(|()| builders.ask_header(slot, &errand.parent_hash, &pubkey, start));
+        let asked = match asked {
+            Ok(asked) => asked,
+            Err(reason) => {
+                log(&format!("No bid is asked for slot {slot}: {reason}"));
+                return None;
+            }
+        };
+        let mut payload = ExecutionPayload::zero(s);
+        payload.withdrawals = Seq::new(errand.attributes.withdrawals.clone());
+        let expected = Expected {
+            fork: s.fork,
+            parent_hash: errand.parent_hash,
+            prev_randao: errand.attributes.prev_randao,
+            timestamp: errand.attributes.timestamp,
+            block_number: parent.block_number.saturating_add(1),
+            withdrawals_root: payload.withdrawals.root(s),
+            parent_gas_limit: parent.gas_limit,
+            max_blobs: s.max_blobs(epoch),
+            registration,
+            relay_pubkey: builders.relay.pubkey,
+            min_value: Wei::from_gwei(wishes.min_bid),
+        };
+        Some((asked, expected))
+    }
+}
+
+/// The bid that was asked for, if it came in time and can go into the block.
+fn good_bid(
+    builders: &mut Builders,
+    s: &Spec,
+    slot: u64,
+    (until, number): (u64, u64),
+    expected: &Expected,
+) -> Option<SignedBuilderBid> {
+    let bid = match builders.bid(s, number, until) {
+        Ok(Some(bid)) => bid,
+        Ok(None) => {
+            log(&format!("The builder has no bid for slot {slot}"));
+            return None;
+        }
+        Err(reason) => {
+            log(&format!("No bid came for slot {slot}: {reason}"));
+            return None;
+        }
+    };
+    if let Err(reason) = check_bid(s, &bid, expected) {
+        log(&format!(
+            "The builder's bid for slot {slot} is refused: {reason}"
+        ));
+        return None;
+    }
+    if !s.has(Fork::Fulu) && !bid.message.blob_kzg_commitments.is_empty() {
+        log(&format!(
+            "The builder's bid for slot {slot} is refused: blobs from before Fulu aren't published here"
+        ));
+        return None;
+    }
+    Some(bid)
+}
+
+/// The block with a builder's payload, blinded.
+fn blinded_block(
+    ready: &Ready,
+    shared: &mut transition::Shared,
+    wish: &Wish,
+    contents: Contents,
+    bid: &SignedBuilderBid,
+) -> Result<NewBlock, transition::Invalid> {
+    let offer = Offer {
+        header: bid.message.header.clone(),
+        commitments: bid.message.blob_kzg_commitments.to_vec(),
+        requests: bid.message.execution_requests.clone(),
+    };
+    let (blinded, made) =
+        make_blinded_block(&ready.s, &ready.state, shared, wish, contents, &offer)?;
+    // The bid has the lowest byte first.
+    let mut value = bid.message.value;
+    value.reverse();
+    let hash = json::to_hex(&offer.header.block_hash);
+    log(&format!(
+        "The block of slot {} has the builder's payload {hash}",
+        blinded.slot
+    ));
+    Ok(NewBlock {
+        fork: ready.s.fork,
+        // It only stands in for the builder's payload, and is never signed.
+        block: made.block,
+        proofs: Vec::new(),
+        blobs: Vec::new(),
+        payload_value: value,
+        envelope: None,
+        blinded: Some(blinded),
+    })
+}
+
+/// The best bid that builders have sent for the block that is ready, if it may go into the
+/// block and is worth more than the node's own payload. From Gloas on.
+fn late_bid(
+    bids: &Bids,
+    ready: &Ready,
+    slot: u64,
+    wishes: &Wishes,
+    recent: &[builder::Slot],
+    unfinalized: u64,
+) -> Option<SignedExecutionPayloadBid> {
+    let errand = ready.errand.as_ref()?;
+    let parent_root = ready.state.latest_block_header.root(&ready.s);
+    let bid = bids.best(slot, &errand.parent_hash, &parent_root)?.clone();
+    let refuse = |reason: &str| {
+        log(&format!(
+            "The best bid for slot {slot}, of builder {}, is refused: {reason}",
+            bid.message.builder_index
+        ));
+        None
+    };
+    if bid.message.value < wishes.min_bid {
+        return refuse("it is less than the validator wants");
+    }
+    if bid.message.fee_recipient != errand.attributes.suggested_fee_recipient {
+        return refuse("it pays someone else than the validator wants");
+    }
+    let s = &ready.s;
+    if let Some(reason) = Breaker::new().trips(recent, s.slots_per_epoch, unfinalized) {
+        return refuse(reason);
+    }
+    let value = Wei::from_gwei(bid.message.value);
+    if let Some(built) = &ready.built
+        && choose(
+            &Wei::from_be(&built.value),
+            &value,
+            wishes.boost_factor,
+            built.should_override_builder,
+        ) == Choice::Local
+    {
+        return refuse("the node's own payload is worth more");
+    }
+    Some(bid)
+}
+
+/// The block with the bid of a builder, who publishes the payload after it. From Gloas on.
+fn bid_block(
+    ready: &Ready,
+    shared: &mut transition::Shared,
+    wish: &Wish,
+    contents: Contents,
+    bid: &SignedExecutionPayloadBid,
+) -> Result<NewBlock, transition::Invalid> {
+    let made = make_block_with_bid(&ready.s, &ready.state, shared, wish, contents, bid)?;
+    let mut value = Wei::from_gwei(bid.message.value).to_le();
+    value.reverse();
+    log(&format!(
+        "The block of slot {} has the bid of builder {}, of {} Gwei",
+        bid.message.slot, bid.message.builder_index, bid.message.value
+    ));
+    Ok(NewBlock {
+        fork: ready.s.fork,
+        block: made.block,
+        proofs: Vec::new(),
+        blobs: Vec::new(),
+        payload_value: value,
+        envelope: None,
+        blinded: None,
+    })
+}
+
+/// Which of the slots before this one have blocks in the chain of the block that it builds on,
+/// the latest first, for an epoch. From Gloas on, a block whose payload never came counts as missed, unless it is
+/// the last one, whose payload can still come.
+pub fn recent_slots(
+    node: &Node,
+    (parent, status): (Root, PayloadStatus),
+    slot: u64,
+) -> Vec<builder::Slot> {
+    let store = &node.store;
+    let Some(place) = store.find(&parent) else {
+        return Vec::new();
+    };
+    let parent = fork_choice::Node { place, status };
+    let mut recent = Vec::new();
+    let mut at = slot;
+    for _ in 0..store.s.slots_per_epoch {
+        if at == 0 {
+            break;
+        }
+        at = at.saturating_sub(1);
+        let found = store.ancestor(parent, at);
+        let entry = found.and_then(|node| store.entries.get(node.place).map(|e| (node, e)));
+        recent.push(match entry {
+            Some((node, entry)) if entry.slot == at => {
+                if entry.has_late_payload()
+                    && at.saturating_add(1) < slot
+                    && !store.has_payload(node.place)
+                {
+                    builder::Slot::Withheld
+                } else {
+                    builder::Slot::Filled
+                }
+            }
+            _ => builder::Slot::Missed,
+        });
+    }
+    recent
 }
 
 /// The head with the status of its payload.

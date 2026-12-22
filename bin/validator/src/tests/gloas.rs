@@ -14,7 +14,7 @@ use types::{
     BeaconBlock, ExecutionPayloadEnvelope, Fork, SignedBeaconBlock, SignedExecutionPayloadEnvelope,
     Spec, Ssz, encode,
 };
-use validator_core::bodies::NO_BUILDERS;
+use validator_core::bodies;
 use validator_core::per_key::Defaults;
 use validator_core::signing::Chain;
 
@@ -152,7 +152,9 @@ fn a_validator_goes_into_gloas() {
         } else if path.starts_with("/eth/v1/validator/duties/attester/") {
             let more = r#""committee_index":"0","committee_length":"1000","committees_at_slot":"1","validator_committee_index":"3","#;
             duties(path, &pubkey, more)
-        } else if path.starts_with("/eth/v1/validator/duties/proposer/") {
+        } else if path.starts_with("/eth/v1/validator/duties/proposer/")
+            || path.starts_with("/eth/v2/validator/duties/proposer/")
+        {
             duties(path, &pubkey, "")
         } else if path.starts_with("/eth/v1/validator/duties/ptc/") {
             if time / SLOT < FIRST {
@@ -170,7 +172,9 @@ fn a_validator_goes_into_gloas() {
             return (200, new_block(path));
         } else if path.starts_with("/eth/v4/validator/blocks/") {
             assert!(head.starts_with("POST") && head.contains("Eth-Consensus-Version: gloas"));
-            assert!(body == NO_BUILDERS && query(path, "include_payload").starts_with("true"));
+            // Builders may bid, and count as much as the node's own payload.
+            assert!(body == bodies::builders(100));
+            assert!(query(path, "include_payload").starts_with("true"));
             return (200, late_block(path));
         } else if path.starts_with("/eth/v1/events") {
             // It has the payload of this slot, and says nothing more, so it's asked again.
@@ -207,7 +211,7 @@ fn a_validator_goes_into_gloas() {
             passwords: &passwords,
             defaults: Defaults {
                 fee_recipient: OURS,
-                gas_limit: 60_000_000,
+                gas_limit: 36_000_000,
                 graffiti: [6; 32],
             },
             signer: Signer {
@@ -216,6 +220,7 @@ fn a_validator_goes_into_gloas() {
                 timeout_ms: 5000,
             },
             manager: None,
+            builders: Some(crate::board::Builders { boost_factor: 100 }),
             spec: None,
             looks_out: false,
             may_be_new: true,
@@ -238,6 +243,39 @@ fn a_validator_goes_into_gloas() {
     let key = SecretKey::from_bytes(&secret).unwrap();
     let s = Spec::minimal(Fork::Gloas);
     let to = |path: &'static str| sent.iter().filter(move |sent| sent.path == path);
+
+    // Before Gloas the validator registers with builders. From the epoch before it on, it
+    // tells builders what it wants for its next blocks, once for each block.
+    assert!(to("/eth/v1/validator/register_validator").count() >= 1);
+    let mut preferred = Vec::new();
+    for one in to("/eth/v1/validator/proposer_preferences") {
+        assert!(one.head.contains("Eth-Consensus-Version: gloas"));
+        for item in json::parse(&one.body).unwrap().items() {
+            let message = item.get("message").unwrap();
+            let text = |name: &str| message.get(name).and_then(Json::text).unwrap().to_string();
+            let slot: u64 = text("proposal_slot").parse().unwrap();
+            assert!(slot >= FIRST && slot > one.time / SLOT, "{slot}");
+            assert_eq!(text("fee_recipient"), to_hex(&OURS));
+            assert_eq!(text("target_gas_limit"), "36000000");
+            assert_eq!(text("dependent_root"), to_hex(&[9; 32]));
+            let wanted = types::network::ProposerPreferences {
+                dependent_root: [9; 32],
+                proposal_slot: slot,
+                validator_index: 9,
+                fee_recipient: OURS,
+                target_gas_limit: 36_000_000,
+            };
+            let expected = key.sign(chain.preferences(&wanted).signing_root());
+            let signature = item.get("signature").and_then(Json::text).unwrap();
+            assert_eq!(signature, to_hex(&expected.to_bytes()));
+            assert!(!preferred.contains(&slot));
+            preferred.push(slot);
+        }
+    }
+    assert!(
+        preferred.len() >= 2 * SLOTS_PER_EPOCH as usize,
+        "{preferred:?}"
+    );
 
     // Only votes in Gloas can have the index, and there is one for each epoch.
     let mut votes = Vec::new();

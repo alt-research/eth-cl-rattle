@@ -193,6 +193,10 @@ impl<'a> Chain<'a> {
         }
     }
 
+    pub fn set_builders(&mut self, builders: Option<crate::builders::Builders>) {
+        self.desk.builders = builders;
+    }
+
     /// Goes on until something is wrong with this node, or the network has failed.
     pub fn run(mut self) -> Result<bool, String> {
         loop {
@@ -519,7 +523,9 @@ impl<'a> Chain<'a> {
             }
             Topic::Bid => {
                 let bid: SignedExecutionPayloadBid = read(&s, &data)?;
-                self.gate().bid(&bid)
+                self.gate().bid(&bid)?;
+                self.desk.keep_bid(&bid);
+                Ok(())
             }
             Topic::Preferences => {
                 let preferences: SignedProposerPreferences = read(&s, &data)?;

@@ -270,6 +270,7 @@ fn a_hostile_node_gets_nothing_slashable() {
                 timeout_ms: 5000,
             },
             manager: None,
+            builders: None,
             spec: None,
             looks_out: false,
             may_be_new: true,

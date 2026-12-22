@@ -5,7 +5,7 @@ use crate::ids::{number, root};
 use crate::response::{Kind, Response};
 use crate::text::{Object, put_number, put_wide_digits};
 use crate::uri::Target;
-use crate::validating::{Duties, NewBlock, Refusal, Validating};
+use crate::validating::{Duties, NewBlock, Refusal, Validating, Wishes};
 use crate::values::ToJson;
 use types::{Fork, Pubkey, Root, Signature, Spec, Ssz};
 
@@ -349,19 +349,28 @@ fn randao(target: &Target) -> Result<Signature, Response> {
     Err(bad("Invalid randao_reveal"))
 }
 
-/// What a request for a block says, whatever its version.
+/// What a request for a block says, whatever its version. From Gloas on, the wishes are in
+/// its body.
 fn ask_block<N: Validating>(
     node: &mut N,
     slot: u64,
     target: &Target,
+    wishes: Option<Wishes>,
 ) -> Result<NewBlock, Response> {
     let randao = randao(target)?;
     let graffiti = match target.value("graffiti") {
         Some(_) => asked_root(target, "graffiti")?,
         None => [0; 32],
     };
-    asked(target, "builder_boost_factor")?;
-    node.new_block(slot, &randao, &graffiti).map_err(refused)
+    let wishes = match wishes {
+        Some(wishes) => wishes,
+        None => Wishes {
+            boost_factor: asked(target, "builder_boost_factor")?.unwrap_or(100),
+            min_bid: 0,
+        },
+    };
+    node.new_block(slot, &randao, &graffiti, &wishes)
+        .map_err(refused)
 }
 
 fn write<T: Ssz + ToJson>(s: &Spec, value: &T, kind: Kind, out: &mut Vec<u8>) {
@@ -382,15 +391,16 @@ fn wei_digits(value: &[u8; 32]) -> String {
     String::from_utf8(digits).unwrap_or_default()
 }
 
-/// A block to sign from Gloas on, with its payload if that is asked for. The payload always
-/// comes from the node's own execution client: nobody asks the builders in the request's
-/// body, and bids that others publish aren't looked at.
+/// A block to sign from Gloas on, with its payload if that is asked for and it was built here.
+/// The payload is a builder's if the node took a bid that builders published. It doesn't ask
+/// the builders that the request's body names.
 pub(crate) fn late_block<N: Validating>(
     node: &mut N,
     s: &Spec,
     slot: &str,
     target: &Target,
     kind: Kind,
+    wishes: Wishes,
 ) -> Answered {
     let Some(slot) = number(slot) else {
         return Err(bad(&format!("Invalid slot: {slot}")));
@@ -402,8 +412,10 @@ pub(crate) fn late_block<N: Validating>(
         None => return Err(missing("include_payload")),
     };
     let s = late_spec(s, slot)?;
-    let new = ask_block(node, slot, target)?;
+    let new = ask_block(node, slot, target, Some(wishes))?;
     let digits = wei_digits(&new.payload_value);
+    // A builder's payload is the builder's to publish.
+    let wants_payload = wants_payload && new.envelope.is_some();
     let mut data = Vec::new();
     if wants_payload {
         let Some(contents) = LateBlockContents::of(new) else {
@@ -438,8 +450,8 @@ pub(crate) fn late_block<N: Validating>(
     })
 }
 
-/// A block to sign, before Gloas. Its payload always comes from the node's own execution
-/// client, so what the request says of builders changes nothing.
+/// A block to sign, before Gloas. If a builder's payload is better, it is blinded: it has only
+/// the payload's header, and no blobs.
 pub(crate) fn new_block<N: Validating>(
     node: &mut N,
     s: &Spec,
@@ -453,12 +465,26 @@ pub(crate) fn new_block<N: Validating>(
     if late_spec(s, slot).is_ok() {
         return Err(bad("blocks since Gloas are made with version 4"));
     }
-    let new = ask_block(node, slot, target)?;
+    let new = ask_block(node, slot, target, None)?;
     let fork = new.fork;
     let s = s.at(fork);
     let digits = wei_digits(&new.payload_value);
+    let is_blinded = new.blinded.is_some();
     let mut body = Vec::new();
-    if kind == Kind::Ssz {
+    if let Some(blinded) = &new.blinded {
+        if kind == Kind::Ssz {
+            blinded.write(&s, &mut body);
+        } else {
+            let mut object = Object::open(&mut body);
+            object.text(&mut body, "version", fork.name());
+            object.bool(&mut body, "execution_payload_blinded", true);
+            object.text(&mut body, "execution_payload_value", &digits);
+            object.number(&mut body, "consensus_block_value", 0);
+            object.name(&mut body, "data");
+            blinded.put_json(&s, &mut body);
+            object.close(&mut body);
+        }
+    } else if kind == Kind::Ssz {
         if has_blobs(fork) {
             BlockContents::of(new).write(&s, &mut body);
         } else {
@@ -482,7 +508,7 @@ pub(crate) fn new_block<N: Validating>(
         kind: Some(kind),
         version: Some(fork),
         fields: vec![
-            ("Eth-Execution-Payload-Blinded", "false".to_string()),
+            ("Eth-Execution-Payload-Blinded", is_blinded.to_string()),
             ("Eth-Execution-Payload-Value", digits),
             ("Eth-Consensus-Block-Value", "0".to_string()),
         ],

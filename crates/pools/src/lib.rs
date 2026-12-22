@@ -5,6 +5,7 @@
 // signatures. They have no clock: the caller says when to prune.
 
 mod attestations;
+mod bids;
 mod contents;
 mod operations;
 mod payloads;
@@ -12,6 +13,7 @@ mod sync;
 mod votes;
 
 pub use attestations::Attestations;
+pub use bids::Bids;
 pub use contents::{Contents, Pools};
 pub use operations::Operations;
 pub use payloads::PayloadAttestations;

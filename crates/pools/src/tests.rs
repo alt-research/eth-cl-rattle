@@ -630,3 +630,36 @@ fn payload_attestations() {
     pools.on_slot(&s, 13);
     assert!(pools.payloads.list(&s, None).is_empty());
 }
+
+/// Of the bids for a slot and parent only the highest is kept, and none once the slot is past.
+#[test]
+fn bids_keep_the_highest() {
+    let s = Spec::minimal(Fork::Gloas);
+    let mut bids = crate::Bids::new();
+    let bid = |slot: u64, parent: u8, value: u64| {
+        let mut signed = types::SignedExecutionPayloadBid::zero(&s);
+        signed.message.slot = slot;
+        signed.message.parent_block_hash = [parent; 32];
+        signed.message.parent_block_root = [parent; 32];
+        signed.message.value = value;
+        signed
+    };
+    assert!(bids.add(&bid(5, 1, 10)));
+    assert!(!bids.add(&bid(5, 1, 10)));
+    assert!(!bids.add(&bid(5, 1, 9)));
+    assert!(bids.add(&bid(5, 1, 11)));
+    assert!(bids.add(&bid(5, 2, 3)));
+    assert!(bids.add(&bid(6, 1, 1)));
+    assert_eq!(bids.len(), 3);
+    let best = bids.best(5, &[1; 32], &[1; 32]).unwrap();
+    assert_eq!(best.message.value, 11);
+    assert!(bids.best(5, &[1; 32], &[2; 32]).is_none());
+    bids.prune(6);
+    assert_eq!(bids.len(), 1);
+    assert!(bids.best(5, &[2; 32], &[2; 32]).is_none());
+    // There is room only for so many.
+    for slot in 7..400 {
+        bids.add(&bid(slot, 1, 1));
+    }
+    assert_eq!(bids.len(), 256);
+}

@@ -104,10 +104,24 @@ pub fn request(chain: &Chain, message: &Message, signing_root: &Root) -> Vec<u8>
             "payload_attestation_message",
             versioned(&s, "data", to_json(&s, data)),
         ),
+        Message::Preferences(preferences) => (
+            "PROPOSER_PREFERENCES",
+            "proposer_preferences",
+            versioned(&s, "data", to_json(&s, preferences)),
+        ),
+        Message::Registration(registration) => (
+            "VALIDATOR_REGISTRATION",
+            "validator_registration",
+            text(to_json(&s, registration)),
+        ),
+    };
+    let fork = match message {
+        // It is signed for no fork, and the API leaves this out.
+        Message::Registration(_) => String::new(),
+        _ => format!(r#""fork_info":{},"#, fork_info(chain, epoch)),
     };
     format!(
-        r#"{{"type":"{kind}","fork_info":{},"signingRoot":"{}","{member}":{body}}}"#,
-        fork_info(chain, epoch),
+        r#"{{"type":"{kind}",{fork}"signingRoot":"{}","{member}":{body}}}"#,
         to_hex(signing_root)
     )
     .into_bytes()

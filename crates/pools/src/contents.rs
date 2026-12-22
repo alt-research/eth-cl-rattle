@@ -1,6 +1,7 @@
 // All pools together, and what they give a block.
 
 use crate::attestations::Attestations;
+use crate::bids::Bids;
 use crate::operations::Operations;
 use crate::payloads::PayloadAttestations;
 use crate::sync::{SyncSignatures, none};
@@ -18,6 +19,8 @@ pub struct Pools {
     pub sync: SyncSignatures,
     /// From Gloas on.
     pub payloads: PayloadAttestations,
+    /// The bids of builders, from Gloas on.
+    pub bids: Bids,
 }
 
 /// The part of a block's body that comes from the pools.
@@ -170,6 +173,7 @@ impl Pools {
         self.attestations.prune(slot, s.slots_per_epoch);
         self.sync.prune(slot);
         self.payloads.prune(slot);
+        self.bids.prune(slot);
     }
 
     /// Forgets what the last finalized state has done.
