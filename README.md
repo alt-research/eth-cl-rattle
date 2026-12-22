@@ -77,7 +77,8 @@ it builds.
   other client.
 - 📦 **No `unsafe`, axioms or foreign code**: the proofs rest on Rattle alone. The networking is
   from [discv5-rattle](https://github.com/jiayaoqijia/discv5-rattle) and
-  [libp2p-rattle](https://github.com/jiayaoqijia/libp2p-rattle), which have the same proofs.
+  [libp2p-rattle](https://github.com/jiayaoqijia/libp2p-rattle), which have the same proofs, and
+  HTTPS from [tls-rattle](https://github.com/jiayaoqijia/tls-rattle), with TLS 1.3.
 
 ## Quickstart
 
@@ -212,7 +213,7 @@ before:
   too many, and runs of days on public networks.
 - [ ] **Serving validators.** Left to do: fetching the older columns of the groups that it
   keeps for more validators.
-- [ ] **Validator client.** Left to do: HTTPS.
+- [ ] **Validator client.** Left to do: HTTPS for the key manager.
 - [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
   execution client. Left to do: longer runs with one, and validators.
 
@@ -448,7 +449,7 @@ flowchart TD
 ```
 
 The arrows show the main dependencies. Outside this repository there are only Rattle's
-standard library, discv5-rattle and libp2p-rattle.
+standard library, discv5-rattle, libp2p-rattle and tls-rattle.
 
 | Path | Contents |
 |---|---|
