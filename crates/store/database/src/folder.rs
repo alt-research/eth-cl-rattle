@@ -2,7 +2,7 @@
 
 use crate::disk::sync;
 use std::fs::{self, File, TryLockError};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use store::{Action, FOLDERS, Name, is_unfinished};
 
 /// While it's locked, no other program that asks can use the folder.
@@ -71,6 +71,31 @@ impl Folder {
         match fs::read(&path) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("{path}: {error}")),
+        }
+    }
+
+    /// Some bytes of a file. `None` if there is no such file, or if it ends before.
+    pub fn read_part(
+        &self,
+        name: &Name,
+        offset: u64,
+        size: u64,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let path = format!("{}/{}", self.path, name.path());
+        let mut bytes = vec![0; size as usize];
+        let read = File::open(&path).and_then(|mut file| {
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(&mut bytes)
+        });
+        match read {
+            Ok(()) => Ok(Some(bytes)),
+            Err(error)
+                if error.kind() == ErrorKind::NotFound
+                    || error.kind() == ErrorKind::UnexpectedEof =>
+            {
+                Ok(None)
+            }
             Err(error) => Err(format!("{path}: {error}")),
         }
     }

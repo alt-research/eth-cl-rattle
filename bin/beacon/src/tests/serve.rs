@@ -36,7 +36,7 @@ fn save_chain(node: &mut Node, slots: u64, empty: &[u64]) -> Vec<Root> {
         let records = [
             Record::block(root, encode(&s, &signed)).unwrap(),
             Record::envelope(slot, root, encode(&s, &envelope(node, slot, root))),
-            Record::column(slot, root, 3, encode(&s, &column)),
+            Record::columns(slot, root, vec![(3, encode(&s, &column))]).unwrap(),
         ];
         node.database.save(&records).unwrap();
         roots.push(root);

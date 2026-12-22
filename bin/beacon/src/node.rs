@@ -414,6 +414,28 @@ pub fn open<'a>(
     Ok(node)
 }
 
+/// Adds the records with the data of a block, if there is any: its columns together, or before
+/// Fulu each blob alone.
+pub fn add_data(
+    records: &mut Vec<Record>,
+    has_columns: bool,
+    block: &follow::Place,
+    data: Vec<(u64, Vec<u8>)>,
+) -> Result<(), String> {
+    let (slot, root) = (block.slot, block.root);
+    if !has_columns {
+        for (index, ssz) in data {
+            records.push(Record::blob(slot, root, index, ssz));
+        }
+    } else if !data.is_empty() {
+        let Some(record) = Record::columns(slot, root, data) else {
+            return Err("a block has two columns with one number".to_string());
+        };
+        records.push(record);
+    }
+    Ok(())
+}
+
 /// The block of a saved state.
 fn saved_anchor(
     database: &Database,
@@ -667,9 +689,12 @@ impl Node<'_> {
         };
         let slot = entry.slot;
         let mut records = Vec::new();
-        for (column, ssz) in columns {
-            records.push(Record::column(slot, *block, column, ssz));
-        }
+        add_data(
+            &mut records,
+            true,
+            &follow::Place { slot, root: *block },
+            columns,
+        )?;
         records.push(Record::envelope(slot, *block, ssz));
         self.database.save(&records)
     }
@@ -764,13 +789,7 @@ impl Node<'_> {
         };
         let has_columns = self.spec_at(slot).has(Fork::Fulu);
         let mut records = Vec::new();
-        for (column, ssz) in columns {
-            records.push(if has_columns {
-                Record::column(slot, root, column, ssz)
-            } else {
-                Record::blob(slot, root, column, ssz)
-            });
-        }
+        add_data(&mut records, has_columns, &block.place, columns)?;
         records.push(record);
         self.database.save(&records)
     }

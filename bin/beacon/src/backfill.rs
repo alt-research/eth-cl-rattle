@@ -13,7 +13,7 @@
 // is on the disk.
 
 use crate::network::Order;
-use crate::node::{Node, log};
+use crate::node::{Node, add_data, log};
 use crate::queue::Queue;
 use follow::{Block, Place};
 use kzg::Setup;
@@ -438,16 +438,13 @@ impl Backfiller {
                 block,
                 data,
                 payload,
-                from: _,
+                from,
             } = item;
             let Place { slot, root } = block.place;
-            let s = node.spec_at(slot);
-            for (index, ssz) in data {
-                records.push(if s.has(Fork::Fulu) {
-                    Record::column(slot, root, index, ssz)
-                } else {
-                    Record::blob(slot, root, index, ssz)
-                });
+            let has_columns = node.spec_at(slot).has(Fork::Fulu);
+            if add_data(&mut records, has_columns, &block.place, data).is_err() {
+                bad = Some(from);
+                break;
             }
             if let Some(ssz) = payload {
                 records.push(Record::envelope(slot, root, ssz));

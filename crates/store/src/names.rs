@@ -12,7 +12,7 @@ pub enum Kind {
     Block,
     /// A payload that came apart from its block, as from Gloas on.
     Envelope,
-    /// One data column of a block.
+    /// One data column of a block. Older versions saved each one alone.
     Column,
     /// What is head, justified and finalized.
     Pointers,
@@ -26,10 +26,12 @@ pub enum Kind {
     Light,
     /// What light clients get for a period of the sync committee, by its number.
     Period,
+    /// Data columns of a block that were saved together.
+    Columns,
 }
 
 /// One folder for each kind.
-pub const FOLDERS: [&str; 10] = [
+pub const FOLDERS: [&str; 11] = [
     "states",
     "blocks",
     "envelopes",
@@ -40,9 +42,10 @@ pub const FOLDERS: [&str; 10] = [
     "history",
     "light",
     "periods",
+    "column_sets",
 ];
 
-const KINDS: [Kind; 10] = [
+const KINDS: [Kind; 11] = [
     Kind::State,
     Kind::Block,
     Kind::Envelope,
@@ -53,6 +56,7 @@ const KINDS: [Kind; 10] = [
     Kind::History,
     Kind::Light,
     Kind::Period,
+    Kind::Columns,
 ];
 
 /// What the name of a file ends in until all of it is on the disk.
@@ -71,6 +75,7 @@ impl Kind {
             Kind::History => "history",
             Kind::Light => "light",
             Kind::Period => "periods",
+            Kind::Columns => "column_sets",
         }
     }
 
@@ -86,6 +91,7 @@ impl Kind {
             Kind::History => "history",
             Kind::Light => "light",
             Kind::Period => "period",
+            Kind::Columns => "columns",
         }
     }
 
@@ -102,6 +108,7 @@ impl Kind {
             Kind::History => 8,
             Kind::Light => 9,
             Kind::Period => 10,
+            Kind::Columns => 11,
         }
     }
 }
@@ -116,6 +123,8 @@ pub struct Name {
     /// Which column or blob it is, or which of the pointers, keys or histories. Later ones
     /// have higher numbers. For a period it is the period's. For all others it is zero.
     pub number: u64,
+    /// Which columns were saved together, with a bit for each. For all others it is zero.
+    pub columns: u128,
 }
 
 impl Name {
@@ -126,6 +135,7 @@ impl Name {
             slot,
             root,
             number: 0,
+            columns: 0,
         }
     }
 
@@ -135,6 +145,17 @@ impl Name {
             slot,
             root,
             number: column,
+            columns: 0,
+        }
+    }
+
+    pub fn of_columns(slot: u64, root: Root, columns: u128) -> Name {
+        Name {
+            kind: Kind::Columns,
+            slot,
+            root,
+            number: 0,
+            columns,
         }
     }
 
@@ -144,6 +165,7 @@ impl Name {
             slot,
             root,
             number: index,
+            columns: 0,
         }
     }
 
@@ -154,6 +176,7 @@ impl Name {
             slot: 0,
             root: [0; 32],
             number,
+            columns: 0,
         }
     }
 
@@ -169,6 +192,12 @@ impl Name {
                 self.slot,
                 to_hex(&self.root),
                 self.number
+            ),
+            Kind::Columns => format!(
+                "{:012}-{}-{}.{ending}",
+                self.slot,
+                to_hex(&self.root),
+                to_hex(&self.columns.to_be_bytes())
             ),
             Kind::Pointers | Kind::Keys | Kind::History | Kind::Period => {
                 format!("{:020}.{ending}", self.number)
@@ -208,6 +237,10 @@ impl Name {
                 let mut name = Name::of_column(first, root, number(parts.next()?)?);
                 name.kind = kind;
                 name
+            }
+            Kind::Columns => {
+                let root = from_hex(parts.next()?)?;
+                Name::of_columns(first, root, u128::from_be_bytes(from_hex(parts.next()?)?))
             }
             Kind::Pointers | Kind::Keys | Kind::History | Kind::Period => {
                 Name::numbered(kind, first)
@@ -260,18 +293,18 @@ fn digit(byte: u8) -> Option<u8> {
     }
 }
 
-fn from_hex(text: &str) -> Option<Root> {
+fn from_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let text = text.as_bytes();
-    if text.len() != 64 {
+    if text.len() != N.saturating_mul(2) {
         return None;
     }
-    let mut root = [0; 32];
+    let mut bytes = [0; N];
     let mut place: usize = 0;
-    for byte in &mut root {
+    for byte in &mut bytes {
         let high = digit(*text.get(place)?)?;
         let low = digit(*text.get(place.saturating_add(1))?)?;
         *byte = high << 4 | low;
         place = place.saturating_add(2);
     }
-    Some(root)
+    Some(bytes)
 }
