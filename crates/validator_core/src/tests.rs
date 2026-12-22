@@ -957,6 +957,46 @@ fn requests_to_a_remote_signer() {
     assert!(!at(data, &["blob_data_available"]).is_true());
     assert_eq!(text_at(data, &["slot"]), slot.to_string());
 
+    // What builders are told. Preferences are signed for the fork of the block, and a
+    // registration for none.
+    let wanted = types::network::ProposerPreferences {
+        dependent_root: [4; 32],
+        proposal_slot: slot,
+        validator_index: 7,
+        fee_recipient: [8; 20],
+        target_gas_limit: 60_000_000,
+    };
+    let sent = json::parse(&request(
+        &gloas,
+        gloas.preferences(&wanted).message(),
+        &root,
+    ))
+    .unwrap();
+    assert_eq!(text_at(&sent, &["type"]), "PROPOSER_PREFERENCES");
+    assert_eq!(
+        text_at(&sent, &["proposer_preferences", "version"]),
+        "GLOAS"
+    );
+    assert_eq!(
+        text_at(&sent, &["proposer_preferences", "data", "target_gas_limit"]),
+        "60000000"
+    );
+    assert_eq!(fork(&sent, "current_version"), "0x07000000");
+    let registration = types::builder::ValidatorRegistration {
+        fee_recipient: [8; 20],
+        gas_limit: 60_000_000,
+        timestamp: 1_800_000_000,
+        pubkey: [2; 48],
+    };
+    let sent = parse(chain.registration(&registration).message());
+    assert_eq!(text_at(&sent, &["type"]), "VALIDATOR_REGISTRATION");
+    assert!(sent.get("fork_info").is_none());
+    let data = at(&sent, &["validator_registration"]);
+    assert_eq!(text_at(data, &["fee_recipient"]), json::to_hex(&[8; 20]));
+    assert_eq!(text_at(data, &["gas_limit"]), "60000000");
+    assert_eq!(text_at(data, &["timestamp"]), "1800000000");
+    assert_eq!(text_at(data, &["pubkey"]), json::to_hex(&[2; 48]));
+
     // The answers: JSON, a JSON text, or only the hexadecimal.
     let signature = json::to_hex(&[3; 96]);
     for answer in [

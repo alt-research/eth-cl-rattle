@@ -21,7 +21,7 @@ use validator_core::per_key::PerKey;
 use validator_core::signing::Chain;
 
 /// The last fork whose rules this program knows.
-pub const NEWEST: Fork = Fork::Gloas;
+pub const NEWEST: Fork = Fork::Heze;
 
 /// What our validators want of builders, up to Fulu.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

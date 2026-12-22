@@ -320,7 +320,11 @@ impl Planner<'_> {
         if signed.is_empty() {
             return;
         }
-        let s = board.chain.spec.at(Fork::Gloas);
+        // In the epoch before Gloas, they are of that fork already.
+        let s = board
+            .chain
+            .spec
+            .at(board.chain.spec_at(slot).fork.max(Fork::Gloas));
         let body = bodies::preferences(&s, signed);
         let end = self.end();
         let sent = self
@@ -610,6 +614,10 @@ impl Planner<'_> {
         let next = this.saturating_add(1);
         for (period, epoch) in [(this, epoch), (next, next.saturating_mul(length))] {
             if !is_new && !board.facts.lock().duties.needs_period(period, count) {
+                continue;
+            }
+            // In the last slot of a period, nobody knows the one after the next yet.
+            if period > self.period(board.chain.epoch_of(slot)).saturating_add(1) {
                 continue;
             }
             let path = bodies::sync_duties(epoch);

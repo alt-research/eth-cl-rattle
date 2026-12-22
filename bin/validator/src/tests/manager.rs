@@ -187,7 +187,7 @@ fn start(node: u16, base: &str, port: u16, token_path: Option<String>) {
                 port,
                 token_path: token_path.as_deref(),
             }),
-            builders: None,
+            builders: Some(crate::board::Builders { boost_factor: 100 }),
             spec: None,
             looks_out: false,
             may_be_new: true,
@@ -393,6 +393,24 @@ fn a_key_moves_with_what_it_signed() {
             .unwrap()
             .contains(&to_hex(&THEIRS))
     );
+
+    // The builders hear of it at once, and not in the next epoch.
+    let registered = || {
+        let mut found = Vec::new();
+        for (path, body, _) in sent_to.lock().unwrap().iter() {
+            if path == "/eth/v1/validator/register_validator" {
+                for one in json::parse(body).unwrap().items() {
+                    let message = one.get("message").unwrap();
+                    let address = message.get("fee_recipient").unwrap().text().unwrap();
+                    found.push(address.to_string());
+                }
+            }
+        }
+        found
+    };
+    wait_for("new registration", || {
+        registered().last() == Some(&to_hex(&THEIRS))
+    });
 
     // A remote key comes and goes.
     let remote = to_hex(

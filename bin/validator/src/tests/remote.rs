@@ -111,7 +111,9 @@ fn signer(keys: Vec<(u64, &'static str)>, asked: Asked) -> u16 {
             return (404, b"{\"message\":\"no such key\"}".to_vec());
         };
         let request = json::parse(body).unwrap();
-        assert!(request.get("fork_info").unwrap().get("fork").is_some());
+        // All but a registration with builders is signed for a fork.
+        let is_registration = request.get("type").unwrap().text() == Some("VALIDATOR_REGISTRATION");
+        assert_eq!(request.get("fork_info").is_none(), is_registration);
         let root: [u8; 32] = bytes(request.get("signingRoot").unwrap().text().unwrap());
         asked.lock().unwrap().push((pubkey(*index), request));
         let signature = match *behavior {
@@ -262,7 +264,7 @@ fn remote_keys_that_are_good_slow_wrong_or_away() {
                 timeout_ms: TIMEOUT_MS,
             },
             manager: None,
-            builders: None,
+            builders: Some(crate::board::Builders { boost_factor: 100 }),
             spec: None,
             looks_out: false,
             may_be_new: true,
@@ -280,6 +282,7 @@ fn remote_keys_that_are_good_slow_wrong_or_away() {
     let start = genesis * 1000;
     let mut voted: HashMap<u64, Vec<(u64, u64)>> = HashMap::new();
     let mut blocks = Vec::new();
+    let mut registered = Vec::new();
     for (path, body, time) in sent.lock().unwrap().iter() {
         if path == "/eth/v2/beacon/pool/attestations" {
             for vote in json::parse(body).unwrap().items() {
@@ -308,12 +311,37 @@ fn remote_keys_that_are_good_slow_wrong_or_away() {
                 let late = time - start - slot * SLOT;
                 voted.entry(index).or_default().push((slot, late));
             }
+        } else if path == "/eth/v1/validator/register_validator" {
+            for one in json::parse(body).unwrap().items() {
+                let text = |json: Option<&json::Json>| json.unwrap().text().unwrap().to_string();
+                let message = one.get("message").unwrap();
+                let key: [u8; 48] = bytes(&text(message.get("pubkey")));
+                let registration = types::builder::ValidatorRegistration {
+                    fee_recipient: bytes(&text(message.get("fee_recipient"))),
+                    gas_limit: text(message.get("gas_limit")).parse().unwrap(),
+                    timestamp: text(message.get("timestamp")).parse().unwrap(),
+                    pubkey: key,
+                };
+                let harmless = chain.registration(&registration);
+                let signature: [u8; 96] = bytes(&text(one.get("signature")));
+                let public = PublicKey::from_bytes(&key).unwrap();
+                assert!(verify(&public, harmless.signing_root(), &signature));
+                registered.push(to_hex(&key));
+            }
         } else if path == "/eth/v2/beacon/blocks" {
             blocks.push(u64::from_le_bytes(body[112..120].try_into().unwrap()));
         }
     }
     println!("votes {voted:?}");
     println!("blocks {blocks:?}");
+
+    // Builders hear of the keys that sign, and of no key whose signature is wrong or missing.
+    for index in [LOCAL, GOOD] {
+        assert!(registered.contains(&key_of(&local, index)), "{index}");
+    }
+    for index in [WRONG, AWAY] {
+        assert!(!registered.contains(&key_of(&local, index)), "{index}");
+    }
 
     // The local key votes in each epoch, at a third of the slot as if there were no signer.
     let first_votes = &voted[&LOCAL];

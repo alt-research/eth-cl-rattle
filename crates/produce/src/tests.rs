@@ -537,7 +537,17 @@ fn bad_contents_cost_no_block() {
 /// A chain into Gloas, in which some payloads never come and some request something.
 #[test]
 fn a_chain_with_late_payloads() {
-    let mut net = network_until(Fork::Gloas);
+    late_payloads(Fork::Gloas, 10, 4);
+}
+
+/// The same chain into Heze. Its first block has the requests of a payload of Gloas.
+#[test]
+fn a_chain_into_heze() {
+    late_payloads(Fork::Heze, 12, 8);
+}
+
+fn late_payloads(newest: Fork, epochs: u64, expected_missing: usize) {
+    let mut net = network_until(newest);
     let slots = net.s.slots_per_epoch;
     // The first validators get their addresses in Capella, and more than they need, so that
     // there is something to withdraw.
@@ -547,7 +557,7 @@ fn a_chain_with_late_payloads() {
     }
     let mut withdrawn = 0;
     let mut missing = 0;
-    while net.state.slot < 10 * slots {
+    while net.state.slot < epochs * slots {
         let next = net.state.slot + 1;
         let was_missing = net.s.has(Fork::Gloas) && net.envelope.is_none();
         let last_hash = net.state.latest_block_hash;
@@ -571,15 +581,15 @@ fn a_chain_with_late_payloads() {
         }
         net.judge();
     }
-    assert_eq!(net.s.fork, Fork::Gloas);
-    assert_eq!(missing, 4);
+    assert_eq!(net.s.fork, newest);
+    assert_eq!(missing, expected_missing);
     assert!(withdrawn > 0);
     // All votes come with the next block, and so does what the payload committee says.
     let count = |name| net.seen.iter().filter(|seen| **seen == name).count();
-    assert_eq!(count("payload attestation") as u64, 3 * slots);
+    assert_eq!(count("payload attestation") as u64, (epochs - 7) * slots);
     let last = net.last + 1;
     assert_eq!(count("attestation"), net.expected - last);
-    assert!(net.state.finalized_checkpoint.epoch >= 7);
+    assert!(net.state.finalized_checkpoint.epoch >= epochs - 3);
 }
 
 /// What the parent's payload requests comes before all else in a block, and can make an

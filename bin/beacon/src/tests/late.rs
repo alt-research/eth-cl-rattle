@@ -2,8 +2,10 @@
 
 use super::execution::Client;
 use super::explorer::{genesis, save, spec, with_client};
-use crate::desk::Desk;
+use crate::desk::{Desk, recent_slots};
 use crate::node::Node;
+use builder::Slot;
+use fork_choice::PayloadStatus;
 use payload_hash::block_hash;
 use std::sync::atomic::Ordering::SeqCst;
 use transition::{Shared, Step};
@@ -146,6 +148,10 @@ fn a_late_block_without_votes_is_replaced() {
         assert_eq!(node.told.unwrap().1, hash_of(node, &parent));
         let old = (parent, hash_of(node, &parent));
         assert_eq!(base(node, desk), old);
+        // For the builders, the chain is the one without the late block.
+        let recent = |root| recent_slots(node, (root, PayloadStatus::Full), 4);
+        assert_eq!(recent(parent)[..2], [Slot::Missed, Slot::Filled]);
+        assert_eq!(recent(late)[..2], [Slot::Filled, Slot::Filled]);
         // Those who vote in its slot don't see it in time.
         set_time(node, 4, 200);
         vote(node, 3, parent);

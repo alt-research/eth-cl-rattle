@@ -1,0 +1,42 @@
+# A private network of eth-rattle and eth-cl-rattle alone, which goes from Gloas and
+# Amsterdam to Heze and Bogota, with the rules of hegota-devnet-1 (consensus specs v1.7.0).
+# The package doesn't know eth-rattle, which has a script that adds it. See docs/NETWORKS.md.
+
+participants:
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:hegota
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:hegota
+    supernode: true
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:hegota
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:hegota
+    count: 3
+
+network_params:
+  preset: minimal
+  gloas_fork_epoch: 0
+  heze_fork_epoch: 4
+  num_validator_keys_per_node: 32
+  genesis_delay: 60
+
+ethereum_genesis_generator_params:
+  image: ethpandaops/ethereum-genesis-generator:6.2.15
+
+additional_services:
+  - dora
+  - spamoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 20
+    - scenario: blob-combined
+      config:
+        throughput: 2
