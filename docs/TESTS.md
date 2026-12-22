@@ -642,6 +642,30 @@ answered, for less than an hour. Hoodi has 1.7 million validators.
 The machine was shared. Not tried: the mainnet preset with validators on this
 node, and more than 32 validators for each node.
 
+### Custody of validators
+
+On December 22, 2026, the network of [NETWORKS.md](NETWORKS.md#custody-of-validators) ran with
+three of `beacon node`, none of them a supernode, each with 32 validators, which have 1024 ETH.
+Gloas began at epoch 3. The machine was shared and overloaded: Lodestar and Prysm fell behind,
+the chain stopped becoming final after epoch 7, and many slots had no block.
+
+- **The count:** each of our nodes began with 8 custody groups. As soon as its validators had
+  been heard of, it logged that it keeps 32, and its record and metadata said 32, whether it
+  served our own validator client, Lighthouse's or Teku's. Lighthouse had 32 in the metadata of
+  all three, and the earliest slots 11, 12 and 14 in their status.
+- **The subnets:** for the two nodes that had connected to Lighthouse after the fork, Lighthouse
+  listed exactly the 32 column subnets that their records name. For the third, it listed none,
+  as for Lodestar, because Lighthouse forgets a subnet when a peer leaves the old fork's topic
+  (see [NETWORKS.md](NETWORKS.md#custody-of-validators)).
+- **The columns:** from slot 24 to the head, the three nodes had columns for 80, 69 and 90
+  blocks, each time exactly the 32 that their records name. 9, 13 and 9 blocks had no blobs.
+- **A restart:** one node was stopped and started. It kept 32 groups, from `custody.txt`, and
+  said so. Its status then named slot 109 as the earliest. That was a mistake, which is fixed and
+  has a test: the beginning of its folder still had the columns of 8 groups.
+- **EIP-8070:** from Gloas on, geth and reth were told the columns in each
+  `engine_forkchoiceUpdatedV4`. Neither refused a call, and 74 to 88 payloads were valid on each
+  of our nodes.
+
 ## The parts of a node
 
 `beacon` uses the database, the requests, the Beacon API, as [above](#as-a-node-of-a-network),

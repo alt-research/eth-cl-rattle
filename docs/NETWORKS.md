@@ -360,6 +360,49 @@ cmp replay.ssz saved/states/before.ssz
 By default, geth fetches only some of the blobs as a whole. A node that has to publish them
 needs all, so its geth gets `--blobpool.fetchprobability=100`.
 
+### Custody of validators
+
+The more balance a node's validators have, the more custody groups it keeps: one for each
+32 ETH, at least 8 and at most 128, as `get_validators_custody_requirement` in Fulu's
+`validator.md` says. The node counts the effective balances of the validators that it has heard
+of in the last three epochs, through `prepare_beacon_proposer` or the subnet routes, in the
+last final state. A higher count goes at once into its record (`cgc`) and metadata, it joins
+the new column subnets, and it notes the count in `custody.txt` in its folder, so that it keeps
+as many after a restart. The count never goes down. Its status tells other nodes the first slot
+from which it has all of these columns.
+[`devnet/custody.yaml`](../devnet/custody.yaml) is `serving.yaml` without the supernode among
+our nodes, and with Gloas from epoch 3, from when on the execution clients hear which columns
+are kept (EIP-8070):
+
+```sh
+kurtosis run --enclave custody --args-file devnet/custody.yaml \
+    github.com/ethpandaops/ethereum-package@676b35b7ba2948121387b3793fb0464d76c5b5c1
+O="$(for n in 6-ethlambda-geth 7-ethlambda-geth 8-ethlambda-reth; do
+    kurtosis port print custody cl-$n http; done)"
+tools/check_custody.py nodes $O
+tools/check_custody.py peers $(kurtosis port print custody cl-1-lighthouse-geth http) $O
+tools/check_custody.py columns $(kurtosis port print custody cl-6-ethlambda-geth http) 40 41 42
+```
+
+`nodes` prints the count in each record and metadata, and the columns that other clients take
+the node to keep. `peers` asks Lighthouse what it knows of our nodes: the count in their
+metadata, the column subnets that they have joined, and their earliest slot. Lighthouse keeps
+the subnets of a peer without the fork's digest. When the peer leaves the old fork's topics a
+few epochs after a fork, Lighthouse forgets the new ones too, until the peer connects again. So
+`peers` is only to be trusted for a connection made after the fork. `columns` says whether
+the node has exactly the columns of its record, for each slot.
+
+When a subnet that it needs has fewer than 3 nodes, the node looks for nodes of that subnet.
+It does up to 4 lookups at once, and if there are still too few, waits 30 seconds, then twice
+as long each time, up to 8 minutes. Its metrics have `network_subnet_peer_count`, with the
+same labels as Teku's, and `tools/check_custody.py subnets URL...` sums them up once:
+
+```sh
+"$B" node --config hoodi/config.yaml --data-dir data --checkpoint-sync-url "$URL" \
+    --bootnodes "$ENRS" --metrics-port 5054
+tools/check_custody.py subnets http://127.0.0.1:5054
+```
+
 ### What the node can't do
 
 `--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`
