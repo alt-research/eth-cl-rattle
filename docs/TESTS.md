@@ -145,7 +145,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 215 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 220 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Nine more changes look alike but do no harm, since another check
@@ -153,15 +153,18 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 215 | 215 | 0 |
+| Faults | 220 | 220 | 0 |
 | Harmless | 9 | 0 | 9 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 224 changes: 215 refused, 9 accepted, 0 not as expected
+# 229 changes: 220 refused, 9 accepted, 0 not as expected
 ```
 
 The complete list was run on December 22, 2026 (UTC), on the sources named above, in five parts.
+The five faults in the code for distributed validators (`chunks.rs` of `beacon_api`, `selections.rs`
+of `validator_core`, and `distributed.rs` of `validator`) came later. They were run the same day with
+the other faults of those three packages: 35 changes, 33 refused, 2 accepted, as expected.
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -730,6 +733,85 @@ the request named it twice, and ours took that.
 
 The small tests of [its README](../bin/validator/README.md#what-is-tested) cover a signer that is slow
 or gives wrong signatures, and kills while keys come and go.
+
+### Distributed validators
+
+On December 22, 2026, in a private network of [`devnet/distributed.yaml`](../devnet/distributed.yaml)
+with the mainnet preset, Fulu from the start and Gloas at epoch 10, three Charon clusters of four
+operators each had the 32 validators of a node each, as [NETWORKS.md](NETWORKS.md#distributed-validators)
+describes. Charon was v2.0.0-rc7, which knows Gloas; v1.11.5, the newest stable one, knows only Fulu
+and wasn't tried. In cluster c1, all four operators had `validator --distributed`, with Charon on two
+of `beacon node`. In c2, ours was beside the validator clients of Lighthouse, Teku and Lodestar, with
+Charon on their nodes. In c3, ours, ethlambda's, Lighthouse's and Teku's, with Charon on two of
+`beacon node` and those of Teku and Lodestar. Four nodes kept their validators: Lighthouse, Teku and
+Lodestar, and `beacon node` with `validator`. The execution clients were geth.
+
+In percent of the due votes with the right target, and of sync messages, and in blocks:
+
+| Validators | Epochs 1 to 3 | 4 and 5, one of four stopped | 6 and 7, two stopped | 8 and 9 | 10 to 12, Gloas | 13 and 14, one stopped | 15 and 16 |
+|---|---|---|---|---|---|---|---|
+| Lighthouse | 100, 96.9; 14 of 14 | 100, 96.8; 13 of 13 | 100, 99.6; 18 of 18 | 100, 98.4; 8 of 8 | 100, 100; 17 of 17 | 100, 100; 11 of 11 | 100, 98.8; 7 of 7 |
+| Teku | 100, 100; 14 of 14 | 100, 100; 8 of 8 | 100, 97.8; 11 of 11 | 100, 98.4; 7 of 7 | 100, 100; 10 of 10 | 100, 100; 9 of 9 | 100, 98.4; 6 of 6 |
+| Lodestar | 100, 95.8; 17 of 17 | 100, 96.8; 10 of 10 | 100, 91.3; 10 of 10 | 100, 95.3; 7 of 7 | 100, 100; 13 of 13 | 100, 100; 7 of 7 | 100, 98.5; 10 of 10 |
+| Ours, on our node | 100, 84.4; 16 of 16 | 100, 82.5; 7 of 7 | 100, 82.6; 5 of 5 | 100, 87.5; 9 of 9 | 100, 100; 12 of 12 | 100, 100; 7 of 7 | 100, 100; 9 of 9 |
+| **c1**: ours four times | 100, 79.5; 14 of 14 | 100, 81.0; 13 of 13 | **0, 4.4; 0 of 5** | 98.4, 84.4; 13 of 13 | 100, 100; 16 of 16 | 100, 100; 10 of 10 | 100, 98.4; 6 of 6 |
+| **c2**: ours, Lighthouse, Teku, Lodestar | 100, 100; 7 of 7 | 100, 84.1; 4 of 5 | **4.7, 6.5; 0 of 8** | 96.9, 92.2; 8 of 8 | 100, 100; 18 of 18 | 100, 95.2; 7 of 8 | 100, 98.4; 14 of 14 |
+| **c3**: ours, ethlambda, Lighthouse, Teku | 100, 96.6; 14 of 14 | 100, 84.1; 8 of 8 | **3.1, 6.5; 2 of 7** | 98.4, 92.2; 12 of 12 | 100, 100; 10 of 10 | 100, 100; 12 of 12 | 100, 100; 11 of 12 |
+
+Votes with the right source were as many as with the right target. In epochs 10 to 12 of Gloas,
+all blocks of the clusters had their payloads in the chain, and so had all their payload votes, 94 to
+95 for each, as those of the other four. In epochs 13 and 14, c2 lost one block, and 7 of its 59
+payload votes, since its Charon nodes didn't agree in time; its node, Lighthouse's, was behind then.
+In epochs 15 and 16, with all operators back, the clusters' blocks all had their payloads, and the
+clusters had all their payload votes, 57 to 61 each. c3 lost the block of slot 527: Charon couldn't
+share the payload among its nodes in time, and so gave our client the block without it, which
+our client doesn't take. In Gloas, the first operator's client of each cluster, ours, asked its
+Charon node for 122 proposals, and got the block without its payload that once.
+
+- **One of four stopped:** operator 3 of each cluster, with its Charon node and its validator client:
+  ours in c1, Lodestar's in c2, Teku's in c3. The other three went on, as they should. One block of c2
+  was lost because Charon's operators didn't agree on it in time.
+- **Two of four stopped:** the clusters signed nothing more after it. What they had in epochs 6
+  and 7 was signed in its first two slots, before the second stop, and so was c3's block of slot 194, in
+  the 3.7 seconds between the start of that slot and the second stop in c3.
+  The chain didn't justify those epochs, since three of seven nodes' validators were gone.
+- **Back:** at the start of epoch 8, the two came back. In epochs 8 and 9, the clusters missed 1
+  or 2 of their 64 votes. In c2, Charon called Teku's and Lodestar's operators absent from the
+  aggregations of epoch 8, which hadn't parts enough: it broadcast aggregates in 1 slot of epoch 8,
+  and in 21 of epoch 9. Why those two gave no parts wasn't found.
+- **Aggregates:** Charon broadcast aggregates of each cluster in 62 to 67 slots of the three epochs
+  1 to 3 in Fulu, and as many of the epochs 10 to 12 in Gloas, and in 39 to 47 of epochs 4 and 5,
+  with one operator stopped. From
+  epoch 9 on, whose logs were kept, our clients took combined proofs in each epoch, for 29 to 32 of
+  the 32 validators, the rest of an epoch included. The committees
+  had about 7 members, so every proof chooses its validator, and the network can't show that the
+  combined proof chose otherwise than a partial one would have. The small tests show that.
+- **Sync committee contributions** need the combined proofs of three operators. In c2, with Lodestar
+  stopped, the third was Teku's, which sends its part only when contributions are due. Then c2 made 7
+  broadcasts of contributions in epochs 4 and 5, against 191 to 356 of the clusters in two epochs
+  otherwise. Ours gave up at that moment, and now waits until the end of the slot, as Teku does. With
+  that, in epochs 13 and 14, it got the combined proofs in 61 of 64 slots, but Charon mostly couldn't
+  give it the contributions in the rest of the slot. It handed some in, in 9 slots, and Charon made 4
+  broadcasts, against 229 and 234 of c1 and c3.
+- **Slashings:** a [script](../tools/check_validators.py) that listened to all seven nodes to
+  epoch 18, heard votes of 224 validators for 3,900 targets and blocks of 563 slots. It heard
+  nothing slashable and no two blocks of a slot, and no validator was slashed. The chain was final again up to epoch 16.
+
+What Charon needed of `beacon node` and didn't get, it said in its log: bodies of requests in chunks,
+which the node refused with 501, and a block that it handed in after the node had heard it by gossip,
+which the node refused with 400. Both are fixed, and have tests. The second fix came after this run.
+Charon also hands a node votes for blocks that only another operator's node knows yet; our node refuses
+those with 400 while it lacks the block, and the votes come into the chain through the other nodes.
+
+The machine was shared and overloaded, with loads of 216 to 231 on 32 processors, mostly from proofs
+being checked. Our node 4 then often logged that it was late, and its validators and c1, on our
+nodes, have fewer head votes and sync messages in Fulu than the others. Until slot 1 of epoch 9, our
+validator clients in the clusters were the program before the change for sync committees; then
+they were replaced by the program with it. The nodes were the program before the change for
+blocks, which came after the run.
+In the small tests, made-up middleware combines real shares of BLS keys, three of four, and answers
+well, late, wrongly or not at all. [The README of `bin/validator`](../bin/validator/README.md#distributed-validators)
+says what the program does differently with `--distributed`.
 
 ### On our own node
 
