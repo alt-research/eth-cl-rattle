@@ -494,6 +494,10 @@ impl Node<'_> {
             return false;
         }
         let cutoff = self.store.moment_ms(self.store.s.proposer_reorg_cutoff_bps);
+        // If the head's proposer signed two blocks, the rule has no time limit. This does.
+        if self.store.current_slot() >= next && self.store.time_into_slot_ms() > cutoff {
+            return false;
+        }
         let start = next.saturating_mul(self.settings.spec.slot_duration_ms);
         self.held_until = Some(
             start

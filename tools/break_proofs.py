@@ -189,6 +189,9 @@ FAULTS = [
     ("beacon", "node.rs", "an index past the end", [
         ("        let Some(entry) = self.store.entries.get(place) else {\n            return Ok(());\n        };\n        let s",
          "        let entry = &self.store.entries[place];\n        let s")]),
+    ("beacon", "node.rs", "an overflow", [
+        (".saturating_add(self.store.genesis_time_ms)\n                .saturating_add(cutoff)",
+         ".saturating_add(self.store.genesis_time_ms + cutoff)")]),
     ("beacon", "node.rs", "a division by zero", [
         ("self.anchor.slot.checked_div(per_epoch).unwrap_or(0)", "self.anchor.slot / per_epoch")]),
     ("beacon", "source.rs", "a slice past the end", [
@@ -357,6 +360,11 @@ FAULTS = [
     ("fork_choice", "tree.rs", "an index past the end", [
         ("        while validator < balances.len() {\n            let balance = balances[validator];",
          "        while validator <= balances.len() {\n            let balance = balances[validator];")]),
+    ("fork_choice", "proposer.rs", "an overflow", [
+        ("before.slot.checked_add(1) == Some(entry.slot)", "before.slot + 1 == entry.slot")]),
+    ("fork_choice", "proposer.rs", "an index past the end", [
+        ("        let Some(entry) = self.entries.get(place) else {\n            return false;\n        };",
+         "        let entry = &self.entries[place];")]),
     ("fork_choice", "tree.rs", "an overflow", [
         ("rest.saturating_add(empty).saturating_add(full)", "rest + empty + full")]),
     ("beacon_api", "state_parts.rs", "a division by zero", [

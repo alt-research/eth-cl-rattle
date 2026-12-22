@@ -254,7 +254,7 @@ impl Store {
         self.epoch_of(self.current_slot())
     }
 
-    pub(crate) fn time_into_slot_ms(&self) -> u64 {
+    pub fn time_into_slot_ms(&self) -> u64 {
         let since_genesis = self.time_ms.saturating_sub(self.genesis_time_ms);
         remainder(since_genesis, self.s.slot_duration_ms)
     }

@@ -16,6 +16,11 @@ const PROPOSER: u64 = 0;
 
 /// Adds a block of a slot on another one. Its slot is over, so it's late.
 fn add(node: &mut Node, parent: &Root, slot: u64) -> Root {
+    add_marked(node, parent, slot, 0)
+}
+
+/// The same with a mark, so that a slot can have two blocks.
+fn add_marked(node: &mut Node, parent: &Root, slot: u64, mark: u8) -> Root {
     let s = node.spec_at(slot);
     let place = node.store.find(parent).unwrap();
     let mut state = node.store.state(place).unwrap().clone();
@@ -26,6 +31,7 @@ fn add(node: &mut Node, parent: &Root, slot: u64) -> Root {
     block.slot = slot;
     block.proposer_index = step.proposer().unwrap();
     block.parent_root = *parent;
+    block.body.graffiti = [mark; 32];
     let payload = &mut block.body.execution_payload;
     payload.parent_hash = step.state.latest_execution_payload_header.block_hash;
     let epoch = slot / s.slots_per_epoch;
@@ -89,6 +95,8 @@ fn hash_of(node: &Node, root: &Root) -> Root {
 
 /// What the block of slot 4 builds on, and on which payload.
 fn base(node: &mut Node, desk: &mut Desk) -> (Root, Root) {
+    // As when a validator asks for its block.
+    desk.looked = None;
     desk.ready = None;
     desk.make_ready(node, 4).unwrap();
     let ready = desk.ready.as_ref().unwrap();
@@ -143,7 +151,6 @@ fn a_late_block_without_votes_is_replaced() {
         vote(node, 3, parent);
         node.settle().unwrap();
         assert_eq!(client.heads.load(SeqCst), heads);
-        desk.pay(9, [7; 20]);
         assert_eq!(base(node, desk), old);
         // Too late to replace it, since a new block would get no boost.
         set_time(node, 4, 1100);
@@ -204,5 +211,24 @@ fn the_block_that_replaces_a_late_one_becomes_the_head() {
         assert_eq!(node.head, new);
         assert_ne!(node.head, late);
         assert_eq!(node.told.unwrap().1, hash_of(node, &new));
+    });
+}
+
+#[test]
+fn two_blocks_of_a_proposer_are_not_held_back_for_long() {
+    with_late_block("two", true, |node, desk, _, parent, late| {
+        let other = add_marked(node, &parent, 3, 1);
+        set_time(node, 4, 200);
+        node.settle().unwrap();
+        assert!(node.head == late || node.head == other);
+        assert_eq!(node.told.unwrap().1, hash_of(node, &parent));
+        assert_eq!(base(node, desk).0, parent);
+        set_time(node, 4, 1100);
+        node.settle().unwrap();
+        let head = node.head;
+        assert_eq!(node.told.unwrap().1, hash_of(node, &head));
+        assert!(!node.has_held_enough());
+        // The client knows it now, so a block that comes this late builds on it.
+        assert_eq!(base(node, desk).0, head);
     });
 }

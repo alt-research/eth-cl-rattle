@@ -128,7 +128,7 @@ pub struct Desk {
     /// By the slot and the root that they depend on.
     preferences: Table<(u64, Root), SignedProposerPreferences>,
     /// When it was looked up last what a block after this head builds on, for which slot.
-    looked: Option<(u64, Root, u64, (Root, PayloadStatus))>,
+    pub looked: Option<(u64, Root, u64, (Root, PayloadStatus))>,
     /// The slot and the head for which its proposer was looked up last.
     asked: Option<(u64, Root)>,
 }
