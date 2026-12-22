@@ -28,7 +28,7 @@ use gossipsub::{Gossipsub, Verdict};
 use link::{News, Reason, Side};
 use noise::Entropy;
 use p2p_address::{PeerId, SecretKey};
-use peers::{Ask, Book, Contact, Fault, judge};
+use peers::{Ask, Book, Contact, Fault, Search, judge};
 use place::Place;
 use reqresp::{
     Answer, Chunk, Code, MetaDataV2, Protocol, Request, StatusV1, StatusV2, goodbye, write_answer,
@@ -61,6 +61,9 @@ const PING_TIME: u64 = 20 * SECOND;
 const FAREWELL: u64 = SECOND;
 
 const HEARTBEAT: u64 = 700;
+
+/// How often the chain hears how many nodes are in each subnet.
+const COUNT_TIME: u64 = 10 * SECOND;
 
 /// How many messages may wait for a verdict. Others are dropped then.
 const MOST_PENDING: usize = 2048;
@@ -145,6 +148,35 @@ pub fn custody_columns(s: &Spec, name: &Root, groups: u64) -> Vec<u64> {
     columns
 }
 
+/// Subnets in words, for the log.
+fn describe(subnets: Subnets) -> String {
+    let mut words = Vec::new();
+    for topic in subnets.topics() {
+        words.push(match topic {
+            Topic::Vote(subnet) => format!("votes {subnet}"),
+            Topic::SyncMessage(subnet) => format!("sync {subnet}"),
+            Topic::Column(subnet) => format!("columns {subnet}"),
+            _ => continue,
+        });
+    }
+    let count = words.len();
+    words.truncate(8);
+    let mut text = words.join(", ");
+    if count > 8 {
+        text += &format!(" and {} more", count.saturating_sub(8));
+    }
+    text
+}
+
+/// The subnets that a node says to be in.
+fn subnets_of(contact: &Contact) -> Subnets {
+    Subnets {
+        votes: contact.votes,
+        sync: contact.sync,
+        columns: contact.columns,
+    }
+}
+
 /// What a goodbye means, if it isn't an everyday one.
 fn meaning(code: u64) -> Option<&'static str> {
     match code {
@@ -220,6 +252,9 @@ struct Network {
     dialing: usize,
     /// How long to wait between two lookups.
     lookup_time: u64,
+    /// The search for nodes in subnets that lack them, and how many lookups it has now.
+    search: Search,
+    searches: usize,
     status: Option<StatusV2>,
     follows: bool,
     columns: Vec<u64>,
@@ -256,6 +291,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         subnets: Subnets {
             votes: long_lived(&s, &name, epoch),
             sync: 0,
+            columns: 0,
         },
         groups: settings.groups,
         ip: settings.ip,
@@ -266,7 +302,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     let bootnodes = settings.bootnodes;
     let mut book = Book::new();
     for record in &bootnodes {
-        if let Some(contact) = contact(record, card.fork.digest) {
+        if let Some(contact) = contact(&s, record, card.fork.digest) {
             book.meet(contact, now);
         }
     }
@@ -308,6 +344,8 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         turn: 0,
         dialing: 0,
         lookup_time: SOON,
+        search: Search::new(),
+        searches: 0,
         status: None,
         follows: false,
         columns,
@@ -324,6 +362,7 @@ impl Network {
         let mut now = start;
         let mut next_beat = start;
         let mut next_second = start;
+        let mut next_count = start;
         loop {
             now = now.max(milliseconds());
             let Some(count) = self.take_orders(now) else {
@@ -335,8 +374,8 @@ impl Network {
             self.follow_clock(now);
             self.accept(listener, now)?;
             self.take_dialed(now)?;
-            for record in self.finder.run(now, self.lookup_time) {
-                if let Some(contact) = contact(&record, self.clock.digest(self.epoch))
+            for record in self.finder.run(now, self.lookup_time, self.searches) {
+                if let Some(contact) = contact(&self.s, &record, self.clock.digest(self.epoch))
                     && contact.name != self.key.public().peer_id()
                 {
                     self.book.meet(contact, now);
@@ -359,6 +398,10 @@ impl Network {
             if now >= next_second {
                 next_second = now.saturating_add(SECOND);
                 self.look_for_nodes(now);
+                if now >= next_count {
+                    next_count = now.saturating_add(COUNT_TIME);
+                    self.count_subnet_peers();
+                }
                 let record = self.finder.text();
                 if record != self.record {
                     self.record = record.clone();
@@ -406,13 +449,18 @@ impl Network {
                 Order::Publish { topic, epoch, data } => self.publish(topic, epoch, &data, now),
                 Order::Subnets { votes, sync } => {
                     let sync = sync & 0xf;
-                    let needed = Subnets { votes, sync };
+                    let needed = Subnets {
+                        votes,
+                        sync,
+                        columns: 0,
+                    };
                     if needed != self.needed {
                         self.needed = needed;
                         self.change_subnets();
                         self.join_topics(now);
                     }
                 }
+                Order::Custody(groups) => self.keep_groups(groups, now),
                 Order::Verdict(id, verdict) => {
                     self.pending = self.pending.saturating_sub(1);
                     self.gossip.report(&id, verdict, now);
@@ -482,11 +530,8 @@ impl Network {
         Ok(())
     }
 
-    /// The subnets in which this node needs others and has too few.
-    fn lacking(&self) -> Subnets {
-        if !self.follows {
-            return Subnets::NONE;
-        }
+    /// The subnets of each node that is on the same chain.
+    fn others(&self) -> Vec<Subnets> {
         let digest = self.clock.digest(self.epoch);
         let mut others = Vec::new();
         for call in &self.calls {
@@ -494,7 +539,42 @@ impl Network {
                 others.push(call.joined.at(digest));
             }
         }
-        self.place.subnets.with(self.needed).lacking(&others)
+        others
+    }
+
+    /// The subnets in which this node needs others and has too few.
+    fn lacking(&self) -> Subnets {
+        if !self.follows {
+            return Subnets::NONE;
+        }
+        self.wanted().lacking(&self.others())
+    }
+
+    /// Tells the chain how many nodes are in each subnet.
+    fn count_subnet_peers(&self) {
+        let all = Subnets {
+            votes: u64::MAX,
+            sync: 0xf,
+            columns: u128::MAX,
+        };
+        let others = self.others();
+        let mut counts = Vec::new();
+        for topic in all.topics() {
+            let one = Subnets::of(topic);
+            let count = others.iter().filter(|other| other.shares(one)).count();
+            counts.push((topic, count));
+        }
+        self.tell(Event::SubnetPeers(counts));
+    }
+
+    /// The subnets in which this node needs others: of the columns that it keeps, too.
+    fn wanted(&self) -> Subnets {
+        let mut wanted = self.place.subnets.with(self.needed);
+        if self.s.has(Fork::Fulu) {
+            let count = self.s.data_column_sidecar_subnet_count;
+            wanted = wanted.with(Subnets::of_columns(&self.columns, count));
+        }
+        wanted
     }
 
     /// How many nodes may be here, with those that have called by themselves.
@@ -516,12 +596,21 @@ impl Network {
         } else {
             0
         };
+        // Before dialing, as those that are dialed can't be dialed again for a while.
+        let missing = self.missing(lacking, now);
         if !lacking.is_empty() {
-            self.dial(now, most, &|contact| {
-                lacking.shares(contact.votes, contact.sync)
-            });
+            self.dial(now, most, &|contact| lacking.shares(subnets_of(contact)));
         }
         self.dial(now, self.target, &|_| true);
+        let bits = (missing.votes, missing.sync, missing.columns);
+        let was_on = self.search.is_on(now);
+        self.searches = self.search.lookups(now, bits);
+        if self.searches > 0 && !was_on {
+            log(&format!(
+                "Looks for nodes in subnets: {}",
+                describe(missing)
+            ));
+        }
         self.lookup_time = if self.calls.len() < self.target {
             SOON
         } else if !lacking.is_empty() {
@@ -529,6 +618,21 @@ impl Network {
         } else {
             LATER
         };
+    }
+
+    /// The subnets that lack nodes, and of which too few are known that could be dialed.
+    fn missing(&mut self, lacking: Subnets, now: u64) -> Subnets {
+        let mut missing = Subnets::NONE;
+        for topic in lacking.topics() {
+            let one = Subnets::of(topic);
+            let free = self
+                .book
+                .free(now, FEW, &|contact| one.shares(subnets_of(contact)));
+            if free < FEW {
+                missing = missing.with(one);
+            }
+        }
+        missing
     }
 
     /// Dials nodes that suit until there are `most`.
@@ -557,12 +661,34 @@ impl Network {
         let subnets = Subnets {
             votes: long_lived(&self.s, &self.name, self.epoch),
             sync: self.needed.sync,
+            columns: 0,
         };
         if self.place.change(subnets) {
             let card = self.place.card(&self.clock, self.epoch);
             self.finder.change(&card);
             self.tell(Event::MetaData(self.place.metadata()));
         }
+    }
+
+    /// Keeps more custody groups, and tells others so: in the record, in the metadata, and
+    /// by joining the topics of the new columns. Fewer are never kept.
+    fn keep_groups(&mut self, groups: u64, now: u64) {
+        let groups = groups.min(self.s.number_of_custody_groups);
+        if groups <= self.place.groups {
+            return;
+        }
+        log(&format!(
+            "Keeps the columns of {groups} custody groups from now on, not {}",
+            self.place.groups
+        ));
+        self.columns = custody_columns(&self.s, &self.name, groups);
+        self.place.groups = groups;
+        self.place.sequence = self.place.sequence.saturating_add(1);
+        let card = self.place.card(&self.clock, self.epoch);
+        self.finder.change(&card);
+        self.tell(Event::MetaData(self.place.metadata()));
+        self.tell(Event::Columns(self.columns.clone()));
+        self.join_topics(now);
     }
 
     /// Sends a message of this node's own. This also works for topics that it isn't in.
@@ -572,11 +698,11 @@ impl Network {
         let (packed, id) = pack(&name, data);
         // A message that has come from elsewhere already is on its way without this.
         self.gossip.publish(&name, &packed, &id, now);
-        let one = Subnets::of(topic);
+        let one = Subnets::of(topic).without_columns();
         let mut has_takers = one.is_empty();
         for call in &self.calls {
             let joined = call.joined.at(digest);
-            has_takers = has_takers || one.shares(joined.votes, joined.sync);
+            has_takers = has_takers || one.shares(joined);
         }
         if !has_takers && self.warned != Some(self.epoch) {
             self.warned = Some(self.epoch);

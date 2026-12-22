@@ -1,5 +1,5 @@
-// The subnets of single votes and of the sync committee: which ones this node is in, and
-// which ones others are in.
+// The subnets of single votes, of the sync committee and of columns: which ones this node is
+// in, and which ones others are in.
 
 use gossip::Topic;
 use hashes::sha256;
@@ -10,23 +10,40 @@ use types::{Root, Spec};
 /// well, and Prysm 6.
 pub const FEW: usize = 3;
 
-/// One bit for each subnet.
+/// One bit for each subnet. There are 128 subnets of columns on all networks so far, and
+/// those above aren't noted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Subnets {
     pub votes: u64,
     pub sync: u8,
+    pub columns: u128,
 }
 
 impl Subnets {
-    pub const NONE: Subnets = Subnets { votes: 0, sync: 0 };
+    pub const NONE: Subnets = Subnets {
+        votes: 0,
+        sync: 0,
+        columns: 0,
+    };
 
-    /// The subnet of a topic, if it is one of these two kinds.
+    /// The subnet of a topic, if it is one of these three kinds.
     pub fn of(topic: Topic) -> Subnets {
         let mut subnets = Subnets::NONE;
         match topic {
             Topic::Vote(subnet) if subnet < 64 => subnets.votes = 1 << subnet,
             Topic::SyncMessage(subnet) if subnet < 4 => subnets.sync = 1 << subnet,
+            Topic::Column(subnet) if subnet < 128 => subnets.columns = 1 << subnet,
             _ => {}
+        }
+        subnets
+    }
+
+    /// The subnets of these columns.
+    pub fn of_columns(columns: &[u64], count: u64) -> Subnets {
+        let mut subnets = Subnets::NONE;
+        for column in columns {
+            let subnet = column.checked_rem(count).unwrap_or(0);
+            subnets = subnets.with(Subnets::of(Topic::Column(subnet)));
         }
         subnets
     }
@@ -39,6 +56,7 @@ impl Subnets {
         Subnets {
             votes: self.votes | other.votes,
             sync: self.sync | other.sync,
+            columns: self.columns | other.columns,
         }
     }
 
@@ -46,11 +64,19 @@ impl Subnets {
         Subnets {
             votes: self.votes & !other.votes,
             sync: self.sync & !other.sync,
+            columns: self.columns & !other.columns,
         }
     }
 
-    pub fn shares(self, votes: u64, sync: u8) -> bool {
-        self.votes & votes != 0 || self.sync & sync != 0
+    pub fn shares(self, other: Subnets) -> bool {
+        self.votes & other.votes != 0
+            || self.sync & other.sync != 0
+            || self.columns & other.columns != 0
+    }
+
+    /// Only the subnets of votes and of the sync committee.
+    pub fn without_columns(self) -> Subnets {
+        Subnets { columns: 0, ..self }
     }
 
     pub fn topics(self) -> Vec<Topic> {
@@ -61,10 +87,12 @@ impl Subnets {
         for subnet in 0..4 {
             topics.push(Topic::SyncMessage(subnet));
         }
+        for subnet in 0..128 {
+            topics.push(Topic::Column(subnet));
+        }
         let mut chosen = Vec::new();
         for topic in topics {
-            let one = Subnets::of(topic);
-            if self.shares(one.votes, one.sync) {
+            if self.shares(Subnets::of(topic)) {
                 chosen.push(topic);
             }
         }
@@ -78,7 +106,7 @@ impl Subnets {
             let one = Subnets::of(topic);
             let mut count = 0usize;
             for other in others {
-                if other.shares(one.votes, one.sync) {
+                if other.shares(one) {
                     count = count.saturating_add(1);
                 }
             }

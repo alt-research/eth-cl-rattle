@@ -645,6 +645,13 @@ impl Node<'_> {
         self.database.save(&records)
     }
 
+    /// Tells the execution client from now on which columns this node keeps.
+    pub fn keep_columns(&mut self, columns: &[u64]) {
+        if let Some(engine) = &mut self.payloads.engine {
+            engine.custody = Some(engine::custody_columns(columns));
+        }
+    }
+
     pub fn has_engine(&self) -> bool {
         self.payloads.engine.is_some()
     }

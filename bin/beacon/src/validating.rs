@@ -686,6 +686,8 @@ impl Validating for Api<'_, '_> {
         self.desk.open();
         let s = self.node.settings.spec;
         for wish in wishes {
+            let epoch = wish.slot.checked_div(s.slots_per_epoch).unwrap_or(0);
+            self.desk.attach(wish.validator_index, epoch);
             // The others only need nodes to send their votes to.
             if wish.is_aggregator {
                 let place = remainder(wish.slot, s.slots_per_epoch);
@@ -702,7 +704,9 @@ impl Validating for Api<'_, '_> {
 
     fn join_sync_committees(&mut self, wishes: &[SyncWish]) -> Result<(), Refusal> {
         self.desk.open();
+        let epoch = self.node.store.current_epoch();
         for wish in wishes {
+            self.desk.attach(wish.validator_index, epoch);
             self.desk.need_sync(self.node.settings.spec, wish);
         }
         Ok(())
@@ -710,7 +714,9 @@ impl Validating for Api<'_, '_> {
 
     fn prepare(&mut self, recipients: &[(u64, Address)]) -> Result<(), Refusal> {
         self.desk.open();
+        let epoch = self.node.store.current_epoch();
         for (validator, recipient) in recipients {
+            self.desk.attach(*validator, epoch);
             self.desk.pay(*validator, *recipient);
         }
         Ok(())

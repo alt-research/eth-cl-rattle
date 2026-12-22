@@ -132,6 +132,21 @@ fn write_beginning(path: &str, beginning: &Beginning) -> Result<(), String> {
     files::write(path, text.as_bytes())
 }
 
+/// The file with the most custody groups that the node has kept for its validators. It
+/// keeps as many after a restart, as the specs want.
+fn groups_path(folder: &str) -> String {
+    format!("{folder}/custody.txt")
+}
+
+pub fn save_groups(folder: &str, groups: u64) -> Result<(), String> {
+    files::write(&groups_path(folder), format!("{groups}\n").as_bytes())
+}
+
+fn saved_groups(folder: &str) -> u64 {
+    let text = read_text(&groups_path(folder)).unwrap_or_default();
+    text.trim().parse().unwrap_or(0)
+}
+
 /// How others know this node, but for its record.
 fn identity(peer: &str, ip: Option<IpAddr>, tcp: u16, udp: u16, groups: u64) -> Identity {
     let mut p2p_addresses = Vec::new();
@@ -204,8 +219,15 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         .ok_or_else(|| "the node's key isn't in the range for keys".to_string())?;
     let name = custody_name(&peer).ok_or_else(|| "the node's key has no name".to_string())?;
     let spec = settings.spec;
+    let saved = saved_groups(settings.folder);
+    if saved > place.groups.max(spec.samples_per_slot) {
+        log(&format!(
+            "Keeps the columns of {saved} custody groups, as before for its validators"
+        ));
+    }
     let groups = place
         .groups
+        .max(saved)
         .max(spec.samples_per_slot)
         .min(spec.number_of_custody_groups);
     let columns = custody_columns(spec, &name, groups);

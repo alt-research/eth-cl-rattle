@@ -9,6 +9,7 @@ use crate::api::{Api, Told};
 use crate::clock::{milliseconds, pause, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
 use crate::files::parse_block;
+use crate::join::save_groups;
 use crate::network::{Event, Order};
 use crate::node::{NO_ROOT, Node, log};
 use crate::queue::Queue;
@@ -23,7 +24,9 @@ use json::{Json, to_hex};
 use kzg::Setup;
 use peers::{Blame, Fault, Flaw, Pool, Ready, ReadyPayload};
 use reqresp::{Answer, StatusV2};
-use sidecars::{are_columns_proved, is_column_included, is_column_proved, is_column_whole};
+use sidecars::{
+    Custody, are_columns_proved, is_column_included, is_column_proved, is_column_whole,
+};
 use types::network::{
     DataColumnSidecar, PayloadAttestationMessage, SignedAggregateAndProof,
     SignedContributionAndProof, SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
@@ -111,6 +114,10 @@ pub struct Chain<'a> {
     follows: bool,
     has_told_blobs: bool,
     next_status: u64,
+    /// How many nodes are in each subnet, for the metrics.
+    subnet_peers: Vec<(Topic, usize)>,
+    /// The epoch and the number of validators for which the custody was last counted.
+    custody_counted: (u64, usize),
 }
 
 fn verdict(result: &Result<(), Refusal>) -> Verdict {
@@ -140,7 +147,7 @@ fn read<T: Ssz>(s: &Spec, data: &[u8]) -> Result<T, Refusal> {
 
 impl<'a> Chain<'a> {
     pub fn new(
-        node: Node<'a>,
+        mut node: Node<'a>,
         front: Option<Front>,
         setup: Setup,
         columns: Vec<u64>,
@@ -149,12 +156,19 @@ impl<'a> Chain<'a> {
         orders: Queue<Order>,
     ) -> Chain<'a> {
         let pool = Pool::new(node.newest_slot());
+        node.keep_columns(&columns);
+        // The groups that are kept already, so that the file always has the most.
+        let s = node.settings.spec;
+        let per_group = s.number_of_columns.checked_div(s.number_of_custody_groups);
+        let groups = (columns.len() as u64).checked_div(per_group.unwrap_or(1).max(1));
+        let mut desk = Desk::new();
+        desk.custody = Custody::new(groups.unwrap_or(0));
         Chain {
             node,
             front,
             pool,
             seen: Seen::new(),
-            desk: Desk::new(),
+            desk,
             setup,
             columns,
             earliest,
@@ -168,6 +182,8 @@ impl<'a> Chain<'a> {
             follows: false,
             has_told_blobs: false,
             next_status: 0,
+            subnet_peers: Vec::new(),
+            custody_counted: (u64::MAX, 0),
         }
     }
 
@@ -222,6 +238,7 @@ impl<'a> Chain<'a> {
             config: &front.config,
             identity: &front.identity,
             peers: &front.peers,
+            subnet_peers: &self.subnet_peers,
             is_syncing,
         };
         front
@@ -266,6 +283,51 @@ impl<'a> Chain<'a> {
         if let Some((votes, sync)) = self.desk.new_subnets(slot, epoch) {
             self.orders.put(Order::Subnets { votes, sync });
         }
+        self.count_custody();
+    }
+
+    /// Has the network keep more custody groups if the validators here need more (Fulu,
+    /// `validator.md`). It counts in each epoch and for each new validator, with the effective
+    /// balances of the last final state, as the specs want.
+    fn count_custody(&mut self) {
+        let store = &self.node.store;
+        let epoch = store.current_epoch();
+        let s = self.node.spec_at(store.current_slot());
+        let validators = self.desk.custody.validators(epoch);
+        if !s.has(Fork::Fulu) || self.custody_counted == (epoch, validators.len()) {
+            return;
+        }
+        self.custody_counted = (epoch, validators.len());
+        let Some(place) = store.find(&store.finalized.root) else {
+            return;
+        };
+        let Ok(state) = store.state(place) else {
+            return;
+        };
+        // Those that the state doesn't know yet have no balance in it.
+        let mut balances = Vec::new();
+        for index in validators {
+            if let Some(validator) = state.validators.get(index as usize) {
+                balances.push(validator.effective_balance);
+            }
+        }
+        if let Some(groups) = self.desk.custody.update(&s, &balances) {
+            self.orders.put(Order::Custody(groups));
+            if let Err(reason) = save_groups(self.node.settings.folder, groups) {
+                log(&format!(
+                    "The number of custody groups isn't kept: {reason}"
+                ));
+            }
+        }
+    }
+
+    /// The network keeps more columns now. Those of older blocks aren't here, so other nodes
+    /// hear that only later slots have all.
+    fn keep_columns(&mut self, columns: Vec<u64>) {
+        self.node.keep_columns(&columns);
+        self.columns = columns;
+        let next = self.node.store.current_slot().saturating_add(1);
+        self.earliest = self.earliest.max(next);
     }
 
     fn publish(&mut self, event: &beacon_api::Event) {
@@ -371,6 +433,8 @@ impl<'a> Chain<'a> {
                     chunks,
                 });
             }
+            Event::SubnetPeers(counts) => self.subnet_peers = counts,
+            Event::Columns(columns) => self.keep_columns(columns),
             Event::Failed(reason) => return Err(reason),
         }
         Ok(())
