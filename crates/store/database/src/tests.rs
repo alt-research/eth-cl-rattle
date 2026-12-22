@@ -1,7 +1,7 @@
 use super::*;
 use std::fs;
 use std::path::Path;
-use store::{Checkpoint, Keep, Place, Pointers, Record, Root};
+use store::{Checkpoint, History, Keep, Place, Pointers, Record, Root};
 
 const NETWORK: Root = [9; 32];
 
@@ -182,4 +182,76 @@ fn a_failed_write_isnt_in_the_index() {
     let record = Record::block([21; 32], block(21)).unwrap();
     assert!(database.save(&[record]).is_err());
     assert!(database.point(pointers(0, 21)).is_err());
+}
+
+/// Blocks from before the anchor, saved the newest first, as they are fetched.
+#[test]
+fn a_history_of_older_blocks_comes_back() {
+    let scratch = Scratch::new("history");
+    let mut database = Database::open(&scratch.0, NETWORK).unwrap().database;
+    database
+        .save(&[
+            Record::state([12; 32], state(12)).unwrap(),
+            Record::block([12; 32], block(12)).unwrap(),
+        ])
+        .unwrap();
+    for head in 13..=20 {
+        database
+            .save(&[Record::block([head; 32], block(head)).unwrap()])
+            .unwrap();
+        database.point(pointers(12, head)).unwrap();
+    }
+    let history = |slot: u8| History {
+        oldest: at(slot),
+        parent: [slot - 1; 32],
+    };
+    assert!(database.index().history().is_none());
+    // The block has to be there first.
+    assert!(database.save_history(&history(11)).is_err());
+    for slot in (5..12).rev() {
+        database
+            .save(&[
+                Record::blob(slot as u64, [slot; 32], 0, vec![slot; 90]),
+                Record::block([slot; 32], block(slot)).unwrap(),
+            ])
+            .unwrap();
+        database.save_history(&history(slot)).unwrap();
+    }
+    assert_eq!(database.index().history(), Some(history(5)));
+    drop(database);
+
+    let again = Database::open(&scratch.0, NETWORK).unwrap();
+    assert!(again.found.unwrap().is_whole && again.broken.is_empty());
+    let mut database = again.database;
+    assert_eq!(database.index().history(), Some(history(5)));
+    assert_eq!(database.blob(&[7; 32], 0).unwrap(), Some(vec![7; 90]));
+    assert_eq!(database.blob(&[7; 32], 1).unwrap(), None);
+    assert_eq!(database.block(&[5; 32]).unwrap(), Some(block(5)));
+
+    // Older blobs go when columns would, and two histories stay.
+    let keep = Keep {
+        blocks_from: 0,
+        columns_from: 8,
+    };
+    database.prune(&keep).unwrap();
+    assert_eq!(database.blob(&[7; 32], 0).unwrap(), None);
+    assert_eq!(database.blob(&[8; 32], 0).unwrap(), Some(vec![8; 90]));
+    assert_eq!(database.block(&[5; 32]).unwrap(), Some(block(5)));
+    let count = |folder: &str| {
+        fs::read_dir(format!("{}/{folder}", scratch.0))
+            .unwrap()
+            .count()
+    };
+    assert_eq!((count("history"), count("blobs")), (2, 4));
+
+    // If the newest history can't be read, the one before it counts.
+    let mut newest: Vec<_> = fs::read_dir(format!("{}/history", scratch.0))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    newest.sort();
+    fs::write(newest.last().unwrap(), b"broken").unwrap();
+    drop(database);
+    let again = Database::open(&scratch.0, NETWORK).unwrap();
+    assert_eq!(again.database.index().history(), Some(history(6)));
 }

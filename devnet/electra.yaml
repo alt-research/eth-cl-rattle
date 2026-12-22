@@ -1,0 +1,41 @@
+# A private network that stays at Electra, with many blobs, for blobs from before a node's
+# first state. Geth's development version refuses blob transactions in the form from
+# before Fulu ("unexpected sidecar version"), even at Electra, so the execution clients
+# here are Reth. See docs/NETWORKS.md.
+
+participants:
+  - el_type: reth
+    el_image: ethpandaops/reth:main
+    cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:unstable
+  - el_type: reth
+    el_image: ethpandaops/reth:main
+    cl_type: teku
+    cl_image: ethpandaops/teku:master
+    cl_extra_params: ["--Xp2p-yamux-enabled=true"]
+  - el_type: reth
+    el_image: ethpandaops/reth:main
+    cl_type: prysm
+    cl_image: ethpandaops/prysm-beacon-chain:develop-minimal
+    vc_image: ethpandaops/prysm-validator:develop-minimal
+
+network_params:
+  preset: minimal
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 18446744073709551615
+  gloas_fork_epoch: 18446744073709551615
+  bpo_1_epoch: 18446744073709551615
+  bpo_2_epoch: 18446744073709551615
+  genesis_delay: 60
+
+additional_services:
+  - spamoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 20
+    - scenario: blob-combined
+      config:
+        throughput: 6

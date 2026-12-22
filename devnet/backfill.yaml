@@ -1,0 +1,43 @@
+# A private network for blocks from before a node's first state: blobs at Electra, columns
+# from Fulu, and payload envelopes from Gloas, all in the first 13 minutes. A node that starts
+# from a final state after slot 80 then has to fetch all three kinds. One node keeps all
+# columns. See docs/NETWORKS.md.
+
+participants:
+  - el_type: geth
+    el_image: ethpandaops/geth:master
+    cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:unstable
+    supernode: true
+  - el_type: geth
+    el_image: ethpandaops/geth:master
+    cl_type: teku
+    cl_image: ethpandaops/teku:master
+    cl_extra_params: ["--Xp2p-yamux-enabled=true"]
+  - el_type: geth
+    el_image: ethpandaops/geth:master
+    cl_type: prysm
+    cl_image: ethpandaops/prysm-beacon-chain:develop-minimal
+    vc_image: ethpandaops/prysm-validator:develop-minimal
+
+network_params:
+  preset: minimal
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 6
+  gloas_fork_epoch: 10
+  # The same number of blobs from Fulu on.
+  bpo_1_epoch: 18446744073709551615
+  bpo_2_epoch: 18446744073709551615
+  genesis_delay: 60
+
+additional_services:
+  - spamoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 20
+    - scenario: blob-combined
+      config:
+        throughput: 6

@@ -259,6 +259,17 @@ FAULTS = [
         ("self.rest_until = now.saturating_add(pause);", "self.rest_until = now + pause;")]),
     ("peers", "pool.rs", "a loop without an end", [
         ("        for _ in 0..BUFFER {\n", "        loop {\n")]),
+    ("peers", "backfill.rs", "an overflow", [
+        ("self.number = self.number.saturating_add(1);", "self.number += 1;")]),
+    ("peers", "backfill.rs", "an underflow", [
+        ("first.saturating_add(count.saturating_sub(1))", "first + count - 1")]),
+    ("peers", "backfill.rs", "a loop without an end", [
+        ("        for _ in 0..MOST_BATCHES {\n", "        loop {\n")]),
+    ("beacon", "backfill.rs", "a division by zero", [
+        ("since.checked_rem(store.s.slot_duration_ms).unwrap_or(0)", "since % store.s.slot_duration_ms")]),
+    ("beacon", "backfill.rs", "an underflow", [
+        ("    epoch\n        .saturating_sub(epochs)\n        .saturating_mul(s.slots_per_epoch)",
+         "    (epoch - epochs) * s.slots_per_epoch")]),
     ("peers", "book.rs", "an overflow", [
         ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),
     ("link", "link.rs", "a slice past the end", [

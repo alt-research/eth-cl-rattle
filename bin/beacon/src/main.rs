@@ -1,6 +1,7 @@
 // Looks at states of the beacon chain, and applies blocks to them.
 
 mod api;
+mod backfill;
 mod chain;
 mod commands;
 mod connection;

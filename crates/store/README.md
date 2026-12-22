@@ -1,8 +1,9 @@
 # The node's database
 
 What a node keeps on disk so that a restart doesn't start over: a finalized state, the
-blocks after it with their payload envelopes and data columns, the decompressed public
-keys, and pointers to the head and the checkpoints. It is a folder of plain files, one for
+blocks after it with their payload envelopes and data columns (or before Fulu their blobs),
+the blocks before it that were fetched later, the decompressed public keys, and pointers to
+the head and the checkpoints. It is a folder of plain files, one for
 each record. There is no B-tree, no log and no transactions.
 
 | Part | What it does | What is proved |
@@ -23,11 +24,14 @@ database.save(&[Record::block(root, ssz)?, Record::envelope(slot, root, ssz)])?;
 database.save(&[Record::state(anchor.root, ssz)?])?;
 database.point(Pointers { network, anchor, head, justified, finalized })?;
 database.prune(&Keep { blocks_from, columns_from })?;
+database.save(&[Record::blob(slot, root, index, ssz), Record::block(root, ssz)?])?;
+database.save_history(&History { oldest, parent })?;   // older blocks, once they are saved
 ```
 
 - `save` returns once the records would outlast a power failure. Hand it many at once if
   you can, since it then syncs each folder only once.
-- `point` refuses pointers to something that isn't there.
+- `point` refuses pointers to something that isn't there, and `save_history` a history whose
+  oldest block isn't.
 - The **anchor** is the state that a restart begins with. It has to be final, but may be
   older than the finalized checkpoint. A state of Hoodi takes 235 MB, so writing one in
   each epoch would be 50 GB a day. The blocks after it are applied again.
@@ -47,9 +51,16 @@ beacon-db/states/000011841536-<block root>.state
 beacon-db/blocks/000011841537-<block root>.block
 beacon-db/envelopes/000011841537-<block root>.envelope
 beacon-db/columns/000011841537-<block root>-017.column
+beacon-db/blobs/000010000001-<block root>-002.blob
 beacon-db/pointers/00000000000000000068.pointers
 beacon-db/keys/00000000000000000069.keys
+beacon-db/history/00000000000000000070.history
 ```
+
+A history says how far back the blocks go from before the first state: the oldest block such
+that all after it are there, with their data, and the root of its parent, which is the next
+to fetch. It is written after the blocks that it names, so a crash leaves an older one, and
+the newest two stay. Blobs go when columns of the same slot would.
 
 Each has a head of 136 bytes, which [`record.rs`](src/record.rs) describes, and then the
 SSZ as it came. The head repeats the name and has a SHA-256 of everything, so a file that

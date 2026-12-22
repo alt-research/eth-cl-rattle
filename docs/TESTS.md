@@ -572,6 +572,44 @@ minutes and not after two hours. That change came after the run.
 
 These runs had no validators on this node. [Others](#on-our-own-node) did.
 
+## Older blocks
+
+On December 22, 2026, `beacon node` started from the last final state of two private networks
+with the minimal preset, and fetched the blocks before it, as
+[NETWORKS.md](NETWORKS.md#older-blocks) says. Each time it was killed with `kill -9` as soon as
+it had noted the first range of them, and started again. `tools/check_backfill.py` then compared
+each file with what the other clients serve:
+
+| Network | First state | Slots before it | Killed | All there | Byte for byte the same as |
+|---|---|---|---|---|---|
+| [`electra.yaml`](../devnet/electra.yaml), Electra with Reth | Slot 64 | 56 blocks with 432 blobs, and 8 empty slots | After 13 s, with the first range noted | 24 s after the kill | Teku and Prysm: all of it. Lighthouse: the blocks |
+| [`node-forks.yaml`](../devnet/node-forks.yaml), Electra to Fulu at slot 32 | Slot 48 | 48 blocks, and the 8 columns that it keeps of each of the 16 with blobs | After the first range | 9 s after the kill | Lighthouse and Prysm: all of it. Teku: the blocks |
+| [`backfill.yaml`](../devnet/backfill.yaml), Electra, Fulu at slot 48, Gloas at slot 80 | Slot 88 | 88 blocks, 320 columns, and the payload envelopes of the 8 blocks of Gloas | After the first range | 3 s after the kill | Lighthouse and Prysm: all of it. Teku: the blocks and envelopes |
+
+Each block before Fulu had a blob for each of its commitments, and each one after it the
+columns that the node keeps. Lighthouse had no blobs of its own in the first network ("no blobs
+stored"), and Teku answers columns only in JSON, so those weren't compared there. Started once
+more, the node fetched nothing again. While it fetched, the status that Lighthouse had from it
+said `earliest_available_slot` 64, or 48, and afterwards 0. After each restart, Prysm said
+goodbye once, with the code for a fault. With its debug log on, it had lowered the node's score
+for dials that failed while the node was gone. Without a restart, it didn't say goodbye, in
+two runs. In a network younger than 64 slots, the root of the genesis block is in the first
+state, so that block isn't fetched, and the node says that its blocks begin at slot 1. A first run of the Gloas network
+stood still when the machine's disk was full, which stops geth, and isn't counted.
+
+The unit tests in [`tests_backfill.rs`](../crates/peers/src/tests_backfill.rs) give the plan
+nodes that answer with nothing, leave out blocks, send blocks of another chain, stop at
+the start, or keep their blobs, columns or payloads. Others always answer as they should. Each
+test ends with all blocks and their data, or with nothing asked of a node that has nothing
+to give. Nodes that left blocks out or sent another chain's are blamed, and honest ones never.
+For 300 slots from Deneb through Fulu to Gloas, one such node and an honest one take 47 to 56
+requests, and two honest ones fewer than 80.
+[`backfill.rs`](../bin/beacon/src/tests/backfill.rs) of `beacon` signs 50 blocks of Electra
+before a node's first state with real keys, with 26 real blobs, and makes the node fetch them
+from another:
+byte for byte the same, in 12 requests at most. A copy with a bad signature or a bad proof of a
+blob is refused, the node that sent it is blamed, and the next node's copy is kept.
+
 ## Validators
 
 For seven epochs, `bin/validator` stood in for the validator clients of Lighthouse, Teku and

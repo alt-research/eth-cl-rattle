@@ -1,6 +1,7 @@
 // What is on the disk, by its names. The index changes only after the disk did, so it
 // never has what a failed write didn't bring there.
 
+use crate::history::History;
 use crate::names::{Kind, Name, Root};
 use crate::pointers::Pointers;
 use crate::record::Record;
@@ -27,6 +28,7 @@ struct Block {
 pub struct Keep {
     /// For blocks and their payload envelopes.
     pub blocks_from: u64,
+    /// For data columns, and for the blobs of the forks before them.
     pub columns_from: u64,
 }
 
@@ -45,7 +47,8 @@ pub enum Missing {
     Finalized,
 }
 
-/// How many pointers with the newest anchor stay, in case that the last can't be read.
+/// How many pointers with the newest anchor stay, in case that the last can't be read. The
+/// same number of histories stays.
 const POINTERS_KEPT: usize = 2;
 
 const NO_ROOT: Root = [0; 32];
@@ -58,6 +61,12 @@ pub struct Index {
     envelopes: Table<Root, u64>,
     /// The slots of the columns, by the block and the column.
     columns: Table<(Root, u64), u64>,
+    /// The slots of the blobs, by the block and the blob's index.
+    blobs: Table<(Root, u64), u64>,
+    /// The numbers of all files with histories, and the newest history that was read or
+    /// written.
+    history_files: Vec<u64>,
+    history: Option<(u64, History)>,
     /// The numbers of all files with pointers, whether they can be read or not.
     pointer_files: Vec<u64>,
     /// The pointers that were read or written, with the newest at the end.
@@ -110,6 +119,13 @@ impl Index {
                 }
                 self.next = self.next.max(name.number.saturating_add(1));
             }
+            Kind::Blob => self.blobs.insert((name.root, name.number), name.slot),
+            Kind::History => {
+                if !self.history_files.contains(&name.number) {
+                    self.history_files.push(name.number);
+                }
+                self.next = self.next.max(name.number.saturating_add(1));
+            }
         }
     }
 
@@ -128,6 +144,15 @@ impl Index {
                     self.pointers.sort_by_key(|(number, _)| *number);
                 }
             }
+            Kind::History => {
+                let number = record.name.number;
+                let is_newer = self.history.is_none_or(|(newest, _)| number > newest);
+                if let Some(history) = History::read(&record.content)
+                    && is_newer
+                {
+                    self.history = Some((number, history));
+                }
+            }
             _ => {}
         }
     }
@@ -142,6 +167,7 @@ impl Index {
         let mut blocks: Set<Root> = Set::new();
         let mut envelopes: Set<Root> = Set::new();
         let mut columns: Set<(Root, u64)> = Set::new();
+        let mut blobs: Set<(Root, u64)> = Set::new();
         for name in names {
             match name.kind {
                 Kind::State => self
@@ -155,6 +181,16 @@ impl Index {
                     self.pointers.retain(|(number, _)| *number != name.number);
                 }
                 Kind::Keys => self.keys.retain(|number| *number != name.number),
+                Kind::Blob => blobs.insert((name.root, name.number), ()),
+                Kind::History => {
+                    self.history_files.retain(|number| *number != name.number);
+                    if self
+                        .history
+                        .is_some_and(|(number, _)| number == name.number)
+                    {
+                        self.history = None;
+                    }
+                }
             }
         }
         if !blocks.is_empty() {
@@ -165,6 +201,9 @@ impl Index {
         }
         if !columns.is_empty() {
             self.columns.retain(|column, _| !columns.contains(column));
+        }
+        if !blobs.is_empty() {
+            self.blobs.retain(|blob, _| !blobs.contains(blob));
         }
     }
 
@@ -181,6 +220,11 @@ impl Index {
     pub fn column(&self, block: &Root, column: u64) -> Option<Name> {
         let slot = *self.columns.get(&(*block, column))?;
         Some(Name::of_column(slot, *block, column))
+    }
+
+    pub fn blob(&self, block: &Root, index: u64) -> Option<Name> {
+        let slot = *self.blobs.get(&(*block, index))?;
+        Some(Name::of_blob(slot, *block, index))
     }
 
     /// Which columns of a block are there, out of some.
@@ -220,6 +264,29 @@ impl Index {
             Some(block) => block.slot.min(anchor.slot),
             None => anchor.slot,
         }
+    }
+
+    /// The newest history that was read or written.
+    pub fn history(&self) -> Option<History> {
+        self.history.map(|(_, history)| history)
+    }
+
+    /// The names of all files with histories, the newest first. Only `Database` reads them.
+    pub fn history_files(&self) -> Vec<Name> {
+        let mut numbers = self.history_files.clone();
+        numbers.sort_unstable();
+        let mut names = Vec::new();
+        for number in numbers.iter().rev() {
+            names.push(Name::numbered(Kind::History, *number));
+        }
+        names
+    }
+
+    /// The record that makes this the newest history. Its oldest block has to be on the
+    /// disk, unless it is of the genesis, which has none.
+    pub fn write_history(&self, history: &History) -> Option<Record> {
+        let is_there = history.oldest.slot == 0 || self.blocks.contains(&history.oldest.root);
+        is_there.then(|| Record::history(self.next, history))
     }
 
     /// The names of all files with keys, the oldest first.
@@ -423,6 +490,14 @@ impl Index {
             if *slot < columns_from || lost.contains(root) {
                 names.push(Name::of_column(*slot, *root, *column));
             }
+        }
+        for ((root, index), slot) in self.blobs.entries() {
+            if *slot < columns_from || lost.contains(root) {
+                names.push(Name::of_blob(*slot, *root, *index));
+            }
+        }
+        for name in self.history_files().into_iter().skip(POINTERS_KEPT) {
+            names.push(name);
         }
         names
     }

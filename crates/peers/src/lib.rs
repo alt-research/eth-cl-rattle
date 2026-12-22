@@ -3,11 +3,13 @@
 //
 // There is no clock and no socket here. All times are in milliseconds.
 
+mod backfill;
 mod book;
 mod judge;
 mod pool;
 mod shelf;
 
+pub use backfill::{Backfill, Bid, DataKind, Done, Link, Needs, Windows};
 pub use book::{Book, Contact, Fault};
 pub use judge::{is_ahead, judge};
 pub use pool::{Ask, Blame, Flaw, Pool, Ready};
@@ -15,3 +17,5 @@ pub use shelf::ReadyPayload;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_backfill;
