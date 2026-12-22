@@ -27,17 +27,15 @@ target/release/validator run \
 | `--init-slashing-protection` | The data folder may be new. Without this, a folder that is missing stops the program, since what was signed is then unknown. |
 | `--enable-doppelganger-protection` | Signs nothing for two to three epochs, and stops if anyone else signs with one of the keys |
 | `--graffiti` | Up to 32 bytes for the blocks, unless the key manager chose other ones for a key |
-| `--gas-limit` | What the key manager says a key's gas limit is if none was chosen: 60,000,000 unless given. Nothing else uses it yet. |
 | `--validators-external-signer-url` | A remote signer with the [Remote Signing API](https://github.com/ethereum/remote-signing-api), such as Web3Signer |
 | `--validators-external-signer-public-keys` | Its keys that are used, comma-separated, or `external-signer` for all that it has. Without this, none are, unless the key manager adds them. |
 | `--validators-external-signer-timeout` | How long a signer has for one signature, in milliseconds: 5000 unless given |
 | `--http` | Starts the [key manager](#the-key-manager) |
 | `--http-address`, `--http-port` | Where it listens: 127.0.0.1 and 5062 unless given |
 | `--http-token-path` | The file of its token: `api-token.txt` in the data folder unless given. If there is none, one is made. |
-| `--graffiti` | Up to 32 bytes for the blocks |
 | `--builder-proposals` | Registers the validators with the node's builder once an epoch, and lets the node give blocks a builder's payload. From the epoch before Gloas on, it tells the nodes what the validators want of builders' bids. Off by default. |
 | `--builder-boost-factor` | How much a builder's payload counts against the node's own, in percent; 100 by default |
-| `--gas-limit` | The gas limit that the validators want of builders, 60,000,000 by default |
+| `--gas-limit` | The gas limit that the validators want of builders, unless the key manager chose another for a key: 60,000,000 by default |
 | `--config` | The network's `config.yaml`. Without it, the node says what the settings are. |
 | `--threads` | How many keystores are opened at once |
 

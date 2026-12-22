@@ -59,6 +59,11 @@ curl -O $R/metadata/genesis.ssz
 tools/check_network.py replay $B https://beacon.hegota-devnet-0.ethpandaops.io FOLDER genesis.ssz 3000
 ```
 
+`beacon node` with this patch can also join that network, as [any other](#as-a-node), with the
+`config.yaml` and `bootstrap_nodes.txt` of the same folder, and
+[eth-rattle](https://github.com/jiayaoqijia/eth-rattle) or another execution client with its
+`genesis.json` and `enodes.txt`.
+
 ## Private networks
 
 [`ethereum-package`](https://github.com/ethpandaops/ethereum-package) starts a network of
@@ -78,6 +83,8 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/electra.yaml`](../devnet/electra.yaml) | Three clients that stay at Electra, with nine blobs in most blocks, for [older blocks](#older-blocks) and their blobs |
 | [`devnet/backfill.yaml`](../devnet/backfill.yaml) | Three clients that go from Electra to Fulu at epoch 6 and to Gloas at epoch 10, for the same with columns and payloads |
 | [`devnet/builders.yaml`](../devnet/builders.yaml) | Two of this node beside Lighthouse and Teku, from Electra to Fulu, with a builder and a relay, for [builders](#with-a-builder) |
+| [`devnet/hegota.yaml`](../devnet/hegota.yaml) | Four pairs of this node and eth-rattle alone, from Gloas to Heze at epoch 4, for [Hegota](#hegota) |
+| [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml) | Six other consensus clients and four of this node, with five execution clients, for the same |
 | [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
 
 ```sh
@@ -546,6 +553,25 @@ for tests: registering with a public relay tells it about real validators.
 kurtosis run --enclave builders --args-file devnet/builders.yaml \
     github.com/ethpandaops/ethereum-package@676b35b7ba2948121387b3793fb0464d76c5b5c1
 ```
+
+### Hegota
+
+Hegota is Heze and Bogota together. [`devnet/hegota.yaml`](../devnet/hegota.yaml) has only
+eth-rattle and eth-cl-rattle, and [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml)
+puts them beside other clients. Both have the rules of `hegota-devnet-1`, which are those of
+v1.7.0. ethereum-package doesn't know eth-rattle, so its `tools/devnet/package.py` adds it to a
+copy of the package. For this node, the list of names in its `tools/devnet/start.py` also needs
+`ethlambda`:
+
+```sh
+# the image as above, with the name eth-cl-rattle:hegota, and in a copy of eth-rattle:
+sed -i 's/^CONSENSUS = "/&ethlambda /' tools/devnet/start.py
+tools/devnet/up.sh CLIENT hegota ../eth-cl-rattle/devnet/hegota.yaml
+tools/check_validators.py rates $(kurtosis port print hegota cl-03-teku-besu http) 5 14 32 NAME...
+```
+
+`CLIENT` is eth-rattle's program, built from a version with the rules of `hegota-devnet-1`.
+[TESTS.md](TESTS.md#hegota) has the results.
 
 ### What the node can't do
 

@@ -1,34 +1,63 @@
+diff --git a/crates/beacon_api/src/containers.rs b/crates/beacon_api/src/containers.rs
+index e30ab4c..4549912 100644
+--- a/crates/beacon_api/src/containers.rs
++++ b/crates/beacon_api/src/containers.rs
+@@ -208,7 +208,6 @@ members! {
+         source_address;
+         validator_pubkey;
+         pq_data;
+-        sweep_threshold;
+     }
+     BuilderPqRegistrationRequest {
+         source_address;
+@@ -335,14 +334,10 @@ members! {
+     ValidatorPqRegistration {
+         validator_index;
+         pq_data;
+-        target_index;
+-        sweep_threshold;
+-        slot;
+     }
+     BuilderPqRegistration {
+         builder_pubkey;
+         pq_data;
+-        slot;
+     }
+     BeaconState {
+         genesis_time;
 diff --git a/crates/transition/src/registrations.rs b/crates/transition/src/registrations.rs
-index 0fb452c..bac99d5 100644
+index 762d341..458d55e 100644
 --- a/crates/transition/src/registrations.rs
 +++ b/crates/transition/src/registrations.rs
 @@ -3,7 +3,7 @@
  use crate::edit::Edit;
- use crate::math::{Outcome, at};
+ use crate::math::Outcome;
  use crate::step::Step;
 -use crate::validators::{address_of, has_execution_credentials, is_active};
 +use crate::validators::{address_of, has_execution_credentials};
  use types::{
      BuilderPqRegistration, BuilderPqRegistrationRequest, FAR_FUTURE, Pubkey,
      ValidatorPqRegistration, ValidatorPqRegistrationRequest,
-@@ -59,7 +59,7 @@ impl<'a> Step<'a> {
-     fn is_key_taken(&self, request: &ValidatorPqRegistrationRequest, index: u64) -> bool {
-         for registration in self.state.validator_pq_registrations.iter() {
-             if registration.validator_index != index
--                && registration.pq_data[..40] == request.pq_data[..40]
-+                && registration.pq_data[..36] == request.pq_data[..36]
-             {
-                 return true;
-             }
-@@ -67,16 +67,6 @@ impl<'a> Step<'a> {
+@@ -62,7 +62,7 @@ impl<'a> Step<'a> {
+         for page in self.state.validator_pq_registrations.pages() {
+             for registration in page.iter() {
+                 if registration.validator_index != index
+-                    && registration.pq_data[..40] == request.pq_data[..40]
++                    && registration.pq_data[..36] == request.pq_data[..36]
+                 {
+                     return true;
+                 }
+@@ -71,18 +71,6 @@ impl<'a> Step<'a> {
          false
      }
  
 -    /// Whether a validator registered a key of its own.
 -    fn has_own_key(&self, index: u64) -> bool {
--        for registration in self.state.validator_pq_registrations.iter() {
--            if registration.validator_index == index {
--                return registration.target_index == index;
+-        for page in self.state.validator_pq_registrations.pages() {
+-            for registration in page.iter() {
+-                if registration.validator_index == index {
+-                    return registration.target_index == index;
+-                }
 -            }
 -        }
 -        false
@@ -37,7 +66,7 @@ index 0fb452c..bac99d5 100644
      pub fn process_validator_pq_registration(
          &mut self,
          request: &ValidatorPqRegistrationRequest,
-@@ -92,35 +82,12 @@ impl<'a> Step<'a> {
+@@ -98,35 +86,12 @@ impl<'a> Step<'a> {
          {
              return Ok(());
          }
@@ -56,7 +85,7 @@ index 0fb452c..bac99d5 100644
 -            };
 -            if target == place
 -                || request.sweep_threshold != 0
--                || !is_active(at(&self.state.validators, target)?, self.current_epoch())
+-                || !is_active(self.state.validators.at(target)?, self.current_epoch())
 -                || !self.has_own_key(target as u64)
 -            {
 -                return Ok(());
@@ -76,7 +105,7 @@ index 0fb452c..bac99d5 100644
          };
          match self.validator_registration(index) {
              Some(i) => self.state.validator_pq_registrations.set(i, registration),
-@@ -152,7 +119,6 @@ impl<'a> Step<'a> {
+@@ -160,7 +125,6 @@ impl<'a> Step<'a> {
          let registration = BuilderPqRegistration {
              builder_pubkey: request.builder_pubkey,
              pq_data: request.pq_data,
@@ -85,7 +114,7 @@ index 0fb452c..bac99d5 100644
          match self.builder_registration(&request.builder_pubkey) {
              Some(i) => self.state.builder_pq_registrations.set(i, registration),
 diff --git a/crates/types/src/beacon.rs b/crates/types/src/beacon.rs
-index 7fc7813..a638407 100644
+index c5e4ebe..3d35793 100644
 --- a/crates/types/src/beacon.rs
 +++ b/crates/types/src/beacon.rs
 @@ -315,8 +315,7 @@ container! {

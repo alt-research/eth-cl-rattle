@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 5c2c60d43b10e4baa0fc45a0844926d4c66cd445a914970ee56fcd0c02a8f630
+# be43f564a45bd6a2b0882fd361b4f1e1a20a83f0702801fd5b1ccd2d76591ffa
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# 7566337ea09cf2414cc61c209650f1a2aa6896c4937b3a2ad14c752fef04bef2
-# 768a9307e43088d2292c8aa9f9249b025a6a6fbb7cfcb8081141a46a81ba9717
-# 9f560b1fb201f8f51fd2b34b497caccc3b93e861affede2dc8e38009214f0bb8
+# 551e98e0feb2419db99de6662b8fa0d44aba1cc6dad308387008f4ba3a5d1430
+# 97addcb0804856f781e13a3e13981fda580fedd98d0e6e70f85608bd46c1f900
+# b24fd4217c04efde732d98f5a19858aed2fcf5d7a57d31105669ee03d8833157
 ```
 
 ## The vectors
@@ -145,24 +145,23 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 183 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 215 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
-each, and to name the place. Six more changes look alike but do no harm, since another check
+each, and to name the place. Nine more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 183 | 183 | 0 |
-| Harmless | 6 | 0 | 6 |
+| Faults | 215 | 215 | 0 |
+| Harmless | 9 | 0 | 9 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 189 changes: 183 refused, 6 accepted, 0 not as expected
+# 224 changes: 215 refused, 9 accepted, 0 not as expected
 ```
 
-The complete list was run on December 22, 2026 (UTC), on the sources named above, in four parts
-at the same time.
+The complete list was run on December 22, 2026 (UTC), on the sources named above, in five parts.
 
 Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -520,8 +519,7 @@ These runs also found two mistakes, which are fixed: a node that had been held u
 for columns of blocks newer than what others had last said of themselves, and one with all
 columns proved each by itself, which took too long.
 
-What wasn't tried: a public network, more than a few nodes, nodes that lie in clever ways, and
-a network that is split.
+What wasn't tried in these runs: more than a few nodes, and nodes that lie in clever ways.
 
 ### In ethereum-package
 
@@ -609,6 +607,73 @@ before a node's first state with real keys, with 26 real blobs, and makes the no
 from another:
 byte for byte the same, in 12 requests at most. A copy with a bad signature or a bad proof of a
 blob is refused, the node that sent it is blamed, and the next node's copy is kept.
+
+## Light clients
+
+`beacon node` serves light clients, as [NETWORKS.md](NETWORKS.md#for-light-clients) says.
+Its tests make 80 slots of Altair with real keys and sync committees. A light client starts
+from each final epoch and takes each period's best update and the latest finality update.
+The node is then started again from its disk and gives the same answers. Gossip messages go
+out once, when the sync messages of their slot are due, and old or early ones are ignored.
+
+**Following public networks.** On December 22, 2026, the light client of `crates/light`
+followed Sepolia and Hoodi from what Lighthouse v8.4.0-rc.2 and Lodestar v2.1.0 gave. Each
+run had a start in Gloas three periods back, four best updates and the latest finality update,
+and every signature was checked. Changed copies were refused: one flipped byte in a
+signature, one flipped bit of who signed, and a trusted root that wasn't the start's.
+
+| Network | From | Start, in period | Final slot at the end |
+|---|---|---|---|
+| Sepolia | Lighthouse | 11,821,056, in 1443 | 11,848,352 |
+| | Lodestar | the same | 11,848,352 |
+| Hoodi | Lighthouse | 4,612,096, in 563 | 4,641,696 |
+| | Lodestar | the same | 4,641,696 |
+
+On Sepolia, `tools/check_light.py compare` found that Lighthouse and Lodestar gave the same
+bytes for a start and for the best updates of periods 1444 to 1446.
+
+**In a private network.** On December 22, 2026, [`devnet/light.yaml`](../devnet/light.yaml)
+ran Lighthouse v8.4.0-rc.2, Lodestar v2.0.0, Nimbus v26.12.0 and Prysm v7.4.1-rc.0, which
+serve light clients, and Teku, from Fulu to Gloas at epoch 12. The proved `beacon node`, with
+no execution client, started from the final state at slot 272, in Gloas. Twice, at 05:22
+and 05:37 UTC, geth stopped itself because the machine's disk had less than 2 GB free, and
+the chain stood still. What was measured around those times isn't counted here. After the
+execution clients were started again, `tools/check_light.py compare` asked all five the same:
+
+| What | Same bytes as ours |
+|---|---|
+| The start at the final epoch 53, in Gloas | All four |
+| Best updates of periods 5 and 6, the first that the node saw whole | All four |
+| The latest optimistic update | All four |
+| The latest finality update | Lighthouse, Nimbus and Prysm. Lodestar's was two slots older. |
+| The JSON of all four routes | Lighthouse's, after parsing |
+
+Period 4 began before the node's first state, and for it the node didn't know the final
+block of the update that the others chose. In period 0, before the node joined, Prysm chose
+an update other than the three other clients did, against the specs' rule to prefer the
+older one. After the node was started again on its folder, the best updates of periods 4 to 7
+were the same bytes as before.
+
+**Lodestar's light client** followed the node, and nothing else. `tools/lodestar_light.mjs`
+took the start, the best updates and the latest updates from the node once a slot, from slot
+528 for 100 slots into period 9. It took 327 updates and refused none. Its final header at
+the end, at slot 616, was the block that Lighthouse had there.
+
+**`debug/fork_choice` and `node/version`.** For the same 18 blocks, version 1 gave the same
+slots, payload hashes and parents as all five clients. Nimbus and Prysm give a zero parent for
+the oldest block. The justified and final epochs were those of Lighthouse and Lodestar, while
+Nimbus, Prysm and Teku give the newer ones for 4 blocks. Version 2 gave all fields of all 60
+nodes as Lodestar did, and the weights as all four. Lighthouse doesn't have version 2, and
+Prysm's leaves out the payload votes. Validity was always `optimistic`, as the node had no
+execution client. `node/version` v2 has the same fields as Lighthouse's.
+
+**Time.** `speed light` applies saved blocks and then does what a node does for light
+clients after each one. On a Mac with a build of Cargo:
+
+| Network | Blocks | Applying a block, median | For light clients, median and range |
+|---|---|---|---|
+| Sepolia | 422 | 4,659 µs | 327 µs, from 280 to 432 µs |
+| Hoodi, 1,737,025 validators | 402 | 40,756 µs | 629 µs, from 454 to 1,213 µs |
 
 ## Validators
 
@@ -725,6 +790,57 @@ answered, for less than an hour. Hoodi has 1.7 million validators.
 The machine was shared. Not tried: the mainnet preset with validators on this
 node, and more than 32 validators for each node.
 
+### Custody of validators
+
+On December 22, 2026, the network of [NETWORKS.md](NETWORKS.md#custody-of-validators) ran with
+three of `beacon node`, none of them a supernode, each with 32 validators, which have 1024 ETH.
+Gloas began at epoch 3. The machine was shared and overloaded: Lodestar and Prysm fell behind,
+the chain stopped becoming final after epoch 7, and many slots had no block.
+
+- **The count:** each of our nodes began with 8 custody groups. As soon as its validators had
+  been heard of, it logged that it keeps 32, and its record and metadata said 32, whether it
+  served our own validator client, Lighthouse's or Teku's. Lighthouse had 32 in the metadata of
+  all three, and the earliest slots 11, 12 and 14 in their status.
+- **The subnets:** for the two nodes that had connected to Lighthouse after the fork, Lighthouse
+  listed exactly the 32 column subnets that their records name. For the third, it listed none,
+  as for Lodestar, because Lighthouse forgets a subnet when a peer leaves the old fork's topic
+  (see [NETWORKS.md](NETWORKS.md#custody-of-validators)).
+- **The columns:** from slot 24 to the head, the three nodes had columns for 80, 69 and 90
+  blocks, each time exactly the 32 that their records name. 9, 13 and 9 blocks had no blobs.
+- **A restart:** one node was stopped and started. It kept 32 groups, from `custody.txt`, and
+  said so. Its status then named slot 109 as the earliest. That was a mistake, which is fixed and
+  has a test: the beginning of its folder still had the columns of 8 groups.
+- **EIP-8070:** from Gloas on, geth and reth were told the columns in each
+  `engine_forkchoiceUpdatedV4`. Neither refused a call, and 74 to 88 payloads were valid on each
+  of our nodes.
+
+**Searches by subnet on Hoodi:** on December 22, 2026, main (before) and this branch (after)
+joined Hoodi at the same time on the same machine, without validators, from the same final state
+and with an address that nobody could dial, for two hours. Each minute,
+`check_custody.py subnets` read the number of peers in each subnet. The after node began a minute
+later. Minutes from the first sample until no subnet had fewer than 3 peers:
+
+| Subnets | Before | After |
+|---|---|---|
+| 64 for votes | 11 | 5 |
+| 4 for sync messages | 8 | 4 |
+| 128 for columns | 4 | 1 |
+
+In the medians of 20 minutes, with the smallest number of peers in a subnet, then the median:
+
+| Subnets | | 0 to 20 | 20 to 40 | 40 to 60 | 60 to 120 |
+|---|---|---|---|---|---|
+| Votes | before | 1.5, 4 | 4, 7 | 7, 10 | 5 to 7, 9 to 10 |
+| | after | 3, 5 | 6, 10 | 5, 9 | 7 to 8, 10 to 11 |
+| Sync messages | before | 2.5, 4 | 7, 9 | 9, 11 | 7 to 8, 10 to 11 |
+| | after | 5, 8 | 11, 13 | 11, 12 | 11 to 12, 12 |
+| Columns | before | 12, 13 | 27.5, 30 | 36, 39.5 | 35 to 38, 37 to 40 |
+| | after | 21.5, 24 | 32, 35 | 35, 39 | 35 to 37, 39 to 40 |
+
+So the searches help most in the first half hour. After that, Hoodi has enough nodes that random
+lookups find them as well. Each node had a subnet for votes with fewer than 3 peers again in 4 of
+about 110 later samples. Sepolia wasn't measured.
+
 ### Late blocks
 
 On December 22, 2026, blocks were made to come late in the same kind of network, with Fulu from
@@ -754,32 +870,94 @@ and Lodestar kept it. The slot after each of the others was due to:
 official tests, as `get_proposer_head`. When to keep a late block from the execution client is not,
 so that has only tests of our own.
 
-**Searches by subnet on Hoodi:** on December 22, 2026, main (before) and this branch (after)
-joined Hoodi at the same time on the same machine, without validators, from the same final state
-and with an address that nobody could dial, for two hours. Each minute,
-`check_custody.py subnets` read the number of peers in each subnet. The after node began a minute
-later. Minutes from the first sample until no subnet had fewer than 3 peers:
+## Builders
 
-| Subnets | Before | After |
-|---|---|---|
-| 64 for votes | 11 | 5 |
-| 4 for sync messages | 8 | 4 |
-| 128 for columns | 4 | 1 |
+On December 22, 2026, two of `beacon node` took part in a private network beside Lighthouse
+and Teku, with ethereum-package's builder (rbuilder), relay (mev-boost-relay) and an MEV-Boost
+in front of each node, as [NETWORKS.md](NETWORKS.md#with-a-builder) describes. One node served
+our validator client, and the other Lighthouse's, with 32 validators each. The network used the
+mainnet preset, with Electra from the genesis and Fulu from epoch 3. The builder had a subsidy, so
+that each of its bids was worth more than the node's own payload.
 
-In the medians of 20 minutes, with the smallest number of peers in a subnet, then the median:
+| Validators | Asked for a bid | Got one | Blocks with the builder's payload | In the chain |
+|---|---|---|---|---|
+| Ours, on our node | 30 | 10 | 6 in Electra, 4 in Fulu | 10 of 10 |
+| Lighthouse's, on our node | 33 | 10 | 4 in Electra, 6 in Fulu | 10 of 10 |
 
-| Subnets | | 0 to 20 | 20 to 40 | 40 to 60 | 60 to 120 |
-|---|---|---|---|---|---|
-| Votes | before | 1.5, 4 | 4, 7 | 7, 10 | 5 to 7, 9 to 10 |
-| | after | 3, 5 | 6, 10 | 5, 9 | 7 to 8, 10 to 11 |
-| Sync messages | before | 2.5, 4 | 7, 9 | 9, 11 | 7 to 8, 10 to 11 |
-| | after | 5, 8 | 11, 13 | 11, 12 | 11 to 12, 12 |
-| Columns | before | 12, 13 | 27.5, 30 | 36, 39.5 | 35 to 38, 37 to 40 |
-| | after | 21.5, 24 | 32, 35 | 35, 39 | 35 to 37, 39 to 40 |
+- **Each bid that came was taken**, and each such block was in Lighthouse's chain with the
+  builder's payload, the hash of which the node had logged. In Electra the node got the payload
+  back from the relay and published the block, 1.25 to 1.94 seconds into the slot. In Fulu the
+  relay published it.
+- **No bid** came for the other asks, and the node made the block with its own payload. In the
+  relay's log of a first run, most asks came 5 to 14 ms into the slot, ours among them, and
+  mostly found no bid yet. Lighthouse's own node asked about 80 ms in.
+- **The relay stopped** at slot 129, killed with exit code 137, while the builder sent it bids
+  of 2.6 MB several times a second. From then on MEV-Boost said that no relay was there, and the nodes asked for
+  no bids and made all blocks with their own payloads.
+- **In epochs 1 to 3**, the validators of all four kinds had 100 percent of their votes and sync
+  messages in the chain, and all their 96 blocks. The chain was final at epoch 3. None of our
+  validators' blocks was missed, and no blinded block was signed without being published.
+- **The first run** found a mistake: our validator client had signed its registrations before
+  the genesis, and the relay refuses those. It now never gives a time before the genesis.
+  ethereum-package's made-up builder couldn't read the configuration of today's clients, in both of
+  its images, so the runs used rbuilder.
 
-So the searches help most in the first half hour. After that, Hoodi has enough nodes that random
-lookups find them as well. Each node had a subnet for votes with fewer than 3 peers again in 4 of
-about 110 later samples. Sepolia wasn't measured.
+The tests do the rest, with a made-up builder and execution client over HTTP:
+
+- **A node of Electra** asks a builder that answers late, signs with a wrong key, builds on
+  another payload, bids too little, has no bid, or doesn't give the payload back. In each case but
+  the last it makes the block with its own payload, the late answer in less than 1.2 seconds.
+  With a good bid it makes a blinded block, which the builder unblinds, and the node publishes the
+  block and has it as its head. Once a blinded block is signed whose payload the builder doesn't
+  give, the node refuses another block for the slot. A validator that hasn't registered gets no
+  bid asked for, and a wrong registration is refused.
+- **`crates/builder`** has ten tests: bids of all kinds, the boost factor, amounts of wei, the
+  gas limit, the circuit breaker, the registrations, the addresses of relays and their answers.
+- **A blinded block** has the same root as the full one, and the same state after it.
+- **From Gloas on**, a block with a builder's bid comes through the whole state transition, and
+  the builder owes the proposer what it bid. Wrong bids make no such block. A node whose state
+  has no such builder makes the block with its own payload. The pool keeps the highest bid for a
+  slot and parent. The validator client tells its node what its validators want of builders, once
+  for each of their blocks, and signs a block with a bid only if it is the right one and pays the
+  validator's address.
+- **Not tested:** a real builder that bids by gossip in Gloas, since only buildoor does, a
+  builder's payload with blobs before Fulu, which the node refuses, and v1 of handing in a blinded
+  block in Fulu.
+
+## Hegota
+
+Heze and Bogota together, on December 22, 2026, in three networks. [NETWORKS.md](NETWORKS.md#hegota)
+says how to start the first two.
+
+| Network | Consensus clients | Execution clients | Slots | Result |
+|---|---|---|---|---|
+| [`hegota.yaml`](../devnet/hegota.yaml), rules of `hegota-devnet-1` | Four of this node, with our validator client | Four of eth-rattle | 1 to 272, Heze from 32 | A block in every slot, all payloads used, the same block at all four nodes |
+| [`hegota-clients.yaml`](../devnet/hegota-clients.yaml), the same rules | ethlambda, Lighthouse, Teku, Lodestar, Prysm, Nimbus, and four of this node | ethrex, eth-rattle, Besu, Reth, Nethermind | 1 to 169, Heze from 32 | A block in every slot, the same one at all ten nodes, and all payloads used but one |
+| The public `hegota-devnet-0`, rules of v1.7.0-beta.6 | This node, without validators | eth-rattle | 56,579 to 56,802, all in Heze | The public node's head, or the one of a slot or two before |
+
+- **Validators:** in epochs 5 to 19 of the second network, those of all ten nodes were at 100 percent
+  for source, target, head and sync messages, and all of their 120 blocks are in the chain. Two of our
+  nodes had our validator client, one had Lighthouse's and one had Teku's.
+- **The payload that wasn't used** was ethlambda's in slot 5, before Heze. Its log says that it published
+  the block without it.
+- **Transactions:** 27,349 and 3,291 blobs in the first network, and 20,320 and 2,154 in the second.
+- **The public devnet:** in 204 comparisons over 44 minutes, the heads were the same in 177. In 22, ours was
+  one slot older, and in 5 two slots. eth-rattle's answers left no payload unchecked.
+- **Builds:** the second network ran the programs with proofs that are named above. The first ran a
+  Cargo build of nearly the same code, and the third one with
+  [`heze-beta6.patch`](../devnet/heze-beta6.patch). Neither of those two has proofs.
+
+What wasn't tried on a live network: registrations of post-quantum keys, frame transactions, and
+bids of outside builders in Heze. The official tests cover the consensus rules for registrations.
+
+## Mainnet
+
+On December 22, 2026, `beacon node` followed mainnet from a recent final state, on Fulu, with an
+earlier build than the one above and without an execution client. So nobody checked its payloads. A public
+node was asked for its head every 12 seconds. After the first half minute, in which ours caught up,
+the heads were the same in 1,009 of 1,025 comparisons over three and a half hours. In 13, ours was
+one slot newer, and in 3 one slot older. It had up to 67 peers, used 1.9 GB of memory, and answered
+in 15 milliseconds in the median.
 
 ## The parts of a node
 
@@ -812,8 +990,8 @@ has a README with the commands and the details.
 
 ## What the tests don't cover
 
-- **Mainnet itself.** Blocks of test networks were run, as [NETWORKS.md](NETWORKS.md) says,
-  but none of mainnet's.
+- **Mainnet for long.** The node [followed it](#mainnet) for three hours, but without an execution
+  client or validators.
 - **The files that a user gives**, such as a network's settings. They weren't fuzzed. That
   they can't stop the program is proved, but not that odd settings are read as meant.
 - **The next forks' final rules.** Heze is a draft, and Gloas isn't live on mainnet yet.
