@@ -35,7 +35,7 @@ fn reason(error: &Error) -> String {
 }
 
 /// Opens a connection to a server.
-pub fn connect(address: &Address, end: u64) -> Result<TcpStream, String> {
+fn connect(address: &Address, end: u64) -> Result<TcpStream, String> {
     let host = address.host.as_str();
     let found = host.to_socket_addrs().map_err(|error| error.to_string())?;
     let places: Vec<SocketAddr> = found.collect();
@@ -63,7 +63,7 @@ impl Connection {
     }
 
     /// Opens the connection, with TLS if the address asks for it.
-    fn open(&mut self, end: u64) -> Result<Stream, String> {
+    pub fn open(&mut self, end: u64) -> Result<Stream, String> {
         let tcp = connect(&self.address, end)?;
         let Some(tls) = &self.address.tls else {
             return Ok(Stream::Plain(tcp));
