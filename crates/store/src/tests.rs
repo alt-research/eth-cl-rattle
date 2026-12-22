@@ -739,8 +739,10 @@ fn only_the_names_that_it_writes_are_names() {
             Name::of_block(Kind::Block, number, root),
             Name::of_block(Kind::Envelope, number, root),
             Name::of_column(number, root, number),
+            Name::of_blob(number, root, number),
             Name::numbered(Kind::Pointers, number),
             Name::numbered(Kind::Keys, number),
+            Name::numbered(Kind::History, number),
         ] {
             let path = name.path();
             let (folder, file) = path.split_once('/').unwrap();

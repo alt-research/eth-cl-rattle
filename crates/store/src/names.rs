@@ -18,25 +18,33 @@ pub enum Kind {
     Pointers,
     /// Public keys that were decompressed.
     Keys,
+    /// One blob of a block, as in Deneb and Electra.
+    Blob,
+    /// How far back the blocks from before the first state go.
+    History,
 }
 
 /// One folder for each kind.
-pub const FOLDERS: [&str; 6] = [
+pub const FOLDERS: [&str; 8] = [
     "states",
     "blocks",
     "envelopes",
     "columns",
     "pointers",
     "keys",
+    "blobs",
+    "history",
 ];
 
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 8] = [
     Kind::State,
     Kind::Block,
     Kind::Envelope,
     Kind::Column,
     Kind::Pointers,
     Kind::Keys,
+    Kind::Blob,
+    Kind::History,
 ];
 
 /// What the name of a file ends in until all of it is on the disk.
@@ -51,6 +59,8 @@ impl Kind {
             Kind::Column => "columns",
             Kind::Pointers => "pointers",
             Kind::Keys => "keys",
+            Kind::Blob => "blobs",
+            Kind::History => "history",
         }
     }
 
@@ -62,6 +72,8 @@ impl Kind {
             Kind::Column => "column",
             Kind::Pointers => "pointers",
             Kind::Keys => "keys",
+            Kind::Blob => "blob",
+            Kind::History => "history",
         }
     }
 
@@ -74,6 +86,8 @@ impl Kind {
             Kind::Column => 4,
             Kind::Pointers => 5,
             Kind::Keys => 6,
+            Kind::Blob => 7,
+            Kind::History => 8,
         }
     }
 }
@@ -85,8 +99,8 @@ pub struct Name {
     /// The slot and the root of the block that it belongs to, or zeros.
     pub slot: u64,
     pub root: Root,
-    /// Which column it is, or which of the pointers or keys. Later ones have higher
-    /// numbers. For all others it is zero.
+    /// Which column or blob it is, or which of the pointers, keys or histories. Later ones
+    /// have higher numbers. For all others it is zero.
     pub number: u64,
 }
 
@@ -110,7 +124,16 @@ impl Name {
         }
     }
 
-    /// The name of pointers or keys.
+    pub fn of_blob(slot: u64, root: Root, index: u64) -> Name {
+        Name {
+            kind: Kind::Blob,
+            slot,
+            root,
+            number: index,
+        }
+    }
+
+    /// The name of pointers, keys or a history.
     pub fn numbered(kind: Kind, number: u64) -> Name {
         Name {
             kind,
@@ -127,13 +150,15 @@ impl Name {
             Kind::State | Kind::Block | Kind::Envelope => {
                 format!("{:012}-{}.{ending}", self.slot, to_hex(&self.root))
             }
-            Kind::Column => format!(
+            Kind::Column | Kind::Blob => format!(
                 "{:012}-{}-{:03}.{ending}",
                 self.slot,
                 to_hex(&self.root),
                 self.number
             ),
-            Kind::Pointers | Kind::Keys => format!("{:020}.{ending}", self.number),
+            Kind::Pointers | Kind::Keys | Kind::History => {
+                format!("{:020}.{ending}", self.number)
+            }
         }
     }
 
@@ -164,11 +189,13 @@ impl Name {
             Kind::State | Kind::Block | Kind::Envelope => {
                 Name::of_block(kind, first, from_hex(parts.next()?)?)
             }
-            Kind::Column => {
+            Kind::Column | Kind::Blob => {
                 let root = from_hex(parts.next()?)?;
-                Name::of_column(first, root, number(parts.next()?)?)
+                let mut name = Name::of_column(first, root, number(parts.next()?)?);
+                name.kind = kind;
+                name
             }
-            Kind::Pointers | Kind::Keys => Name::numbered(kind, first),
+            Kind::Pointers | Kind::Keys | Kind::History => Name::numbered(kind, first),
         };
         if name.file() == file {
             Some(name)

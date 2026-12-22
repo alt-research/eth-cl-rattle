@@ -957,19 +957,13 @@ impl Network {
             Request::BlocksByRange(_)
             | Request::BlocksByRoot(_)
             | Request::BlocksByHead(_)
+            | Request::BlobsByRange(_)
+            | Request::BlobsByRoot(_)
             | Request::ColumnsByRange(_)
             | Request::ColumnsByRoot(_)
             | Request::PayloadsByRange(_)
             | Request::PayloadsByRoot(_) => {
                 self.queue(place, stream, request, protocol, now);
-                return;
-            }
-            _ => {
-                if let Some(call) = self.calls.get_mut(place) {
-                    let error = write_error(Code::ResourceUnavailable, b"not kept here");
-                    call.link.send(stream, &error);
-                    call.link.finish(stream);
-                }
                 return;
             }
         };

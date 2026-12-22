@@ -13,6 +13,7 @@
 //    104 32  the SHA-256 of the 104 bytes before, followed by that of the content
 //    136     the content
 
+use crate::history::History;
 use crate::names::{Kind, Name, Root};
 use hashes::{Hasher, sha256};
 
@@ -101,6 +102,16 @@ impl Record {
     /// A data column in SSZ, with the slot and the root of its block.
     pub fn column(slot: u64, block: Root, column: u64, ssz: Vec<u8>) -> Record {
         Record::plain(Name::of_column(slot, block, column), ssz)
+    }
+
+    /// A blob sidecar in SSZ, with the slot and the root of its block, and its index.
+    pub fn blob(slot: u64, block: Root, index: u64, ssz: Vec<u8>) -> Record {
+        Record::plain(Name::of_blob(slot, block, index), ssz)
+    }
+
+    /// How far back the blocks go.
+    pub fn history(number: u64, history: &History) -> Record {
+        history.to_record(number)
     }
 
     /// Public keys that were decompressed.

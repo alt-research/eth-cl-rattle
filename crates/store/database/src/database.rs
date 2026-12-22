@@ -2,7 +2,8 @@
 
 use crate::folder::Folder;
 use store::{
-    Found, Index, Keep, KeyPair, Name, Place, Pointers, Record, Recovery, Root, removals, writes,
+    Found, History, Index, Keep, KeyPair, Name, Place, Pointers, Record, Recovery, Root, removals,
+    writes,
 };
 
 /// With more files of keys than this, they become one.
@@ -34,9 +35,20 @@ impl Database {
             // A file that the disk can't give is as good as missing.
             recovery.take(folder.read(&name).unwrap_or(None));
         }
-        let recovered = recovery.finish();
+        let mut recovered = recovery.finish();
         if recovered.is_foreign {
             return Err(format!("{path} is of another network"));
+        }
+        // The newest history that can be read counts. One that can't is as good as missing.
+        for name in recovered.index.history_files() {
+            if let Some(bytes) = folder.read(&name).unwrap_or(None)
+                && let Ok(record) = Record::read(&name, bytes)
+            {
+                recovered.index.add_record(&record);
+                if recovered.index.history().is_some() {
+                    break;
+                }
+            }
         }
         Ok(Restart {
             database: Database {
@@ -64,6 +76,14 @@ impl Database {
         match self.index.point(pointers) {
             Ok(record) => self.save(&[record]),
             Err(missing) => Err(format!("the pointers lack something: {missing:?}")),
+        }
+    }
+
+    /// Notes how far back the blocks go. What it names has to be saved before.
+    pub fn save_history(&mut self, history: &History) -> Result<(), String> {
+        match self.index.write_history(history) {
+            Some(record) => self.save(&[record]),
+            None => Err("the history's oldest block isn't there".to_string()),
         }
     }
 
@@ -102,6 +122,11 @@ impl Database {
     /// The signed payload envelope of a block, in SSZ.
     pub fn envelope(&self, block: &Root) -> Result<Option<Vec<u8>>, String> {
         self.content(self.index.envelope(block))
+    }
+
+    /// A blob sidecar of a block, in SSZ.
+    pub fn blob(&self, block: &Root, index: u64) -> Result<Option<Vec<u8>>, String> {
+        self.content(self.index.blob(block, index))
     }
 
     /// A data column of a block, in SSZ.

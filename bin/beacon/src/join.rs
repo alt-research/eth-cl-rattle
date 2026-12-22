@@ -213,8 +213,8 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         Some(old) if columns.iter().all(|column| old.columns.contains(column)) => old.earliest,
         // The older blocks lack some of the columns.
         Some(_) => node.newest_slot().saturating_add(1),
-        None if node.anchor.slot == 0 => 0,
-        None => node.anchor.slot.saturating_add(1),
+        // Older blocks come with all of their columns.
+        None => 0,
     };
     let genesis = Genesis {
         time: clock.genesis_time,

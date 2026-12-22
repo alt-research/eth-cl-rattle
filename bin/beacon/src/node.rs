@@ -3,6 +3,7 @@
 // Every block is applied and checked here, its payload goes to the execution client, and
 // the fork choice says which block is the head. `follow` and `chain` bring the blocks.
 
+use crate::backfill::kept_epochs;
 use crate::clock::{milliseconds, pause};
 use crate::commands::{check_payload_hash, learn_keys, print};
 use crate::execution::{Engine, Trouble, Watcher, word};
@@ -20,7 +21,7 @@ use store::{Keep, Pointers, Record};
 use transition::Invalid;
 use types::network::PowBlock;
 use types::{
-    BeaconBlock, BeaconState, NewPayloadRequest, Root, SignedBeaconBlock, Spec, Ssz, encode,
+    BeaconBlock, BeaconState, Fork, NewPayloadRequest, Root, SignedBeaconBlock, Spec, Ssz, encode,
 };
 
 /// The first wait after an error, and the longest one.
@@ -36,10 +37,6 @@ const EXECUTION_MS: u64 = 8000;
 /// How many epochs pass before a newer state is saved to start from. A restart applies the
 /// blocks since then again, and a large network's state has hundreds of megabytes.
 const ANCHOR_EPOCHS: u64 = 32;
-
-/// How many epochs blocks stay after they are final. The specs ask nodes to serve so many
-/// (`MIN_EPOCHS_FOR_BLOCK_REQUESTS`).
-const KEPT_EPOCHS: u64 = 33_024;
 
 /// The root of no block.
 pub const NO_ROOT: Root = [0; 32];
@@ -631,15 +628,20 @@ impl Node<'_> {
         Ok(())
     }
 
-    /// Saves a block that was added, with its columns.
+    /// Saves a block that was added, with its columns, or before Fulu its blobs.
     pub fn save(&mut self, block: Block, columns: Vec<(u64, Vec<u8>)>) -> Result<(), String> {
         let follow::Place { slot, root } = block.place;
         let Some(record) = Record::block(root, block.ssz) else {
             return Err("a block is too short".to_string());
         };
+        let has_columns = self.spec_at(slot).has(Fork::Fulu);
         let mut records = Vec::new();
         for (column, ssz) in columns {
-            records.push(Record::column(slot, root, column, ssz));
+            records.push(if has_columns {
+                Record::column(slot, root, column, ssz)
+            } else {
+                Record::blob(slot, root, column, ssz)
+            });
         }
         records.push(record);
         self.database.save(&records)
@@ -880,7 +882,7 @@ impl Node<'_> {
                     .saturating_mul(spec.slots_per_epoch)
             };
             self.database.prune(&Keep {
-                blocks_from: start_of(KEPT_EPOCHS),
+                blocks_from: start_of(kept_epochs(spec, epoch)),
                 columns_from: start_of(spec.min_epochs_for_data_column_sidecars_requests),
             })?;
         }

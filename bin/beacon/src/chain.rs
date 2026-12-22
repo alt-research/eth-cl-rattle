@@ -6,6 +6,7 @@
 // its block, so it can't be judged before that is here.
 
 use crate::api::{Api, Told};
+use crate::backfill::Backfiller;
 use crate::clock::{milliseconds, pause, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
 use crate::files::parse_block;
@@ -23,7 +24,10 @@ use json::{Json, to_hex};
 use kzg::Setup;
 use peers::{Blame, Fault, Flaw, Pool, Ready, ReadyPayload};
 use reqresp::{Answer, StatusV2};
-use sidecars::{are_columns_proved, is_column_included, is_column_proved, is_column_whole};
+use sidecars::{
+    are_columns_proved, is_blob_included, is_blob_proved, is_column_included, is_column_proved,
+    is_column_whole,
+};
 use types::network::{
     DataColumnSidecar, PayloadAttestationMessage, SignedAggregateAndProof,
     SignedContributionAndProof, SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
@@ -109,8 +113,9 @@ pub struct Chain<'a> {
     /// The slot when the last votes were counted.
     slot: u64,
     follows: bool,
-    has_told_blobs: bool,
     next_status: u64,
+    /// Fetches the blocks from before the first state.
+    backfill: Backfiller,
 }
 
 fn verdict(result: &Result<(), Refusal>) -> Verdict {
@@ -144,11 +149,13 @@ impl<'a> Chain<'a> {
         front: Option<Front>,
         setup: Setup,
         columns: Vec<u64>,
-        earliest: u64,
+        custody_from: u64,
         events: Queue<Event>,
         orders: Queue<Order>,
     ) -> Chain<'a> {
         let pool = Pool::new(node.newest_slot());
+        let backfill = Backfiller::new(&node, columns.clone(), custody_from);
+        let earliest = backfill.earliest(&node);
         Chain {
             node,
             front,
@@ -166,8 +173,8 @@ impl<'a> Chain<'a> {
             votes: Vec::new(),
             slot: 0,
             follows: false,
-            has_told_blobs: false,
             next_status: 0,
+            backfill,
         }
     }
 
@@ -183,6 +190,10 @@ impl<'a> Chain<'a> {
             }
             self.add_ready()?;
             self.ask(now);
+            let may_ask = self.follows && !self.pool.is_busy();
+            self.backfill
+                .run(&mut self.node, &self.orders, now, may_ask);
+            self.earliest = self.backfill.earliest(&self.node);
             self.show();
             self.serve_validators();
             for (peer, blame) in self.pool.take_blames() {
@@ -318,7 +329,10 @@ impl<'a> Chain<'a> {
                     front.peers.push(peer);
                 }
             }
-            Event::Status(peer, status, columns) => self.pool.update(peer, status, columns),
+            Event::Status(peer, status, columns) => {
+                self.backfill.update(peer, status, columns.clone());
+                self.pool.update(peer, status, columns);
+            }
             Event::Gone(peer) => {
                 let all = std::mem::take(&mut self.unproved);
                 for unproved in all {
@@ -327,6 +341,7 @@ impl<'a> Chain<'a> {
                     }
                 }
                 self.pool.remove(peer, now);
+                self.backfill.remove(peer, now);
                 if let Some(front) = &mut self.front
                     && let Some(place) = front.numbers.iter().position(|number| *number == peer)
                     && place < front.peers.len()
@@ -347,9 +362,20 @@ impl<'a> Chain<'a> {
             }
             Event::Part {
                 number,
+                from: _,
+                answer,
+            } if Backfiller::owns(number) => {
+                self.backfill
+                    .take_part(&mut self.node, &self.setup, number, answer);
+            }
+            Event::Part {
+                number,
                 from,
                 answer,
             } => self.take_part(number, from, answer),
+            Event::End(number, is_good) if Backfiller::owns(number) => {
+                self.backfill.end(number, is_good, now);
+            }
             Event::End(number, is_good) => {
                 self.prove_columns(number);
                 self.pool.end(number, is_good, now);
@@ -677,9 +703,13 @@ impl<'a> Chain<'a> {
             return;
         }
         let needs = self.needs(s, &signed);
+        let is_blobs = !needs.is_empty() && !s.has(Fork::Fulu);
         let block = Block { place, signed, ssz };
         self.pool
             .take_block(number, from, block, needs, milliseconds());
+        if is_blobs {
+            self.pool.needs_blobs(&place.root);
+        }
         self.expect(&place.root);
     }
 
@@ -692,22 +722,24 @@ impl<'a> Chain<'a> {
         self.node.store.current_slot() > slot.saturating_add(kept)
     }
 
-    /// The columns without which a block can't be added. From Gloas on, it is the payload that
-    /// needs them.
-    fn needs(&mut self, s: &Spec, signed: &SignedBeaconBlock) -> Vec<u64> {
+    /// The columns without which a block can't be added, or before Fulu the indices of its
+    /// blobs. From Gloas on, it is the payload that needs the columns.
+    fn needs(&self, s: &Spec, signed: &SignedBeaconBlock) -> Vec<u64> {
         let message = &signed.message;
         if !s.has(Fork::Deneb) || message.body.blob_kzg_commitments.is_empty() {
             return Vec::new();
         }
+        // Blobs are kept as long as columns are.
         if self.is_old(message.slot) {
             return Vec::new();
         }
         if !s.has(Fork::Fulu) {
-            if !self.has_told_blobs {
-                self.has_told_blobs = true;
-                log("Whether blobs from before Fulu can be had isn't checked");
+            let count = message.body.blob_kzg_commitments.len() as u64;
+            let mut blobs = Vec::new();
+            for index in 0..count {
+                blobs.push(index);
             }
-            return Vec::new();
+            return blobs;
         }
         self.columns.clone()
     }
@@ -731,6 +763,25 @@ impl<'a> Chain<'a> {
                 };
                 if is_column_right(&s, &sidecar, &commitments) {
                     self.collect_column(number, from, root, commitments, sidecar);
+                } else {
+                    self.orders.put(Order::Blame(from, Fault::Wrong));
+                }
+            }
+            Answer::Blob(sidecar) => {
+                let header = &sidecar.signed_block_header.message;
+                let s = self.node.spec_at(header.slot);
+                let root = header.root(&s);
+                if !self.pool.needs_column(&root, sidecar.index) {
+                    return;
+                }
+                let is_right = self.pool.block(&root).is_some_and(|block| {
+                    let commitments = &block.body.blob_kzg_commitments;
+                    commitments.get(sidecar.index as usize) == Some(&sidecar.kzg_commitment)
+                }) && is_blob_included(&s, &sidecar)
+                    && is_blob_proved(&self.setup, &sidecar);
+                if is_right {
+                    let ssz = encode(&s, &sidecar);
+                    self.pool.take_column(&root, sidecar.index, ssz);
                 } else {
                     self.orders.put(Order::Blame(from, Fault::Wrong));
                 }
