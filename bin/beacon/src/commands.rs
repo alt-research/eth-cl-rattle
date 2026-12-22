@@ -64,7 +64,8 @@ a node with a Beacon API, or the state of the genesis: --network names a folder 
 the network's config.yaml and genesis.ssz. --trusted-setup names the file trusted_setup_4096.json of
 the consensus specs. It listens on TCP port 9001 and UDP port 9000, unless other
 ports are given, and wants to be connected with 64 nodes. It keeps the columns of 8
-custody groups, or of up to 128 with --custody-group-count. Its key is in FOLDER,
+custody groups, or of up to 128 with --custody-group-count, and more if its
+validators have more than 256 ETH: one for each 32 ETH. Its key is in FOLDER,
 unless --node-key names another file. With --api-port it serves a part of the Beacon
 API, and with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless
 --http-address says otherwise. Whoever can reach the API can ask for whole states.

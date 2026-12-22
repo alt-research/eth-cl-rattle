@@ -122,6 +122,9 @@ FAULTS = [
     ("sidecars", "checks.rs", "a division by zero", [
         ("slot.checked_div(s.slots_per_epoch).unwrap_or(0)", "slot / s.slots_per_epoch")]),
     ("sidecars", "checks.rs", "a loop without an end", [("        tries -= 1;\n", "")]),
+    ("sidecars", "custody.rs", "a division by zero", [
+        (".checked_div(s.balance_per_additional_custody_group)\n        .unwrap_or(0)", " / s.balance_per_additional_custody_group")]),
+    ("sidecars", "custody.rs", "an overflow", [("total = total.saturating_add(*balance);", "total += *balance;")]),
     ("deposits", "tree.rs", "an underflow", [
         ("index.checked_sub(first_kept(self.finalized_count, height))?", "index - first_kept(self.finalized_count, height)")]),
     ("deposits", "tree.rs", "a loop without an end", [
@@ -256,6 +259,8 @@ FAULTS = [
         ("self.rest_until = now.saturating_add(pause);", "self.rest_until = now + pause;")]),
     ("peers", "pool.rs", "a loop without an end", [
         ("        for _ in 0..BUFFER {\n", "        loop {\n")]),
+    ("peers", "search.rs", "an overflow", [("self.pause.saturating_mul(2)", "(self.pause * 2)")]),
+    ("peers", "book.rs", "an overflow", [("count = count.saturating_add(1);", "count += 1;")]),
     ("peers", "book.rs", "an overflow", [
         ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),
     ("link", "link.rs", "a slice past the end", [
@@ -354,6 +359,12 @@ FAULTS = [
         ("part.penalties.get(index).copied().unwrap_or(0)", "part.penalties[index]")]),
     ("beacon", "commands.rs", "an index past the end", [
         ("paths.get(index.saturating_add(1))", "Some(&paths[index.saturating_add(1)])")]),
+    ("beacon", "network/subnets.rs", "a shift by too much", [
+        ("Topic::Column(subnet) if subnet < 128 =>", "Topic::Column(subnet) =>")]),
+    ("beacon", "chain.rs", "a division by zero", [
+        ("(columns.len() as u64).checked_div(per_group.unwrap_or(1).max(1))", "Some(columns.len() as u64 / per_group.unwrap_or(1))")]),
+    ("beacon", "network/mod.rs", "an index past the end", [
+        ("        words.truncate(8);\n", "        words.truncate(8);\n        let _ = &words[7];\n")]),
 ]
 
 HARMLESS = [

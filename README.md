@@ -200,18 +200,17 @@ followed the test networks Hoodi and Sepolia, for less than an hour each, but no
 What a node needs and the core doesn't have yet, in the order that each builds on the one
 before:
 
-- [ ] **Gloas.** Left to do: the bids of builders and telling the execution client which
-  columns are kept.
+- [ ] **Gloas.** Left to do: the bids of builders.
 - [ ] **Beacon API.** Left to do: what builders need, the routes for light clients
   and for the weights of the fork choice, and serving it from `beacon follow`.
 - [ ] **Database.** Left to do: starting with the decompressed public keys that it saved.
 - [ ] **Sync.** Left to do: the blocks from before the first state, which other nodes may ask
   for, blobs from before Fulu, and proving columns on several threads. A node that keeps all
   128 groups now adds about three blocks a second.
-- [ ] **Networking.** Left to do: looking for nodes in a certain subnet, QUIC, and long
-  runs on public networks.
-- [ ] **Serving validators.** Left to do: keeping more columns for more validators, as the specs
-  want, building on the parent of a block that came late, and builders.
+- [ ] **Networking.** Left to do: QUIC, keeping the nodes of rare subnets when there are too
+  many, and long runs on public networks.
+- [ ] **Serving validators.** Left to do: fetching the older columns of the groups that it
+  keeps for more validators, building on the parent of a block that came late, and builders.
 - [ ] **Validator client.** Left to do: builders, remote signers and HTTPS.
 - [ ] **Mainnet.** Run all of it on mainnet's own blocks.
 

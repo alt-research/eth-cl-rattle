@@ -90,6 +90,13 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | A block from before Gloas counts as one whose payload is there, in votes and for the first block of the fork | The consensus specs, Lodestar |
 | Checking an envelope against the post-state and applying its requests only when a later block builds on it | [Gloas fork choice](https://github.com/ethereum/consensus-specs/blob/v1.7.0/specs/gloas/fork-choice.md#new-verify_execution_payload_envelope), [Lighthouse](https://github.com/sigp/lighthouse/blob/v8.4.0-rc.2/consensus/state_processing/src/envelope_processing.rs) |
 | Saying that a payload came in time as soon as the node has it, and trying again when it's due | Lighthouse |
+| Keeping more custody groups for the effective balances of validators in the last final state, counted from those that registered in the last few epochs, never fewer, and as many after a restart | The consensus specs, Lighthouse, Teku, Lodestar, Prysm, Grandine |
+| Saying so at once, in the record and the metadata, and that only later slots have all columns | The consensus specs, Teku, Lodestar, Grandine |
+| The subnets of a node's columns from its record's name and `cgc` | All clients |
+| Lookups of random nodes that keep the records of subnets that lack nodes, four at once | Lighthouse, Prysm, Nimbus, Lodestar |
+| Pauses between searches that find nothing, as small networks never have all subnets | Lighthouse, which tries three times |
+| The number of nodes in each subnet as `network_subnet_peer_count` | Teku |
+| Telling the execution client the columns that are kept, with the lowest bit first | Lighthouse, Prysm, Geth, Reth |
 
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),
