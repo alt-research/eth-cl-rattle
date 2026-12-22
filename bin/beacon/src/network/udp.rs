@@ -1,11 +1,13 @@
 // The UDP socket of QUIC beside the TCP one: the datagrams of all connections over QUIC
 // go through it, and the endpoint says which connection each is for. A thread of its own
-// takes them from the socket as they come, since the socket holds only about 90 of them,
-// and the network's thread may be busy for longer than they take to come.
+// takes them from the socket as they come, since the network's thread may be busy for
+// longer than they take to come. The socket asks Linux to keep 7 MiB of them, since its
+// default holds only about 90.
 
 use crate::clock::pause;
 use crate::network::Random;
 use crate::network::listen::{self, Families};
+use crate::node::log;
 use crate::queue::Queue;
 use p2p_address::SecretKey;
 use quic::{CID_LENGTH, Config, ConnectionId, Endpoint};
@@ -83,6 +85,9 @@ impl Quic {
         let fail = |error: std::io::Error| format!("UDP port {port} for QUIC: {error}");
         let (socket, families) = listen::udp(ip, port).map_err(fail)?;
         socket.set_nonblocking(true).map_err(fail)?;
+        if let Some(warning) = listen::enlarge(&socket, "QUIC") {
+            log(&warning);
+        }
         let identity = p2p_quic::identity(key, &random.take()?, &random.take()?, &random.take()?)
             .ok_or_else(|| "the certificate for QUIC can't be made".to_string())?;
         Ok(Quic {

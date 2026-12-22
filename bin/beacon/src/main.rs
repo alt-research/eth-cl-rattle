@@ -125,6 +125,11 @@ mod sockets {
     pub fn tcp_is_v6_only(_: &TcpListener) -> Option<bool> {
         is_v6_only()
     }
+
+    /// Rust's library can't set SO_RCVBUF, so Cargo's builds keep Linux's default.
+    pub fn enlarge(_: &UdpSocket, _: u32) -> Option<u32> {
+        None
+    }
 }
 
 /// The lock of Rattle's library, for Cargo's builds: it can't fail.

@@ -90,6 +90,25 @@ pub fn tcp(ip: IpAddr, port: u16) -> io::Result<(TcpListener, Families)> {
     Ok((TcpListener::bind(all_of_v4(port))?, Families::V4))
 }
 
+/// How much a socket of UDP asks to keep of what comes in, as quic-go does: 7 MiB.
+pub const BUFFER: u32 = 7 << 20;
+
+/// Asks for a larger receive buffer, for datagrams that come faster than they are read.
+/// Linux's default of 208 KiB holds about 90 datagrams of QUIC. Linux gives twice what is
+/// asked for, half of it for its own records, but at most twice net.core.rmem_max. Gives a
+/// warning if that is less than `BUFFER`, as in quic-go. Cargo's builds don't ask.
+pub fn enlarge(socket: &UdpSocket, what: &str) -> Option<String> {
+    let size = sockets::enlarge(socket, BUFFER)?;
+    if size >= BUFFER {
+        return None;
+    }
+    Some(format!(
+        "The UDP socket of {what} keeps {} KiB of what comes in, not 7 MiB: \
+         sysctl -w net.core.rmem_max={BUFFER} allows more",
+        size / 1024
+    ))
+}
+
 /// The other side's address, as IPv4 if a socket of both families saw it mapped into IPv6.
 pub fn canonical(address: SocketAddr) -> SocketAddr {
     if let SocketAddr::V6(v6) = address

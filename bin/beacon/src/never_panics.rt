@@ -110,9 +110,11 @@ mod sockets {
     use std::os::fd::{AsFd, AsRawFd};
     use std::os::linux;
 
-    /// IPPROTO_IPV6 and IPV6_V6ONLY.
+    /// IPPROTO_IPV6 and IPV6_V6ONLY, SOL_SOCKET and SO_RCVBUF.
     const IPV6: u32 = 41;
     const V6_ONLY: u32 = 26;
+    const SOCKET: u32 = 1;
+    const RECEIVE_BUFFER: u32 = 8;
 
     /// Whether a socket of IPv6 takes nothing of IPv4, if Linux says.
     #[unconfined]
@@ -134,6 +136,25 @@ mod sockets {
     #[unconfined]
     pub fn tcp_is_v6_only(listener: &TcpListener) -> Option<bool> {
         is_v6_only(listener.as_fd().as_raw_fd().cast_unsigned())
+    }
+
+    /// Asks for a receive buffer of `bytes`, and gives the size that the socket has then,
+    /// if Linux says. Linux counts twice what is asked for, and gives at most twice
+    /// net.core.rmem_max.
+    #[unconfined]
+    pub fn enlarge(socket: &UdpSocket, bytes: u32) -> Option<u32> {
+        let descriptor = socket.as_fd().as_raw_fd().cast_unsigned();
+        let asked: &[u8] = &bytes.to_le_bytes();
+        let _ = linux::setsockopt_rcvbuf(descriptor, SOCKET, RECEIVE_BUFFER, Some(asked), 4);
+        let mut value = [0; 128];
+        let mut length = [128, 0, 0, 0];
+        if linux::getsockopt_rcvbuf(descriptor, SOCKET, RECEIVE_BUFFER, &mut value, &mut length)
+            < 0
+        {
+            return None;
+        }
+        let size = value.first_chunk::<4>()?;
+        Some(u32::from_le_bytes(*size))
     }
 }
 
