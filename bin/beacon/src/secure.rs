@@ -133,12 +133,34 @@ fn random() -> Result<[u8; 32], String> {
     Ok(bytes)
 }
 
+/// The name of an alert that a server may send about a certificate or the protocol.
+fn alert_name(alert: u8) -> &'static str {
+    match alert {
+        40 => " (handshake_failure)",
+        42 => " (bad_certificate)",
+        43 => " (unsupported_certificate)",
+        44 => " (certificate_revoked)",
+        45 => " (certificate_expired)",
+        46 => " (certificate_unknown)",
+        48 => " (unknown_ca)",
+        70 => " (protocol_version)",
+        112 => " (unrecognized_name)",
+        116 => " (certificate_required)",
+        120 => " (no_application_protocol)",
+        _ => "",
+    }
+}
+
 /// Words for an error of TLS.
 fn describe(error: &tls::Error) -> String {
     match error {
         tls::Error::Local { reason, .. } => format!("TLS: {reason}"),
         tls::Error::Certificate(error) => format!("TLS: the certificate: {error:?}"),
-        tls::Error::Peer(alert) => format!("TLS: the server sent alert {}", alert.0),
+        tls::Error::Peer(alert) => format!(
+            "TLS: the server sent alert {}{}",
+            alert.0,
+            alert_name(alert.0)
+        ),
         tls::Error::Closed => "TLS: the connection is closed".to_string(),
     }
 }
