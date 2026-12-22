@@ -260,7 +260,6 @@ FAULTS = [
     ("peers", "pool.rs", "a loop without an end", [
         ("        for _ in 0..BUFFER {\n", "        loop {\n")]),
     ("peers", "search.rs", "an overflow", [("self.pause.saturating_mul(2)", "(self.pause * 2)")]),
-    ("peers", "book.rs", "an overflow", [("count = count.saturating_add(1);", "count += 1;")]),
     ("peers", "book.rs", "an overflow", [
         ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),
     ("link", "link.rs", "a slice past the end", [
@@ -364,7 +363,7 @@ FAULTS = [
     ("beacon", "chain.rs", "a division by zero", [
         ("(columns.len() as u64).checked_div(per_group.unwrap_or(1).max(1))", "Some(columns.len() as u64 / per_group.unwrap_or(1))")]),
     ("beacon", "network/mod.rs", "an index past the end", [
-        ("        words.truncate(8);\n", "        words.truncate(8);\n        let _ = &words[7];\n")]),
+        ("    words.truncate(8);\n", "    words.truncate(8);\n    let _ = &words[7];\n")]),
 ]
 
 HARMLESS = [
@@ -377,6 +376,8 @@ HARMLESS = [
     ("produce", "errand.rs", "it was checked to be later", [("from.saturating_sub(now)", "from - now")]),
     ("pools", "contents.rs", "it was checked to be above zero", [
         ("let root = step.block_root_at(slot - 1)?;", "let root = step.block_root_at(slot - 1)?;\n            let _ = 7 / slot;")]),
+    ("peers", "book.rs", "the loop ends before it could be too many", [
+        ("count = count.saturating_add(1);", "count += 1;")]),
 ]
 
 

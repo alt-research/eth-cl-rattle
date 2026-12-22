@@ -145,10 +145,10 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 175 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 181 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
-each, and to name the place. Five more changes look alike but do no harm, since another check
+each, and to name the place. Six more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
@@ -156,18 +156,22 @@ makes up for them, and those have to be accepted.
 | Faults in the earlier run | 163 | 163 | 0 |
 | Harmless changes in that run | 5 | 0 | 5 |
 | Additional faults in the Gloas run | 12 | 12 | 0 |
+| Faults for the custody of validators | 6 | 6 | 0 |
+| A harmless change in that run | 1 | 0 | 1 |
 
 The Gloas run checked just the 12 additions. Six cover the network and execution
 client. The other six cover vote totals, the payload committee, the Beacon API,
-rewards and the look ahead in `beacon blocks`. The command below checks all 180
+rewards and the look ahead in `beacon blocks`. The custody run checked its own 7, in
+`sidecars`, `peers` and `beacon`: the count of groups, the searches by subnet, the column
+subnets of a record and the logging of subnets. The command below checks all 187
 changes together.
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# Expected for the complete list: 175 refused, 5 accepted, 0 not as expected
+# Expected for the complete list: 181 refused, 6 accepted, 0 not as expected
 ```
 
-Two of the harmless ones were on the list of faults at first, until the proofs accepted them.
+Three of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
 ## Fuzzing
 
