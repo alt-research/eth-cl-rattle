@@ -6,6 +6,7 @@ mod call;
 mod clock;
 mod dialers;
 pub mod discover;
+pub mod mapping;
 mod messages;
 pub mod place;
 pub mod rules;
@@ -28,6 +29,7 @@ use enr::{Record, node_id};
 use gossip::Topic;
 use gossipsub::{Gossipsub, Verdict};
 use link::{Link, News, Reason, Side};
+use mapping::Outside;
 use noise::Entropy;
 use p2p_address::{PeerId, SecretKey};
 use peers::{Ask, Book, Contact, Fault, Search, judge};
@@ -111,6 +113,8 @@ pub struct Settings {
     pub target: usize,
     /// How many custody groups this node keeps.
     pub groups: u64,
+    /// Where the router's mappings are told, if ports are mapped.
+    pub outside: Option<Queue<Outside>>,
 }
 
 /// Where the network's thread hears from the others, and where it tells them.
@@ -284,6 +288,8 @@ struct Network {
     quic: Option<Quic>,
     /// The nodes whose QUIC didn't answer, and until when they are dialed over TCP only.
     without_quic: Vec<(PeerId, u64)>,
+    /// What the router passes on to this node, when it says.
+    outside: Option<Queue<Outside>>,
 }
 
 /// Runs the network until the chain's thread is gone.
@@ -321,6 +327,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         tcp: settings.tcp,
         udp: settings.udp,
         quic: settings.quic,
+        outside: None,
     };
     let card = place.card(&clock, epoch);
     let bootnodes = settings.bootnodes;
@@ -381,6 +388,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         record: String::new(),
         quic,
         without_quic: Vec::new(),
+        outside: settings.outside,
     };
     network.tell(Event::MetaData(network.place.metadata()));
     match network.quic.as_ref().map(Quic::reader) {
@@ -439,6 +447,7 @@ impl Network {
             if now >= next_second {
                 next_second = now.saturating_add(SECOND);
                 self.look_for_nodes(now);
+                self.take_outside();
                 if now >= next_count {
                     next_count = now.saturating_add(COUNT_TIME);
                     self.count_subnet_peers();
@@ -928,6 +937,20 @@ impl Network {
             let card = self.place.card(&self.clock, self.epoch);
             self.finder.change(&card);
             self.tell(Event::MetaData(self.place.metadata()));
+        }
+    }
+
+    /// Puts what the router passes on into the record.
+    fn take_outside(&mut self) {
+        let Some(queue) = &self.outside else {
+            return;
+        };
+        if let Some(outside) = queue.take().last()
+            && self.place.outside != Some(*outside)
+        {
+            self.place.outside = Some(*outside);
+            let card = self.place.card(&self.clock, self.epoch);
+            self.finder.change(&card);
         }
     }
 

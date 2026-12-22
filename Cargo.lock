@@ -32,6 +32,7 @@ dependencies = [
  "payload_hash",
  "peers",
  "pools",
+ "portmap",
  "produce",
  "quic",
  "reqresp",
@@ -441,6 +442,10 @@ dependencies = [
  "transition",
  "types",
 ]
+
+[[package]]
+name = "portmap"
+version = "0.1.0"
 
 [[package]]
 name = "produce"

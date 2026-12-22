@@ -39,7 +39,7 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                    [--start finalized|genesis]
                    [--wss-checkpoint ROOT:EPOCH] [--ignore-ws-check]
                    [--bootnodes ENR,...] [--node-key FILE] [--gossipsub-port PORT]
-                   [--discovery.port PORT] [--discovery.advertise-ip IP]
+                   [--discovery.port PORT] [--discovery.advertise-ip IP] [--disable-upnp]
                    [--discovery.target-peers N] [--custody-group-count N]
                    [--threads N] [--light-client-server true|false]
                    [--http-address IP] [--api-port PORT] [--metrics-port PORT]
@@ -72,8 +72,9 @@ a node with a Beacon API, or the state of the genesis: --network names a folder 
 the network's config.yaml and genesis.ssz. --trusted-setup names the file trusted_setup_4096.json of
 the consensus specs. It listens on TCP port 9001 and UDP port 9000, unless other
 ports are given, and for QUIC on UDP port 9001, or --quic-port, unless
---disable-quic. It wants to be connected with 64 nodes. It keeps the columns of 8
-custody groups, or of up to 128 with --custody-group-count, and more if its
+--disable-quic. Behind a home router, it asks the router to pass these ports on,
+with UPnP or NAT-PMP, unless --disable-upnp. It wants to be connected with 64
+nodes. It keeps the columns of 8 custody groups, or of up to 128 with --custody-group-count, and more if its
 validators have more than 256 ETH: one for each 32 ETH. Its key is in FOLDER,
 unless --node-key names another file. With --api-port it serves a part of the Beacon
 API, and with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless
@@ -124,6 +125,8 @@ struct Options {
     quic: Option<u16>,
     no_quic: bool,
     ip: Option<IpAddr>,
+    /// Whether to ask the router to map the ports.
+    maps_ports: bool,
     bootnodes: Vec<Record>,
     target: usize,
     groups: u64,
@@ -175,12 +178,13 @@ fn number<T: std::str::FromStr + PartialOrd + From<u8>>(
 }
 
 /// The options that take no value.
-const FLAGS: [&str; 2] = ["disable-quic", "ignore-ws-check"];
+const FLAGS: [&str; 3] = ["disable-quic", "disable-upnp", "ignore-ws-check"];
 
 impl Options {
     fn set_flag(&mut self, name: &str) {
         match name {
             "disable-quic" => self.no_quic = true,
+            "disable-upnp" => self.maps_ports = false,
             "ignore-ws-check" => self.ignores_age = true,
             _ => {}
         }
@@ -283,6 +287,7 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         quic: None,
         no_quic: false,
         ip: None,
+        maps_ports: true,
         bootnodes: Vec::new(),
         target: 64,
         groups: 0,
@@ -547,6 +552,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         udp: options.udp,
         quic: options.quic_port(),
         ip: options.ip,
+        maps_ports: options.maps_ports,
         bootnodes,
         target: options.target,
         groups: options.groups,

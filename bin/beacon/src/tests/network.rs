@@ -267,6 +267,7 @@ fn place() -> Place {
         tcp: 9000,
         udp: 9000,
         quic: None,
+        outside: None,
     }
 }
 
@@ -399,6 +400,7 @@ fn node(secret: u8, port: u16) -> (Settings, Queues, Ends) {
         bootnodes: Vec::new(),
         target: 10,
         groups: 4,
+        outside: None,
     };
     let ends = Ends {
         orders: Queue::new(),

@@ -8,6 +8,7 @@ use crate::api::Told;
 use crate::builders::Builders;
 use crate::chain::{Chain, Front};
 use crate::files;
+use crate::network::mapping::{Mapper, Ports, stop_on_signal};
 use crate::network::{
     self, Clock, Dialer, Queues, Random, custody_columns, custody_name, run_with,
 };
@@ -43,6 +44,8 @@ pub struct Place<'a> {
     /// The UDP port of QUIC, unless it is off.
     pub quic: Option<u16>,
     pub ip: Option<IpAddr>,
+    /// Whether to ask the router to map the ports.
+    pub maps_ports: bool,
     pub bootnodes: Vec<Record>,
     pub target: usize,
     /// How many custody groups to keep, if that is more than what every node has to check.
@@ -211,6 +214,13 @@ fn identity(
 
 /// Follows the chain until something is wrong with this node.
 pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool, String> {
+    // Before any thread starts: then SIGINT and SIGTERM wait to be read, and the router's
+    // mappings can be taken away before the end.
+    let signals = if place.maps_ports {
+        crate::signals::watch()
+    } else {
+        None
+    };
     let text = read_text(place.setup).ok_or_else(|| format!("{} can't be read", place.setup))?;
     let setup = Setup::from_json_text(&text, true)
         .map_err(|_| format!("{} isn't a setup for KZG proofs", place.setup))?;
@@ -324,6 +334,19 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
             done: dialed.other_end(),
         });
     }
+    let mapper = if place.maps_ports {
+        Some(Mapper::new(Ports {
+            tcp: place.tcp,
+            udp: place.udp,
+            quic: place.quic,
+        }))
+    } else {
+        None
+    };
+    let outside = mapper.as_ref().map(|mapper| mapper.outside.other_end());
+    let stops = mapper
+        .as_ref()
+        .map(|mapper| (mapper.stop.other_end(), mapper.stopped.other_end()));
     let network = network::Settings {
         // A record has to have a higher number than those before it.
         sequence: crate::clock::milliseconds(),
@@ -336,6 +359,7 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         bootnodes: place.bootnodes,
         target: place.target,
         groups,
+        outside,
     };
     let queues = Queues {
         orders: orders.other_end(),
@@ -366,42 +390,75 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
     let mut chain = Chain::new(node, front, setup, columns, earliest, events, orders);
     chain.set_builders(builders);
     chain.set_fetching(fetching);
-    let (_, outcome) = both(
-        move || {
+    let work = move || {
+        let (_, outcome) = both(
+            move || {
+                both(
+                    move || run_with(dialers, network, queues),
+                    move || {
+                        both(
+                            move || {
+                                both(
+                                    move || {
+                                        if let Some(watcher) = watcher {
+                                            watcher.run();
+                                        }
+                                    },
+                                    move || {
+                                        if let Some(fetcher) = fetcher {
+                                            fetcher.run();
+                                        }
+                                    },
+                                )
+                            },
+                            move || {
+                                both(
+                                    move || {
+                                        if let Some((fast, slow)) = couriers {
+                                            both(move || fast.run(), move || slow.run());
+                                        }
+                                    },
+                                    move || {
+                                        if let Some(mapper) = mapper {
+                                            mapper.run();
+                                        }
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            },
+            move || {
+                let outcome = chain.run();
+                if let Err(reason) = &outcome {
+                    log(&format!("Stopping: {reason}"));
+                }
+                outcome
+            },
+        );
+        outcome
+    };
+    match (signals, stops) {
+        // The thread that waits for a signal waits for good, so the program ends here.
+        (Some(signals), Some((stop, stopped))) => {
             both(
-                move || run_with(dialers, network, queues),
-                move || {
-                    both(
-                        move || {
-                            both(
-                                move || {
-                                    if let Some(watcher) = watcher {
-                                        watcher.run();
-                                    }
-                                },
-                                move || {
-                                    if let Some(fetcher) = fetcher {
-                                        fetcher.run();
-                                    }
-                                },
-                            )
-                        },
-                        move || {
-                            if let Some((fast, slow)) = couriers {
-                                both(move || fast.run(), move || slow.run());
-                            }
-                        },
-                    )
+                move || stop_on_signal(signals, stop, stopped),
+                move || -> Result<bool, String> {
+                    // As `main` would, which isn't reached.
+                    let code = match work() {
+                        Ok(true) => 0,
+                        Ok(false) => 1,
+                        Err(error) => {
+                            let _ = std::io::stderr().write_all(format!("{error}\n").as_bytes());
+                            1
+                        }
+                    };
+                    std::process::exit(code)
                 },
             )
-        },
-        move || {
-            let outcome = chain.run();
-            if let Err(reason) = &outcome {
-                log(&format!("Stopping: {reason}"));
-            }
-            outcome
-        },
-    );
-    outcome
+            .1
+        }
+        _ => work(),
+    }
 }

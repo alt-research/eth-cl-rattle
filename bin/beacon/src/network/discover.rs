@@ -1,6 +1,7 @@
 // Finds other nodes with discv5, and tells them where this one is.
 
 use crate::network::custody_columns;
+use crate::network::mapping::Outside;
 use crate::network::subnets::Subnets;
 use discv5::{Discovery, Family, Found, Settings};
 use enr::{Address, Builder, Endpoint, ForkId, Record, count, fork_id};
@@ -118,22 +119,32 @@ pub struct Card {
     pub udp: u16,
     /// The UDP port of QUIC, unless it is off.
     pub quic: Option<u16>,
+    /// What the router passes on to this node, if it maps ports.
+    pub outside: Option<Outside>,
 }
 
 impl Card {
-    /// Fills in a record. Its address is left alone if it isn't given.
+    /// Fills in a record. Its address is left alone if it isn't given. The router's
+    /// address outside is taken if the user gave none, and its ports outside always.
     pub fn write(&self, builder: &mut Builder) {
+        let outside = self.outside.unwrap_or(Outside::NONE);
         builder.set(b"eth2", &self.fork.write());
         builder.set(b"nfd", &self.next_digest);
         builder.set(b"attnets", &self.subnets.votes.to_le_bytes());
         builder.set(b"syncnets", &[self.subnets.sync]);
         builder.set_number(b"cgc", self.groups);
-        builder.set_number(b"tcp", self.tcp as u64);
+        builder.set_number(b"tcp", outside.tcp.unwrap_or(self.tcp) as u64);
         if let Some(quic) = self.quic {
-            builder.set_number(b"quic", quic as u64);
+            builder.set_number(b"quic", outside.quic.unwrap_or(quic) as u64);
         }
-        if let Some(ip) = self.ip
-            && let Some(endpoint) = endpoint(SocketAddr::new(ip, self.udp))
+        let ip = match (self.ip, outside.ip) {
+            (Some(ip), _) => Some(ip),
+            (None, Some(ip)) => Some(IpAddr::V4(ip)),
+            (None, None) => None,
+        };
+        let udp = outside.udp.unwrap_or(self.udp);
+        if let Some(ip) = ip
+            && let Some(endpoint) = endpoint(SocketAddr::new(ip, udp))
         {
             builder.set_endpoint(&endpoint);
         }

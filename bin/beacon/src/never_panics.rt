@@ -74,6 +74,35 @@ mod threads {
     pub use std::lang::rust::native::thread::join as both;
 }
 
+/// SIGINT and SIGTERM, which `beacon node` waits for while the router maps its ports, to
+/// take the mappings away before it ends. `main.rs` has a stand-in for Cargo's builds,
+/// whose library can't wait for signals.
+mod signals {
+    use std::signal::{Signal, Signals};
+
+    pub struct Watch(Signals);
+
+    /// From now on the signals wait to be read. This fails after a thread has started.
+    pub fn watch() -> Option<Watch> {
+        match Signals::new(&[Signal::Interrupt, Signal::Terminate]) {
+            Ok(signals) => Some(Watch(signals)),
+            Err(_) => None,
+        }
+    }
+
+    impl Watch {
+        /// Waits for a signal, and gives its name.
+        pub fn wait(&self) -> Option<&'static str> {
+            match self.0.wait() {
+                Ok(Signal::Interrupt) => Some("SIGINT"),
+                Ok(Signal::Terminate) => Some("SIGTERM"),
+                Ok(_) => Some("a signal"),
+                Err(_) => None,
+            }
+        }
+    }
+}
+
 /// The library's own lock, whose contract says that it never panics.
 mod locks {
     pub use std::lang::rust::native::sync::Mutex;

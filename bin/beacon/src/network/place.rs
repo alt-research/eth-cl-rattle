@@ -3,6 +3,7 @@
 
 use crate::network::clock::Clock;
 use crate::network::discover::Card;
+use crate::network::mapping::Outside;
 use crate::network::subnets::Subnets;
 use beacon_api::MetaData;
 use gossip::Topic;
@@ -27,6 +28,8 @@ pub struct Place {
     pub tcp: u16,
     pub udp: u16,
     pub quic: Option<u16>,
+    /// What the router passes on to this node, if it maps ports.
+    pub outside: Option<Outside>,
 }
 
 impl Place {
@@ -41,6 +44,7 @@ impl Place {
             tcp: self.tcp,
             udp: self.udp,
             quic: self.quic,
+            outside: self.outside,
         }
     }
 

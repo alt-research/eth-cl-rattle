@@ -10,6 +10,7 @@ mod gloas;
 mod join;
 mod late;
 mod light;
+mod mapping;
 mod network;
 mod news;
 mod secure;

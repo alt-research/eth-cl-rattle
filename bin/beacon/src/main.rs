@@ -88,6 +88,23 @@ mod threads {
     }
 }
 
+/// Rattle's library can wait for signals, and Rust's can't. So Cargo's builds never wait
+/// for one, and end at once on SIGINT or SIGTERM, as they always did.
+mod signals {
+    #[allow(dead_code)]
+    pub struct Watch;
+
+    pub fn watch() -> Option<Watch> {
+        None
+    }
+
+    impl Watch {
+        pub fn wait(&self) -> Option<&'static str> {
+            None
+        }
+    }
+}
+
 /// The lock of Rattle's library, for Cargo's builds: it can't fail.
 mod locks {
     use std::sync::{self, MutexGuard};
