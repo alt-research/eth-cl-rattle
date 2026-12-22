@@ -446,6 +446,12 @@ FAULTS = [
         ("let count = buffer.len().min(secure.plain.len());", "let count = secure.plain.len();"),
         ("if let Some(place) = buffer.get_mut(..count) {\n                    place.copy_from_slice(&taken);\n                }",
          "buffer[..count].copy_from_slice(&taken);")]),
+    ("beacon", "server.rs", "a slice past the end", [
+        (".write(waiting.get(..count).unwrap_or(&[]))", ".write(&waiting[..MOST_SEALED])")]),
+    ("beacon", "server.rs", "an overflow", [
+        ("secure.sent = secure.sent.saturating_add(count);", "secure.sent += count;")]),
+    ("validator", "secure.rs", "a subtraction below zero", [
+        ("let left = end.saturating_sub(now());", "let left = end - now();")]),
 ]
 
 HARMLESS = [
