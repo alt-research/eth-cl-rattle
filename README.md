@@ -330,17 +330,17 @@ full as a block can be:
 
 | | Rattle, with proofs | Stable rustc 1.100 |
 |---|---|---|
-| A block whose committees are new, with all signatures and the state root | 186 ms | 105 ms |
-| A block whose committees were seen before | 62 ms | 34 ms |
-| The same, where one in a hundred didn't sign | 59 ms | 35 ms |
-| The end of an epoch | 160 ms | 123 ms |
-| The state's root after that | 42 ms | 72 ms |
-| Once: the root of the whole state | 1.6 s | 2.4 s |
-| Once: a block's 250,000 public keys | 8.6 s | 5.8 s |
-| Memory, at most | 0.9 GB | 1.2 GB |
+| A block whose committees are new, with all signatures and the state root | 184 ms | 126 ms |
+| A block whose committees were seen before | 60 ms | 59 ms |
+| The same, where one in a hundred didn't sign | 61 ms | 59 ms |
+| The end of an epoch | 156 ms | 129 ms |
+| The state's root after that | 39 ms | 64 ms |
+| Once: the root of the whole state | 1.5 s | 2.5 s |
+| Once: a block's 250,000 public keys | 9.3 s | 6.2 s |
+| Memory, at most | 0.7 GB | 1.4 GB |
 
-`tests/speed` measures this, and these are the best of five runs on the left and of three on
-the right. The left column is from a 2.25 GHz EPYC 7B12, and the right one from an Apple M1
+`tests/speed` measures this, here with the code of v0.1.0, and these are the best of five runs
+on the left and of three on the right. The left column is from a 2.25 GHz EPYC 7B12, and the right one from an Apple M1
 Pro, so they don't compare the compilers. Rattle's build hashes eight tree nodes at a time,
 with its vectors, which stable `rustc` doesn't have. Cargo's build checks for integer
 overflows while it runs.
@@ -354,7 +354,8 @@ Public keys that are new are decompressed many at once. Each still needs its own
 root, but whether they are all in the right group is checked for all of them together, with
 128 sums over random halves of the keys. That takes 16 additions for a key, where the check
 of one key by itself takes over a hundred doublings. It made a block's 250,000 keys take
-8.6 s, where they took 21.6 s.
+8.6 s, where they took 21.6 s. v0.1.0 takes 9.3 s, and the older program still takes 8.5 s on
+the same machine, so a later change has made this slower.
 
 ### Real blocks
 
@@ -366,12 +367,12 @@ says otherwise:
 |---|---|---|
 | Validators | 2,089 | 1,737,025 |
 | Blocks, all valid | 423 | 403 |
-| All of them | 4.5 s | 84 s |
-| The first 32, with every active validator's public key to decompress | 0.5 s | 44 s |
-| All of them, with 32 threads for the keys | The same | 53 s |
-| The first 32, with 32 threads for the keys | The same | 13 s |
-| After those, a block that begins an epoch | 92 ms | 910 ms |
-| After those, another block | 7 ms | 68 ms |
+| All of them | 4.5 s | 78 s |
+| The first 32, with every active validator's public key to decompress | 0.5 s | 45 s |
+| All of them, with 32 threads for the keys | 4.4 s | 44 s |
+| The first 32, with 32 threads for the keys | 0.4 s | 12 s |
+| After those, a block that begins an epoch | 90 ms | 754 ms |
+| After those, another block | 7 ms | 54 ms |
 
 The last two rows are medians. Before the keys were checked together, Hoodi's first 32
 blocks took 100 s.
@@ -386,10 +387,10 @@ and the states after each block are the same, byte for byte. These are medians:
 
 | | This program, one thread | Lighthouse, one core | Lighthouse, 32 cores |
 |---|---|---|---|
-| Hoodi, 3 blocks that begin an epoch | 910 ms | 3,691 ms | 3,762 ms |
-| Hoodi, 9 other blocks | 65 ms | 111 ms | 123 ms |
-| Sepolia, 3 blocks that begin an epoch | 85 ms | 303 ms | 314 ms |
-| Sepolia, 9 other blocks | 7 ms | 7 ms | 9 ms |
+| Hoodi, 3 blocks that begin an epoch | 766 ms | 3,213 ms | 2,989 ms |
+| Hoodi, 9 other blocks | 56 ms | 107 ms | 84 ms |
+| Sepolia, 3 blocks that begin an epoch | 86 ms | 304 ms | 305 ms |
+| Sepolia, 9 other blocks | 7 ms | 7 ms | 8 ms |
 
 Teku 26.12.0 and Nimbus 26.12.0 got two blocks of each network, and reach the same states
 too. [docs/TESTS.md](docs/TESTS.md#real-blocks-timed) has the commands.
@@ -405,11 +406,11 @@ decompressed and shuffled before, as a running node has it. These are the best o
 
 | | This program, one thread | Lighthouse, one core | Lighthouse, 32 cores |
 |---|---|---|---|
-| A block whose committees are new | 186 ms | 352 ms | 336 ms |
-| A block whose committees were seen before | 62 ms | 352 ms | 336 ms |
-| The same, where one in a hundred didn't sign | 59 ms | 344 ms | 334 ms |
-| The end of an epoch | 160 ms | 673 ms | 726 ms |
-| Once: the root of the whole state | 1.55 s | 1.75 s | 0.08 s |
+| A block whose committees are new | 184 ms | 328 ms | 315 ms |
+| A block whose committees were seen before | 60 ms | 328 ms | 315 ms |
+| The same, where one in a hundred didn't sign | 61 ms | 322 ms | 305 ms |
+| The end of an epoch | 156 ms | 631 ms | 617 ms |
+| Once: the root of the whole state | 1.54 s | 1.73 s | 0.08 s |
 
 The tools of Nimbus and Prysm apply one block to a state that they just read, so they
 decompress the keys of everyone who signed first. For this program, that is the first block
@@ -417,21 +418,21 @@ of a run:
 
 | A block, with 250,000 public keys to decompress | |
 |---|---|
-| This program | 8.6 s |
-| Nimbus 26.12.0, `ncli` | 18.2 s |
+| This program | 9.3 s |
+| Nimbus 26.12.0, `ncli` | 18.0 s |
 | Prysm 7.4.0, `pcli` | 20.0 s |
 
-- **From cold.** Decompressing a public key and checking it takes this program 34 µs on that
+- **From cold.** Decompressing a public key and checking it takes this program 37 µs on that
   machine when there are many, most of it for the square root. A node pays it once for each
   validator.
 - **Threads.** This program uses them only to decompress public keys ahead, as above, and
   not in any step of these tables. Lighthouse hashes a whole state on all cores, and with
-  32 of them it is 19 times as fast there as this program.
+  32 of them it is 20 times as fast there as this program.
 - **Not the same trade.** Lighthouse keeps its state as a tree, so that a node can hold many
   states that share memory. That can cost time in steps like these and saves it elsewhere.
   This program keeps plain lists.
-- **One more number.** Nimbus takes 447 ms for the end of the epoch, in one run right after
-  reading the state.
+- **One more number.** Nimbus takes 429 ms for the end of the epoch, in the best of three
+  runs, each right after reading the state.
 - **Teku** 26.12.0 gives the same states, but its command only has the time of the whole
   run, which is mostly starting up.
 - **Only these steps.** The numbers say nothing about a full node, where the network, the
