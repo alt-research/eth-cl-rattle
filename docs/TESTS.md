@@ -146,7 +146,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 322 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 324 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Fifteen more changes look alike but do no harm, since another check
@@ -154,12 +154,12 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 322 | 322 | 0 |
+| Faults | 324 | 324 | 0 |
 | Harmless | 15 | 0 | 15 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 337 changes: 322 refused, 15 accepted, 0 not as expected
+# 339 changes: 324 refused, 15 accepted, 0 not as expected
 ```
 
 The complete list was run on December 23, 2026 (UTC), on the sources named above, in eight parts
@@ -1723,6 +1723,54 @@ median and as the time that nine of ten blocks had, in networks of
 tools/time_payloads.py 420 cl-1=$(kurtosis port print times cl-1-ethlambda-ethrex http) NAME=URL...
 ```
 
+### Beside five clients on a public devnet
+
+On December 23, 2026 (UTC), this node, ethlambda, Lighthouse, Teku, Lodestar and Nimbus followed the
+public `hegota-devnet-0` from one machine with 32 vCPUs. None had validators, and each had an
+eth-rattle of its own as execution client, all with copies of the same data. The others' images are
+those that ethPandaOps has for this devnet. Prysm is missing, since it asks for its terms of use to be
+accepted.
+
+**From a checkpoint to the head**, one client at a time with an empty folder, in three rounds after
+one that wasn't counted:
+
+| Node | Seconds | Median | Memory then, MB |
+|---|---|---|---|
+| This node | 8.3, 6.8, 7.2 | 7.2 | 43 to 49 |
+| ethlambda | 9.6, 9.5, 9.3 | 9.5 | 268 to 274 |
+| Lodestar | 13.1, 15.3, 11.4 | 13.1 | 1,770 to 1,786 |
+| Lighthouse | 24.1, 25.9, 22.6 | 24.1 | 259 to 329 |
+| Teku | 29.5, 28.5, 27.4 | 28.5 | 1,012 to 1,235 |
+| Nimbus | 40.2, 62.2, 80.0 | 62.2 | 174 to 184 |
+
+An older version of this node, 7a4982d, took 17.8, 18.7 and 13.8 seconds in three rounds of two hours
+before.
+
+**An hour at the head**, all six at the same time, over 288 blocks. All had the same blocks. This was
+only measured with the older version, and it was the slowest of the six. In seconds after the start of the slot, as the median and as
+the time that nine of ten had:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB |
+|---|---|---|---|---|
+| This node, 7a4982d | 0.26 / 0.80 | 0.69 / 1.93 | 53 | 181 |
+| Lighthouse | 0.18 / 0.65 | 0.52 / 0.97 | 13 | 542 |
+| ethlambda | 0.17 / 0.65 | 0.54 / 0.87 | 49 | 371 |
+| Teku | 0.19 / 0.67 | 0.55 / 0.89 | 20 | 1,723 |
+| Lodestar | 0.18 / 0.68 | 0.58 / 0.92 | 21 | 1,643 |
+| Nimbus | 0.18 / 0.66 | 0.67 / 1.09 | 5 | 285 |
+
+- **Why it was slow:** for much of the hour it had only 7 or 8 peers, because it had sent others away for
+  answers that never came. [That was its own fault](#answers-without-end), which is fixed since. It also
+  fetched older blocks for nearly the whole hour, and most of the others didn't.
+- **Builds:** ours were built by Cargo with both patches for this devnet's
+  [older rules](NETWORKS.md#public-networks), so they have no proofs.
+
+```sh
+tools/side_by_side.py FOLDER sync OUT.json
+tools/side_by_side.py FOLDER start
+tools/side_by_side.py FOLDER measure 3600 OUT.json
+```
+
 ## Izar
 
 Izar is the draft of the fork after Heze. v1.7.2 is the first release of the specs with tests
@@ -1889,6 +1937,18 @@ state, without an execution client. Its record had an address that nobody can re
 peers were those that it dialed. It had 64 peers, its most, from 13:48 on. Over the
 whole run, 66 % of them were over QUIC, and so the rest over TCP. In each quarter of an hour that
 share was between 59 and 76 %, and it rose over the second hour.
+
+### Answers without end
+
+Until quic-rattle 1bd14cc, each answer over QUIC took a little of what the other side may send on
+the connection, for good: its last bytes were never counted as read, and neither were those of an
+answer that was given up. After enough of them, the other side could send nothing more. This node took it for a bad one
+and sent it away. On `hegota-devnet-0`, that began after six and a half minutes.
+
+With the fix, the same node blamed no peer in twelve minutes there, and had 19 or 20 of them, while it fetched older
+blocks. quic-rattle has three tests for this. With the old code, one of them stopped after 1,048 small
+answers. `a_connection_over_quic_carries_answers_without_end` in [link](../crates/link/src/tests.rs)
+does the same with this node's own requests.
 
 ## Behind a home router
 

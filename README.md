@@ -15,7 +15,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
   <br>
   <a href="docs/EIPS.md"><img src="https://img.shields.io/badge/forks-Phase_0_to_Heze-627eea.svg?logo=ethereum&logoColor=white" alt="Forks: Phase 0 to Heze"></a>
-  <a href="docs/TESTS.md"><img src="https://img.shields.io/badge/official_tests-88%2C582_passed-brightgreen.svg?logo=ethereum&logoColor=white" alt="Official tests: 88,582 passed"></a>
+  <a href="docs/TESTS.md"><img src="https://img.shields.io/badge/official_tests-98%2C184_passed-brightgreen.svg?logo=ethereum&logoColor=white" alt="Official tests: 98,184 passed"></a>
   <a href="#quickstart"><img src="https://img.shields.io/badge/builds_with-stable_Rust-b7410e.svg?logo=rust&logoColor=white" alt="Builds with stable Rust"></a>
   <a href="#checking-the-proofs"><img src="https://img.shields.io/badge/proofs-x86--64_Linux-333333.svg?logo=linux&logoColor=white" alt="Proofs: x86-64 Linux"></a>
   <a href="#design"><img src="https://img.shields.io/badge/dependencies-none-lightgrey.svg" alt="Dependencies: none"></a>
@@ -44,8 +44,8 @@ it builds.
 
 > [!WARNING]
 > This is a research project that nobody has audited, and Rattle is a research preview
-> with known holes. `beacon node` can join a network and follow it, but it was only tried
-> on small private ones. Never run a validator with it.
+> with known holes. `beacon node` has followed public networks for hours, but has only made
+> blocks in small private ones. Never run a validator with it that is worth anything.
 
 | Claim | Basis |
 |---|---|
@@ -84,7 +84,11 @@ it builds.
 
 ## Quickstart
 
-With [stable Rust](https://rustup.rs), on x86-64 Linux or macOS arm64:
+For x86-64 Linux, each [release](https://github.com/jiayaoqijia/eth-cl-rattle/releases) has
+`beacon` and `validator`, built with proofs. [docs/RELEASES.md](docs/RELEASES.md) says how to check
+that they are what these sources give.
+
+To build them yourself with [stable Rust](https://rustup.rs), on x86-64 Linux or macOS arm64:
 
 ```sh
 git clone https://github.com/jiayaoqijia/eth-cl-rattle.git
@@ -261,7 +265,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 322 faults were put into the code, one at a time, and
+control, 324 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.

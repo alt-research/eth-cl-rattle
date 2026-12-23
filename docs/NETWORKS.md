@@ -70,7 +70,8 @@ tools/check_network.py replay $B https://beacon.hegota-devnet-0.ethpandaops.io F
 `beacon node` with these patches can also join that network, as [any other](#as-a-node), with the
 `config.yaml` and `bootstrap_nodes.txt` of the same folder, and
 [eth-rattle](https://github.com/jiayaoqijia/eth-rattle) or another execution client with its
-`genesis.json` and `enodes.txt`.
+`genesis.json` and `enodes.txt`. `tools/side_by_side.py` compares it there
+[with other clients](TESTS.md#beside-five-clients-on-a-public-devnet).
 
 ## Private networks
 
