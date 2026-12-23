@@ -5,7 +5,7 @@
 <h1 align="center">eth-cl-rattle</h1>
 
 <p align="center">
-  <strong>An Ethereum consensus core, proved never to panic or have undefined behavior, down to its executable</strong>
+  <strong>An Ethereum consensus client, proved never to panic or have undefined behavior, down to its executable</strong>
 </p>
 
 <p align="center">
@@ -34,9 +34,9 @@
 
 ---
 
-eth-cl-rattle has the rules of Ethereum's consensus layer: what a block does to the beacon
-chain's state, which block is the head, what light clients can trust, and which messages a
-node passes on. It covers every fork from Phase 0 to Fulu, which mainnet runs today, and
+eth-cl-rattle is a client for Ethereum's consensus layer: a beacon node, a validator client, and
+the rules that both go by, which are what a block does to the beacon chain's state, which block
+is the head, what light clients can trust, and which messages a node passes on. It covers every fork from Phase 0 to Fulu, which mainnet runs today, and
 the next two: Gloas, which the specs plan for January 26, 2027, and Heze. Izar, the draft of a
 fork with signatures for after quantum computers, is [there too](#izar). It is written in
 the Rust dialect of [Rattle][Rattle], a language whose compiler can prove the programs that
@@ -528,8 +528,8 @@ time. Never use it with a key that matters.
 
 ### Is it production-ready?
 
-No. It is no node, nobody has audited it, and its results are tested and not proved. If you
-need a consensus client, use one of the
+No. Nobody has audited it, its results are tested and not proved, and it has followed public
+networks for hours, not for months. If you need a consensus client, use one of the
 [established ones](https://ethereum.org/en/developers/docs/nodes-and-clients/).
 
 ### How does it relate to the other clients?
