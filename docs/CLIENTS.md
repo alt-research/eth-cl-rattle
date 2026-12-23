@@ -123,6 +123,7 @@ written anew.
 | Writing new blocks and payloads on a thread of their own, while the chain goes on | Teku |
 | Making the columns of the node's own blocks and payloads beside the chain's thread | Lighthouse |
 | Computing their cells as soon as the block is built, while it is still to be signed, for all blobs at once | Prysm |
+| Using these cells when a validator client sends the blobs back with its payload, instead of starting over | Lodestar |
 
 For the blocks from before the first state, in [backfill.rs](../crates/peers/src/backfill.rs)
 of `peers` and [backfill.rs](../bin/beacon/src/backfill.rs) of `beacon`. On December 22, 2026,
