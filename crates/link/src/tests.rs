@@ -461,6 +461,61 @@ fn carry_quic(
     panic!("the links don't get quiet");
 }
 
+/// The windows of a connection count the bytes of all its streams, also of those that ended
+/// or were given up. If some were forgotten, the connection would stand still after a while.
+#[test]
+fn a_connection_over_quic_carries_answers_without_end() {
+    let s = spec(Fork::Fulu);
+    let (mut first, mut second) = both_over_quic(&s);
+    let mut now = START;
+    carry_quic(&mut first, &mut second, &s, &mut now);
+    let bellatrix = spec(Fork::Bellatrix);
+    let mut block = SignedBeaconBlock::zero(&bellatrix);
+    block.message.slot = s.start_of(Fork::Bellatrix) * s.slots_per_epoch;
+    let mut random = 1u32;
+    let noise = (0..300_000).map(|_| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (random >> 24) as u8
+    });
+    let transactions = &mut block.message.body.execution_payload.transactions;
+    transactions.push(Seq::new(noise.collect()));
+    let bytes = write_answer(&s, ROOT, &Answer::Block(block));
+    assert!(bytes.len() > 300_000, "{} bytes", bytes.len());
+    let range = BlocksByRange {
+        start_slot: 0,
+        count: 2,
+        step: 1,
+    };
+    // All in all, this is many times what may wait at once.
+    for round in 0..60 {
+        let number = first.ask(vec![Request::BlocksByRange(range)]).unwrap();
+        let (mut at_first, mut at_second) = (Vec::new(), Vec::new());
+        for _ in 0..8 {
+            let news = (&mut at_first, &mut at_second);
+            round_quic(&mut first, &mut second, &s, &mut now, news);
+        }
+        let (stream, _) = asked(&at_second);
+        second.send(stream, &bytes);
+        second.send(stream, &bytes);
+        if round % 3 == 0 {
+            // The asker loses its patience while the answer is on its way.
+            for _ in 0..round % 7 {
+                let news = (&mut at_first, &mut at_second);
+                round_quic(&mut first, &mut second, &s, &mut now, news);
+            }
+            first.cancel(number);
+        }
+        let (more, _) = carry_quic(&mut first, &mut second, &s, &mut now);
+        at_first.extend(more);
+        let (chunks, has_ended) = answer(&at_first, number);
+        assert!(
+            round % 3 == 0 || (has_ended && chunks.len() == 2),
+            "round {round}"
+        );
+    }
+    assert!(first.error().is_none() && second.error().is_none());
+}
+
 #[test]
 fn both_say_who_they_are_and_gossip_over_quic() {
     let s = spec(Fork::Fulu);
