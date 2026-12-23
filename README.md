@@ -363,6 +363,10 @@ are powers, and their products now leave out that last step, since a product of 
 below twice the modulus stays below it. Only the result is reduced, with the same steps for
 every key, and the keys take 8.4 s.
 
+Nothing else in this table has changed since v0.1.0. In eight runs of each version, in turns
+on the same core, the medians were 208 ms before and 198 ms now for a block whose committees
+are new, 172 and 168 ms for the end of an epoch, and 9.5 and 8.5 s for the keys.
+
 ### Real blocks
 
 Saved blocks of two test networks, which both run Gloas. All of a network's blocks are

@@ -10,13 +10,15 @@ use types::{FAR_FUTURE, Fork, encode};
 
 /// Grows a chain with one empty slot until a newer final state is saved. That is of the last
 /// block before slot 256, where epoch 32 of minimal's eight slots begins. Then it starts
-/// again, and the chain has to grow further. `next_fork` is the epoch of Bellatrix.
-fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64) {
+/// again, and the chain has to grow further. `next_fork` is the epoch of Bellatrix. With
+/// `points_later`, the pointers to the head come to the disk one block later, as from the
+/// thread that writes them.
+fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64, points_later: bool) {
     let mut s = spec(Fork::Altair);
     s.epochs[Fork::Bellatrix.index()] = next_fork;
     let slots = 285;
     let folder = std::env::temp_dir().join(format!(
-        "restart-{empty}-{next_fork}-{}",
+        "restart-{empty}-{next_fork}-{points_later}-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&folder);
@@ -43,10 +45,21 @@ fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64) {
     let (head, anchor, final_epoch) = {
         let mut node = open(&settings, network(), Origin::File(file.to_str().unwrap())).unwrap();
         node.tick();
+        node.points_later = points_later;
+        let mut coming: Option<Record> = None;
         for slot in 1..=slots - 5 {
             if slot != empty {
                 extend(&mut node, slot);
             }
+            if let Some(record) = coming.take() {
+                node.database.save(&[record]).unwrap();
+            }
+            if let Some(pointers) = node.pointers.take() {
+                coming = Some(node.database.index().point(pointers).unwrap());
+            }
+        }
+        if let Some(record) = coming {
+            node.database.save(&[record]).unwrap();
         }
         (node.head, node.anchor, node.store.finalized.epoch)
     };
@@ -75,17 +88,22 @@ fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64) {
 
 #[test]
 fn starts_again_if_an_epoch_began_with_a_block() {
-    starts_again_after_an_empty_slot(259, FAR_FUTURE);
+    starts_again_after_an_empty_slot(259, FAR_FUTURE, false);
 }
 
 #[test]
 fn starts_again_if_an_epoch_began_with_an_empty_slot() {
-    starts_again_after_an_empty_slot(256, FAR_FUTURE);
+    starts_again_after_an_empty_slot(256, FAR_FUTURE, false);
 }
 
 #[test]
 fn starts_again_if_a_fork_began_with_an_empty_slot() {
-    starts_again_after_an_empty_slot(256, 32);
+    starts_again_after_an_empty_slot(256, 32, false);
+}
+
+#[test]
+fn starts_again_if_another_thread_writes_the_pointers() {
+    starts_again_after_an_empty_slot(259, FAR_FUTURE, true);
 }
 
 #[test]

@@ -40,7 +40,7 @@ use sidecars::{
     is_column_whole,
 };
 use std::sync::Arc;
-use store::{Kind, Name};
+use store::{Kind, Missing, Name};
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::{DataColumnSidecar, SignedProposerPreferences};
 use types::{
@@ -1177,14 +1177,22 @@ impl<'a> Chain<'a> {
         if saving.is_pointing {
             return;
         }
-        // Until then, the block of the head may still be on its way to the disk.
-        if let Ok(record) = self.node.database.index().point(pointers) {
-            self.node.pointers = None;
-            saving.give(SaveJob {
-                records: Arc::new(vec![record]),
-                removals: Vec::new(),
-                after: After::Pointers,
-            });
+        match self.node.database.index().point(pointers) {
+            Ok(record) => {
+                self.node.pointers = None;
+                saving.give(SaveJob {
+                    records: Arc::new(vec![record]),
+                    removals: Vec::new(),
+                    after: After::Pointers,
+                });
+            }
+            // This thread saves states itself, so it won't come.
+            Err(Missing::State) => {
+                self.node.pointers = None;
+                log("The new head isn't noted on the disk, since the state to start from is gone");
+            }
+            // The block of the head may still be on its way to the disk.
+            Err(_) => {}
         }
     }
 
