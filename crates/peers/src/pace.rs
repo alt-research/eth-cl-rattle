@@ -19,14 +19,14 @@ pub struct Line {
 }
 
 impl Line {
-    /// An answer took so long. The newest counts for a quarter.
+    /// An answer took so long. The newest counts for half.
     pub fn end(&mut self, took: u64) {
         self.open = self.open.saturating_sub(1);
         let took = took.max(1);
         self.time = if self.time == 0 {
             took
         } else {
-            (self.time.saturating_mul(3).saturating_add(took) / 4).max(1)
+            (self.time.saturating_add(took) / 2).max(1)
         };
     }
 

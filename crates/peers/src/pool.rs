@@ -42,7 +42,7 @@ const MOST_OPEN: u64 = 2;
 
 /// Others are asked, too, for what a node owes for longer than so many times what the
 /// quickest takes, and this many milliseconds.
-const SLOW: u64 = 4;
+const SLOW: u64 = 2;
 const LEEWAY: u64 = 200;
 
 /// An answer that lacks something counts as so much slower, or whoever has nothing would be
