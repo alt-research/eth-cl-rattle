@@ -1984,13 +1984,54 @@ others, over the same 285 blocks. The times are as above:
 - **CPU:** it still takes more than all others but ethlambda. Most of that is threads that look for work
   every few milliseconds.
 - **Memory:** the new version had just started again from its own folder and applied 991 saved blocks,
-  and kept the memory that it needed for this. The version before it, c91ad36, gets to the same 330 MB
-  after such a start, while 6a98b01 had run for five hours.
+  and kept the memory that it needed for this. [Since b23bb1d](#starting-again), a start needs much less.
 - **6a98b01 was much slower in this hour** than in the two above, 0.57 instead of 0.22 and 0.25 s for
   blocks, and we don't know why. So how much the changes save should be read from the times of the steps,
   and not from this table.
-- **Builds:** as above, without proofs. The version named at the top adds to 8dfb302 only that no more
-  blocks are added while many wait to be written.
+- **Builds:** as above, without proofs.
+
+**An hour with [threads that sleep](#threads-that-sleep-until-there-is-work)**, 2b4a846, from 21:11 UTC,
+beside the same others, over 282 blocks that all had:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB |
+|---|---|---|---|---|
+| This node, 2b4a846 | 0.17 / 0.63 | 0.61 / 0.99 | 7 | 452 |
+| This node, 6a98b01 | 0.57 / 0.98 | 0.98 / 1.50 | 30 | 138 |
+| Lighthouse | 0.18 / 0.64 | 0.57 / 0.98 | 15 | 950 |
+| ethlambda | 0.17 / 0.63 | 0.54 / 0.98 | 50 | 364 |
+| Teku | 0.18 / 0.65 | 0.56 / 1.03 | 11 | 1,547 |
+| Lodestar | 0.17 / 0.64 | 0.56 / 1.00 | 23 | 1,640 |
+| Nimbus | 0.17 / 0.65 | 0.59 / 1.05 | 5 | 307 |
+
+- **CPU:** 6.7 %, where 8dfb302 took 28.6 % in the hour before. Of the others, only Nimbus takes less, with 5.4 %.
+- **Blocks:** 5 ms before the median of the five others, slot by slot, and more than 15 ms after it for one
+  slot in ten.
+- **Payloads were later than those of the others:** 25 ms after their median, slot by slot, and more than
+  149 ms for one slot in ten. In the first 100 slots it was about 30 ms ahead, and in the last 100 about
+  75 ms behind.
+- **Memory:** it had applied 1,290 saved blocks at its start. That it kept so much is
+  [fixed since](#starting-again).
+
+**An hour with a line in the log for each step**, to see where that delay comes from. This was 6325e9c with
+those lines, from 22:26 UTC, over 278 blocks that all had. It had applied 424 saved blocks at its start:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB |
+|---|---|---|---|---|
+| This node, 6325e9c | 0.17 / 0.63 | 0.55 / 0.92 | 7 | 181 |
+| This node, 6a98b01 | 0.46 / 0.97 | 0.98 / 1.47 | 29 | 140 |
+| Lighthouse | 0.18 / 0.64 | 0.59 / 0.88 | 13 | 990 |
+| ethlambda | 0.17 / 0.64 | 0.57 / 0.94 | 47 | 432 |
+| Teku | 0.19 / 0.67 | 0.55 / 1.04 | 11 | 1,566 |
+| Lodestar | 0.18 / 0.66 | 0.57 / 0.94 | 23 | 1,664 |
+| Nimbus | 0.17 / 0.65 | 0.63 / 1.01 | 5 | 307 |
+
+- **The delay wasn't in the node:** the payload itself was nearly always the last piece to come, and half
+  of the payloads were announced within 6 ms of their last byte, nine of ten within 9 ms. So a payload that
+  is late here came late from the node's peers.
+- **It wasn't behind in this hour:** slot by slot, it had a payload 23 ms before the median of the five
+  others, and more than 30 ms after it for one slot in ten. Nothing between 2b4a846 and 6325e9c changes how
+  payloads come in, so the hour before shows how much this depends on the peers and the hour. Which of the six
+  is first by a few milliseconds says little.
 
 ```sh
 tools/side_by_side.py FOLDER sync OUT.json
