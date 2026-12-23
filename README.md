@@ -37,7 +37,8 @@
 eth-cl-rattle has the rules of Ethereum's consensus layer: what a block does to the beacon
 chain's state, which block is the head, what light clients can trust, and which messages a
 node passes on. It covers every fork from Phase 0 to Fulu, which mainnet runs today, and
-the next two: Gloas, which the specs plan for January 26, 2027, and Heze. It is written in
+the next two: Gloas, which the specs plan for January 26, 2027, and Heze. The rules of Izar,
+the draft of a fork with signatures for after quantum computers, are [there too](#izar). It is written in
 the Rust dialect of [Rattle][Rattle], a language whose compiler can prove the programs that
 it builds.
 
@@ -49,12 +50,12 @@ it builds.
 | Claim | Basis |
 |---|---|
 | No run has undefined behavior, whatever its input | **Proved** by Rattle, for whole programs |
-| No message, block or file makes it panic or run forever | **Proved**, for [all 34 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
+| No message, block or file makes it panic or run forever | **Proved**, for [all 35 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
 | It follows Ethereum's rules | **Tested** with all 88,582 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
 
 ## Features
 
-- ⛓️ **The state transition** of nine forks: blocks, epochs, rewards, deposits,
+- ⛓️ **The state transition** of nine forks and the draft of a tenth: blocks, epochs, rewards, deposits,
   withdrawals, slashings, sync committees, builders, and the step from each fork to the next.
 - 🌿 **Fork choice**, with proposer boost, late blocks, payloads that come apart from their
   blocks (EIP-7732), and the fast confirmation rule.
@@ -170,7 +171,7 @@ flowchart LR
     class drop bad
 ```
 
-All nine forks share one state type and one set of functions. Where a fork changed a rule,
+All forks share one state type and one set of functions. Where a fork changed a rule,
 the function branches on the fork, so each rule is in one place.
 
 ### What is in the core
@@ -199,6 +200,20 @@ So it can follow a network by itself up to Heze, with validators of its own in p
 [beside six other consensus clients](docs/TESTS.md#hegota) and with
 [eth-rattle](https://github.com/jiayaoqijia/eth-rattle) as its execution client.
 
+### Izar
+
+The fork after Heze replaces BLS by [leanXMSS](https://github.com/ethereum/lean-xmss), whose
+signatures are made of hashes. It is a draft, leanXMSS is still being audited, and only a part
+of it is here:
+
+| | Part | State |
+|---|---|---|
+| ✅ | State transition and fork choice | The rules of the specs at [`4ea152e`](https://github.com/ethereum/consensus-specs/tree/4ea152e4b6a4a4d1d3e5bcfc51796f38a10497b4), with [their tests](docs/TESTS.md#izar) of the minimal preset |
+| ✅ | Checking the new signatures and the secrets of proposers | [xmss](crates/xmss/src), [post_quantum.rs](crates/transition/src/post_quantum.rs) |
+| 🟡 | Gossip, requests, pools, making blocks, slasher, Beacon API | Written, with tests of our own. No network has run it yet. |
+| ❌ | Validator client | It can't sign with the new keys. |
+| ❌ | Light clients | The specs have none for Izar yet. |
+
 ### To do
 
 What a node needs and the core doesn't have yet, in the order that each builds on the one
@@ -215,6 +230,7 @@ before:
   home routers, and discv5's votes on the node's address counted for each family apart.
 - [ ] **Slasher.** Left to do: a run with as many validators as mainnet's, whose cells would
   take 32 GiB.
+- [ ] **Izar.** Left to do: signing with the new keys, and private networks.
 - [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
   execution client. Left to do: longer runs with one, and validators.
 
@@ -225,7 +241,7 @@ before:
 | Code | Property | Tool | Caveats |
 |---|---|---|---|
 | `beacon`, `validator`, `conformance` and `speed`, with all crates and library code in them | No undefined behavior, for any input | Rattle, at commit [`3237c1496`][commit] | Trust, Resources, Build |
-| The 34 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
+| The 35 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
 | `beacon` and `validator` | Neither panics, whatever the arguments and files, on any thread | The same | Trust, Resources, Build |
 | `crates/store/database`, which reads and writes the files | It never panics, whatever is in them | The same | Trust, Resources, Time, Build |
 
