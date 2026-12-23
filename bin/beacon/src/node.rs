@@ -7,6 +7,7 @@ use crate::backfill::kept_epochs;
 use crate::clock::{milliseconds, pause};
 use crate::commands::{check_payload_hash, print};
 use crate::execution::{Engine, Trouble, Watcher, word};
+use crate::executor::{Executing, Executor};
 use crate::fetcher::{Fetcher, Fetching};
 use crate::files::{parse_block, parse_envelope, parse_state, read};
 use crate::keys::learn_keys;
@@ -27,8 +28,8 @@ use store::{Keep, Pointers, Record};
 use transition::{Invalid, Shared, Step};
 use types::network::PowBlock;
 use types::{
-    BeaconBlock, BeaconState, Checkpoint, Fork, NewPayloadRequest, Root, SignedBeaconBlock,
-    SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
+    BeaconBlock, BeaconState, Checkpoint, ExecutionRequests, Fork, NewPayloadRequest, Root,
+    SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
 };
 
 /// The first wait after an error, and the longest one.
@@ -221,15 +222,16 @@ impl Payloads {
     }
 }
 
-impl Execution for Payloads {
-    /// If there is no answer, `lacks_answer` says so afterwards, too.
-    fn new_payload(&mut self, s: &Spec, request: &NewPayloadRequest) -> Option<Verdict> {
+impl Payloads {
+    /// What the execution client's answer about a payload says. `None` if it has none, and
+    /// `lacks_answer` says so afterwards, too.
+    pub fn judge(
+        &mut self,
+        answer: Result<Option<engine::PayloadStatus>, Trouble>,
+    ) -> Option<Verdict> {
         self.complaint = String::new();
         self.lacks_answer = false;
-        let Some(engine) = &mut self.engine else {
-            return Some(Verdict::Unknown);
-        };
-        match engine.new_payload(s, request) {
+        match answer {
             Ok(Some(status)) => {
                 self.succeed();
                 let verdict = verdict(&status);
@@ -245,6 +247,19 @@ impl Execution for Payloads {
                 None
             }
         }
+    }
+}
+
+impl Execution for Payloads {
+    /// If there is no answer, `lacks_answer` says so afterwards, too.
+    fn new_payload(&mut self, s: &Spec, request: &NewPayloadRequest) -> Option<Verdict> {
+        let Some(engine) = &mut self.engine else {
+            self.complaint = String::new();
+            self.lacks_answer = false;
+            return Some(Verdict::Unknown);
+        };
+        let answer = engine.new_payload(s, request);
+        self.judge(answer)
     }
 
     /// The merge is long past in all networks that can be followed.
@@ -640,6 +655,13 @@ impl Node<'_> {
         Some(watcher)
     }
 
+    /// Lets another thread hand payloads to the execution client. `None` if there is no such
+    /// client.
+    pub fn executor(&self) -> Option<(Executor, Executing)> {
+        let engine = self.payloads.engine.as_ref()?.twin();
+        Some(Executor::new(engine))
+    }
+
     /// Lets another thread get blobs from the execution client. `None` if there is no such
     /// client.
     pub fn fetcher(&self, setup: &Arc<Setup>) -> Option<(Fetcher, Fetching)> {
@@ -791,6 +813,41 @@ impl Node<'_> {
             Ok(_) => Ok(()),
             Err(invalid) => Err(invalid.0.to_string()),
         }
+    }
+
+    /// What the execution client is to be asked about the payload of a block that is known,
+    /// with the rules of its fork. The error says what is wrong with the payload.
+    pub fn payload_request(
+        &mut self,
+        block: &Root,
+        ssz: &[u8],
+    ) -> Result<(Spec, NewPayloadRequest), String> {
+        let signed = self.read_payload(block, ssz)?;
+        let (place, request) = self
+            .store
+            .check_envelope(&signed)
+            .map_err(|invalid| invalid.0.to_string())?;
+        let Some(entry) = self.store.entries.get(place) else {
+            return Err("its block isn't known".to_string());
+        };
+        Ok((self.settings.spec.at(entry.fork), request))
+    }
+
+    /// Adds the payload of a block, which `payload_request` has checked, with what the
+    /// execution client said of it. Its columns have to be here, unless it is invalid. The
+    /// error says why it isn't added.
+    pub fn add_judged_payload(
+        &mut self,
+        block: &Root,
+        requests: ExecutionRequests,
+        verdict: Verdict,
+    ) -> Result<(), String> {
+        let Some(place) = self.store.find(block) else {
+            return Err("its block isn't known".to_string());
+        };
+        self.store
+            .on_payload_verdict(place, requests, verdict)
+            .map_err(|invalid| self.payloads.explain(&invalid))
     }
 
     /// Checks the payload of a block that is known, and adds it. Gives whether it is added.

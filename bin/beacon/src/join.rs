@@ -440,6 +440,10 @@ fn join_with(
         Some((fetcher, fetching)) => (Some(fetcher), Some(fetching)),
         None => (None, None),
     };
+    let (executor, executing) = match node.executor() {
+        Some((executor, executing)) => (Some(executor), Some(executing)),
+        None => (None, None),
+    };
     let (archive, worker) = match place.archive {
         Some(layers) => {
             let (archive, worker) = Archive::new(&mut node, layers);
@@ -464,6 +468,7 @@ fn join_with(
     let mut chain = Chain::new(node, front, setup, columns, earliest, events, orders);
     chain.set_builders(builders, Some(direct));
     chain.set_fetching(fetching);
+    chain.set_executing(executing);
     chain.set_archive(archive);
     let writer = chain.take_backfill_writer();
     chain.set_slashing(slashing);
@@ -488,9 +493,18 @@ fn join_with(
                                             }
                                         },
                                         move || {
-                                            if let Some(slasher) = slasher {
-                                                slasher.run();
-                                            }
+                                            both(
+                                                move || {
+                                                    if let Some(executor) = executor {
+                                                        executor.run();
+                                                    }
+                                                },
+                                                move || {
+                                                    if let Some(slasher) = slasher {
+                                                        slasher.run();
+                                                    }
+                                                },
+                                            )
                                         },
                                     )
                                 },

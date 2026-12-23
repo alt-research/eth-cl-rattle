@@ -1,6 +1,7 @@
 // The payloads that wait for something. From Gloas on, a payload comes in an envelope of its
-// own, after its block, and its columns are looked for with it. It is ready once its block is
-// in the chain and all its columns are here. A builder can also keep a payload back, so other
+// own, after its block, and its columns are looked for with it. Once it has passed its checks
+// and its block is in the chain, the execution client can look at it. It is ready once that
+// has answered and all its columns are here. A builder can also keep a payload back, so other
 // nodes are only asked for one that a block builds on, or that is late.
 
 use types::Root;
@@ -86,6 +87,9 @@ struct Parcel {
     is_checked: bool,
     /// Whether the node has said that the payload and its columns are here.
     is_announced: bool,
+    /// Whether the execution client looks at the payload, and whether it has answered.
+    is_running: bool,
+    is_executed: bool,
     missing: Vec<u64>,
     columns: Vec<(u64, Vec<u8>)>,
     is_needed: bool,
@@ -104,6 +108,8 @@ impl Parcel {
             payload: None,
             is_checked: false,
             is_announced: false,
+            is_running: false,
+            is_executed: false,
             missing: Vec::new(),
             columns: Vec::new(),
             is_needed: false,
@@ -325,6 +331,52 @@ impl Shelf {
         Some(parcel.slot)
     }
 
+    /// The oldest payload that passed its checks and that the execution client should look
+    /// at now, with its envelope. `is_known` says which blocks are in the chain.
+    pub fn next_to_execute(
+        &self,
+        is_known: &impl Fn(&Root) -> bool,
+        now: u64,
+    ) -> Option<(Root, Vec<u8>)> {
+        let mut best: Option<&Parcel> = None;
+        for parcel in &self.parcels {
+            let is_older = best.is_none_or(|best| parcel.slot < best.slot);
+            if is_older
+                && parcel.is_expected
+                && parcel.payload.is_some()
+                && parcel.is_checked
+                && !parcel.is_running
+                && !parcel.is_executed
+                && parcel.ready_at <= now
+                && is_known(&parcel.root)
+            {
+                best = Some(parcel);
+            }
+        }
+        let best = best?;
+        let (_, ssz) = best.payload.as_ref()?;
+        Some((best.root, ssz.clone()))
+    }
+
+    /// The execution client looks at a payload now.
+    pub fn start_execution(&mut self, root: &Root) {
+        if let Some(parcel) = self.find(root) {
+            parcel.is_running = true;
+        }
+    }
+
+    /// The execution client has judged a payload, or it had no answer, so that the payload
+    /// is handed to it again from `again` on.
+    pub fn end_execution(&mut self, root: &Root, is_judged: bool, again: u64) {
+        if let Some(parcel) = self.find(root) {
+            parcel.is_running = false;
+            parcel.is_executed = is_judged;
+            if !is_judged {
+                parcel.ready_at = again;
+            }
+        }
+    }
+
     /// Whether the block was seen, and nothing is missing of the columns that it promised.
     pub fn has_columns(&self, root: &Root) -> bool {
         self.get(root)
@@ -336,8 +388,8 @@ impl Shelf {
             .is_some_and(|parcel| parcel.missing.contains(&index))
     }
 
-    /// The oldest payload that passed its checks and can be added now. `is_known` says which
-    /// blocks are in the chain.
+    /// The oldest payload that the execution client has judged and that can be added now.
+    /// `is_known` says which blocks are in the chain.
     pub fn take_ready(
         &mut self,
         is_known: &impl Fn(&Root) -> bool,
@@ -350,6 +402,7 @@ impl Shelf {
                 && parcel.is_expected
                 && parcel.payload.is_some()
                 && parcel.is_checked
+                && parcel.is_executed
                 && parcel.missing.is_empty()
                 && parcel.ready_at <= now
                 && is_known(&parcel.root)
@@ -385,6 +438,7 @@ impl Shelf {
         if let Some(parcel) = self.find(&ready.root) {
             parcel.columns = ready.columns;
             parcel.is_checked = false;
+            parcel.is_executed = false;
             let search = &mut parcel.for_payload;
             search.tried.push(ready.from);
             search.due = search.due.min(now);

@@ -566,6 +566,26 @@ impl Pool {
         self.shelf.announce(root)
     }
 
+    /// The oldest payload that passed its checks and that the execution client should look
+    /// at now, with its envelope.
+    pub fn next_to_execute(
+        &self,
+        is_known: &impl Fn(&Root) -> bool,
+        now: u64,
+    ) -> Option<(Root, Vec<u8>)> {
+        self.shelf.next_to_execute(is_known, now)
+    }
+
+    pub fn start_execution(&mut self, root: &Root) {
+        self.shelf.start_execution(root);
+    }
+
+    /// The execution client has judged a payload, or else it is handed over again from
+    /// `again` on.
+    pub fn end_execution(&mut self, root: &Root, is_judged: bool, again: u64) {
+        self.shelf.end_execution(root, is_judged, again);
+    }
+
     /// A payload is in the chain, or never can be.
     pub fn forget_payload(&mut self, root: &Root) {
         self.shelf.remove(root);

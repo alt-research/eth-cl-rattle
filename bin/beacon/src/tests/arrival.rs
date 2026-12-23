@@ -53,6 +53,8 @@ struct Feed<'a, 'b> {
     events: &'a Queue<Event>,
     heard: &'a Mutex<Vec<Heard>>,
     client: &'a Client,
+    /// Of the node's Beacon API.
+    port: u16,
     count: u8,
 }
 
@@ -153,6 +155,22 @@ impl Feed<'_, '_> {
     /// When the execution client was handed each payload, and when it answered.
     fn handed(&self) -> Vec<(u64, u64)> {
         self.client.payloads.lock().unwrap().clone()
+    }
+
+    /// Asks the node's Beacon API something small. Gives when the answer came.
+    fn ask(&self) -> u64 {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        let request = "GET /eth/v1/node/version HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = Vec::new();
+        let mut buffer = vec![0; 4096];
+        while !answer.windows(4).any(|end| end == b"\r\n\r\n") {
+            let count = stream.read(&mut buffer).unwrap();
+            assert!(count > 0);
+            answer.extend_from_slice(&buffer[..count]);
+        }
+        assert!(answer.starts_with(b"HTTP/1.1 200"));
+        milliseconds()
     }
 }
 
@@ -321,6 +339,7 @@ fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf,
     let setup = Arc::new(Setup::from_json_text(text, true).unwrap());
     let watcher = node.watcher();
     let fetcher = node.fetcher(&setup);
+    let executor = node.executor();
     let (events, orders) = (Queue::new(), Queue::new());
     let mut chain = Chain::new(
         node,
@@ -340,6 +359,10 @@ fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf,
         if let Some(watcher) = watcher {
             scope.spawn(move || watcher.run());
         }
+        if let Some((executor, executing)) = executor {
+            chain.set_executing(Some(executing));
+            scope.spawn(move || executor.run());
+        }
         scope.spawn(|| listen(port, &heard));
         let (heard, client, folder) = (&heard, &client, &folder);
         scope.spawn(move || {
@@ -349,6 +372,7 @@ fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf,
                     events: &events,
                     heard,
                     client,
+                    port,
                     count: 0,
                 };
                 feed(&mut fed);
@@ -380,12 +404,13 @@ fn reopen(folder: &Path, times: Genesis, act: impl FnOnce(&mut crate::node::Node
     act(&mut node);
 }
 
-/// The node says that the payload is there once its columns are, without waiting for the
-/// execution client, and then adds it.
+/// The execution client looks at the payload while its columns are still on their way, and
+/// the node goes on meanwhile. It says that the payload is there once its columns are, and
+/// adds it once the execution client has answered, too.
 #[test]
 fn columns_come_last() {
     let mut root = None;
-    let (folder, times) = run("last", Mood::Slow(400), |feed| {
+    let (folder, times) = run("last", Mood::Slow(800), |feed| {
         let slot = feed.next_slot();
         let made = feed.make(slot);
         feed.send(Topic::Block, &made.block);
@@ -397,13 +422,16 @@ fn columns_come_last() {
         );
         let last = feed.send_columns(&made);
         let available = feed.wait_for("execution_payload_available", &made.root, 2000);
+        let answer = feed.ask();
         let added = feed.wait_for("execution_payload", &made.root, 3000);
         let (available, added) = (available.unwrap(), added.unwrap());
         assert!(feed.when("block", &made.root).unwrap() <= available);
         let handed = feed.handed();
         assert_eq!(handed.len(), 1);
-        let (_, answered) = handed[0];
+        let (began, answered) = handed[0];
+        assert!(began < last, "{began} {last}");
         assert!(last <= available && available < answered && answered <= added);
+        assert!(answer < answered);
         root = Some(made.root);
     });
     reopen(&folder, times, |node| {
@@ -414,7 +442,8 @@ fn columns_come_last() {
 }
 
 /// A payload that comes before its block waits for it, and is checked as the gossip would
-/// once it is there.
+/// once it is there. Then the execution client looks at it, while the columns are still to
+/// come.
 #[test]
 fn a_payload_comes_before_its_block() {
     let (folder, times) = run("before", Mood::Well, |feed| {
@@ -429,8 +458,10 @@ fn a_payload_comes_before_its_block() {
             feed.when("execution_payload_available", &made.root)
                 .is_none()
         );
-        assert!(feed.handed().is_empty());
+        let handed = feed.handed();
+        assert_eq!(handed.len(), 1);
         let last = feed.send_columns(&made);
+        assert!(handed[0].1 < last);
         let available = feed.wait_for("execution_payload_available", &made.root, 2000);
         let added = feed.wait_for("execution_payload", &made.root, 2000);
         assert!(last <= available.unwrap() && available <= added);
@@ -502,6 +533,47 @@ fn the_execution_client_goes_away_meanwhile() {
     });
     reopen(&folder, times, |node| {
         assert!(node.database.envelope(&node.head).unwrap().is_some());
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The next block builds on a payload that the execution client is still looking at. It waits
+/// for that, and the payloads are handed over in their order.
+#[test]
+fn a_block_waits_for_the_payload_before_it() {
+    let (folder, times) = run("order", Mood::Slow(2500), |feed| {
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        feed.send(Topic::Block, &made.block);
+        feed.send(Topic::Payload, &made.payload);
+        feed.send_columns(&made);
+        assert!(
+            feed.wait_for("execution_payload_available", &made.root, 2000)
+                .is_some()
+        );
+        let next = feed.make(slot + 1);
+        feed.send(Topic::Block, &next.block);
+        feed.send(Topic::Payload, &next.payload);
+        feed.send_columns(&next);
+        let added = feed
+            .wait_for("execution_payload", &made.root, 4000)
+            .unwrap();
+        let block = feed.wait_for("block", &next.root, 2000).unwrap();
+        let handed = feed.handed();
+        assert!(handed[0].1 <= added && added <= block);
+        assert!(
+            feed.wait_for("execution_payload", &next.root, 4000)
+                .is_some()
+        );
+        let handed = feed.handed();
+        assert_eq!(handed.len(), 2);
+        assert!(handed[0].1 <= handed[1].0);
+    });
+    reopen(&folder, times, |node| {
+        let place = node.store.find(&node.head).unwrap();
+        assert!(node.database.envelope(&node.head).unwrap().is_some());
+        let parent = node.store.entries[place].parent_root;
+        assert!(node.database.envelope(&parent).unwrap().is_some());
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }

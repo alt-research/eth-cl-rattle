@@ -10,6 +10,7 @@ use crate::archive::Archive;
 use crate::backfill::Backfiller;
 use crate::clock::{milliseconds, pause, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
+use crate::executor::Executing;
 use crate::fetcher::{Fetching, Find, Wish};
 use crate::files::parse_block;
 use crate::join::save_groups;
@@ -25,7 +26,7 @@ use crate::votes::Vote;
 use crate::writer::Writer;
 use beacon_api::{Identity, Peer};
 use follow::{Block, Place};
-use fork_choice::Verdict as PayloadVerdict;
+use fork_choice::{Execution, Verdict as PayloadVerdict};
 use gossip::{Gate, Refusal, Seen, Topic, which_are_signed};
 use gossipsub::{MessageId, Verdict};
 use json::{Json, to_hex};
@@ -40,8 +41,8 @@ use std::sync::Arc;
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::{DataColumnSidecar, SignedProposerPreferences};
 use types::{
-    Attestation, AttesterSlashing, BeaconBlock, Fork, ProposerSlashing, Pubkey, Root,
-    SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadBid,
+    Attestation, AttesterSlashing, BeaconBlock, ExecutionRequests, Fork, ProposerSlashing, Pubkey,
+    Root, SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadBid,
     SignedExecutionPayloadEnvelope, SignedVoluntaryExit, Spec, Ssz, encode,
 };
 
@@ -76,6 +77,10 @@ const STATUS_TIME: u64 = 1000;
 /// When a block is tried again about which the execution client had no answer, in
 /// milliseconds.
 const RETRY_TIME: u64 = 2000;
+
+/// So many payloads can be with the execution client at a time, one after the other, so that
+/// it needn't wait for the chain's thread between them.
+const MOST_RUNNING: usize = 4;
 
 /// How long after a payload is due other nodes are asked for it, in milliseconds.
 const LATE: u64 = 1500;
@@ -121,6 +126,13 @@ struct GossipedColumn {
     data: Vec<u8>,
 }
 
+/// What the execution client said of a payload that waits for its columns.
+struct Judged {
+    root: Root,
+    requests: ExecutionRequests,
+    verdict: PayloadVerdict,
+}
+
 /// A column that was made here of the execution client's blobs, and that no other node has sent
 /// yet.
 struct Made {
@@ -151,6 +163,10 @@ pub struct Chain<'a> {
     setup: Arc<Setup>,
     /// Gets blobs from the execution client, if there is one.
     fetching: Option<Fetching>,
+    /// Hands payloads to the execution client on another thread. Without one, this thread
+    /// does.
+    executing: Option<Executing>,
+    judged: Vec<Judged>,
     /// Gives the slasher what it compares, and takes what it finds, if it runs.
     slashing: Option<Link>,
     /// Those that are still to be sent, and when.
@@ -180,6 +196,38 @@ pub struct Chain<'a> {
     /// The epoch and the number of validators for which the custody was last counted.
     custody_counted: (u64, usize),
     archive: Option<Archive>,
+}
+
+/// Notes what the execution client said of a payload, which passed its checks. An invalid one
+/// is never added, so fork choice hears of it at once. The others wait for their columns. If
+/// there is no answer, the payload is handed over again later.
+fn take_verdict(
+    node: &mut Node,
+    pool: &mut Pool,
+    judged: &mut Vec<Judged>,
+    root: Root,
+    requests: ExecutionRequests,
+    verdict: Option<PayloadVerdict>,
+) {
+    let Some(verdict) = verdict else {
+        pool.end_execution(&root, false, milliseconds().saturating_add(RETRY_TIME));
+        return;
+    };
+    if let PayloadVerdict::Invalid(_) = verdict {
+        if let Err(reason) = node.add_judged_payload(&root, requests, verdict) {
+            log(&format!("{} has no valid payload: {reason}", to_hex(&root)));
+        }
+        // It is what the block promised, so there can't be another one.
+        pool.forget_payload(&root);
+        return;
+    }
+    pool.end_execution(&root, true, 0);
+    judged.retain(|other| other.root != root);
+    judged.push(Judged {
+        root,
+        requests,
+        verdict,
+    });
 }
 
 fn verdict(result: &Result<(), Refusal>) -> Verdict {
@@ -235,6 +283,8 @@ impl<'a> Chain<'a> {
             desk,
             setup,
             fetching: None,
+            executing: None,
+            judged: Vec::new(),
             slashing: None,
             made: Vec::new(),
             next_made: 0,
@@ -263,6 +313,10 @@ impl<'a> Chain<'a> {
     ) {
         self.desk.builders = builders;
         self.desk.direct = direct;
+    }
+
+    pub fn set_executing(&mut self, executing: Option<Executing>) {
+        self.executing = executing;
     }
 
     pub fn set_fetching(&mut self, fetching: Option<Fetching>) {
@@ -297,6 +351,7 @@ impl<'a> Chain<'a> {
                 self.node.settle()?;
             }
             self.check_asked();
+            self.execute();
             self.add_ready()?;
             self.ask(now);
             let may_ask = self.follows && !self.pool.is_busy();
@@ -975,6 +1030,69 @@ impl<'a> Chain<'a> {
         }
     }
 
+    /// Takes what the execution client said of payloads, and hands it the oldest ones that
+    /// passed their checks, without waiting for their columns. Without another thread for
+    /// that, this one asks.
+    fn execute(&mut self) {
+        if let Some(executing) = &mut self.executing {
+            for done in executing.done.take() {
+                let Some(requests) = executing.end(&done.root) else {
+                    continue;
+                };
+                let verdict = self.node.payloads.judge(done.answer);
+                take_verdict(
+                    &mut self.node,
+                    &mut self.pool,
+                    &mut self.judged,
+                    done.root,
+                    requests,
+                    verdict,
+                );
+            }
+        }
+        let pool = &self.pool;
+        self.judged
+            .retain(|judged| pool.expects_payload(&judged.root));
+        let most = match &self.executing {
+            Some(executing) => MOST_RUNNING.saturating_sub(executing.running.len()),
+            None => BATCH,
+        };
+        for _ in 0..most {
+            if self.node.is_engine_away() {
+                return;
+            }
+            let store = &self.node.store;
+            let is_known = |root: &Root| store.find(root).is_some();
+            let Some((root, ssz)) = self.pool.next_to_execute(&is_known, milliseconds()) else {
+                return;
+            };
+            let (s, request) = match self.node.payload_request(&root, &ssz) {
+                Ok(asked) => asked,
+                Err(reason) => {
+                    log(&format!("{} has a wrong payload: {reason}", to_hex(&root)));
+                    self.pool.refuse_unchecked(&root, milliseconds());
+                    continue;
+                }
+            };
+            self.pool.start_execution(&root);
+            match &mut self.executing {
+                Some(executing) => executing.start(root, s, request),
+                None => {
+                    let requests = request.execution_requests.clone();
+                    let verdict = self.node.payloads.new_payload(&s, &request);
+                    take_verdict(
+                        &mut self.node,
+                        &mut self.pool,
+                        &mut self.judged,
+                        root,
+                        requests,
+                        verdict,
+                    );
+                }
+            }
+        }
+    }
+
     /// A payload in its envelope. It can come before its block.
     fn judge_payload(&mut self, s: &Spec, from: u64, data: Vec<u8>) -> Result<(), Refusal> {
         let signed: SignedExecutionPayloadEnvelope = read(s, &data)?;
@@ -1448,13 +1566,14 @@ impl<'a> Chain<'a> {
         while count < BATCH && milliseconds() < end {
             let store = &self.node.store;
             let is_known = |root: &Root| store.find(root).is_some();
-            if self.node.is_engine_away() {
-                break;
-            }
+            // A payload was judged already.
             if let Some(ready) = self.pool.take_ready_payload(&is_known, milliseconds()) {
                 self.add_payload(ready)?;
                 count = count.saturating_add(1);
                 continue;
+            }
+            if self.node.is_engine_away() {
+                break;
             }
             let is_next = |block: &BeaconBlock| {
                 is_known(&block.parent_root) && self.node.payload_before(block).is_none()
@@ -1515,35 +1634,37 @@ impl<'a> Chain<'a> {
         Ok(())
     }
 
-    /// Adds the payload of a block that is in the chain, or refuses it.
+    /// Adds the payload of a block that is in the chain, once the execution client has
+    /// judged it and its columns are here.
     fn add_payload(&mut self, ready: ReadyPayload) -> Result<(), String> {
         let (root, slot) = (ready.root, ready.slot);
-        let name = to_hex(&root);
-        let reason = match self.node.try_to_add_payload(&root, &ready.ssz) {
-            Ok(false) => {
-                let later = milliseconds().saturating_add(RETRY_TIME);
-                self.pool.put_payload_back(ready, later);
-                return Ok(());
-            }
-            Ok(true) => {
-                self.pool.forget_payload(&root);
-                if !ready.is_announced {
-                    self.desk.see_blobs(slot, &root);
-                    self.publish(&beacon_api::Event::execution_payload_available(slot, &root));
-                }
-                self.publish_imported(slot, &root);
-                return self.node.save_payload(&root, ready.ssz, ready.columns);
-            }
-            Err(reason) => reason,
+        let Some(at) = self.judged.iter().position(|judged| judged.root == root) else {
+            // What was said of it is lost, so it is judged again.
+            let now = milliseconds();
+            self.pool.put_payload_back(ready, now);
+            self.pool.end_execution(&root, false, now);
+            return Ok(());
         };
-        log(&format!("{slot} {name} has no valid payload: {reason}"));
-        if self.node.payloads.complaint.is_empty() {
-            self.pool.refuse_payload(ready, milliseconds());
-        } else {
-            // It is what the block promised, so there can't be another one.
-            self.pool.forget_payload(&root);
+        if at >= self.judged.len() {
+            return Ok(());
         }
-        Ok(())
+        let Judged {
+            requests, verdict, ..
+        } = self.judged.swap_remove(at);
+        self.pool.forget_payload(&root);
+        if let Err(reason) = self.node.add_judged_payload(&root, requests, verdict) {
+            log(&format!(
+                "{slot} {} has no payload: {reason}",
+                to_hex(&root)
+            ));
+            return Ok(());
+        }
+        if !ready.is_announced {
+            self.desk.see_blobs(slot, &root);
+            self.publish(&beacon_api::Event::execution_payload_available(slot, &root));
+        }
+        self.publish_imported(slot, &root);
+        self.node.save_payload(&root, ready.ssz, ready.columns)
     }
 
     /// Tells the Beacon API's clients that a payload is in fork choice now.

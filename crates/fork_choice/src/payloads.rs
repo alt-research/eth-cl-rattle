@@ -8,8 +8,8 @@ use crate::tree::{PayloadStatus, Scores, score_of};
 use transition::{Invalid, Outcome, Step, ensure, has_whole_transactions, versioned_hash};
 use types::network::PayloadAttestationMessage;
 use types::{
-    BeaconBlock, ExecutionPayloadEnvelope, NewPayloadRequest, Root, SignedExecutionPayloadEnvelope,
-    Ssz,
+    BeaconBlock, ExecutionPayloadEnvelope, ExecutionRequests, NewPayloadRequest, Root,
+    SignedExecutionPayloadEnvelope, Ssz,
 };
 
 /// Gloas fork choice, verify_execution_payload_envelope. The caller supplies the
@@ -233,12 +233,27 @@ impl Store {
     ) -> Outcome {
         let (place, request) = self.check_envelope(signed)?;
         ensure(is_data_available, "a payload's blobs aren't available")?;
-        let Some(entry) = self.entries.get_mut(place) else {
+        let Some(entry) = self.entries.get(place) else {
             return Err(UNKNOWN);
         };
         let s = self.s.at(entry.fork);
         let verdict = execution.new_payload(&s, &request).ok_or(NO_ANSWER)?;
-        entry.requests = Some(request.execution_requests);
+        self.on_payload_verdict(place, request.execution_requests, verdict)
+    }
+
+    /// The rest of `on_execution_payload_envelope`, for a payload that `check_envelope` has
+    /// passed, once the execution layer has judged it, which can be on another thread. Its
+    /// blobs have to be there, unless it is invalid. `requests` are those of its envelope.
+    pub fn on_payload_verdict(
+        &mut self,
+        place: usize,
+        requests: ExecutionRequests,
+        verdict: Verdict,
+    ) -> Outcome {
+        let Some(entry) = self.entries.get_mut(place) else {
+            return Err(UNKNOWN);
+        };
+        entry.requests = Some(requests);
         if verdict != Verdict::Unknown || entry.payload != Payload::Valid {
             entry.payload = Payload::Optimistic;
         }

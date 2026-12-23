@@ -416,6 +416,12 @@ impl World {
                         self.pool.check_payload(&root);
                     }
                 }
+                // The execution client judges them, before their columns are all here.
+                while let Some((root, _)) = self.pool.next_to_execute(&is_known, self.now) {
+                    self.pool.start_execution(&root);
+                    assert!(self.pool.next_to_execute(&is_known, self.now).is_none());
+                    self.pool.end_execution(&root, true, 0);
+                }
                 while let Some(ready) = self.pool.take_ready_payload(&is_known, self.now) {
                     assert_eq!(ready.columns.len(), self.needs.len());
                     assert!(ready.ssz[0] != 1);
@@ -654,19 +660,36 @@ fn payloads_come_after_their_blocks() {
     assert!(pool.unchecked_payloads(&all).is_empty());
     assert!(pool.take_ready_payload(&all, 100).is_none());
     assert_eq!(pool.announce_payload(&root(11, 0)), None);
+    // The execution client can look at it before its columns are here. Without an answer,
+    // it is handed over again later.
+    assert!(pool.next_to_execute(&known, 100).is_none());
+    assert_eq!(
+        pool.next_to_execute(&all, 100),
+        Some((root(11, 0), vec![11]))
+    );
+    pool.start_execution(&root(11, 0));
+    assert!(pool.next_to_execute(&all, 100).is_none());
+    pool.end_execution(&root(11, 0), false, 300);
+    assert!(pool.next_to_execute(&all, 299).is_none());
+    assert!(pool.next_to_execute(&all, 300).is_some());
+    pool.start_execution(&root(11, 0));
+    pool.end_execution(&root(11, 0), true, 0);
+    assert!(pool.next_to_execute(&all, 300).is_none());
+    assert!(pool.take_ready_payload(&all, 300).is_none());
     pool.take_column(&root(11, 0), 2, vec![2]);
     // Then it can be said to be here, once.
     assert_eq!(pool.announce_payload(&root(11, 0)), Some(11));
     assert_eq!(pool.announce_payload(&root(11, 0)), None);
-    assert!(pool.take_ready_payload(&known, 100).is_none());
-    let ready = pool.take_ready_payload(&all, 100).unwrap();
+    assert!(pool.take_ready_payload(&known, 300).is_none());
+    let ready = pool.take_ready_payload(&all, 300).unwrap();
     assert!(ready.root == root(11, 0) && ready.slot == 11 && ready.ssz == [11]);
     assert!(ready.is_announced);
     assert_eq!(ready.columns, [(2, vec![2])]);
     pool.put_payload_back(ready, 2100);
     assert!(pool.take_ready_payload(&all, 2099).is_none());
     let ready = pool.take_ready_payload(&all, 2100).unwrap();
-    // The wrong one is asked for again, from another node, but its columns stay.
+    // The wrong one is asked for again, from another node, but its columns stay. The next
+    // one has to be judged anew.
     let first = ready.from;
     pool.refuse_payload(ready, 2100);
     assert_eq!(pool.take_blames(), [(first, Blame::BadBlock)]);
@@ -683,6 +706,9 @@ fn payloads_come_after_their_blocks() {
     assert_eq!(pool.take_blames(), [(second, Blame::BadBlock)]);
     assert!(pool.unchecked_payloads(&all).is_empty());
     assert!(pool.take_payload(&root(11, 0), 11, 3, vec![11], true, 2100));
+    assert!(pool.take_ready_payload(&all, 2100).is_none());
+    pool.start_execution(&root(11, 0));
+    pool.end_execution(&root(11, 0), true, 0);
     assert!(pool.take_ready_payload(&all, 2100).is_some());
     pool.forget_payload(&root(11, 0));
     assert_eq!(pool.payload_count(), 2);
@@ -728,6 +754,8 @@ fn payloads_that_come_before_their_blocks() {
     pool.expect_payload(root(11, 0), 11, Vec::new());
     assert!(pool.take_payload(&root(11, 0), 11, 2, payload(3), true, 0));
     assert!(pool.unchecked_payloads(&known).is_empty());
+    pool.start_execution(&root(11, 0));
+    pool.end_execution(&root(11, 0), true, 0);
     let ready = pool.take_ready_payload(&known, 0).unwrap();
     assert!(ready.ssz == payload(3) && ready.from == 2 && !ready.is_announced);
     pool.forget_payload(&root(11, 0));

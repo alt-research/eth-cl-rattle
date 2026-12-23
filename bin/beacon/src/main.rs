@@ -10,6 +10,7 @@ mod connection;
 mod desk;
 mod direct;
 mod execution;
+mod executor;
 mod explorer;
 mod fetcher;
 mod files;
