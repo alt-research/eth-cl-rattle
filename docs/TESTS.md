@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 6836061ad468aa4f73f217d076afb2c9b655925ca0d1bc9afaa41331cae34a90
+# 891572aa0a1e265c45a506326bcc825585bcbcebbe718c86ba38418e8b70a801
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# e38abc03cac49b742e9faf222d395f6268bfa6806e6be3ad4c6a887aa5e828fc
-# 8a698d460e3469ab425e40684dfa85166390b40c1a754814f941e372f7c7f4cc
-# db1366c9d56d34497c62965134e70984f40789fd944daf27e62c421db25d4849
+# c4c1703ffe99e852c2cb1096fe66520c968e642c578346dd65159a0ff58e4195
+# 5617e0562beddc9ba5ec6122041a394e4cde0204a69c6adc790d201eb8f4e992
+# a70af73fa1c216d6892b44568b0d8d02df44d0bea0618c6bef69529632c1a642
 ```
 
 ## The vectors
@@ -22,10 +22,10 @@ None of them are in this repository. Each archive goes into a folder of its own:
 
 | Folder | Archive | SHA-256 |
 |---|---|---|
-| `consensus` | `general.tar.gz` of the [consensus specs, v1.7.0](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.0) | `3bb36a4b261a117ef69367dce45b5f143125e5491b98317d8ce45ca364026f02` |
-| `consensus` | `minimal.tar.gz` | `54a3df7b4cb2849a2d978d1ce2dda02ba9677d6ea6b1ec0ec0df45b0f3394d21` |
-| `consensus` | `mainnet.tar.gz` | `cfeef216c5e7a6cf65ceb4bfb8149f8344e02e70bbcd5031a21b74a4c922e3e7` |
-| `compliance` | `comptests.tar.gz` | `8153a2e4fb9bc87753ba26b6d6197d56d6cb44e2a7c55a7bd9338aed52445fd7` |
+| `consensus` | `general.tar.gz` of the [consensus specs, v1.7.1](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.1) | `3bb36a4b261a117ef69367dce45b5f143125e5491b98317d8ce45ca364026f02` |
+| `consensus` | `minimal.tar.gz` | `2ddc91456765715d6f96b8ab4bb00c88f70396e1332293095f5847531fa7a26b` |
+| `consensus` | `mainnet.tar.gz` | `a64d0996c4e005316f88d58d7ae0de88475ee2030135f678504e4ed6c6a04094` |
+| `compliance` | `comptests.tar.gz` | `991aebc5c85fef2bbd77f755710445ece8315f6f39ed0d56828560c72b852072` |
 | `crypto` | `tests.zip` of the [cryptography specs, v0.1.0](https://github.com/ethereum/cryptography-specs/releases/tag/v0.1.0) | `eeb4893eb544f770810d9499007ebb0b9319431ea412bd54736e1c274da3d037` |
 | `ssz` | The fixtures of the [SSZ specs, v0.2.0](https://github.com/ethereum/ssz-specs/releases/tag/v0.2.0) | `a4431f19f99b6f153517cc53c96a0aba6e0713255e7283f795452b13ca91a776` |
 | `bls` | The YAML files of [bls12-381-tests, v0.1.2](https://github.com/ethereum/bls12-381-tests/releases/tag/v0.1.2) | `a4ef909b6248395094949a3bcdeb4e1b5b999733d4436f2c5006edba99d29279` |
@@ -39,7 +39,7 @@ about 11 GB.
 
 ```sh
 tools/run_suites.sh bazel-bin/tests/conformance/conformance VECTORS LOGS
-# 284 suites: 88511 passed, 0 failed, 0 not run
+# 284 suites: 88582 passed, 0 failed, 0 not run
 ```
 
 That takes about four minutes on 32 vCPUs. The script exits with a nonzero status
@@ -76,15 +76,15 @@ Every case of every archive runs, and passes:
 | Suite | Minimal | Mainnet | What it compares |
 |---|---|---|---|
 | `ssz_static` | 56,879 | 2,481 | Encoding and root of each container |
-| `operations` | 2,812 | 2,652 | The state after one operation |
-| `epoch_processing` | 1,086 | 969 | The state after one step of an epoch |
+| `operations` | 2,836 | 2,676 | The state after one operation |
+| `epoch_processing` | 1,089 | 972 | The state after one step of an epoch |
 | `sanity`, `finality`, `random` | 963 | 882 | The state after slots and blocks |
 | `rewards` | 417 | 417 | Each validator's rewards |
-| `fork`, `transition` | 413 | 355 | The step from one fork to the next |
+| `fork`, `transition` | 426 | 365 | The step from one fork to the next |
 | `genesis`, `shuffling` | 310 | 300 | |
-| `fork_choice`, `sync` | 524 | 274 | The head, checkpoints and more after each step |
+| `fork_choice`, `sync` | 536 | 286 | The head, checkpoints and more after each step |
 | `fast_confirmation` | 1,490 | – | |
-| `networking` | 1,608 | 1,605 | Accept, ignore or reject for each message, and the custody of columns |
+| `networking` | 1,593 | 1,590 | Accept, ignore or reject for each message, and the custody of columns |
 | `light_client`, `merkle_proof` | 123 | 39 | |
 | `fork_choice_compliance` | 10,304 | – | As `fork_choice`, for chains that were made at random |
 
@@ -98,14 +98,14 @@ Of `minimal`, `mainnet` and the compliance tests:
 | Fork | Passed |
 |---|---|
 | Phase 0 | 4,855 |
-| Altair | 7,646 |
-| Bellatrix | 8,257 |
-| Capella | 8,806 |
-| Deneb | 9,205 |
-| Electra | 10,662 |
-| Fulu | 11,335 |
-| Gloas | 13,698 |
-| Heze | 12,439 |
+| Altair | 7,648 |
+| Bellatrix | 8,259 |
+| Capella | 8,808 |
+| Deneb | 9,207 |
+| Electra | 10,664 |
+| Fulu | 11,337 |
+| Gloas | 13,684 |
+| Heze | 12,512 |
 
 ## How some suites are run
 
@@ -1616,7 +1616,13 @@ and five builders to ask, and our second none of that. The fifth node's validato
 | Two blocks for one slot | 189, slot 47 | 48 | 182, slot 123 | Not looked up |
 
 - **The slasher** found all eight, and nothing else. All five nodes, two of Lighthouse, one of Teku and
-  two of ours, had the eight validators slashed.
+  two of ours, had the eight validators slashed. That was before v1.7.1 of the specs, with
+  [EIP-8560](https://eips.ethereum.org/EIPS/eip-8560): votes can't lead to slashings in Gloas any more.
+- **With that rule,** later the same day and with a Cargo build of 57fba06: validators 160, 161 and 162
+  signed such votes in Gloas and again in Heze, and 178 and 163 made two blocks for one slot. The two
+  proposers were slashed in the blocks of slots 49 and 110. The slasher only logged the votes, and those
+  of Heze not even that, since it names each validator once while it runs. At slot 142, all five nodes
+  had slashed the two proposers and nobody else.
 - **Missing blocks:** 22 of slots 1 to 123, all of the validators whose client was stopped.
 - **The made-up builders:** the node refused each bid with the wrong randomness, each that came too
   late or never, and the name that no machine has, in Gloas and in Heze. Up to slot 122, that node's

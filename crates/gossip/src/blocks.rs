@@ -224,9 +224,13 @@ impl<'a> Gate<'a> {
             self.note_more(signed);
             return or_ignore(false, "a proposer has made another block");
         }
-        self.check_age(block.slot)?;
         let epoch = self.store.epoch_of(block.slot);
         let fork = self.store.s.fork_at(epoch);
+        or_reject(
+            fork.slashes_attesters() || block.body.attester_slashings.is_empty(),
+            "a block slashes attesters, which is turned off",
+        )?;
+        self.check_age(block.slot)?;
         let s = self.store.s.at(fork);
         let bid = &block.body.signed_execution_payload_bid.message;
         if fork < Fork::Gloas {

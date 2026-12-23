@@ -159,13 +159,17 @@ impl Operations {
     }
 
     /// Those that slash the most balance, which is what the proposer is rewarded
-    /// for. Nobody is slashed twice.
+    /// for. Nobody is slashed twice. A block from Gloas on may have none, even if some
+    /// came before.
     fn choose_attester_slashings(
         &self,
         step: &mut Step,
         contents: &mut Contents,
         slashed: &mut Set<u64>,
     ) {
+        if !step.s.fork.slashes_attesters() {
+            return;
+        }
         let most = if step.s.has(Fork::Electra) {
             step.s.max_attester_slashings_electra
         } else {

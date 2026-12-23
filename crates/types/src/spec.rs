@@ -41,6 +41,12 @@ impl Fork {
         }
     }
 
+    /// Whether attesters can be slashed. From Gloas on, they can't until Izar, the fork after
+    /// Heze, so that one broken key can't slash many of them (EIP-8560).
+    pub fn slashes_attesters(&self) -> bool {
+        *self < Fork::Gloas
+    }
+
     pub fn from_name(name: &str) -> Option<Fork> {
         let mut i = 0;
         while i < FORKS.len() {
