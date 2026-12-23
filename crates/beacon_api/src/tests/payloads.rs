@@ -502,3 +502,83 @@ fn blocks_go_to_builders() {
     );
     assert!(old.serving.to_builders.is_empty());
 }
+
+/// Validators have keys and secrets of another kind from Izar on, both of other lengths.
+#[test]
+fn from_izar_on_keys_and_reveals_are_new() {
+    let mut node = small(Fork::Izar);
+    let s = node.spec.clone();
+    for number in 0..3u8 {
+        let mut validator = types::Validator::zero(&s);
+        validator.pq_pubkey = [number + 1; 40];
+        validator.vrf_root = [9; 40];
+        node.state.validators.push(validator);
+        node.state.balances.push(number as u64);
+    }
+    let key = |number: u8| format!("0x{}", format!("{number:02x}").repeat(40));
+    let states = "/eth/v1/beacon/states/head";
+    for id in [
+        "1".to_string(),
+        key(2),
+        // As a deposit has it.
+        format!("0x{}{}", "00".repeat(8), &key(2)[2..]),
+    ] {
+        let (status, body) = get(&mut node, &format!("{states}/validators/{id}"));
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains(r#""index":"1""#), "{body}");
+        assert!(
+            body.contains(&format!(r#""pubkey":"{}""#, key(2))),
+            "{body}"
+        );
+        assert!(!body.contains("withdrawal_credentials"), "{body}");
+    }
+    let (status, _) = get(&mut node, &format!("{states}/validators/{}", key(7)));
+    assert_eq!(status, 404);
+    let path = format!("{states}/validator_identities");
+    let asked = format!(r#"["{}"]"#, key(3));
+    let (status, _, body) = ask(&mut node, &path, JSON, JSON, asked.as_bytes());
+    let body = String::from_utf8(body).unwrap();
+    assert_eq!(status, 200, "{body}");
+    let identity = format!(
+        r#"{{"index":"2","pubkey":"{}","activation_epoch":"0"}}"#,
+        key(3)
+    );
+    assert!(body.contains(&identity), "{body}");
+    let (status, _, body) = ask(&mut node, &path, SSZ, JSON, asked.as_bytes());
+    assert_eq!(status, 200);
+    assert_eq!(body.len(), 8 + 40 + 8);
+    assert_eq!(body[8..48], [3; 40]);
+    // Duties name them with the same key.
+    let path = "/eth/v1/validator/duties/attester/1";
+    let (_, _, body) = ask(&mut node, path, JSON, JSON, br#"["6"]"#);
+    let body = String::from_utf8(body).unwrap();
+    assert!(
+        body.contains(&format!(r#""pubkey":"{}""#, key(10))),
+        "{body}"
+    );
+    // The reveal is a secret of 40 bytes and the way from it to the root of all.
+    let proof = "0b".repeat(33 * 40);
+    let start = "/eth/v4/validator/blocks/9?randao_reveal=0x";
+    let path = format!("{start}{proof}&include_payload=false");
+    let (status, _, body) = ask(&mut node, &path, JSON, JSON, BUILDERS.as_bytes());
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    assert!(
+        node.serving
+            .asked
+            .iter()
+            .any(|heard| heard.starts_with("new block 9 11 "))
+    );
+    for (rest, message) in [
+        (
+            format!("{proof}&skip_randao_verification"),
+            "randao_reveal can't be skipped from Izar on",
+        ),
+        (format!("{proof}0b"), "Invalid randao_reveal"),
+        ("0b".repeat(32 * 40), "Invalid randao_reveal"),
+    ] {
+        let path = format!("{start}{rest}&include_payload=false");
+        let (status, _, body) = ask(&mut node, &path, JSON, JSON, BUILDERS.as_bytes());
+        let body = String::from_utf8(body).unwrap();
+        assert!(status == 400 && body.contains(message), "{status} {body}");
+    }
+}

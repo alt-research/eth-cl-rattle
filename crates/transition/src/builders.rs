@@ -6,13 +6,13 @@ use crate::constants::{
 };
 use crate::edit::Edit;
 use crate::math::{Outcome, add, ensure, remainder};
-use crate::post_quantum::{deposit_key, key_in};
+use crate::post_quantum::deposit_key;
 use crate::step::Step;
 use crate::validators::address_of;
 use types::{
     Address, Builder, BuilderDepositRequest, BuilderExitRequest, BuilderPendingPayment,
     BuilderPendingWithdrawal, FAR_FUTURE, Fork, PqPubkey, PqSignature, Pubkey,
-    SignedExecutionPayloadBid, SignedExecutionPayloadEnvelope, Ssz,
+    SignedExecutionPayloadBid, SignedExecutionPayloadEnvelope, Ssz, key_in,
 };
 
 impl<'a> Step<'a> {

@@ -4,12 +4,13 @@ use crate::ids::number;
 use crate::text::Object;
 use crate::values::ToJson;
 use json::Json;
-use types::{BeaconState, FAR_FUTURE, Pubkey, Spec, Validator};
+use types::{BeaconState, FAR_FUTURE, PqPubkey, Pubkey, Spec, Validator, as_pubkey};
 
 /// How a request names a validator.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Who {
     Index(u64),
+    /// Of either kind.
     Key(Pubkey),
 }
 
@@ -18,11 +19,14 @@ impl Who {
         if !text.starts_with("0x") {
             return number(text).map(Who::Index);
         }
-        if text.len() != 98 {
+        if text.len() != 98 && text.len() != 82 {
             return None;
         }
-        let key = json::hex(text)?;
-        <Pubkey>::try_from(key.as_slice()).ok().map(Who::Key)
+        let bytes = json::hex(text)?;
+        if let Ok(key) = <PqPubkey>::try_from(bytes.as_slice()) {
+            return Some(Who::Key(as_pubkey(&key)));
+        }
+        <Pubkey>::try_from(bytes.as_slice()).ok().map(Who::Key)
     }
 }
 
@@ -257,7 +261,7 @@ pub(crate) fn has_index(sorted: &[u64], index: u64) -> bool {
 
 /// The places in the registry of the validators that a request names, in order and each
 /// once. Those that the state doesn't know are left out.
-pub(crate) fn places(state: &BeaconState, who: &[Who]) -> Vec<usize> {
+pub(crate) fn places(s: &Spec, state: &BeaconState, who: &[Who]) -> Vec<usize> {
     let count = state.validators.len();
     let mut places = Vec::new();
     let mut keys = Vec::new();
@@ -274,7 +278,7 @@ pub(crate) fn places(state: &BeaconState, who: &[Who]) -> Vec<usize> {
     if !keys.is_empty() {
         for page in state.validators.pages() {
             for validator in page.iter() {
-                if has_key(&keys, &validator.pubkey) {
+                if has_key(&keys, &validator.any_key(s)) {
                     places.push(place);
                 }
                 place = place.saturating_add(1);
@@ -331,7 +335,7 @@ pub(crate) fn put_validators(s: &Spec, state: &BeaconState, wanted: &Wanted, out
             is_first &= !put_validator(s, state, place, wanted, is_first, out);
         }
     } else {
-        for place in places(state, &wanted.who) {
+        for place in places(s, state, &wanted.who) {
             is_first &= !put_validator(s, state, place, wanted, is_first, out);
         }
     }
@@ -344,7 +348,7 @@ pub(crate) fn put_one(s: &Spec, state: &BeaconState, who: Who, out: &mut Vec<u8>
         who: Vec::new(),
         statuses: Vec::new(),
     };
-    match places(state, &[who]).first() {
+    match places(s, state, &[who]).first() {
         Some(place) => put_validator(s, state, *place, &all, true, out),
         None => false,
     }

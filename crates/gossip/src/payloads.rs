@@ -7,8 +7,8 @@ use payload_hash::block_hash;
 use transition::constants::{
     DOMAIN_PROPOSER_PREFERENCES, DOMAIN_PTC_ATTESTER, PAYLOAD_BUILDER_VERSION,
 };
+use transition::has_whole_transactions;
 use transition::math::divide;
-use transition::{as_pubkey, has_whole_transactions};
 use types::network::{PayloadAttestationMessage, SignedProposerPreferences};
 use types::{Fork, SignedExecutionPayloadBid, SignedExecutionPayloadEnvelope, Ssz};
 
@@ -321,11 +321,7 @@ impl<'a> Gate<'a> {
                 "a builder isn't for payloads",
             )?;
             or_reject(step.is_active_builder(builder), "a builder isn't active")?;
-            let key = if step.s.has(Fork::Izar) {
-                as_pubkey(&builder.pq_pubkey)
-            } else {
-                builder.pubkey
-            };
+            let key = builder.any_key(&step.s);
             for request in exits.iter() {
                 or_ignore(
                     request.pubkey != key || request.source_address != builder.execution_address,

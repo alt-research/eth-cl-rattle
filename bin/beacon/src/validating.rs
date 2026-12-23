@@ -740,6 +740,11 @@ impl Validating for Api<'_, '_> {
                 if !s.has(Fork::Gloas) {
                     return Err(format!("slot {slot} is before Gloas"));
                 }
+                if s.has(Fork::Izar) {
+                    return Err(format!(
+                        "from Izar on, builders aren't asked for slot {slot}"
+                    ));
+                }
                 let proposer = proposers.iter().find(|(known, _)| *known == slot);
                 match proposer {
                     Some((_, Some(pubkey))) if *pubkey == entry.proposer_pubkey => {}

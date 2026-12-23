@@ -113,7 +113,14 @@ fn whole<T: Ssz + ToJson>(s: &Spec, place: &StatePlace, value: &T, kind: Kind) -
     versioned(s, value, place.is_optimistic, place.is_finalized, kind)
 }
 
-fn put_balance(index: u64, _validator: &Validator, balance: u64, kind: Kind, out: &mut Vec<u8>) {
+fn put_balance(
+    _s: &Spec,
+    index: u64,
+    _validator: &Validator,
+    balance: u64,
+    kind: Kind,
+    out: &mut Vec<u8>,
+) {
     if kind == Kind::Ssz {
         out.extend_from_slice(&index.to_le_bytes());
         out.extend_from_slice(&balance.to_le_bytes());
@@ -125,16 +132,28 @@ fn put_balance(index: u64, _validator: &Validator, balance: u64, kind: Kind, out
     object.close(out);
 }
 
-fn put_identity(index: u64, validator: &Validator, _balance: u64, kind: Kind, out: &mut Vec<u8>) {
+fn put_identity(
+    s: &Spec,
+    index: u64,
+    validator: &Validator,
+    _balance: u64,
+    kind: Kind,
+    out: &mut Vec<u8>,
+) {
+    let key: &[u8] = if s.has(Fork::Izar) {
+        &validator.pq_pubkey
+    } else {
+        &validator.pubkey
+    };
     if kind == Kind::Ssz {
         out.extend_from_slice(&index.to_le_bytes());
-        out.extend_from_slice(&validator.pubkey);
+        out.extend_from_slice(key);
         out.extend_from_slice(&validator.activation_epoch.to_le_bytes());
         return;
     }
     let mut object = Object::open(out);
     object.number(out, "index", index);
-    object.hex(out, "pubkey", &validator.pubkey);
+    object.hex(out, "pubkey", key);
     object.number(out, "activation_epoch", validator.activation_epoch);
     object.close(out);
 }
@@ -146,18 +165,18 @@ fn of_validators<N: Node>(
     place: &StatePlace,
     who: &[Who],
     kind: Kind,
-    put: impl Fn(u64, &Validator, u64, Kind, &mut Vec<u8>),
+    put: impl Fn(&Spec, u64, &Validator, u64, Kind, &mut Vec<u8>),
 ) -> Answered {
-    look_at(node, place, |_, state| {
+    look_at(node, place, |s, state| {
         let wanted = if who.is_empty() {
             None
         } else {
-            Some(places(state, who))
+            Some(places(s, state, who))
         };
         let mut body = Vec::new();
         if kind == Kind::Ssz {
             // The items all have the same size, so their list is just one after the other.
-            put_each(state, wanted.as_deref(), kind, &put, &mut body);
+            put_each(s, state, wanted.as_deref(), kind, &put, &mut body);
             return Ok(Response {
                 kind: Some(kind),
                 ..Response::json(body)
@@ -165,17 +184,18 @@ fn of_validators<N: Node>(
         }
         Ok(of_place(place, |out| {
             out.push(b'[');
-            put_each(state, wanted.as_deref(), kind, &put, out);
+            put_each(s, state, wanted.as_deref(), kind, &put, out);
             out.push(b']');
         }))
     })
 }
 
 fn put_each(
+    s: &Spec,
     state: &BeaconState,
     wanted: Option<&[usize]>,
     kind: Kind,
-    put: &impl Fn(u64, &Validator, u64, Kind, &mut Vec<u8>),
+    put: &impl Fn(&Spec, u64, &Validator, u64, Kind, &mut Vec<u8>),
     out: &mut Vec<u8>,
 ) {
     let count = match wanted {
@@ -199,7 +219,7 @@ fn put_each(
         }
         is_first = false;
         let balance = state.balances.get(place).copied().unwrap_or(0);
-        put(place as u64, validator, balance, kind, out);
+        put(s, place as u64, validator, balance, kind, out);
     }
 }
 
@@ -333,7 +353,7 @@ fn builders<N: Node>(node: &N, place: &StatePlace, body: &Json) -> Answered {
                 } else {
                     "pending"
                 };
-                if names.has(index, &builder.pubkey) && wanted.takes(status) {
+                if names.has(index, &builder.any_key(s)) && wanted.takes(status) {
                     found.push((index, status, builder));
                 }
                 index = index.saturating_add(1);

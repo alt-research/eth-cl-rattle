@@ -103,7 +103,7 @@ pub fn attester_duties(step: &mut Step, epoch: u64, indices: &[u64]) -> Outcome<
         }
     }
     for duty in duties.iter_mut() {
-        duty.pubkey = step.validator(duty.validator_index)?.pubkey;
+        duty.pubkey = step.validator(duty.validator_index)?.any_key(&s);
     }
     Ok(duties)
 }
@@ -117,7 +117,7 @@ pub fn proposer_duties(step: &Step, epoch: u64) -> Outcome<Vec<ProposerDuty>> {
         let slot = start.saturating_add(i);
         let index = step.proposer_at(slot)?;
         duties.push(ProposerDuty {
-            pubkey: step.validator(index)?.pubkey,
+            pubkey: step.validator(index)?.any_key(&step.s),
             validator_index: index,
             slot,
         });
@@ -126,12 +126,16 @@ pub fn proposer_duties(step: &Step, epoch: u64) -> Outcome<Vec<ProposerDuty>> {
 }
 
 /// Which of the validators are in the sync committee of an epoch, in the order
-/// of `indices`. The epoch is in the state's period or the next one.
+/// of `indices`. The epoch is in the state's period or the next one. From Izar on, there are no
+/// such committees.
 pub fn sync_duties(step: &Step, epoch: u64, indices: &[u64]) -> Outcome<Vec<SyncDuty>> {
     ensure(
         step.s.has(Fork::Altair),
         "there are no sync committees before Altair",
     )?;
+    if step.s.has(Fork::Izar) || step.s.fork_at(epoch) >= Fork::Izar {
+        return Ok(Vec::new());
+    }
     let length = step.s.epochs_per_sync_committee_period;
     let period = transition::math::divide(epoch, length);
     let now = transition::math::divide(step.current_epoch(), length);
@@ -183,7 +187,7 @@ pub fn ptc_duties(step: &Step, epoch: u64, indices: &[u64]) -> Outcome<Vec<PtcDu
                     *mark = false;
                 }
                 duties.push(PtcDuty {
-                    pubkey: step.validator(*member)?.pubkey,
+                    pubkey: step.validator(*member)?.any_key(&step.s),
                     validator_index: *member,
                     slot,
                 });
@@ -202,7 +206,7 @@ pub fn upcoming_proposals(step: &Step, indices: &[u64]) -> Outcome<Vec<ProposerD
     for index in step.state.proposer_lookahead.iter() {
         if slot > step.state.slot && wanted.has(*index) {
             duties.push(ProposerDuty {
-                pubkey: step.validator(*index)?.pubkey,
+                pubkey: step.validator(*index)?.any_key(&step.s),
                 validator_index: *index,
                 slot,
             });

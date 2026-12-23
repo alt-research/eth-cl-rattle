@@ -5,14 +5,14 @@ use crate::constants::{
 };
 use crate::edit::Edit;
 use crate::math::{Outcome, add, ensure, rest};
-use crate::post_quantum::{deposit_key, deposit_vrf_root, key_in};
+use crate::post_quantum::{deposit_key, deposit_vrf_root};
 use crate::signing;
 use crate::step::Step;
 use crate::validators::{new_pq_validator, new_validator};
 use ssz::proof::is_valid_branch;
 use types::{
     Deposit, DepositMessage, FAR_FUTURE, Fork, PendingDeposit, Pubkey, Root, Signature, Ssz,
-    Validator,
+    Validator, key_in,
 };
 
 impl<'a> Step<'a> {

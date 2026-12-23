@@ -135,7 +135,7 @@ fn duties<T>(duties: &Duties<T>, has_root: bool, put: impl Fn(&T, &mut Vec<u8>))
 /// Starts a duty with who has it.
 fn open_duty(out: &mut Vec<u8>, pubkey: &Pubkey, index: u64) -> Object {
     let mut object = Object::open(out);
-    object.hex(out, "pubkey", pubkey);
+    object.key(out, pubkey);
     object.number(out, "validator_index", index);
     object
 }

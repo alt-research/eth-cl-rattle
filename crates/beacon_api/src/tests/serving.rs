@@ -66,8 +66,12 @@ impl Validating for Small {
         self.hears(format!("votes {epoch} {indices:?}"))?;
         let mut list = Vec::new();
         for index in indices {
+            let mut pubkey = [0xa; 48];
+            if self.spec.has(Fork::Izar) {
+                pubkey[..8].fill(0);
+            }
             list.push(VoteDuty {
-                pubkey: [0xa; 48],
+                pubkey,
                 validator_index: *index,
                 committee_index: 1,
                 committee_length: 2,

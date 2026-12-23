@@ -3,13 +3,13 @@
 
 use crate::edit::Edit;
 use crate::math::{Invalid, Outcome, add, multiply};
-use crate::post_quantum::{as_pubkey, key_in, legacy_key, legacy_vrf_root};
+use crate::post_quantum::{legacy_key, legacy_vrf_root};
 use crate::step::Step;
 use crate::validators::{address_of, has_execution_credentials, max_effective_balance};
 use table::{Set, Table};
 use types::{
     BeaconState, BuilderPendingPayment, FAR_FUTURE, Fork, PendingDeposit, PqPubkey, Ptc, Pubkey,
-    Seq, Ssz, ValidatorPqRegistration,
+    Seq, Ssz, ValidatorPqRegistration, as_pubkey, key_in,
 };
 
 impl<'a> Step<'a> {

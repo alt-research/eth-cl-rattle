@@ -8,7 +8,6 @@ use crate::constants::{
 };
 use crate::edit::Edit;
 use crate::math::{Outcome, add, remainder};
-use crate::post_quantum::key_in;
 use crate::step::Step;
 use crate::validators::{
     address_of, has_eth1_credentials, has_execution_credentials, is_active, is_compounding,
@@ -17,7 +16,7 @@ use crate::validators::{
 use types::{
     Address, ConsolidationRequest, DepositRequest, FAR_FUTURE, Fork, PendingDeposit,
     PendingPartialWithdrawal, Pubkey, SetSweepThresholdRequest, VoluntaryExitRequest,
-    WithdrawalRequest,
+    WithdrawalRequest, key_in,
 };
 
 impl<'a> Step<'a> {

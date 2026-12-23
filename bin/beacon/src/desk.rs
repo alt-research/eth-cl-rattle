@@ -857,6 +857,10 @@ impl Desk {
         if wishes.ticket.is_some() || wishes.builders.is_empty() || !ready.s.has(Fork::Gloas) {
             return None;
         }
+        // From Izar on, they can't tell the validator by its signature any more.
+        if ready.s.has(Fork::Izar) {
+            return None;
+        }
         let errand = ready.errand.as_ref()?;
         let now = milliseconds();
         // A block that is asked for so late has no time for builders.

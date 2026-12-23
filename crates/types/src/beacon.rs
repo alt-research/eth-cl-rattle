@@ -660,3 +660,43 @@ pub enum Reveal {
     /// The secret that it chose for the slot long ago, with the proof of that. From Izar on.
     Secret(VrfProof),
 }
+
+/// A key of the new kind where one of the old kind fits: after eight zeros, with which no old
+/// one starts. Deposits have it like this.
+pub fn as_pubkey(key: &PqPubkey) -> Pubkey {
+    let mut pubkey = [0; 48];
+    pubkey[8..].copy_from_slice(key);
+    pubkey
+}
+
+/// The other way around, if it is a new one.
+pub fn key_in(pubkey: &Pubkey) -> Option<PqPubkey> {
+    if pubkey[..8] != [0; 8] {
+        return None;
+    }
+    let mut key = [0; 40];
+    key.copy_from_slice(&pubkey[8..]);
+    Some(key)
+}
+
+impl Validator {
+    /// Its key of either kind.
+    pub fn any_key(&self, s: &crate::Spec) -> Pubkey {
+        if s.has(crate::Fork::Izar) {
+            as_pubkey(&self.pq_pubkey)
+        } else {
+            self.pubkey
+        }
+    }
+}
+
+impl Builder {
+    /// Its key of either kind.
+    pub fn any_key(&self, s: &crate::Spec) -> Pubkey {
+        if s.has(crate::Fork::Izar) {
+            as_pubkey(&self.pq_pubkey)
+        } else {
+            self.pubkey
+        }
+    }
+}

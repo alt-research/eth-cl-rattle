@@ -3,7 +3,7 @@
 
 use crate::constants::DOMAIN_RANDAO;
 use hashes::{Hasher, keccak256, shake256};
-use types::{PendingDeposit, PqPubkey, PqSignature, Pubkey, Root, VrfProof};
+use types::{PendingDeposit, PqPubkey, PqSignature, Pubkey, Root, VrfProof, key_in};
 
 /// What tells apart the numbers that stand in for the keys of those who registered none.
 const LEGACY_KEY: u8 = 0;
@@ -54,23 +54,6 @@ pub fn legacy_vrf_root(pubkey: &Pubkey) -> [u8; 40] {
     let mut message = [LEGACY_VRF_ROOT; 49];
     message[..48].copy_from_slice(pubkey);
     pad(&keccak256(&message))
-}
-
-/// The new kind of key in a request's place for a BLS key, if it has one.
-pub(crate) fn key_in(pubkey: &Pubkey) -> Option<PqPubkey> {
-    if pubkey[..8] != [0; 8] {
-        return None;
-    }
-    let mut key = [0; 40];
-    key.copy_from_slice(&pubkey[8..]);
-    Some(key)
-}
-
-/// The other way around.
-pub fn as_pubkey(key: &PqPubkey) -> Pubkey {
-    let mut pubkey = [0; 48];
-    pubkey[8..].copy_from_slice(key);
-    pubkey
 }
 
 /// Whom a deposit is for. One with a BLS key is bound to its withdrawal credentials.
