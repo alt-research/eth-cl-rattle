@@ -188,6 +188,20 @@ For builders, in [builder](../crates/builder/src), [builders.rs](../bin/beacon/s
 | At most a few submissions of preferences at once, and short answers of builders | ethlambda, Teku |
 | A remote signer's `BUILDER_REQUEST_AUTH` without `fork_info` | Lighthouse, ethlambda |
 
+For the threads' waiting, in [queue.rs](../bin/beacon/src/queue.rs),
+[pipe.rs](../bin/beacon/src/pipe.rs) and the network's [mod.rs](../bin/beacon/src/network/mod.rs).
+On December 23, 2026, how Lighthouse, Nimbus and Teku wait was read: Lighthouse's beacon
+processor and tokio, Nimbus's chronos and taskpools, and Teku's executors and Netty. The code
+here is written anew.
+
+| Idea | Where it is known from |
+|---|---|
+| A thread with nothing to do sleeps until another hands it something, and doesn't look from time to time | All three |
+| A count of rings, read before the last look, so that a ring between the look and the sleep ends the sleep at once | Nimbus's taskpools (`EventCount`) |
+| One thread that waits for several queues at once, and wakes for whichever has something | Lighthouse (the beacon processor takes one stream of its channels), and the event loops of all three |
+| Sleeping until the first timer is due, and no longer | Nimbus (chronos gives `epoll` the time until its first timer), Teku (one thread for all delays) |
+| Sockets read and written beside the thread that uses what comes over them | All three, through `epoll`. Here threads block in the sockets, as Rust's library can't wait for several at once |
+
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),
 [requests between nodes](../crates/reqresp/README.md) and

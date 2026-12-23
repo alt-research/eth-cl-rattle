@@ -8,7 +8,7 @@
 use crate::api::{Api, Told};
 use crate::archive::Archive;
 use crate::backfill::Backfiller;
-use crate::clock::{milliseconds, pause, seconds};
+use crate::clock::{milliseconds, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
 use crate::executor::Executing;
 use crate::fetcher::{Fetching, Find, Wish};
@@ -625,7 +625,15 @@ impl<'a> Chain<'a> {
             if is_alone {
                 return Err("the network has stopped".to_string());
             }
-            pause(REST);
+            // News from the network, the answers of other threads and the clients of the API
+            // ring this bell. Some of what clients sent may wait from before.
+            if !self
+                .front
+                .as_ref()
+                .is_some_and(|front| front.server.has_more())
+            {
+                self.events.bell().listen(REST);
+            }
             return Ok(());
         }
         let end = milliseconds().saturating_add(TURN);

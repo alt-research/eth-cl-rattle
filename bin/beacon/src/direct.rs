@@ -8,10 +8,10 @@
 // address are untrusted. Each errand has a deadline and a limit on its answer, and goes only
 // to addresses of the internet, unless --allow-private-builder-urls.
 
-use crate::clock::{milliseconds, pause};
+use crate::clock::milliseconds;
 use crate::connection::{Connection, Reach};
 use crate::node::log;
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
 use beacon_api::Refusal;
 use builder::{Answer, BuilderUrl, read_taken};
 use http::{Address, Tls};
@@ -25,8 +25,9 @@ pub const FAST_COURIERS: usize = 16;
 /// two epochs' proposers at once, for each of their builders.
 pub const SLOW_COURIERS: usize = 16;
 
-/// How long a courier rests when it has nothing to do.
-const REST_MS: u64 = 5;
+/// How long a courier sleeps at most when it has nothing to do. An errand, or the chain's end
+/// going away, wakes it sooner.
+const REST_MS: u64 = 1000;
 
 /// How long a builder may take for preferences, or to take a block.
 pub const SUBMIT_MS: u64 = 2000;
@@ -91,7 +92,7 @@ impl Courier {
                         answer,
                     });
                 }
-                None => pause(REST_MS),
+                None => self.errands.wait(REST_MS),
             }
         }
     }
@@ -172,6 +173,11 @@ pub struct Direct {
 }
 
 impl Direct {
+    /// The answers ring the bell of the chain's thread from now on, which then wakes for them.
+    pub fn ring(&self, bell: &Bell) {
+        self.replies.ring(bell);
+    }
+
     /// With couriers for both kinds of errands, which go only to addresses that may be
     /// reached.
     pub fn new(reach: Reach, roots: Option<&str>) -> (Direct, Vec<Courier>) {

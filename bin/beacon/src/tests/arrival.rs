@@ -10,7 +10,7 @@ use crate::clock::{milliseconds, pause};
 use crate::desk::Desk;
 use crate::network::{Event, Order};
 use crate::node::{Origin, Settings, open};
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
 use crate::saver::{After, Job, Saver};
 use crate::server::Server;
 use crate::splitter::{Split, Splitter, Splitting};
@@ -363,7 +363,7 @@ fn run_with(
         .unwrap()
         .port();
     let front = Front {
-        server: Server::new("127.0.0.1", Some(port), None, None).unwrap(),
+        server: Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap(),
         config: Json::Null,
         identity: Identity {
             peer_id: String::new(),

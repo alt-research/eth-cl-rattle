@@ -1,19 +1,21 @@
 // The UDP socket of QUIC beside the TCP one: the datagrams of all connections over QUIC
 // go through it, and the endpoint says which connection each is for. A thread of its own
 // takes them from the socket as they come, since the network's thread may be busy for
-// longer than they take to come. The socket asks Linux to keep 7 MiB of them, since its
-// default holds only about 90.
+// longer than they take to come, and wakes the network's thread. The socket asks Linux to
+// keep 7 MiB of them, since its default holds only about 90. Discovery's socket has such a
+// thread too.
 
 use crate::clock::pause;
 use crate::network::Random;
 use crate::network::listen::{self, Families};
 use crate::node::log;
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
 use p2p_address::SecretKey;
 use quic::{CID_LENGTH, Config, ConnectionId, Endpoint};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
+use std::time::Duration;
 use tls::{Entropy, Identity};
 
 /// How long nothing may come, and how often to send something when nothing else goes, in
@@ -36,8 +38,17 @@ pub const CONFIG: Config = Config {
 /// they would be in the socket.
 const MOST_WAITING: usize = 8192;
 
-/// The most datagrams that the reader takes from the socket before it hands them on.
-const BATCH: usize = 256;
+/// How long the reading thread blocks at most before it looks whether the network's thread
+/// is still there, in milliseconds.
+const LOOK: u64 = 250;
+
+/// How long a datagram may wait to be sent while the socket's buffer is full, in
+/// milliseconds. Then it is lost, as it was at once while the socket didn't block.
+const SEND_WAIT: u64 = 10;
+
+/// How long the reading thread waits after an error that isn't about one datagram, in
+/// milliseconds.
+const AFTER_ERROR: u64 = 10;
 
 pub struct Quic {
     socket: Arc<UdpSocket>,
@@ -67,6 +78,13 @@ pub fn new_cid(random: &mut Random) -> Result<ConnectionId, String> {
         .ok_or_else(|| "a connection id can't be made".to_string())
 }
 
+/// Has a socket block while it reads and sends, but not for long.
+pub fn blocking(socket: &UdpSocket) -> io::Result<()> {
+    socket.set_nonblocking(false)?;
+    socket.set_read_timeout(Some(Duration::from_millis(LOOK)))?;
+    socket.set_write_timeout(Some(Duration::from_millis(SEND_WAIT)))
+}
+
 pub fn entropy(random: &mut Random) -> Result<Entropy, String> {
     Ok(Entropy {
         random: random.take()?,
@@ -76,24 +94,28 @@ pub fn entropy(random: &mut Random) -> Result<Entropy, String> {
 }
 
 impl Quic {
+    /// The datagrams that come ring `bell`.
     pub fn open(
         ip: IpAddr,
         port: u16,
         key: &SecretKey,
         random: &mut Random,
+        bell: &Bell,
     ) -> Result<Quic, String> {
         let fail = |error: std::io::Error| format!("UDP port {port} for QUIC: {error}");
         let (socket, families) = listen::udp(ip, port).map_err(fail)?;
-        socket.set_nonblocking(true).map_err(fail)?;
+        blocking(&socket).map_err(fail)?;
         if let Some(warning) = listen::enlarge(&socket, "QUIC") {
             log(&warning);
         }
         let identity = p2p_quic::identity(key, &random.take()?, &random.take()?, &random.take()?)
             .ok_or_else(|| "the certificate for QUIC can't be made".to_string())?;
+        let arrived = Queue::new();
+        arrived.ring(bell);
         Ok(Quic {
             socket: Arc::new(socket),
             families,
-            arrived: Queue::new(),
+            arrived,
             endpoint: Endpoint::new(random.take()?, random.take()?),
             identity,
         })
@@ -102,10 +124,7 @@ impl Quic {
     /// What takes the datagrams from the socket, on a thread of its own. It stops when this
     /// is gone.
     pub fn reader(&self) -> Reader {
-        Reader {
-            socket: Arc::clone(&self.socket),
-            arrived: self.arrived.other_end(),
-        }
+        Reader::new(&self.socket, &self.arrived, MOST_WAITING)
     }
 
     /// The datagrams that have come, the oldest first, and from where.
@@ -113,7 +132,7 @@ impl Quic {
         self.arrived.take()
     }
 
-    /// Sends a datagram. One that can't go now is lost, as any datagram can be.
+    /// Sends a datagram. One that can't go soon is lost, as any datagram can be.
     pub fn send(&self, datagram: &[u8], to: SocketAddr) {
         let _ = self
             .socket
@@ -129,32 +148,49 @@ impl Quic {
     }
 }
 
+/// Takes the datagrams from a socket as they come.
 pub struct Reader {
     socket: Arc<UdpSocket>,
     arrived: Queue<(Vec<u8>, SocketAddr)>,
+    /// How many datagrams may wait. More are lost, as they would be in the socket.
+    most: usize,
 }
 
 impl Reader {
+    /// Puts the datagrams in `arrived`, for the other end, until that end is gone. The socket
+    /// has to be `blocking`.
+    pub fn new(
+        socket: &Arc<UdpSocket>,
+        arrived: &Queue<(Vec<u8>, SocketAddr)>,
+        most: usize,
+    ) -> Reader {
+        Reader {
+            socket: Arc::clone(socket),
+            arrived: arrived.other_end(),
+            most,
+        }
+    }
+
     pub fn run(self) {
         let mut buffer = vec![0; 1 << 16];
         while !self.arrived.is_alone() {
-            let mut batch = Vec::new();
-            for _ in 0..BATCH {
-                match self.socket.recv_from(&mut buffer) {
-                    Ok((size, from)) => {
-                        let from = listen::canonical(from);
-                        batch.push((buffer.get(..size).unwrap_or(&[]).to_vec(), from));
-                    }
-                    // A datagram that couldn't get there may come back as an error: there is
-                    // more.
-                    Err(error) if error.kind() == ErrorKind::ConnectionRefused => {}
-                    Err(_) => break,
+            match self.socket.recv_from(&mut buffer) {
+                Ok((size, from)) => {
+                    let datagram = buffer.get(..size).unwrap_or(&[]).to_vec();
+                    self.arrived
+                        .offer((datagram, listen::canonical(from)), self.most);
                 }
-            }
-            if batch.is_empty() {
-                pause(1);
-            } else {
-                self.arrived.put_below(batch, MOST_WAITING);
+                // Nothing came in time, or a datagram that couldn't get there came back as an
+                // error.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::WouldBlock
+                            | ErrorKind::TimedOut
+                            | ErrorKind::Interrupted
+                            | ErrorKind::ConnectionRefused
+                    ) => {}
+                Err(_) => pause(AFTER_ERROR),
             }
         }
     }

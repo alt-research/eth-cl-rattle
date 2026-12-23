@@ -27,6 +27,17 @@ impl Clock {
             .unwrap_or(0)
     }
 
+    /// When the next epoch starts, in milliseconds since 1970.
+    pub fn next_epoch(&self, now: u64) -> u64 {
+        let slots = self
+            .epoch(now)
+            .saturating_add(1)
+            .saturating_mul(self.spec.slots_per_epoch);
+        self.genesis_time
+            .saturating_mul(1000)
+            .saturating_add(slots.saturating_mul(self.spec.slot_duration_ms))
+    }
+
     /// The rules of now.
     pub fn rules(&self, now: u64) -> Spec {
         self.spec.at(self.spec.fork_at(self.epoch(now)))

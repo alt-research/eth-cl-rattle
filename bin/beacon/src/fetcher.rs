@@ -2,7 +2,7 @@
 // transactions were sent. So a payload needn't wait until all columns have come from other nodes
 // and are proved. The answers have megabytes, so this is on a thread of its own.
 
-use crate::clock::{milliseconds, pause};
+use crate::clock::milliseconds;
 use crate::execution::{Engine, Trouble};
 use crate::proving::cells_of;
 use crate::queue::Queue;
@@ -14,8 +14,9 @@ use std::sync::Arc;
 use types::network::DataColumnSidecar;
 use types::{Fork, Pubkey, SignedBeaconBlock, Spec};
 
-/// How long the thread rests if there is nothing to do, in milliseconds.
-const REST: u64 = 5;
+/// How long the thread sleeps at most while it has nothing to do, in milliseconds. A job, or
+/// the chain's end going away, wakes it sooner.
+const REST: u64 = 1000;
 
 /// After how long a client that lacked the method is asked again whether it has it, in
 /// milliseconds. It may have been replaced by a newer one.
@@ -85,7 +86,7 @@ impl Fetcher {
             for wish in self.wishes.take() {
                 self.look_for(wish);
             }
-            pause(REST);
+            self.wishes.wait(REST);
         }
     }
 

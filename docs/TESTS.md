@@ -1941,6 +1941,78 @@ tools/side_by_side.py FOLDER start
 tools/side_by_side.py FOLDER measure 3600 OUT.json
 ```
 
+### Threads that sleep until there is work
+
+In 92aec5d and before, most threads of `beacon node` looked for work every few milliseconds: those that
+take jobs from a queue slept 1 or 5 ms when it was empty, the network's thread 2 ms, and the
+sockets were tried on each pass. From 70ec3c9 on, a thread sleeps until something is put in its
+queue or comes over its socket, or until its next timer is due. On December 23, 2026 (UTC), both
+versions followed the public `hegota-devnet-0` from one machine with 8 vCPUs, without
+validators, with eth-rattle as their execution client, one at a time. Each run started from a
+copy of one folder, made once the node had all blocks back to slot 0, ran for 5 minutes, and was
+then measured for 25. Calls were counted for 120 s in the middle of each.
+
+| Run, at the head over about 124 slots | CPU, % of a core | Threads | Calls a second | `clock_nanosleep` | `recvfrom` | `accept4` | `futex` |
+|---|---|---|---|---|---|---|---|
+| 92aec5d | 34.7 | 50 | 13,559 | 9,954 | 2,485 | 889 | 12 |
+| 70ec3c9 | 8.5 | 64 | 824 | 0 | 125 | 12 | 438 |
+| 92aec5d, with stamps | 33.4 | 51 | 13,554 | 9,909 | 2,491 | 878 | 12 |
+| 70ec3c9, with stamps | 9.9 | 65 | 912 | 0 | 139 | 12 | 461 |
+
+- **Beside the others:** 8.5 % is less than Lighthouse's 13 to 14 % and more than Nimbus's 5 %
+  [above](#beside-five-clients-on-a-public-devnet), but those were measured on another machine,
+  in other hours, so this compares only roughly.
+- **Where it went:** 33 threads of 92aec5d slept 195 times a second each, 0.46 % of a core each
+  and 15 % in all. The reader of the QUIC socket, the saver and the executor slept about 885
+  times a second each, 2.2 to 3 % each. In 70ec3c9, 61 of the 64 threads took less than 0.05 %.
+- **What is left:** the chain's thread, 5.3 % of a core, still wakes every 5 ms when nothing
+  comes, as some of what it does is due at times that only its loop knows: about 200 of the 438
+  `futex` calls a second. The network's thread took 2.1 % of a core and made 104 of them.
+- **More threads:** each TCP connection now has a thread that reads and one that writes, and
+  each listener one that accepts. They sleep in the kernel, with a timeout of 250 ms to see
+  whether the connection is still used. With the 76 connections at most that the default of
+  `--discovery.target-peers` allows, that is about 150 threads, where QUIC needs none of them.
+
+**Sooner:** in the runs with stamps, the build stamps each item as it is put in a queue and
+counts how long it waited until it was taken, in steps of a quarter of a power of two, so to
+about 10 %. Those builds are only for measuring. Over the 25 minutes, in microseconds, as the
+median, the time that nine of ten waited at most, and the mean:
+
+| Queue | 92aec5d | 70ec3c9 |
+|---|---|---|
+| Datagrams of QUIC, to the network's thread, 100 a second | 959, 1,919; 1,049 | 87, 207; 121 |
+| Orders of the chain's thread, to the network's | 959, 1,919; 1,028 | 87, 175; 102 |
+| News from the network, to the chain's thread | 3,839, 22,527; 8,540 | 1,407, 22,527; 7,706 |
+| Jobs of the saver | 575, 959; 576 | 119, 207; 125 |
+| What the saver saved, to the chain's thread | 3,839, 13,311; 5,766 | 119, 9,215; 2,680 |
+| Jobs of the executor, which hands payloads to the execution client | 575, 1,151; 549 | 119, 207; 124 |
+| What the executor did, to the chain's thread | 4,607, 13,311; 6,130 | 175, 15,359; 4,722 |
+| Wishes for blobs, to the fetcher | 2,303, 4,607; 2,470 | 143, 175; 133 |
+| Blobs that the fetcher found, to the chain's thread | 4,607, 13,311; 8,117 | 6,655, 11,263; 10,776 |
+| Datagrams of discovery, to the network's thread, 4 a second | read on each pass | 119, 207; 148 |
+
+- An item that waits for a thread that sleeps is taken within about 0.1 ms, where it waited up
+  to the length of the pause before. What waits longer waits for the chain's thread while it
+  works: nine of ten news waited 22.5 ms or less in both versions.
+- **Worse:** blobs that the fetcher found waited longer for the chain's thread, 6.7 ms against
+  4.6 by the median, over about 110 of them in each run. The fetcher now takes the wish at once,
+  so its answer likely comes while the chain's thread still works on the same block. The time
+  from a wish to its answer being used wasn't measured as a whole.
+- **Blocks and payloads**, in seconds after the start of the slot, by the median and the time
+  that nine of ten had: blocks 0.187 / 0.69 and 0.190 / 0.64 for 92aec5d, 0.182 / 0.65 and
+  0.171 / 0.63 for 70ec3c9; payloads there (`execution_payload_available`) 0.638 / 1.15 and
+  0.514 / 0.84 against 0.634 / 0.99 and 0.503 / 0.93. 70ec3c9 was 4 to 19 ms ahead by each
+  median, but the two runs of 92aec5d, in different slots, were up to 0.12 s apart, so that
+  is not measured to be more than chance.
+- **Builds:** both were built by Cargo with both patches for this devnet's
+  [older rules](NETWORKS.md#public-networks), so they have no proofs. Built by Rattle,
+  70ec3c9 has them.
+
+```sh
+tools/node_load.py measure PID 1500 OUT.json http://127.0.0.1:PORT
+tools/node_load.py compare BEFORE.json AFTER.json
+```
+
 ## Izar
 
 Izar is the draft of the fork after Heze. v1.7.2 is the first release of the specs with tests

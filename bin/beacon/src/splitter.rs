@@ -6,11 +6,10 @@
 // computes the cells as soon as a block is built, while it still has to be signed, and those of
 // all blobs at the same time.
 
-use crate::clock::pause;
 use crate::network::Order;
 use crate::node::log;
 use crate::proving::cells_of;
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
 use engine::BlobsBundle;
 use follow::Place;
 use gossip::Topic;
@@ -20,8 +19,9 @@ use std::sync::Arc;
 use transition::math::remainder;
 use types::{Fork, Root, SignedBeaconBlock, Spec, encode};
 
-/// How long the thread rests if there is nothing to do, in milliseconds.
-const REST: u64 = 2;
+/// How long the thread sleeps at most while it has nothing to do, in milliseconds. A job, or
+/// the chain's end going away, wakes it sooner.
+const REST: u64 = 1000;
 
 /// Of how many blocks that nobody has signed yet the cells are kept.
 const MOST_EARLY: usize = 2;
@@ -67,6 +67,11 @@ impl Splitting {
             jobs: self.jobs.other_end(),
             done: self.done.other_end(),
         }
+    }
+
+    /// The columns ring the bell of the chain's thread from now on, which then wakes for them.
+    pub fn ring(&self, bell: &Bell) {
+        self.done.ring(bell);
     }
 
     /// Has the cells of a block's blobs computed before it is signed.
@@ -116,7 +121,7 @@ impl Splitter {
     pub fn run(mut self) {
         while !self.jobs.is_alone() {
             self.work();
-            pause(REST);
+            self.jobs.wait(REST);
         }
     }
 

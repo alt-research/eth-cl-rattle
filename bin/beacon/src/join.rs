@@ -380,6 +380,10 @@ fn join_with(
         },
     )?;
 
+    let (events, orders, dialed) = (Queue::new(), Queue::new(), Queue::new());
+    // The chain's thread sleeps until news comes from the network, an answer from another
+    // thread or a client of the API, which all ring one bell.
+    let bell = events.bell();
     let front = match place.shows {
         Some(shows) => Some(Front {
             server: {
@@ -387,7 +391,7 @@ fn join_with(
                     Some((cert, key)) => Some(server_config(cert, key)?),
                     None => None,
                 };
-                Server::new(&shows.ip, shows.api, shows.metrics, tls)?
+                Server::new(&shows.ip, shows.api, shows.metrics, tls, &bell)?
             },
             config: shows.config,
             numbers: Vec::new(),
@@ -403,7 +407,6 @@ fn join_with(
         None => None,
     };
 
-    let (events, orders, dialed) = (Queue::new(), Queue::new(), Queue::new());
     let mut dialers = Vec::new();
     let mut to_dialers = Vec::new();
     for _ in 0..DIALERS {
@@ -463,6 +466,7 @@ fn join_with(
     };
     let (saver, saving) = Saver::new(node.database.files());
     let threads = node.settings.threads;
+    // The splitter's end is on the network's side, so that the network stops once the chain has.
     let (splitter, splitting) = Splitter::new(Arc::clone(&setup), threads, orders.other_end());
     let (archive, worker) = match place.archive {
         Some(layers) => {
@@ -485,6 +489,24 @@ fn join_with(
         Reach::Public
     };
     let (direct, direct_couriers) = Direct::new(reach, place.builder_roots.as_deref());
+    if let Some(builders) = &builders {
+        builders.ring(&bell);
+    }
+    if let Some(fetching) = &fetching {
+        fetching.finds.ring(&bell);
+    }
+    if let Some(executing) = &executing {
+        executing.done.ring(&bell);
+    }
+    saving.ring(&bell);
+    splitting.ring(&bell);
+    if let Some(archive) = &archive {
+        archive.ring(&bell);
+    }
+    if let Some(link) = &slashing {
+        link.back.ring(&bell);
+    }
+    direct.ring(&bell);
     let mut chain = Chain::new(node, front, setup, columns, earliest, events, orders);
     chain.set_builders(builders, Some(direct));
     chain.set_fetching(fetching);
