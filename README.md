@@ -188,7 +188,7 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads, blobs and columns by range and by root |
 | 🟡 | Sync | `beacon node` gets blocks, payloads, blobs and columns from other nodes, also those from before its first state, as far back as the specs want them kept. `beacon follow` gets blocks and payloads from one node's Beacon API, also those from before its first state, but no blobs or columns. |
 | ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits, Gloas's payloads and more are checked, used and passed on |
-| 🟡 | Slasher | `beacon node --slasher` finds two blocks for one slot, two votes for one target and votes that surround others, over 4096 epochs, and makes the slashings. In a [private network](docs/TESTS.md#slasher), Lighthouse, Teku and our node put them into blocks, also after the slasher's node was killed six times. |
+| 🟡 | Slasher | `beacon node --slasher` finds two blocks for one slot, two votes for one target and votes that surround others, over 4096 epochs, and makes the slashings. In [private networks](docs/TESTS.md#slasher) from Fulu to Heze, Lighthouse, Teku and our node put them into blocks, also after the slasher's node was killed six times. |
 | ✅ | Engine API | Payloads up to Heze, and the head, safe and final blocks go to an execution client, which can also be away for a while. From Gloas on, [`beacon blocks`](docs/NETWORKS.md#with-an-execution-client) reads signed envelopes with `--payload-dir`. |
 | 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, light clients, the fork choice, and what validators need up to Heze. The validator clients of Lighthouse and Teku work with it, too, and so does Charon, the middleware of distributed validators. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. With `--archive`, `beacon node` keeps [diffs of old states](crates/store/README.md#the-files) and answers with any state since its first one. |
@@ -213,8 +213,8 @@ before:
   proved on several threads. That hasn't been measured again.
 - [ ] **Networking.** Left to do: runs of days on public networks, PCP and pinholes for IPv6 in
   home routers, and discv5's votes on the node's address counted for each family apart.
-- [ ] **Slasher.** Left to do: a private network at Gloas, and a run with as many validators
-  as mainnet's, whose cells would take 32 GiB.
+- [ ] **Slasher.** Left to do: a run with as many validators as mainnet's, whose cells would
+  take 32 GiB.
 - [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
   execution client. Left to do: longer runs with one, and validators.
 

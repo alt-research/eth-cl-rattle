@@ -9,7 +9,8 @@ one that an older one surrounds, and two blocks for one slot. SIGNER is the prog
 tests/conflicts and CONFIG the network's config.yaml. SLASHER and OTHER are Beacon APIs: the
 node with --slasher gets the second of each pair, and the other node the first. It refuses
 the public networks, and so does SIGNER. It prints the validators that it made slashable.
-With `votes` or `blocks`, it makes only those.
+With `votes` or `blocks`, it makes only those. It can run again, as in a later fork, and
+then takes other validators.
 
     tools/check_slasher.py slashed INDICES URL...
 
@@ -43,6 +44,11 @@ PUBLIC_ROOTS = {
     "0xa27edd68cde5c396f499157945d062a010308ce5ed5719a6b1e12ad2a51b97e6",
 }
 PUBLIC_CHAINS = {1, 11155111, 17000, 560048, 100, 10200, 42}
+
+FORKS = ("altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze")
+
+# The forks in which a new block comes with its blobs and their proofs.
+WITH_CONTENTS = ("deneb", "electra", "fulu")
 
 
 def request(url, path, body=None, headers=None, raw=False):
@@ -82,6 +88,7 @@ class Network:
             self.seconds = int(spec["SLOT_DURATION_MS"]) / 1000
         else:
             self.seconds = int(spec["SECONDS_PER_SLOT"])
+        self.forks = [(int(spec.get(fork.upper() + "_FORK_EPOCH", 2 ** 64 - 1)), fork) for fork in FORKS]
 
     def slot(self):
         return int((time.time() - self.time) // self.seconds)
@@ -101,8 +108,9 @@ class Network:
         return done.stdout.strip()
 
     def version(self, slot):
-        _, headers, _ = request(self.other, "/eth/v1/validator/attestation_data?slot=%d&committee_index=0" % slot)
-        return headers.get("Eth-Consensus-Version", "fulu")
+        """The name of the fork that a slot is in."""
+        begun = [fork for epoch, fork in self.forks if epoch <= slot // self.slots]
+        return begun[-1] if begun else "phase0"
 
 
 def keys(folder):
@@ -189,17 +197,27 @@ def two_blocks(network, proposer, slot):
     network.wait(slot, 0.1)
     # Both are made before either is sent, since a node makes no block for a slot that it has.
     made = []
+    fork = network.version(slot)
     for number in (1, 2):
         graffiti = "0x" + ("slashable block %d" % number).encode().hex().ljust(64, "0")
-        path = "/eth/v3/validator/blocks/%d?randao_reveal=%s&graffiti=%s" % (slot, randao, graffiti)
-        ssz, headers, status = request(network.other, path, headers={"Accept": "application/octet-stream"}, raw=True)
+        path = "/validator/blocks/%d?randao_reveal=%s&graffiti=%s" % (slot, randao, graffiti)
+        fields, body = {"Accept": "application/octet-stream"}, None
+        if fork in WITH_CONTENTS:
+            path = "/eth/v3" + path
+        else:
+            # From Gloas on, the payload isn't in the block. It is never sent here, so the
+            # slot stays without one.
+            path = "/eth/v4" + path + "&include_payload=false"
+            fields["Eth-Consensus-Version"] = fork
+            body = {"min_bid": "0", "builder_boost_factor": "0", "builders": []}
+        ssz, headers, status = request(network.other, path, body, fields, raw=True)
         if status != 200:
             sys.exit("no block for slot %d: %s %s" % (slot, status, ssz))
         if headers.get("Eth-Execution-Payload-Blinded", "false") == "true":
             sys.exit("the block is blinded")
         made.append((ssz, headers.get("Eth-Consensus-Version")))
     for number, url, (ssz, version) in zip((1, 2), (network.other, network.slasher), made):
-        has_contents = version in ("deneb", "electra", "fulu")
+        has_contents = version in WITH_CONTENTS
         block, proofs, blobs = parts(ssz) if has_contents else (ssz, b"", b"")
         with tempfile.NamedTemporaryFile(suffix=".ssz") as file:
             file.write(block)
@@ -221,10 +239,12 @@ def make(signer, config, folder, slasher, other, what="all"):
     network = Network(signer, config, slasher, other)
     by_key = keys(folder)
     found = ask(other, "/eth/v1/beacon/states/head/validators", {"ids": list(by_key)})
-    index_of = {item["validator"]["pubkey"].lower(): int(item["index"]) for item in found}
+    # Those that an earlier run made slashable can't be slashed again.
+    index_of = {item["validator"]["pubkey"].lower(): int(item["index"]) for item in found
+                if item["status"] == "active_ongoing"}
     ours = sorted((index_of[pubkey], key) for pubkey, key in by_key.items() if pubkey in index_of)
     if len(ours) < 4:
-        sys.exit("FOLDER has %d validators of the network, and 4 are needed" % len(ours))
+        sys.exit("FOLDER has %d active validators of the network, and 4 are needed" % len(ours))
     key_of = dict(ours)
     double, surrounding, surrounded = ours[0][0], ours[1][0], ours[2][0]
     others = [index for index, _ in ours[3:]]
@@ -272,7 +292,9 @@ def blocks_of(network, key_of, others):
     """Two blocks of the next of others that proposes."""
     epoch = network.slot() // network.slots
     proposer = None
-    for later in range(epoch, epoch + 4):
+    for later in range(epoch, epoch + 8):
+        # The proposers are known up to the end of the next epoch.
+        network.wait((later - 1) * network.slots, 0.5)
         for duty in ask(network.other, "/eth/v1/validator/duties/proposer/%d" % later):
             if int(duty["validator_index"]) in others and int(duty["slot"]) > network.slot() + 1:
                 proposer = int(duty["validator_index"]), int(duty["slot"])
@@ -280,7 +302,7 @@ def blocks_of(network, key_of, others):
         if proposer:
             break
     if proposer is None:
-        sys.exit("none of FOLDER's validators proposes in the next epochs")
+        sys.exit("none of FOLDER's validators proposes in eight epochs")
     two_blocks(network, (proposer[0], key_of[proposer[0]]), proposer[1])
     return proposer[0]
 

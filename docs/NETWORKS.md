@@ -87,6 +87,7 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/hegota.yaml`](../devnet/hegota.yaml) | Four pairs of this node and eth-rattle alone, from Gloas to Heze at epoch 4, for [Hegota](#hegota) |
 | [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml) | Six other consensus clients and four of this node, with five execution clients, for the same |
 | [`devnet/hegota-times.yaml`](../devnet/hegota-times.yaml) | Five nodes of four other consensus clients and four of this one, with the mainnet preset, for how soon each has a payload |
+| [`devnet/hegota-extras.yaml`](../devnet/hegota-extras.yaml) | Two of this node beside Lighthouse and Teku, one with builders that it asks itself, a slasher and an archive, for [all of these in Gloas and Heze](#hegota) |
 | [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
 
 ```sh
@@ -783,6 +784,12 @@ tools/check_validators.py rates $(kurtosis port print hegota cl-03-teku-besu htt
 `tools/time_payloads.py SECONDS NAME=URL...` then listens to all Beacon APIs and prints how late in
 its slot each node had the blocks and their payloads. In the first epoch, Teku can [say goodbye to its
 peers](TESTS.md#how-soon-a-payload-is-there) for the genesis block, so look at its peers before.
+
+[`devnet/hegota-extras.yaml`](../devnet/hegota-extras.yaml) has a node with `--slasher`, `--archive`
+and builders to ask, in Gloas from epoch 1 and in Heze from epoch 10. It starts as
+[the network for builders](#builders-that-the-validators-name) does, with an enclave of its own and
+a container named `extras-hostile`, and the validator client of its fifth node is stopped as for
+[slashings](#slashings).
 
 ### Voluntary exits
 

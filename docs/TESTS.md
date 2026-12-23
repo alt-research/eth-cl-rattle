@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 74314baa967aee0cba4192b770c5618ab156c124505d49509a5fdacab34dee53
+# 6836061ad468aa4f73f217d076afb2c9b655925ca0d1bc9afaa41331cae34a90
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# 30b65828acf001bb65cb75af9bff5e96c90d79394455061db00d6f96b0887d32
-# bdb8b367a4c7c69044700ee5d4790a365c6c8162f1bcdce9b850da08f9a76ee2
-# e9e3117e8300273c73a96db8309c6f0b938d2a720db9b2e48411e50fc3eb9595
+# e38abc03cac49b742e9faf222d395f6268bfa6806e6be3ad4c6a887aa5e828fc
+# 8a698d460e3469ab425e40684dfa85166390b40c1a754814f941e372f7c7f4cc
+# db1366c9d56d34497c62965134e70984f40789fd944daf27e62c421db25d4849
 ```
 
 ## The vectors
@@ -161,16 +161,8 @@ tools/break_proofs.py ../eth-cl-rattle-broken
 # 313 changes: 298 refused, 15 accepted, 0 not as expected
 ```
 
-The complete list, which had 254 changes then, was run on December 22, 2026 (UTC), on the sources of
-commit 542b1b8. After that, the changes to each crate were run again when its code had changed:
-`gossip`, `transition`, `produce` and `beacon_api` on 1003553, `engine`, `sidecars` and `beacon` on
-17eb9fa, and `store` on the sources named above, with those to the two files of `beacon` that had
-changed since. The sixteen for the saved keys, for the columns of older blocks, for the archive of
-old states, for the older blocks of `beacon follow`, for the clients that wait for old states and
-for the thread that writes older blocks were run on the sources of their commits, and all were
-refused. The harmless one for those clients
-was accepted. The nine that came with the slasher, eight faults in `slasher` and `beacon` and one
-harmless change in `gossip`, were run on the sources of its branch: 8 refused, 1 accepted.
+The complete list was run on December 23, 2026 (UTC), on the sources named above, in five parts at
+once in folders of their own.
 
 Five of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -1428,9 +1420,10 @@ commands, ethdo, and forks before Electra in a network.
   that size, and the votes are kept for the whole window of 4096 epochs. The execution clients
   weren't measured.
 
-[NETWORKS.md](NETWORKS.md#slashings) says how to repeat this. Not tried: a network at Gloas, a
-slasher with as many validators as mainnet's, whose cells take 8 bytes for each validator and
-epoch (32 GiB for a million validators and 4096 epochs), and other clients' slashers beside ours.
+The slasher also found all of these in a network [at Gloas and at Heze](#with-a-slasher-an-archive-and-builders).
+[NETWORKS.md](NETWORKS.md#slashings) says how to repeat this. Not tried: a slasher with as many
+validators as mainnet's, whose cells take 8 bytes for each validator and epoch (32 GiB for a million
+validators and 4096 epochs), and other clients' slashers beside ours.
 
 ## Builders
 
@@ -1590,7 +1583,46 @@ says how to start the first two.
   the four hours have proofs: those of 4da2ee5 and e61002d, each with that patch.
 
 What wasn't tried on a live network: registrations of post-quantum keys, frame transactions, and
-bids of outside builders in Heze. The official tests cover the consensus rules for registrations.
+an honest bid of an outside builder in Heze. The official tests cover the consensus rules for registrations.
+
+### With a slasher, an archive and builders
+
+Two networks on December 23, 2026 (UTC), with the rules of `hegota-devnet-1` and a Cargo build of
+ffab070, which has no proofs.
+
+**All options beside five other nodes:** [`hegota-times.yaml`](../devnet/hegota-times.yaml), Heze
+from slot 32, with `--slasher` on our first and fourth node and `--archive` on our second and fourth.
+
+- **The chain:** a block in each of slots 1 to 100, all payloads used, and the same head at all nine
+  nodes and execution clients, with 11,884 transactions and 1,273 blobs.
+- **Validators:** in epochs 1 and 2, those of all nine nodes were at 100 percent for source, target, head
+  and sync messages, and all of their 71 blocks are in the chain.
+- **Old states:** our second and fourth node were asked for the states of slots 0 to 64, in Gloas and
+  Heze. All 65 of each were byte for byte Teku's. Lighthouse had only two of them.
+- **The slashers** accused nobody.
+- **Costs,** over ten minutes in Heze: our nodes took 29 to 33 percent of a CPU core and 235 to 378 MB of
+  memory, and the others 18 to 33 percent and 889 to 2,465 MB.
+- [How soon a payload is there](#how-soon-a-payload-is-there) has the delays.
+
+**Slashings and lying builders:** [`hegota-extras.yaml`](../devnet/hegota-extras.yaml), with the
+minimal preset, Gloas from slot 8 and Heze from slot 80. Our first node had `--slasher`, `--archive`
+and five builders to ask, and our second none of that. The fifth node's validator client was stopped.
+
+| What was signed with the fifth node's keys | In Gloas, validator | In the block of slot | In Heze, validator | In the block of slot |
+|---|---|---|---|---|
+| Two votes for one target | 160 | 38 | 163 | 90 |
+| A vote, and then one that surrounds it | 161 | 46 | 164 | 104 |
+| A vote, and then an older one that it surrounds | 162 | 44 | 165 | 98 |
+| Two blocks for one slot | 189, slot 47 | 48 | 182, slot 123 | Not looked up |
+
+- **The slasher** found all eight, and nothing else. All five nodes, two of Lighthouse, one of Teku and
+  two of ours, had the eight validators slashed.
+- **Missing blocks:** 22 of slots 1 to 123, all of the validators whose client was stopped.
+- **The made-up builders:** the node refused each bid with the wrong randomness, each that came too
+  late or never, and the name that no machine has, in Gloas and in Heze. Up to slot 122, that node's
+  validators proposed 22 blocks in Gloas and 11 in Heze, and the payloads of all are in the chain.
+- **buildoor's** payload was in 8 of those 22 blocks, and in none in Heze, where it makes none.
+- **Old states:** those of slots 0 to 104 from our archive were byte for byte Teku's.
 
 ### Hegota over QUIC
 
@@ -1622,23 +1654,25 @@ From Gloas on, a block comes without its payload. A node can vote for the payloa
 its columns and has checked both. The Beacon API tells of that with the event
 `execution_payload_available`. This is how many seconds after the start of the slot it came, as the
 median and as the time that nine of ten blocks had, in networks of
-[`hegota-times.yaml`](../devnet/hegota-times.yaml) on December 22, 2026:
+[`hegota-times.yaml`](../devnet/hegota-times.yaml), A to C on December 22, 2026, and D on December 23:
 
-| Node | A, 35 blocks | B, 28 blocks | C, 35 blocks |
-|---|---|---|---|
-| ethlambda, all columns | 0.71 / 0.87 | 0.81 / 1.25 | 0.51 / 1.00 |
-| Lighthouse, all columns | 0.66 / 0.86 | 0.76 / 1.20 | 0.42 / 0.77 |
-| Lighthouse | 0.60 / 0.74 | 0.67 / 1.23 | 0.38 / 0.75 |
-| Teku | 0.46 / 0.71 | – | 0.32 / 0.67 |
-| Lodestar | 0.53 / 0.67 | 0.66 / 0.87 | 0.37 / 0.65 |
-| This node, all columns, with eth-rattle | 1.22 / 1.53 | 0.76 / 1.10 | 0.49 / 0.94 |
-| This node, all columns, with ethrex | 1.17 / 1.50 | 0.74 / 0.98 | 0.46 / 0.89 |
-| This node, with Nethermind | 0.95 / 1.21 | 0.63 / 0.92 | 0.40 / 0.85 |
-| An older version of this node, with eth-rattle | 1.07 / 1.31 | 0.90 / 1.13 | 0.63 / 0.99 |
+| Node | A, 35 blocks | B, 28 blocks | C, 35 blocks | D, 50 blocks |
+|---|---|---|---|---|
+| ethlambda, all columns | 0.71 / 0.87 | 0.81 / 1.25 | 0.51 / 1.00 | 0.75 / 1.14 |
+| Lighthouse, all columns | 0.66 / 0.86 | 0.76 / 1.20 | 0.42 / 0.77 | 0.68 / 0.97 |
+| Lighthouse | 0.60 / 0.74 | 0.67 / 1.23 | 0.38 / 0.75 | 0.67 / 0.88 |
+| Teku | 0.46 / 0.71 | – | 0.32 / 0.67 | 0.45 / 0.72 |
+| Lodestar | 0.53 / 0.67 | 0.66 / 0.87 | 0.37 / 0.65 | 0.59 / 0.72 |
+| This node, all columns, with eth-rattle | 1.22 / 1.53 | 0.76 / 1.10 | 0.49 / 0.94 | 0.79 / 1.19 |
+| This node, all columns, with ethrex | 1.17 / 1.50 | 0.74 / 0.98 | 0.46 / 0.89 | 0.77 / 1.15 |
+| This node, with Nethermind | 0.95 / 1.21 | 0.63 / 0.92 | 0.40 / 0.85 | 0.73 / 1.10 |
+| An older version of this node, with eth-rattle | 1.07 / 1.31 | 0.90 / 1.13 | 0.63 / 0.99 | – |
 
 - **Versions:** the first three of our nodes had bd058ec in A, and 4da2ee5 in B and C. The older one was
   1003553 in A, and bd058ec in B and C. In A they were Cargo builds, and in B and C Rattle's, with
   proofs. The first three also logged when each step was done, which the committed code doesn't.
+  In D, all four had ffab070 as a Cargo build, with a slasher on the first, an archive on the second,
+  and both on the fourth, which isn't in the table: 0.71 / 0.92.
 - **What made the difference:** in A, the payloads had been run at 0.61 to 0.64 seconds, and then each
   column was written to a file of its own, one after the other. Since 4da2ee5, all columns of a
   block [are one file](../crates/store/README.md). On this machine's disk, 128 columns took 347 ms
