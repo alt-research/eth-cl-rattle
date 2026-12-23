@@ -181,7 +181,7 @@ impl Chain {
         domain(&self.spec, purpose, version, self.genesis_validators_root)
     }
 
-    fn root<T: Ssz>(&self, object: &T, purpose: [u8; 4], slot: u64) -> Root {
+    pub(crate) fn root<T: Ssz>(&self, object: &T, purpose: [u8; 4], slot: u64) -> Root {
         let domain = self.domain(purpose, self.epoch_of(slot));
         signing_root(&self.spec_at(slot), object, &domain)
     }

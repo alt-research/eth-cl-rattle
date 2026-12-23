@@ -147,3 +147,66 @@ fn shake_and_keccak() {
     let empty = "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470";
     assert_eq!(hex(&keccak256(b"")), empty);
 }
+
+#[test]
+fn long_shake() {
+    // Made by Python's hashlib: the last 40 bytes of 1600 and of 300.
+    let data: Vec<u8> = (0..74).map(|i: u32| (i * 7 + 3) as u8).collect();
+    let mut out = vec![0; 1600];
+    crate::keccak::shake256_into(&data, &mut out);
+    let last = "c23e7d77c257dab671ce210d1e34e7eecfe4aa9744c98b665c68a9d01eaf509e8c27b6a3d5e897dd";
+    assert_eq!(hex(&out[1560..]), last);
+    let mut out = vec![0; 300];
+    crate::keccak::shake256_into(b"", &mut out);
+    assert_eq!(
+        hex(&out[260..]),
+        "d313eacc890936c173cdcd0fab882c45755feb3aed96d477ff96390bf9a66d1368b208e21f7c10d0"
+    );
+    // The first bytes are those of the short one.
+    assert_eq!(out[..40], shake256::<40>(b""));
+}
+
+/// The rounds of Keccak-f[1600] as the standard has them, step by step.
+fn permute_by_the_book(lanes: &mut [u64; 25]) {
+    const TURNS: [u32; 25] = [
+        0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56,
+        14,
+    ];
+    for constant in crate::keccak::ROUND_CONSTANTS {
+        let columns: Vec<u64> = (0..5)
+            .map(|x| (0..5).fold(0, |all, y| all ^ lanes[x + 5 * y]))
+            .collect();
+        for i in 0..25 {
+            let x = i % 5;
+            lanes[i] ^= columns[(x + 4) % 5] ^ columns[(x + 1) % 5].rotate_left(1);
+        }
+        let mut moved = [0; 25];
+        for i in 0..25 {
+            let (x, y) = (i % 5, i / 5);
+            moved[y + 5 * ((2 * x + 3 * y) % 5)] = lanes[i].rotate_left(TURNS[i]);
+        }
+        for i in 0..25 {
+            let (x, row) = (i % 5, i / 5 * 5);
+            lanes[i] = moved[i] ^ (!moved[row + (x + 1) % 5] & moved[row + (x + 2) % 5]);
+        }
+        lanes[0] ^= constant;
+    }
+}
+
+#[test]
+fn the_rounds_are_the_standards() {
+    let mut state = [0u64; 25];
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..50 {
+        let mut expected = state;
+        permute_by_the_book(&mut expected);
+        crate::keccak::permute(&mut state);
+        assert_eq!(state, expected);
+        for i in 0..25 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state[i] ^= seed;
+        }
+    }
+}

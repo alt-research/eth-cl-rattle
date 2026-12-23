@@ -8,7 +8,7 @@ mod lanes;
 pub mod sha256;
 pub mod wide;
 
-pub use keccak::{keccak256, shake256};
+pub use keccak::{keccak256, shake256, shake256_into};
 pub use sha256::{Hasher, hmac_sha256, low_word, sha256, sha256_pair};
 pub use wide::{sha256_blocks, sha256_level, sha256_pairs};
 

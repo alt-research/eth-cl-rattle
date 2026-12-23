@@ -14,6 +14,7 @@ learns from all the clients, as [listed below](#what-was-learned-from-whom).
 | `aes` | AES-128 in counter mode | FIPS 197, NIST SP 800-38A |
 | `password` | The form of a password that counts: NFKD, without control codes | EIP-2335, Unicode 17.0.0 |
 | `keystore` | Reads, opens, makes and writes keystores of version 4 | EIP-2335 |
+| `post_quantum` | Keystores of a validator's seeds from Izar on, that of its leanXMSS key and that of its tree of secrets for RANDAO, with the public key and the root, which take hours to make again. It names the key as deposits do, with 8 zero bytes first. | EIP-2335, the Izar validator guide |
 | `path` | Paths such as `m/12381/3600/0/0/0` | EIP-2334 |
 | `derive` | Keys from a seed. The curve's scalars are those of `crates/bls`. | EIP-2333 |
 | `duties` | Who proposes, votes, or is in a sync or payload committee, and which block fixed that. The rules are those of `crates/transition`. | The validator guides of the consensus specs, up to Gloas |
@@ -49,6 +50,9 @@ cargo test --release -p keystore --lib -- --ignored    # one example needs 1 GiB
 
 They are those of FIPS 197, SP 800-38A, RFC 4231, RFC 5869, RFC 7914, EIP-2333 and EIP-2335.
 Wrong files, paths and passwords have to be refused.
+A keystore of post-quantum seeds is read back as it was written, opens only with its
+password, and is refused if a byte of what it holds or the key it names is changed, or if it
+is opened as a BLS key. Nothing compares them with another program's yet.
 
 The tests below compare with other programs. Without its variables, each does nothing and
 says so. The results are of December 21, 2026:

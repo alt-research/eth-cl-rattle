@@ -1,11 +1,8 @@
 // Whether a signature is right.
 
-use crate::hash::{leaf, parent, walk};
+use crate::hash::{FRAME, leaf, parent, walk};
 use crate::{CHAINS, HEIGHT, MESSAGE, NODE, Node, PUBLIC_KEY, SIGNATURE};
 use hashes::keccak256;
-
-/// What comes before a message: FIPS 205's frame for a context, which is the scheme's name.
-const FRAME: [u8; 20] = *b"\x00\x12leanXMSS:160-v1\x00\x00\x00";
 
 /// The digits of each hash that is signed add up to this. Without that, who sees a
 /// signature could go on along the chains, and sign another message.
