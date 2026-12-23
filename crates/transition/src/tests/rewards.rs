@@ -14,7 +14,7 @@ const BALANCE: u64 = 32_000_000_000;
 const ORBIT_START: u64 = 56;
 
 /// All forks up to one have started.
-fn spec(fork: Fork) -> Spec {
+pub(super) fn spec(fork: Fork) -> Spec {
     let mut spec = Spec::minimal(fork);
     for i in 0..=fork.index() {
         spec.epochs[i] = 0;
@@ -25,7 +25,7 @@ fn spec(fork: Fork) -> Spec {
 
 /// The end of the third epoch. Of the previous one, some validators missed some duties, one
 /// is slashed and one has left. All block roots are zero.
-fn state(s: &Spec) -> BeaconState {
+pub(super) fn state(s: &Spec) -> BeaconState {
     let mut state = BeaconState::zero(s);
     state.slot = 3 * s.slots_per_epoch - 1;
     for index in 0..COUNT {
