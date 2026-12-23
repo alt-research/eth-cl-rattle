@@ -21,6 +21,7 @@ mod network;
 mod news;
 mod older;
 mod pipe;
+mod proving;
 mod prune;
 mod queue;
 mod restart;

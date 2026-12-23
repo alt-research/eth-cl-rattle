@@ -27,7 +27,7 @@ const REST: u64 = 1000;
 const MOST_EARLY: usize = 2;
 
 /// The cells of each blob.
-type Cells = Vec<Vec<Vec<u8>>>;
+pub type Cells = Vec<Vec<Vec<u8>>>;
 
 /// A block or a payload that is published, whose columns have to be, too.
 pub struct Split {
@@ -37,6 +37,8 @@ pub struct Split {
     /// Only in Fulu, whose columns have parts of their block.
     pub signed: Option<SignedBeaconBlock>,
     pub bundle: BlobsBundle,
+    /// The blobs' cells, if they were computed already.
+    pub cells: Option<Cells>,
     /// The columns that this node keeps.
     pub kept: Vec<u64>,
 }
@@ -130,10 +132,13 @@ impl Splitter {
         while let Some(job) = self.jobs.take_one() {
             match job {
                 Job::Early(root, blobs) => self.prepare(root, &blobs),
-                Job::Publish(split) => {
-                    let cells = self.take_early(&split.place.root);
+                Job::Publish(mut split) => {
                     let root = split.place.root;
-                    match publish_columns(&self.setup, self.threads, &self.orders, split, cells) {
+                    let early = self.take_early(&root);
+                    if split.cells.is_none() {
+                        split.cells = early;
+                    }
+                    match publish_columns(&self.setup, self.threads, &self.orders, split) {
                         Some(kept) => self.done.put(Columns { root, kept }),
                         None => log("The blobs of a block that was made here have no columns"),
                     }
@@ -170,19 +175,22 @@ pub fn publish_columns(
     threads: usize,
     orders: &Queue<Order>,
     split: Split,
-    cells: Option<Cells>,
 ) -> Option<Vec<(u64, Vec<u8>)>> {
     let Split {
         s, place, bundle, ..
     } = &split;
-    let cells = match cells {
+    let computed;
+    let cells = match &split.cells {
         Some(cells) => cells,
-        None => cells_of(setup, &bundle.blobs, threads)?,
+        None => {
+            computed = cells_of(setup, &bundle.blobs, threads)?;
+            &computed
+        }
     };
     let sidecars = if s.has(Fork::Gloas) {
-        late_column_sidecars(s, place.slot, &place.root, &cells, &bundle.proofs)?
+        late_column_sidecars(s, place.slot, &place.root, cells, &bundle.proofs)?
     } else {
-        column_sidecars(s, split.signed.as_ref()?, &cells, &bundle.proofs)?
+        column_sidecars(s, split.signed.as_ref()?, cells, &bundle.proofs)?
     };
     let mut kept = Vec::with_capacity(split.kept.len());
     for sidecar in sidecars {

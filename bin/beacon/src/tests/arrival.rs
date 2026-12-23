@@ -10,6 +10,7 @@ use crate::clock::{milliseconds, pause};
 use crate::desk::Desk;
 use crate::network::{Event, Order};
 use crate::node::{Origin, Settings, open};
+use crate::proving::cells_of;
 use crate::queue::{Bell, Queue};
 use crate::saver::{After, Job, Saver};
 use crate::server::Server;
@@ -816,6 +817,7 @@ fn split(maker: &Maker, slot: u64, root: Root) -> Split {
         place: Place { slot, root },
         signed: None,
         bundle: maker.desk.draft(&root).unwrap().blobs.clone(),
+        cells: None,
         kept: KEPT.to_vec(),
     }
 }
@@ -892,23 +894,30 @@ fn own_columns_hold_up_no_answers() {
 #[test]
 fn own_columns_come_last() {
     let (folder, _) = run("own-last", Mood::Well, |feed| {
-        let slot = feed.next_slot();
-        let made = feed.make(slot);
-        feed.send(Topic::Block, &made.block);
-        feed.send(Topic::Payload, &made.payload);
-        pause(200);
-        let topic = "execution_payload_available";
-        assert!(feed.when(topic, &made.root).is_none());
-        // The cells that were computed before the block was signed are used.
-        let mut split = split(feed.maker, slot, made.root);
-        feed.splitting.begin(made.root, &split.bundle.blobs);
-        split.bundle.blobs.clear();
-        feed.splitting.publish(split);
-        assert!(feed.wait_for(topic, &made.root, 2000).is_some());
-        assert!(
-            feed.wait_for("execution_payload", &made.root, 2000)
-                .is_some()
-        );
+        for is_early in [true, false] {
+            let slot = feed.next_slot();
+            let made = feed.make(slot);
+            feed.send(Topic::Block, &made.block);
+            feed.send(Topic::Payload, &made.payload);
+            pause(200);
+            let topic = "execution_payload_available";
+            assert!(feed.when(topic, &made.root).is_none());
+            // Cells aren't computed again if they were before the block was signed, or when the
+            // blobs were proved.
+            let mut split = split(feed.maker, slot, made.root);
+            if is_early {
+                feed.splitting.begin(made.root, &split.bundle.blobs);
+            } else {
+                split.cells = cells_of(&feed.setup, &split.bundle.blobs, 1);
+            }
+            split.bundle.blobs.clear();
+            feed.splitting.publish(split);
+            assert!(feed.wait_for(topic, &made.root, 2000).is_some());
+            assert!(
+                feed.wait_for("execution_payload", &made.root, 2000)
+                    .is_some()
+            );
+        }
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }

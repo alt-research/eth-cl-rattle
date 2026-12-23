@@ -2,6 +2,7 @@
 
 use crate::threads::both;
 use kzg::Setup;
+use produce::proved_cells;
 use sidecars::which_columns_are_proved;
 use types::Pubkey;
 use types::network::DataColumnSidecar;
@@ -30,6 +31,34 @@ pub fn which_are_proved(
         return proved;
     }
     which_columns_are_proved(setup, sidecars, commitments)
+}
+
+/// The cells of each blob, if the proofs of all of them are right, on up to `threads` threads.
+/// `proofs` has those of the first blob's cells first.
+pub fn proved_cells_of(
+    setup: &Setup,
+    commitments: &[Pubkey],
+    proofs: &[Pubkey],
+    blobs: &[Vec<u8>],
+    threads: usize,
+) -> Option<Vec<Vec<Vec<u8>>>> {
+    let half = blobs.len() / 2;
+    let cut = half.saturating_mul(proofs.len().checked_div(blobs.len()).unwrap_or(0));
+    if threads >= 2
+        && half >= 1
+        && let (Some(left), Some(right)) = (blobs.get(..half), blobs.get(half..))
+        && let (Some(of_left), Some(of_right)) = (commitments.get(..half), commitments.get(half..))
+        && let (Some(before), Some(after)) = (proofs.get(..cut), proofs.get(cut..))
+    {
+        let (cells, more) = both(
+            || proved_cells_of(setup, of_left, before, left, threads / 2),
+            || proved_cells_of(setup, of_right, after, right, threads - threads / 2),
+        );
+        let mut cells = cells?;
+        cells.append(&mut more?);
+        return Some(cells);
+    }
+    proved_cells(setup, commitments, proofs, blobs)
 }
 
 /// The cells of each blob, on up to `threads` threads. `None` if one of them isn't a blob.

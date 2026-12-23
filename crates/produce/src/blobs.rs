@@ -30,17 +30,28 @@ pub fn is_bundle_proved(s: &Spec, setup: &Setup, bundle: &BlobsBundle) -> bool {
             setup.verify_blob_kzg_proof_batch(&blobs, &bundle.commitments, &bundle.proofs);
         return outcome == Ok(true);
     }
-    let mut cells = Vec::with_capacity(bundle.blobs.len());
-    for blob in &bundle.blobs {
-        match setup.compute_cells(blob) {
-            Ok(of_blob) => cells.push(of_blob),
-            Err(_) => return false,
-        }
+    proved_cells(setup, &bundle.commitments, &bundle.proofs, &bundle.blobs).is_some()
+}
+
+/// The cells of each of these blobs, if the proofs of all cells are right, those of the first
+/// blob first. As in Fulu and later.
+pub fn proved_cells(
+    setup: &Setup,
+    of_blobs: &[Pubkey],
+    proofs: &[Pubkey],
+    blobs: &[Vec<u8>],
+) -> Option<Vec<Vec<Vec<u8>>>> {
+    if of_blobs.len() != blobs.len() {
+        return None;
     }
-    let mut commitments = Vec::with_capacity(bundle.proofs.len());
-    let mut indices = Vec::with_capacity(bundle.proofs.len());
-    let mut all: Vec<&[u8]> = Vec::with_capacity(bundle.proofs.len());
-    for (of_blob, commitment) in cells.iter().zip(bundle.commitments.iter()) {
+    let mut cells = Vec::with_capacity(blobs.len());
+    for blob in blobs {
+        cells.push(setup.compute_cells(blob).ok()?);
+    }
+    let mut commitments = Vec::with_capacity(proofs.len());
+    let mut indices = Vec::with_capacity(proofs.len());
+    let mut all: Vec<&[u8]> = Vec::with_capacity(proofs.len());
+    for (of_blob, commitment) in cells.iter().zip(of_blobs.iter()) {
         let mut index = 0u64;
         for cell in of_blob {
             commitments.push(*commitment);
@@ -49,7 +60,10 @@ pub fn is_bundle_proved(s: &Spec, setup: &Setup, bundle: &BlobsBundle) -> bool {
             index = index.saturating_add(1);
         }
     }
-    setup.verify_cell_kzg_proof_batch(&commitments, &indices, &all, &bundle.proofs) == Ok(true)
+    if setup.verify_cell_kzg_proof_batch(&commitments, &indices, &all, proofs) != Ok(true) {
+        return None;
+    }
+    Some(cells)
 }
 
 /// The header of a signed block, for which the signature is good too.

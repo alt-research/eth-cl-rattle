@@ -399,7 +399,11 @@ FAULTS = [
     ("engine", "blobs.rs", "an overflow", [
         ("s.field_elements_per_blob.checked_mul(32)", "Some(s.field_elements_per_blob * 32)")]),
     ("beacon", "proving.rs", "a slice past the end, on two threads", [
-        ("(blobs.get(..half), blobs.get(half..))", "(Some(&blobs[..half + 2]), blobs.get(half..))")]),
+        ("(blobs.get(..half), blobs.get(half..))\n    {\n", "(Some(&blobs[..half + 2]), blobs.get(half..))\n    {\n")]),
+    ("beacon", "proving.rs", "a division by zero", [
+        ("proofs.len().checked_div(blobs.len()).unwrap_or(0)", "(proofs.len() / blobs.len())")]),
+    ("beacon", "proving.rs", "a slice past the end of the proofs", [
+        ("(proofs.get(..cut), proofs.get(cut..))", "(Some(&proofs[..cut + 1]), proofs.get(cut..))")]),
     ("beacon", "proving.rs", "an underflow", [
         ("(setup, right, commitments, threads - threads / 2)", "(setup, right, commitments, threads / 2 - threads)")]),
     ("beacon", "fetcher.rs", "an overflow", [("now.saturating_add(ASK_AGAIN)", "now + ASK_AGAIN")]),

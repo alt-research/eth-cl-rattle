@@ -5,7 +5,8 @@ use crate::clock::milliseconds;
 use crate::desk::{Own, OwnPayload, head_node, start_of};
 use crate::network::Order;
 use crate::node::{NO_ROOT, log};
-use crate::splitter::{Split, publish_columns};
+use crate::proving::proved_cells_of;
+use crate::splitter::{Cells, Split, publish_columns};
 use beacon_api::{
     BlockDuty, CommitteeWish, Duties, Handed, Level, NewBlock, PayloadDuty, Refusal, SignedBlinded,
     SignedContents, SignedEnvelope, SyncDuty, SyncWish, Validating, VoteDuty, Wishes,
@@ -19,7 +20,7 @@ use keystore::{
     attester_duties, dependent_root, proposer_dependent_root, proposer_duties, ptc_dependent_root,
     ptc_duties, sync_duties,
 };
-use produce::{is_bundle_proved, unblind};
+use produce::unblind;
 use transition::constants::{SELF_BUILD, SYNC_COMMITTEE_SUBNET_COUNT};
 use transition::math::remainder;
 use transition::{Invalid, Outcome, Step};
@@ -144,8 +145,25 @@ impl Api<'_, '_> {
             return Ok(Vec::new());
         }
         let threads = self.node.settings.threads;
-        publish_columns(self.setup, threads, self.orders, split, None)
+        publish_columns(self.setup, threads, self.orders, split)
             .ok_or_else(|| failed("the blobs have no columns"))
+    }
+
+    /// The cells of blobs that a validator client handed in, if their proofs are right.
+    fn cells_of_handed(&self, bundle: &BlobsBundle) -> Result<Option<Cells>, Refusal> {
+        if bundle.blobs.is_empty() {
+            return Ok(None);
+        }
+        let threads = self.node.settings.threads;
+        let BlobsBundle {
+            commitments,
+            proofs,
+            blobs,
+        } = bundle;
+        match proved_cells_of(self.setup, commitments, proofs, blobs, threads) {
+            Some(cells) => Ok(Some(cells)),
+            None => Err(bad("the proofs of the blobs are wrong")),
+        }
     }
 
     fn proposer_of(&self, root: &Root) -> Option<u64> {
@@ -428,7 +446,15 @@ impl Validating for Api<'_, '_> {
             return Err(failed("the payload's block isn't in the chain here"));
         };
         let draft = self.desk.draft(&root);
-        let is_own = blobs.is_none();
+        // Clients send back the blobs that they got with the block. If they are the same, they
+        // needn't be proved, as they came from this node's execution client.
+        let is_own = match (&blobs, draft) {
+            (Some((proofs, blobs)), Some(draft)) => {
+                draft.blobs.proofs == *proofs && draft.blobs.blobs == *blobs
+            }
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
         let (proofs, blobs) = match (blobs, draft) {
             (Some(given), _) => given,
             (None, Some(draft)) => (draft.blobs.proofs.clone(), draft.blobs.blobs.clone()),
@@ -443,9 +469,11 @@ impl Validating for Api<'_, '_> {
         if !bundle.has_right_counts(&s) {
             return Err(bad("the blobs aren't the block's"));
         }
-        if !is_own && !is_bundle_proved(&s, self.setup, &bundle) {
-            return Err(bad("the proofs of the blobs are wrong"));
-        }
+        let cells = if is_own {
+            None
+        } else {
+            self.cells_of_handed(&bundle)?
+        };
         if level != Level::Gossip {
             valid(self.node.store.check_envelope(&signed))?;
         }
@@ -473,6 +501,7 @@ impl Validating for Api<'_, '_> {
                 place: Place { slot, root },
                 signed: None,
                 bundle,
+                cells,
                 kept: self.columns.to_vec(),
             })?
         };
@@ -859,9 +888,11 @@ impl Validating for Api<'_, '_> {
         if s.has(Fork::Deneb) && !bundle.has_right_counts(&s) {
             return Err(bad("the blobs aren't the block's"));
         }
-        if self.desk.made != Some(root) && !is_bundle_proved(&s, self.setup, &bundle) {
-            return Err(bad("the proofs of the blobs are wrong"));
-        }
+        let cells = if self.desk.made == Some(root) {
+            None
+        } else {
+            self.cells_of_handed(&bundle)?
+        };
         if self.desk.published == Some(root)
             || self.node.store.find(&root).is_some()
             || self.held.block(&root).is_some()
@@ -891,6 +922,7 @@ impl Validating for Api<'_, '_> {
                 place,
                 signed: Some(signed.clone()),
                 bundle,
+                cells,
                 kept: self.columns.to_vec(),
             })?
         } else {
