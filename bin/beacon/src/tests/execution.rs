@@ -13,13 +13,17 @@ use std::time::{Duration, Instant};
 use types::{Fork, NewPayloadRequest, Spec, Ssz};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mood {
+pub(super) enum Mood {
     Well,
     /// It answers, but with an error to all that matters.
     Confused,
     Silent,
     /// It closes each connection.
     Gone,
+    /// It says that each payload is invalid.
+    Refusing,
+    /// It takes so many milliseconds for each payload.
+    Slow(u64),
 }
 
 /// A made-up execution client on a port of its own.
@@ -33,6 +37,8 @@ pub struct Client {
     last: Arc<Mutex<String>>,
     /// The answer to a call for blobs, if it has that method.
     pub blobs: Arc<Mutex<Option<String>>>,
+    /// When it was handed each payload, and when it answered.
+    pub payloads: Arc<Mutex<Vec<(u64, u64)>>>,
 }
 
 impl Client {
@@ -46,12 +52,15 @@ impl Client {
         let heads = Arc::new(AtomicUsize::new(0));
         let last = Arc::new(Mutex::new(String::new()));
         let blobs = Arc::new(Mutex::new(None));
+        let payloads = Arc::new(Mutex::new(Vec::new()));
         let pool: Arc<Mutex<Option<String>>> = Arc::clone(&blobs);
         let (shared, counter, told) = (Arc::clone(&mood), Arc::clone(&heads), Arc::clone(&last));
+        let handed = Arc::clone(&payloads);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let (mood, heads) = (Arc::clone(&shared), Arc::clone(&counter));
                 let (last, pool) = (Arc::clone(&told), Arc::clone(&pool));
+                let handed = Arc::clone(&handed);
                 std::thread::spawn(move || {
                     let mut stream = stream.unwrap();
                     let mut buffer = vec![0; 1 << 16];
@@ -82,6 +91,18 @@ impl Client {
                             heads.fetch_add(1, SeqCst);
                             *last.lock().unwrap() = asked;
                             format!("\"result\":{{\"payloadStatus\":{status},\"payloadId\":null}}")
+                        } else if asked.contains("newPayload") {
+                            let start = crate::clock::milliseconds();
+                            if let Mood::Slow(wait) = now {
+                                std::thread::sleep(Duration::from_millis(wait));
+                            }
+                            let end = crate::clock::milliseconds();
+                            handed.lock().unwrap().push((start, end));
+                            if now == Mood::Refusing {
+                                format!("\"result\":{}", status.replace("VALID", "INVALID"))
+                            } else {
+                                format!("\"result\":{status}")
+                            }
                         } else {
                             format!("\"result\":{status}")
                         };
@@ -100,10 +121,11 @@ impl Client {
             heads,
             last,
             blobs,
+            payloads,
         }
     }
 
-    fn be(&self, mood: Mood) {
+    pub(super) fn be(&self, mood: Mood) {
         *self.mood.lock().unwrap() = mood;
     }
 

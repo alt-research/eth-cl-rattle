@@ -29,6 +29,8 @@ pub struct ReadyPayload {
     pub ssz: Vec<u8>,
     /// The numbers of its columns, and their SSZ.
     pub columns: Vec<(u64, Vec<u8>)>,
+    /// Whether the node has said that it is here.
+    pub is_announced: bool,
 }
 
 /// Who was asked for something, and when to ask again.
@@ -80,6 +82,10 @@ struct Parcel {
     is_expected: bool,
     /// Who sent the payload, and its envelope.
     payload: Option<(u64, Vec<u8>)>,
+    /// Whether the payload passed the checks of the gossip, or as many when it came by request.
+    is_checked: bool,
+    /// Whether the node has said that the payload and its columns are here.
+    is_announced: bool,
     missing: Vec<u64>,
     columns: Vec<(u64, Vec<u8>)>,
     is_needed: bool,
@@ -96,6 +102,8 @@ impl Parcel {
             slot,
             is_expected: false,
             payload: None,
+            is_checked: false,
+            is_announced: false,
             missing: Vec::new(),
             columns: Vec::new(),
             is_needed: false,
@@ -234,6 +242,7 @@ impl Shelf {
             return false;
         }
         parcel.payload = Some((from, ssz));
+        parcel.is_checked = is_checked;
         // Its columns are on their way, too.
         let search = &mut parcel.for_columns;
         if search.due > now {
@@ -262,6 +271,60 @@ impl Shelf {
         was_missing
     }
 
+    /// Notes that a payload that came by request passed the checks.
+    pub fn check(&mut self, root: &Root) {
+        if let Some(parcel) = self.find(root)
+            && parcel.payload.is_some()
+        {
+            parcel.is_checked = true;
+        }
+    }
+
+    /// The payloads that came by request and weren't checked yet, with their envelopes, if
+    /// `is_known` knows their blocks.
+    pub fn unchecked(&self, is_known: &impl Fn(&Root) -> bool) -> Vec<(Root, u64, Vec<u8>)> {
+        let mut found = Vec::new();
+        for parcel in &self.parcels {
+            if let Some((_, ssz)) = &parcel.payload
+                && !parcel.is_checked
+                && parcel.is_expected
+                && is_known(&parcel.root)
+            {
+                found.push((parcel.root, parcel.slot, ssz.clone()));
+            }
+        }
+        found
+    }
+
+    /// A payload that came by request isn't that of its block. Gives who sent it, and lets
+    /// others be asked.
+    pub fn refuse_unchecked(&mut self, root: &Root, now: u64) -> Option<u64> {
+        let parcel = self.find(root)?;
+        if parcel.is_checked {
+            return None;
+        }
+        let (from, _) = parcel.payload.take()?;
+        let search = &mut parcel.for_payload;
+        search.tried.push(from);
+        search.due = search.due.min(now);
+        Some(from)
+    }
+
+    /// Whether a payload that passed its checks has all its columns, and wasn't announced
+    /// yet. Then it counts as announced from now on, and this gives its slot.
+    pub fn announce(&mut self, root: &Root) -> Option<u64> {
+        let parcel = self.find(root)?;
+        let is_whole = parcel.is_expected
+            && parcel.payload.is_some()
+            && parcel.is_checked
+            && parcel.missing.is_empty();
+        if !is_whole || parcel.is_announced {
+            return None;
+        }
+        parcel.is_announced = true;
+        Some(parcel.slot)
+    }
+
     /// Whether the block was seen, and nothing is missing of the columns that it promised.
     pub fn has_columns(&self, root: &Root) -> bool {
         self.get(root)
@@ -273,8 +336,8 @@ impl Shelf {
             .is_some_and(|parcel| parcel.missing.contains(&index))
     }
 
-    /// The oldest payload that can be added now. `is_known` says which blocks are in the
-    /// chain.
+    /// The oldest payload that passed its checks and can be added now. `is_known` says which
+    /// blocks are in the chain.
     pub fn take_ready(
         &mut self,
         is_known: &impl Fn(&Root) -> bool,
@@ -286,6 +349,7 @@ impl Shelf {
             if is_older
                 && parcel.is_expected
                 && parcel.payload.is_some()
+                && parcel.is_checked
                 && parcel.missing.is_empty()
                 && parcel.ready_at <= now
                 && is_known(&parcel.root)
@@ -303,6 +367,7 @@ impl Shelf {
             from,
             ssz,
             columns,
+            is_announced: parcel.is_announced,
         })
     }
 
@@ -319,6 +384,7 @@ impl Shelf {
     pub fn refuse(&mut self, ready: ReadyPayload, now: u64) {
         if let Some(parcel) = self.find(&ready.root) {
             parcel.columns = ready.columns;
+            parcel.is_checked = false;
             let search = &mut parcel.for_payload;
             search.tried.push(ready.from);
             search.due = search.due.min(now);

@@ -423,7 +423,7 @@ impl Chain<'_> {
         (root, signed, envelope)
     }
 
-    fn envelope(&self, slot: u64, message: ExecutionPayloadEnvelope) -> SignedEnvelope {
+    pub(super) fn envelope(&self, slot: u64, message: ExecutionPayloadEnvelope) -> SignedEnvelope {
         let signature = self.sign(0, &message, DOMAIN_BEACON_BUILDER, slot);
         SignedEnvelope {
             fork: Fork::Gloas,
@@ -460,7 +460,7 @@ impl Chain<'_> {
     }
 
     /// Takes out what was published for a topic.
-    fn letters(&mut self, wanted: Topic) -> Vec<Vec<u8>> {
+    pub(super) fn letters(&mut self, wanted: Topic) -> Vec<Vec<u8>> {
         let mut found = Vec::new();
         for order in self.published.take() {
             match order {

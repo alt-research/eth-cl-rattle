@@ -1,0 +1,507 @@
+// The orders in which a block, its payload and the payload's columns come to a node by gossip,
+// and what the node says and does meanwhile. Another node makes them, as its validators would,
+// and each has a made-up execution client.
+
+use super::execution::{Client, Mood};
+use super::gloas::{Building, Chain as Maker, FIRST, SLOT_MS, genesis, serve};
+use crate::api::Told;
+use crate::chain::{Chain, Front};
+use crate::clock::{milliseconds, pause};
+use crate::desk::Desk;
+use crate::network::{Event, Order};
+use crate::node::{Origin, Settings, open};
+use crate::queue::Queue;
+use crate::server::Server;
+use beacon_api::{Identity, Level, MetaData, Validating};
+use follow::Genesis;
+use gossip::{Seen, Topic};
+use json::Json;
+use kzg::{CellProver, Setup};
+use peers::Pool;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use types::{FAR_FUTURE, FORKS, Fork, Root, Spec, encode};
+
+/// The columns that the node keeps.
+const KEPT: [u64; 2] = [3, 7];
+
+/// What the node's clients listen to.
+const TOPICS: &str = "block,execution_payload_available,execution_payload";
+
+/// A block as the gossip brings it, with its payload and the columns of that which the node
+/// keeps.
+struct Made {
+    root: Root,
+    block: Vec<u8>,
+    payload: Vec<u8>,
+    columns: Vec<(u64, Vec<u8>)>,
+}
+
+/// An event that the node told the clients of its Beacon API, with when it came.
+#[derive(Clone, Debug)]
+struct Heard {
+    topic: String,
+    root: Root,
+    at: u64,
+}
+
+/// What the node under test does, as the maker hands it messages.
+struct Feed<'a, 'b> {
+    maker: &'a mut Maker<'b>,
+    events: &'a Queue<Event>,
+    heard: &'a Mutex<Vec<Heard>>,
+    client: &'a Client,
+    count: u8,
+}
+
+impl Feed<'_, '_> {
+    /// The next slot for which there is time to make a block.
+    fn next_slot(&mut self) -> u64 {
+        self.maker.node.tick();
+        let now = self.maker.node.store.current_slot();
+        let start = self.maker.node.store.genesis_time_ms + (now + 1) * SLOT_MS;
+        // The execution client needs some time before the slot.
+        let next = now + 1 + u64::from(milliseconds() + SLOT_MS / 4 > start);
+        next.max(FIRST + 1)
+    }
+
+    /// Has the maker's validators make a block in a slot, with its payload.
+    fn make(&mut self, slot: u64) -> Made {
+        // Its execution client begins on the payload shortly before the slot.
+        let start = self.maker.node.store.genesis_time_ms + slot * SLOT_MS;
+        while milliseconds() + SLOT_MS / 5 < start {
+            self.maker.node.tick();
+            self.maker.desk.prepare(&mut self.maker.node);
+            pause(5);
+        }
+        self.maker.node.tick();
+        self.maker.desk.prepare(&mut self.maker.node);
+        let (root, signed, envelope) = self.maker.propose(slot);
+        let s = self.maker.node.spec_at(slot);
+        let own = self.maker.envelope(slot, envelope);
+        let taken = self.maker.api(|api| api.take_envelope(own, Level::Gossip));
+        assert_eq!(taken, Ok(true));
+        let payload = self.maker.letters(Topic::Payload).pop().unwrap();
+        let mut columns = Vec::new();
+        for order in self.maker.published.take() {
+            if let Order::Publish {
+                topic: Topic::Column(subnet),
+                data,
+                ..
+            } = order
+                && KEPT.contains(&subnet)
+            {
+                columns.push((subnet, data));
+            }
+        }
+        assert_eq!(columns.len(), KEPT.len());
+        for own in std::mem::take(&mut self.maker.desk.payloads) {
+            self.maker.node.add_payload(&own.root, own.ssz).unwrap();
+        }
+        self.maker.node.settle().unwrap();
+        Made {
+            root,
+            block: encode(&s, &signed),
+            payload,
+            columns,
+        }
+    }
+
+    /// Hands the node a message, as the gossip would. Gives when.
+    fn send(&mut self, topic: Topic, data: &[u8]) -> u64 {
+        self.count += 1;
+        self.events.put(Event::Message {
+            id: [self.count; 20],
+            topic,
+            fork: Fork::Gloas,
+            from: 1,
+            data: data.to_vec(),
+        });
+        milliseconds()
+    }
+
+    fn send_columns(&mut self, made: &Made) -> u64 {
+        let mut last = 0;
+        for (subnet, data) in &made.columns {
+            last = self.send(Topic::Column(*subnet), data);
+        }
+        last
+    }
+
+    /// When the node said something of a block, waiting up to so long for it.
+    fn wait_for(&self, topic: &str, root: &Root, most: u64) -> Option<u64> {
+        let end = milliseconds() + most;
+        loop {
+            let found = self.when(topic, root);
+            if found.is_some() || milliseconds() >= end {
+                return found;
+            }
+            pause(5);
+        }
+    }
+
+    fn when(&self, topic: &str, root: &Root) -> Option<u64> {
+        let heard = self.heard.lock().unwrap();
+        let found = heard
+            .iter()
+            .find(|heard| heard.topic == topic && heard.root == *root);
+        found.map(|heard| heard.at)
+    }
+
+    /// When the execution client was handed each payload, and when it answered.
+    fn handed(&self) -> Vec<(u64, u64)> {
+        self.client.payloads.lock().unwrap().clone()
+    }
+}
+
+/// Listens to the node's events until it stops.
+fn listen(port: u16, heard: &Mutex<Vec<Heard>>) {
+    let mut stream = loop {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(stream) => break stream,
+            Err(_) => pause(5),
+        }
+    };
+    let request = format!(
+        "GET /eth/v1/events?topics={TOPICS} HTTP/1.1\r\nHost: localhost\r\n\
+         Accept: text/event-stream\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut bytes = Vec::new();
+    let mut buffer = vec![0; 1 << 16];
+    while let Ok(count) = stream.read(&mut buffer) {
+        if count == 0 {
+            return;
+        }
+        let at = milliseconds();
+        bytes.extend_from_slice(&buffer[..count]);
+        while let Some(end) = bytes.windows(2).position(|pair| pair == b"\n\n") {
+            let text = String::from_utf8_lossy(&bytes[..end]).into_owned();
+            bytes.drain(..end + 2);
+            let (mut topic, mut data) = (None, None);
+            for line in text.lines() {
+                topic = line.strip_prefix("event: ").map(str::to_string).or(topic);
+                data = line.strip_prefix("data: ").map(str::to_string).or(data);
+            }
+            let (Some(topic), Some(data)) = (topic, data) else {
+                continue;
+            };
+            let data = json::parse(data.as_bytes()).unwrap();
+            let root = data.get("block_root").or(data.get("block")).unwrap();
+            let root = json::hex(root.text().unwrap()).unwrap().try_into().unwrap();
+            heard.lock().unwrap().push(Heard { topic, root, at });
+        }
+    }
+}
+
+/// The rules of both nodes: Gloas begins in the second epoch.
+fn rules() -> Spec {
+    let mut spec = Spec::minimal(Fork::Fulu);
+    spec.slot_duration_ms = SLOT_MS;
+    for fork in FORKS {
+        spec.epochs[fork.index()] = match fork {
+            Fork::Gloas => 1,
+            fork if fork > Fork::Gloas => FAR_FUTURE,
+            _ => 0,
+        };
+    }
+    spec
+}
+
+/// The maker, a node with validators and an execution client that builds payloads with a
+/// blob each. It is ready once Gloas has begun.
+fn with_maker(spec: &Spec, folder: &Path, times: Genesis, act: impl FnOnce(&mut Maker)) {
+    let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
+    let setup = Setup::from_json_text(text, true).unwrap();
+    let blob = vec![0; 131_072];
+    let commitment = setup.blob_to_kzg_commitment(&blob).unwrap();
+    let prover = CellProver::new(&setup);
+    let (_, proofs) = prover.compute_cells_and_kzg_proofs(&setup, &blob).unwrap();
+    let proofs: Vec<String> = proofs.iter().map(|proof| json::to_hex(proof)).collect();
+    let building = Arc::new(Mutex::new(Building {
+        spec: spec.clone(),
+        order: None,
+        asked: Vec::new(),
+        reject_payload: false,
+        blob: (json::to_hex(&blob), json::to_hex(&commitment), proofs),
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let building = Arc::clone(&building);
+            std::thread::spawn(move || serve(stream.unwrap(), building));
+        }
+    });
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_string();
+    std::fs::write(path("jwt.hex"), "11".repeat(32)).unwrap();
+    let (data, jwt, file) = (path("maker"), path("jwt.hex"), path("genesis.ssz"));
+    let settings = Settings {
+        spec,
+        folder: &data,
+        start: "",
+        engine: Some((&url, &jwt)),
+        threads: 1,
+        light: false,
+        ignores_age: true,
+        trusted: None,
+    };
+    let node = open(&settings, times, Origin::File(&file)).unwrap();
+    let orders = Queue::new();
+    let mut maker = Maker {
+        node,
+        seen: Seen::new(),
+        desk: Desk::new(),
+        setup,
+        published: orders.other_end(),
+        orders,
+        held: Pool::new(0),
+    };
+    maker.wait_for(FIRST);
+    assert_eq!(maker.api(|api| api.prepare(&[(0, [7; 20])])), Ok(()));
+    act(&mut maker);
+}
+
+/// Runs the node under test, whose execution client is in a mood, as `feed` hands it
+/// messages. It stops once `feed` is over. Gives the folder with its data, and the network's
+/// genesis.
+fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf, Genesis) {
+    let spec = rules();
+    let folder = std::env::temp_dir().join(format!("arrival-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let state = genesis(&spec);
+    std::fs::write(folder.join("genesis.ssz"), encode(&spec, &state)).unwrap();
+    let times = Genesis {
+        time: state.genesis_time,
+        validators_root: state.genesis_validators_root,
+    };
+    let client = Client::new(&format!("arrival-{name}"));
+    client.be(mood);
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_string();
+    let (data, file) = (path("data"), path("genesis.ssz"));
+    let settings = Settings {
+        spec: &spec,
+        folder: &data,
+        start: "",
+        engine: Some((&client.url, &client.secret)),
+        threads: 2,
+        light: false,
+        ignores_age: true,
+        trusted: None,
+    };
+    let mut node = open(&settings, times, Origin::File(&file)).unwrap();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let front = Front {
+        server: Server::new("127.0.0.1", Some(port), None, None).unwrap(),
+        config: Json::Null,
+        identity: Identity {
+            peer_id: String::new(),
+            enr: "enr:-made-up".to_string(),
+            p2p_addresses: Vec::new(),
+            discovery_addresses: Vec::new(),
+            metadata: MetaData {
+                sequence_number: 0,
+                attestation_subnets: [0; 8],
+                sync_subnets: 0,
+                custody_group_count: 4,
+            },
+        },
+        numbers: Vec::new(),
+        peers: Vec::new(),
+        told: Told::default(),
+    };
+    let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
+    let setup = Arc::new(Setup::from_json_text(text, true).unwrap());
+    let watcher = node.watcher();
+    let fetcher = node.fetcher(&setup);
+    let (events, orders) = (Queue::new(), Queue::new());
+    let mut chain = Chain::new(
+        node,
+        Some(front),
+        setup,
+        KEPT.to_vec(),
+        0,
+        events.other_end(),
+        orders.other_end(),
+    );
+    let heard = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        if let Some((fetcher, fetching)) = fetcher {
+            chain.set_fetching(Some(fetching));
+            scope.spawn(move || fetcher.run());
+        }
+        if let Some(watcher) = watcher {
+            scope.spawn(move || watcher.run());
+        }
+        scope.spawn(|| listen(port, &heard));
+        let (heard, client, folder) = (&heard, &client, &folder);
+        scope.spawn(move || {
+            with_maker(&rules(), folder, times, |maker| {
+                let mut fed = Feed {
+                    maker,
+                    events: &events,
+                    heard,
+                    client,
+                    count: 0,
+                };
+                feed(&mut fed);
+            });
+            drop(events);
+        });
+        assert_eq!(chain.run(), Err("the network has stopped".to_string()));
+        drop(orders);
+    });
+    (folder, times)
+}
+
+/// The node's data, as it would find it after a restart without its execution client.
+fn reopen(folder: &Path, times: Genesis, act: impl FnOnce(&mut crate::node::Node)) {
+    let spec = rules();
+    let data = folder.join("data");
+    let settings = Settings {
+        spec: &spec,
+        folder: data.to_str().unwrap(),
+        start: "",
+        engine: None,
+        threads: 1,
+        light: false,
+        ignores_age: true,
+        trusted: None,
+    };
+    let mut node = open(&settings, times, Origin::Folder).unwrap();
+    node.tick();
+    act(&mut node);
+}
+
+/// The node says that the payload is there once its columns are, without waiting for the
+/// execution client, and then adds it.
+#[test]
+fn columns_come_last() {
+    let mut root = None;
+    let (folder, times) = run("last", Mood::Slow(400), |feed| {
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        feed.send(Topic::Block, &made.block);
+        feed.send(Topic::Payload, &made.payload);
+        pause(300);
+        assert!(
+            feed.when("execution_payload_available", &made.root)
+                .is_none()
+        );
+        let last = feed.send_columns(&made);
+        let available = feed.wait_for("execution_payload_available", &made.root, 2000);
+        let added = feed.wait_for("execution_payload", &made.root, 3000);
+        let (available, added) = (available.unwrap(), added.unwrap());
+        assert!(feed.when("block", &made.root).unwrap() <= available);
+        let handed = feed.handed();
+        assert_eq!(handed.len(), 1);
+        let (_, answered) = handed[0];
+        assert!(last <= available && available < answered && answered <= added);
+        root = Some(made.root);
+    });
+    reopen(&folder, times, |node| {
+        assert_eq!(Some(node.head), root);
+        assert!(node.database.envelope(&node.head).unwrap().is_some());
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A payload that comes before its block waits for it, and is checked as the gossip would
+/// once it is there.
+#[test]
+fn a_payload_comes_before_its_block() {
+    let (folder, times) = run("before", Mood::Well, |feed| {
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        feed.send(Topic::Payload, &made.payload);
+        pause(200);
+        feed.send(Topic::Block, &made.block);
+        pause(200);
+        assert!(feed.when("block", &made.root).is_some());
+        assert!(
+            feed.when("execution_payload_available", &made.root)
+                .is_none()
+        );
+        assert!(feed.handed().is_empty());
+        let last = feed.send_columns(&made);
+        let available = feed.wait_for("execution_payload_available", &made.root, 2000);
+        let added = feed.wait_for("execution_payload", &made.root, 2000);
+        assert!(last <= available.unwrap() && available <= added);
+        assert_eq!(feed.handed().len(), 1);
+    });
+    reopen(&folder, times, |node| {
+        assert!(node.database.envelope(&node.head).unwrap().is_some());
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The validators hear of a payload that the execution client then finds invalid. It isn't
+/// added, and nor is a block that builds on it.
+#[test]
+fn an_invalid_payload_that_was_announced() {
+    let mut roots = Vec::new();
+    let (folder, times) = run("invalid", Mood::Refusing, |feed| {
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        feed.send(Topic::Block, &made.block);
+        feed.send(Topic::Payload, &made.payload);
+        feed.send_columns(&made);
+        assert!(
+            feed.wait_for("execution_payload_available", &made.root, 2000)
+                .is_some()
+        );
+        pause(500);
+        assert_eq!(feed.handed().len(), 1);
+        assert!(feed.when("execution_payload", &made.root).is_none());
+        // The maker's execution client found it valid, so the next block builds on it.
+        let slot = feed.next_slot();
+        let next = feed.make(slot);
+        feed.send(Topic::Block, &next.block);
+        pause(500);
+        assert!(feed.when("block", &next.root).is_none());
+        roots = vec![made.root, next.root];
+    });
+    reopen(&folder, times, |node| {
+        assert_eq!(node.head, roots[0]);
+        assert!(node.database.envelope(&roots[0]).unwrap().is_none());
+        assert!(node.store.find(&roots[1]).is_none());
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The execution client goes away after the block came. The payload is said to be there
+/// all the same, and added once the client is back.
+#[test]
+fn the_execution_client_goes_away_meanwhile() {
+    let (folder, times) = run("away", Mood::Well, |feed| {
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        feed.send(Topic::Block, &made.block);
+        assert!(feed.wait_for("block", &made.root, 1000).is_some());
+        feed.client.be(Mood::Gone);
+        feed.send(Topic::Payload, &made.payload);
+        feed.send_columns(&made);
+        assert!(
+            feed.wait_for("execution_payload_available", &made.root, 2000)
+                .is_some()
+        );
+        pause(1000);
+        assert!(feed.when("execution_payload", &made.root).is_none());
+        let back = milliseconds();
+        feed.client.be(Mood::Well);
+        let added = feed.wait_for("execution_payload", &made.root, 8000);
+        assert!(added.unwrap() > back);
+        assert_eq!(feed.handed().len(), 1);
+    });
+    reopen(&folder, times, |node| {
+        assert!(node.database.envelope(&node.head).unwrap().is_some());
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}

@@ -27,8 +27,8 @@ use store::{Keep, Pointers, Record};
 use transition::{Invalid, Shared, Step};
 use types::network::PowBlock;
 use types::{
-    BeaconBlock, BeaconState, Checkpoint, Fork, NewPayloadRequest, Root, SignedBeaconBlock, Spec,
-    Ssz, encode,
+    BeaconBlock, BeaconState, Checkpoint, Fork, NewPayloadRequest, Root, SignedBeaconBlock,
+    SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
 };
 
 /// The first wait after an error, and the longest one.
@@ -759,13 +759,12 @@ impl Node<'_> {
         Ok(())
     }
 
-    /// Checks the payload of a block that is known, and adds it. Gives whether it is added.
-    /// If not, the execution client has no answer, and the payload can be added later.
-    pub fn try_to_add_payload(&mut self, block: &Root, ssz: &[u8]) -> Result<bool, String> {
-        self.payloads.complaint = String::new();
-        if self.is_engine_away() {
-            return Ok(false);
-        }
+    /// Reads the payload of a block that is known, and checks its hash. Gives the envelope.
+    fn read_payload(
+        &self,
+        block: &Root,
+        ssz: &[u8],
+    ) -> Result<SignedExecutionPayloadEnvelope, String> {
         let entry = self.store.find(block);
         let Some(entry) = entry.and_then(|place| self.store.entries.get(place)) else {
             return Err("its block isn't known".to_string());
@@ -781,6 +780,27 @@ impl Node<'_> {
         if block_hash(&s, payload, &parent, requests) != payload.block_hash {
             return Err("it doesn't have the hash that it says".to_string());
         }
+        Ok(signed)
+    }
+
+    /// Checks all of the payload of a block that is known but what only the execution client
+    /// can say, as the gossip does for one that comes by gossip. The error says what is wrong.
+    pub fn check_payload(&mut self, block: &Root, ssz: &[u8]) -> Result<(), String> {
+        let signed = self.read_payload(block, ssz)?;
+        match self.store.check_envelope(&signed) {
+            Ok(_) => Ok(()),
+            Err(invalid) => Err(invalid.0.to_string()),
+        }
+    }
+
+    /// Checks the payload of a block that is known, and adds it. Gives whether it is added.
+    /// If not, the execution client has no answer, and the payload can be added later.
+    pub fn try_to_add_payload(&mut self, block: &Root, ssz: &[u8]) -> Result<bool, String> {
+        self.payloads.complaint = String::new();
+        if self.is_engine_away() {
+            return Ok(false);
+        }
+        let signed = self.read_payload(block, ssz)?;
         self.payloads.lacks_answer = false;
         let store = &mut self.store;
         match store.on_execution_payload_envelope(&signed, true, &mut self.payloads) {

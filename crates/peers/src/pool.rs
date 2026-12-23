@@ -538,6 +538,34 @@ impl Pool {
         self.shelf.refuse(ready, now);
     }
 
+    /// Notes that a payload that came by request passed the checks.
+    pub fn check_payload(&mut self, root: &Root) {
+        self.shelf.check(root);
+    }
+
+    /// The payloads that came by request and still have to be checked, with their slots and
+    /// envelopes. Their blocks are those that `is_known` knows.
+    pub fn unchecked_payloads(
+        &self,
+        is_known: &impl Fn(&Root) -> bool,
+    ) -> Vec<(Root, u64, Vec<u8>)> {
+        self.shelf.unchecked(is_known)
+    }
+
+    /// A payload that came by request isn't that of its block, so whoever sent it is to
+    /// blame, and others are asked.
+    pub fn refuse_unchecked(&mut self, root: &Root, now: u64) {
+        if let Some(from) = self.shelf.refuse_unchecked(root, now) {
+            self.blames.push((from, Blame::BadBlock));
+        }
+    }
+
+    /// Whether a payload that passed its checks now has all of its columns, and can be
+    /// announced. That is only said once. Gives its slot.
+    pub fn announce_payload(&mut self, root: &Root) -> Option<u64> {
+        self.shelf.announce(root)
+    }
+
     /// A payload is in the chain, or never can be.
     pub fn forget_payload(&mut self, root: &Root) {
         self.shelf.remove(root);

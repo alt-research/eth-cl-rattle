@@ -296,6 +296,7 @@ impl<'a> Chain<'a> {
             if self.node.finds_engine() || self.node.has_held_enough() {
                 self.node.settle()?;
             }
+            self.check_asked();
             self.add_ready()?;
             self.ask(now);
             let may_ask = self.follows && !self.pool.is_busy();
@@ -397,6 +398,7 @@ impl<'a> Chain<'a> {
                 }
                 self.pool
                     .take_payload(&root, slot, 0, ssz, true, milliseconds());
+                self.announce(&root);
             }
         }
         if self.follows {
@@ -835,6 +837,7 @@ impl<'a> Chain<'a> {
             self.orders
                 .put(Order::Verdict(message.id, verdict(&result)));
         }
+        self.announce(&root);
     }
 
     /// The slot and the root of a column's block.
@@ -933,6 +936,43 @@ impl<'a> Chain<'a> {
                     .take_column(root, sidecar.index, encode(&s, sidecar));
             }
         }
+        self.announce(root);
+    }
+
+    /// Says that a payload and all its columns are here once they are, before the execution
+    /// client has looked at it. Validators vote on just that (`validator.md`), and only on
+    /// payloads that passed the checks of the gossip. The event goes out at once.
+    fn announce(&mut self, root: &Root) {
+        if let Some(slot) = self.pool.announce_payload(root) {
+            self.desk.see_blobs(slot, root);
+            self.publish(&beacon_api::Event::execution_payload_available(slot, root));
+            if let Some(front) = &mut self.front {
+                front.server.send_events(milliseconds());
+            }
+        }
+    }
+
+    /// Checks the payloads that came by request, or before their blocks, once their blocks
+    /// are here, as the gossip checks those that come by gossip.
+    fn check_asked(&mut self) {
+        let store = &self.node.store;
+        let is_known = |root: &Root| store.find(root).is_some();
+        for (root, slot, ssz) in self.pool.unchecked_payloads(&is_known) {
+            match self.node.check_payload(&root, &ssz) {
+                Ok(()) => {
+                    self.pool.check_payload(&root);
+                    self.desk.see_payload(slot, &root, milliseconds());
+                    self.announce(&root);
+                }
+                Err(reason) => {
+                    log(&format!(
+                        "{slot} {} came with a wrong payload: {reason}",
+                        to_hex(&root)
+                    ));
+                    self.pool.refuse_unchecked(&root, milliseconds());
+                }
+            }
+        }
     }
 
     /// A payload in its envelope. It can come before its block.
@@ -947,6 +987,13 @@ impl<'a> Chain<'a> {
         if is_checked {
             self.expect(&root);
             self.desk.see_payload(slot, &root, milliseconds());
+            let (builder, hash) = (
+                signed.message.builder_index,
+                signed.message.payload.block_hash,
+            );
+            self.publish(&beacon_api::Event::execution_payload(
+                slot, builder, &hash, &root, None,
+            ));
         }
         let is_early = matches!(result, Err(Refusal::Ignore(_)))
             && self.node.store.find(&root).is_none()
@@ -955,6 +1002,7 @@ impl<'a> Chain<'a> {
             let now = milliseconds();
             self.pool
                 .take_payload(&root, slot, from, data, is_checked, now);
+            self.announce(&root);
         }
         result
     }
@@ -1146,6 +1194,7 @@ impl<'a> Chain<'a> {
                     ssz,
                 });
             }
+            self.announce(&place.root);
             // Other nodes that have made the same ones hopefully begin with others.
             let now = milliseconds();
             let start = (now as usize).checked_rem(made.len()).unwrap_or(0);
@@ -1331,6 +1380,7 @@ impl<'a> Chain<'a> {
                     let ssz = encode(&s, sidecar);
                     self.pool.take_column(&unproved.root, sidecar.index, ssz);
                 }
+                self.announce(&unproved.root);
             } else {
                 self.orders.put(Order::Blame(unproved.from, Fault::Wrong));
             }
@@ -1477,9 +1527,11 @@ impl<'a> Chain<'a> {
             }
             Ok(true) => {
                 self.pool.forget_payload(&root);
-                self.desk.see_payload(slot, &root, milliseconds());
-                self.desk.see_blobs(slot, &root);
-                self.publish(&beacon_api::Event::execution_payload_available(slot, &root));
+                if !ready.is_announced {
+                    self.desk.see_blobs(slot, &root);
+                    self.publish(&beacon_api::Event::execution_payload_available(slot, &root));
+                }
+                self.publish_imported(slot, &root);
                 return self.node.save_payload(&root, ready.ssz, ready.columns);
             }
             Err(reason) => reason,
@@ -1492,6 +1544,27 @@ impl<'a> Chain<'a> {
             self.pool.forget_payload(&root);
         }
         Ok(())
+    }
+
+    /// Tells the Beacon API's clients that a payload is in fork choice now.
+    fn publish_imported(&mut self, slot: u64, root: &Root) {
+        let store = &self.node.store;
+        let Some(place) = store.find(root) else {
+            return;
+        };
+        let Some(entry) = store.entries.get(place) else {
+            return;
+        };
+        let bid = &entry.state().latest_execution_payload_bid;
+        let (builder, hash) = (bid.builder_index, bid.block_hash);
+        let is_optimistic = store.is_optimistic(place);
+        self.publish(&beacon_api::Event::execution_payload(
+            slot,
+            builder,
+            &hash,
+            root,
+            Some(is_optimistic),
+        ));
     }
 
     /// Looks for payloads that have to be here: those that waiting blocks build on, and that

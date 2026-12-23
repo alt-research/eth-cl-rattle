@@ -408,14 +408,19 @@ impl World {
             loop {
                 let known = self.known.clone();
                 let is_known = |root: &Root| known.contains(root);
+                // Those that came by request are checked first.
+                for (root, _, ssz) in self.pool.unchecked_payloads(&is_known) {
+                    if ssz[0] == 1 {
+                        self.pool.refuse_unchecked(&root, self.now);
+                    } else {
+                        self.pool.check_payload(&root);
+                    }
+                }
                 while let Some(ready) = self.pool.take_ready_payload(&is_known, self.now) {
                     assert_eq!(ready.columns.len(), self.needs.len());
-                    if ready.ssz[0] == 1 {
-                        self.pool.refuse_payload(ready, self.now);
-                    } else {
-                        self.payloads.insert(ready.root);
-                        self.pool.forget_payload(&ready.root);
-                    }
+                    assert!(ready.ssz[0] != 1);
+                    self.payloads.insert(ready.root);
+                    self.pool.forget_payload(&ready.root);
                 }
                 let payloads = self.payloads.clone();
                 let is_next = |block: &BeaconBlock| {
@@ -640,13 +645,23 @@ fn payloads_come_after_their_blocks() {
         pool.end(ask.number, true, 100);
     }
     assert_eq!(payloads, 1);
-    // It waits for its column and for its block.
+    // It waits for its checks, its column and its block.
     let all = |_: &Root| true;
+    assert!(pool.unchecked_payloads(&known).is_empty());
+    assert_eq!(pool.unchecked_payloads(&all), [(root(11, 0), 11, vec![11])]);
     assert!(pool.take_ready_payload(&all, 100).is_none());
+    pool.check_payload(&root(11, 0));
+    assert!(pool.unchecked_payloads(&all).is_empty());
+    assert!(pool.take_ready_payload(&all, 100).is_none());
+    assert_eq!(pool.announce_payload(&root(11, 0)), None);
     pool.take_column(&root(11, 0), 2, vec![2]);
+    // Then it can be said to be here, once.
+    assert_eq!(pool.announce_payload(&root(11, 0)), Some(11));
+    assert_eq!(pool.announce_payload(&root(11, 0)), None);
     assert!(pool.take_ready_payload(&known, 100).is_none());
     let ready = pool.take_ready_payload(&all, 100).unwrap();
     assert!(ready.root == root(11, 0) && ready.slot == 11 && ready.ssz == [11]);
+    assert!(ready.is_announced);
     assert_eq!(ready.columns, [(2, vec![2])]);
     pool.put_payload_back(ready, 2100);
     assert!(pool.take_ready_payload(&all, 2099).is_none());
@@ -660,6 +675,14 @@ fn payloads_come_after_their_blocks() {
     assert!(matches!(asks[0].request, Request::PayloadsByRoot(_)));
     pool.take_asked_payload(asks[0].number, &root(11, 0), 11, vec![11], 2100);
     pool.end(asks[0].number, true, 2100);
+    assert!(pool.take_ready_payload(&all, 2100).is_none());
+    // So is one that turns out to be wrong once it's checked, and one that passed the checks
+    // of the gossip takes its place.
+    let second = asks[0].peer;
+    pool.refuse_unchecked(&root(11, 0), 2100);
+    assert_eq!(pool.take_blames(), [(second, Blame::BadBlock)]);
+    assert!(pool.unchecked_payloads(&all).is_empty());
+    assert!(pool.take_payload(&root(11, 0), 11, 3, vec![11], true, 2100));
     assert!(pool.take_ready_payload(&all, 2100).is_some());
     pool.forget_payload(&root(11, 0));
     assert_eq!(pool.payload_count(), 2);
@@ -704,8 +727,9 @@ fn payloads_that_come_before_their_blocks() {
     assert!(pool.take_ready_payload(&known, 0).is_none());
     pool.expect_payload(root(11, 0), 11, Vec::new());
     assert!(pool.take_payload(&root(11, 0), 11, 2, payload(3), true, 0));
+    assert!(pool.unchecked_payloads(&known).is_empty());
     let ready = pool.take_ready_payload(&known, 0).unwrap();
-    assert!(ready.ssz == payload(3) && ready.from == 2);
+    assert!(ready.ssz == payload(3) && ready.from == 2 && !ready.is_announced);
     pool.forget_payload(&root(11, 0));
     // Nodes can't fill the pool with made-up ones, which go after a slot.
     let mut count = 0;
