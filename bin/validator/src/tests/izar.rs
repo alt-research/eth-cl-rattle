@@ -6,6 +6,7 @@ use super::hostile::{AGE, OURS, SLOT, SLOTS_PER_EPOCH, bytes, query, serve, writ
 use crate::counter::Counter;
 use crate::keeper::{Keeper, Start};
 use crate::keys::{KEY_CACHE, Keys, VRF_CACHE};
+use crate::making::{Wish, make};
 use crate::running::{Settings, Signer, run};
 use bls::SecretKey;
 use json::{Json, to_hex};
@@ -511,11 +512,10 @@ fn post_quantum_keys_start_only_with_their_counts() {
         .map(|leaf| leaf.ok().unwrap().index())
         .collect();
     assert_eq!(taken, [0, 1, 0]);
-    let text = counter.export(&[first, second]);
+    let text = counter.export().unwrap();
     let mut moved = Counter::open(&other, &NETWORK, &[]).unwrap();
     moved.import(text.as_bytes()).unwrap();
-    assert!(moved.next(&first) >= 2 && moved.next(&second) >= 1);
-    assert!(moved.left(&first) <= LEAVES - 2);
+    assert!(moved.next(&first) >= Some(2) && moved.next(&second) >= Some(1));
     drop(moved);
     assert!(start(&keys, &passwords, &other).is_ok());
     let foreign = Counter::open(&other, &[8; 32], &[first]).err().unwrap();
@@ -561,4 +561,84 @@ fn slashing_protection_and_counts_share_a_folder() {
     let mut counter = Counter::open(&data, &NETWORK, &[secrets.public_key]).unwrap();
     let next = counter.take(&[secrets.public_key]).unwrap().pop().unwrap();
     assert!(next.ok().unwrap().index() > last);
+}
+
+#[test]
+fn a_key_is_made_in_parts() {
+    let base = folder("made");
+    let (keys, passwords) = (format!("{base}/keys"), format!("{base}/passwords"));
+    let data = format!("{base}/data");
+    fs::create_dir_all(&base).unwrap();
+    let made = |height: Option<u32>| {
+        make(&Wish {
+            keystores: &keys,
+            passwords: &passwords,
+            data: &data,
+            name: "new",
+            height,
+            threads: std::thread::available_parallelism().unwrap().get(),
+        })
+    };
+    let failed = |height: Option<u32>, reason: &str| {
+        let error = made(height).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    };
+    let path = |ending: &str| format!("{keys}/new.{ending}");
+    failed(Some(18), "has no slashing protection");
+    let (keeper, _) = Keeper::open(&data, Some(&NETWORK), Start::OldOrNew).unwrap();
+    failed(Some(33), "--height is at most 32");
+    // While the folder is in use, all is made, but nobody can use the key yet.
+    failed(Some(18), "it can't be used before it is counted");
+    drop(keeper);
+    assert!(Keys::open(&keys, &passwords, 2, 1000).unwrap().waiting() == 0);
+    failed(Some(17), "was begun with --height 18");
+    let whole = fs::read(path("parts")).unwrap();
+    let block = 256 * xmss::NODE + 8;
+    assert_eq!(whole.len(), block + 4 * vrf::NODE + 8);
+
+    // What a crash cut off or left wrong is made again, and the rest is taken as it is.
+    let mut bad = whole.clone();
+    bad[block + 5] ^= 1;
+    for parts in [&bad[..], &whole[..block + 9], &whole[..block]] {
+        fs::write(path("parts"), parts).unwrap();
+        let keeper = open_soon(&data);
+        failed(None, "it can't be used before it is counted");
+        drop(keeper);
+        assert!(fs::read(path("parts")).unwrap() == whole);
+    }
+    made(None).unwrap();
+    failed(None, "is there already");
+    let mut names: Vec<String> = fs::read_dir(&keys)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["new.json", "new.vrf-cache", "new.xmss-cache"]);
+
+    // It signs, and reveals the secrets of the first slots.
+    let open = || start(&keys, &passwords, &data).unwrap();
+    let opened = open();
+    let name = opened.pubkeys_of(true)[0];
+    let public_key = types::key_in(&name).unwrap();
+    assert!(opened.reveal(&name, 3 << 16).is_some());
+    drop(opened);
+    let mut counter = Counter::open(&data, &NETWORK, &[public_key]).unwrap();
+    assert_eq!(counter.next(&public_key), Some(0));
+    counter.take(&[public_key]).unwrap();
+    drop(counter);
+
+    // Lost caches come back as they were, and the count stays.
+    let caches = [KEY_CACHE, VRF_CACHE].map(|cache| fs::read(path(cache)).unwrap());
+    fs::remove_file(path(VRF_CACHE)).unwrap();
+    made(Some(18)).unwrap();
+    assert!(caches == [KEY_CACHE, VRF_CACHE].map(|cache| fs::read(path(cache)).unwrap()));
+    drop(open());
+    let counter = Counter::open(&data, &NETWORK, &[public_key]).unwrap();
+    assert!(counter.next(&public_key) > Some(0));
+    fs::remove_dir_all(&base).unwrap();
+}
+
+/// Holds a data folder, as a running program does.
+fn open_soon(data: &str) -> Keeper {
+    super::open(data, Start::Old).unwrap().0
 }

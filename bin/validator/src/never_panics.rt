@@ -19,6 +19,7 @@ mod files;
 mod keeper;
 mod keymanager;
 mod listening;
+mod making;
 mod nodes;
 mod payload_committee;
 mod planning;

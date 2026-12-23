@@ -90,7 +90,13 @@ pub fn contribution(slot: u64, subcommittee: u64, head: &Root) -> String {
 fn revealed(reveal: &Reveal) -> String {
     match reveal {
         Reveal::Signature(signature) => to_hex(signature),
-        Reveal::Secret(proof) => to_hex(proof.as_flattened()),
+        Reveal::Secret(proof) => {
+            let mut bytes = Vec::new();
+            for node in proof.iter() {
+                bytes.extend_from_slice(node);
+            }
+            to_hex(&bytes)
+        }
     }
 }
 

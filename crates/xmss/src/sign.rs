@@ -90,7 +90,9 @@ pub(crate) fn search(
         state[2] ^= u32::from_le_bytes(last.to_be_bytes()) as u64;
         permute(&mut state);
         // The first 20 bytes of the digest.
-        let sum = digit_sum(state[0]) + digit_sum(state[1]) + digit_sum(state[2] & 0xffff_ffff);
+        let sum = digit_sum(state[0])
+            .wrapping_add(digit_sum(state[1]))
+            .wrapping_add(digit_sum(state[2] & 0xffff_ffff));
         if sum == 160 {
             return Some(tries);
         }

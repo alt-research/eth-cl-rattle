@@ -19,6 +19,16 @@ use crate::{CHAINS, HEIGHT, NODE, Node, PUBLIC_KEY, SEED};
 /// The level that the specification keeps, below which a part of the tree is made at once.
 pub const PART: u32 = 10;
 
+/// The index of the node of a level above a leaf.
+fn above(number: u32, level: u32) -> u32 {
+    ((number as u64) >> level.min(HEIGHT as u32)) as u32
+}
+
+/// The first leaf under a node of a level.
+fn below(index: u64, level: u32) -> u32 {
+    (index << level.min(HEIGHT as u32)) as u32
+}
+
 /// The levels of a part of the tree, from its first leaf on.
 struct Part {
     first: u32,
@@ -30,7 +40,7 @@ impl Part {
     /// The node at a level with an index, if the part has it.
     fn node(&self, low: u32, height: u32, index: u32) -> Option<Node> {
         let level = self.levels.get(height.checked_sub(low)? as usize)?;
-        let at = index.checked_sub(self.first >> height)?;
+        let at = index.checked_sub(above(self.first, height))?;
         level.get(at as usize).copied()
     }
 }
@@ -103,7 +113,7 @@ fn climb(own: &Node, nodes: Vec<Node>, from: u32, first: u32, to: u32) -> Vec<Ve
     let mut levels = vec![nodes];
     let mut height = from;
     while height < to && height < HEIGHT as u32 {
-        let index = first >> height;
+        let index = above(first, height);
         let Some(below) = levels.last() else {
             break;
         };
@@ -156,7 +166,7 @@ fn between(kept: u32, low: u32, height: u32) -> u32 {
 
 /// The first leaf under the node of a level above a leaf.
 fn first_under(number: u32, level: u32) -> u32 {
-    ((number as u64) >> level << level) as u32
+    below(above(number, level) as u64, level)
 }
 
 /// The part between `from` and `to` around a leaf, from all nodes of these levels.
@@ -165,7 +175,7 @@ fn cut(levels: &[Vec<Node>], from: u32, to: u32, number: u32) -> Option<Part> {
     let mut part = Vec::new();
     let mut height = from;
     for level in levels {
-        let start = (first >> height) as usize;
+        let start = above(first, height) as usize;
         let count = 1usize << to.checked_sub(height)?.min(HEIGHT as u32);
         part.push(level.get(start..start.checked_add(count)?)?.to_vec());
         height = height.saturating_add(1);
@@ -191,14 +201,14 @@ pub fn part(seed: &[u8; SEED], height: u32, index: u64) -> Option<Node> {
     }
     let (own, _) = key_values(seed, last_leaf(height));
     let low = low(height);
-    let first = (index << low) as u32;
+    let first = below(index, low);
     let levels = subtree(&own, seed, first, low);
     levels.last()?.first().copied()
 }
 
 /// The last leaf of a key, `2^height - 1`.
 fn last_leaf(height: u32) -> u32 {
-    ((1u64 << height.min(HEIGHT as u32)) - 1) as u32
+    (1u64 << height.min(HEIGHT as u32)).wrapping_sub(1) as u32
 }
 
 impl Key {
@@ -207,10 +217,8 @@ impl Key {
     /// height is above 32.
     pub fn generate(seed: &[u8; SEED], height: u32) -> Option<Key> {
         let mut all = Vec::new();
-        let mut index = 0;
-        while index < parts(height) {
+        for index in 0..parts(height) {
             all.push(part(seed, height, index)?);
-            index += 1;
         }
         Key::from_parts(seed, height, low(height), &all)
     }
@@ -230,9 +238,11 @@ impl Key {
         let root = *upper.last()?.first()?;
         // The parts below the first node of `kept` are known now.
         let mut first = Vec::new();
+        let mut at = low;
         for level in &levels {
-            let count = 1usize << (kept - low - first.len() as u32);
+            let count = 1usize << kept.saturating_sub(at).min(HEIGHT as u32);
             first.push(level.get(..count)?.to_vec());
+            at = at.saturating_add(1);
         }
         let middle = if kept > low {
             Some(Part {
@@ -265,7 +275,7 @@ impl Key {
         out.extend_from_slice(&last_leaf(self.height).to_le_bytes());
         // The nodes of level 10, or of `kept` if it is higher.
         let level = self.kept.max(PART);
-        let count = 1usize << self.height.saturating_sub(level);
+        let count = 1usize << self.height.saturating_sub(level).min(HEIGHT as u32);
         if let Some(nodes) = self.upper.get((level - self.kept) as usize) {
             for node in nodes.iter().take(count) {
                 out.extend_from_slice(node);
@@ -313,7 +323,7 @@ impl Key {
             if count == 0 || !count.is_power_of_two() || count > parts(height) {
                 return None;
             }
-            let level = height - count.trailing_zeros();
+            let level = height.saturating_sub(count.trailing_zeros());
             let kept = between(kept, level, height);
             let mut levels = climb(&own, nodes.to_vec(), level, 0, kept);
             let nodes = levels.pop()?;
@@ -384,15 +394,13 @@ impl Key {
             let first = first_under(number, self.kept);
             if self.middle.as_ref().map(|part| part.first) != Some(first) {
                 let mut tops = Vec::new();
-                let mut k: u64 = 0;
-                while k < 1u64 << (self.kept - low) {
-                    let start = first.wrapping_add((k << low) as u32);
+                for k in 0..1u64 << (self.kept - low).min(HEIGHT as u32) {
+                    let start = first.wrapping_add(below(k, low));
                     let levels = subtree(&self.own, &self.seed, start, low);
                     match levels.last().and_then(|level| level.first()) {
                         Some(top) => tops.push(*top),
                         None => return false,
                     }
-                    k += 1;
                 }
                 let mut levels = climb(&self.own, tops, low, first, self.kept);
                 levels.pop();

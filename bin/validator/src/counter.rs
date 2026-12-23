@@ -106,14 +106,9 @@ impl Counter {
         Ok(self.leaves.written(write))
     }
 
-    /// The leaf where a key signs next.
-    pub fn next(&self, key: &PqPubkey) -> u64 {
-        self.leaves.next(key).unwrap_or(0)
-    }
-
-    /// How many leaves a key has left.
-    pub fn left(&self, key: &PqPubkey) -> u64 {
-        self.leaves.left(key).unwrap_or(0)
+    /// The leaf where a key signs next, if it is counted.
+    pub fn next(&self, key: &PqPubkey) -> Option<u64> {
+        self.leaves.next(key)
     }
 
     /// Hands out a leaf for each of some keys, in their order, all with one write. When this
@@ -143,7 +138,12 @@ impl Counter {
         Ok(())
     }
 
-    pub fn export(&self, keys: &[PqPubkey]) -> String {
-        self.leaves.export(keys)
+    /// What all keys have used, for another program, or `None` if there is no key.
+    pub fn export(&self) -> Option<String> {
+        let keys = self.leaves.keys();
+        if keys.is_empty() {
+            return None;
+        }
+        Some(self.leaves.export(&keys))
     }
 }

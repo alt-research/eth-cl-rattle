@@ -233,6 +233,15 @@ impl Leaves {
         &self.network
     }
 
+    /// All keys that are counted.
+    pub fn keys(&self) -> Vec<PqPubkey> {
+        let mut keys = Vec::with_capacity(self.counts.len());
+        for (key, _) in self.counts.entries() {
+            keys.push(*key);
+        }
+        keys
+    }
+
     /// The leaf where a key signs next, if it is counted.
     pub fn next(&self, key: &PqPubkey) -> Option<u64> {
         Some(self.counts.get(key)?.next)

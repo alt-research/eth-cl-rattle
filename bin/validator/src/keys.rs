@@ -401,7 +401,7 @@ fn load_all(
     if threads < 2 || half == 0 {
         let mut loaded = Vec::with_capacity(found.len());
         for (keystore, secrets) in found {
-            let next = counter.next(&secrets.public_key);
+            let next = counter.next(&secrets.public_key).unwrap_or(0);
             loaded.push(load(keystore, secrets, next));
         }
         return loaded;
@@ -415,7 +415,7 @@ fn load_all(
 }
 
 /// The password of a keystore `NAME`, in the file `NAME` or `NAME.txt`.
-fn password_of(passwords: &str, name: &str) -> Result<(String, String), String> {
+pub fn password_of(passwords: &str, name: &str) -> Result<(String, String), String> {
     let mut path = format!("{passwords}/{name}");
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,

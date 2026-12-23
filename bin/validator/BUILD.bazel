@@ -9,6 +9,7 @@ rattle_binary(
         "//crates/beacon_api",
         "//crates/bls",
         "//crates/config",
+        "//crates/hashes",
         "//crates/http",
         "//crates/json",
         "//crates/keystore",

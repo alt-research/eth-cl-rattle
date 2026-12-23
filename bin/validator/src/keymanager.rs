@@ -17,7 +17,7 @@
 
 use crate::board::{Board, log};
 use crate::clock::{now, pause};
-use crate::files::{folder_of, make_folder, remove, save};
+use crate::files::{folder_of, make_folder, random, remove, save};
 use crate::keys::{FILE, Place, Remote, Sealed, Unsealed, unseal_all};
 use crate::secure::{Files, Stream};
 use beacon_api::{Parsed, parse_request};
@@ -25,8 +25,8 @@ use bls::PublicKey;
 use http::Address;
 use json::to_hex;
 use keystore::Keystore;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Read};
+use std::fs;
+use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
@@ -94,11 +94,7 @@ pub fn token(path: &str) -> Result<String, String> {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(format!("{path}: {error}")),
     }
-    let mut bytes = [0; 32];
-    File::open("/dev/urandom")
-        .and_then(|mut random| random.read_exact(&mut bytes))
-        .map_err(|error| format!("/dev/urandom: {error}"))?;
-    let token = json::to_hex(&bytes);
+    let token = json::to_hex(&random::<32>()?);
     let name = path.rsplit('/').next().unwrap_or(path);
     save(folder_of(path), name, token.as_bytes())?;
     Ok(token)

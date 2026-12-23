@@ -12,6 +12,7 @@ workspace = true
 beacon_api = { path = "../../crates/beacon_api" }
 bls = { path = "../../crates/bls" }
 config = { path = "../../crates/config" }
+hashes = { path = "../../crates/hashes" }
 http = { path = "../../crates/http" }
 json = { path = "../../crates/json" }
 keystore = { path = "../../crates/keystore" }

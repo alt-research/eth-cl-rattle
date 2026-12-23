@@ -159,14 +159,15 @@ impl Tree {
     /// The proof of a slot, `compute_vrf_proof`: its secret, and then its leaf's path to the
     /// root. It makes the part of the tree under the slot again.
     pub fn proof(&self, slot: u64) -> Option<Vec<Node>> {
-        if slot >= 1 << self.depth {
+        let depth = self.depth.min(DEPTH);
+        if slot >= 1 << depth {
             return None;
         }
-        let low = low(self.depth);
+        let low = depth.min(PART);
         let first = slot >> low << low;
         let lower = subtree(&self.seed, first, low);
         let mut proof = vec![secret(&self.seed, slot)];
-        for height in 0..self.depth {
+        for height in 0..depth {
             let sibling = (slot >> height) ^ 1;
             let node = if height < low {
                 let level = lower.get(height as usize)?;
@@ -183,11 +184,13 @@ impl Tree {
     /// The nodes that it keeps lowest, which hold no secret: the first slot and the last, four
     /// bytes each, and then the nodes. For a whole tree, this is py-lean-pq's cache.
     pub fn cache(&self) -> Vec<u8> {
-        let last = ((1u64 << self.depth) - 1) as u32;
+        let last = (1u64 << self.depth.min(DEPTH)).wrapping_sub(1) as u32;
         let mut out = 0u32.to_le_bytes().to_vec();
         out.extend_from_slice(&last.to_le_bytes());
         if let Some(nodes) = self.levels.first() {
-            out.extend_from_slice(nodes.as_flattened());
+            for node in nodes {
+                out.extend_from_slice(node);
+            }
         }
         out
     }

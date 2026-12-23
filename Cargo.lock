@@ -738,6 +738,7 @@ dependencies = [
  "beacon_api",
  "bls",
  "config",
+ "hashes",
  "http",
  "json",
  "keystore",

@@ -2,7 +2,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.hashes.crate.given use
-    keccak-absorb-given, keccak-digest-given, keccak-permute-given, sha256-compress-given, sha256-compress_all-given,
+    keccak-absorb-given, keccak-padded-given, keccak-permute-given, keccak-shake256_into-given,
+    keccak-squeeze-given, sha256-compress-given, sha256-compress_all-given,
     sha256-digest-given, sha256-impl-Hasher-finish-given, sha256-rounds-given, sha256-schedule-given,
     sha256-sha256_pair-given, wide-rounds-given, wide-schedule-given, wide-sha256_level-given,
     wide-sha256_pairs-given, wide-digests-given, wide-sha256_blocks-given, wide-start-given
@@ -12,28 +13,32 @@ abbrev pub keccak-permute {𝓁} : keccak-permute-given {𝓁, _}
 keccak-permute = record {
   loop-round = λ now. ⊤;
   loop-round-measure = λ now. 24 - now.round;
-  loop-x = λ now. ⊤;
-  loop-x-measure = λ now. 5 - now.x;
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. 25 - now.i;
-  loop-i-2 = λ now. ⊤;
-  loop-i-2-measure = λ now. 25 - now.i;
-  loop-i-3 = λ now. ⊤;
-  loop-i-3-measure = λ now. 25 - now.i;
 }
 
 abbrev pub keccak-absorb {𝓁} : keccak-absorb-given {𝓁, _}
 keccak-absorb = record {
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.block - now.i;
+  loop-rest = λ now. now.w ≤ 17;
+  loop-rest-measure = λ now. length now.rest;
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. length now.rest - now.k;
 }
 
-abbrev pub keccak-digest {𝓁} : (generics : _) → keccak-digest-given {𝓁, _} generics
-keccak-digest generics = record {
+abbrev pub keccak-padded {𝓁} : keccak-padded-given {𝓁, _}
+keccak-padded = record {
   loop-rest = λ now. ⊤;
   loop-rest-measure = λ now. length now.rest;
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. 136 - now.i;
+}
+
+abbrev pub keccak-squeeze {𝓁} : keccak-squeeze-given {𝓁, _}
+keccak-squeeze = record {
+  loop-w = λ now. ⊤;
+  loop-w-measure = λ now. 17 - now.w;
+}
+
+abbrev pub keccak-shake256_into {𝓁} : keccak-shake256_into-given {𝓁, _}
+keccak-shake256_into = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
 }
 
 abbrev pub sha256-schedule {𝓁} : sha256-schedule-given {𝓁, _}

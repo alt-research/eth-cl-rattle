@@ -628,7 +628,7 @@ fn exit(options: &Options) -> Result<(), String> {
             .map_err(|error| format!("the standard output: {error}"))?;
         say(&format!(
             "Signed {} exits from epoch {epoch} on, and sent none. Whoever has them can send them, \
-             also in later forks: keep them like the keys.",
+             also in later forks before Izar: keep them like the keys.",
             signed.len()
         ));
         return Ok(());
@@ -706,6 +706,9 @@ impl Manager<'_> {
         let epoch = epoch.unwrap_or(current);
         if epoch == FAR_FUTURE {
             return (400, error("the epoch is too large"));
+        }
+        if board.chain.spec.fork_at(epoch.max(current)) >= Fork::Izar {
+            return (400, error(&Why::Requested.explain()));
         }
         let path = format!("/eth/v1/beacon/states/head/validators/{}", to_hex(pubkey));
         let end = now().saturating_add(ASK_MS);
