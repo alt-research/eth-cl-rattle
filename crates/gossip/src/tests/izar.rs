@@ -83,7 +83,9 @@ fn signatures_are_checked_with_the_keys_of_their_epoch() {
     ));
     for (slot, epoch, expected) in [
         (slots - 1, 0, Ok(())),
-        (slots - 1, 1, other_side),
+        // The first block of Izar can come a little early, but no message comes much earlier.
+        (slots - 1, 1, Ok(())),
+        (slots - 1, 2, other_side),
         (slots, 0, other_side),
         (slots, 1, Ok(())),
     ] {

@@ -132,10 +132,21 @@ impl<'a> Gate<'a> {
         signing::signing_root(&s, object, &domain)
     }
 
+    /// Looks at a state with the keys for a message of some epoch. It is that after the head,
+    /// but for the first block of Izar, which can come a moment before Izar starts.
+    fn at_keys<T>(&mut self, epoch: u64, look: impl FnOnce(&mut Step) -> Verdict<T>) -> Verdict<T> {
+        let is_early = self.is_izar(epoch) && !self.is_izar_now();
+        if is_early && epoch == self.store.current_epoch().saturating_add(1) {
+            let head = self.head()?.place;
+            return self.at_later_slot(head, self.start_of(epoch), look);
+        }
+        self.at_head(look)
+    }
+
     /// Checks that a validator signed a message of some epoch.
     pub(crate) fn check_signer(&mut self, index: u64, epoch: u64, claim: &Claim) -> Verdict {
         let is_izar = self.is_izar(epoch);
-        self.at_head(|step| {
+        self.at_keys(epoch, |step| {
             expect_claim(step, index, is_izar, claim)?;
             must(step.settle())
         })
@@ -149,7 +160,7 @@ impl<'a> Gate<'a> {
         claim: &Claim,
     ) -> Verdict<Signatures> {
         let is_izar = self.is_izar(epoch);
-        self.at_head(|step| {
+        self.at_keys(epoch, |step| {
             expect_claim(step, index, is_izar, claim)?;
             Ok(Signatures::take(step))
         })
