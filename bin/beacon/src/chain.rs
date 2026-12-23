@@ -16,7 +16,7 @@ use crate::files::parse_block;
 use crate::join::save_groups;
 use crate::network::{Event, Order};
 use crate::news::News;
-use crate::node::{NO_ROOT, Node, log, payload_records};
+use crate::node::{NO_ROOT, Node, add_data, log, payload_records};
 use crate::proving::which_are_proved;
 use crate::queue::Queue;
 use crate::saver::{After, Job as SaveJob, Saving};
@@ -1017,8 +1017,10 @@ impl<'a> Chain<'a> {
 
     /// Saves a payload and all its columns once they are here, before the execution client
     /// has looked at it, and then says that they are. Validators vote on just that
-    /// (`validator.md`), and only on payloads that passed the checks of the gossip.
+    /// (`validator.md`), and only on payloads that passed the checks of the gossip. The
+    /// columns are saved as soon as all are here, even before the payload.
     fn announce(&mut self, root: &Root) {
+        self.save_columns(root);
         let Some(whole) = self.pool.save_payload(root) else {
             return;
         };
@@ -1043,6 +1045,38 @@ impl<'a> Chain<'a> {
                 Ok(()) => self.payload_saved(root),
                 Err(trouble) => self.trouble = Some(trouble),
             },
+        }
+    }
+
+    /// Saves the columns of a payload once all are here, before what comes after them in the
+    /// same order, so the payload that waits for them.
+    fn save_columns(&mut self, root: &Root) {
+        let Some(early) = self.pool.save_columns(root) else {
+            return;
+        };
+        let place = Place {
+            slot: early.slot,
+            root: *root,
+        };
+        let mut records = Vec::new();
+        if let Err(reason) = add_data(&mut records, true, &place, early.columns) {
+            self.trouble = Some(reason);
+            return;
+        }
+        if records.is_empty() {
+            return;
+        }
+        match &mut self.saving {
+            Some(saving) => saving.give(SaveJob {
+                records,
+                removals: Vec::new(),
+                after: After::Columns,
+            }),
+            None => {
+                if let Err(trouble) = self.node.database.save(&records) {
+                    self.trouble = Some(trouble);
+                }
+            }
         }
     }
 
@@ -1095,7 +1129,7 @@ impl<'a> Chain<'a> {
             match saved.after {
                 After::Block(place, columns) => self.publish_block(place, &columns),
                 After::Payload(place) => self.payload_saved(&place.root),
-                After::Pointers | After::Removal => {}
+                After::Pointers | After::Columns | After::Removal => {}
             }
         }
         Ok(())

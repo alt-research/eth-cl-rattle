@@ -9,7 +9,7 @@
 // after that is asked for by its root, so whoever leaves blocks out, or is on another
 // fork, only makes more requests necessary.
 
-use crate::shelf::{ReadyPayload, Shelf, WholePayload};
+use crate::shelf::{PayloadColumns, ReadyPayload, Shelf, WholePayload};
 use follow::Block;
 use reqresp::{BlocksByRange, ColumnIds, Request, StatusV2};
 use types::network::{BlobIdentifier, DataColumnsByRootIdentifier};
@@ -558,6 +558,12 @@ impl Pool {
         if let Some(from) = self.shelf.refuse_unchecked(root, now) {
             self.blames.push((from, Blame::BadBlock));
         }
+    }
+
+    /// The columns of a payload once all are here, to be saved before the payload is. They are
+    /// only given once, and not with the payload then.
+    pub fn save_columns(&mut self, root: &Root) -> Option<PayloadColumns> {
+        self.shelf.save_columns(root)
     }
 
     /// A payload that passed its checks and now has all of its columns, to be saved. It is
