@@ -6,7 +6,7 @@ from Rattle.bls.crate.given use
     curve-impl-Affine-F-mul_by_minus_x-given, curve-impl-Jacobian-F-mul-given,
     curve-impl-Jacobian-F-mul_by_minus_x-given, curve-to_affine_all-given, field-Ring-pow-given,
     field-invert_all-given, fp-impl-Fp-from_bytes-given, fp-impl-Fp-from_wide_bytes-given,
-    fp-impl-Fp-sum_of_products-given, fp-impl-Fp-to_bytes-given, fr-impl-Fr-to_bytes-given,
+    fp-impl-Fp-loose_sum_of_products-given, fp-impl-Ring-for-Fp-pow-given, fp-impl-Fp-to_bytes-given, fr-impl-Fr-to_bytes-given,
     fr-impl-Ring-for-Fr-mul-given, g1-impl-Jacobian-Fp-mul_split-given, g1-sparse_digits-given,
     g2-impl-Affine-Fp2-from_bytes_unchecked-given, g2-impl-Affine-Fp2-to_bytes-given, hash_to_g2-expand-given,
     hash_to_g2-hash_to_g2-given, invert-approximate-given, invert-combine-given, invert-invert-given,
@@ -79,6 +79,16 @@ field-Ring-pow generics = record {
   loop-left-measure = λ now. now.left;
 }
 
+abbrev pub fp-impl-Ring-for-Fp-pow {𝓁} : fp-impl-Ring-for-Fp-pow-given {𝓁, _}
+fp-impl-Ring-for-Fp-pow = record {
+  loop-i = λ now. 1 ≤ now.i;
+  loop-i-measure = λ now. 16 - now.i;
+  loop-limb = λ now. now.limb ≤ length now.exponent.now;
+  loop-limb-measure = λ now. now.limb;
+  loop-left = λ now. (now.limb < length now.exponent.now) × (now.left ≤ 16);
+  loop-left-measure = λ now. now.left;
+}
+
 abbrev pub field-invert_all {𝓁} : (generics : _) → field-invert_all-given {𝓁, _} generics
 field-invert_all generics = record {
   loop-i = λ now. (now.i ≡ length now.products) × (now.i ≤ length now.elements.old);
@@ -114,8 +124,8 @@ msm-weigh generics = record {
   loop-lane-4-measure = λ now. length now.totals - now.lane;
 }
 
-abbrev pub fp-impl-Fp-sum_of_products {𝓁} : (generics : _) → fp-impl-Fp-sum_of_products-given {𝓁, _} generics
-fp-impl-Fp-sum_of_products generics = record {
+abbrev pub fp-impl-Fp-loose_sum_of_products {𝓁} : (generics : _) → fp-impl-Fp-loose_sum_of_products-given {𝓁, _} generics
+fp-impl-Fp-loose_sum_of_products generics = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. 6 - now.i;
   loop-k = λ now. now.i < 6;

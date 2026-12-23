@@ -72,6 +72,14 @@ impl Fp {
     /// the `a[k]` can add up to at most `8 P`.
     #[inline(always)]
     pub fn sum_of_products<const N: usize>(a: [&Fp; N], b: [&Fp; N]) -> Fp {
+        reduce(&Fp::loose_sum_of_products(a, b).0)
+    }
+
+    /// The same, loose: before the last step, which takes `P` off a result of `P` or more.
+    /// Under the bounds above the result is below `2 P`, so a product of two loose
+    /// values can be loose too.
+    #[inline(always)]
+    pub fn loose_sum_of_products<const N: usize>(a: [&Fp; N], b: [&Fp; N]) -> Fp {
         let mut t = [0u64; 6];
         let mut i = 0;
         while i < 6 {
@@ -95,7 +103,13 @@ impl Fp {
             ];
             i += 1;
         }
-        reduce(&t)
+        Fp(t)
+    }
+
+    /// The product, loose.
+    #[inline(always)]
+    pub fn loose_mul(&self, other: &Fp) -> Fp {
+        Fp::loose_sum_of_products([self], [other])
     }
 
     /// The element for limbs that are below `2 P`.
@@ -242,6 +256,41 @@ impl Ring for Fp {
 
     fn mul_sub(&self, a: &Fp, b: &Fp, c: &Fp) -> Fp {
         Fp::sum_of_products([self, &b.loose_neg()], [a, c])
+    }
+
+    /// As in `Ring`, with every product loose but the result. Each takes a subtraction
+    /// and a choice less, and the steps stay the same for every base. Square roots, which
+    /// decompressing a key needs, are such powers.
+    fn pow(&self, exponent: &[u64]) -> Fp {
+        let mut table = [*self; 16];
+        table[0] = Fp::ONE;
+        let mut i = 2;
+        while i < 16 {
+            table[i] = table[i - 1].loose_mul(self);
+            i += 1;
+        }
+        let mut result = Fp::ONE;
+        let mut started = false;
+        let mut limb = exponent.len();
+        while limb > 0 {
+            limb -= 1;
+            let mut left = 16u32;
+            while left > 0 {
+                left -= 1;
+                if started {
+                    let twice = result.loose_mul(&result);
+                    let four = twice.loose_mul(&twice);
+                    let eight = four.loose_mul(&four);
+                    result = eight.loose_mul(&eight);
+                }
+                let digit = (exponent[limb] >> (4 * left) & 15) as usize;
+                if digit != 0 {
+                    result = result.loose_mul(&table[digit]);
+                    started = true;
+                }
+            }
+        }
+        reduce(&result.0)
     }
 }
 
