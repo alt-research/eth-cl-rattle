@@ -135,7 +135,8 @@ fn read_period(s: &Spec, number: u64, bytes: &[u8]) -> Option<Period> {
     let committee = if length == 0 {
         None
     } else {
-        Some(SyncCommittee::read(s, committee).ok()?)
+        // There are none in Phase 0, whose rules `s` has at first in most networks.
+        Some(SyncCommittee::read(&s.at(Fork::Altair), committee).ok()?)
     };
     let best = match rest.split_first() {
         None => None,
