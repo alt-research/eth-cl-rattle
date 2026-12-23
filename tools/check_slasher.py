@@ -10,7 +10,8 @@ tests/conflicts and CONFIG the network's config.yaml. SLASHER and OTHER are Beac
 node with --slasher gets the second of each pair, and the other node the first. It refuses
 the public networks, and so does SIGNER. It prints the validators that it made slashable.
 With `votes` or `blocks`, it makes only those. It can run again, as in a later fork, and
-then takes other validators.
+then takes other validators. From Gloas on, only `blocks` leads to slashings: EIP-8560 has
+turned off those for votes.
 
     tools/check_slasher.py slashed INDICES URL...
 

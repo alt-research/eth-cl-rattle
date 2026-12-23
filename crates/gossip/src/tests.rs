@@ -4,8 +4,8 @@ use crate::{Gate, LightSent, Refusal, Seen, Topic, has_most_signers};
 use fork_choice::Store;
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::{
-    BeaconBlock, BeaconState, FAR_FUTURE, Fork, SignedVoluntaryExit, Spec, Ssz, Validator,
-    VoluntaryExit,
+    AttesterSlashing, BeaconBlock, BeaconState, FAR_FUTURE, Fork, Seq, SignedBeaconBlock,
+    SignedVoluntaryExit, Spec, Ssz, Validator, VoluntaryExit,
 };
 
 #[test]
@@ -241,4 +241,68 @@ fn an_exit_that_comes_again() {
         gate.voluntary_exit(&exit),
         Err(Refusal::Ignore("a validator is leaving already"))
     );
+}
+
+/// A chain of Altair that has the rules of Gloas from epoch 1 on, 48 seconds after its genesis.
+fn store_before_gloas() -> Store {
+    let mut s = Spec::minimal(Fork::Altair);
+    s.epochs = [FAR_FUTURE; 9];
+    s.epochs[Fork::Phase0 as usize] = 0;
+    s.epochs[Fork::Altair as usize] = 0;
+    s.epochs[Fork::Gloas as usize] = 1;
+    let altair = s.at(Fork::Altair);
+    let state = BeaconState::zero(&altair);
+    let mut block = BeaconBlock::zero(&altair);
+    block.state_root = state.root(&altair);
+    Store::new(&s, state, &block).unwrap()
+}
+
+#[test]
+fn attester_slashings_end_with_gloas() {
+    let mut store = store_before_gloas();
+    let mut seen = Seen::default();
+    let slashing = AttesterSlashing::zero(&store.s.at(Fork::Electra));
+    // The clocks of others can be half a second ahead.
+    for (time, expected) in [
+        (
+            0,
+            Refusal::Known("the attesters' slashings are known already"),
+        ),
+        (
+            47_499,
+            Refusal::Known("the attesters' slashings are known already"),
+        ),
+        (
+            47_500,
+            Refusal::Ignore("attesters can't be slashed from Gloas on"),
+        ),
+        (
+            99_000,
+            Refusal::Ignore("attesters can't be slashed from Gloas on"),
+        ),
+    ] {
+        let mut gate = Gate::new(&mut store, &mut seen, time);
+        assert_eq!(gate.attester_slashing(&slashing), Err(expected), "{time}");
+    }
+}
+
+#[test]
+fn blocks_that_slash_attesters_are_refused_from_gloas_on() {
+    let mut store = store_before_gloas();
+    let mut seen = Seen::default();
+    for (slot, fork, is_refused) in [(7, Fork::Altair, false), (8, Fork::Gloas, true)] {
+        let s = store.s.at(fork);
+        let mut signed = SignedBeaconBlock::zero(&s);
+        signed.message.slot = slot;
+        signed.message.parent_root = [1; 32];
+        // The time is that of the block's slot. Its parent isn't known.
+        let unknown = Gate::new(&mut store, &mut seen, slot * 6000).block(&signed);
+        assert!(matches!(unknown, Err(Refusal::Ignore(_))), "{unknown:?}");
+        signed.message.body.attester_slashings = Seq::new(vec![AttesterSlashing::zero(&s)]);
+        let verdict = Gate::new(&mut store, &mut seen, slot * 6000).block(&signed);
+        let refused = Err(Refusal::Reject(
+            "a block slashes attesters, which is turned off",
+        ));
+        assert_eq!(verdict == refused, is_refused, "{verdict:?}");
+    }
 }

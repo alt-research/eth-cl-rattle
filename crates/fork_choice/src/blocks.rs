@@ -36,10 +36,17 @@ impl Store {
         let Some(last) = execution.pow_block(parent_hash) else {
             return Err(Invalid("the merge's parent isn't known"));
         };
+        let limit = &self.s.terminal_total_difficulty;
+        // The first block of all has no parent.
+        if last.parent_hash == [0; 32] {
+            return ensure(
+                has_reached(&last.total_difficulty, limit),
+                "the merge comes before the old chain's last block",
+            );
+        }
         let Some(before) = execution.pow_block(&last.parent_hash) else {
             return Err(Invalid("the merge's grandparent isn't known"));
         };
-        let limit = &self.s.terminal_total_difficulty;
         ensure(
             has_reached(&last.total_difficulty, limit)
                 && !has_reached(&before.total_difficulty, limit),
@@ -108,6 +115,10 @@ impl Store {
             return Ok(());
         }
         let parent = self.check_place(block)?;
+        ensure(
+            fork.slashes_attesters() || block.body.attester_slashings.is_empty(),
+            "a block slashes attesters, which is turned off",
+        )?;
         ensure(
             is_data_available || fork < Fork::Deneb || fork >= Fork::Gloas,
             "a block's blobs aren't available",

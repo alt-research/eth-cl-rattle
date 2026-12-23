@@ -48,7 +48,7 @@ blocks but mostly no old states, so keep a state if you want to go on from it la
 mainnet, use a node of your own.
 
 A devnet follows a draft of the specs, and its page on `notes.ethereum.org/@ethpandaops`
-says which. If that isn't v1.7.0, check what has changed since. `hegota-devnet-0` runs
+says which. If that isn't v1.7.1, check what has changed since. `hegota-devnet-0` runs
 v1.7.0-beta.6, in which the registrations of post-quantum keys were shorter. A patch takes
 this code back to that draft:
 
@@ -789,7 +789,8 @@ peers](TESTS.md#how-soon-a-payload-is-there) for the genesis block, so look at i
 and builders to ask, in Gloas from epoch 1 and in Heze from epoch 10. It starts as
 [the network for builders](#builders-that-the-validators-name) does, with an enclave of its own and
 a container named `extras-hostile`, and the validator client of its fifth node is stopped as for
-[slashings](#slashings).
+[slashings](#slashings). From Gloas on, only `blocks` of `tools/check_slasher.py` leads to slashings,
+since [EIP-8560](https://eips.ethereum.org/EIPS/eip-8560) has turned off those for votes.
 
 ### Voluntary exits
 

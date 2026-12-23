@@ -68,8 +68,13 @@ impl<'a> Gate<'a> {
         Ok(())
     }
 
-    /// `attester_slashing`
+    /// `attester_slashing`. From Gloas on, none is of use, see `Fork::slashes_attesters`.
     pub fn attester_slashing(&mut self, slashing: &AttesterSlashing) -> Verdict {
+        let gloas = self.store.s.start_of(Fork::Gloas);
+        or_ignore(
+            self.is_future(self.start_of(gloas)),
+            "attesters can't be slashed from Gloas on",
+        )?;
         let ones = &slashing.attestation_1.attesting_indices[..];
         let others = &slashing.attestation_2.attesting_indices[..];
         or_reject(

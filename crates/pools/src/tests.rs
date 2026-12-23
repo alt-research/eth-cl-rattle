@@ -663,3 +663,19 @@ fn bids_keep_the_highest() {
     }
     assert_eq!(bids.len(), 256);
 }
+
+/// A block of Gloas has no slashings of attesters, even if some came before the fork.
+#[test]
+fn attesters_are_not_slashed_from_gloas_on() {
+    for (fork, count) in [(Fork::Fulu, 1), (Fork::Gloas, 0), (Fork::Heze, 0)] {
+        let (s, mut state, mut shared) = network(fork);
+        let mut pools = Pools::new();
+        let pool = &mut pools.operations;
+        assert!(pool.add_proposer_slashing(&header_slashing(1)));
+        assert!(pool.add_attester_slashing(&vote_slashing(&[2, 3], &[2, 3])));
+        let mut step = Step::new(&s, &mut state, &mut shared);
+        let contents = pools.choose(&mut step).unwrap();
+        assert_eq!(contents.attester_slashings.len(), count, "{fork:?}");
+        assert_eq!(contents.proposer_slashings.len(), 1, "{fork:?}");
+    }
+}

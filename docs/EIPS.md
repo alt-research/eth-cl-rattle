@@ -1,6 +1,6 @@
 # EIPs
 
-Each EIP that the [consensus specs v1.7.0](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.0)
+Each EIP that the [consensus specs v1.7.1](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.1)
 name for the forks up to Heze, with where it is in the code. The official tests are sorted
 by fork and not by EIP, so [TESTS.md](TESTS.md#by-fork) counts them that way. Passing tests
 are evidence, and not a proof, that an EIP is done right.
@@ -30,11 +30,12 @@ are evidence, and not a proof, that an EIP is done right.
 | Gloas | [8061](https://eips.ethereum.org/EIPS/eip-8061) | Faster exits and consolidations | `exit_churn`, `consolidation_churn` in [exits.rs](../crates/transition/src/exits.rs) |
 | Gloas | [8261](https://eips.ethereum.org/EIPS/eip-8261) | A schedule of gas limits | `scheduled_gas_limit` in [spec.rs](../crates/types/src/spec.rs) |
 | Gloas | [8282](https://eips.ethereum.org/EIPS/eip-8282) | Requests of builders | `process_builder_deposit_request`, `process_builder_exit_request` in [builders.rs](../crates/transition/src/builders.rs) |
+| Gloas | [8560](https://eips.ethereum.org/EIPS/eip-8560) | No slashings of attesters until Izar | `slashes_attesters` in [spec.rs](../crates/types/src/spec.rs), for blocks, gossip and the making of blocks |
 | Heze | [8015](https://github.com/ethereum/EIPs/blob/0ebff04bf89b696d51ebf2ff9d029940ef3ed693/EIPS/eip-8015.md) | No more `eth1_data` and deposits in blocks | `process_epoch` in [epoch.rs](../crates/transition/src/epoch.rs), [upgrade.rs](../crates/transition/src/upgrade.rs) |
 | Heze | [8365](https://github.com/ethereum/EIPs/blob/718595d75a86eafcf6f005c2b79e23ef941381e5/EIPS/eip-8365.md) | No new validators without a withdrawal address | `apply_pending_deposit` in [deposits.rs](../crates/transition/src/deposits.rs) |
 | Heze | [8483](https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md) | Registering keys for after quantum computers | [registrations.rs](../crates/transition/src/registrations.rs) |
 
-What is here is as in v1.7.0 of the specs. They plan Gloas for mainnet at epoch 505,600, on
+What is here is as in v1.7.1 of the specs. They plan Gloas for mainnet at epoch 505,600, on
 January 26, 2027. Heze has no date, and its EIPs are drafts that can still change.
 
 ## Beside the forks
@@ -50,5 +51,5 @@ January 26, 2027. Heze has no date, and its EIPs are drafts that can still chang
 
 | EIP | What it is about | Why |
 |---|---|---|
-| [7805](https://eips.ethereum.org/EIPS/eip-7805), [8025](https://eips.ethereum.org/EIPS/eip-8025) and others in `specs/_features` | Not planned for a fork yet, as of v1.7.0 | The fork choice of the specs may still change for them |
-| [8148](https://github.com/ethereum/EIPs/blob/fdb2d92d73d8118920889f6d0afa47169879a06f/EIPS/eip-8148.md), [8205](https://github.com/ethereum/EIPs/blob/26eb9245919439fad389fc6802a34f9589aa1929/EIPS/eip-8205.md), [8530](https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md) and others in `specs/izar` | The fork after Heze | Its specification is a draft, and there are no official tests for it |
+| [7805](https://eips.ethereum.org/EIPS/eip-7805), [8025](https://eips.ethereum.org/EIPS/eip-8025) and others in `specs/_features` | Not planned for a fork yet, as of v1.7.1 | The fork choice of the specs may still change for them |
+| [8148](https://github.com/ethereum/EIPs/blob/fdb2d92d73d8118920889f6d0afa47169879a06f/EIPS/eip-8148.md), [8205](https://github.com/ethereum/EIPs/blob/26eb9245919439fad389fc6802a34f9589aa1929/EIPS/eip-8205.md), [8530](https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md), [8558](https://eips.ethereum.org/EIPS/eip-8558) and others in `specs/izar` | The fork after Heze | Its specification is a draft, and v1.7.1 has no official tests for it |

@@ -127,7 +127,7 @@ recursion ends, and a few lemmas.
 - **After a crash.** That `crates/store` finds the right data again is tested and not proved.
 - **Passing on isn't believing.** The gossip checks accept a message if a node should pass
   it on. Fork choice then checks it once more.
-- **Gloas and Heze** are as in v1.7.0 of the specs. Gloas runs on Hoodi and Sepolia, but not
+- **Gloas and Heze** are as in v1.7.1 of the specs. Gloas runs on Hoodi and Sepolia, but not
   yet on mainnet. Heze's EIPs are drafts, so it is the least certain part.
 
 ### Known weak spots

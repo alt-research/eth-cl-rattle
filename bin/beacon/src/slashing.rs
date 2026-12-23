@@ -366,19 +366,27 @@ fn take(
     let now = milliseconds();
     match finding {
         Finding::Attester(way, slashing) => {
-            let verdict = Gate::new(&mut node.store, seen, now).attester_slashing(&slashing);
-            if !is_new(verdict, "an attester slashing") {
-                return;
-            }
             let what = match way {
                 Way::Double => "two votes for one target",
                 Way::Surrounding | Way::Surrounded => "a vote that surrounds another",
             };
-            log(&format!(
+            let found = format!(
                 "The slasher found {what} of validators {} in epoch {}",
                 both_of(&slashing),
                 slashing.attestation_2.data.target.epoch
-            ));
+            );
+            let store = &node.store;
+            if !store.s.fork_at(store.current_epoch()).slashes_attesters() {
+                log(&format!(
+                    "{found}, but attesters can't be slashed from Gloas on"
+                ));
+                return;
+            }
+            let verdict = Gate::new(&mut node.store, seen, now).attester_slashing(&slashing);
+            if !is_new(verdict, "an attester slashing") {
+                return;
+            }
+            log(&found);
             // What can't count here still goes into blocks.
             let _ = node.store.on_attester_slashing(&slashing);
             desk.pools.operations.add_attester_slashing(&slashing);
