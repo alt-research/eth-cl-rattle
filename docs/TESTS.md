@@ -284,7 +284,10 @@ tools/time_blocks.py bazel-bin/bin/beacon/beacon hoodi/config.yaml hoodi/state.s
 Release 8.3.3 of Lighthouse doesn't know that Hoodi runs Gloas. So `hoodi-settings` is a
 folder with Hoodi's `config.yaml` and a file `deposit_contract_block.txt` that holds `0`.
 
-The results are in [the README](../README.md#real-blocks). This program's time is that of
+The results are in [the README](../README.md#real-blocks), of December 23, 2026, with the
+program of v0.1.0. There were three more rounds, two of them with Lighthouse 8.4.0-rc.2. This
+program's medians differ by up to 7 percent there and Lighthouse's by up to 17, and all states
+are the same. This program's time is that of
 the block within the run of all blocks. That run has one thread. `BEACON_THREADS=32` in
 front of the command gives it 32 for the public keys. Lighthouse's is the fastest of three runs of that
 one block, with its caches built before. Teku and Nimbus got two blocks of each network
