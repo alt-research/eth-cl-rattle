@@ -8,11 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# d4ebdd383a592f5d09c6bc655d5ff81a9e7eb899b74206d4cc7f958122f8918e
+# b0e0b5cdff1d0e3b52d642aa91bfbe5fc74a29693b88d5bd94e0ab420da3ddf0
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
-    bazel-bin/tests/speed/speed
+    bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # 9dea945d5a7cfce9c66b125b1eeea6890e73de2d7797a52229cb6e569878f479
-# f2a627bde507ea6609d715798e48054f0697810bbab2ed74b27d585b42711978
+# 0bf319450ef2f6c6a987178d5b0a768a777ef010d280bb588516c71b959a0af4
+# 65c3768bb361c3eea664158d66b7372e22a485547c33de1d397bf7f742a92025
 # 28cf80f691bab9dbb6e2dfcea75b8ac0c24ac73f73f0675d36c98e1ea8b848a6
 ```
 
@@ -162,8 +163,10 @@ tools/break_proofs.py ../eth-cl-rattle-broken
 # 339 changes: 324 refused, 15 accepted, 0 not as expected
 ```
 
-The complete list was run on December 23, 2026 (UTC), on the sources named above, in eight parts
-at once in folders of their own.
+The complete list was run on December 23, 2026 (UTC), on the sources of 2b397ac, in eight parts
+at once in folders of their own. Only `peers`, `link`, `beacon` and `validator` have changed since. So
+the 109 changes to the first three were run again, two of them new, on the sources of 6a98b01, and the 14
+to files that changed after that on the sources named above.
 
 Five of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
