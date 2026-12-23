@@ -79,6 +79,11 @@ pub(crate) fn new_validator(
     Validator {
         pubkey: *pubkey,
         withdrawal_credentials: *credentials,
+        version: 0,
+        pq_pubkey: [0; 40],
+        vrf_root: [0; 40],
+        execution_address: [0; 20],
+        max_effective_balance: 0,
         effective_balance: effective_balance(s, credentials, amount),
         slashed: false,
         activation_eligibility_epoch: FAR_FUTURE,

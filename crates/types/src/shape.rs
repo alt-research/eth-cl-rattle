@@ -39,6 +39,15 @@ fn signers(s: &Spec) -> u64 {
     }
 }
 
+/// The members of a payload timeliness committee.
+fn ptc_size(s: &Spec) -> u64 {
+    if s.has(Fork::Izar) {
+        s.ptc_size_izar
+    } else {
+        s.ptc_size
+    }
+}
+
 /// The slots in a number of epochs.
 fn epochs(s: &Spec, count: u64) -> u64 {
     s.slots_per_epoch.saturating_mul(count)
@@ -52,7 +61,9 @@ shapes! {
     ProposerSlashings(s) = list(s, s.max_proposer_slashings);
     AttesterSlashings(s) = list(
         s,
-        if s.has(Fork::Electra) {
+        if s.has(Fork::Izar) {
+            s.max_attester_slashings_izar
+        } else if s.has(Fork::Electra) {
             s.max_attester_slashings_electra
         } else {
             s.max_attester_slashings
@@ -60,7 +71,9 @@ shapes! {
     );
     Attestations(s) = list(
         s,
-        if s.has(Fork::Electra) {
+        if s.has(Fork::Izar) {
+            s.max_attestations_izar
+        } else if s.has(Fork::Electra) {
             s.max_attestations_electra
         } else {
             s.max_attestations
@@ -74,8 +87,11 @@ shapes! {
     BlobCommitments(s) = list(s, s.max_blob_commitments_per_block);
     VersionedHashes(s) = List(s.max_blob_commitments_per_block);
     PayloadAttestations(s) = list(s, s.max_payload_attestations);
-    PtcSize(s) = since(s, Fork::Gloas, s.ptc_size);
-    PtcIndices(s) = List(s.ptc_size);
+    PtcSize(s) = since(s, Fork::Gloas, ptc_size(s));
+    PtcIndices(s) = List(ptc_size(s));
+    PqSignatureSize(s) = since(s, Fork::Izar, 2264);
+    PqSignatures(s) = Progressive(Some(signers(s)));
+    VrfProofLength(s) = since(s, Fork::Izar, 33);
 
     // Execution
     ExtraData(s) = List(s.max_extra_data_bytes);
@@ -92,6 +108,9 @@ shapes! {
         Progressive(Some(s.max_validator_pq_registration_requests_per_payload));
     BuilderPqRequests(s) =
         Progressive(Some(s.max_builder_pq_registration_requests_per_payload));
+    VoluntaryExitRequests(s) = Progressive(Some(s.max_voluntary_exit_requests_per_payload));
+    SweepThresholdRequests(s) =
+        Progressive(Some(s.max_set_sweep_threshold_requests_per_payload));
 
     // State
     HistoricalRootCount(s) = Vector(s.slots_per_historical_root);
@@ -110,6 +129,8 @@ shapes! {
     Unlimited(_s) = Progressive(None);
     PayloadAvailability(s) = since(s, Fork::Gloas, s.slots_per_historical_root);
     BuilderPayments(s) = since(s, Fork::Gloas, epochs(s, 2));
+    AttestingSetIndices(s) = Progressive(Some(s.attesting_set_limit));
+    AttestingSets(s) = since(s, Fork::Izar, s.attesting_set_epochs);
     PtcWindow(s) = since(s, Fork::Gloas, epochs(s, s.min_seed_lookahead.saturating_add(2)));
 
     // Network

@@ -73,7 +73,7 @@ fn other_names_are_refused() {
 /// A chain of minimal's Altair since the genesis, and of Bellatrix from epoch 1 on.
 fn altair_store() -> Store {
     let mut s = Spec::minimal(Fork::Bellatrix);
-    s.epochs = [FAR_FUTURE; 9];
+    s.epochs = [FAR_FUTURE; 10];
     s.epochs[Fork::Phase0 as usize] = 0;
     s.epochs[Fork::Altair as usize] = 0;
     s.epochs[Fork::Bellatrix as usize] = 1;
@@ -188,7 +188,7 @@ fn updates_are_of_the_fork_of_their_header() {
 /// A chain whose validator 0 leaves in epoch `exit_epoch`.
 fn store_with_exit(exit_epoch: u64) -> Store {
     let mut s = Spec::minimal(Fork::Altair);
-    s.epochs = [FAR_FUTURE; 9];
+    s.epochs = [FAR_FUTURE; 10];
     s.epochs[Fork::Phase0 as usize] = 0;
     s.epochs[Fork::Altair as usize] = 0;
     let altair = s.at(Fork::Altair);
@@ -202,6 +202,11 @@ fn store_with_exit(exit_epoch: u64) -> Store {
         activation_epoch: 0,
         exit_epoch,
         withdrawable_epoch: FAR_FUTURE,
+        version: 0,
+        pq_pubkey: [0; 40],
+        vrf_root: [0; 40],
+        execution_address: [0; 20],
+        max_effective_balance: 0,
     });
     state.balances.push(32_000_000_000);
     let mut block = BeaconBlock::zero(&altair);
@@ -246,7 +251,7 @@ fn an_exit_that_comes_again() {
 /// A chain of Altair that has the rules of Gloas from epoch 1 on, 48 seconds after its genesis.
 fn store_before_gloas() -> Store {
     let mut s = Spec::minimal(Fork::Altair);
-    s.epochs = [FAR_FUTURE; 9];
+    s.epochs = [FAR_FUTURE; 10];
     s.epochs[Fork::Phase0 as usize] = 0;
     s.epochs[Fork::Altair as usize] = 0;
     s.epochs[Fork::Gloas as usize] = 1;

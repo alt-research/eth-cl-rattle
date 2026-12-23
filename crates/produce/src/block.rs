@@ -185,6 +185,7 @@ fn assemble(
             body.signed_execution_payload_bid = SignedExecutionPayloadBid {
                 message: own_bid(s, block.slot, &block.parent_root, built),
                 signature: INFINITY_SIGNATURE,
+                pq_signature: Seq::new(Vec::new()),
             };
         }
     } else if let Some(built) = built {

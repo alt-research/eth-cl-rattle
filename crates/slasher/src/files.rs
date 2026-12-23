@@ -94,6 +94,7 @@ fn vote(bytes: &[u8]) -> Option<((u32, IndexedAttestation), &[u8])> {
         attesting_indices: Seq::new(indices),
         data,
         signature: *signature,
+        pq_signatures: Seq::new(Vec::new()),
     };
     Some(((u32::from_le_bytes(*key), vote), rest))
 }
@@ -159,6 +160,7 @@ fn header(bytes: &[u8]) -> Option<(SignedBeaconBlockHeader, &[u8])> {
     let header = SignedBeaconBlockHeader {
         message,
         signature: *signature,
+        pq_signature: Seq::new(Vec::new()),
     };
     Some((header, rest))
 }

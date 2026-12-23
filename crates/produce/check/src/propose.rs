@@ -286,6 +286,7 @@ impl Proposer {
         let signed = SignedBeaconBlock {
             message: made.block,
             signature: key.sign(&message).to_bytes(),
+            pq_signature: types::Seq::new(Vec::new()),
         };
         let root = signed.message.root(&s);
         let sent = self.beacon.publish(&s, &signed, &built.blobs)?;

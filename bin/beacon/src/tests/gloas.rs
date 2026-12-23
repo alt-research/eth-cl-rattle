@@ -214,6 +214,11 @@ pub(super) fn genesis(s: &Spec) -> BeaconState {
             activation_epoch: 0,
             exit_epoch: FAR_FUTURE,
             withdrawable_epoch: FAR_FUTURE,
+            version: 0,
+            pq_pubkey: [0; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
         });
         state.balances.push(32_000_000_000);
         state.previous_epoch_participation.push(0);
@@ -392,6 +397,7 @@ impl Chain<'_> {
         let signed = SignedBeaconBlock {
             message: new.block,
             signature,
+            pq_signature: types::Seq::new(Vec::new()),
         };
         self.wait_for(slot);
         // A block with a wrong state passes gossip, but not a stricter check.
@@ -427,7 +433,11 @@ impl Chain<'_> {
         let signature = self.sign(0, &message, DOMAIN_BEACON_BUILDER, slot);
         SignedEnvelope {
             fork: Fork::Gloas,
-            signed: SignedExecutionPayloadEnvelope { message, signature },
+            signed: SignedExecutionPayloadEnvelope {
+                message,
+                signature,
+                pq_signature: types::Seq::new(Vec::new()),
+            },
             blobs: None,
         }
     }
@@ -447,6 +457,7 @@ impl Chain<'_> {
                     validator_index: index,
                     data,
                     signature: self.sign(index, &data, DOMAIN_PTC_ATTESTER, slot),
+                    pq_signature: types::Seq::new(Vec::new()),
                 };
                 for _ in 0..2 {
                     // The second time changes nothing.
@@ -581,6 +592,7 @@ fn builder_hands_in_a_bid(chain: &mut Chain, slot: u64, decider: &Root) {
     let wish = SignedProposerPreferences {
         message: preferences.clone(),
         signature: chain.sign(0, &preferences, DOMAIN_PROPOSER_PREFERENCES, slot + 1),
+        pq_signature: types::Seq::new(Vec::new()),
     };
     let handed = Handed::Preferences(wish);
     assert_eq!(chain.api(|api| api.take(handed)), Ok(()));
@@ -599,6 +611,7 @@ fn builder_hands_in_a_bid(chain: &mut Chain, slot: u64, decider: &Root) {
                 balance: 100_000_000_000,
                 deposit_epoch: 0,
                 withdrawable_epoch: FAR_FUTURE,
+                pq_pubkey: [0; 40],
             });
             step.state.finalized_checkpoint.epoch = 1;
             let last = &step.state.latest_execution_payload_bid;
@@ -835,6 +848,7 @@ fn validators_go_into_gloas() {
     let wish = SignedProposerPreferences {
         message: preferences,
         signature,
+        pq_signature: types::Seq::new(Vec::new()),
     };
     let handed = Handed::Preferences(wish.clone());
     assert_eq!(chain.api(|api| api.take(handed)), Ok(()));
@@ -924,6 +938,7 @@ fn validators_go_into_gloas() {
     let gossiped = SignedBeaconBlock {
         message: contents.block.clone(),
         signature,
+        pq_signature: types::Seq::new(Vec::new()),
     };
     let place = Place {
         slot,
@@ -965,6 +980,7 @@ fn validators_go_into_gloas() {
             validator_index: duty.validator_index,
             data,
             signature: sign(duty.validator_index, &keys.payload_vote(&data)),
+            pq_signature: types::Seq::new(Vec::new()),
         });
     }
     let count = messages.len();

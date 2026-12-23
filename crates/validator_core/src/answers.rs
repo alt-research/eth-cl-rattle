@@ -281,6 +281,7 @@ pub fn read_aggregate(s: &Spec, text: &[u8]) -> Option<Attestation> {
         aggregation_bits: bits(s, data.get("aggregation_bits"))?,
         data: vote(data.get("data")?)?,
         signature: fixed(data.get("signature"))?,
+        pq_signatures: types::Seq::new(Vec::new()),
         committee_bits: bits(s, data.get("committee_bits"))?,
     })
 }

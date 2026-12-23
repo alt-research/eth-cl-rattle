@@ -305,6 +305,7 @@ pub fn note_block(
         noted.push(Signed::Header(SignedBeaconBlockHeader {
             message,
             signature: signed.signature,
+            pq_signature: signed.pq_signature.clone(),
         }));
     }
     for vote in votes {

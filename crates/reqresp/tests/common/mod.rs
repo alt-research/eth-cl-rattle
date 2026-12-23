@@ -36,10 +36,11 @@ impl Noise {
     }
 }
 
-/// Mainnet with an epoch for Heze, too, under the rules of one fork.
+/// Mainnet with epochs for Heze and Izar, too, under the rules of one fork.
 pub fn network(fork: Fork) -> Spec {
     let mut s = Spec::mainnet(fork);
     s.epochs[Fork::Heze as usize] = s.epochs[Fork::Gloas as usize] + 10_000;
+    s.epochs[Fork::Izar as usize] = s.epochs[Fork::Heze as usize] + 10_000;
     s
 }
 

@@ -325,6 +325,11 @@ fn genesis(s: &Spec) -> BeaconState {
             activation_epoch: 0,
             exit_epoch: FAR_FUTURE,
             withdrawable_epoch: FAR_FUTURE,
+            version: 0,
+            pq_pubkey: [0; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
         });
         state.balances.push(32_000_000_000);
         state.previous_epoch_participation.push(0);
@@ -559,6 +564,7 @@ fn builders_bid_for_payloads() {
         signed: SignedBeaconBlock {
             message: local.block,
             signature,
+            pq_signature: types::Seq::new(Vec::new()),
         },
         proofs: Vec::new(),
         blobs: Vec::new(),

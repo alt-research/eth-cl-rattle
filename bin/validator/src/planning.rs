@@ -335,7 +335,11 @@ impl Planner<'_> {
             noted.push((slot, message.dependent_root));
             let promise = (slot, *pubkey, message.fee_recipient);
             board.facts.lock().promised.push(promise);
-            signed.push(SignedProposerPreferences { message, signature });
+            signed.push(SignedProposerPreferences {
+                message,
+                signature,
+                pq_signature: types::Seq::new(Vec::new()),
+            });
         }
         // In the epoch before Gloas, they are of that fork already.
         let s = board

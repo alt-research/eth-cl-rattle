@@ -344,12 +344,23 @@ fn data() -> AttestationData {
 }
 
 pub fn attestation(s: &Spec) -> Attestation {
-    Attestation {
+    let mut attestation = Attestation {
         aggregation_bits: bits(s, 13),
         data: data(),
-        signature: [4; 96],
+        signature: [0; 96],
         committee_bits: bits(s, 0),
+        pq_signatures: Seq::new(Vec::new()),
+    };
+    if s.has(Fork::Izar) {
+        attestation.pq_signatures.push(pq_signature(4));
+    } else {
+        attestation.signature = [4; 96];
     }
+    attestation
+}
+
+fn pq_signature(byte: u8) -> types::PqSignature {
+    Seq::new(vec![byte; 2264])
 }
 
 fn vote(index: u64) -> SingleAttestation {
@@ -358,6 +369,7 @@ fn vote(index: u64) -> SingleAttestation {
         attester_index: index,
         data: data(),
         signature: [5; 96],
+        pq_signature: Seq::new(Vec::new()),
     }
 }
 
@@ -411,7 +423,11 @@ pub fn exit() -> SignedVoluntaryExit {
 /// A block with something in each of its lists, as far as its fork has them.
 pub fn signed_block(s: &Spec) -> SignedBeaconBlock {
     let mut signed = SignedBeaconBlock::zero(s);
-    signed.signature = [0xb; 96];
+    if s.has(Fork::Izar) {
+        signed.pq_signature = pq_signature(0xb);
+    } else {
+        signed.signature = [0xb; 96];
+    }
     let block = &mut signed.message;
     block.slot = 8;
     block.proposer_index = 9;
@@ -419,8 +435,10 @@ pub fn signed_block(s: &Spec) -> SignedBeaconBlock {
     body.graffiti = [0xc; 32];
     body.proposer_slashings.push(Ssz::zero(s));
     body.attestations.push(attestation(s));
-    body.voluntary_exits.push(exit());
-    if s.has(Fork::Altair) {
+    if !s.has(Fork::Izar) {
+        body.voluntary_exits.push(exit());
+    }
+    if s.has(Fork::Altair) && !s.has(Fork::Izar) {
         body.sync_aggregate.sync_committee_bits = bits(s, 0);
     }
     if s.fork < Fork::Electra {
@@ -557,7 +575,11 @@ pub fn round_trip<T: ToJson + FromJson + Ssz>(s: &Spec, value: &T) {
 fn there_and_back() {
     for fork in types::FORKS {
         for s in [Spec::minimal(fork), Spec::mainnet(fork)] {
-            round_trip(&s, &vote(1));
+            let mut vote = vote(1);
+            if fork == Fork::Izar {
+                vote.pq_signature = pq_signature(5);
+            }
+            round_trip(&s, &vote);
             round_trip(&s, &aggregate(&s));
             round_trip(&s, &sync_message(1));
             round_trip(&s, &contribution(&s));
@@ -1372,6 +1394,11 @@ pub fn crowded() -> Small {
             activation_epoch: kind.1,
             exit_epoch: kind.2,
             withdrawable_epoch: kind.3,
+            version: 0,
+            pq_pubkey: [0; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
         });
         balances.push(kind.5);
     }

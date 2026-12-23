@@ -36,6 +36,11 @@ fn state(s: &Spec) -> BeaconState {
             activation_epoch: 0,
             exit_epoch: if index == 21 { 1 } else { FAR_FUTURE },
             withdrawable_epoch: FAR_FUTURE,
+            version: 0,
+            pq_pubkey: [0; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
         });
         state.balances.push(BALANCE);
         if s.has(Fork::Altair) {
@@ -203,6 +208,7 @@ fn attester_slashing(s: &Spec, indices: &[u64]) -> AttesterSlashing {
             attesting_indices: Seq::new(indices.to_vec()),
             data,
             signature: [0; 96],
+            pq_signatures: types::Seq::new(Vec::new()),
         };
     }
     slashing.attestation_2.data.beacon_block_root = [1; 32];

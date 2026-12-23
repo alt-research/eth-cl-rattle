@@ -37,6 +37,7 @@ fn signed_header(block: &BeaconBlock) -> SignedBeaconBlockHeader {
             body_root: [0xcd; 32],
         },
         signature: SIGNATURE,
+        pq_signature: types::Seq::new(Vec::new()),
     }
 }
 
@@ -95,6 +96,7 @@ impl Samples<'_> {
             attesting_indices: Seq::new(vec![3, 5]),
             data: *data,
             signature: SIGNATURE,
+            pq_signatures: types::Seq::new(Vec::new()),
         };
         let mut found = vec![
             Event::attestation(s, self.attestation),
@@ -105,6 +107,7 @@ impl Samples<'_> {
                     attester_index: 5,
                     data: *data,
                     signature: SIGNATURE,
+                    pq_signature: types::Seq::new(Vec::new()),
                 },
             ),
             Event::voluntary_exit(
@@ -174,6 +177,7 @@ impl Samples<'_> {
                         blob_data_available: true,
                     },
                     signature: SIGNATURE,
+                    pq_signature: types::Seq::new(Vec::new()),
                 },
             ));
             found.push(Event::proposer_preferences(
@@ -187,6 +191,7 @@ impl Samples<'_> {
                         target_gas_limit: 60_000_000,
                     },
                     signature: SIGNATURE,
+                    pq_signature: types::Seq::new(Vec::new()),
                 },
             ));
         }

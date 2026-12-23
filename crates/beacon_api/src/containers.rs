@@ -21,8 +21,13 @@ members! {
         root;
     }
     Validator {
-        pubkey;
-        withdrawal_credentials;
+        pubkey [replaced in Izar];
+        withdrawal_credentials [replaced in Izar];
+        version [from Izar];
+        pq_pubkey named pubkey [from Izar];
+        vrf_root [from Izar];
+        execution_address [from Izar];
+        max_effective_balance [from Izar];
         effective_balance;
         slashed;
         activation_eligibility_epoch;
@@ -50,7 +55,8 @@ members! {
     IndexedAttestation {
         attesting_indices;
         data;
-        signature;
+        signature [replaced in Izar];
+        pq_signatures named signature [from Izar];
     }
     PendingAttestation {
         aggregation_bits;
@@ -61,7 +67,8 @@ members! {
     Attestation {
         aggregation_bits;
         data;
-        signature;
+        signature [replaced in Izar];
+        pq_signatures named signature [from Izar];
         committee_bits [from Electra];
     }
     Eth1Data {
@@ -96,7 +103,8 @@ members! {
     }
     SignedBeaconBlockHeader {
         message;
-        signature;
+        signature [replaced in Izar];
+        pq_signature named signature [from Izar];
     }
     ProposerSlashing {
         signed_header_1;
@@ -215,6 +223,20 @@ members! {
         builder_pubkey;
         pq_data;
     }
+    VoluntaryExitRequest {
+        pubkey;
+    }
+    SetSweepThresholdRequest {
+        source_address;
+        validator_pubkey;
+        threshold;
+    }
+    AttestingSet {
+        epoch;
+        core;
+        orbit;
+        orbit_candidate_count;
+    }
     ExecutionRequests {
         deposits;
         withdrawals;
@@ -223,6 +245,8 @@ members! {
         builder_exits [from Gloas];
         validator_pq_registrations [from Heze];
         builder_pq_registrations [from Heze];
+        voluntary_exits [from Izar];
+        sweep_thresholds [from Izar];
     }
     ExecutionPayloadBid {
         parent_block_hash;
@@ -240,7 +264,8 @@ members! {
     }
     SignedExecutionPayloadBid {
         message;
-        signature;
+        signature [replaced in Izar];
+        pq_signature named signature [from Izar];
     }
     ExecutionPayloadEnvelope {
         payload;
@@ -251,7 +276,8 @@ members! {
     }
     SignedExecutionPayloadEnvelope {
         message;
-        signature;
+        signature [replaced in Izar];
+        pq_signature named signature [from Izar];
     }
     PayloadAttestationData {
         beacon_block_root;
@@ -270,21 +296,22 @@ members! {
         signature;
     }
     BeaconBlockBody {
-        randao_reveal;
+        randao_reveal [replaced in Izar];
+        vrf_reveal named randao_reveal [from Izar];
         eth1_data [until Heze];
         graffiti;
         proposer_slashings;
         attester_slashings;
         attestations;
         deposits [until Heze];
-        voluntary_exits;
-        sync_aggregate [from Altair];
+        voluntary_exits [until Izar];
+        sync_aggregate [from Altair until Izar];
         execution_payload [from Bellatrix until Gloas];
-        bls_to_execution_changes [from Capella];
+        bls_to_execution_changes [from Capella until Izar];
         blob_kzg_commitments [from Deneb until Gloas];
         execution_requests [from Electra until Gloas];
         signed_execution_payload_bid [from Gloas];
-        payload_attestations [from Gloas];
+        payload_attestations [from Gloas until Izar];
         parent_execution_requests [from Gloas];
     }
     BeaconBlock {
@@ -296,7 +323,8 @@ members! {
     }
     SignedBeaconBlock {
         message;
-        signature;
+        signature [replaced in Izar];
+        pq_signature named signature [from Izar];
     }
     PendingDeposit {
         pubkey;
@@ -315,7 +343,8 @@ members! {
         target_index;
     }
     Builder {
-        pubkey;
+        pubkey [replaced in Izar];
+        pq_pubkey named pubkey [from Izar];
         version;
         execution_address;
         balance;
@@ -369,8 +398,8 @@ members! {
         current_justified_checkpoint;
         finalized_checkpoint;
         inactivity_scores [from Altair];
-        current_sync_committee [from Altair];
-        next_sync_committee [from Altair];
+        current_sync_committee [from Altair until Izar];
+        next_sync_committee [from Altair until Izar];
         latest_execution_payload_header [from Bellatrix until Gloas];
         latest_block_hash [from Gloas];
         next_withdrawal_index [from Capella];
@@ -394,14 +423,17 @@ members! {
         latest_execution_payload_bid [from Gloas];
         payload_expected_withdrawals [from Gloas];
         ptc_window [from Gloas];
-        validator_pq_registrations [from Heze];
-        builder_pq_registrations [from Heze];
+        validator_pq_registrations [from Heze until Izar];
+        builder_pq_registrations [from Heze until Izar];
+        attesting_sets [from Izar];
+        core_entry_balance [from Izar];
     }
     SingleAttestation {
         committee_index;
         attester_index;
         data;
-        signature;
+        signature [replaced in Izar];
+        pq_signature named signature [from Izar];
     }
     SyncCommitteeContribution {
         slot;
@@ -437,7 +469,8 @@ members! {
     PayloadAttestationMessage {
         validator_index;
         data;
-        signature;
+        signature [replaced in Izar];
+        pq_signature named signature [from Izar];
     }
     ProposerPreferences {
         dependent_root;
@@ -448,7 +481,8 @@ members! {
     }
     SignedProposerPreferences {
         message;
-        signature;
+        signature [replaced in Izar];
+        pq_signature named signature [from Izar];
     }
     LightClientHeader {
         beacon;

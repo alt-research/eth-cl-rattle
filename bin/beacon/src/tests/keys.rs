@@ -25,6 +25,11 @@ fn validators(count: u64) -> Vec<Validator> {
             // One in five has left, and isn't needed.
             exit_epoch: if index % 5 == 4 { 3 } else { u64::MAX },
             withdrawable_epoch: u64::MAX,
+            version: 0,
+            pq_pubkey: [0; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
         });
     }
     validators

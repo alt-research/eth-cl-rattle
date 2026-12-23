@@ -589,6 +589,7 @@ impl<'a> Step<'a> {
             attesting_indices: Seq::new(attesters),
             data: attestation.data,
             signature: attestation.signature,
+            pq_signatures: attestation.pq_signatures.clone(),
         })
     }
 }

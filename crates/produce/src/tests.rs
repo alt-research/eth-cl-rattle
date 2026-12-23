@@ -72,6 +72,11 @@ fn network_until(newest: Fork) -> Network {
             activation_epoch: 0,
             exit_epoch: FAR_FUTURE,
             withdrawable_epoch: FAR_FUTURE,
+            version: 0,
+            pq_pubkey: [0; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
         });
         state.balances.push(32 * ETH);
     }
@@ -170,6 +175,7 @@ impl Network {
                 .sign(&message)
                 .to_bytes(),
             message: block,
+            pq_signature: types::Seq::new(Vec::new()),
         }
     }
 
@@ -257,6 +263,7 @@ impl Network {
             signature: self.keys[header.proposer_index as usize]
                 .sign(&message)
                 .to_bytes(),
+            pq_signature: types::Seq::new(Vec::new()),
         };
         step.expect_envelope_signature(&signed).unwrap();
         step.settle().unwrap();
@@ -285,6 +292,7 @@ impl Network {
                 validator_index: member,
                 data,
                 signature: self.keys[member as usize].sign(&message).to_bytes(),
+                pq_signature: types::Seq::new(Vec::new()),
             };
             assert_eq!(self.pools.payloads.add(&step, &signed), Ok(true));
         }
@@ -330,6 +338,7 @@ impl Network {
                         attester_index: *member,
                         data,
                         signature,
+                        pq_signature: types::Seq::new(Vec::new()),
                     };
                     self.pools.attestations.add_single(&mut step, &vote)
                 } else {
@@ -996,6 +1005,7 @@ fn blocks_take_bids_of_builders() {
         balance: 100 * ETH,
         deposit_epoch: 0,
         withdrawable_epoch: FAR_FUTURE,
+        pq_pubkey: [0; 40],
     });
     let (s, mut state, wish, built) = net.start();
     let built = built.unwrap();

@@ -610,6 +610,7 @@ fn put_header<N: Node>(node: &N, place: &BlockPlace, out: &mut Vec<u8>) -> Optio
             body_root: message.body.root(&s),
         },
         signature: block.signature,
+        pq_signature: block.pq_signature.clone(),
     };
     let mut object = Object::open(out);
     object.hex(out, "root", &place.root);

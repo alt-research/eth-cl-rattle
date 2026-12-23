@@ -456,6 +456,9 @@ macro_rules! presence {
     ($s:expr, from $from:ident until $until:ident) => {
         $s.presence($crate::spec::Fork::$from, Some($crate::spec::Fork::$until))
     };
+    ($s:expr, replaced in $until:ident) => {
+        $s.presence_until_replaced($crate::spec::Fork::Phase0, $crate::spec::Fork::$until)
+    };
 }
 
 /// Whether a container is a progressive one under the rules of a fork.

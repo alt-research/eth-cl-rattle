@@ -44,6 +44,11 @@ fn two_states(s: &Spec) -> (BeaconState, BeaconState) {
             activation_epoch: 5,
             exit_epoch: u64::MAX,
             withdrawable_epoch: u64::MAX,
+            version: 0,
+            pq_pubkey: [0; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
         });
         new.balances.push(32_000_000_000);
         new.inactivity_scores.push(0);

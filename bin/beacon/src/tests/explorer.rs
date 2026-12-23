@@ -58,6 +58,11 @@ pub fn genesis(s: &Spec, slots: u64) -> BeaconState {
             activation_epoch: 0,
             exit_epoch: FAR_FUTURE,
             withdrawable_epoch: FAR_FUTURE,
+            version: 0,
+            pq_pubkey: [0; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
         });
         state.balances.push(32_000_000_000);
         state.previous_epoch_participation.push(0);
@@ -609,6 +614,7 @@ fn operations_are_checked_kept_and_published() {
                 attesting_indices: Seq::new(vec![7, 8]),
                 data: AttestationData::zero(&s),
                 signature: [0; 96],
+                pq_signatures: types::Seq::new(Vec::new()),
             };
         }
         let wrong_attester = attester.clone();

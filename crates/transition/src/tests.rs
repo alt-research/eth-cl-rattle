@@ -132,6 +132,11 @@ fn keys_in_batches() {
             activation_epoch: if number == 9 { 11 } else { 0 },
             exit_epoch: if number % 4 == 0 { 5 } else { u64::MAX },
             withdrawable_epoch: u64::MAX,
+            version: 0,
+            pq_pubkey: [0; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
         });
     }
     validators[2].pubkey = [0xff; 48];
@@ -200,6 +205,11 @@ fn saved_keys_come_back() {
             activation_epoch: 0,
             exit_epoch: u64::MAX,
             withdrawable_epoch: u64::MAX,
+            version: 0,
+            pq_pubkey: [0; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
         });
     }
     let list = Tracked::new(validators);

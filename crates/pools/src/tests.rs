@@ -46,6 +46,11 @@ fn network(fork: Fork) -> (Spec, BeaconState, Shared) {
             activation_epoch: 0,
             exit_epoch: FAR_FUTURE,
             withdrawable_epoch: FAR_FUTURE,
+            version: 0,
+            pq_pubkey: [0; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
         });
         state.balances.push(32 * ETH);
         state.previous_epoch_participation.push(0);
@@ -84,6 +89,7 @@ fn single(step: &mut Step, slot: u64, index: u64, place: usize) -> SingleAttesta
         attester_index: step.committee(slot, index).unwrap()[place],
         data: data(step, slot),
         signature: signature(place as u64).to_bytes(),
+        pq_signature: types::Seq::new(Vec::new()),
     }
 }
 
@@ -584,6 +590,7 @@ fn payload_attestations() {
                 blob_data_available: is_available,
             },
             signature: signature(validator_index).to_bytes(),
+            pq_signature: types::Seq::new(Vec::new()),
         };
     let mut pools = Pools::new();
     let pool = &mut pools.payloads;

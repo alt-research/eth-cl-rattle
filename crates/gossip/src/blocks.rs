@@ -117,8 +117,8 @@ impl<'a> Gate<'a> {
             self.proposer_after(parent, header.slot)? == header.proposer_index,
             "a block is from the wrong proposer",
         )?;
-        self.seen.headers.insert(root, *signed);
-        self.seen.note_signed(Signed::Header(*signed));
+        self.seen.headers.insert(root, signed.clone());
+        self.seen.note_signed(Signed::Header(signed.clone()));
         Ok(parent)
     }
 
@@ -137,6 +137,7 @@ impl<'a> Gate<'a> {
                 body_root: block.body.root(&s),
             },
             signature: signed.signature,
+            pq_signature: signed.pq_signature.clone(),
         }
     }
 

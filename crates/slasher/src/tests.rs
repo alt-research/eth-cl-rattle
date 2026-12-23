@@ -312,6 +312,7 @@ fn vote(indices: Vec<u64>, data: AttestationData, noise: &mut Noise) -> IndexedA
         attesting_indices: Seq::new(indices),
         data,
         signature,
+        pq_signatures: types::Seq::new(Vec::new()),
     }
 }
 
@@ -370,7 +371,11 @@ fn headers_of(noise: &mut Noise, epoch: u64, slots: u64) -> Vec<SignedBeaconBloc
         };
         let mut signature = [0; 96];
         signature[..8].copy_from_slice(&noise.next().to_le_bytes());
-        headers.push(SignedBeaconBlockHeader { message, signature });
+        headers.push(SignedBeaconBlockHeader {
+            message,
+            signature,
+            pq_signature: types::Seq::new(Vec::new()),
+        });
     }
     headers
 }
@@ -562,7 +567,7 @@ fn it_finds_what_the_slow_one_finds() {
                 slasher.take_vote(vote.clone());
             }
             for header in &step.headers {
-                slasher.take_header(*header);
+                slasher.take_header(header.clone());
             }
             let findings = drive(&mut slasher, &mut disk, step.epoch, &mut noise, &mut false)
                 .unwrap_or_else(|_| panic!("no crash"));
@@ -617,7 +622,7 @@ fn restarts_lose_nothing_that_was_written() {
                 slasher.take_vote(vote.clone());
             }
             for header in &step.headers {
-                slasher.take_header(*header);
+                slasher.take_header(header.clone());
             }
             let findings = drive(&mut slasher, &mut disk, step.epoch, &mut noise, &mut false)
                 .unwrap_or_else(|_| panic!("no crash"));
@@ -659,7 +664,7 @@ fn crash_once(
             slasher.take_vote(vote.clone());
         }
         for header in &step.headers {
-            slasher.take_header(*header);
+            slasher.take_header(header.clone());
         }
         let mut flushed = false;
         match drive(&mut slasher, &mut disk, step.epoch, noise, &mut flushed) {
@@ -726,7 +731,7 @@ fn a_crash_at_any_step_accuses_nobody_falsely() {
                 slasher.take_vote(vote.clone());
             }
             for header in &step.headers {
-                slasher.take_header(*header);
+                slasher.take_header(header.clone());
             }
             let _ = drive(&mut slasher, &mut disk, step.epoch, &mut noise, &mut false);
         }
@@ -787,7 +792,7 @@ fn damaged_files_lead_to_misses_and_never_to_false_accusations() {
                 slasher.take_vote(vote.clone());
             }
             for header in &step.headers {
-                slasher.take_header(*header);
+                slasher.take_header(header.clone());
             }
             let findings = drive(&mut slasher, &mut disk, step.epoch, &mut noise, &mut false)
                 .unwrap_or_else(|_| panic!("no crash"));

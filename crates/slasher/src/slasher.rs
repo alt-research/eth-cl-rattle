@@ -711,7 +711,7 @@ impl Slasher {
             Some(first) => {
                 if first.message != header.message && !self.reported_proposers.contains(&proposer) {
                     let slashing = ProposerSlashing {
-                        signed_header_1: *first,
+                        signed_header_1: first.clone(),
                         signed_header_2: header,
                     };
                     findings.push(Finding::Proposer(slashing));
@@ -911,7 +911,7 @@ impl Slasher {
             let mut headers = Vec::new();
             for ((slot, _), header) in self.proposals.entries() {
                 if slot.checked_div(config.slots) == Some(*epoch) {
-                    headers.push(*header);
+                    headers.push(header.clone());
                 }
             }
             if *epoch >= start && !headers.is_empty() {

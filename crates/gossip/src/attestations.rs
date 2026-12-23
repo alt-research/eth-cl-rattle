@@ -26,6 +26,7 @@ fn indexed(
         attesting_indices: Seq::new(attesters),
         data: *data,
         signature: *signature,
+        pq_signatures: Seq::new(Vec::new()),
     }
 }
 

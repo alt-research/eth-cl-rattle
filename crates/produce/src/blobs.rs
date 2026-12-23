@@ -64,6 +64,7 @@ pub fn signed_header(s: &Spec, signed: &SignedBeaconBlock) -> SignedBeaconBlockH
             body_root: block.body.root(s),
         },
         signature: signed.signature,
+        pq_signature: signed.pq_signature.clone(),
     }
 }
 
@@ -102,7 +103,7 @@ pub fn blob_sidecars(
             blob: Seq::new(blob.clone()),
             kzg_commitment: *commitment,
             kzg_proof: *proof,
-            signed_block_header: header,
+            signed_block_header: header.clone(),
             kzg_commitment_inclusion_proof: Seq::new(branch),
         });
     }
@@ -137,7 +138,7 @@ pub fn column_sidecars(
     let mut sidecars = split(s, cells, proofs)?;
     for sidecar in &mut sidecars {
         sidecar.kzg_commitments = commitments.clone();
-        sidecar.signed_block_header = header;
+        sidecar.signed_block_header = header.clone();
         sidecar.kzg_commitments_inclusion_proof = Seq::new(branch.clone());
     }
     Some(sidecars)

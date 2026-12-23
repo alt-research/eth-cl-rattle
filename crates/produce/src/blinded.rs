@@ -55,6 +55,7 @@ pub fn unblind(
     Some(SignedBeaconBlock {
         message: block,
         signature: signed.signature,
+        pq_signature: Seq::new(Vec::new()),
     })
 }
 

@@ -162,6 +162,7 @@ fn add_builders(chain: &mut Chain) {
                     balance: 100_000_000_000,
                     deposit_epoch: 0,
                     withdrawable_epoch: FAR_FUTURE,
+                    pq_pubkey: [0; 40],
                 });
             }
             let checkpoint = Checkpoint {
@@ -473,6 +474,7 @@ fn builders_are_asked_for_bids() {
     let signed = SignedBeaconBlock {
         message: block,
         signature,
+        pq_signature: types::Seq::new(Vec::new()),
     };
     let address = http::Address::parse("http://127.0.0.1", 5052).unwrap();
     let path = "/eth/v2/beacon/blocks?broadcast_validation=consensus_and_equivocation";

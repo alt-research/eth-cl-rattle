@@ -82,7 +82,7 @@ pub fn new_payload_version(fork: Fork) -> Option<u64> {
         Fork::Capella => Some(2),
         Fork::Deneb => Some(3),
         Fork::Electra | Fork::Fulu => Some(4),
-        Fork::Gloas | Fork::Heze => Some(5),
+        Fork::Gloas | Fork::Heze | Fork::Izar => Some(5),
     }
 }
 
@@ -95,7 +95,7 @@ pub fn get_payload_version(fork: Fork) -> Option<u64> {
         Fork::Deneb => Some(3),
         Fork::Electra => Some(4),
         Fork::Fulu => Some(5),
-        Fork::Gloas | Fork::Heze => Some(6),
+        Fork::Gloas | Fork::Heze | Fork::Izar => Some(6),
     }
 }
 
@@ -105,7 +105,7 @@ fn forkchoice_version(fork: Fork) -> u64 {
         Fork::Phase0 | Fork::Altair | Fork::Bellatrix => 1,
         Fork::Capella => 2,
         Fork::Deneb | Fork::Electra | Fork::Fulu => 3,
-        Fork::Gloas | Fork::Heze => 4,
+        Fork::Gloas | Fork::Heze | Fork::Izar => 4,
     }
 }
 

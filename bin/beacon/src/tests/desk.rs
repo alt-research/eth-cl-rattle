@@ -103,6 +103,11 @@ pub fn with_gloas(
             activation_epoch: 0,
             exit_epoch: types::FAR_FUTURE,
             withdrawable_epoch: types::FAR_FUTURE,
+            version: 0,
+            pq_pubkey: [0; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
         });
         state.balances.push(32_000_000_000);
         state.previous_epoch_participation.push(0);

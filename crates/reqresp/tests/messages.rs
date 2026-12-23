@@ -51,8 +51,8 @@ fn names() {
 fn methods_of_each_fork() {
     let count = |fork| PROTOCOLS.iter().filter(|p| p.is_served(fork)).count();
     let counts: Vec<usize> = FORKS.iter().map(|fork| count(*fork)).collect();
-    // Heze only changes what the blocks and payloads hold.
-    assert_eq!(counts, [7, 12, 12, 12, 14, 14, 17, 15, 15]);
+    // Heze only changes what the blocks and payloads hold. Izar has no light clients.
+    assert_eq!(counts, [7, 12, 12, 12, 14, 14, 17, 15, 15, 11]);
     assert!(Protocol::StatusV2.is_served(Fork::Electra));
     assert!(!Protocol::StatusV1.is_served(Fork::Gloas));
     assert!(!Protocol::BlobsByRoot.is_served(Fork::Gloas));
@@ -221,9 +221,9 @@ fn answers_there_and_back() {
             }
         }
     }
-    // Six kinds that are alike in 9 forks, blocks 3 times 9, the rest twice in 2, 3 and 2
-    // forks, and the four of light clients in the 8 forks from Altair on.
-    assert_eq!(kinds, 54 + 27 + 4 + 6 + 4 + 32);
+    // Six kinds that are alike in 10 forks, blocks 3 times 10, the rest twice in 2, 4 and 3
+    // forks, and the four of light clients in the 8 forks from Altair until Izar.
+    assert_eq!(kinds, 60 + 30 + 4 + 8 + 6 + 32);
 }
 
 /// A request that allows several chunks.

@@ -130,7 +130,7 @@ impl Protocol {
             Protocol::LightBootstrap
             | Protocol::LightUpdates
             | Protocol::LightFinality
-            | Protocol::LightOptimistic => fork >= Fork::Altair,
+            | Protocol::LightOptimistic => fork >= Fork::Altair && fork < Fork::Izar,
         }
     }
 

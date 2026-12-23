@@ -85,6 +85,11 @@ pub fn state(s: &Spec, count: u64, shared: &mut Shared) -> Result<BeaconState, S
         validators.push(Validator {
             pubkey,
             withdrawal_credentials: credentials,
+            version: 0,
+            pq_pubkey: [0; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
             effective_balance: 32 * ETH,
             slashed: false,
             activation_eligibility_epoch: 0,

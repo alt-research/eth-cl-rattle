@@ -39,6 +39,7 @@ pub fn preferences() -> SignedProposerPreferences {
             target_gas_limit: 60_000_000,
         },
         signature: [5; 96],
+        pq_signature: types::Seq::new(Vec::new()),
     }
 }
 
@@ -56,6 +57,7 @@ fn message(index: u64) -> PayloadAttestationMessage {
         validator_index: index,
         data: data(8),
         signature: [3; 96],
+        pq_signature: types::Seq::new(Vec::new()),
     }
 }
 

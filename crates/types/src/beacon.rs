@@ -2,7 +2,7 @@
 
 use crate::container;
 use crate::lists::{Bits, Memo, Seq, Tracked};
-use crate::{Address, Pubkey, Root, Signature, shape};
+use crate::{Address, PqPubkey, PqSignature, Pubkey, Root, Signature, VrfProof, shape};
 
 container! {
     #[derive(Copy)]
@@ -36,9 +36,16 @@ container! {
 }
 
 container! {
-    Validator {
-        pubkey: Pubkey;
-        withdrawal_credentials: Root;
+    Validator progressive from Izar {
+        pubkey: Pubkey [replaced in Izar];
+        withdrawal_credentials: Root [replaced in Izar];
+        version: u8 [from Izar];
+        pq_pubkey: PqPubkey [from Izar];
+        /// The root of a tree of secrets, one for each slot.
+        vrf_root: PqPubkey [from Izar];
+        /// Zero if withdrawals had no address before Izar.
+        execution_address: Address [from Izar];
+        max_effective_balance: u64 [from Izar];
         effective_balance: u64;
         slashed: bool;
         activation_eligibility_epoch: u64;
@@ -65,7 +72,9 @@ container! {
     IndexedAttestation progressive from Gloas {
         attesting_indices: Seq<u64, shape::AttestingIndices>;
         data: AttestationData;
-        signature: Signature;
+        signature: Signature [replaced in Izar];
+        /// One for each validator, in their order.
+        pq_signatures: Seq<PqSignature, shape::PqSignatures> [from Izar];
     }
 }
 
@@ -82,7 +91,9 @@ container! {
     Attestation progressive from Gloas {
         aggregation_bits: Bits<shape::AggregationBits>;
         data: AttestationData;
-        signature: Signature;
+        signature: Signature [replaced in Izar];
+        /// One for each validator that votes, in the order of their indices.
+        pq_signatures: Seq<PqSignature, shape::PqSignatures> [from Izar];
         committee_bits: Bits<shape::CommitteeBits> [from Electra];
     }
 }
@@ -146,10 +157,10 @@ container! {
 }
 
 container! {
-    #[derive(Copy)]
     SignedBeaconBlockHeader {
         message: BeaconBlockHeader;
-        signature: Signature;
+        signature: Signature [replaced in Izar];
+        pq_signature: PqSignature [from Izar];
     }
 }
 
@@ -329,6 +340,20 @@ container! {
 }
 
 container! {
+    VoluntaryExitRequest {
+        pubkey: PqPubkey;
+    }
+}
+
+container! {
+    SetSweepThresholdRequest {
+        source_address: Address;
+        validator_pubkey: PqPubkey;
+        threshold: u64;
+    }
+}
+
+container! {
     ExecutionRequests progressive from Gloas {
         deposits: Seq<DepositRequest, shape::DepositRequests>;
         withdrawals: Seq<WithdrawalRequest, shape::WithdrawalRequests>;
@@ -340,6 +365,9 @@ container! {
             Seq<ValidatorPqRegistrationRequest, shape::ValidatorPqRequests> [from Heze];
         builder_pq_registrations:
             Seq<BuilderPqRegistrationRequest, shape::BuilderPqRequests> [from Heze];
+        voluntary_exits: Seq<VoluntaryExitRequest, shape::VoluntaryExitRequests> [from Izar];
+        sweep_thresholds:
+            Seq<SetSweepThresholdRequest, shape::SweepThresholdRequests> [from Izar];
     }
 }
 
@@ -373,7 +401,8 @@ container! {
 container! {
     SignedExecutionPayloadBid {
         message: ExecutionPayloadBid;
-        signature: Signature;
+        signature: Signature [replaced in Izar];
+        pq_signature: PqSignature [from Izar];
     }
 }
 
@@ -390,7 +419,8 @@ container! {
 container! {
     SignedExecutionPayloadEnvelope {
         message: ExecutionPayloadEnvelope;
-        signature: Signature;
+        signature: Signature [replaced in Izar];
+        pq_signature: PqSignature [from Izar];
     }
 }
 
@@ -422,22 +452,25 @@ container! {
 
 container! {
     BeaconBlockBody progressive from Gloas {
-        randao_reveal: Signature;
+        randao_reveal: Signature [replaced in Izar];
+        vrf_reveal: VrfProof [from Izar];
         eth1_data: Eth1Data [until Heze];
         graffiti: Root;
         proposer_slashings: Seq<ProposerSlashing, shape::ProposerSlashings>;
         attester_slashings: Seq<AttesterSlashing, shape::AttesterSlashings>;
         attestations: Seq<Attestation, shape::Attestations>;
         deposits: Seq<Deposit, shape::Deposits> [until Heze];
-        voluntary_exits: Seq<SignedVoluntaryExit, shape::VoluntaryExits>;
-        sync_aggregate: SyncAggregate [from Altair];
+        voluntary_exits: Seq<SignedVoluntaryExit, shape::VoluntaryExits> [until Izar];
+        sync_aggregate: SyncAggregate [from Altair until Izar];
         execution_payload: ExecutionPayload [from Bellatrix until Gloas];
         bls_to_execution_changes:
-            Seq<SignedBlsToExecutionChange, shape::BlsToExecutionChanges> [from Capella];
+            Seq<SignedBlsToExecutionChange, shape::BlsToExecutionChanges>
+                [from Capella until Izar];
         blob_kzg_commitments: Seq<Pubkey, shape::BlobCommitments> [from Deneb until Gloas];
         execution_requests: ExecutionRequests [from Electra until Gloas];
         signed_execution_payload_bid: SignedExecutionPayloadBid [from Gloas];
-        payload_attestations: Seq<PayloadAttestation, shape::PayloadAttestations> [from Gloas];
+        payload_attestations:
+            Seq<PayloadAttestation, shape::PayloadAttestations> [from Gloas until Izar];
         parent_execution_requests: ExecutionRequests [from Gloas];
     }
 }
@@ -455,7 +488,8 @@ container! {
 container! {
     SignedBeaconBlock {
         message: BeaconBlock;
-        signature: Signature;
+        signature: Signature [replaced in Izar];
+        pq_signature: PqSignature [from Izar];
     }
 }
 
@@ -486,7 +520,8 @@ container! {
 
 container! {
     Builder {
-        pubkey: Pubkey;
+        pubkey: Pubkey [replaced in Izar];
+        pq_pubkey: PqPubkey [from Izar];
         version: u8;
         execution_address: Address;
         balance: u64;
@@ -531,6 +566,19 @@ container! {
     }
 }
 
+container! {
+    /// The validators that vote in an epoch (EIP-8558).
+    AttestingSet {
+        epoch: u64;
+        /// Those with the most stake, which decide what is final, the first ones first.
+        core: Seq<u64, shape::AttestingSetIndices>;
+        /// Some of the others, by their index.
+        orbit: Seq<u64, shape::AttestingSetIndices>;
+        /// How many the orbit was drawn from.
+        orbit_candidate_count: u64;
+    }
+}
+
 /// All validators, by their index.
 pub type Validators = Tracked<Validator, shape::Registry>;
 
@@ -565,8 +613,8 @@ container! {
         current_justified_checkpoint: Checkpoint;
         finalized_checkpoint: Checkpoint;
         inactivity_scores: Tracked<u64, shape::Registry> [from Altair];
-        current_sync_committee: Memo<SyncCommittee> [from Altair];
-        next_sync_committee: Memo<SyncCommittee> [from Altair];
+        current_sync_committee: Memo<SyncCommittee> [from Altair until Izar];
+        next_sync_committee: Memo<SyncCommittee> [from Altair until Izar];
         latest_execution_payload_header: ExecutionPayloadHeader [from Bellatrix until Gloas];
         latest_block_hash: Root [from Gloas];
         next_withdrawal_index: u64 [from Capella];
@@ -595,7 +643,11 @@ container! {
         payload_expected_withdrawals: Seq<Withdrawal, shape::Withdrawals> [from Gloas];
         ptc_window: Tracked<Ptc, shape::PtcWindow> [from Gloas];
         validator_pq_registrations:
-            Tracked<ValidatorPqRegistration, shape::Unlimited> [from Heze];
-        builder_pq_registrations: Tracked<BuilderPqRegistration, shape::Unlimited> [from Heze];
+            Tracked<ValidatorPqRegistration, shape::Unlimited> [from Heze until Izar];
+        builder_pq_registrations:
+            Tracked<BuilderPqRegistration, shape::Unlimited> [from Heze until Izar];
+        /// Those of the last epoch, this one and the next, by the epoch modulo their number.
+        attesting_sets: Seq<AttestingSet, shape::AttestingSets> [from Izar];
+        core_entry_balance: u64 [from Izar];
     }
 }

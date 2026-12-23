@@ -79,6 +79,7 @@ impl<'a> Step<'a> {
         let epoch = self.current_epoch();
         let builder = Builder {
             pubkey: *pubkey,
+            pq_pubkey: [0; 40],
             version: PAYLOAD_BUILDER_VERSION,
             execution_address: *execution_address,
             balance: amount,

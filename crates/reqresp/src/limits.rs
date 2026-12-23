@@ -146,7 +146,7 @@ pub fn answer_limits(s: &Spec, protocol: Protocol) -> Option<Limits> {
 /// What light clients get. Its headers have the extra data of a payload, which can be as
 /// long as the Engine API lets it be, from Capella on until Gloas.
 fn light<T: Ssz>(s: &Spec) -> Option<Limits> {
-    if !s.has(Fork::Altair) {
+    if !s.has(Fork::Altair) || s.has(Fork::Izar) {
         return None;
     }
     let least = shortest::<T>(s);

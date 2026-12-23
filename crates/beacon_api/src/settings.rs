@@ -50,7 +50,12 @@ numbers! {
     cells_per_ext_blob, number_of_columns, ptc_size, max_payload_attestations,
     max_builder_deposit_requests_per_payload, max_builder_exit_requests_per_payload,
     max_builders_per_withdrawals_sweep, max_validator_pq_registration_requests_per_payload,
-    max_builder_pq_registration_requests_per_payload, terminal_block_hash_activation_epoch,
+    max_builder_pq_registration_requests_per_payload, ptc_size_izar, attesting_set_epochs,
+    attesting_set_limit, max_effective_balance_izar, max_attestations_izar,
+    max_attestation_signatures_per_block, max_attester_slashing_signatures_per_block,
+    max_orbit_attestation_signatures_per_block, max_attester_slashings_izar,
+    max_voluntary_exit_requests_per_payload, max_set_sweep_threshold_requests_per_payload,
+    terminal_block_hash_activation_epoch,
     min_genesis_active_validator_count, min_genesis_time, genesis_delay, slot_duration_ms,
     seconds_per_eth1_block, min_validator_withdrawability_delay, shard_committee_period,
     eth1_follow_distance, proposer_reorg_cutoff_bps, attestation_due_bps, aggregate_due_bps,
@@ -72,6 +77,8 @@ numbers! {
     data_column_sidecar_subnet_count, samples_per_slot, custody_requirement,
     validator_custody_requirement, balance_per_additional_custody_group,
     min_epochs_for_data_column_sidecars_requests, max_request_payloads, min_transaction_gas,
+    unregistered_validator_withdrawability_delay, core_size, orbit_size,
+    attestation_subnet_count_izar, subnets_per_node_izar,
 }
 
 /// Constants of the specs, which are the same on all networks.
