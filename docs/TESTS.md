@@ -1866,14 +1866,15 @@ tools/side_by_side.py FOLDER measure 3600 OUT.json
 
 ### Threads that sleep until there is work
 
-In 92aec5d and before, most threads of `beacon node` looked for work every few milliseconds: those that
-take jobs from a queue slept 1 or 5 ms when it was empty, the network's thread 2 ms, and the
-sockets were tried on each pass. From 70ec3c9 on, a thread sleeps until something is put in its
-queue or comes over its socket, or until its next timer is due. On December 23, 2026 (UTC), both
-versions followed the public `hegota-devnet-0` from one machine with 8 vCPUs, without
-validators, with eth-rattle as their execution client, one at a time. Each run started from a
-copy of one folder, made once the node had all blocks back to slot 0, ran for 5 minutes, and was
-then measured for 25. Calls were counted for 120 s in the middle of each.
+In 92aec5d and before, most threads of `beacon node` looked for work every few milliseconds:
+those that take jobs from a queue slept 1 or 5 ms when it was empty, the network's thread 2 ms,
+and the sockets were tried on each pass. From 70ec3c9 on, a thread sleeps until something is put
+in its queue or comes over its socket, or until its next timer is due. On December 23, 2026
+(UTC), both versions followed the public `hegota-devnet-0` from one machine with 8 vCPUs,
+without validators, with eth-rattle as their execution client, one at a time, in the order
+below. Each run started from a copy of one folder, made once the node had all blocks back to
+slot 0, ran for 5 minutes, and was then measured for 25. Calls were counted for 120 s in the
+middle of each.
 
 | Run, at the head over about 124 slots | CPU, % of a core | Threads | Calls a second | `clock_nanosleep` | `recvfrom` | `accept4` | `futex` |
 |---|---|---|---|---|---|---|---|
@@ -1881,6 +1882,8 @@ then measured for 25. Calls were counted for 120 s in the middle of each.
 | 70ec3c9 | 8.5 | 64 | 824 | 0 | 125 | 12 | 438 |
 | 92aec5d, with stamps | 33.4 | 51 | 13,554 | 9,909 | 2,491 | 878 | 12 |
 | 70ec3c9, with stamps | 9.9 | 65 | 912 | 0 | 139 | 12 | 461 |
+| 70ec3c9, again | 9.3 | 64 | 832 | 0 | 133 | 12 | 436 |
+| 92aec5d, again | 31.9 | 50 | 13,674 | 9,964 | 2,527 | 892 | 10 |
 
 - **Beside the others:** 8.5 % is less than Lighthouse's 13 to 14 % and more than Nimbus's 5 %
   [above](#beside-five-clients-on-a-public-devnet), but those were measured on another machine,
@@ -1890,10 +1893,14 @@ then measured for 25. Calls were counted for 120 s in the middle of each.
   times a second each, 2.2 to 3 % each. In 70ec3c9, 61 of the 64 threads took less than 0.05 %.
 - **What is left:** the chain's thread, 5.3 % of a core, still wakes every 5 ms when nothing
   comes, as some of what it does is due at times that only its loop knows: about 200 of the 438
-  `futex` calls a second. The network's thread took 2.1 % of a core and made 104 of them.
+  `futex` calls a second. In a profile of it over 60 s, 59 % of its time went to the arithmetic
+  of BLS, checking signatures, and about 21 % to the steps that each of its rounds takes. So
+  waking it only when something is due would save about 1 % of a core. The network's thread
+  took 2.1 % and made 104 of the `futex` calls.
 - **More threads:** each TCP connection now has a thread that reads and one that writes, and
   each listener one that accepts. They sleep in the kernel, with a timeout of 250 ms to see
-  whether the connection is still used. With the 76 connections at most that the default of
+  whether the connection is still used: the 12 `accept4` calls a second are three listeners,
+  each looking four times a second. With the 76 connections at most that the default of
   `--discovery.target-peers` allows, that is about 150 threads, where QUIC needs none of them.
 
 **Sooner:** in the runs with stamps, the build stamps each item as it is put in a queue and
@@ -1922,11 +1929,18 @@ median, the time that nine of ten waited at most, and the mean:
   so its answer likely comes while the chain's thread still works on the same block. The time
   from a wish to its answer being used wasn't measured as a whole.
 - **Blocks and payloads**, in seconds after the start of the slot, by the median and the time
-  that nine of ten had: blocks 0.187 / 0.69 and 0.190 / 0.64 for 92aec5d, 0.182 / 0.65 and
-  0.171 / 0.63 for 70ec3c9; payloads there (`execution_payload_available`) 0.638 / 1.15 and
-  0.514 / 0.84 against 0.634 / 0.99 and 0.503 / 0.93. 70ec3c9 was 4 to 19 ms ahead by each
-  median, but the two runs of 92aec5d, in different slots, were up to 0.12 s apart, so that
-  is not measured to be more than chance.
+  that nine of ten had, for the three pairs of runs in their order:
+
+  | Pair | Blocks, 92aec5d | Blocks, 70ec3c9 | Payloads there, 92aec5d | Payloads there, 70ec3c9 |
+  |---|---|---|---|---|
+  | First | 0.187 / 0.69 | 0.182 / 0.65 | 0.638 / 1.15 | 0.634 / 0.99 |
+  | With stamps | 0.190 / 0.64 | 0.171 / 0.63 | 0.514 / 0.84 | 0.503 / 0.93 |
+  | Again | 0.179 / 0.65 | 0.172 / 0.64 | 0.584 / 0.91 | 0.515 / 0.91 |
+
+  In each pair, 70ec3c9 was ahead by the median, by 5 to 19 ms for blocks and by 4 to 69 ms for
+  payloads (`execution_payload_available`), but not always by the time that nine of ten had.
+  The three runs of 92aec5d, in different slots, were up to 0.12 s apart, so three pairs don't
+  show that this is more than chance.
 - **Builds:** both were built by Cargo with both patches for this devnet's
   [older rules](NETWORKS.md#public-networks), so they have no proofs. Built by Rattle,
   70ec3c9 has them.
