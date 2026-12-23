@@ -651,6 +651,10 @@ FAULTS = [
     ("validator", "making.rs", "a copy of another length", [("key.copy_from_slice(&name[8..]);", "key.copy_from_slice(&name[7..]);")]),
     ("transition", "orbit.rs", "a slice past the end", [("&rest[middle + 1..]", "&rest[middle + 2..]")]),
     ("transition", "orbit.rs", "a loop without an end", [("&rest[..middle]", "&rest[..middle + 1]")]),
+    ("validator_core", "post_quantum.rs", "a copy of another length", [
+        ("chain[24..].copy_from_slice(", "chain[23..].copy_from_slice(")]),
+    ("store", "record.rs", "a slice past the end", [
+        ("ssz.get(u32::from_le_bytes(*start) as usize..)?", "&ssz[u32::from_le_bytes(*start) as usize..]")]),
     ("transition", "post_quantum.rs", "an index past the end", [
         ("    let Some((secret, path)) = proof.split_first() else {\n        return false;\n    };\n",
          "    let (secret, path) = (&proof[0], &proof[1..]);\n")]),

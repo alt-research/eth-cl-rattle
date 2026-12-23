@@ -210,8 +210,8 @@ of it is here:
 |---|---|---|
 | ✅ | State transition and fork choice | The rules of the [consensus specs v1.7.2][specs], with [their tests](docs/TESTS.md#izar) of both presets |
 | ✅ | Checking the new signatures and the secrets of proposers | [xmss](crates/xmss/src), [post_quantum.rs](crates/transition/src/post_quantum.rs) |
-| 🟡 | Gossip, requests, pools, making blocks, slasher, Beacon API | Written, with tests of our own. No network has run it yet. |
-| 🟡 | Validator client | `validator make-key` makes the new keys, and `run` signs with them, each of a key's 2^32 leaves [once at most](crates/xmss/README.md#each-leaf-once). Tested with a node of our own in one program. No network has run it yet. |
+| 🟡 | Gossip, requests, pools, making blocks, slasher, Beacon API | Written, with tests of our own. [A private network](docs/TESTS.md#a-network-with-izar) of our nodes alone went through the fork and on. No other client has Izar yet. |
+| 🟡 | Validator client | `validator make-key` makes the new keys, and `run` signs with them, each of a key's 2^32 leaves [once at most](crates/xmss/README.md#each-leaf-once). It ran in the same private network, with small keys. |
 | ❌ | Light clients | The specs have none for Izar yet. |
 
 ### To do
@@ -230,8 +230,8 @@ before:
   home routers, and discv5's votes on the node's address counted for each family apart.
 - [ ] **Slasher.** Left to do: a run with as many validators as mainnet's, whose cells would
   take 32 GiB.
-- [ ] **Izar.** Left to do: private networks, and the new keys in the key manager API and in
-  distributed validators.
+- [ ] **Izar.** Left to do: networks with other clients once they have it, a key of full size,
+  and the new keys in the key manager API, remote signers and distributed validators.
 - [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
   execution client. Left to do: longer runs with one, and validators.
 

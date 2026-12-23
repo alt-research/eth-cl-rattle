@@ -908,6 +908,28 @@ devnet/ipv6.sh peers net6
 `eth-cl-rattle:v6` the image of this node as above. [TESTS.md](TESTS.md#over-ipv6) has the
 results.
 
+### Izar
+
+[`devnet/izar.yaml`](../devnet/izar.yaml) goes on from Heze to Izar at epoch 10. No other consensus
+client has Izar's rules yet, so all four nodes are ours, over eth-rattle, ethrex and Nethermind,
+which have nothing new to do there. ethereum-package doesn't know Izar either, so the image of
+[`devnet/izar`](../devnet/izar) adds the fork to the network's settings. It also makes a small
+post-quantum key for each validator but the last two before their client starts, and prints
+what registers it. For Izar's first state, a registration has to be in a block that is final at the
+fork, so send them soon after the start:
+
+```sh
+docker build -t eth-cl-rattle:izar-net FOLDER    # with beacon, validator, trusted_setup_4096.json,
+                                                 # devnet/image/start.sh and devnet/izar/izar.sh
+tools/devnet/up.sh CLIENT izarnet ../eth-cl-rattle/devnet/izar.yaml       # in eth-rattle
+for i in 1 2 3 4; do kurtosis service logs -a izarnet vc-$i-...; done | grep -o 'register 0x.*' |
+    tools/register_keys.py RPC_URL KEY_FILE
+```
+
+`KEY_FILE` has the secret key of the account that the settings name, which is one of the package's own
+test accounts. The script refuses any other network than the package's. [TESTS.md](TESTS.md#a-network-with-izar)
+has the results.
+
 ### What the node can't do
 
 `--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`

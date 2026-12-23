@@ -1753,7 +1753,29 @@ that were on the disk, and in the end the two caches were, byte for byte, those 
 stopped. [The README](../crates/xmss/README.md#how-fast) of `xmss` has the times: a whole
 key would take one core of an M1 Pro about 82 hours.
 
-Not tried: any network with Izar, with our nodes or others, and a whole key of 2^32 signatures.
+Not tried: a whole key of 2^32 signatures, and any other consensus client, since none has Izar yet.
+
+### A network with Izar
+
+On December 23, 2026, [a private network](NETWORKS.md#izar) of four of our nodes and validator clients
+went from Heze to Izar at slot 80, over eth-rattle (twice), ethrex and Nethermind, with 32
+validators each and the specs' minimal preset. It is only a test of our program with itself: no other
+consensus client has checked these blocks. The keys had 2^12 signatures.
+
+- **Registering.** The contract took 126 of 126 registrations within 31 seconds, in blocks that all
+  three execution clients found valid. Two validators had been left without a new key.
+- **The fork.** All 112 slots until the end had a block, 33 of them with Izar's rules, and all four
+  nodes and execution clients had the same ones. Finality went on: epoch 12 was final in slot 112.
+- **The two without a key** left at epoch 10, as the specs want. The other 126 stayed.
+- **The validator clients** signed 131 rounds of votes and 112 of votes on payloads with the new keys
+  in these 33 slots, without an error in their logs.
+- **What it took.** Between 79 and 110 MB of memory for each node, and 21 to 29 % of a processor.
+
+In the first try, all four nodes stopped at slot 80. The store read a block's slot and parent at fixed
+places of its file, which are right only as long as signatures have 96 bytes. The official tests don't
+use the store, so none had shown it. Now it reads where the block starts, and
+`blocks_of_all_forks_are_known_by_their_bytes` in
+[serve.rs](../bin/beacon/src/tests/serve.rs) saves and reads a block of each fork.
 
 ### What Izar costs before it
 
