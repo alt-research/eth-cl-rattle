@@ -107,7 +107,8 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Not telling the execution client of such a block while the next proposer works through this node, but no longer than until the next slot's re-org cutoff | Lighthouse, up to Fulu |
 
 For a payload from Gloas on, in [chain.rs](../bin/beacon/src/chain.rs),
-[executor.rs](../bin/beacon/src/executor.rs), [saver.rs](../bin/beacon/src/saver.rs) and the
+[executor.rs](../bin/beacon/src/executor.rs), [saver.rs](../bin/beacon/src/saver.rs),
+[splitter.rs](../bin/beacon/src/splitter.rs) and the
 [shelf](../crates/peers/src/shelf.rs) of `peers`. On December 23, 2026, the order of this work in
 Lighthouse, Teku, Lodestar, Grandine, Nimbus, Prysm and ethlambda was read; the code here is
 written anew.
@@ -120,6 +121,8 @@ written anew.
 | Giving the newest blocks and columns from memory to those who ask | Lighthouse |
 | Removing the envelope if the execution client finds it invalid | Prysm |
 | Writing new blocks and payloads on a thread of their own, while the chain goes on | Teku |
+| Making the columns of the node's own blocks and payloads beside the chain's thread | Lighthouse |
+| Computing their cells as soon as the block is built, while it is still to be signed, for all blobs at once | Prysm |
 
 For the blocks from before the first state, in [backfill.rs](../crates/peers/src/backfill.rs)
 of `peers` and [backfill.rs](../bin/beacon/src/backfill.rs) of `beacon`. On December 22, 2026,
