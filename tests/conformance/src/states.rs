@@ -317,6 +317,10 @@ pub fn run_operations(case: &Case) -> Result<(), String> {
             let slashing = operation(case, s, name)?;
             on(&|step| Ok(step.process_proposer_slashing(&slashing)?))
         }
+        "randao" => {
+            let body = operation(case, s, "body")?;
+            on(&|step| Ok(step.process_randao(&body)?))
+        }
         "sync_aggregate" => {
             let aggregate = operation(case, s, name)?;
             on(&|step| Ok(step.process_sync_aggregate(&aggregate)?))
@@ -324,6 +328,10 @@ pub fn run_operations(case: &Case) -> Result<(), String> {
         "voluntary_exit" | "voluntary_exit_churn" => {
             let exit = operation(case, s, "voluntary_exit")?;
             on(&|step| Ok(step.process_voluntary_exit(&exit)?))
+        }
+        "voluntary_exit_request" => {
+            let request = operation(case, s, name)?;
+            on(&|step| Ok(step.process_voluntary_exit_request(&request)?))
         }
         "withdrawal_request" => {
             let request = operation(case, s, name)?;
@@ -340,6 +348,7 @@ pub fn run_operations(case: &Case) -> Result<(), String> {
 
 fn process_part(step: &mut Step, name: &str) -> Done {
     match name {
+        "attesting_set_update" => step.process_attesting_set_update()?,
         "builder_pending_payments" => step.process_builder_pending_payments()?,
         "effective_balance_updates" => step.process_effective_balance_updates()?,
         "eth1_data_reset" => step.process_eth1_data_reset(),

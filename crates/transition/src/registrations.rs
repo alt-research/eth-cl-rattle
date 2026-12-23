@@ -1,4 +1,5 @@
-// Registrations of post-quantum keys, from Heze on.
+// Registrations of post-quantum keys in Heze. Those of validators and builders that leave stay,
+// so that nobody else can take their keys.
 
 use crate::edit::Edit;
 use crate::math::Outcome;
@@ -34,27 +35,6 @@ impl<'a> Step<'a> {
             }
         }
         None
-    }
-
-    /// Removes a registration. The last one takes its place.
-    pub(crate) fn remove_validator_registration(&mut self, index: u64) -> Outcome {
-        if let Some(i) = self.validator_registration(index)
-            && let Some(last) = self.state.validator_pq_registrations.pop()
-            && i < self.state.validator_pq_registrations.len()
-        {
-            self.state.validator_pq_registrations.set(i, last)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn remove_builder_registration(&mut self, pubkey: &Pubkey) -> Outcome {
-        if let Some(i) = self.builder_registration(pubkey)
-            && let Some(last) = self.state.builder_pq_registrations.pop()
-            && i < self.state.builder_pq_registrations.len()
-        {
-            self.state.builder_pq_registrations.set(i, last)?;
-        }
-        Ok(())
     }
 
     /// Whether another validator registered the same key.
@@ -111,9 +91,11 @@ impl<'a> Step<'a> {
             let Some(target) = self.find(&pubkey) else {
                 return Ok(());
             };
+            let taker = self.state.validators.at(target)?;
             if target == place
                 || request.sweep_threshold != 0
-                || !is_active(self.state.validators.at(target)?, self.current_epoch())
+                || !is_active(taker, self.current_epoch())
+                || taker.exit_epoch != FAR_FUTURE
                 || !self.has_own_key(target as u64)
             {
                 return Ok(());

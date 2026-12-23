@@ -153,9 +153,6 @@ impl<'a> Step<'a> {
         let validator = self.state.validators.edit(place)?;
         validator.exit_epoch = epoch;
         validator.withdrawable_epoch = withdrawable_epoch;
-        if self.s.has(Fork::Heze) {
-            self.remove_validator_registration(place as u64)?;
-        }
         Ok(())
     }
 

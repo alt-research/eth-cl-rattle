@@ -306,7 +306,7 @@ impl<'a> Step<'a> {
         };
         if self.s.has(Fork::Izar) {
             // A state without the epoch's set is refused where its members matter.
-            let members = self.attesters_in(epoch).unwrap_or(Vec::new());
+            let members = self.attesters_in(epoch).unwrap_or_default();
             active.balance = match self.balance_of_indices(&members) {
                 Ok(balance) => balance,
                 Err(_) => self.at_least_one_increment(0),
