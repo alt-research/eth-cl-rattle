@@ -11,9 +11,11 @@ pub mod doppelganger;
 pub mod duties;
 pub mod events;
 pub mod exits;
+mod frames;
 pub mod health;
 pub mod journal;
 pub mod keymanager;
+pub mod leaves;
 pub mod per_key;
 mod read;
 pub mod remote;
@@ -22,5 +24,7 @@ pub mod signing;
 
 #[cfg(test)]
 mod exit_tests;
+#[cfg(test)]
+mod leaf_tests;
 #[cfg(test)]
 mod tests;

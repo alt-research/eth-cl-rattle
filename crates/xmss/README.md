@@ -36,6 +36,20 @@ reads them and checks them against the public key. The cache isn't secret.
 A smaller tree, of height 0 to 32, has the levels above it from "surrogates" of the seed,
 as in the Lean specification. The consensus specs' tests use height 10.
 
+## Each leaf once
+
+[leaves.rs](../validator_core/src/leaves.rs) of `validator_core` counts the leaves that
+each key has used, for all that it signs, in a file that is on the disk before a signature
+leaves, as the journal of slashing protection is. A write may reserve leaves ahead, so that
+most signatures need none: a crash loses those, but gives none twice. The file never goes
+back, and a program with keys doesn't start without it, or with a key that it doesn't
+count. Counts move to another program in a file like that of EIP-3076, and never go back
+there either.
+
+Its tests stop a simulated machine after each step of a program, with each part of what
+wasn't synced, and kill a real one after each of its first steps and at random times, for
+one key and for 16 at once. No leaf came twice.
+
 ## How fast
 
 On one thread, with `cargo run --release -p speed -- xmss 1024`, on December 23, 2026:
@@ -92,5 +106,8 @@ hasn't been run on them.
 | Keeping the levels from 10 up, and the cache of level 10 | leanVM's `lean_xmss`, which is py-lean-pq |
 | A key from its cache only with a public key from a trusted place | py-lean-pq's `from_cache_bytes` |
 | A key that makes the part of the tree that it needs, and stands in for the rest | pqc-rattle's signer, which makes a key for a range of leaves |
+| The leaf is noted before the signature is released, for every message, and moves with the key | The Izar validator guide's "Protection best practices"; RFC 8554 for LMS, whose state is stored before a signature leaves |
+| A program with keys that doesn't start without the file of what they did | Lighthouse, which needs `--init-slashing-protection` to start without its database |
+| The file's frames, and how a crash or a lost frame shows in them | The journal of this client's slashing protection |
 
 leanVM makes a whole key on one thread. Making its parts apart, on many, is new here.
