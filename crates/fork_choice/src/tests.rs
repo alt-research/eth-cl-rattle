@@ -1,0 +1,300 @@
+// The rules from Izar on that the official tests don't reach. Those cover the rest.
+
+use crate::Store;
+use crate::confirmation::View;
+use crate::store::PayloadVote;
+use types::{
+    Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
+    Checkpoint, FAR_FUTURE, Fork, PqSignature, Root, Seq, Spec, Ssz, Validator,
+    ValidatorPqRegistration,
+};
+
+const COUNT: u64 = 64;
+const BALANCE: u64 = 32_000_000_000;
+/// How many the core has.
+const CORE: u64 = 40;
+
+/// Minimal with a small core, and Izar from an epoch on.
+fn spec(start: u64) -> Spec {
+    let mut s = Spec::minimal(Fork::Heze);
+    s.epochs = [0; 10];
+    s.epochs[Fork::Izar as usize] = start;
+    s.core_size = CORE;
+    s.orbit_size = 8;
+    s.checks_signatures = false;
+    s.fork = s.fork_at(0);
+    s
+}
+
+/// A chain with only its first block, all of whose validators have a new key.
+fn store(s: &Spec, change: impl Fn(&mut BeaconState)) -> Store {
+    let mut state = BeaconState::zero(s);
+    for index in 0..COUNT {
+        state.validators.push(Validator {
+            pubkey: [index as u8 + 1; 48],
+            withdrawal_credentials: [1; 32],
+            effective_balance: BALANCE,
+            slashed: false,
+            activation_eligibility_epoch: 0,
+            activation_epoch: 0,
+            exit_epoch: FAR_FUTURE,
+            withdrawable_epoch: FAR_FUTURE,
+            version: 0,
+            pq_pubkey: [index as u8 + 1; 40],
+            vrf_root: [0; 40],
+            execution_address: [0; 20],
+            max_effective_balance: 0,
+        });
+        state.balances.push(BALANCE);
+        state.previous_epoch_participation.push(0);
+        state.current_epoch_participation.push(0);
+        state.inactivity_scores.push(0);
+        if s.fork < Fork::Izar {
+            state
+                .validator_pq_registrations
+                .push(ValidatorPqRegistration {
+                    validator_index: index,
+                    pq_data: [index as u8 + 1; 80],
+                    target_index: index,
+                    sweep_threshold: 0,
+                    slot: 0,
+                });
+        }
+    }
+    change(&mut state);
+    let mut block = BeaconBlock::zero(s);
+    block.state_root = state.root(s);
+    Store::new(s, state, &block).unwrap()
+}
+
+/// Moves the clock to the start of a slot.
+fn go_to(store: &mut Store, slot: u64) {
+    let time = store.genesis_time_ms + slot * store.s.slot_duration_ms;
+    store.on_tick(time);
+}
+
+fn counting(store: &mut Store) -> usize {
+    let balances = store.balances().unwrap();
+    balances.each.iter().filter(|balance| **balance > 0).count()
+}
+
+#[test]
+fn only_the_core_counts_once_izar_starts() {
+    let s = spec(1);
+    let mut store = store(&s, |_| {});
+    let slots = s.slots_per_epoch;
+    go_to(&mut store, slots - 1);
+    assert_eq!(counting(&mut store), COUNT as usize);
+    assert_eq!(store.counted(&store.justified), store.justified);
+    // The justified checkpoint is still the one of the genesis, whose state has no core.
+    go_to(&mut store, slots);
+    assert_eq!(store.justified.epoch, 0);
+    assert_eq!(store.counted(&store.justified).epoch, 1);
+    assert_eq!(counting(&mut store), CORE as usize);
+    let per_slot = store.balances().unwrap().per_slot;
+    assert_eq!(per_slot, CORE * BALANCE / slots);
+}
+
+#[test]
+fn who_is_far_behind_counts_as_the_chain_did() {
+    let s = spec(5);
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, 6 * s.slots_per_epoch);
+    assert!(!store.counts_core());
+    assert_eq!(counting(&mut store), COUNT as usize);
+    store.newest_slot = 3 * s.slots_per_epoch;
+    assert!(store.counts_core());
+    assert_eq!(counting(&mut store), CORE as usize);
+}
+
+fn vote(store: &Store, slot: u64) -> AttestationData {
+    let mut data = AttestationData::zero(&store.s);
+    data.slot = slot;
+    data.beacon_block_root = store.entries[0].root;
+    data.target = Checkpoint {
+        epoch: store.epoch_of(slot),
+        root: store.entries[0].root,
+    };
+    data
+}
+
+#[test]
+fn votes_from_before_izar_end_with_it() {
+    let s = spec(1);
+    let mut store = store(&s, |_| {});
+    let mut attestation = Attestation::zero(&s);
+    attestation.data = vote(&store, s.slots_per_epoch - 2);
+    let refused = "an attestation is from before Izar";
+    go_to(&mut store, s.slots_per_epoch - 1);
+    let before = store.on_attestation(&attestation, false);
+    assert!(before.is_err_and(|invalid| invalid.0 != refused));
+    go_to(&mut store, s.slots_per_epoch);
+    for is_from_block in [false, true] {
+        let after = store.on_attestation(&attestation, is_from_block);
+        assert!(after.is_err_and(|invalid| invalid.0 == refused));
+    }
+}
+
+#[test]
+fn slashings_are_checked_with_the_new_keys() {
+    let s = spec(1);
+    let mut store = store(&s, |_| {});
+    let slots = s.slots_per_epoch;
+    let izar = s.at(Fork::Izar);
+    // Two votes for one epoch, with a new signature or without one.
+    let slashing = |signatures: usize| {
+        let mut slashing = AttesterSlashing::zero(&izar);
+        for attestation in [&mut slashing.attestation_1, &mut slashing.attestation_2] {
+            attestation.attesting_indices = Seq::new(vec![3]);
+            attestation.data.target.epoch = 1;
+            attestation.pq_signatures = Seq::new(vec![PqSignature::zero(&izar); signatures]);
+        }
+        slashing.attestation_2.data.beacon_block_root = [1; 32];
+        slashing
+    };
+    go_to(&mut store, slots);
+    assert!(store.on_attester_slashing(&slashing(0)).is_err());
+    assert!(!store.is_equivocating(3));
+    store.on_attester_slashing(&slashing(1)).unwrap();
+    assert!(store.is_equivocating(3));
+}
+
+/// Izar from the genesis on, with a core that has the first ones in one epoch and the last
+/// ones in the next.
+fn changing_core(s: &Spec) -> Store {
+    store(s, |state| {
+        let mut sets = Vec::new();
+        for (epoch, core) in [(0, 0..CORE), (1, COUNT - CORE..COUNT), (2, 0..CORE)] {
+            let mut orbit: Vec<u64> = (0..COUNT).filter(|i| !core.contains(i)).collect();
+            orbit.truncate(8);
+            sets.push(AttestingSet {
+                epoch,
+                core: Seq::new(core.collect()),
+                orbit: Seq::new(orbit),
+                orbit_candidate_count: COUNT - CORE,
+            });
+        }
+        state.attesting_sets = Seq::new(sets);
+        let seats = 2 * s.slots_per_epoch as usize;
+        state.proposer_lookahead = Seq::new(vec![0; seats]);
+    })
+}
+
+#[test]
+fn a_whole_epoch_can_lack_some_of_the_core() {
+    let s = spec(0);
+    let slots = s.slots_per_epoch;
+    let mut store = changing_core(&s);
+    go_to(&mut store, 2 * slots);
+    let genesis = store.justified;
+    let mut view = View::new(&mut store, 0);
+    let source = view.source(&genesis).unwrap();
+    // In its own epoch, all of the core attest, and so does the orbit, which doesn't count.
+    assert_eq!(view.members(0, slots - 1).unwrap().len() as u64, CORE + 8);
+    let own = view.committee_weight(&source, 0, slots - 1).unwrap();
+    assert_eq!(own, CORE * BALANCE);
+    // In the next one, only those attest who are in both cores, or in its orbit.
+    let next = view
+        .committee_weight(&source, slots, 2 * slots - 1)
+        .unwrap();
+    let both = CORE - (COUNT - CORE);
+    assert_eq!(next, (both + 8) * BALANCE);
+}
+
+#[test]
+fn committees_come_from_the_chain_as_it_was() {
+    let s = spec(0);
+    let slots = s.slots_per_epoch;
+    let mut store = changing_core(&s);
+    // A later block's state, which only has the committees of later epochs.
+    let mut state = store.entries[0].state.clone();
+    state.slot = 4 * slots;
+    for (place, epoch) in [(0, 3), (1, 4), (2, 5)] {
+        state.attesting_sets.get_mut(place).unwrap().epoch = epoch;
+    }
+    let mut block = BeaconBlock::zero(&store.s);
+    block.slot = 4 * slots;
+    block.parent_root = store.entries[0].root;
+    let mut entry = store.new_entry([7; 32], &block, state, Some(0));
+    entry.payload = crate::execution::Payload::Valid;
+    let head = store.insert(entry);
+    go_to(&mut store, 4 * slots + 1);
+    assert!(
+        store
+            .at_block(head, |step| step.slot_committee(slots - 1))
+            .unwrap()
+            .is_err()
+    );
+    let mut view = View::new(&mut store, head);
+    assert_eq!(view.members(0, slots - 1).unwrap().len() as u64, CORE + 8);
+}
+
+#[test]
+fn who_signed_twice_counts_for_the_block_even_if_slashed() {
+    let s = spec(0);
+    let mut store = store(&s, |state| {
+        state.attesting_sets = Seq::new(vec![AttestingSet {
+            epoch: 0,
+            core: Seq::new((0..CORE).collect()),
+            orbit: Seq::new((CORE..CORE + 8).collect()),
+            orbit_candidate_count: COUNT - CORE,
+        }]);
+        for index in 0..COUNT as usize {
+            state.validators.get_mut(index).unwrap().slashed = true;
+        }
+    });
+    let scores = store.justified_scores().unwrap();
+    assert!(store.is_weak(0, &scores).unwrap());
+    let committee = store
+        .at_block(0, |step| step.slot_committee(0))
+        .unwrap()
+        .unwrap();
+    // Those in the orbit don't count here either.
+    store.equivocating = vec![false; COUNT as usize];
+    for member in &committee {
+        store.equivocating[*member as usize] = *member >= CORE;
+    }
+    assert!(store.is_weak(0, &scores).unwrap());
+    for member in &committee {
+        store.equivocating[*member as usize] = true;
+    }
+    assert!(!store.is_weak(0, &scores).unwrap());
+}
+
+#[test]
+fn a_narrow_majority_does_not_keep_a_payload() {
+    let s = spec(0);
+    let mut store = store(&s, |_| {});
+    let seats = store.entries[0].payload_votes.len();
+    assert_eq!(seats as u64, s.ptc_size_izar);
+    let root: Root = store.entries[0].root;
+    // A block in time that builds on the first one without its payload.
+    let mut block = BeaconBlock::zero(&s);
+    block.slot = 1;
+    block.parent_root = root;
+    let bid = &mut block.body.signed_execution_payload_bid.message;
+    bid.parent_block_hash = [9; 32];
+    let state = store.entries[0].state.clone();
+    let entry = store.new_entry([7; 32], &block, state, Some(0));
+    let child = store.insert(entry);
+    store.entries[0].payload = crate::execution::Payload::Valid;
+    store.boosted = Some(child);
+    // More than 40 % of all seats have to lie between those for it and those against it.
+    let margin = seats * 40 / 100;
+    assert_eq!((seats, margin), (8, 3));
+    // The last one is a majority, but only of 5 to 3.
+    for (against, is_kept) in [(0, true), (2, true), (3, false)] {
+        let mut votes = Vec::new();
+        for i in 0..seats {
+            votes.push(Some(PayloadVote {
+                is_present: i >= against,
+                is_available: true,
+            }));
+        }
+        store.entries[0].payload_votes = votes;
+        let ahead = seats - 2 * against;
+        assert_eq!(ahead > margin, is_kept, "{against}");
+        assert!(seats - against > seats / 2);
+        assert_eq!(store.should_extend_payload(0), is_kept, "{against}");
+    }
+}

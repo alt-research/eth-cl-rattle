@@ -24,7 +24,7 @@ pub struct FastConfirmation {
 }
 
 /// The validators of a state, by what they count.
-struct Source {
+pub(crate) struct Source {
     /// Effective balances of active validators. From Izar on, only the core counts as active
     /// here.
     active: Vec<u64>,
@@ -36,7 +36,7 @@ struct Source {
 
 /// All that a decision needs, so that it's only computed once. Nothing in the
 /// store changes meanwhile.
-struct View<'a> {
+pub(crate) struct View<'a> {
     store: &'a mut Store,
     head: usize,
     current_slot: u64,
@@ -94,13 +94,7 @@ impl FastConfirmation {
             self.previous_observed = self.current_observed;
             self.current_observed = self.previous_greatest_unrealized;
         }
-        let mut view = View {
-            current_epoch: store.epoch_of(current_slot),
-            current_slot,
-            head,
-            store,
-            committees: Vec::new(),
-        };
+        let mut view = View::new(store, head);
         let confirmed = self.latest_confirmed(&mut view)?;
         self.confirmed_root = view.store.entry(confirmed)?.root;
         Ok(())
@@ -262,6 +256,17 @@ impl FastConfirmation {
 }
 
 impl<'a> View<'a> {
+    pub(crate) fn new(store: &'a mut Store, head: usize) -> View<'a> {
+        let current_slot = store.current_slot();
+        View {
+            current_epoch: store.epoch_of(current_slot),
+            current_slot,
+            head,
+            store,
+            committees: Vec::new(),
+        }
+    }
+
     fn find(&self, root: &Root) -> Outcome<usize> {
         match self.store.find(root) {
             Some(place) => Ok(place),
@@ -292,7 +297,7 @@ impl<'a> View<'a> {
         Ok(self.store.entry(place)?.unrealized_justified.epoch)
     }
 
-    fn source(&mut self, checkpoint: &Checkpoint) -> Outcome<Source> {
+    pub(crate) fn source(&mut self, checkpoint: &Checkpoint) -> Outcome<Source> {
         let checkpoint = self.store.counted(checkpoint);
         self.store.at_checkpoint(&checkpoint, Source::new)
     }
@@ -323,7 +328,7 @@ impl<'a> View<'a> {
     }
 
     /// All who attest in some slots, once each.
-    fn members(&mut self, start: u64, end: u64) -> Outcome<Vec<usize>> {
+    pub(crate) fn members(&mut self, start: u64, end: u64) -> Outcome<Vec<usize>> {
         let mut is_member: Vec<bool> = Vec::new();
         let mut members = Vec::new();
         for slot in start..end.saturating_add(1) {
@@ -387,7 +392,12 @@ impl<'a> View<'a> {
     }
 
     /// The balance of all who attest from one slot to another.
-    fn committee_weight(&mut self, source: &Source, start: u64, end: u64) -> Outcome<u64> {
+    pub(crate) fn committee_weight(
+        &mut self,
+        source: &Source,
+        start: u64,
+        end: u64,
+    ) -> Outcome<u64> {
         if start > end {
             return Ok(0);
         }
