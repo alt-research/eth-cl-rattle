@@ -1,7 +1,8 @@
 # Security
 
-This is research. Nobody has audited it, and there are no releases. Only the newest
-commit of `main` gets fixes. Please don't run a validator with it.
+This is research. Nobody has audited it, also not its [releases](docs/RELEASES.md). Fixes go into
+`main`, and from there into the next release, but not into older ones. Please don't run a validator
+with it that is worth anything.
 
 ## Report a problem
 

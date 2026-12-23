@@ -396,7 +396,7 @@ dependencies = [
 [[package]]
 name = "p2p_quic"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=008f0e8c2025880d478a35b8b12894c47dee5b01#008f0e8c2025880d478a35b8b12894c47dee5b01"
+source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=1bd14cce343a3a9211e5e917a23afc97f15f8966#1bd14cce343a3a9211e5e917a23afc97f15f8966"
 dependencies = [
  "multistream",
  "p2p_address",
@@ -498,7 +498,7 @@ dependencies = [
 [[package]]
 name = "quic"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=008f0e8c2025880d478a35b8b12894c47dee5b01#008f0e8c2025880d478a35b8b12894c47dee5b01"
+source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=1bd14cce343a3a9211e5e917a23afc97f15f8966#1bd14cce343a3a9211e5e917a23afc97f15f8966"
 dependencies = [
  "quic_crypto",
  "quic_wire",
@@ -507,7 +507,7 @@ dependencies = [
 [[package]]
 name = "quic_crypto"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=008f0e8c2025880d478a35b8b12894c47dee5b01#008f0e8c2025880d478a35b8b12894c47dee5b01"
+source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=1bd14cce343a3a9211e5e917a23afc97f15f8966#1bd14cce343a3a9211e5e917a23afc97f15f8966"
 dependencies = [
  "tls_aes_core",
  "tls_aes_gcm",
@@ -520,7 +520,7 @@ dependencies = [
 [[package]]
 name = "quic_wire"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=008f0e8c2025880d478a35b8b12894c47dee5b01#008f0e8c2025880d478a35b8b12894c47dee5b01"
+source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=1bd14cce343a3a9211e5e917a23afc97f15f8966#1bd14cce343a3a9211e5e917a23afc97f15f8966"
 
 [[package]]
 name = "reqresp"

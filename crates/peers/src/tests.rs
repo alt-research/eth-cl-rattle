@@ -454,9 +454,10 @@ fn honest_nodes() {
         assert!(world.pool.is_empty());
         assert!(world.blames.is_empty());
         assert_eq!(world.known.len(), world.chain.len());
-        // A request for each batch and its columns, and those for the end.
+        // A request for each batch and for the columns of 8 blocks, as many again since the
+        // nodes keep different ones, and those for the end.
         assert!(
-            world.asks < length / 32 * 4 + 90,
+            world.asks < length / 32 + length / 8 * 2 + 90,
             "{length}: {}",
             world.asks
         );
@@ -809,4 +810,162 @@ fn searches_for_subnets_wait_longer_each_time() {
     let gaps: Vec<u64> = starts.windows(2).map(|pair| pair[1] - pair[0]).collect();
     assert_eq!(gaps[..4], [150, 270, 510, 510]);
     assert!(gaps.iter().all(|gap| *gap <= 510));
+}
+
+#[test]
+fn ranges_go_up_to_the_head() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let mut pool = Pool::new(0);
+    pool.update(1, status(0, 80), Vec::new());
+    pool.update(2, status(0, 80), Vec::new());
+    // The last slots are few, but they come together, too.
+    let mut ranges = Vec::new();
+    for ask in pool.next(&s, 1, 0, 0, &|_| false) {
+        match ask.request {
+            Request::BlocksByRange(range) => ranges.push((range.start_slot, range.count)),
+            _ => panic!("only ranges"),
+        }
+    }
+    assert_eq!(ranges, [(1, 32), (33, 32), (65, 16)]);
+    // Close to the head, blocks come by their roots.
+    let mut pool = Pool::new(60);
+    pool.update(1, status(0, 80), Vec::new());
+    let asks = pool.next(&s, 1, 60, 0, &|_| false);
+    assert_eq!(asks.len(), 1);
+    assert!(matches!(asks[0].request, Request::BlocksByRoot(_)));
+}
+
+#[test]
+fn the_oldest_payloads_and_columns_come_first() {
+    let s = Spec::mainnet(Fork::Gloas);
+    let mut pool = Pool::new(10);
+    for slot in [40, 20, 60] {
+        for other in 0..5 {
+            pool.expect_payload(root(slot + other, 0), slot + other, vec![3]);
+            pool.ask_for_payload_from(&root(slot + other, 0), 0);
+        }
+    }
+    pool.update(1, status(0, 60), vec![3]);
+    let slots = |roots: Vec<Root>| -> Vec<u64> {
+        let slot = |root: &Root| u64::from_le_bytes(root[..8].try_into().unwrap());
+        roots.iter().map(slot).collect()
+    };
+    let (mut payloads, mut columns) = (Vec::new(), Vec::new());
+    for turn in 0..4 {
+        for ask in pool.next(&s, turn, 60, 0, &|root| root[0] == 60) {
+            match ask.request {
+                Request::PayloadsByRoot(roots) => payloads.push(slots(roots.to_vec())),
+                Request::ColumnsByRoot(ids) => {
+                    columns.push(slots(ids.iter().map(|id| id.block_root).collect()))
+                }
+                _ => panic!("no blocks are missing"),
+            }
+            pool.end(ask.number, true, turn);
+        }
+    }
+    let all: Vec<u64> = (20..25).chain(40..45).chain(60..65).collect();
+    assert_eq!(payloads, [&all[..8], &all[8..]]);
+    assert_eq!(columns, [&all[..8], &all[8..]]);
+}
+
+/// Has payloads fetched from nodes that take so long for a request, until all are here or
+/// it's too late. Gives when that was, and how many requests each node got.
+fn fetch_payloads(count: u64, times: &[u64]) -> (u64, Vec<u64>) {
+    let s = Spec::mainnet(Fork::Gloas);
+    let mut pool = Pool::new(100);
+    for slot in 1..=count {
+        pool.expect_payload(root(slot, 0), slot, Vec::new());
+        pool.ask_for_payload_from(&root(slot, 0), 0);
+    }
+    for peer in 1..=times.len() as u64 {
+        pool.update(peer, status(0, 100), Vec::new());
+    }
+    let mut asks = vec![0; times.len()];
+    let mut open: Vec<(u64, u64, Vec<Root>)> = Vec::new();
+    let mut here = HashSet::new();
+    for now in 1..60_000 {
+        let mut waiting = Vec::new();
+        for (end, number, roots) in open {
+            if end > now {
+                waiting.push((end, number, roots));
+                continue;
+            }
+            for root in &roots {
+                let slot = u64::from_le_bytes(root[..8].try_into().unwrap());
+                pool.take_asked_payload(number, root, slot, vec![1], now);
+            }
+            pool.end(number, true, now);
+        }
+        open = waiting;
+        while let Some(ready) = pool.take_ready_payload(&|_| true, now) {
+            assert!(here.insert(ready.root), "one came twice");
+            pool.forget_payload(&ready.root);
+        }
+        if here.len() as u64 == count {
+            assert!(pool.take_blames().is_empty());
+            return (now, asks);
+        }
+        for ask in pool.next(&s, now, 100, 0, &|_| true) {
+            let Request::PayloadsByRoot(roots) = ask.request else {
+                panic!("only payloads are missing");
+            };
+            let place = ask.peer as usize - 1;
+            asks[place] += 1;
+            let is_open = |(_, number, _): &(u64, u64, Vec<Root>)| *number == ask.number;
+            assert!(!open.iter().any(is_open));
+            open.push((now + times[place], ask.number, roots.to_vec()));
+        }
+    }
+    (60_000, asks)
+}
+
+#[test]
+fn quick_nodes_are_asked_first() {
+    // One quick node and three that take thirty times as long. It gets most requests, and
+    // what the others were asked for before that was known, too.
+    let (end, asks) = fetch_payloads(80, &[120, 4000, 4000, 4000]);
+    assert!(end < 1700, "{end} {asks:?}");
+    assert!(asks[0] >= 10, "{asks:?}");
+    assert!(asks[1..].iter().all(|count| *count <= 2), "{asks:?}");
+    // Equal ones share the work.
+    let (end, asks) = fetch_payloads(80, &[500, 500, 500, 500]);
+    assert!(end < 1100, "{end} {asks:?}");
+    assert!(asks.iter().all(|count| (2..=3).contains(count)), "{asks:?}");
+    // Slow ones alone are good enough.
+    let (end, asks) = fetch_payloads(80, &[4000, 4000]);
+    assert!(end < 12_100, "{end} {asks:?}");
+    assert_eq!(asks, [5, 5]);
+    // One that never answers holds nothing up for long.
+    let (end, asks) = fetch_payloads(80, &[200, 1_000_000]);
+    assert!(end < 2500, "{end} {asks:?}");
+}
+
+#[test]
+fn whoever_has_nothing_is_not_the_quickest() {
+    let s = Spec::mainnet(Fork::Gloas);
+    let mut pool = Pool::new(100);
+    pool.update(1, status(0, 100), Vec::new());
+    pool.update(2, status(0, 100), Vec::new());
+    let mut asked = Vec::new();
+    for slot in 1..=20 {
+        // One payload at a time. The first node answers at once, but without it.
+        let now = slot * 10_000;
+        pool.expect_payload(root(slot, 0), slot, Vec::new());
+        pool.ask_for_payload_from(&root(slot, 0), 0);
+        for time in now..now + 1000 {
+            for ask in pool.next(&s, time, 100, 0, &|_| true) {
+                asked.push((slot, ask.peer));
+                if ask.peer == 2 {
+                    pool.take_asked_payload(ask.number, &root(slot, 0), slot, vec![1], time + 300);
+                    pool.end(ask.number, true, time + 300);
+                } else {
+                    pool.end(ask.number, true, time);
+                }
+            }
+        }
+        assert!(pool.take_ready_payload(&|_| true, now + 1000).is_some());
+        pool.forget_payload(&root(slot, 0));
+    }
+    let useless = asked.iter().filter(|(_, peer)| *peer == 1).count();
+    assert_eq!((asked.len(), useless), (21, 1), "{asked:?}");
 }

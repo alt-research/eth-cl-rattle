@@ -2,7 +2,7 @@
 // gossip on, and answers what doesn't need the chain, so that others don't give this node
 // up while the chain waits for the execution client.
 
-mod call;
+pub mod call;
 mod clock;
 mod dialers;
 pub mod discover;
@@ -79,7 +79,13 @@ const PATIENCE: u64 = 10 * SECOND;
 
 /// How often nodes are asked for their status, and how often for a sign of life.
 const STATUS_TIME: u64 = MINUTE;
+/// The same while this node lacks the block of the last slot, as others may know a newer one
+/// that came by while it wasn't in the gossip yet. Lighthouse answers 5 in 15 seconds.
+const SOON_STATUS_TIME: u64 = 5 * SECOND;
 const PING_TIME: u64 = 20 * SECOND;
+
+/// How often this node looks for others to dial while hardly any is here.
+const HASTE: u64 = 100;
 
 /// How long a goodbye may take to get there.
 const FAREWELL: u64 = SECOND;
@@ -503,7 +509,9 @@ impl Network {
                 self.gossip.heartbeat(now);
             }
             if now >= next_second {
-                next_second = now.saturating_add(SECOND);
+                // At the start, every other node helps.
+                let is_alone = self.calls.len() < FEW;
+                next_second = now.saturating_add(if is_alone { HASTE } else { SECOND });
                 self.look_for_nodes(now);
                 self.take_outside();
                 self.check_ip6(now);
@@ -521,8 +529,13 @@ impl Network {
                     self.tell(Event::Record(record));
                 }
             }
+            let status_time = if self.is_late(now) {
+                SOON_STATUS_TIME
+            } else {
+                STATUS_TIME
+            };
             for place in 0..self.calls.len() {
-                self.look_after(place, now);
+                self.look_after(place, status_time, now);
             }
             self.pass_gossip(now);
             for call in self.calls.iter_mut() {
@@ -1607,8 +1620,18 @@ impl Network {
         }
     }
 
-    /// Does what is due on a connection.
-    fn look_after(&mut self, place: usize, now: u64) {
+    /// Whether this node follows the chain, but doesn't have the block of the last slot.
+    fn is_late(&self, now: u64) -> bool {
+        let slot = self.clock.slot(now);
+        self.follows
+            && self
+                .status
+                .is_some_and(|status| status.head_slot.saturating_add(1) < slot)
+    }
+
+    /// Does what is due on a connection, where the other node's status is asked for every
+    /// `status_time` milliseconds.
+    fn look_after(&mut self, place: usize, status_time: u64, now: u64) {
         let Some(call) = self.calls.get_mut(place) else {
             return;
         };
@@ -1671,7 +1694,7 @@ impl Network {
             }
         }
         let needs_status =
-            now.saturating_sub(call.asked_status) > STATUS_TIME && !call.is_asking(Purpose::Status);
+            now.saturating_sub(call.asked_status) > status_time && !call.is_asking(Purpose::Status);
         let needs_ping =
             now.saturating_sub(call.asked_ping) > PING_TIME && !call.is_asking(Purpose::Ping);
         if needs_ping {

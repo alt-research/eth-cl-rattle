@@ -31,7 +31,7 @@ git_override(
 bazel_dep(name = "quic_rattle")
 git_override(
     module_name = "quic_rattle",
-    commit = "008f0e8c2025880d478a35b8b12894c47dee5b01",
+    commit = "1bd14cce343a3a9211e5e917a23afc97f15f8966",
     remote = "https://github.com/jiayaoqijia/quic-rattle.git",
 )
 

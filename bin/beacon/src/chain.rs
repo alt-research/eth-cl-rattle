@@ -1078,6 +1078,16 @@ impl<'a> Chain<'a> {
             self.pool.needs_blobs(&place.root);
         }
         self.expect(&place.root);
+        if number.is_some() {
+            // Whatever comes by gossip for this block may have passed already.
+            let store = &self.node.store;
+            let due = store
+                .genesis_time_ms
+                .saturating_add(place.slot.saturating_mul(s.slot_duration_ms))
+                .saturating_add(store.moment_ms(s.attestation_due_bps_gloas))
+                .saturating_add(LATE);
+            self.pool.ask_for_payload_from(&place.root, due);
+        }
         self.make_wish(wish);
     }
 

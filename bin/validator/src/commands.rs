@@ -11,12 +11,15 @@ use crate::secure;
 use json::hex;
 use std::env;
 use std::fs;
-use std::io::{Write, stderr};
+use std::io::{Write, stderr, stdout};
 use std::process::ExitCode;
 use std::thread::available_parallelism;
 use types::{Root, Spec};
 use validator_core::builders::{DEFINITIONS, Definitions};
 use validator_core::per_key::Defaults;
+
+/// What `--version` says.
+pub const VERSION: &str = "eth-cl-rattle/v0.1.0/x86_64-linux";
 
 const USAGE: &str =
     "usage: validator run --beacon-nodes URL[,URL...] [--beacon-nodes-tls-certs FILE[,FILE...]]
@@ -43,6 +46,7 @@ const USAGE: &str =
                      --secrets-dir FOLDER --chain-id N [--sweep-threshold ETH] NAME VALIDATOR
        validator export-leaves --data-dir FOLDER FILE
        validator exit --help
+       validator --version
 
 `run` does what validators have to do, through the Beacon API of a node: it votes,
 aggregates, signs for sync committees, and makes blocks, up to Izar. Of several
@@ -632,6 +636,11 @@ pub fn main() -> ExitCode {
 
 /// The commands but `exit`, which reads its own options.
 fn others() -> Result<(), String> {
+    if matches!(arguments().as_deref(), Ok([only]) if only == "--version") {
+        return stdout()
+            .write_all(format!("{VERSION}\n").as_bytes())
+            .map_err(|error| format!("can't print: {error}"));
+    }
     match options() {
         Ok(options) => match options.command.as_str() {
             "run" => run(&options),

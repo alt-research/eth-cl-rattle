@@ -15,7 +15,7 @@ use crate::network::mapping::{Mapper, Ports, stop_on_signal};
 use crate::network::{
     self, Clock, Dialer, Queues, Random, custody_columns, custody_name, run_with,
 };
-use crate::node::{Origin, Settings, insist, log, open_with};
+use crate::node::{Node, Origin, Settings, insist, log, open_with};
 use crate::queue::Queue;
 use crate::secure::server_config;
 use crate::server::Server;
@@ -277,23 +277,18 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
     outcome
 }
 
-fn join_with(
-    settings: &Settings,
+/// Opens the folder, or starts it from the source's state or from the genesis.
+fn begin<'a>(
+    settings: &'a Settings<'a>,
     url: Option<&str>,
-    place: Place,
-    mapper: Option<Mapper>,
-) -> Result<bool, String> {
-    let text = read_text(place.setup).ok_or_else(|| format!("{} can't be read", place.setup))?;
-    let setup = Setup::from_json_text(&text, true)
-        .map_err(|_| format!("{} isn't a setup for KZG proofs", place.setup))?;
-    let mut random = Random::new()?;
-    let beginning_path = format!("{}/beginning.txt", settings.folder);
-    let beginning = read_beginning(&beginning_path);
-    let mut source = match (&beginning, url) {
+    place: &Place,
+    beginning: &Option<Beginning>,
+) -> Result<(Clock, Node<'a>), String> {
+    let mut source = match (beginning, url) {
         (None, Some(url)) => Some(Source::new(url, place.source_roots.as_deref())?),
         _ => None,
     };
-    let (genesis, origin) = match (&beginning, &mut source, &place.genesis) {
+    let (genesis, origin) = match (beginning, &mut source, &place.genesis) {
         (Some(beginning), _, _) => (
             Genesis {
                 time: beginning.genesis.time,
@@ -322,8 +317,28 @@ fn join_with(
         genesis_time: genesis.time,
         genesis_validators_root: genesis.validators_root,
     };
-    let archive = place.archive.map(|layers| layers.states);
-    let mut node = open_with(settings, genesis, origin, archive)?;
+    let archive = place.archive.as_ref().map(|layers| layers.states);
+    let node = open_with(settings, genesis, origin, archive)?;
+    Ok((clock, node))
+}
+
+fn join_with(
+    settings: &Settings,
+    url: Option<&str>,
+    place: Place,
+    mapper: Option<Mapper>,
+) -> Result<bool, String> {
+    let text = read_text(place.setup).ok_or_else(|| format!("{} can't be read", place.setup))?;
+    let mut random = Random::new()?;
+    let beginning_path = format!("{}/beginning.txt", settings.folder);
+    let beginning = read_beginning(&beginning_path);
+    // The setup has thousands of points to check, which goes on beside the start.
+    let (setup, begun) = both(
+        move || Setup::from_json_text(&text, true),
+        || begin(settings, url, &place, &beginning),
+    );
+    let setup = setup.map_err(|_| format!("{} isn't a setup for KZG proofs", place.setup))?;
+    let (clock, mut node) = begun?;
     let own_key = format!("{}/node.key", settings.folder);
     let secret = node_key(place.key.unwrap_or(&own_key), &mut random)?;
     let peer = SecretKey::new(&secret, &random.take()?)

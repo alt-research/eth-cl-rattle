@@ -21,6 +21,7 @@ use types::{
     Spec, Ssz, encode,
 };
 
+/// What `--version` and the Beacon API say.
 pub const VERSION: &str = "eth-cl-rattle/v0.1.0/x86_64-linux";
 
 /// The chain, for one round of requests.
