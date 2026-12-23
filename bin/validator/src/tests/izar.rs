@@ -468,11 +468,25 @@ fn a_validator_goes_into_izar() {
     assert!(count >= 40 && u64::from(*used.last().unwrap()) < next);
 }
 
-/// What `Keys` says of a folder of keys, and of the counts in a data folder.
+/// What `Keys` says of a folder of keys, and of the counts in a data folder. Other tests start
+/// programs, which have a copy of this one's open files for a moment, and with them the locks.
+/// So a folder that was just closed may take a while to be free.
 fn start(keys: &str, passwords: &str, data: &str) -> Result<Keys, String> {
-    let mut keys = Keys::open(keys, passwords, 2, 1000)?;
-    keys.start_post_quantum(data, &NETWORK)?;
-    Ok(keys)
+    let open = || {
+        let mut keys = Keys::open(keys, passwords, 2, 1000)?;
+        keys.start_post_quantum(data, &NETWORK)?;
+        Ok(keys)
+    };
+    let mut found: Result<Keys, String> = open();
+    for _ in 0..100 {
+        match &found {
+            Err(error) if error.contains("in use by another program") => {}
+            _ => break,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        found = open();
+    }
+    found
 }
 
 #[test]
