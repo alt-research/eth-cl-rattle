@@ -6,6 +6,7 @@
 mod backfill;
 mod book;
 mod judge;
+mod pace;
 mod pool;
 mod search;
 mod shelf;

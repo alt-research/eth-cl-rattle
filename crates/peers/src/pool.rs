@@ -9,6 +9,7 @@
 // after that is asked for by its root, so whoever leaves blocks out, or is on another
 // fork, only makes more requests necessary.
 
+use crate::pace::{Kind, Pace};
 use crate::shelf::{ReadyPayload, Shelf};
 use follow::Block;
 use reqresp::{BlocksByRange, ColumnIds, Request, StatusV2};
@@ -35,11 +36,22 @@ const MOST_BLOBS: usize = 128;
 /// How many columns may wait for their blocks.
 const MOST_EARLY: usize = 1024;
 
-/// How many requests a node gets at a time, for all kinds together.
+/// How many requests of each kind a node gets at a time, `MAX_CONCURRENT_REQUESTS` in the
+/// specs.
 const MOST_OPEN: u64 = 2;
 
-/// The most blocks whose columns or payloads are asked for in a request.
-const MOST_IDS: usize = 32;
+/// Others are asked, too, for what a node owes for longer than so many times what the
+/// quickest takes, and this many milliseconds.
+const SLOW: u64 = 4;
+const LEEWAY: u64 = 200;
+
+/// An answer that lacks something counts as so much slower, or whoever has nothing would be
+/// the quickest.
+const LACK: u64 = 2000;
+
+/// The most blocks whose columns or payloads are asked for in a request. Nodes take their
+/// time over payloads, so a few come from each of many nodes, the oldest first.
+const MOST_IDS: usize = 8;
 
 /// How long a node is left alone after it has failed.
 const REST: u64 = 10_000;
@@ -100,7 +112,7 @@ struct Helper {
     peer: u64,
     status: StatusV2,
     columns: Vec<u64>,
-    open: u64,
+    pace: Pace,
     wait_until: u64,
     /// The number of the last request that it got.
     last: u64,
@@ -116,10 +128,32 @@ enum Goal {
     Payloads(Vec<Root>),
 }
 
+impl Goal {
+    fn kind(&self) -> Kind {
+        match self {
+            Goal::Range(..) | Goal::Block(_) => Kind::Blocks,
+            Goal::Columns(_) => Kind::Columns,
+            Goal::Payloads(_) => Kind::Payloads,
+        }
+    }
+}
+
 struct Asked {
     number: u64,
     peer: u64,
     goal: Goal,
+    /// When.
+    at: u64,
+    /// Whether others were asked for the same since.
+    is_late: bool,
+}
+
+/// Whom to ask.
+enum Choice {
+    Ask(u64),
+    /// It is quickest to wait until a node is done with what it was asked for.
+    Wait,
+    Nobody,
 }
 
 struct Held {
@@ -249,7 +283,7 @@ impl Pool {
 
     /// Whether anything that was asked for isn't here yet.
     pub fn is_busy(&self) -> bool {
-        self.helpers.iter().any(|helper| helper.open > 0)
+        self.helpers.iter().any(|helper| helper.pace.is_busy())
     }
 
     pub fn helper_count(&self) -> usize {
@@ -273,7 +307,7 @@ impl Pool {
             peer,
             status,
             columns,
-            open: 0,
+            pace: Pace::default(),
             wait_until: 0,
             last: 0,
         });
@@ -439,8 +473,23 @@ impl Pool {
                 self.early.push(early);
             }
         }
-        self.held.push(held);
+        self.keep(held);
         true
+    }
+
+    /// Keeps the blocks in the order of their slots, so that the columns of the oldest are
+    /// asked for first.
+    fn keep(&mut self, held: Held) {
+        let slot = held.block.place.slot;
+        let mut waiting = vec![held];
+        let all = std::mem::take(&mut self.held);
+        for other in all {
+            if other.block.place.slot > slot {
+                self.held.append(&mut waiting);
+            }
+            self.held.push(other);
+        }
+        self.held.append(&mut waiting);
     }
 
     fn gifts_of(&self, peer: u64) -> usize {
@@ -597,13 +646,19 @@ impl Pool {
         let Some(asked) = self.take_asked(number) else {
             return;
         };
+        let kind = asked.goal.kind();
+        let mut took = now.saturating_sub(asked.at);
+        if !is_good || self.lacks(&asked) {
+            took = took.saturating_add(LACK);
+        }
         if let Some(helper) = self.helper(asked.peer) {
-            helper.open = helper.open.saturating_sub(1);
+            helper.pace.line_mut(kind).end(took);
             if !is_good {
                 helper.wait_until = now.saturating_add(REST);
             }
         }
         match asked.goal {
+            Goal::Columns(_) | Goal::Payloads(_) if asked.is_late => {}
             Goal::Range(first, count) => {
                 if !is_good {
                     self.again.push((first, count));
@@ -625,16 +680,7 @@ impl Pool {
                     }
                 }
             }
-            Goal::Columns(roots) => {
-                for held in self.held.iter_mut() {
-                    if roots.contains(&held.block.place.root) {
-                        held.is_asked = false;
-                        held.tried.push(asked.peer);
-                    }
-                }
-                self.shelf.end_columns(&roots, asked.peer);
-            }
-            Goal::Payloads(roots) => self.shelf.end_payloads(&roots, asked.peer),
+            goal => self.end_search(&goal, asked.peer),
         }
     }
 
@@ -686,7 +732,7 @@ impl Pool {
     /// Keeps a block that was ready, since it can't be added yet for a reason that has nothing
     /// to do with it. It is ready again at a time.
     pub fn put_back(&mut self, ready: Ready, ready_at: u64) {
-        self.held.push(Held {
+        self.keep(Held {
             block: ready.block,
             from: ready.from,
             is_gift: ready.is_gift,
@@ -836,11 +882,12 @@ impl Pool {
             last_final = last_final.max(slot.min(helper.status.head_slot));
             head = head.max(helper.status.head_slot);
         }
-        // What was asked for already is on its way.
+        // What was asked for already is on its way. The slots after that are few, but one by
+        // one they would take as many round trips.
         let last = newest.max(self.next_slot.saturating_sub(1));
         if last_final > last {
             last_final
-        } else if head > last.saturating_add(NEAR) {
+        } else if head > last && head > newest.saturating_add(NEAR) {
             head
         } else {
             0
@@ -859,32 +906,145 @@ impl Pool {
         ahead.saturating_mul(2) > self.helpers.len()
     }
 
-    /// The node to ask next: of those that suit, the one that wasn't asked for longest.
-    fn choose(&self, now: u64, suits: &impl Fn(&Helper) -> bool) -> Option<u64> {
-        let mut best: Option<&Helper> = None;
+    /// How long the quickest node takes for a request, or 0 if none has answered yet.
+    fn typical(&self, kind: Kind) -> u64 {
+        let mut least = 0;
         for helper in &self.helpers {
-            if helper.open >= MOST_OPEN || helper.wait_until > now || !suits(helper) {
-                continue;
-            }
-            let is_better = match best {
-                Some(best) => (helper.open, helper.last) < (best.open, best.last),
-                None => true,
-            };
-            if is_better {
-                best = Some(helper);
+            let time = helper.pace.line(kind).time;
+            if time > 0 && (least == 0 || time < least) {
+                least = time;
             }
         }
-        best.map(|helper| helper.peer)
+        least
     }
 
-    fn ask(&mut self, peer: u64, goal: Goal, request: Request, asks: &mut Vec<Ask>) {
+    /// The node to ask next: of those that suit, the one that will have answered first by
+    /// what it took before, and of equal ones the one that wasn't asked for longest.
+    fn choose(&self, kind: Kind, now: u64, suits: &impl Fn(&Helper) -> bool) -> Choice {
+        let typical = self.typical(kind);
+        let mut least = (u64::MAX, u64::MAX, u64::MAX);
+        let mut choice = Choice::Nobody;
+        for helper in &self.helpers {
+            if helper.wait_until > now || !suits(helper) {
+                continue;
+            }
+            let line = helper.pace.line(kind);
+            let cost = (line.cost(typical), line.open, helper.last);
+            if cost < least {
+                least = cost;
+                choice = if line.open < MOST_OPEN {
+                    Choice::Ask(helper.peer)
+                } else {
+                    Choice::Wait
+                };
+            }
+        }
+        choice
+    }
+
+    /// Whether a quicker node could give all that a slow one was asked for.
+    fn has_quicker(&self, asked: &Asked, now: u64) -> bool {
+        let kind = asked.goal.kind();
+        let took = now.saturating_sub(asked.at);
+        let slow = self.helpers.iter().find(|helper| helper.peer == asked.peer);
+        let Some(slow) = slow else {
+            return false;
+        };
+        for helper in &self.helpers {
+            let time = helper.pace.line(kind).time;
+            if time > 0
+                && helper.peer != asked.peer
+                && helper.wait_until <= now
+                && time.saturating_mul(SLOW).saturating_add(LEEWAY) < took
+                && (kind != Kind::Columns
+                    || slow
+                        .columns
+                        .iter()
+                        .all(|column| helper.columns.contains(column)))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Lets others be asked for the columns and payloads that a slow node still owes. What
+    /// it sends counts nevertheless.
+    fn hurry(&mut self, now: u64) {
+        let all = std::mem::take(&mut self.asked);
+        let mut late = Vec::new();
+        for asked in &all {
+            late.push(
+                !asked.is_late && asked.goal.kind() != Kind::Blocks && self.has_quicker(asked, now),
+            );
+        }
+        for (mut asked, is_late) in all.into_iter().zip(late) {
+            if is_late {
+                asked.is_late = true;
+                self.end_search(&asked.goal, asked.peer);
+            }
+            self.asked.push(asked);
+        }
+    }
+
+    /// Whether a payload or a column that a node was asked for, and should have, is still
+    /// missing.
+    fn lacks(&self, asked: &Asked) -> bool {
+        match &asked.goal {
+            Goal::Payloads(roots) => self.shelf.lacks_payloads(roots),
+            Goal::Columns(roots) => self
+                .helpers
+                .iter()
+                .filter(|helper| helper.peer == asked.peer)
+                .any(|helper| {
+                    let kept = &helper.columns;
+                    self.shelf.lacks_columns(roots, kept)
+                        || self.held.iter().any(|held| {
+                            roots.contains(&held.block.place.root)
+                                && held
+                                    .missing
+                                    .iter()
+                                    .any(|index| held.is_blobs || kept.contains(index))
+                        })
+                }),
+            Goal::Range(..) | Goal::Block(_) => false,
+        }
+    }
+
+    /// Notes that a node was asked for columns or payloads. What is still missing can be
+    /// asked for elsewhere.
+    fn end_search(&mut self, goal: &Goal, peer: u64) {
+        match goal {
+            Goal::Columns(roots) => {
+                for held in self.held.iter_mut() {
+                    if roots.contains(&held.block.place.root) {
+                        held.is_asked = false;
+                        held.tried.push(peer);
+                    }
+                }
+                self.shelf.end_columns(roots, peer);
+            }
+            Goal::Payloads(roots) => self.shelf.end_payloads(roots, peer),
+            Goal::Range(..) | Goal::Block(_) => {}
+        }
+    }
+
+    fn ask(&mut self, now: u64, peer: u64, goal: Goal, request: Request, asks: &mut Vec<Ask>) {
         self.number = self.number.saturating_add(1);
         let number = self.number;
+        let kind = goal.kind();
         if let Some(helper) = self.helper(peer) {
-            helper.open = helper.open.saturating_add(1);
+            let line = helper.pace.line_mut(kind);
+            line.open = line.open.saturating_add(1);
             helper.last = number;
         }
-        self.asked.push(Asked { number, peer, goal });
+        self.asked.push(Asked {
+            number,
+            peer,
+            goal,
+            at: now,
+            is_late: false,
+        });
         asks.push(Ask {
             peer,
             number,
@@ -917,6 +1077,7 @@ impl Pool {
         self.want_heads(newest, s.slots_per_epoch, is_known);
         self.ask_for_blocks(now, is_known, &mut asks);
         self.need_payloads(now);
+        self.hurry(now);
         self.ask_for_payloads(now, &mut asks);
         self.ask_for_columns(now, &mut asks);
         asks
@@ -952,7 +1113,7 @@ impl Pool {
             let suits = |helper: &Helper| {
                 helper.status.earliest_available_slot <= first && helper.status.head_slot >= last
             };
-            let Some(peer) = self.choose(now, &suits) else {
+            let Choice::Ask(peer) = self.choose(Kind::Blocks, now, &suits) else {
                 return;
             };
             if is_old {
@@ -965,7 +1126,7 @@ impl Pool {
                 count,
                 step: 1,
             });
-            self.ask(peer, Goal::Range(first, count), request, asks);
+            self.ask(now, peer, Goal::Range(first, count), request, asks);
         }
     }
 
@@ -1044,11 +1205,11 @@ impl Pool {
         }
         let is_hinted = |helper: &Helper| helper.peer == hint && !tried.contains(&hint);
         let is_new = |helper: &Helper| !tried.contains(&helper.peer);
-        let peer = match self.choose(now, &is_hinted) {
-            Some(peer) => peer,
-            None => match self.choose(now, &is_new) {
-                Some(peer) => peer,
-                None => {
+        let peer = match self.choose(Kind::Blocks, now, &is_hinted) {
+            Choice::Ask(peer) => peer,
+            _ => match self.choose(Kind::Blocks, now, &is_new) {
+                Choice::Ask(peer) => peer,
+                _ => {
                     self.try_again(&root);
                     return;
                 }
@@ -1060,7 +1221,7 @@ impl Pool {
             }
         }
         let request = Request::BlocksByRoot(Seq::new(vec![root]));
-        self.ask(peer, Goal::Block(root), request, asks);
+        self.ask(now, peer, Goal::Block(root), request, asks);
     }
 
     /// If all nodes were asked for a block, there is no use in waiting for others.
@@ -1084,9 +1245,13 @@ impl Pool {
                     .payloads_from(helper.peer, earliest, now)
                     .is_empty()
             };
-            let Some(peer) = self.choose(now, &suits) else {
-                self.shelf.rest_payloads(now);
-                return;
+            let peer = match self.choose(Kind::Payloads, now, &suits) {
+                Choice::Ask(peer) => peer,
+                Choice::Wait => return,
+                Choice::Nobody => {
+                    self.shelf.rest_payloads(now);
+                    return;
+                }
             };
             let mut roots = Vec::new();
             for helper in &self.helpers {
@@ -1101,7 +1266,7 @@ impl Pool {
             }
             self.shelf.note_asked_payloads(&roots);
             let request = Request::PayloadsByRoot(Seq::new(roots.clone()));
-            self.ask(peer, Goal::Payloads(roots), request, asks);
+            self.ask(now, peer, Goal::Payloads(roots), request, asks);
         }
     }
 
@@ -1121,7 +1286,7 @@ impl Pool {
                 .iter()
                 .any(|held| !blobs_from(held, helper, now).is_empty())
         };
-        let Some(peer) = self.choose(now, &suits) else {
+        let Choice::Ask(peer) = self.choose(Kind::Columns, now, &suits) else {
             return false;
         };
         let mut roots = Vec::new();
@@ -1147,7 +1312,7 @@ impl Pool {
             return false;
         }
         let request = Request::BlobsByRoot(Seq::new(ids));
-        self.ask(peer, Goal::Columns(roots), request, asks);
+        self.ask(now, peer, Goal::Columns(roots), request, asks);
         true
     }
 
@@ -1166,9 +1331,13 @@ impl Pool {
                 .columns_from(helper.peer, &helper.columns, earliest, now)
                 .is_empty()
         };
-        let Some(peer) = self.choose(now, &suits) else {
-            self.rest_columns(now);
-            return false;
+        let peer = match self.choose(Kind::Columns, now, &suits) {
+            Choice::Ask(peer) => peer,
+            Choice::Wait => return false,
+            Choice::Nobody => {
+                self.rest_columns(now);
+                return false;
+            }
         };
         let mut roots = Vec::new();
         let mut ids = Vec::new();
@@ -1206,6 +1375,7 @@ impl Pool {
         }
         let ids: ColumnIds = Seq::new(ids);
         self.ask(
+            now,
             peer,
             Goal::Columns(roots),
             Request::ColumnsByRoot(ids),

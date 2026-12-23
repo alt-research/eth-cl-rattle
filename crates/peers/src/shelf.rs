@@ -169,7 +169,21 @@ impl Shelf {
         let mut parcel = Parcel::new(root, slot);
         parcel.is_expected = true;
         parcel.missing = needs;
-        self.parcels.push(parcel);
+        self.put(parcel);
+    }
+
+    /// Keeps the parcels in the order of their slots, so that the oldest are asked for first.
+    fn put(&mut self, parcel: Parcel) {
+        let slot = parcel.slot;
+        let mut waiting = vec![parcel];
+        let all = std::mem::take(&mut self.parcels);
+        for other in all {
+            if other.slot > slot {
+                self.parcels.append(&mut waiting);
+            }
+            self.parcels.push(other);
+        }
+        self.parcels.append(&mut waiting);
     }
 
     /// A block builds on this payload, so it is asked for at once.
@@ -225,7 +239,7 @@ impl Shelf {
             {
                 return false;
             }
-            self.parcels.push(Parcel::new(*root, slot));
+            self.put(Parcel::new(*root, slot));
         }
         let Some(parcel) = self.find(root) else {
             return false;
@@ -393,6 +407,20 @@ impl Shelf {
                 parcel.for_columns.is_asked = true;
             }
         }
+    }
+
+    /// Whether one of these payloads isn't here yet.
+    pub fn lacks_payloads(&self, roots: &[Root]) -> bool {
+        self.parcels
+            .iter()
+            .any(|parcel| parcel.payload.is_none() && roots.contains(&parcel.root))
+    }
+
+    /// The same for columns, of those that the node keeps.
+    pub fn lacks_columns(&self, roots: &[Root], kept: &[u64]) -> bool {
+        self.parcels.iter().any(|parcel| {
+            roots.contains(&parcel.root) && parcel.missing.iter().any(|index| kept.contains(index))
+        })
     }
 
     /// An answer with payloads is over.
