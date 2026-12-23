@@ -569,8 +569,15 @@ impl<'a> Chain<'a> {
             if is_alone {
                 return Err("the network has stopped".to_string());
             }
-            // News from the network and the answers of other threads ring this bell.
-            self.events.bell().listen(REST);
+            // News from the network, the answers of other threads and the clients of the API
+            // ring this bell. Some of what clients sent may wait from before.
+            if !self
+                .front
+                .as_ref()
+                .is_some_and(|front| front.server.has_more())
+            {
+                self.events.bell().listen(REST);
+            }
             return Ok(());
         }
         let end = milliseconds().saturating_add(TURN);

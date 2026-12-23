@@ -4,11 +4,14 @@ use crate::network::custody_columns;
 use crate::network::listen::{self, Families};
 use crate::network::mapping::Outside;
 use crate::network::subnets::Subnets;
+use crate::network::udp::{self, Reader};
+use crate::queue::{Bell, Queue};
 use discv5::{Discovery, Family, Found, Settings};
 use enr::{Address, Builder, Endpoint, ForkId, Record, count, fork_id};
 use p2p_address::{PeerId, PublicKey};
 use peers::{Contact, Elsewhere};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::sync::Arc;
 use types::Spec;
 
 /// How many milliseconds there are between two lookups if nodes are missing, if only some
@@ -23,17 +26,19 @@ const TICK: u64 = 100;
 /// network one is over after a few, and a search would keep a core busy.
 const APART: u64 = 250;
 
-/// How many packets are taken in before others have their turn.
-const READS: usize = 64;
+/// How many packets wait at most for the network's thread. More are lost, as they would be in
+/// the socket.
+const MOST_WAITING: usize = 1024;
 
 pub struct Finder {
-    socket: UdpSocket,
+    socket: Arc<UdpSocket>,
     /// Whether the socket is of IPv6, for both families or for IPv6 alone.
     is_v6: bool,
+    /// The packets that came, and from where.
+    arrived: Queue<(Vec<u8>, SocketAddr)>,
     discovery: Discovery,
     next_tick: u64,
     last_lookup: u64,
-    buffer: Vec<u8>,
 }
 
 fn endpoint(address: SocketAddr) -> Option<Endpoint> {
@@ -198,7 +203,7 @@ impl Card {
 impl Finder {
     /// `sequence` has to be higher than in an earlier run with the same key. The socket
     /// takes `families`, and others are reached in `reached`. Votes of other nodes move
-    /// this node's address if `may_move`.
+    /// this node's address if `may_move`. The packets that come ring `bell`.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         secret: &[u8; 32],
@@ -210,15 +215,16 @@ impl Finder {
         families: Families,
         reached: Families,
         may_move: bool,
+        bell: &Bell,
     ) -> Result<Finder, String> {
         let mut builder = Builder::new(sequence);
         card.write(&mut builder);
         let record = builder
             .sign(secret, seed)
             .ok_or_else(|| "the node's key isn't in the range for keys".to_string())?;
-        socket
-            .set_nonblocking(true)
-            .map_err(|error| format!("UDP port {}: {error}", card.udp))?;
+        udp::blocking(&socket).map_err(|error| format!("UDP port {}: {error}", card.udp))?;
+        let arrived = Queue::new();
+        arrived.ring(bell);
         let family = match (reached.v4, reached.v6) {
             (true, true) => Family::Both,
             (false, true) => Family::V6,
@@ -231,13 +237,24 @@ impl Finder {
             may_move,
         };
         Ok(Finder {
-            socket,
+            socket: Arc::new(socket),
             is_v6: families.v6,
+            arrived,
             discovery: Discovery::new(secret, &record, seed, settings),
             next_tick: 0,
             last_lookup: 0,
-            buffer: vec![0; 2048],
         })
+    }
+
+    /// What takes the packets from the socket, on a thread of its own. It stops when this is
+    /// gone.
+    pub fn reader(&self) -> Reader {
+        Reader::new(&self.socket, &self.arrived, MOST_WAITING)
+    }
+
+    /// When `run` has to look at the timers of discovery next, in milliseconds.
+    pub fn next_tick(&self) -> u64 {
+        self.next_tick
     }
 
     pub fn text(&self) -> String {
@@ -255,12 +272,8 @@ impl Finder {
     /// is `wait` between two lookups, but while nodes of some subnets are searched for,
     /// there are `searches` at once.
     pub fn run(&mut self, now: u64, wait: u64, searches: usize) -> Vec<Record> {
-        for _ in 0..READS {
-            let Ok((length, from)) = self.socket.recv_from(&mut self.buffer) else {
-                break;
-            };
+        for (packet, from) in self.arrived.take() {
             if let Some(from) = endpoint(from) {
-                let packet = self.buffer.get(..length).unwrap_or(&[]).to_vec();
                 self.discovery.receive(now, &from, &packet);
             }
         }

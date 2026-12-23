@@ -20,6 +20,7 @@ mod mapping;
 mod network;
 mod news;
 mod older;
+mod pipe;
 mod prune;
 mod queue;
 mod restart;

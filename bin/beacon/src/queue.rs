@@ -101,6 +101,8 @@ struct Kept<T> {
     /// How many ends each side has.
     ends: [usize; 2],
     bell: Bell,
+    /// Whether an end waits until there is room.
+    is_room_awaited: bool,
 }
 
 impl<T> Kept<T> {
@@ -116,6 +118,8 @@ impl<T> Kept<T> {
 /// left, so that several threads can share one side.
 pub struct Queue<T> {
     kept: Arc<Mutex<Kept<T>>>,
+    /// What an end that takes rings for an end that waits until there is room.
+    room: Bell,
     is_second: bool,
 }
 
@@ -126,7 +130,9 @@ impl<T> Queue<T> {
                 items: Vec::new(),
                 ends: [1, 0],
                 bell: Bell::new(),
+                is_room_awaited: false,
             })),
+            room: Bell::new(),
             is_second: false,
         }
     }
@@ -156,6 +162,7 @@ impl<T> Queue<T> {
         }
         Queue {
             kept: Arc::clone(&self.kept),
+            room: self.room.clone(),
             is_second,
         }
     }
@@ -193,18 +200,56 @@ impl<T> Queue<T> {
         }
     }
 
+    /// Puts an item in unless the queue has `most` already. Gives whether it did.
+    pub fn offer(&self, item: T, most: usize) -> bool {
+        let bell = {
+            let mut kept = self.kept.lock();
+            if kept.items.len() >= most {
+                return false;
+            }
+            kept.items.push(item);
+            kept.bell.clone()
+        };
+        bell.ring();
+        true
+    }
+
+    /// How many items are in the queue.
+    pub fn len(&self) -> usize {
+        self.kept.lock().items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.kept.lock().items.is_empty()
+    }
+
     /// Takes out the oldest item, if there is one, so that several ends share the work.
     pub fn take_one(&self) -> Option<T> {
-        let mut kept = self.kept.lock();
-        if kept.items.is_empty() {
-            return None;
+        let (item, is_awaited) = {
+            let mut kept = self.kept.lock();
+            if kept.items.is_empty() {
+                return None;
+            }
+            let item = kept.items.remove(0);
+            (item, std::mem::take(&mut kept.is_room_awaited))
+        };
+        if is_awaited {
+            self.room.ring();
         }
-        Some(kept.items.remove(0))
+        Some(item)
     }
 
     /// Takes out all that is in the queue, the oldest first.
     pub fn take(&self) -> Vec<T> {
-        std::mem::take(&mut self.kept.lock().items)
+        let (items, is_awaited) = {
+            let mut kept = self.kept.lock();
+            let items = std::mem::take(&mut kept.items);
+            (items, std::mem::take(&mut kept.is_room_awaited))
+        };
+        if is_awaited {
+            self.room.ring();
+        }
+        items
     }
 
     /// Sleeps until an item is there or the other side has no end left, for at most `ms`
@@ -221,9 +266,25 @@ impl<T> Queue<T> {
         }
         bell.sleep(seen, ms);
     }
+
+    /// Sleeps until the queue has fewer than `most` items or the other side has no end left,
+    /// for at most `ms` milliseconds. It may wake sooner, so call it in a loop.
+    pub fn wait_for_room(&self, most: usize, ms: u64) {
+        // A take after this wakes the sleep.
+        let seen = self.room.rings();
+        {
+            let mut kept = self.kept.lock();
+            if kept.items.len() < most || kept.is_gone(self.is_second) {
+                return;
+            }
+            kept.is_room_awaited = true;
+        }
+        self.room.sleep(seen, ms);
+    }
 }
 
-/// An end that goes wakes those that wait, since the other side may have no end left now.
+/// An end that goes wakes those that wait, for items or for room, since the other side may
+/// have no end left now.
 impl<T> Drop for Queue<T> {
     fn drop(&mut self) {
         let bell = {
@@ -237,5 +298,6 @@ impl<T> Drop for Queue<T> {
             kept.bell.clone()
         };
         bell.ring();
+        self.room.ring();
     }
 }

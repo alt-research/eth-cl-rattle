@@ -22,6 +22,7 @@ mod network;
 mod news;
 mod node;
 mod older;
+mod pipe;
 mod proving;
 mod queue;
 mod rewards;
@@ -74,11 +75,11 @@ mod clock {
     }
 }
 
-/// Rattle's library has this function, with a contract. Rust's doesn't, so this
-/// stands in for it in Cargo's builds.
+/// Rattle's library has these functions, with contracts. Rust's doesn't, so these
+/// stand in for them in Cargo's builds.
 mod threads {
     use std::panic::resume_unwind;
-    use std::thread::scope;
+    use std::thread::{Builder, scope};
 
     /// Runs `first` on a new thread and `second` on this one, and waits for
     /// both.
@@ -94,6 +95,12 @@ mod threads {
                 Err(panic) => resume_unwind(panic),
             }
         })
+    }
+
+    /// Runs `work` on a new thread that nobody waits for. Rattle's library ends the program
+    /// if no thread can be started, and this drops the work then.
+    pub fn detach(work: impl FnOnce() + Send + 'static) {
+        let _ = Builder::new().spawn(work);
     }
 }
 

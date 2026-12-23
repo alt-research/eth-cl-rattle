@@ -2,12 +2,14 @@
 
 use crate::network::listen;
 use crate::network::subnets::Joined;
+use crate::pipe::Pipe;
+use crate::queue::Bell;
 use link::{Link, News, Side};
 use noise::Entropy;
 use p2p_address::{Multiaddr, Part, PeerId, SecretKey};
 use peers::{Ask, Contact};
 use reqresp::{Limiter, Protocol, Request, StatusV2};
-use std::io::{ErrorKind, Read, Write};
+use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use types::{Root, Spec};
 
@@ -20,13 +22,18 @@ const READS: usize = 8;
 /// A node that lets so many bytes wait is too slow.
 const MOST_WAITING: usize = 32 * 1024 * 1024;
 
+/// How many bytes wait at most for the thread that writes to a socket, about as many as
+/// Linux keeps for a socket by itself. The others wait here.
+const MOST_GOING: usize = 4 * 1024 * 1024;
+
 /// How many datagrams a connection over QUIC may send before others have their turn.
 const DATAGRAMS: usize = 64;
 
 /// Where the bytes go.
 enum Wire {
+    /// Over a socket of TCP, which threads of its own read and write.
     Tcp {
-        socket: TcpStream,
+        socket: Pipe,
         output: Vec<u8>,
         sent: usize,
     },
@@ -112,6 +119,14 @@ fn multiaddr(ip: IpAddr, port: u16, is_quic: bool) -> Multiaddr {
     }
 }
 
+/// The earlier of two times.
+fn earlier(due: Option<u64>, time: u64) -> Option<u64> {
+    match due {
+        Some(due) => Some(due.min(time)),
+        None => Some(time),
+    }
+}
+
 pub fn ip_bytes(ip: IpAddr) -> Vec<u8> {
     match ip {
         IpAddr::V4(ip) => ip.octets().to_vec(),
@@ -120,6 +135,8 @@ pub fn ip_bytes(ip: IpAddr) -> Vec<u8> {
 }
 
 impl Call {
+    /// A connection over TCP. What comes over it rings `bell`.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         s: &Spec,
         number: u64,
@@ -128,14 +145,14 @@ impl Call {
         key: &SecretKey,
         entropy: &Entropy,
         now: u64,
+        bell: &Bell,
     ) -> Option<Call> {
-        socket.set_nonblocking(true).ok()?;
         socket.set_nodelay(true).ok()?;
         let other = listen::canonical(socket.peer_addr().ok()?);
         let address = multiaddr(other.ip(), other.port(), false);
         let link = Link::new(s, side, key, entropy, address.clone(), AGENT)?;
         let wire = Wire::Tcp {
-            socket,
+            socket: Pipe::open(socket, bell, MOST_GOING)?,
             output: Vec::new(),
             sent: 0,
         };
@@ -216,6 +233,36 @@ impl Call {
         news
     }
 
+    /// Whether something came over TCP that isn't read yet.
+    pub fn has_input(&self) -> bool {
+        match &self.wire {
+            Wire::Tcp { socket, .. } => socket.has_more(),
+            Wire::Quic(_) => false,
+        }
+    }
+
+    /// When something is due on the connection next, in milliseconds: QUIC's timers, the
+    /// requests that wait, an answer or the end after a goodbye.
+    pub fn next_due(&self) -> Option<u64> {
+        let mut due = self
+            .link
+            .deadline()
+            .map(|micros| micros.saturating_add(999) / 1000);
+        for (at, _) in &self.waiting {
+            due = earlier(due, *at);
+        }
+        for (at, _, _) in &self.asked {
+            due = earlier(due, *at);
+        }
+        for open in &self.open {
+            due = earlier(due, open.until);
+        }
+        if let Some(until) = self.closes_at {
+            due = earlier(due, until);
+        }
+        due
+    }
+
     /// Lets QUIC's timers run, if they are due.
     pub fn tick(&mut self, s: &Spec, root: Root, now: u64) -> Vec<News> {
         let mut news = Vec::new();
@@ -252,7 +299,7 @@ impl Call {
         }
     }
 
-    /// Reads what has come over TCP.
+    /// Reads what has come over TCP, as far as it is its turn.
     pub fn read(&mut self, s: &Spec, root: Root, buffer: &mut [u8]) -> Vec<News> {
         let mut all = Vec::new();
         for _ in 0..READS {
@@ -288,7 +335,7 @@ impl Call {
         all
     }
 
-    /// Writes what can be written now over TCP. Gives whether there was anything.
+    /// Hands the writing thread what it has room for. Gives whether there was anything.
     pub fn write(&mut self) -> bool {
         let more = self.link.take_output();
         let Wire::Tcp {

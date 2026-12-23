@@ -27,6 +27,7 @@ mod network;
 mod news;
 mod node;
 mod older;
+mod pipe;
 mod proving;
 mod queue;
 mod rewards;
@@ -77,10 +78,11 @@ mod clock {
     }
 }
 
-/// Runs one closure on a new thread and one on this thread, and waits for both. `main.rs`
-/// has a stand-in for Cargo's builds.
+/// Runs one closure on a new thread and one on this thread, and waits for both, or runs one
+/// on a thread that nobody waits for. `main.rs` has stand-ins for Cargo's builds.
 mod threads {
     pub use std::lang::rust::native::thread::join as both;
+    pub use std::thread::spawn_detached as detach;
 }
 
 /// SIGINT and SIGTERM, which `beacon node` waits for while the router maps its ports, to

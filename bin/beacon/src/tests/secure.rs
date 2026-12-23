@@ -4,6 +4,7 @@
 use super::explorer::{Rest, genesis, spec, with_client};
 use crate::builders::Builders;
 use crate::connection::Connection;
+use crate::queue::Bell;
 use crate::secure::server_config;
 use crate::server::Server;
 use crate::source::Source;
@@ -228,8 +229,15 @@ fn api_with_tls() {
     assert!(server_config(&cert, &format!("{dir}/none.pem")).is_err());
     let config = server_config(&cert, &key).unwrap();
     let (plain_port, secure_port) = (free_port(), free_port());
-    let mut plain = Server::new("127.0.0.1", Some(plain_port), None, None).unwrap();
-    let mut secure = Server::new("127.0.0.1", Some(secure_port), None, Some(config)).unwrap();
+    let mut plain = Server::new("127.0.0.1", Some(plain_port), None, None, &Bell::new()).unwrap();
+    let mut secure = Server::new(
+        "127.0.0.1",
+        Some(secure_port),
+        None,
+        Some(config),
+        &Bell::new(),
+    )
+    .unwrap();
     let paths = [
         ("/eth/v1/node/version", "application/json"),
         ("/eth/v1/beacon/genesis", "application/json"),

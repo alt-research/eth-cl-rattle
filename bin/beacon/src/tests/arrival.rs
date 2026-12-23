@@ -10,7 +10,7 @@ use crate::clock::{milliseconds, pause};
 use crate::desk::Desk;
 use crate::network::{Event, Order};
 use crate::node::{Origin, Settings, open};
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
 use crate::saver::Saver;
 use crate::server::Server;
 use beacon_api::{Identity, Level, MetaData, Validating};
@@ -325,7 +325,7 @@ fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf,
         .unwrap()
         .port();
     let front = Front {
-        server: Server::new("127.0.0.1", Some(port), None, None).unwrap(),
+        server: Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap(),
         config: Json::Null,
         identity: Identity {
             peer_id: String::new(),

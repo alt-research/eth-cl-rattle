@@ -379,6 +379,10 @@ fn join_with(
         },
     )?;
 
+    let (events, orders, dialed) = (Queue::new(), Queue::new(), Queue::new());
+    // The chain's thread sleeps until news comes from the network, an answer from another
+    // thread or a client of the API, which all ring one bell.
+    let bell = events.bell();
     let front = match place.shows {
         Some(shows) => Some(Front {
             server: {
@@ -386,7 +390,7 @@ fn join_with(
                     Some((cert, key)) => Some(server_config(cert, key)?),
                     None => None,
                 };
-                Server::new(&shows.ip, shows.api, shows.metrics, tls)?
+                Server::new(&shows.ip, shows.api, shows.metrics, tls, &bell)?
             },
             config: shows.config,
             numbers: Vec::new(),
@@ -402,7 +406,6 @@ fn join_with(
         None => None,
     };
 
-    let (events, orders, dialed) = (Queue::new(), Queue::new(), Queue::new());
     let mut dialers = Vec::new();
     let mut to_dialers = Vec::new();
     for _ in 0..DIALERS {
@@ -482,9 +485,6 @@ fn join_with(
         Reach::Public
     };
     let (direct, direct_couriers) = Direct::new(reach, place.builder_roots.as_deref());
-    // The chain's thread sleeps until news comes from the network or an answer from another
-    // thread, which all ring one bell.
-    let bell = events.bell();
     if let Some(builders) = &builders {
         builders.ring(&bell);
     }

@@ -13,7 +13,7 @@ pub mod place;
 pub mod prune;
 pub mod rules;
 pub mod subnets;
-mod udp;
+pub mod udp;
 
 pub use clock::Clock;
 pub use dialers::{Dialer, run_with};
@@ -21,7 +21,8 @@ pub use messages::{Event, Order};
 
 use crate::clock::{microseconds, milliseconds, pause};
 use crate::node::log;
-use crate::queue::Queue;
+use crate::pipe::Door;
+use crate::queue::{Bell, Queue};
 use crate::threads::both;
 use beacon_api::Peer;
 use call::{Call, Purpose};
@@ -44,8 +45,8 @@ use reqresp::{
 use rules::{Beacon, pack, rating, topics, unpack};
 use sidecars::{columns_of_group, custody_groups};
 use std::fs::File;
-use std::io::{ErrorKind, Read};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use subnets::{FEW, Subnets, long_lived};
 use types::{Fork, Root, Spec};
 use udp::{Quic, address_bytes};
@@ -91,6 +92,15 @@ const HASTE: u64 = 100;
 const FAREWELL: u64 = SECOND;
 
 const HEARTBEAT: u64 = 700;
+
+/// How long the network's thread sleeps at most while nothing comes and no timer is due, in
+/// milliseconds. Discovery and the requests that wait have timers so fine, and other timers
+/// tell when they are due.
+const REST: u64 = 100;
+
+/// How many connections that came may wait for the network's thread. The others wait in
+/// Linux.
+const MOST_ARRIVING: usize = 64;
 
 /// How often the chain hears how many nodes are in each subnet.
 const COUNT_TIME: u64 = 10 * SECOND;
@@ -311,6 +321,11 @@ struct Network {
     without_quic: Vec<(PeerId, u64)>,
     /// What the router passes on to this node, when it says.
     outside: Option<Queue<Outside>>,
+    /// What all that comes rings: orders, dialed and accepted connections, what comes over
+    /// them, and datagrams.
+    bell: Bell,
+    /// The connections that came over TCP.
+    door: Door,
     /// The families that the sockets take, and those in which this node reaches others.
     taken: Families,
     reached: Families,
@@ -342,15 +357,17 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     let name = custody_name(&key.public().peer_id())
         .ok_or_else(|| "the node's key has no name".to_string())?;
     let columns = custody_columns(&s, &name, settings.groups);
+    // The network's thread sleeps until one of these rings it, or a timer is due.
+    let bell = queues.orders.bell();
+    queues.dialed.ring(&bell);
     let (discovery, families) = listen::udp(settings.listen, settings.udp)
         .map_err(|error| format!("UDP port {}: {error}", settings.udp))?;
     let (listener, mut taken) = listen::tcp(settings.listen, settings.tcp)
         .map_err(|error| format!("TCP port {}: {error}", settings.tcp))?;
-    listener
-        .set_nonblocking(true)
+    let door = Door::open(listener, &bell, MOST_ARRIVING)
         .map_err(|error| format!("TCP port {}: {error}", settings.tcp))?;
     let quic = match settings.quic {
-        Some(port) => Some(Quic::open(settings.listen, port, &key, &mut random)?),
+        Some(port) => Some(Quic::open(settings.listen, port, &key, &mut random, &bell)?),
         None => None,
     };
     // A family is there if all sockets take it.
@@ -405,6 +422,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         families,
         reached,
         settings.ip.is_none() && settings.ip6.is_none(),
+        &bell,
     )?;
     log(&format!("This node is {}", key.public().peer_id().text()));
     log(&format!(
@@ -448,20 +466,26 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         quic,
         without_quic: Vec::new(),
         outside: settings.outside,
+        bell,
+        door,
         taken,
         reached,
         keeps_ip6: settings.ip6.is_some(),
         next_ip6: now.saturating_add(IP6_CHECK),
     };
     network.tell(Event::MetaData(network.place.metadata()));
-    match network.quic.as_ref().map(Quic::reader) {
-        Some(reader) => both(move || reader.run(), move || network.run(&listener, now)).1,
-        None => network.run(&listener, now),
+    // Discovery's packets and QUIC's datagrams are read on threads of their own.
+    let finding = network.finder.reader();
+    let reading = network.quic.as_ref().map(Quic::reader);
+    let run = move || both(move || finding.run(), move || network.run(now)).1;
+    match reading {
+        Some(reader) => both(move || reader.run(), run).1,
+        None => run(),
     }
 }
 
 impl Network {
-    fn run(&mut self, listener: &TcpListener, start: u64) -> Result<(), String> {
+    fn run(&mut self, start: u64) -> Result<(), String> {
         let mut buffer = vec![0; 1 << 16];
         let mut now = start;
         let mut next_beat = start;
@@ -477,7 +501,7 @@ impl Network {
             let mut is_idle = count == 0;
             // At once, since others leave a node whose status still has the old fork.
             self.follow_clock(now);
-            self.accept(listener, now)?;
+            self.accept(now)?;
             self.take_dialed(now)?;
             if self.take_datagrams(now)? {
                 is_idle = false;
@@ -539,7 +563,7 @@ impl Network {
             }
             self.pass_gossip(now);
             for call in self.calls.iter_mut() {
-                if call.write() {
+                if call.write() || call.has_input() {
                     is_idle = false;
                 }
             }
@@ -548,9 +572,27 @@ impl Network {
             }
             self.clean(now);
             if is_idle {
-                pause(2);
+                let due = self.next_due(now, next_beat.min(next_second));
+                if due > now {
+                    self.bell.listen(due.saturating_sub(now));
+                }
             }
         }
+    }
+
+    /// When the next timer is due, in milliseconds, if one is due before `due`, and `REST`
+    /// from now at the latest.
+    fn next_due(&self, now: u64, due: u64) -> u64 {
+        let mut due = due
+            .min(now.saturating_add(REST))
+            .min(self.finder.next_tick())
+            .min(self.clock.next_epoch(now));
+        for call in &self.calls {
+            if let Some(time) = call.next_due() {
+                due = due.min(time);
+            }
+        }
+        due
     }
 
     fn tell(&self, event: Event) {
@@ -622,15 +664,11 @@ impl Network {
         self.calls.iter().position(|call| call.number == number)
     }
 
-    fn accept(&mut self, listener: &TcpListener, now: u64) -> Result<(), String> {
-        loop {
-            match listener.accept() {
-                Ok((socket, _)) => self.add(socket, Side::Accepted, now)?,
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
-                // The other side may have gone already.
-                Err(_) => return Ok(()),
-            }
+    fn accept(&mut self, now: u64) -> Result<(), String> {
+        while let Some(socket) = self.door.take() {
+            self.add(socket, Side::Accepted, now)?;
         }
+        Ok(())
     }
 
     fn take_dialed(&mut self, now: u64) -> Result<(), String> {
@@ -652,7 +690,9 @@ impl Network {
         }
         let entropy = self.random.entropy()?;
         self.count = self.count.saturating_add(1);
-        let call = Call::new(&self.s, self.count, socket, side, &self.key, &entropy, now);
+        let call = Call::new(
+            &self.s, self.count, socket, side, &self.key, &entropy, now, &self.bell,
+        );
         if let Some(call) = call {
             self.calls.push(call);
         }

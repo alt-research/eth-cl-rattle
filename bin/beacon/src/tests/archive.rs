@@ -7,6 +7,7 @@ use super::light::with_real_keys;
 use crate::archive::{Archive, Layers, Worker};
 use crate::files::parse_block;
 use crate::node::{Node, Origin, Settings, open, open_with};
+use crate::queue::Bell;
 use crate::server::Server;
 use beacon_api::Connection;
 use follow::Genesis;
@@ -470,7 +471,7 @@ fn waiting_clients_leave_room_for_others() {
             .local_addr()
             .unwrap()
             .port();
-        let mut server = Server::new("127.0.0.1", Some(port), None, None).unwrap();
+        let mut server = Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap();
         server.most_clients = 2;
         server.most_waiting = 3;
         let client = std::thread::spawn(move || {

@@ -24,6 +24,10 @@ const HTTP_MS: u64 = 3000;
 /// How long a socket waits for the next datagram or bytes, in milliseconds.
 const STEP_MS: u64 = 250;
 
+/// How long the mapper sleeps at most between two looks at its mappings, in milliseconds. A
+/// request to stop, or the network's end going away, wakes it sooner.
+const REST_MS: u64 = 60_000;
+
 /// How many answers to a search are looked at.
 const MOST_ROUTERS: usize = 8;
 
@@ -541,19 +545,24 @@ impl Mapper {
             "The router maps ports with {how}, from {shown}: {}",
             ports.join(", ")
         ));
+        // The network's end going away wakes the thread as a request to stop does.
+        self.outside.ring(&self.stop.bell());
         self.outside.put(outside);
         while self.goes_on() {
             let now = milliseconds();
             let mut has_moved = false;
+            let mut next = now.saturating_add(REST_MS);
             for mapping in mappings.iter_mut() {
                 if now >= mapping.renew_at && Mapper::renew(&router, client, mapping, now) {
                     has_moved = true;
                 }
+                next = next.min(mapping.renew_at);
             }
             if has_moved {
                 self.outside.put(Mapper::outside_of(ip, &mappings));
             }
-            pause(STEP_MS);
+            let sleep = next.saturating_sub(milliseconds()).clamp(STEP_MS, REST_MS);
+            self.stop.wait(sleep);
         }
         Mapper::remove(&router, &mappings);
         log("The router's mappings are taken away");
