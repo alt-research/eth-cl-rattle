@@ -1084,7 +1084,7 @@ The tests do the rest, with a made-up builder and execution client over HTTP:
 
 ## Hegota
 
-Heze and Bogota together, on December 22, 2026, in three networks. [NETWORKS.md](NETWORKS.md#hegota)
+Heze and Bogota together, on December 22, 2026 (UTC), in three networks. [NETWORKS.md](NETWORKS.md#hegota)
 says how to start the first two.
 
 | Network | Consensus clients | Execution clients | Slots | Result |
@@ -1092,6 +1092,7 @@ says how to start the first two.
 | [`hegota.yaml`](../devnet/hegota.yaml), rules of `hegota-devnet-1` | Four of this node, with our validator client | Four of eth-rattle | 1 to 272, Heze from 32 | A block in every slot, all payloads used, the same block at all four nodes |
 | [`hegota-clients.yaml`](../devnet/hegota-clients.yaml), the same rules | ethlambda, Lighthouse, Teku, Lodestar, Prysm, Nimbus, and four of this node | ethrex, eth-rattle, Besu, Reth, Nethermind | 1 to 169, Heze from 32 | A block in every slot, the same one at all ten nodes, and all payloads used but one |
 | The public `hegota-devnet-0`, rules of v1.7.0-beta.6 | This node, without validators | eth-rattle | 56,579 to 56,802, all in Heze | The public node's head, or the one of a slot or two before |
+| The same, for four hours | Two of this node, without validators | Two of eth-rattle | 60,064 to 61,376 and 60,345 to 61,312, all in Heze | The public node's head, or the one of a slot before |
 
 - **Validators:** in epochs 5 to 19 of the second network, those of all ten nodes were at 100 percent
   for source, target, head and sync messages, and all of their 120 blocks are in the chain. Two of our
@@ -1101,9 +1102,26 @@ says how to start the first two.
 - **Transactions:** 27,349 and 3,291 blobs in the first network, and 20,320 and 2,154 in the second.
 - **The public devnet:** in 204 comparisons over 44 minutes, the heads were the same in 177. In 22, ours was
   one slot older, and in 5 two slots. eth-rattle's answers left no payload unchecked.
+- **The four hours:** one node started from the public node's final state, and one again from its own
+  folder. A script compared their heads with the public node's about every 13 seconds. Of 1,130
+  comparisons for the first, 1,094 were the same, and in 36 ours was one slot older. Of 948 for the
+  second, those were 923 and 24, and once it was still 30 slots behind, right after its start.
+- **Their costs:** the first took 28 percent of a CPU core on average, with 60,064 slots of older blocks
+  that it fetched in the first 80 minutes, and at most 234 MB of memory. The second took 13 percent and
+  278 MB.
+- **Slow answers:** while the first fetched older blocks, 11 of its answers to the script took more than
+  a second, and the longest 8.2 seconds. The second, on the same machine, had one, of 1.1 seconds.
+  Older blocks are saved in groups on the thread of the chain, and each file is synced to the disk.
+  Files written in the same way took 0.24 seconds for 32 blocks on the quiet disk, and 11 seconds
+  beside four other writers. That is most likely the cause, and it isn't fixed yet.
+- **Two faults in restarts** came up there, both fixed, with a test for each. If the first slot of the
+  epoch of the saved state was empty, the node refused all later blocks after a restart. And the sync
+  committees that it had saved for light clients couldn't be read any more. With the fixes, the node
+  that stood still went on from the same folder.
 - **Builds:** the second network ran the programs with proofs of commit 0e556d1. The first ran a
   Cargo build of nearly the same code, and the third one with
-  [`heze-beta6.patch`](../devnet/heze-beta6.patch). Neither of those two has proofs.
+  [`heze-beta6.patch`](../devnet/heze-beta6.patch). Neither of those two has proofs. The programs of
+  the four hours have proofs: those of 4da2ee5 and e61002d, each with that patch.
 
 What wasn't tried on a live network: registrations of post-quantum keys, frame transactions, and
 bids of outside builders in Heze. The official tests cover the consensus rules for registrations.
