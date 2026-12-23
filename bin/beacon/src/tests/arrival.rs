@@ -11,6 +11,7 @@ use crate::desk::Desk;
 use crate::network::{Event, Order};
 use crate::node::{Origin, Settings, open};
 use crate::queue::Queue;
+use crate::saver::Saver;
 use crate::server::Server;
 use beacon_api::{Identity, Level, MetaData, Validating};
 use follow::Genesis;
@@ -55,6 +56,8 @@ struct Feed<'a, 'b> {
     client: &'a Client,
     /// Of the node's Beacon API.
     port: u16,
+    /// Where the node's data is.
+    folder: &'a Path,
     count: u8,
 }
 
@@ -155,6 +158,11 @@ impl Feed<'_, '_> {
     /// When the execution client was handed each payload, and when it answered.
     fn handed(&self) -> Vec<(u64, u64)> {
         self.client.payloads.lock().unwrap().clone()
+    }
+
+    /// Copies the node's data as it is now on the disk, which is what a kill would leave.
+    fn copy_data(&self, to: &Path) {
+        copy_all(&self.folder.join("data"), &to.join("data"));
     }
 
     /// Asks the node's Beacon API something small. Gives when the answer came.
@@ -340,6 +348,7 @@ fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf,
     let watcher = node.watcher();
     let fetcher = node.fetcher(&setup);
     let executor = node.executor();
+    let (saver, saving) = Saver::new(node.database.files());
     let (events, orders) = (Queue::new(), Queue::new());
     let mut chain = Chain::new(
         node,
@@ -363,6 +372,8 @@ fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf,
             chain.set_executing(Some(executing));
             scope.spawn(move || executor.run());
         }
+        chain.set_saving(Some(saving));
+        scope.spawn(move || saver.run());
         scope.spawn(|| listen(port, &heard));
         let (heard, client, folder) = (&heard, &client, &folder);
         scope.spawn(move || {
@@ -373,6 +384,7 @@ fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf,
                     heard,
                     client,
                     port,
+                    folder,
                     count: 0,
                 };
                 feed(&mut fed);
@@ -383,6 +395,21 @@ fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf,
         drop(orders);
     });
     (folder, times)
+}
+
+/// Copies a folder with all in it, as far as it is there. Files can go meanwhile.
+fn copy_all(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let target = to.join(entry.file_name());
+        if path.is_dir() {
+            copy_all(&path, &target);
+        } else {
+            let _ = std::fs::copy(&path, &target);
+        }
+    }
 }
 
 /// The node's data, as it would find it after a restart without its execution client.
@@ -474,11 +501,11 @@ fn a_payload_comes_before_its_block() {
 }
 
 /// The validators hear of a payload that the execution client then finds invalid. It isn't
-/// added, and nor is a block that builds on it.
+/// added, its envelope is removed, and a block that builds on it isn't added either.
 #[test]
 fn an_invalid_payload_that_was_announced() {
     let mut roots = Vec::new();
-    let (folder, times) = run("invalid", Mood::Refusing, |feed| {
+    let (folder, times) = run("invalid", Mood::Refusing(400), |feed| {
         let slot = feed.next_slot();
         let made = feed.make(slot);
         feed.send(Topic::Block, &made.block);
@@ -488,7 +515,8 @@ fn an_invalid_payload_that_was_announced() {
             feed.wait_for("execution_payload_available", &made.root, 2000)
                 .is_some()
         );
-        pause(500);
+        assert!(feed.handed().is_empty());
+        pause(700);
         assert_eq!(feed.handed().len(), 1);
         assert!(feed.when("execution_payload", &made.root).is_none());
         // The maker's execution client found it valid, so the next block builds on it.
@@ -574,6 +602,80 @@ fn a_block_waits_for_the_payload_before_it() {
         assert!(node.database.envelope(&node.head).unwrap().is_some());
         let parent = node.store.entries[place].parent_root;
         assert!(node.database.envelope(&parent).unwrap().is_some());
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// What the node said is here outlasts a kill: it saves a block before it tells of it, and a
+/// payload with its columns before it says that the payload is there, while the execution
+/// client is still looking at it. A copy of the folder at those times is what a kill would
+/// leave.
+#[test]
+fn a_kill_after_a_payload_was_announced() {
+    let killed = |name: &str| {
+        let folder = std::env::temp_dir().join(format!("arrival-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        folder
+    };
+    let (after_block, after_payload) = (killed("after-block"), killed("after-payload"));
+    let mut root = None;
+    let (folder, times) = run("kill", Mood::Slow(1500), |feed| {
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        feed.send(Topic::Block, &made.block);
+        assert!(feed.wait_for("block", &made.root, 2000).is_some());
+        feed.copy_data(&after_block);
+        feed.send(Topic::Payload, &made.payload);
+        feed.send_columns(&made);
+        assert!(
+            feed.wait_for("execution_payload_available", &made.root, 2000)
+                .is_some()
+        );
+        feed.copy_data(&after_payload);
+        assert!(feed.handed().is_empty());
+        assert!(feed.when("execution_payload", &made.root).is_none());
+        assert!(
+            feed.wait_for("execution_payload", &made.root, 3000)
+                .is_some()
+        );
+        root = Some(made.root);
+    });
+    let root = root.unwrap();
+    reopen(&after_block, times, |node| {
+        assert!(node.database.block(&root).unwrap().is_some());
+        assert!(node.store.find(&root).is_some());
+    });
+    reopen(&after_payload, times, |node| {
+        assert!(node.database.envelope(&root).unwrap().is_some());
+        for column in KEPT {
+            assert!(node.database.column(&root, column).unwrap().is_some());
+        }
+        let place = node.store.find(&root).unwrap();
+        assert!(node.store.has_payload(place));
+    });
+    for folder in [folder, after_block, after_payload] {
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}
+
+/// A payload that the execution client finds invalid before its columns are here is never
+/// said to be there.
+#[test]
+fn an_invalid_payload_before_its_columns() {
+    let (folder, _) = run("refused", Mood::Refusing(0), |feed| {
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        feed.send(Topic::Block, &made.block);
+        feed.send(Topic::Payload, &made.payload);
+        pause(300);
+        assert_eq!(feed.handed().len(), 1);
+        feed.send_columns(&made);
+        pause(500);
+        assert!(
+            feed.when("execution_payload_available", &made.root)
+                .is_none()
+        );
+        assert!(feed.when("execution_payload", &made.root).is_none());
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }

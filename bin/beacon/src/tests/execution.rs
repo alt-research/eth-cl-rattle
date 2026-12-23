@@ -20,8 +20,8 @@ pub(super) enum Mood {
     Silent,
     /// It closes each connection.
     Gone,
-    /// It says that each payload is invalid.
-    Refusing,
+    /// It says that each payload is invalid, after so many milliseconds.
+    Refusing(u64),
     /// It takes so many milliseconds for each payload.
     Slow(u64),
 }
@@ -93,12 +93,12 @@ impl Client {
                             format!("\"result\":{{\"payloadStatus\":{status},\"payloadId\":null}}")
                         } else if asked.contains("newPayload") {
                             let start = crate::clock::milliseconds();
-                            if let Mood::Slow(wait) = now {
+                            if let Mood::Slow(wait) | Mood::Refusing(wait) = now {
                                 std::thread::sleep(Duration::from_millis(wait));
                             }
                             let end = crate::clock::milliseconds();
                             handed.lock().unwrap().push((start, end));
-                            if now == Mood::Refusing {
+                            if let Mood::Refusing(_) = now {
                                 format!("\"result\":{}", status.replace("VALID", "INVALID"))
                             } else {
                                 format!("\"result\":{status}")

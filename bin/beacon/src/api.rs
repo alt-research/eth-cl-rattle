@@ -519,7 +519,10 @@ impl Told {
         };
         let is_optimistic = store.is_optimistic(place);
         let state = node.state_root_of(&entry.root).unwrap_or(NO_ROOT);
-        if entry.root != self.head {
+        // A head that another thread is still saving is told of once it is saved.
+        let is_saved =
+            entry.root == node.anchor.root || node.database.index().block(&entry.root).is_some();
+        if entry.root != self.head && is_saved {
             let per_epoch = node.settings.spec.slots_per_epoch;
             let epoch = entry.slot.checked_div(per_epoch).unwrap_or(0);
             let old_epoch = self.slot.checked_div(per_epoch).unwrap_or(0);

@@ -17,6 +17,7 @@ use crate::network::{
 };
 use crate::node::{Origin, Settings, insist, log, open_with};
 use crate::queue::Queue;
+use crate::saver::Saver;
 use crate::secure::server_config;
 use crate::server::Server;
 use crate::source::Source;
@@ -444,6 +445,7 @@ fn join_with(
         Some((executor, executing)) => (Some(executor), Some(executing)),
         None => (None, None),
     };
+    let (saver, saving) = Saver::new(node.database.files());
     let (archive, worker) = match place.archive {
         Some(layers) => {
             let (archive, worker) = Archive::new(&mut node, layers);
@@ -469,6 +471,7 @@ fn join_with(
     chain.set_builders(builders, Some(direct));
     chain.set_fetching(fetching);
     chain.set_executing(executing);
+    chain.set_saving(Some(saving));
     chain.set_archive(archive);
     let writer = chain.take_backfill_writer();
     chain.set_slashing(slashing);
@@ -500,9 +503,14 @@ fn join_with(
                                                     }
                                                 },
                                                 move || {
-                                                    if let Some(slasher) = slasher {
-                                                        slasher.run();
-                                                    }
+                                                    both(
+                                                        move || saver.run(),
+                                                        move || {
+                                                            if let Some(slasher) = slasher {
+                                                                slasher.run();
+                                                            }
+                                                        },
+                                                    )
                                                 },
                                             )
                                         },

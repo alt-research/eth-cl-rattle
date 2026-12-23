@@ -25,6 +25,7 @@ mod older;
 mod proving;
 mod queue;
 mod rewards;
+mod saver;
 mod secure;
 mod serve;
 mod server;

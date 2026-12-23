@@ -9,7 +9,7 @@
 // after that is asked for by its root, so whoever leaves blocks out, or is on another
 // fork, only makes more requests necessary.
 
-use crate::shelf::{ReadyPayload, Shelf};
+use crate::shelf::{ReadyPayload, Shelf, WholePayload};
 use follow::Block;
 use reqresp::{BlocksByRange, ColumnIds, Request, StatusV2};
 use types::network::{BlobIdentifier, DataColumnsByRootIdentifier};
@@ -560,8 +560,14 @@ impl Pool {
         }
     }
 
-    /// Whether a payload that passed its checks now has all of its columns, and can be
-    /// announced. That is only said once. Gives its slot.
+    /// A payload that passed its checks and now has all of its columns, to be saved. It is
+    /// only given once.
+    pub fn save_payload(&mut self, root: &Root) -> Option<WholePayload> {
+        self.shelf.save(root)
+    }
+
+    /// A payload was saved, and can be announced if it wasn't. That is only said once. Gives
+    /// its slot.
     pub fn announce_payload(&mut self, root: &Root) -> Option<u64> {
         self.shelf.announce(root)
     }

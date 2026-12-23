@@ -1,7 +1,8 @@
 // The payloads that wait for something. From Gloas on, a payload comes in an envelope of its
 // own, after its block, and its columns are looked for with it. Once it has passed its checks
-// and its block is in the chain, the execution client can look at it. It is ready once that
-// has answered and all its columns are here. A builder can also keep a payload back, so other
+// and its block is in the chain, the execution client can look at it. Once it has passed its
+// checks and all its columns are here, it is saved, and then announced. It is ready once it
+// is announced and the execution client has answered. A builder can also keep a payload back, so other
 // nodes are only asked for one that a block builds on, or that is late.
 
 use types::Root;
@@ -30,8 +31,14 @@ pub struct ReadyPayload {
     pub ssz: Vec<u8>,
     /// The numbers of its columns, and their SSZ.
     pub columns: Vec<(u64, Vec<u8>)>,
-    /// Whether the node has said that it is here.
-    pub is_announced: bool,
+}
+
+/// A payload with all its columns, to be saved.
+pub struct WholePayload {
+    pub slot: u64,
+    /// The signed envelope.
+    pub ssz: Vec<u8>,
+    pub columns: Vec<(u64, Vec<u8>)>,
 }
 
 /// Who was asked for something, and when to ask again.
@@ -85,7 +92,9 @@ struct Parcel {
     payload: Option<(u64, Vec<u8>)>,
     /// Whether the payload passed the checks of the gossip, or as many when it came by request.
     is_checked: bool,
-    /// Whether the node has said that the payload and its columns are here.
+    /// Whether the payload and its columns are being saved, and whether the node has said
+    /// that they are here, which it does once they are saved.
+    is_saving: bool,
     is_announced: bool,
     /// Whether the execution client looks at the payload, and whether it has answered.
     is_running: bool,
@@ -107,6 +116,7 @@ impl Parcel {
             is_expected: false,
             payload: None,
             is_checked: false,
+            is_saving: false,
             is_announced: false,
             is_running: false,
             is_executed: false,
@@ -316,15 +326,31 @@ impl Shelf {
         Some(from)
     }
 
-    /// Whether a payload that passed its checks has all its columns, and wasn't announced
-    /// yet. Then it counts as announced from now on, and this gives its slot.
-    pub fn announce(&mut self, root: &Root) -> Option<u64> {
+    /// A payload that passed its checks and has all its columns, if it isn't saved yet. From
+    /// now on it counts as being saved.
+    pub fn save(&mut self, root: &Root) -> Option<WholePayload> {
         let parcel = self.find(root)?;
         let is_whole = parcel.is_expected
             && parcel.payload.is_some()
             && parcel.is_checked
             && parcel.missing.is_empty();
-        if !is_whole || parcel.is_announced {
+        if !is_whole || parcel.is_saving {
+            return None;
+        }
+        let (_, ssz) = parcel.payload.as_ref()?;
+        parcel.is_saving = true;
+        Some(WholePayload {
+            slot: parcel.slot,
+            ssz: ssz.clone(),
+            columns: parcel.columns.clone(),
+        })
+    }
+
+    /// A payload that is being saved is saved now. Gives its slot, for the node to say that
+    /// it is here, unless it was said before or the payload is gone.
+    pub fn announce(&mut self, root: &Root) -> Option<u64> {
+        let parcel = self.find(root)?;
+        if !parcel.is_saving || parcel.is_announced {
             return None;
         }
         parcel.is_announced = true;
@@ -403,6 +429,7 @@ impl Shelf {
                 && parcel.payload.is_some()
                 && parcel.is_checked
                 && parcel.is_executed
+                && parcel.is_announced
                 && parcel.missing.is_empty()
                 && parcel.ready_at <= now
                 && is_known(&parcel.root)
@@ -420,7 +447,6 @@ impl Shelf {
             from,
             ssz,
             columns,
-            is_announced: parcel.is_announced,
         })
     }
 
@@ -439,6 +465,8 @@ impl Shelf {
             parcel.columns = ready.columns;
             parcel.is_checked = false;
             parcel.is_executed = false;
+            parcel.is_saving = false;
+            parcel.is_announced = false;
             let search = &mut parcel.for_payload;
             search.tried.push(ready.from);
             search.due = search.due.min(now);

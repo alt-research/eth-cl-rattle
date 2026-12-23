@@ -315,6 +315,10 @@ pub struct Node<'a> {
     trusted: Option<Checkpoint>,
     /// The headers and votes of added blocks, for a slasher, if one runs.
     pub for_slasher: Option<Vec<gossip::Signed>>,
+    /// Whether another thread writes the pointers to the head. Then they wait here, until the
+    /// database knows all that they name.
+    pub points_later: bool,
+    pub pointers: Option<Pointers>,
 }
 
 /// Opens the folder, and goes on from what is in it. If that is nothing, the first state
@@ -434,6 +438,8 @@ pub fn open_with<'a>(
         light,
         trusted: settings.trusted,
         for_slasher: None,
+        points_later: false,
+        pointers: None,
     };
     if let Some(entry) = node.store.entries.first() {
         let state = entry.state();
@@ -476,6 +482,18 @@ pub fn add_data(
         records.push(record);
     }
     Ok(())
+}
+
+/// The records of a payload, from Gloas on: its columns, and then its envelope.
+pub fn payload_records(
+    block: &follow::Place,
+    ssz: Vec<u8>,
+    columns: Vec<(u64, Vec<u8>)>,
+) -> Result<Vec<Record>, String> {
+    let mut records = Vec::new();
+    add_data(&mut records, true, block, columns)?;
+    records.push(Record::envelope(block.slot, block.root, ssz));
+    Ok(records)
 }
 
 /// A final state as the fork choice starts from it: at the first slot of an epoch. If that was
@@ -760,15 +778,11 @@ impl Node<'_> {
         let Some(entry) = entry.and_then(|place| self.store.entries.get(place)) else {
             return Ok(());
         };
-        let slot = entry.slot;
-        let mut records = Vec::new();
-        add_data(
-            &mut records,
-            true,
-            &follow::Place { slot, root: *block },
-            columns,
-        )?;
-        records.push(Record::envelope(slot, *block, ssz));
+        let place = follow::Place {
+            slot: entry.slot,
+            root: *block,
+        };
+        let records = payload_records(&place, ssz, columns)?;
         self.database.save(&records)
     }
 
@@ -911,6 +925,17 @@ impl Node<'_> {
 
     /// Saves a block that was added, with its columns, or before Fulu its blobs.
     pub fn save(&mut self, block: Block, columns: Vec<(u64, Vec<u8>)>) -> Result<(), String> {
+        let records = self.block_records(block, columns)?;
+        self.database.save(&records)
+    }
+
+    /// The records of a block, with its columns, or before Fulu its blobs. The block goes
+    /// last, so that once it is there, they are, too.
+    pub fn block_records(
+        &self,
+        block: Block,
+        columns: Vec<(u64, Vec<u8>)>,
+    ) -> Result<Vec<Record>, String> {
         let follow::Place { slot, root } = block.place;
         let Some(record) = Record::block(root, block.ssz) else {
             return Err("a block is too short".to_string());
@@ -919,7 +944,7 @@ impl Node<'_> {
         let mut records = Vec::new();
         add_data(&mut records, has_columns, &block.place, columns)?;
         records.push(record);
-        self.database.save(&records)
+        Ok(records)
     }
 
     /// Tells the execution client from now on which columns this node keeps.
@@ -1129,7 +1154,7 @@ impl Node<'_> {
             self.move_anchor()?;
         }
         let (justified, finalized) = (self.store.justified, self.store.finalized);
-        self.database.point(Pointers {
+        let pointers = Pointers {
             network: self.genesis.validators_root,
             anchor: self.anchor,
             head,
@@ -1141,7 +1166,13 @@ impl Node<'_> {
                 epoch: finalized.epoch,
                 root: finalized.root,
             },
-        })?;
+        };
+        if self.points_later {
+            // Pruning below goes by the pointers on the disk, so it keeps what these need.
+            self.pointers = Some(pointers);
+        } else {
+            self.database.point(pointers)?;
+        }
         let payload = match self.payloads.engine {
             _ if !is_full && self.store.has_payload(place) => "payload left out",
             _ if !is_full => "payload not here",
