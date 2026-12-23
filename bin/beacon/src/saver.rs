@@ -5,14 +5,12 @@
 // The jobs are written in the order in which they are handed over. Only once a job is done does
 // the chain's thread tell the database of its records, and say that a block or a payload is
 // here. So what was announced outlasts a crash. Pointers are only written once the database
-// knows all that they name, and one at a time, since each takes the next number. A payload's
-// columns are written once all are here, which is often before the payload is, so that then
-// only its envelope is left to write.
+// knows all that they name, and one at a time, since each takes the next number.
 //
 // This learns from Prysm, which writes a payload's envelope before it says that the payload is
 // there, and removes it if the execution client finds it invalid; from Lighthouse, which writes
-// a block with its columns before it announces them; from Teku, whose storage has a thread of
-// its own; and from Prysm and Teku, which write each column once it passed its checks.
+// a block with its columns before it announces them; and from Teku, whose storage has a thread
+// of its own.
 
 use crate::clock::pause;
 use crate::queue::Queue;
@@ -30,8 +28,6 @@ pub enum After {
     /// Says that a payload and its columns are here.
     Payload(Place),
     Pointers,
-    /// Nothing: the job wrote the columns of a payload, before the payload.
-    Columns,
     /// Nothing: the job removed a payload that is invalid.
     Removal,
 }

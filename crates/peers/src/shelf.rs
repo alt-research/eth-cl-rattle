@@ -1,8 +1,7 @@
 // The payloads that wait for something. From Gloas on, a payload comes in an envelope of its
 // own, after its block, and its columns are looked for with it. Once it has passed its checks
-// and its block is in the chain, the execution client can look at it. Its columns are saved
-// once all are here, and the payload once it has passed its checks, too; it is announced once
-// both are saved. It is ready once it
+// and its block is in the chain, the execution client can look at it. Once it has passed its
+// checks and all its columns are here, it is saved, and then announced. It is ready once it
 // is announced and the execution client has answered. A builder can also keep a payload back, so other
 // nodes are only asked for one that a block builds on, or that is late.
 
@@ -34,13 +33,7 @@ pub struct ReadyPayload {
     pub columns: Vec<(u64, Vec<u8>)>,
 }
 
-/// The columns of a payload, to be saved before it.
-pub struct PayloadColumns {
-    pub slot: u64,
-    pub columns: Vec<(u64, Vec<u8>)>,
-}
-
-/// A payload to be saved, with its columns unless they were saved before.
+/// A payload with all its columns, to be saved.
 pub struct WholePayload {
     pub slot: u64,
     /// The signed envelope.
@@ -99,11 +92,8 @@ struct Parcel {
     payload: Option<(u64, Vec<u8>)>,
     /// Whether the payload passed the checks of the gossip, or as many when it came by request.
     is_checked: bool,
-    /// Whether the columns are being saved, as they are once all are here, even before the
-    /// payload. They stay those of the block if the payload is refused.
-    is_saving_columns: bool,
-    /// Whether the payload is being saved, and whether the node has said that it and its
-    /// columns are here, which it does once they are saved.
+    /// Whether the payload and its columns are being saved, and whether the node has said
+    /// that they are here, which it does once they are saved.
     is_saving: bool,
     is_announced: bool,
     /// Whether the execution client looks at the payload, and whether it has answered.
@@ -126,7 +116,6 @@ impl Parcel {
             is_expected: false,
             payload: None,
             is_checked: false,
-            is_saving_columns: false,
             is_saving: false,
             is_announced: false,
             is_running: false,
@@ -337,22 +326,8 @@ impl Shelf {
         Some(from)
     }
 
-    /// The columns of a payload whose block was seen, once all are here, if they aren't saved
-    /// yet. There may be none. From now on they count as being saved.
-    pub fn save_columns(&mut self, root: &Root) -> Option<PayloadColumns> {
-        let parcel = self.find(root)?;
-        if !parcel.is_expected || !parcel.missing.is_empty() || parcel.is_saving_columns {
-            return None;
-        }
-        parcel.is_saving_columns = true;
-        Some(PayloadColumns {
-            slot: parcel.slot,
-            columns: parcel.columns.clone(),
-        })
-    }
-
-    /// A payload that passed its checks and has all its columns, if it isn't saved yet, with
-    /// its columns unless they are saved already. From now on it counts as being saved.
+    /// A payload that passed its checks and has all its columns, if it isn't saved yet. From
+    /// now on it counts as being saved.
     pub fn save(&mut self, root: &Root) -> Option<WholePayload> {
         let parcel = self.find(root)?;
         let is_whole = parcel.is_expected
@@ -363,17 +338,11 @@ impl Shelf {
             return None;
         }
         let (_, ssz) = parcel.payload.as_ref()?;
-        let columns = if parcel.is_saving_columns {
-            Vec::new()
-        } else {
-            parcel.columns.clone()
-        };
-        parcel.is_saving_columns = true;
         parcel.is_saving = true;
         Some(WholePayload {
             slot: parcel.slot,
             ssz: ssz.clone(),
-            columns,
+            columns: parcel.columns.clone(),
         })
     }
 
