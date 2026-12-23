@@ -1618,6 +1618,11 @@ and five builders to ask, and our second none of that. The fifth node's validato
 - **The slasher** found all eight, and nothing else. All five nodes, two of Lighthouse, one of Teku and
   two of ours, had the eight validators slashed. That was before v1.7.1 of the specs, with
   [EIP-8560](https://eips.ethereum.org/EIPS/eip-8560): votes can't lead to slashings in Gloas any more.
+- **With that rule,** later the same day and with a Cargo build of 57fba06: validators 160, 161 and 162
+  signed such votes in Gloas and again in Heze, and 178 and 163 made two blocks for one slot. The two
+  proposers were slashed in the blocks of slots 49 and 110. The slasher only logged the votes, and those
+  of Heze not even that, since it names each validator once while it runs. At slot 142, all five nodes
+  had slashed the two proposers and nobody else.
 - **Missing blocks:** 22 of slots 1 to 123, all of the validators whose client was stopped.
 - **The made-up builders:** the node refused each bid with the wrong randomness, each that came too
   late or never, and the name that no machine has, in Gloas and in Heze. Up to slot 122, that node's

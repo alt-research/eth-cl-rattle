@@ -40,7 +40,8 @@ The slasher found two blocks of proposer 9 for slot 26001
 ```
 
 From Gloas on, attesters can't be slashed until Izar, the fork after Heze
-([EIP-8560](https://eips.ethereum.org/EIPS/eip-8560)). What it finds in votes is then only logged.
+([EIP-8560](https://eips.ethereum.org/EIPS/eip-8560)). What it finds in votes is then only logged,
+once for each validator while it runs.
 
 The options have Lighthouse's names: `--slasher`, `--slasher-dir` (else `slasher` in the
 data folder), `--slasher-history-length` (4096 epochs), `--slasher-chunk-size` (16 epochs),
