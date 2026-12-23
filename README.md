@@ -207,7 +207,8 @@ before:
 - [ ] **Beacon API.** Left to do: `builder_preferences`, and serving the API from
   `beacon follow`.
 - [ ] **Database.** Left to do: old states from before the first state, which take the
-  genesis and all blocks since, as Lighthouse makes them with `--reconstruct-historic-states`.
+  genesis and all blocks since, as Lighthouse makes them with `--reconstruct-historic-states`,
+  and making several old states at once, which Teku and Prysm do about ten times as fast.
 - [ ] **Sync.** Left to do: blobs by gossip.
   A node that keeps all 128 groups added about three blocks a second before its columns were
   proved on several threads. That hasn't been measured again.
@@ -242,7 +243,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 268 faults were put into the code, one at a time, and
+control, 269 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.

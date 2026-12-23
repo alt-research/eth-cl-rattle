@@ -1,0 +1,39 @@
+# A private network for old states under load. A node of ours with --archive follows it
+# from the genesis and is asked for many old states, while it has to keep up with the head.
+# The mainnet preset, so that a state has megabytes, as on public networks, with slots of 6
+# seconds, which Nimbus doesn't take with that preset. See docs/TESTS.md, "Old states".
+
+participants:
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lighthouse
+    cl_image: sigp/lighthouse:v8.4.0-rc.2
+    vc_image: sigp/lighthouse:v8.4.0-rc.2
+    supernode: true
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: teku
+    cl_image: consensys/teku:26.12.0
+    vc_image: consensys/teku:26.12.0
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: prysm
+    cl_image: offchainlabs/prysm-beacon-chain:v7.4.0
+    vc_image: offchainlabs/prysm-validator:v7.4.0
+
+network_params:
+  preset: mainnet
+  seconds_per_slot: 6
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 0
+  gloas_fork_epoch: 1
+  genesis_delay: 60
+
+additional_services:
+  - spamoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 20

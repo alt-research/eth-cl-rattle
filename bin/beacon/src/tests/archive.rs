@@ -7,8 +7,12 @@ use super::light::with_real_keys;
 use crate::archive::{Archive, Layers, Worker};
 use crate::files::parse_block;
 use crate::node::{Node, Origin, Settings, open, open_with};
+use crate::server::Server;
 use beacon_api::Connection;
 use follow::Genesis;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::Duration;
 use store::{Kind, Name, Record};
 use transition::{Shared, Step};
 use types::{BeaconState, FAR_FUTURE, Fork, Ssz, encode};
@@ -379,6 +383,73 @@ fn ask(node: &mut Node, archive: &mut Archive, path: &str, accept: &str) -> (u16
         connection.sent(bytes.len());
     }
     (response.status, response.body, rounds)
+}
+
+/// What a client heard on a connection within a second: the status, or none if it still waits.
+fn status_within_a_second(stream: &mut TcpStream) -> Option<u16> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let mut heard = Vec::new();
+    let mut buffer = [0; 4096];
+    while !heard.windows(4).any(|end| end == b"\r\n\r\n") {
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => heard.extend_from_slice(&buffer[..count]),
+        }
+    }
+    let line = String::from_utf8_lossy(&heard);
+    line.split(' ')
+        .nth(1)
+        .and_then(|status| status.parse().ok())
+}
+
+/// Clients that wait for old states don't keep others out. A request for little still comes in
+/// while they wait, and a client past those that may wait is told at once to ask again later.
+#[test]
+fn waiting_clients_leave_room_for_others() {
+    let spec = spec(Fork::Altair);
+    with_genesis("waiting", &spec, &genesis(&spec, LAST + 2), |node| {
+        // Its worker doesn't run, so that each old state waits.
+        let (mut archive, _worker) = Archive::new(node, LAYERS);
+        chain(node, &mut archive);
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut server = Server::new("127.0.0.1", Some(port), None, None).unwrap();
+        server.most_clients = 2;
+        server.most_waiting = 3;
+        let client = std::thread::spawn(move || {
+            let ask = |path: &str, accept: &str| {
+                let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                let request =
+                    format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept: {accept}\r\n\r\n");
+                stream.write_all(request.as_bytes()).unwrap();
+                stream
+            };
+            let mut old: Vec<TcpStream> = [3, 9, 12, 20]
+                .iter()
+                .map(|slot| ask(&format!("/eth/v2/debug/beacon/states/{slot}"), SSZ))
+                .collect();
+            let heard: Vec<Option<u16>> = old.iter_mut().map(status_within_a_second).collect();
+            let mut small = ask("/eth/v1/node/version", JSON);
+            (heard, status_within_a_second(&mut small))
+        });
+        let mut rest = Rest::new();
+        while !client.is_finished() {
+            archive.run(node);
+            let mut api = rest.api(node);
+            api.archive = Some(&archive);
+            server.round(&mut api, &|_| String::new(), 0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (mut heard, small) = client.join().unwrap();
+        heard.sort();
+        assert_eq!(heard, vec![None, None, None, Some(503)]);
+        assert_eq!(small, Some(200));
+    });
 }
 
 const SSZ: &str = "application/octet-stream";

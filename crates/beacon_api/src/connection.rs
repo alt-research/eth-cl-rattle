@@ -163,6 +163,19 @@ impl Connection {
         Some(request)
     }
 
+    /// Tells the client whose request waits that the node is too busy for it now, so that it
+    /// asks again later.
+    pub fn refuse_waiting(&mut self, reason: &str) {
+        if let Some(request) = self.waiting.take() {
+            let is_only_head = request.method == "HEAD";
+            self.reply(
+                Response::error(503, reason),
+                request.keeps_alive,
+                is_only_head,
+            );
+        }
+    }
+
     fn refuse(&mut self, status: u16, reason: &str) {
         self.input = Vec::new();
         self.reply(Response::error(status, reason), false, false);

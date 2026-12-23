@@ -337,6 +337,9 @@ FAULTS = [
         ("self.rest_until = now.saturating_add(REST_MS);", "self.rest_until = now + REST_MS;")]),
     ("beacon", "older.rs", "an overflow", [
         ("count = count.saturating_add(1);", "count += 1;")]),
+    ("beacon", "server.rs", "an overflow", [
+        ("            if client.talk.is_waiting() {\n                waiting = waiting.saturating_add(1);\n",
+         "            if client.talk.is_waiting() {\n                waiting += 1;\n")]),
     ("peers", "search.rs", "an overflow", [("self.pause.saturating_mul(2)", "(self.pause * 2)")]),
     ("peers", "book.rs", "an overflow", [
         ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),
@@ -554,6 +557,9 @@ FAULTS = [
 ]
 
 HARMLESS = [
+    ("beacon", "server.rs", "it was checked to be below the limit", [
+        ("                } else {\n                    waiting = waiting.saturating_add(1);\n",
+         "                } else {\n                    waiting += 1;\n")]),
     ("beacon", "chain.rs", "a place that was found is inside the list", [
         ("Some(place) if place < self.made.len() => {", "Some(place) => {")]),
     ("beacon_api", "light.rs", "a length is far below 2^64, so adding 4 can't overflow", [

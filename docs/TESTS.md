@@ -145,31 +145,32 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 268 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 269 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
-each, and to name the place. Twelve more changes look alike but do no harm, since another check
+each, and to name the place. Thirteen more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 268 | 268 | 0 |
-| Harmless | 12 | 0 | 12 |
+| Faults | 269 | 269 | 0 |
+| Harmless | 13 | 0 | 13 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 280 changes: 268 refused, 12 accepted, 0 not as expected
+# 282 changes: 269 refused, 13 accepted, 0 not as expected
 ```
 
 The complete list, which had 254 changes then, was run on December 22, 2026 (UTC), on the sources of
 commit 542b1b8. After that, the changes to each crate were run again when its code had changed:
 `gossip`, `transition`, `produce` and `beacon_api` on 1003553, `engine`, `sidecars` and `beacon` on
 17eb9fa, and `store` on the sources named above, with those to the two files of `beacon` that had
-changed since. The thirteen for the saved keys, for the columns of older blocks, for the archive of
-old states and for the older blocks of `beacon follow` were run on the sources of their commits, and
-all were refused.
+changed since. The fourteen for the saved keys, for the columns of older blocks, for the archive of
+old states, for the older blocks of `beacon follow` and for the clients that wait for old states
+were run on the sources of their commits, and all were refused. The harmless one for those clients
+was accepted.
 
-Four of the harmless ones were on the list of faults at first, until the proofs accepted them.
+Five of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
 ## Fuzzing
 
@@ -819,7 +820,65 @@ changes of every kind, also in both directions and for no change. Each of its bi
 no state, the same one, or one with another root: 2,243, 130 and 1,283 of 3,656. In `store`, a
 crash at each step of writing diffs leaves each one whole or not there, every flipped bit of one
 is noticed, an archive keeps the oldest state of each window, all blocks and its diffs, and a
-start without `--archive` removes the diffs.
+start without `--archive` removes the diffs. A node that starts again after an epoch whose first
+slot was empty, so that its saved state is of the block before, keeps its archive, also where
+Bellatrix began with that slot. It has the rules of a `config.yaml`, which begin with those of
+Phase 0, and every final state comes back, from before the start and after it.
+
+### Under load
+
+An old state can mean applying a few hundred blocks, so the archive makes one at a time, on its
+own thread, and keeps the last one that it made, which Lighthouse does too. Requests for others
+wait meanwhile. At first, a waiting request kept one of the 64 places for clients, so that
+enough of them kept all others out, a validator client among them. Now they don't count among
+those 64, as long as no more than 256 wait, as many as Lodestar's queue for making states holds.
+Past that, a request is told at once to ask again later, with status 503.
+
+On December 22 and 23, 2026 (UTC), [`devnet/archive.yaml`](../devnet/archive.yaml) had
+Lighthouse, Teku and Prysm with the mainnet preset, 192 validators and slots of 6 seconds, at
+Gloas from epoch 1 on, and a node of ours with `--archive` and its default layers, which followed
+it from the genesis. Its states had 2.8 to 3.2 MB as SSZ. On the same machine,
+[`tools/states_load.py`](../tools/states_load.py) asked each node for small things, its sync
+status and the head's header, one after the other on new connections, while threads asked for
+whole states. How far into its slot a block became the head is as the node's API told it, so
+it includes the time of the request. For ours, with 30 or 60 seconds of each:
+
+| Threads ask for | Small requests, median (99 %) | Head seen in its slot, median (latest) | States |
+|---|---|---|---|
+| Nothing | 10 ms (22 to 30 ms) | 138 to 305 ms (158 to 967 ms) | |
+| 8, states of the last 64 slots, SSZ | 72 ms (142 ms) | 349 ms (604 ms) | 3,046 in 30 s, 77 ms each at the median |
+| 8, the same as JSON | 125 ms (267 ms) | 503 ms (573 ms) | 1,581 of 6.2 MB, 143 ms |
+| 8, one final state, again and again | 72 ms (164 ms) | 374 ms (427 ms) | 3,029, 77 ms |
+| 8, final states at random, of slots 0 to 95 | 11 ms (33 ms) | 149 ms (491 ms) | 113, 2.3 s |
+| 100, the same, of slots 0 to 127, before the change | 9,106 ms (10,669 ms), 8 in 60 s | 4,278 ms (5,966 ms) | 351, 24 s |
+| 100, of slots 0 to 255, after it | 11 ms (33 ms) | 178 ms (416 ms) | 230, 45 s |
+| 250, of slots 0 to 319 | 13 ms (26 ms) | 678 ms (837 ms) | 371, 55 s |
+| 300, of slots 0 to 255 | 98 ms (269 ms) | 414 ms (679 ms) | 462, 61 s; 7,994 times told to ask again |
+
+So different old states come about four a second, each made from the genesis, or from the diff of
+slot 256, and up to 255 blocks, in about 0.27 s, and the others wait in line. The same final
+state again comes from what the archive keeps, as fast as a recent one. Each answer is still
+encoded on the chain's thread, as for recent states, which slows small requests to 72 ms at 100
+states a second. With 250 waiting, the head came later. Each round of the chain's thread asks
+again for all that wait, which may be the cost, but that wasn't measured apart. With 300, the
+44 or so that were told to ask again came back five times a second each.
+
+The same tool against the other nodes of that network, for final states at random:
+
+| | Threads | Small requests, median (99 %) | Head seen in its slot, median | Old states, each at the median |
+|---|---|---|---|---|
+| Lighthouse | 8 | 2 ms (18 ms) | 162 ms | 2; 1,175 times 404, since it keeps no old states without `--reconstruct-historic-states` |
+| Teku | 8 | 3 ms (18 ms) | 266 ms | 1,304, 97 ms |
+| Prysm | 8 | 2 ms (6 ms) | 364 ms | 1,143, 211 ms |
+| Teku | 100 | 28 ms (84 ms) | 1,020 ms | 1,519, 1,994 ms |
+| Prysm | 100 | 7 ms (49 ms) | 3,613 ms, once in 30 s | 2,043, 848 ms |
+
+Teku and Prysm make different old states about ten times as fast, several at once. Under 100
+threads, their heads came later than ours, and Prysm's was 6 slots behind the others afterwards.
+In [`archive.rs`](../bin/beacon/src/tests/archive.rs), four clients ask a server that takes two
+others, and lets three wait, for old states that never come. Three wait, the fourth is told to
+ask again, and a fifth, which asks for the version, gets its answer. Before the change, all four
+wait, and the fifth gets no place.
 
 ## Light clients
 
