@@ -1823,22 +1823,38 @@ one that wasn't counted:
 An older version of this node, 7a4982d, took 17.8, 18.7 and 13.8 seconds in three rounds of two hours
 before.
 
-**An hour at the head**, all six at the same time, over 288 blocks. All had the same blocks. This was
-only measured with the older version, and it was the slowest of the six. In seconds after the start of the slot, as the median and as
-the time that nine of ten had:
+**Two hours at the head**, all six at the same time, over 273 and 288 blocks. All had the same blocks.
+In seconds after the start of the slot, as the median and as the time that nine of ten had:
 
-| Node | Block | Payload | CPU, % of a core | Memory, MB |
+| Node | Block, first hour | Second hour | Payload, first hour | Second hour |
 |---|---|---|---|---|
-| This node, 7a4982d | 0.26 / 0.80 | 0.69 / 1.93 | 53 | 181 |
-| Lighthouse | 0.18 / 0.65 | 0.52 / 0.97 | 13 | 542 |
-| ethlambda | 0.17 / 0.65 | 0.54 / 0.87 | 49 | 371 |
-| Teku | 0.19 / 0.67 | 0.55 / 0.89 | 20 | 1,723 |
-| Lodestar | 0.18 / 0.68 | 0.58 / 0.92 | 21 | 1,643 |
-| Nimbus | 0.18 / 0.66 | 0.67 / 1.09 | 5 | 285 |
+| This node | 0.22 / 0.71 | 0.25 / 0.70 | 0.71 / 1.16 | 0.74 / 1.15 |
+| Lighthouse | 0.18 / 0.66 | 0.18 / 0.65 | 0.52 / 0.93 | 0.54 / 0.88 |
+| ethlambda | 0.17 / 0.64 | 0.18 / 0.65 | 0.53 / 0.90 | 0.54 / 0.83 |
+| Teku | 0.19 / 0.66 | 0.19 / 0.67 | 0.58 / 0.98 | 0.57 / 0.98 |
+| Lodestar | 0.18 / 0.66 | 0.18 / 0.67 | 0.53 / 0.89 | 0.57 / 0.92 |
+| Nimbus | 0.18 / 0.66 | 0.18 / 0.68 | 0.67 / 1.07 | 0.69 / 1.04 |
 
-- **Why it was slow:** for much of the hour it had only 7 or 8 peers, because it had sent others away for
-  answers that never came. [That was its own fault](#answers-without-end), which is fixed since. It also
-  fetched older blocks for nearly the whole hour, and most of the others didn't.
+| Node | CPU, % of a core, first and second hour | Memory, MB |
+|---|---|---|
+| This node | 51, 29 | 144, 129 |
+| Nimbus | 5, 5 | 257, 304 |
+| ethlambda | 46, 41 | 376, 368 |
+| Lighthouse | 14, 13 | 520, 631 |
+| Teku | 19, 19 | 1,348, 1,420 |
+| Lodestar | 20, 21 | 1,626, 1,649 |
+
+- **It is still the last of the six:** by the medians, it has a block 35 to 70 ms after the others, and
+  a payload 50 to 210 ms after. It takes the least memory. It took the most CPU in the first hour, and
+  the most after ethlambda in the second.
+- **Older blocks:** it still fetched them in the first hour, but not in the second. That took CPU, but
+  without it blocks came no sooner.
+- **An older version**, 7a4982d, had an hour of its own before, over 288 blocks: 0.26 / 0.80 for blocks,
+  0.69 / 1.93 for payloads, 53 % of a core and 181 MB. For much of it, that version had only 7 or 8 peers,
+  because it had sent others away for answers that never came.
+  [That was its own fault](#answers-without-end), which is fixed since.
+- **Version:** this node was 6a98b01. v0.1.0 differs from it only in the option `--version` and in the
+  version that it names.
 - **Builds:** ours were built by Cargo with both patches for this devnet's
   [older rules](NETWORKS.md#public-networks), so they have no proofs.
 
