@@ -93,8 +93,9 @@ good ones for another message.
 
 ## What is proved
 
-Nothing yet. The loops of `keys` and `sign` have no invariants, and the build with proofs
-hasn't been run on them.
+That no function has undefined behavior or panics, and that each one ends, whatever its input
+([SOUNDNESS.md](../../SOUNDNESS.md)). That the results are right, and that a leaf signs only once,
+is tested and not proved.
 
 ## What was learned from whom
 

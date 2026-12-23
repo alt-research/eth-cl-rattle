@@ -37,8 +37,8 @@
 eth-cl-rattle has the rules of Ethereum's consensus layer: what a block does to the beacon
 chain's state, which block is the head, what light clients can trust, and which messages a
 node passes on. It covers every fork from Phase 0 to Fulu, which mainnet runs today, and
-the next two: Gloas, which the specs plan for January 26, 2027, and Heze. The rules of Izar,
-the draft of a fork with signatures for after quantum computers, are [there too](#izar). It is written in
+the next two: Gloas, which the specs plan for January 26, 2027, and Heze. Izar, the draft of a
+fork with signatures for after quantum computers, is [there too](#izar). It is written in
 the Rust dialect of [Rattle][Rattle], a language whose compiler can prove the programs that
 it builds.
 
@@ -50,8 +50,8 @@ it builds.
 | Claim | Basis |
 |---|---|
 | No run has undefined behavior, whatever its input | **Proved** by Rattle, for whole programs |
-| No message, block or file makes it panic or run forever | **Proved**, for [all 35 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
-| It follows Ethereum's rules | **Tested** with all 88,582 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
+| No message, block or file makes it panic or run forever | **Proved**, for [all 36 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
+| It follows Ethereum's rules | **Tested** with all 98,184 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
 
 ## Features
 
@@ -208,10 +208,10 @@ of it is here:
 
 | | Part | State |
 |---|---|---|
-| ✅ | State transition and fork choice | The rules of the specs at [`4ea152e`](https://github.com/ethereum/consensus-specs/tree/4ea152e4b6a4a4d1d3e5bcfc51796f38a10497b4), with [their tests](docs/TESTS.md#izar) of the minimal preset |
+| ✅ | State transition and fork choice | The rules of the [consensus specs v1.7.2][specs], with [their tests](docs/TESTS.md#izar) of both presets |
 | ✅ | Checking the new signatures and the secrets of proposers | [xmss](crates/xmss/src), [post_quantum.rs](crates/transition/src/post_quantum.rs) |
 | 🟡 | Gossip, requests, pools, making blocks, slasher, Beacon API | Written, with tests of our own. No network has run it yet. |
-| ❌ | Validator client | It can't sign with the new keys. |
+| 🟡 | Validator client | `validator make-key` makes the new keys, and `run` signs with them, each of a key's 2^32 leaves [once at most](crates/xmss/README.md#each-leaf-once). Tested with a node of our own in one program. No network has run it yet. |
 | ❌ | Light clients | The specs have none for Izar yet. |
 
 ### To do
@@ -230,7 +230,8 @@ before:
   home routers, and discv5's votes on the node's address counted for each family apart.
 - [ ] **Slasher.** Left to do: a run with as many validators as mainnet's, whose cells would
   take 32 GiB.
-- [ ] **Izar.** Left to do: signing with the new keys, and private networks.
+- [ ] **Izar.** Left to do: private networks, and the new keys in the key manager API and in
+  distributed validators.
 - [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
   execution client. Left to do: longer runs with one, and validators.
 
@@ -241,7 +242,7 @@ before:
 | Code | Property | Tool | Caveats |
 |---|---|---|---|
 | `beacon`, `validator`, `conformance` and `speed`, with all crates and library code in them | No undefined behavior, for any input | Rattle, at commit [`3237c1496`][commit] | Trust, Resources, Build |
-| The 35 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
+| The 36 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
 | `beacon` and `validator` | Neither panics, whatever the arguments and files, on any thread | The same | Trust, Resources, Build |
 | `crates/store/database`, which reads and writes the files | It never panics, whatever is in them | The same | Trust, Resources, Time, Build |
 
@@ -260,7 +261,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 309 faults were put into the code, one at a time, and
+control, 320 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.
@@ -296,11 +297,10 @@ All of these were run with the program built with proofs:
 
 | | Official tests | Forks | Passed |
 |---|---|---|---|
-| ✅ | [Consensus specs v1.7.1][specs], minimal preset | Phase 0 to Heze | 66,662 of 66,662 |
-| ✅ | The same, mainnet preset | Phase 0 to Heze | 10,008 of 10,008 |
+| ✅ | [Consensus specs v1.7.2][specs], minimal preset | Phase 0 to Izar | 74,854 of 74,854 |
+| ✅ | The same, mainnet preset | Phase 0 to Izar | 11,418 of 11,418 |
 | ✅ | The same, for BLS signatures | Altair | 21 of 21 |
-| ✅ | [Izar](docs/TESTS.md#izar): the minimal preset, made with the generator of the specs | Izar | 8,185 of 8,185 |
-| ✅ | Compliance of fork choice, from the same release | Altair to Gloas | 10,304 of 10,304 |
+| ✅ | Compliance of fork choice, from [v1.7.1](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.1), since v1.7.2 had none yet | Altair to Gloas | 10,304 of 10,304 |
 | ✅ | [SSZ specs v0.2.0](https://github.com/ethereum/ssz-specs) | | 575 of 575 |
 | ✅ | [Cryptography specs v0.1.0](https://github.com/ethereum/cryptography-specs): KZG and BLS | | 364 of 364 |
 | ✅ | [BLS12-381 tests v0.1.2](https://github.com/ethereum/bls12-381-tests) | | 98 of 98 |
@@ -309,7 +309,7 @@ All of these were run with the program built with proofs:
 
 ```sh
 tools/run_suites.sh bazel-bin/tests/conformance/conformance VECTORS LOGS
-# 284 suites: 88582 passed, 0 failed, 0 not run
+# 307 suites: 98184 passed, 0 failed, 0 not run
 ```
 
 - [docs/NETWORKS.md](docs/NETWORKS.md): the same program on real blocks, from Hoodi with its
@@ -578,4 +578,4 @@ Copyright (C) 2026 the eth-cl-rattle authors. This is free software under the
 [commit]: https://github.com/anthropics/rattle/commit/3237c1496bb7566637d2bacf51c67d8c984d4e56
 [threat]: https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md
 [building]: https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source
-[specs]: https://github.com/ethereum/consensus-specs/releases/tag/v1.7.1
+[specs]: https://github.com/ethereum/consensus-specs/releases/tag/v1.7.2

@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# c7f124c4c980233947fb1f7baa4a889bee8ebca1bc3de4c64196946a8034ee2c
+# 786c2634c0268932bb1fa6091da94bd55f2915f55fd39af4b0c86c9478421983
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# f0d90ead61d4aa2dd40121cd5556302e9b3faf5d857e4f12dae5d5a17b2667e8
-# 5a1f088ceab5f22b7da8cad060807e94831e15c1d6a7907e49edee75dd0c1d6b
-# 47b5810c67002b4d334a3b18aedd5f870f9ed9f1360e79bcbed86e4f706da696
+# 9dea945d5a7cfce9c66b125b1eeea6890e73de2d7797a52229cb6e569878f479
+# 7dd14df9cf594e3e89c22b0a62d771d4d4a4f9f58326e8a311178d5fa727e4ab
+# 28cf80f691bab9dbb6e2dfcea75b8ac0c24ac73f73f0675d36c98e1ea8b848a6
 ```
 
 ## The vectors
@@ -22,10 +22,10 @@ None of them are in this repository. Each archive goes into a folder of its own:
 
 | Folder | Archive | SHA-256 |
 |---|---|---|
-| `consensus` | `general.tar.gz` of the [consensus specs, v1.7.1](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.1) | `3bb36a4b261a117ef69367dce45b5f143125e5491b98317d8ce45ca364026f02` |
-| `consensus` | `minimal.tar.gz` | `2ddc91456765715d6f96b8ab4bb00c88f70396e1332293095f5847531fa7a26b` |
-| `consensus` | `mainnet.tar.gz` | `a64d0996c4e005316f88d58d7ae0de88475ee2030135f678504e4ed6c6a04094` |
-| `compliance` | `comptests.tar.gz` | `991aebc5c85fef2bbd77f755710445ece8315f6f39ed0d56828560c72b852072` |
+| `consensus` | `general.tar.gz` of the [consensus specs, v1.7.2](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.2) | `3bb36a4b261a117ef69367dce45b5f143125e5491b98317d8ce45ca364026f02` |
+| `consensus` | `minimal.tar.gz` | `36dd0660a5beb3d3216dc053dd313f5dbeb8f28991952534192f713efd8b5227` |
+| `consensus` | `mainnet.tar.gz` | `6500428842fb10efb211799db7accd2e5f95510bfa96fa51166d56edadc6a947` |
+| `compliance` | `comptests.tar.gz` of [v1.7.1](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.1), since v1.7.2 had none yet on December 23, 2026 | `991aebc5c85fef2bbd77f755710445ece8315f6f39ed0d56828560c72b852072` |
 | `crypto` | `tests.zip` of the [cryptography specs, v0.1.0](https://github.com/ethereum/cryptography-specs/releases/tag/v0.1.0) | `eeb4893eb544f770810d9499007ebb0b9319431ea412bd54736e1c274da3d037` |
 | `ssz` | The fixtures of the [SSZ specs, v0.2.0](https://github.com/ethereum/ssz-specs/releases/tag/v0.2.0) | `a4431f19f99b6f153517cc53c96a0aba6e0713255e7283f795452b13ca91a776` |
 | `bls` | The YAML files of [bls12-381-tests, v0.1.2](https://github.com/ethereum/bls12-381-tests/releases/tag/v0.1.2) | `a4ef909b6248395094949a3bcdeb4e1b5b999733d4436f2c5006edba99d29279` |
@@ -39,7 +39,7 @@ about 11 GB.
 
 ```sh
 tools/run_suites.sh bazel-bin/tests/conformance/conformance VECTORS LOGS
-# 284 suites: 88582 passed, 0 failed, 0 not run
+# 307 suites: 98184 passed, 0 failed, 0 not run
 ```
 
 That takes about four minutes on 32 vCPUs. The script exits with a nonzero status
@@ -75,16 +75,16 @@ Every case of every archive runs, and passes:
 
 | Suite | Minimal | Mainnet | What it compares |
 |---|---|---|---|
-| `ssz_static` | 56,879 | 2,481 | Encoding and root of each container |
-| `operations` | 2,836 | 2,676 | The state after one operation |
-| `epoch_processing` | 1,089 | 972 | The state after one step of an epoch |
-| `sanity`, `finality`, `random` | 963 | 882 | The state after slots and blocks |
-| `rewards` | 417 | 417 | Each validator's rewards |
-| `fork`, `transition` | 426 | 365 | The step from one fork to the next |
+| `ssz_static` | 63,736 | 2,848 | Encoding and root of each container |
+| `operations` | 3,242 | 3,041 | The state after one operation |
+| `epoch_processing` | 1,248 | 1,120 | The state after one step of an epoch |
+| `sanity`, `finality`, `random` | 1,065 | 975 | The state after slots and blocks |
+| `rewards` | 463 | 463 | Each validator's rewards |
+| `fork`, `transition` | 504 | 438 | The step from one fork to the next |
 | `genesis`, `shuffling` | 310 | 300 | |
-| `fork_choice`, `sync` | 536 | 286 | The head, checkpoints and more after each step |
-| `fast_confirmation` | 1,490 | – | |
-| `networking` | 1,593 | 1,590 | Accept, ignore or reject for each message, and the custody of columns |
+| `fork_choice`, `sync` | 632 | 352 | The head, checkpoints and more after each step |
+| `fast_confirmation` | 1,686 | – | |
+| `networking` | 1,845 | 1,842 | Accept, ignore or reject for each message, and the custody of columns |
 | `light_client`, `merkle_proof` | 123 | 39 | |
 | `fork_choice_compliance` | 10,304 | – | As `fork_choice`, for chains that were made at random |
 
@@ -105,7 +105,8 @@ Of `minimal`, `mainnet` and the compliance tests:
 | Electra | 10,664 |
 | Fulu | 11,337 |
 | Gloas | 13,684 |
-| Heze | 12,512 |
+| Heze | 12,502 |
+| Izar | 9,612 |
 
 ## How some suites are run
 
@@ -145,7 +146,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 309 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 320 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Fifteen more changes look alike but do no harm, since another check
@@ -153,12 +154,12 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 309 | 309 | 0 |
+| Faults | 320 | 320 | 0 |
 | Harmless | 15 | 0 | 15 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 324 changes: 309 refused, 15 accepted, 0 not as expected
+# 335 changes: 320 refused, 15 accepted, 0 not as expected
 ```
 
 The complete list was run on December 23, 2026 (UTC), on the sources named above, in eight parts
@@ -1706,47 +1707,55 @@ tools/time_payloads.py 420 cl-1=$(kurtosis port print times cl-1-ethlambda-ethre
 
 ## Izar
 
-Izar is the draft of the fork after Heze. v1.7.1 of the specs has no tests for it. So we made
-some with the specs' own generator, at
-[`4ea152e`](https://github.com/ethereum/consensus-specs/tree/4ea152e4b6a4a4d1d3e5bcfc51796f38a10497b4),
-for the minimal preset. In a checkout of the specs, this takes about 100 minutes with ten
-processes:
+Izar is the draft of the fork after Heze. v1.7.2 is the first release of the specs with tests
+for it. All 9,612 pass, with the program built with proofs, and they are counted [above](#results)
+too:
 
 ```sh
-uv run pytest -n 10 --dist=worksteal --fork=izar --preset=minimal --reftests \
-    --reftests-output=OUT tests/core/pyspec/eth_consensus_specs
-bazel-bin/tests/conformance/conformance consensus OUT minimal/izar
+bazel-bin/tests/conformance/conformance consensus VECTORS/consensus/tests '*/izar'
 ```
 
-All 8,185 cases pass, with the program built with proofs:
+| Suite | Minimal | Mainnet |
+|---|---|---|
+| `ssz_static` | 6,857 | 367 |
+| `operations` | 411 | 370 |
+| `epoch_processing` | 159 | 148 |
+| `sanity`, `finality`, `random` | 102 | 93 |
+| `rewards` | 46 | 46 |
+| `fork`, `transition` | 78 | 73 |
+| `fork_choice` | 96 | 66 |
+| `fast_confirmation` | 196 | – |
+| `networking` | 252 | 252 |
 
-| Suite | Passed |
-|---|---|
-| `ssz_static` | 6,857 |
-| `operations` | 411 |
-| `epoch_processing` | 159 |
-| `sanity`, `finality`, `random` | 102 |
-| `rewards` | 46 |
-| `fork`, `transition` | 66 |
-| `fork_choice` | 96 |
-| `fast_confirmation` | 196 |
-| `networking` | 252 |
-
-- **Altered**, as [above](#altered-tests): of every 20th case, 630 were changed, and all of
-  them failed. The same 630 without the change passed.
-- **What these cases don't notice:** we broke twelve rules of Izar's fork choice on purpose, one
-  at a time, and seven of those got past all cases. Tests of our own in
+- **What such cases don't notice:** before the release, we made 8,185 with the specs' own generator,
+  for the minimal preset. Then we broke twelve rules of Izar's fork choice on purpose, one at a time,
+  and seven of those got past all cases. Tests of our own in
   [fork choice](../crates/fork_choice/src/tests.rs) now find them. Of 21 broken rules for gossip,
   each is found by a case or by a test of [our own](../crates/gossip/src/tests/izar.rs).
 - **Signatures and secrets of proposers** were also checked against some that the library behind the
   specs made ([signatures.txt](../crates/xmss/src/signatures.txt)).
-- **Heze before Izar:** the specs' next version keeps the registered keys of validators who leave,
-  and v1.7.1 drops them. The cases for the step to Izar want the new rule, and those of v1.7.1 for Heze the
-  old one. The code asks whether the network goes on to Izar, and
-  [a test](../crates/transition/src/tests/registrations.rs) covers both.
+- **How a validator makes** its keys, signatures and secrets for RANDAO isn't in these cases. That is
+  compared with what the specs' own code makes, in
+  [xmss](../crates/xmss/README.md#what-is-tested) and [vrf](../crates/vrf/README.md#what-is-tested).
 
-Not tried: the mainnet preset, whose cases weren't made, and any network with Izar. The validator
-client can't sign for it yet.
+### Validators in Izar
+
+`a_validator_goes_into_izar`, in [izar.rs](../bin/validator/src/tests/izar.rs), runs the validator
+client with a made-up node, whose chain goes from Heze to Izar. The client signs with its BLS key
+before the fork and with its post-quantum key after it: blocks, votes, votes on payloads, preferences
+for builders, and the payloads of its own blocks. The test checks each signature against the registered
+key, and that no leaf comes twice. When it ended, 74 leaves were used, and the file on the disk
+said 137, since it is up to 64 ahead.
+
+`make-key` was tried as a program, with keys of 2^21 and 2^22 signatures instead of 2^32. While it
+made the larger one, it was killed eight times at random moments. It went on each time from the parts
+that were on the disk, and in the end the two caches were, byte for byte, those of a run that nothing
+stopped. [The README](../crates/xmss/README.md#how-fast) of `xmss` has the times: a whole
+key would take one core of an M1 Pro about 82 hours.
+
+Not tried: any network with Izar, with our nodes or others, and a whole key of 2^32 signatures.
+
+### What Izar costs before it
 
 Izar gives validators other keys and more fields, which networks before it shouldn't pay for. So
 [a validator](../crates/types/src/validator.rs) still takes up 128 bytes: what is new sits behind a

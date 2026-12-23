@@ -48,18 +48,26 @@ blocks but mostly no old states, so keep a state if you want to go on from it la
 mainnet, use a node of your own.
 
 A devnet follows a draft of the specs, and its page on `notes.ethereum.org/@ethpandaops`
-says which. If that isn't v1.7.1, check what has changed since. `hegota-devnet-0` runs
-v1.7.0-beta.6, in which the registrations of post-quantum keys were shorter. A patch takes
-this code back to that draft:
+says which. If that isn't v1.7.2, check what has changed since. Two patches take this code
+back to older rules:
+
+| Devnet | Specs | Patches |
+|---|---|---|
+| `hegota-devnet-1` | v1.7.0: from Gloas on, attesters can still be slashed, and a registered post-quantum key goes when its validator leaves | `devnet/heze-1.7.0.patch` |
+| `hegota-devnet-0` | v1.7.0-beta.6: the registrations of post-quantum keys are shorter, too | `devnet/heze-1.7.0.patch`, then `devnet/heze-beta6.patch` |
+
+With the first patch, all 88,511 [test vectors](TESTS.md#the-vectors) of v1.7.0 pass, and with
+both, all 12,738 for Heze of v1.7.0-beta.6. The patches leave the proofs aside: with them, build with
+Cargo. For `hegota-devnet-0`:
 
 ```sh
-git apply devnet/heze-beta6.patch     # and afterwards: git apply -R devnet/heze-beta6.patch
+git apply devnet/heze-1.7.0.patch devnet/heze-beta6.patch     # and afterwards: git checkout crates
 R=https://raw.githubusercontent.com/ethpandaops/hegota-devnets/master/network-configs/devnet-0
 curl -O $R/metadata/genesis.ssz
 tools/check_network.py replay $B https://beacon.hegota-devnet-0.ethpandaops.io FOLDER genesis.ssz 3000
 ```
 
-`beacon node` with this patch can also join that network, as [any other](#as-a-node), with the
+`beacon node` with these patches can also join that network, as [any other](#as-a-node), with the
 `config.yaml` and `bootstrap_nodes.txt` of the same folder, and
 [eth-rattle](https://github.com/jiayaoqijia/eth-rattle) or another execution client with its
 `genesis.json` and `enodes.txt`.
@@ -767,7 +775,8 @@ kurtosis run --enclave builders --args-file devnet/builders.yaml \
 Hegota is Heze and Bogota together. [`devnet/hegota.yaml`](../devnet/hegota.yaml) has only
 eth-rattle and eth-cl-rattle, and [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml)
 puts them beside other clients. Both have the rules of `hegota-devnet-1`, which are those of
-v1.7.0. ethereum-package doesn't know eth-rattle, so its `tools/devnet/package.py` adds it to a
+v1.7.0. Without [the patch](#public-networks) for them, our nodes go by v1.7.2 there. That makes a
+difference only once an attester would be slashed or a validator with a registered key leaves. ethereum-package doesn't know eth-rattle, so its `tools/devnet/package.py` adds it to a
 copy of the package. eth-rattle has to be at d9e87e6 or later, which also knows the name `ethlambda`
 that this node goes by there:
 

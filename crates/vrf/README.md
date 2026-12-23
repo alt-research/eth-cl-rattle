@@ -52,8 +52,8 @@ less load on the machine, it took 1 hour 50 minutes for a whole tree.
 
 ## What is proved
 
-Nothing yet. The crate is marked total, and has only `for` loops, but the build with proofs
-hasn't been run on it.
+That no function has undefined behavior or panics, and that each one ends, whatever its input
+([SOUNDNESS.md](../../SOUNDNESS.md)). That the results are right is tested and not proved.
 
 ## What was learned from whom
 

@@ -1,6 +1,6 @@
 # EIPs
 
-Each EIP that the [consensus specs v1.7.1](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.1)
+Each EIP that the [consensus specs v1.7.2](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.2)
 name for the forks up to Heze, with where it is in the code. The official tests are sorted
 by fork and not by EIP, so [TESTS.md](TESTS.md#by-fork) counts them that way. Passing tests
 are evidence, and not a proof, that an EIP is done right.
@@ -35,13 +35,12 @@ are evidence, and not a proof, that an EIP is done right.
 | Heze | [8365](https://github.com/ethereum/EIPs/blob/718595d75a86eafcf6f005c2b79e23ef941381e5/EIPS/eip-8365.md) | No new validators without a withdrawal address | `apply_pending_deposit` in [deposits.rs](../crates/transition/src/deposits.rs) |
 | Heze | [8483](https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md) | Registering keys for after quantum computers | [registrations.rs](../crates/transition/src/registrations.rs) |
 
-What is here is as in v1.7.1 of the specs. They plan Gloas for mainnet at epoch 505,600, on
+What is here is as in v1.7.2 of the specs. They plan Gloas for mainnet at epoch 505,600, on
 January 26, 2027. Heze has no date, and its EIPs are drafts that can still change.
 
 ## Izar
 
-The draft of the fork after Heze, as in the consensus specs at
-[`4ea152e`](https://github.com/ethereum/consensus-specs/tree/4ea152e4b6a4a4d1d3e5bcfc51796f38a10497b4).
+The draft of the fork after Heze, as in v1.7.2 of the consensus specs.
 [TESTS.md](TESTS.md#izar) says what was tested, and [the README](../README.md#izar) what is
 missing.
 
@@ -49,14 +48,13 @@ missing.
 |---|---|---|
 | [8148](https://github.com/ethereum/EIPs/blob/fdb2d92d73d8118920889f6d0afa47169879a06f/EIPS/eip-8148.md) | Validators choose from which balance on they are paid out | `process_sweep_threshold_request` in [requests.rs](../crates/transition/src/requests.rs) |
 | [8390](https://github.com/ethereum/EIPs/blob/432053151fc6498519e0f118b38bac4f07b6b5ae/EIPS/eip-8390.md) | No more sync committees | [izar.rs](../crates/transition/src/izar.rs) |
-| [8530](https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md) | Signatures and randomness made of hashes | [xmss](../crates/xmss/src), [post_quantum.rs](../crates/transition/src/post_quantum.rs), [signed_votes.rs](../crates/pools/src/signed_votes.rs) |
-| [8531](https://github.com/frisitano/EIPs/blob/caebdb20acad081f068a882f6b834838aa5fe421/EIPS/eip-8531.md) | Exits only from the execution layer | `process_voluntary_exit_request` in [requests.rs](../crates/transition/src/requests.rs) |
+| [8530](https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md) | Signatures and randomness made of hashes | [xmss](../crates/xmss/src), [vrf](../crates/vrf/src), [post_quantum.rs](../crates/transition/src/post_quantum.rs), [signed_votes.rs](../crates/pools/src/signed_votes.rs), and for validators [leaves.rs](../crates/validator_core/src/leaves.rs) |
+| [8531](https://github.com/frisitano/EIPs/blob/caebdb20acad081f068a882f6b834838aa5fe421/EIPS/eip-8531.md) | Exits only from the execution layer | `process_voluntary_exit_request` in [requests.rs](../crates/transition/src/requests.rs), [exits.rs](../crates/validator_core/src/exits.rs) for validators |
 | [8558](https://github.com/ethereum/EIPs/blob/92808c5065daa5690cd46c1e6973bd30e8ae6be2/EIPS/eip-8558.md) | Not everyone votes in each epoch, but a core and an orbit | [orbit.rs](../crates/transition/src/orbit.rs), [payloads.rs](../crates/fork_choice/src/payloads.rs) in fork choice |
 | [8561](https://github.com/ethereum/EIPs/blob/7dcb5d6f9035d9b0316f1c62680096a52b712fac/EIPS/eip-8561.md) | Validators with up to 8,192 ETH | `largest_balance` in [validators.rs](../crates/transition/src/validators.rs) |
 
-On a network that goes on to Izar, Heze follows the newer rule for registered keys: they stay
-when their validator or builder leaves. Without Izar it is as in v1.7.1
-(`keeps_registrations` in [spec.rs](../crates/types/src/spec.rs)).
+Since v1.7.2, a registered key stays when its validator or builder leaves, in Heze too. Before,
+it was dropped. [NETWORKS.md](NETWORKS.md#public-networks) says how to go back to that for older devnets.
 
 ## Beside the forks
 
@@ -71,5 +69,5 @@ when their validator or builder leaves. Without Izar it is as in v1.7.1
 
 | EIP | What it is about | Why |
 |---|---|---|
-| [7805](https://eips.ethereum.org/EIPS/eip-7805), [8025](https://eips.ethereum.org/EIPS/eip-8025) and others in `specs/_features` | Not planned for a fork yet, as of v1.7.1 | The fork choice of the specs may still change for them |
+| [7805](https://eips.ethereum.org/EIPS/eip-7805), [8025](https://eips.ethereum.org/EIPS/eip-8025) and others in `specs/_features` | Not planned for a fork yet, as of v1.7.2 | The fork choice of the specs may still change for them |
 | [8205](https://github.com/ethereum/EIPs/blob/26eb9245919439fad389fc6802a34f9589aa1929/EIPS/eip-8205.md) | Registering withdrawal credentials ahead of deposits | The specs took it out of Izar |
