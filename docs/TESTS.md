@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# f8b5011bfb72b730deb1504a93bacc3f33b463b0965a85d0becb17461be6ba45
+# c7f124c4c980233947fb1f7baa4a889bee8ebca1bc3de4c64196946a8034ee2c
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# ee7da499a26a406d4ee6d0db5e32d840bb97b1b308b91c597a636fb06b7de3ad
-# a3417c1f6474c0042808078e86bfbb5e38348e5ba537947562e5c9c5018a9b56
-# 752273a60918290eb1792b2167dbb097f83678b9101c570591e105a7e675e009
+# f0d90ead61d4aa2dd40121cd5556302e9b3faf5d857e4f12dae5d5a17b2667e8
+# 5a1f088ceab5f22b7da8cad060807e94831e15c1d6a7907e49edee75dd0c1d6b
+# 47b5810c67002b4d334a3b18aedd5f870f9ed9f1360e79bcbed86e4f706da696
 ```
 
 ## The vectors
@@ -1747,6 +1747,21 @@ All 8,185 cases pass, with the program built with proofs:
 
 Not tried: the mainnet preset, whose cases weren't made, and any network with Izar. The validator
 client can't sign for it yet.
+
+Izar gives validators other keys and more fields, which networks before it shouldn't pay for. So
+[a validator](../crates/types/src/validator.rs) still takes up 128 bytes: what is new sits behind a
+pointer. The programs before (9f04381) and after, both built with proofs, ran in turns, three times
+each, on 32 vCPUs. The state with a million validators is made up, and the blocks of Hoodi are 63
+real ones, on 8 threads. These are the medians:
+
+| | Before | With Izar |
+|---|---|---|
+| A million validators: a block whose committees are new | 189 ms | 193 ms |
+| A block whose committees were seen before | 61 ms | 66 ms |
+| The last slot of an epoch | 153 ms | 161 ms |
+| Memory, at most | 673 MB | 674 MB |
+| 63 blocks of Hoodi | 16.5 s | 16.6 s |
+| Memory for them, at most | 773 MB | 774 MB |
 
 ## Over QUIC
 
