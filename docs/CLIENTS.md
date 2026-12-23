@@ -116,7 +116,9 @@ written anew.
 |---|---|
 | Saying that a payload is there once it passed the checks of the gossip and its columns are here, before the execution client has answered, since the payload committee votes on just that | The consensus specs (`validator.md`), Teku, Lodestar, Grandine, Prysm |
 | Handing a payload to the execution client on a thread of its own as soon as it passed its checks and its block is in the chain, while its columns are still on their way | Teku, Lighthouse, Prysm |
-| Writing the envelope and the columns before saying that the payload is there, and removing the envelope if the execution client finds it invalid | Prysm; Lighthouse and Nimbus write all of it first, but after the execution client |
+| Announcing a payload before it is written, and adding no more blocks while many wait to be written | Lodestar |
+| Giving the newest blocks and columns from memory to those who ask | Lighthouse |
+| Removing the envelope if the execution client finds it invalid | Prysm |
 | Writing new blocks and payloads on a thread of their own, while the chain goes on | Teku |
 
 For the blocks from before the first state, in [backfill.rs](../crates/peers/src/backfill.rs)
