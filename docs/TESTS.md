@@ -145,7 +145,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 298 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 309 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Fifteen more changes look alike but do no harm, since another check
@@ -153,16 +153,16 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 298 | 298 | 0 |
+| Faults | 309 | 309 | 0 |
 | Harmless | 15 | 0 | 15 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 313 changes: 298 refused, 15 accepted, 0 not as expected
+# 324 changes: 309 refused, 15 accepted, 0 not as expected
 ```
 
-The complete list was run on December 23, 2026 (UTC), on the sources named above, in five parts at
-once in folders of their own.
+The complete list was run on December 23, 2026 (UTC), on the sources named above, in eight parts
+at once in folders of their own, on two machines.
 
 Five of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -1762,6 +1762,13 @@ real ones, on 8 threads. These are the medians:
 | Memory, at most | 673 MB | 674 MB |
 | 63 blocks of Hoodi | 16.5 s | 16.6 s |
 | Memory for them, at most | 773 MB | 774 MB |
+
+The same programs also ran in a private network without Izar, with the clients of
+[`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml) on December 23, 2026 (UTC): four of
+our nodes beside ethlambda, Lighthouse, Teku, Lodestar, Prysm and Nimbus, and eth-rattle, ethrex,
+Besu, Reth and Nethermind below them. We looked at slots 49 to 250, all of them in Heze. Each had a
+block, all ten nodes and all execution clients had the same ones, and each payload was used, with
+24,716 transactions and 2,630 blobs in all.
 
 ## Over QUIC
 
