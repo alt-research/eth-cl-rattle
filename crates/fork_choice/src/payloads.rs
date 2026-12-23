@@ -22,6 +22,18 @@ pub fn verify_envelope(
     parent_root: &Root,
     slot: u64,
 ) -> Outcome<NewPayloadRequest> {
+    verify(step, signed, root, parent_root, slot, false)
+}
+
+/// The same. `is_signed` says that the signature was checked before.
+fn verify(
+    step: &mut Step,
+    signed: &SignedExecutionPayloadEnvelope,
+    root: &Root,
+    parent_root: &Root,
+    slot: u64,
+    is_signed: bool,
+) -> Outcome<NewPayloadRequest> {
     let envelope = &signed.message;
     ensure(
         envelope.beacon_block_root == *root,
@@ -63,8 +75,10 @@ pub fn verify_envelope(
     request.parent_beacon_block_root = envelope.parent_beacon_block_root;
     request.execution_payload = payload.clone();
     request.execution_requests = envelope.execution_requests.clone();
-    step.expect_envelope_signature(signed)?;
-    step.settle()?;
+    if !is_signed {
+        step.expect_envelope_signature(signed)?;
+        step.settle()?;
+    }
     ensure(
         has_whole_transactions(&request.execution_payload),
         "a payload has an empty transaction",
@@ -244,6 +258,23 @@ impl Store {
         &mut self,
         signed: &SignedExecutionPayloadEnvelope,
     ) -> Outcome<(usize, NewPayloadRequest)> {
+        self.look_at_envelope(signed, false)
+    }
+
+    /// The same for a payload whose signature was checked before, which takes far longer than
+    /// all the rest.
+    pub fn check_signed_envelope(
+        &mut self,
+        signed: &SignedExecutionPayloadEnvelope,
+    ) -> Outcome<(usize, NewPayloadRequest)> {
+        self.look_at_envelope(signed, true)
+    }
+
+    fn look_at_envelope(
+        &mut self,
+        signed: &SignedExecutionPayloadEnvelope,
+        is_signed: bool,
+    ) -> Outcome<(usize, NewPayloadRequest)> {
         let Some(place) = self.find(&signed.message.beacon_block_root) else {
             return Err(Invalid("a payload's block isn't known"));
         };
@@ -251,7 +282,7 @@ impl Store {
         let entry = self.entry(place)?;
         let (root, parent_root, slot) = (entry.root, entry.parent_root, entry.slot);
         let request = self.at_block(place, |step| {
-            verify_envelope(step, signed, &root, &parent_root, slot)
+            verify(step, signed, &root, &parent_root, slot, is_signed)
         })??;
         Ok((place, request))
     }
@@ -338,6 +369,20 @@ impl Store {
         &mut self,
         message: &PayloadAttestationMessage,
     ) -> Outcome {
+        self.take_payload_vote(message, false)
+    }
+
+    /// The same for a vote whose signature was checked before, which takes far longer than all
+    /// the rest.
+    pub fn on_checked_payload_vote(&mut self, message: &PayloadAttestationMessage) -> Outcome {
+        self.take_payload_vote(message, true)
+    }
+
+    fn take_payload_vote(
+        &mut self,
+        message: &PayloadAttestationMessage,
+        is_signed: bool,
+    ) -> Outcome {
         let data = &message.data;
         let Some(place) = self.find(&data.beacon_block_root) else {
             return Err(Invalid("a payload attestation's block isn't known"));
@@ -352,6 +397,9 @@ impl Store {
             let is_member = step.ptc(data.slot)?.contains(&index);
             ensure(is_member, "someone isn't in the payload committee")?;
             ensure(is_now, "a payload attestation isn't for this slot")?;
+            if is_signed {
+                return Ok(());
+            }
             step.expect_payload_vote(message)?;
             step.settle()
         })??;

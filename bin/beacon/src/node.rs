@@ -830,7 +830,9 @@ impl Node<'_> {
     }
 
     /// What the execution client is to be asked about the payload of a block that is known,
-    /// with the rules of its fork. The error says what is wrong with the payload.
+    /// with the rules of its fork. The payload has passed the checks of the gossip or
+    /// `check_payload`, so its signature isn't checked again. The error says what is wrong with
+    /// the payload.
     pub fn payload_request(
         &mut self,
         block: &Root,
@@ -839,7 +841,7 @@ impl Node<'_> {
         let signed = self.read_payload(block, ssz)?;
         let (place, request) = self
             .store
-            .check_envelope(&signed)
+            .check_signed_envelope(&signed)
             .map_err(|invalid| invalid.0.to_string())?;
         let Some(entry) = self.store.entries.get(place) else {
             return Err("its block isn't known".to_string());

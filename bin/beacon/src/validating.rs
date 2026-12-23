@@ -978,7 +978,7 @@ impl Validating for Api<'_, '_> {
                 let (s, epoch) = (self.node.spec_at(slot), self.epoch_of(slot));
                 self.publish(Topic::PayloadVote, epoch, encode(&s, &message));
                 // It was checked, so it counts.
-                let _ = self.node.store.on_payload_attestation_message(&message);
+                let _ = self.node.store.on_checked_payload_vote(&message);
                 let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
                 self.desk.keep_payload_vote(&mut gate, &message);
             }
