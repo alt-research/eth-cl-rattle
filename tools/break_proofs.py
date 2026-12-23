@@ -25,7 +25,7 @@ FAULTS = [
     ("ssz_read", "bits.rs", "a shift by too much", [
         ("while top < 7 && last >> (top + 1) != 0 {", "while top < 8 && last >> (top + 1) != 0 {")]),
     ("ssz_read", "bits.rs", "an overflow", [("before.len().checked_mul(8)", "Some(before.len() * 8)")]),
-    ("hashes", "keccak.rs", "an index past the end", [("while i < block.len() && i < RATE {", "while i < block.len() {")]),
+    ("hashes", "keccak.rs", "an index past the end", [("while k < rest.len() && w < RATE / 8 {", "while k < rest.len() && w <= 25 {")]),
     ("hashes", "keccak.rs", "a loop without an end", [("        rest = &rest[RATE..];\n", "")]),
     ("hashes", "wide.rs", "an underflow", [
         ("x >> by | x << 32u32.wrapping_sub(by)", "x >> by | x << (32 - by)")]),
@@ -411,7 +411,7 @@ FAULTS = [
     ("bls", "signing.rs", "an underflow", [("for i in 0..16u32 {", "for i in 0..17u32 {")]),
     ("validator_core", "clock.rs", "an overflow", [
         ("self.slot_length.saturating_mul(parts) / PARTS", "self.slot_length * parts / PARTS")]),
-    ("validator_core", "journal.rs", "a slice of another length", [
+    ("validator_core", "frames.rs", "a slice of another length", [
         ("out.copy_from_slice(&hash[..8]);", "out.copy_from_slice(&hash[..9]);")]),
     ("validator_core", "checks.rs", "an overflow", [
         ("bytes.get(start..start.checked_add(OFFSET)?)?", "bytes.get(start..start + OFFSET)?")]),
