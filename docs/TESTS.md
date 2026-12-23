@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 703fe2e75cec88950c52759216aa8dd544bb105a5af1990bec29c3cb0a1e2def
+# c657cfa703af0eb7605a0be4bb8365dd977dd8d54232de680c8dcbe6c04f9871
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # 72230ff18477284cc58a236efe9f1a1813b711e1cd665bd7d44bd05b51cf73a0
-# 7e30830b4704fec42125efd98e7ff7adbf729e9f9dc9a513969de65d7ef824da
+# 244df124aa5615a5c71302c539c807a8e4e02a088a1f929f2abb67ea05cb26b9
 # 5f1f68d1c72ddb786e07ebeffb388a7370bd3479f37e064ff47ec9b479f9d67e
 # 077d9f1fcb289e3e10aa81a070ac991161f9363e5966cfd6c9ada1b8b0b3352a
 ```
@@ -164,10 +164,10 @@ tools/break_proofs.py ../eth-cl-rattle-broken
 ```
 
 The complete list was run on December 23, 2026 (UTC), on the sources of 2b397ac, in eight parts
-at once in folders of their own. Only `json`, `store`, `fork_choice`, `peers`, `beacon` and
-`commands.rs` of `validator` have changed since. So the 134 changes to the first five, four of them new,
-were run again on the sources named above, and the one to `commands.rs` on those of v0.1.0, where that
-file is the same.
+at once in folders of their own. What has changed since was run again, each crate on sources in which it is
+the same as in those named above: the 116 changes to `beacon` and `store` on b23bb1d, the 5 to `produce` on
+40a4114, the 43 to `bls`, `ssz`, `types` and `cores` on 2b4a846, the 28 to `json`, `fork_choice` and `peers`
+on dbda7fa, and the one to `commands.rs` of `validator` on v0.1.0.
 
 Seven of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -629,6 +629,24 @@ validator has, and a file of the others has a bit flipped. All keys still come o
 the stranger's point is left out. In `crates/bls`, every flipped bit of a point or of the key's
 bytes is refused, and so are another key's point, the other root and infinity. A point outside
 G1 isn't, which is why only points that were checked come this way.
+
+**Many saved blocks.** Before b23bb1d, a start kept the states of all blocks that it applied again
+until the last of them. Now it lets go of those before a newer final block on the way. On December
+23, 2026 (UTC), both versions started twice from copies of one folder of the public `hegota-devnet-0`,
+with 1,784 blocks after the saved state, on 8 vCPUs. After 150 s, the old one took 567 and 571 MB, and
+the new one 205 MB both times. Both took 37 to 42 s for the blocks. `saved_blocks_are_let_go_once_a_later_one_is_final`,
+in [restart.rs](../bin/beacon/src/tests/restart.rs), counts the blocks that stay in memory.
+
+**A saved state that got lost.** Those 1,784 blocks were too many, since a node saves a newer final
+state every 32 epochs, or 1,024 slots, to start from. Since 771b4c2, another thread writes the pointers
+that name this state. Before it had, the node removed what no pointers on the disk name, and with it the
+new state. After that it could write no pointers any more, and didn't say so. No block was lost: the next
+start went on from the state before, and applied all blocks since. That start just took longer, the longer
+the node had run. v0.1.0 is from before 771b4c2 and doesn't have this fault. Since b23bb1d, a state that is
+newer than those that the pointers name stays. With that, the same folder, filled up to the head again, had
+the state of slot 67,360 and new pointers, and the next start applied 925 blocks, with 136 MB after 90 s.
+`a_new_state_waits_for_its_pointers` in `crates/store` and `starts_again_if_another_thread_writes_the_pointers`
+in `restart.rs` fail without the change.
 
 ## Older blocks
 
