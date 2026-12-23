@@ -326,7 +326,7 @@ impl<'a> Step<'a> {
     }
 
     /// The same from Izar on, when each attester's own signature is there.
-    pub(crate) fn expect_pq_attesters(
+    pub fn expect_pq_attesters(
         &mut self,
         indices: &[u64],
         data: &AttestationData,

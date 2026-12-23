@@ -4,9 +4,11 @@ use crate::attestations::Attestations;
 use crate::bids::Bids;
 use crate::operations::Operations;
 use crate::payloads::PayloadAttestations;
+use crate::signed_votes::SignedVotes;
 use crate::sync::{SyncSignatures, none};
 use transition::constants::{DOMAIN_BEACON_ATTESTER, DOMAIN_SYNC_COMMITTEE};
-use transition::{Outcome, Step};
+use transition::{Outcome, Step, slashing_signatures};
+use types::network::SingleAttestation;
 use types::{
     Attestation, AttesterSlashing, Fork, PayloadAttestation, ProposerSlashing,
     SignedBlsToExecutionChange, SignedVoluntaryExit, Spec, SyncAggregate,
@@ -14,7 +16,10 @@ use types::{
 
 #[derive(Default)]
 pub struct Pools {
+    /// Until Izar.
     pub attestations: Attestations,
+    /// From Izar on.
+    pub votes: SignedVotes,
     pub operations: Operations,
     pub sync: SyncSignatures,
     /// From Gloas on.
@@ -101,7 +106,7 @@ impl Contents {
             }
         }
         self.payload_attestations = kept;
-        if step.s.has(Fork::Altair) {
+        if step.s.has(Fork::Altair) && !step.s.has(Fork::Izar) {
             let outcome = expect_sync_aggregate(step, &self.sync_aggregate);
             if outcome.is_err() | step.settle().is_err() {
                 self.sync_aggregate = none(&step.s);
@@ -129,6 +134,10 @@ fn expect_sync_aggregate(step: &mut Step, aggregate: &SyncAggregate) -> Outcome 
 /// Notes that everyone with a bit has to have signed the attestation.
 fn expect_attestation(step: &mut Step, attestation: &Attestation) -> Outcome {
     let attesters = step.attesters(attestation)?;
+    if step.s.has(Fork::Izar) {
+        let signatures = &attestation.pq_signatures;
+        return step.expect_pq_attesters(&attesters, &attestation.data, signatures);
+    }
     let pubkeys = step.pubkeys(&attesters)?;
     let data = &attestation.data;
     let message = step.message(data, DOMAIN_BEACON_ATTESTER, data.target.epoch);
@@ -155,7 +164,8 @@ impl Pools {
         s.checks_signatures = false;
         let mut contents = Contents::empty(&s);
         let slot = step.state.slot;
-        if s.has(Fork::Altair) && slot > 0 {
+        // From Izar on, neither sync committees nor payload votes are in blocks.
+        if s.has(Fork::Altair) && !s.has(Fork::Izar) && slot > 0 {
             let root = step.block_root_at(slot - 1)?;
             contents.sync_aggregate = self.sync.choose(&s, slot - 1, &root);
             if s.has(Fork::Gloas) && step.state.latest_block_header.slot == slot - 1 {
@@ -164,13 +174,47 @@ impl Pools {
         }
         let mut look = Step::new(&s, step.state, step.shared);
         self.operations.choose(&mut look, &mut contents)?;
-        contents.attestations = self.attestations.choose(&mut look)?;
+        contents.attestations = if s.has(Fork::Izar) {
+            // What the slashings leave.
+            let mut room = s.max_attestation_signatures_per_block;
+            for slashing in &contents.attester_slashings {
+                room = room.saturating_sub(slashing_signatures(slashing));
+            }
+            self.votes.choose(&mut look, room)?
+        } else {
+            self.attestations.choose(&mut look)?
+        };
         Ok(contents)
+    }
+
+    /// Adds the vote of one validator, from Electra on. `step` has a state after the block that
+    /// it votes for, which knows the committees of its epoch. Says whether the vote is new.
+    pub fn add_vote(&mut self, step: &mut Step, vote: &SingleAttestation) -> Outcome<bool> {
+        if step.s.has(Fork::Izar) {
+            self.votes.add(step, vote)
+        } else {
+            self.attestations.add_single(step, vote)
+        }
+    }
+
+    /// The votes for a slot or of a committee, or all of them.
+    pub fn list_votes(
+        &self,
+        s: &Spec,
+        slot: Option<u64>,
+        committee: Option<u64>,
+    ) -> Vec<Attestation> {
+        if s.has(Fork::Izar) {
+            self.votes.list(s, slot, committee)
+        } else {
+            self.attestations.list(s, slot, committee)
+        }
     }
 
     /// Forgets what is of no use to blocks from a slot on.
     pub fn on_slot(&mut self, s: &Spec, slot: u64) {
         self.attestations.prune(slot, s.slots_per_epoch);
+        self.votes.prune(slot, s.slots_per_epoch);
         self.sync.prune(slot);
         self.payloads.prune(slot);
         self.bids.prune(slot);

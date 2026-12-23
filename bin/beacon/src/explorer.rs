@@ -269,8 +269,7 @@ impl Exploring for Api<'_, '_> {
         committee: Option<u64>,
     ) -> Result<(Fork, Vec<Attestation>), Refusal> {
         let s = self.node.spec_at(self.node.store.current_slot());
-        let votes = &self.desk.pools.attestations;
-        Ok((s.fork, votes.list(&s, slot, committee)))
+        Ok((s.fork, self.desk.pools.list_votes(&s, slot, committee)))
     }
 
     fn pooled_attester_slashings(&self) -> Result<Vec<AttesterSlashing>, Refusal> {

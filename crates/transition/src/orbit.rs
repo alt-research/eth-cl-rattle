@@ -63,6 +63,11 @@ impl<'a> Step<'a> {
         Ok(set)
     }
 
+    /// Whether a validator attests in an epoch as one of the orbit, from Izar on.
+    pub fn is_in_orbit(&self, epoch: u64, index: u64) -> Outcome<bool> {
+        Ok(has(&self.attesting_set(epoch)?.orbit, index))
+    }
+
     /// Who attests in an epoch, in order. Before Izar, all active validators do.
     pub fn attesters_in(&self, epoch: u64) -> Outcome<Vec<u64>> {
         if !self.s.has(Fork::Izar) {

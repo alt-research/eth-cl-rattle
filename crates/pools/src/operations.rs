@@ -6,8 +6,8 @@ use table::{Set, Table};
 use transition::constants::BLS_WITHDRAWAL;
 use transition::{Outcome, Step};
 use types::{
-    AttesterSlashing, FAR_FUTURE, Fork, ProposerSlashing, SignedBlsToExecutionChange,
-    SignedVoluntaryExit, Validator,
+    AttesterSlashing, FAR_FUTURE, Fork, IndexedAttestation, ProposerSlashing, Seq,
+    SignedBlsToExecutionChange, SignedVoluntaryExit, Spec, Validator,
 };
 
 /// How many of each kind are kept. When there are more, new ones aren't taken
@@ -50,6 +50,55 @@ fn both(slashing: &AttesterSlashing) -> Vec<u64> {
         }
     }
     both
+}
+
+/// Leaves out everyone but some of those who signed, from Izar on.
+fn keep_only(attestation: &mut IndexedAttestation, wanted: &Set<u64>) {
+    let mut indices = Vec::new();
+    let mut signatures = Vec::new();
+    let signers = attestation.attesting_indices.iter();
+    for (index, signature) in signers.zip(attestation.pq_signatures.iter()) {
+        if wanted.contains(index) {
+            indices.push(*index);
+            signatures.push(signature.clone());
+        }
+    }
+    attestation.attesting_indices = Seq::new(indices);
+    attestation.pq_signatures = Seq::new(signatures);
+}
+
+/// The part of a slashing that is about some validators.
+fn part_of(slashing: &AttesterSlashing, wanted: &[u64]) -> AttesterSlashing {
+    let mut set: Set<u64> = Table::new();
+    for index in wanted {
+        set.insert(*index, ());
+    }
+    let mut part = slashing.clone();
+    keep_only(&mut part.attestation_1, &set);
+    keep_only(&mut part.attestation_2, &set);
+    part
+}
+
+/// A slashing in parts that a block or a message has room for. From Izar on, each signature is
+/// apart, so there is no need to send those of validators who only signed one of the two.
+pub fn parts_of(s: &Spec, slashing: &AttesterSlashing) -> Vec<AttesterSlashing> {
+    if !s.has(Fork::Izar) {
+        return vec![slashing.clone()];
+    }
+    let most = s.max_attester_slashing_signatures_per_block / 2;
+    let mut parts = Vec::new();
+    let mut wanted = Vec::new();
+    for index in both(slashing) {
+        if wanted.len() as u64 >= most {
+            parts.push(part_of(slashing, &wanted));
+            wanted.clear();
+        }
+        wanted.push(index);
+    }
+    if !wanted.is_empty() {
+        parts.push(part_of(slashing, &wanted));
+    }
+    parts
 }
 
 impl Operations {
@@ -135,6 +184,11 @@ impl Operations {
             }
         }
         self.choose_attester_slashings(step, contents, &mut slashed);
+        if step.s.has(Fork::Izar) {
+            // Exits come from the execution layer then, and nobody has a withdrawal address to
+            // set.
+            return Ok(());
+        }
         for (index, signed) in self.exits.entries() {
             if contents.voluntary_exits.len() as u64 >= step.s.max_voluntary_exits {
                 break;
@@ -170,7 +224,10 @@ impl Operations {
         if !step.s.fork.slashes_attesters() {
             return;
         }
-        let most = if step.s.has(Fork::Electra) {
+        let is_izar = step.s.has(Fork::Izar);
+        let most = if is_izar {
+            step.s.max_attester_slashings_izar
+        } else if step.s.has(Fork::Electra) {
             step.s.max_attester_slashings_electra
         } else {
             step.s.max_attester_slashings
@@ -181,7 +238,12 @@ impl Operations {
                 valid.push((slashing, places));
             }
         }
+        // How many validators there is room for, from Izar on, with two signatures each.
+        let mut room = step.s.max_attester_slashing_signatures_per_block / 2;
         for _ in 0..most {
+            if is_izar && room == 0 {
+                break;
+            }
             let mut best: u64 = 0;
             let mut found = None;
             for (slashing, places) in &valid {
@@ -201,10 +263,22 @@ impl Operations {
             let Some((slashing, places)) = found else {
                 break;
             };
-            contents.attester_slashings.push(slashing.clone());
+            let mut wanted = Vec::new();
             for place in places {
-                slashed.insert(*place as u64, ());
+                let index = *place as u64;
+                if !is_izar {
+                    slashed.insert(index, ());
+                } else if room > 0 && !slashed.contains(&index) {
+                    room = room.saturating_sub(1);
+                    wanted.push(index);
+                    slashed.insert(index, ());
+                }
             }
+            contents.attester_slashings.push(if is_izar {
+                part_of(slashing, &wanted)
+            } else {
+                slashing.clone()
+            });
         }
     }
 

@@ -147,7 +147,7 @@ fn votes_end_with_the_last_epoch_before_izar() {
     payload_vote.data.slot = slots - 1;
     let mut aggregate = SignedAggregateAndProof::zero(&heze);
     aggregate.message.aggregate = Attestation::zero(&heze);
-    aggregate.message.aggregate.data = vote.data.clone();
+    aggregate.message.aggregate.data = vote.data;
     let mut sync_message = SyncCommitteeMessage::zero(&heze);
     sync_message.slot = slots - 1;
     let mut contribution = SignedContributionAndProof::zero(&heze);

@@ -324,9 +324,9 @@ impl Desk {
 
     pub fn keep_vote(&mut self, gate: &mut Gate, vote: &SingleAttestation) {
         if self.is_open {
-            let votes = &mut self.pools.attestations;
+            let pools = &mut self.pools;
             let _ = gate.at_duties(vote.data.target.epoch, |step| {
-                Ok(votes.add_single(step, vote).is_ok())
+                Ok(pools.add_vote(step, vote).is_ok())
             });
         }
     }

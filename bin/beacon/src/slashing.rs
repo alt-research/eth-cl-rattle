@@ -12,6 +12,7 @@ use crate::queue::Queue;
 use database::Folder;
 use fork_choice::Store;
 use gossip::{Gate, Refusal, Seen, Signed, Topic};
+use pools::parts_of;
 use slasher::{Config, Counts, Finding, MOST_CHUNKS, Slasher, Way};
 use types::{
     AttesterSlashing, IndexedAttestation, SignedBeaconBlock, SignedBeaconBlockHeader, Ssz, encode,
@@ -383,16 +384,23 @@ fn take(
                 ));
                 return;
             }
-            let verdict = Gate::new(&mut node.store, seen, now).attester_slashing(&slashing);
-            if !is_new(verdict, "an attester slashing") {
-                return;
-            }
-            log(&found);
-            // What can't count here still goes into blocks.
-            let _ = node.store.on_attester_slashing(&slashing);
-            desk.pools.operations.add_attester_slashing(&slashing);
-            if broadcast {
-                publish(node, orders, Topic::AttesterSlashing, &slashing);
+            let mut is_told = false;
+            let s = node.spec_at(node.store.current_slot());
+            for part in parts_of(&s, &slashing) {
+                let verdict = Gate::new(&mut node.store, seen, now).attester_slashing(&part);
+                if !is_new(verdict, "an attester slashing") {
+                    continue;
+                }
+                if !is_told {
+                    log(&found);
+                    is_told = true;
+                }
+                // What can't count here still goes into blocks.
+                let _ = node.store.on_attester_slashing(&part);
+                desk.pools.operations.add_attester_slashing(&part);
+                if broadcast {
+                    publish(node, orders, Topic::AttesterSlashing, &part);
+                }
             }
         }
         Finding::Proposer(slashing) => {
