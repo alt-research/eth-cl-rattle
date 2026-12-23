@@ -9,6 +9,7 @@ use crate::math::{Invalid, Outcome, add, divide, ensure, multiply, remainder, sc
 use crate::orbit::has;
 use crate::step::Step;
 use bls::{KeySum, PublicKey, SignatureSet};
+use types::network::PayloadAttestationMessage;
 use types::{
     Attestation, AttestationData, Bits, Fork, IndexedAttestation, PayloadAttestation,
     PayloadAttestationData, PendingAttestation, PqSignature, Ptc, Seq, Signature, shape,
@@ -589,6 +590,18 @@ impl<'a> Step<'a> {
         let pubkeys = self.pubkeys(indices)?;
         let message = self.message(data, DOMAIN_PTC_ATTESTER, self.epoch_of(data.slot));
         self.expect_signature(&pubkeys, &message, signature)
+    }
+
+    /// The same for the message of one member, which is all there is from Izar on.
+    pub fn expect_payload_vote(&mut self, message: &PayloadAttestationMessage) -> Outcome {
+        let data = &message.data;
+        let signed = self.message(data, DOMAIN_PTC_ATTESTER, self.epoch_of(data.slot));
+        self.expect_signed_by(
+            message.validator_index,
+            &signed,
+            &message.signature,
+            &message.pq_signature,
+        )
     }
 
     pub fn process_payload_attestation(&mut self, attestation: &PayloadAttestation) -> Outcome {

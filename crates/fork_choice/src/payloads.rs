@@ -1,15 +1,15 @@
 // Payloads that come apart from their blocks (EIP-7732), and the votes on
 // whether they came in time.
 
-use crate::checkpoints::percent_of;
+use crate::checkpoints::{percent_of, voting_balances};
 use crate::execution::{Execution, NO_ANSWER, Payload, Verdict};
 use crate::store::{PayloadVote, Store, UNKNOWN};
 use crate::tree::{PayloadStatus, Scores, score_of};
 use transition::{Invalid, Outcome, Step, ensure, has_whole_transactions, versioned_hash};
 use types::network::PayloadAttestationMessage;
 use types::{
-    BeaconBlock, ExecutionPayloadEnvelope, NewPayloadRequest, Root, SignedExecutionPayloadEnvelope,
-    Ssz,
+    BeaconBlock, ExecutionPayloadEnvelope, Fork, NewPayloadRequest, Root,
+    SignedExecutionPayloadEnvelope, Ssz,
 };
 
 /// Gloas fork choice, verify_execution_payload_envelope. The caller supplies the
@@ -108,6 +108,34 @@ impl Store {
         count > votes.len() / 2
     }
 
+    /// Whether so many more of the committee are for something than against it that few who
+    /// say one thing and then another can't have made the difference.
+    fn has_margin(&self, place: usize, is_for: impl Fn(&PayloadVote) -> bool) -> bool {
+        let Some(entry) = self.entries.get(place) else {
+            return false;
+        };
+        let mut count = 0usize;
+        let mut against = 0usize;
+        for vote in entry.payload_votes.iter().flatten() {
+            if is_for(vote) {
+                count = count.saturating_add(1);
+            } else {
+                against = against.saturating_add(1);
+            }
+        }
+        let seats = entry.payload_votes.len() as u64;
+        let margin = percent_of(seats, self.s.proposer_score_boost);
+        count.saturating_sub(against) as u64 > margin
+    }
+
+    /// Whether the payload committee can overrule a proposer that left out a payload. From
+    /// Izar on, no block shows its votes, so a narrow majority isn't enough.
+    fn has_clear_votes(&self, place: usize) -> bool {
+        self.s.fork_at(self.current_epoch()) < Fork::Izar
+            || self.has_margin(place, |vote| vote.is_present)
+                && self.has_margin(place, |vote| vote.is_available)
+    }
+
     /// The payload committee's votes on a block, by the place in the committee:
     /// whether the payload was there, and whether its blobs were.
     pub fn payload_votes(&self, place: usize) -> Vec<Option<(bool, bool)>> {
@@ -139,7 +167,10 @@ impl Store {
         if !self.has_payload(place) {
             return false;
         }
-        if self.has_voted_presence(place, true) && self.has_voted_data(place, true) {
+        if self.has_voted_presence(place, true)
+            && self.has_voted_data(place, true)
+            && self.has_clear_votes(place)
+        {
             return true;
         }
         match self.boosted {
@@ -186,24 +217,25 @@ impl Store {
     pub(crate) fn is_weak(&mut self, place: usize, scores: &Scores) -> Outcome<bool> {
         let slot = self.entry(place)?.slot;
         let committee = self.at_block(place, |step| step.slot_committee(slot))??;
-        let mut weight = score_of(scores, place);
-        let threshold = self.s.reorg_head_weight_threshold;
-        let equivocating = std::mem::take(&mut self.equivocating);
-        let balances = self.justified_balances();
-        let mut limit = 0;
-        if let Ok((each, per_slot)) = balances {
-            limit = percent_of(per_slot, threshold);
-            for member in &committee {
-                let validator = *member as usize;
-                if equivocating.get(validator) == Some(&true)
-                    && let Some(balance) = each.get(validator)
-                {
-                    weight = weight.saturating_add(*balance);
-                }
+        let mut suspects = Vec::new();
+        for member in committee {
+            if self.is_equivocating(member as usize) {
+                suspects.push(member as usize);
             }
         }
-        self.equivocating = equivocating;
-        Ok(weight < limit)
+        let mut weight = score_of(scores, place);
+        if !suspects.is_empty() {
+            // Most of them are slashed, and count all the same.
+            let checkpoint = self.counted(&self.justified);
+            let balances = self.at_checkpoint(&checkpoint, |step| voting_balances(step, true))?;
+            for suspect in suspects {
+                let balance = balances.get(suspect).copied().unwrap_or(0);
+                weight = weight.saturating_add(balance);
+            }
+        }
+        let threshold = self.s.reorg_head_weight_threshold;
+        let (_, per_slot) = self.justified_balances()?;
+        Ok(weight < percent_of(per_slot, threshold))
     }
 
     /// Whether a payload is what its block says, as far as can be said without its blobs and
@@ -305,7 +337,7 @@ impl Store {
             let is_member = step.ptc(data.slot)?.contains(&index);
             ensure(is_member, "someone isn't in the payload committee")?;
             ensure(is_now, "a payload attestation isn't for this slot")?;
-            step.expect_payload_attesters(&[index], data, &message.signature)?;
+            step.expect_payload_vote(message)?;
             step.settle()
         })??;
         let vote = PayloadVote {

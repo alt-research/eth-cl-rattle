@@ -93,6 +93,8 @@ pub struct Store {
     pub(crate) boosted: Option<usize>,
     /// Validators who signed what excludes each other. Their votes don't count.
     pub(crate) equivocating: Vec<bool>,
+    /// The slot of the newest block.
+    pub(crate) newest_slot: u64,
     /// All blocks, after those that they build on.
     pub entries: Vec<Entry>,
     pub(crate) places: Table<Root, usize>,
@@ -145,6 +147,7 @@ impl Store {
             unrealized_finalized: checkpoint,
             boosted: None,
             equivocating: Vec::new(),
+            newest_slot: block.slot,
             entries: Vec::new(),
             places: Table::new(),
             checkpoint_states: Vec::new(),
@@ -182,7 +185,7 @@ impl Store {
             (payload.block_hash, payload.parent_hash)
         };
         let votes = if fork >= Fork::Gloas {
-            vec![None; self.s.ptc_size as usize]
+            vec![None; self.s.at(fork).ptc_seats() as usize]
         } else {
             Vec::new()
         };
@@ -229,6 +232,7 @@ impl Store {
     pub(crate) fn insert(&mut self, entry: Entry) -> usize {
         let place = self.entries.len();
         self.places.insert(entry.root, place);
+        self.newest_slot = self.newest_slot.max(entry.slot);
         self.entries.push(entry);
         if let Some(tally) = &mut self.tally {
             tally.push([0; 3]);

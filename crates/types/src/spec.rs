@@ -413,6 +413,15 @@ impl Spec {
         self.fork >= fork
     }
 
+    /// The members of a payload timeliness committee.
+    pub fn ptc_seats(&self) -> u64 {
+        if self.has(Fork::Izar) {
+            self.ptc_size_izar
+        } else {
+            self.ptc_size
+        }
+    }
+
     /// The fork that is active in an epoch.
     pub fn fork_at(&self, epoch: u64) -> Fork {
         let mut found = Fork::Phase0;

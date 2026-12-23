@@ -39,15 +39,6 @@ fn signers(s: &Spec) -> u64 {
     }
 }
 
-/// The members of a payload timeliness committee.
-fn ptc_size(s: &Spec) -> u64 {
-    if s.has(Fork::Izar) {
-        s.ptc_size_izar
-    } else {
-        s.ptc_size
-    }
-}
-
 /// The slots in a number of epochs.
 fn epochs(s: &Spec, count: u64) -> u64 {
     s.slots_per_epoch.saturating_mul(count)
@@ -87,8 +78,8 @@ shapes! {
     BlobCommitments(s) = list(s, s.max_blob_commitments_per_block);
     VersionedHashes(s) = List(s.max_blob_commitments_per_block);
     PayloadAttestations(s) = list(s, s.max_payload_attestations);
-    PtcSize(s) = since(s, Fork::Gloas, ptc_size(s));
-    PtcIndices(s) = List(ptc_size(s));
+    PtcSize(s) = since(s, Fork::Gloas, s.ptc_seats());
+    PtcIndices(s) = List(s.ptc_seats());
     PqSignatureSize(s) = since(s, Fork::Izar, 2264);
     PqSignatures(s) = Progressive(Some(signers(s)));
     VrfProofLength(s) = since(s, Fork::Izar, 33);

@@ -2,7 +2,7 @@
 
 use crate::store::{Message, Store};
 use crate::tree::pending;
-use transition::{Invalid, Outcome, ensure, is_slashable_data};
+use transition::{Invalid, Outcome, Step, ensure, is_slashable_data};
 use types::{
     Attestation, AttestationData, AttesterSlashing, BeaconBlock, Fork, IndexedAttestation, Ssz,
 };
@@ -15,6 +15,10 @@ impl Store {
         ensure(
             is_from_block || target.epoch == current || target.epoch == current.saturating_sub(1),
             "an attestation is for another epoch",
+        )?;
+        ensure(
+            target.epoch >= self.s.start_of(Fork::Izar) || !self.counts_core(),
+            "an attestation is from before Izar",
         )?;
         ensure(
             target.epoch == self.epoch_of(data.slot),
@@ -148,11 +152,18 @@ impl Store {
         let Some(justified) = self.find(&self.justified.root) else {
             return Err(Invalid("the justified block isn't known"));
         };
-        self.at_block(justified, |step| {
+        let look = |step: &mut Step| {
             step.check_indexed_attestation(first)?;
             step.check_indexed_attestation(second)?;
             step.settle()
-        })??;
+        };
+        if self.counts_core() {
+            // The state after the block can be from before Izar, without the new keys.
+            let checkpoint = self.counted(&self.justified);
+            self.at_checkpoint(&checkpoint, look)??;
+        } else {
+            self.at_block(justified, look)??;
+        }
         self.stop_counting(slashing);
         Ok(())
     }

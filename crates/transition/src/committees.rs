@@ -253,11 +253,7 @@ impl<'a> Step<'a> {
         let committees = self.shuffle_committees(epoch, [0; 32])?;
         let seed = self.seed(epoch, DOMAIN_PTC_ATTESTER)?;
         let start = self.start_of(epoch)?;
-        let size = if self.s.has(Fork::Izar) {
-            self.s.ptc_size_izar
-        } else {
-            self.s.ptc_size
-        };
+        let size = self.s.ptc_seats();
         let mut ptcs = Vec::new();
         let mut i = 0;
         while i < self.s.slots_per_epoch {
