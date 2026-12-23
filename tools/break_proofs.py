@@ -321,6 +321,10 @@ FAULTS = [
         ("parcel.slot.saturating_add(1) >= newest", "parcel.slot + 1 >= newest")]),
     ("peers", "shelf.rs", "an overflow", [
         ("self.rest_until = now.saturating_add(pause);", "self.rest_until = now + pause;")]),
+    ("peers", "pace.rs", "an overflow", [
+        ("time.saturating_mul(self.open.saturating_add(1))", "time * (self.open + 1)")]),
+    ("peers", "pool.rs", "an overflow", [
+        ("time.saturating_mul(SLOW).saturating_add(LEEWAY) < took", "time * SLOW + LEEWAY < took")]),
     ("peers", "pool.rs", "a loop without an end", [
         ("        for _ in 0..BUFFER {\n", "        loop {\n")]),
     ("peers", "backfill.rs", "an overflow", [
