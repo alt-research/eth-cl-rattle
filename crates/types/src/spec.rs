@@ -422,6 +422,15 @@ impl Spec {
         }
     }
 
+    /// How many of them each node stays in.
+    pub fn subnets_of_node(&self) -> u64 {
+        if self.has(Fork::Izar) {
+            self.subnets_per_node_izar
+        } else {
+            self.subnets_per_node
+        }
+    }
+
     /// The members of a payload timeliness committee.
     pub fn ptc_seats(&self) -> u64 {
         if self.has(Fork::Izar) {

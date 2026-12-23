@@ -97,6 +97,14 @@ container! {
 }
 
 container! {
+    MetaDataV4 {
+        seq_number: u64;
+        attnets: Bits<AttestationSubnets>;
+        custody_group_count: u64;
+    }
+}
+
+container! {
     #[derive(Copy)]
     BlocksByRange {
         start_slot: u64;
@@ -156,6 +164,7 @@ pub enum Request {
     Ping(u64),
     MetaDataV2,
     MetaDataV3,
+    MetaDataV4,
     BlocksByRange(BlocksByRange),
     BlocksByRoot(BlocksByRoot),
     BlocksByHead(BlocksByHead),
@@ -184,6 +193,7 @@ impl Request {
             Request::Ping(_) => Protocol::Ping,
             Request::MetaDataV2 => Protocol::MetaDataV2,
             Request::MetaDataV3 => Protocol::MetaDataV3,
+            Request::MetaDataV4 => Protocol::MetaDataV4,
             Request::BlocksByRange(_) => Protocol::BlocksByRange,
             Request::BlocksByRoot(_) => Protocol::BlocksByRoot,
             Request::BlocksByHead(_) => Protocol::BlocksByHead,
@@ -209,6 +219,7 @@ impl Request {
             Request::Ping(number) => number.write(s, out),
             Request::MetaDataV2
             | Request::MetaDataV3
+            | Request::MetaDataV4
             | Request::LightFinality
             | Request::LightOptimistic => {}
             Request::BlocksByRange(range) => range.write(s, out),
@@ -233,6 +244,7 @@ impl Request {
             Protocol::Ping => Request::Ping(Ssz::read(s, ssz)?),
             Protocol::MetaDataV2
             | Protocol::MetaDataV3
+            | Protocol::MetaDataV4
             | Protocol::LightFinality
             | Protocol::LightOptimistic
                 if !ssz.is_empty() =>
@@ -241,6 +253,7 @@ impl Request {
             }
             Protocol::MetaDataV2 => Request::MetaDataV2,
             Protocol::MetaDataV3 => Request::MetaDataV3,
+            Protocol::MetaDataV4 => Request::MetaDataV4,
             Protocol::BlocksByRange => Request::BlocksByRange(Ssz::read(s, ssz)?),
             Protocol::BlocksByRoot => Request::BlocksByRoot(Ssz::read(s, ssz)?),
             Protocol::BlocksByHead => Request::BlocksByHead(Ssz::read(s, ssz)?),
@@ -298,6 +311,7 @@ pub enum Answer {
     Ping(u64),
     MetaDataV2(MetaDataV2),
     MetaDataV3(MetaDataV3),
+    MetaDataV4(MetaDataV4),
     Block(SignedBeaconBlock),
     Blob(BlobSidecar),
     Column(DataColumnSidecar),
@@ -317,6 +331,7 @@ impl Answer {
             Answer::Ping(number) => number.write(s, out),
             Answer::MetaDataV2(data) => data.write(s, out),
             Answer::MetaDataV3(data) => data.write(s, out),
+            Answer::MetaDataV4(data) => data.write(s, out),
             Answer::Block(block) => block.write(s, out),
             Answer::Blob(blob) => blob.write(s, out),
             Answer::Column(column) => column.write(s, out),
@@ -337,6 +352,7 @@ impl Answer {
             Protocol::Ping => Answer::Ping(Ssz::read(s, ssz)?),
             Protocol::MetaDataV2 => Answer::MetaDataV2(Ssz::read(s, ssz)?),
             Protocol::MetaDataV3 => Answer::MetaDataV3(Ssz::read(s, ssz)?),
+            Protocol::MetaDataV4 => Answer::MetaDataV4(Ssz::read(s, ssz)?),
             Protocol::BlocksByRange | Protocol::BlocksByRoot | Protocol::BlocksByHead => {
                 Answer::Block(Ssz::read(s, ssz)?)
             }
@@ -363,6 +379,7 @@ impl Answer {
             Answer::Ping(_) => protocol == Protocol::Ping,
             Answer::MetaDataV2(_) => protocol == Protocol::MetaDataV2,
             Answer::MetaDataV3(_) => protocol == Protocol::MetaDataV3,
+            Answer::MetaDataV4(_) => protocol == Protocol::MetaDataV4,
             Answer::Block(_) => matches!(
                 protocol,
                 Protocol::BlocksByRange | Protocol::BlocksByRoot | Protocol::BlocksByHead

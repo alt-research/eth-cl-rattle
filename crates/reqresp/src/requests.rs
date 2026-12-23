@@ -25,6 +25,7 @@ fn has_payload(protocol: Protocol) -> bool {
         protocol,
         Protocol::MetaDataV2
             | Protocol::MetaDataV3
+            | Protocol::MetaDataV4
             | Protocol::LightFinality
             | Protocol::LightOptimistic
     )

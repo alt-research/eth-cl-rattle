@@ -7,9 +7,9 @@ use crate::network::mapping::Outside;
 use crate::network::subnets::Subnets;
 use beacon_api::MetaData;
 use gossip::Topic;
-use reqresp::MetaDataV3;
+use reqresp::{MetaDataV2, MetaDataV3, MetaDataV4};
 use std::net::{Ipv4Addr, Ipv6Addr};
-use types::Bits;
+use types::{Bits, Fork};
 
 /// How many subnets for votes there are, and how many for the sync committee.
 const ATTNETS: usize = 64;
@@ -43,6 +43,7 @@ impl Place {
             fork,
             next_digest,
             subnets: self.subnets,
+            has_sync: clock.spec.fork_at(epoch) < Fork::Izar,
             groups: self.groups,
             ip: self.ip,
             ip6: self.ip6,
@@ -74,7 +75,7 @@ impl Place {
         }
     }
 
-    /// The same as an answer to other nodes.
+    /// The same as an answer to other nodes, in the version from Fulu until Izar.
     pub fn answer(&self) -> MetaDataV3 {
         let mut attnets = Bits::zeros(ATTNETS);
         let mut syncnets = Bits::zeros(SYNCNETS);
@@ -90,6 +91,26 @@ impl Place {
             attnets,
             syncnets,
             custody_group_count: self.groups,
+        }
+    }
+
+    /// The version before.
+    pub fn old_answer(&self) -> MetaDataV2 {
+        let answer = self.answer();
+        MetaDataV2 {
+            seq_number: answer.seq_number,
+            attnets: answer.attnets,
+            syncnets: answer.syncnets,
+        }
+    }
+
+    /// The version from Izar on.
+    pub fn new_answer(&self) -> MetaDataV4 {
+        let answer = self.answer();
+        MetaDataV4 {
+            seq_number: answer.seq_number,
+            attnets: answer.attnets,
+            custody_group_count: answer.custody_group_count,
         }
     }
 }

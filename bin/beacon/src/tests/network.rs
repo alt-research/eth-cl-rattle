@@ -3,7 +3,7 @@
 use crate::clock::{milliseconds, pause};
 use crate::network::discover::contact;
 use crate::network::place::Place;
-use crate::network::rules::{Beacon, pack, rating, unpack};
+use crate::network::rules::{Beacon, pack, rating, topics, unpack};
 use crate::network::subnets::{Joined, Subnets, long_lived};
 use crate::network::{Clock, Event, Order, Queues, Settings, custody_columns, run};
 use crate::queue::Queue;
@@ -211,14 +211,60 @@ fn own_messages_have_the_ids_that_others_give_them() {
 #[test]
 fn bad_votes_cost_as_much_as_bad_blocks() {
     let clock = gossipsub::Clock::mainnet();
-    let cost = |topic| {
-        let rating = rating(topic, &clock);
-        rating.weight * rating.invalid_weight
-    };
-    for topic in [Topic::Vote(1), Topic::SyncMessage(1), Topic::Exit] {
-        assert!((cost(topic) - cost(Topic::Block)).abs() < 1e-9);
+    for (fork, vote, subnets) in [
+        (Fork::Fulu, Topic::Vote(1), 64.0),
+        (Fork::Izar, Topic::Vote(0), 1.0),
+    ] {
+        let s = Spec::mainnet(fork);
+        let cost = |topic| {
+            let rating = rating(&s, topic, &clock);
+            rating.weight * rating.invalid_weight
+        };
+        for topic in [vote, Topic::SyncMessage(1), Topic::Exit] {
+            assert!((cost(topic) - cost(Topic::Block)).abs() < 1e-9);
+        }
+        // All subnets of votes together have the same weight in each fork.
+        assert_eq!(rating(&s, vote, &clock).weight * subnets, 1.0);
     }
-    assert_eq!(rating(Topic::Vote(1), &clock).weight * 64.0, 1.0);
+}
+
+/// All nodes are in the one subnet of votes, and in none of what has ended.
+#[test]
+fn topics_from_izar_on() {
+    let subnets = Subnets {
+        votes: votes(&[5, 6]),
+        sync: 1,
+        columns: 0,
+    };
+    let before = topics(Fork::Heze, &[3, 131], 128, subnets);
+    let after = topics(Fork::Izar, &[3, 131], 128, subnets);
+    let ended = [
+        Topic::Aggregate,
+        Topic::Exit,
+        Topic::CredentialsChange,
+        Topic::Contribution,
+        Topic::LightFinality,
+        Topic::LightOptimistic,
+        Topic::SyncMessage(0),
+        Topic::Vote(5),
+        Topic::Vote(6),
+    ];
+    for topic in ended {
+        assert!(before.contains(&topic) && !after.contains(&topic));
+    }
+    assert!(!before.contains(&Topic::Vote(0)));
+    let mut left = before.clone();
+    left.retain(|topic| !ended.contains(topic));
+    left.push(Topic::Vote(0));
+    assert_eq!(after.len(), left.len());
+    for topic in left {
+        assert!(after.contains(&topic), "{topic:?}");
+    }
+
+    let izar = Spec::mainnet(Fork::Izar);
+    for name in [[0; 32], [7; 32], [0xff; 32]] {
+        assert_eq!(long_lived(&izar, &name, 54321), votes(&[0]));
+    }
 }
 
 /// The part of an RPC that says that a node has joined a topic.
@@ -249,7 +295,11 @@ fn own_messages_that_come_back_are_nothing_new() {
     for _ in 0..2 {
         assert!(gossip.receive(&other, rpc, &rules, 2).is_ok());
         assert!(gossip.take_events().is_empty());
-        gossip.subscribe(&name, rating(Topic::Vote(7), &times), 2);
+        gossip.subscribe(
+            &name,
+            rating(&Spec::mainnet(Fork::Fulu), Topic::Vote(7), &times),
+            2,
+        );
     }
     assert!(!gossip.publish(&name, &packed, &id, 3));
 }
@@ -299,6 +349,12 @@ fn metadata_has_a_new_number_after_each_change() {
     assert_eq!(answer.seq_number, 1001);
     assert_eq!(answer.attnets.as_bytes(), [1, 0, 0, 0, 0, 0, 0, 0x80]);
     assert_eq!(answer.syncnets.as_bytes(), [5]);
+    let old_answer = place.old_answer();
+    assert_eq!(old_answer.seq_number, 1001);
+    assert!(old_answer.attnets == answer.attnets && old_answer.syncnets == answer.syncnets);
+    let new_answer = place.new_answer();
+    assert_eq!(new_answer.seq_number, 1001);
+    assert!(new_answer.attnets == answer.attnets && new_answer.custody_group_count == 4);
     assert!(place.change(old));
     assert_eq!(place.metadata().sequence_number, 1002);
 }
@@ -318,6 +374,30 @@ fn clock() -> Clock {
         spec,
         genesis_time: milliseconds() / 1000 - 1000,
         genesis_validators_root: [7; 32],
+    }
+}
+
+/// Izar has no sync committees, so a node stops naming their subnets when it starts.
+#[test]
+fn records_from_izar_on() {
+    let mut clock = clock();
+    for fork in [Fork::Gloas, Fork::Heze] {
+        clock.spec.epochs[fork.index()] = 0;
+    }
+    clock.spec.epochs[Fork::Izar.index()] = 3;
+    let mut place = place();
+    place.subnets.sync = 0b0010;
+    let mut builder = Builder::new(1);
+    for (epoch, names_them) in [(2, true), (3, false)] {
+        let card = place.card(&clock, epoch);
+        card.write(&mut builder);
+        let record = builder.sign(&[5; 32], &[6; 32]).unwrap();
+        assert_eq!(record.bytes(b"syncnets").is_some(), names_them);
+        assert!(record.bytes(b"attnets").is_some());
+        // Other nodes can do without.
+        let s = clock.spec.at(clock.spec.fork_at(epoch));
+        let found = contact(&s, &record, card.fork.digest).unwrap();
+        assert_eq!(found.sync, if names_them { 0b0010 } else { 0 });
     }
 }
 
@@ -593,7 +673,11 @@ fn a_hostile_node_leaves_room_for_topics() {
         assert!(gossip.receive(&other, &rpc, &rules, 0).is_ok());
     }
     let name = Topic::Vote(7).name(clock().digest(0));
-    gossip.subscribe(&name, rating(Topic::Vote(7), &times), 1);
+    gossip.subscribe(
+        &name,
+        rating(&Spec::mainnet(Fork::Fulu), Topic::Vote(7), &times),
+        1,
+    );
     assert!(gossip.is_subscribed(&name));
 }
 

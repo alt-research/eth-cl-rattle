@@ -85,7 +85,7 @@ fn vote_subnet(step: &mut Step, slot: u64, committee: u64) -> Verdict<u64> {
     let epoch = step.epoch_of(slot);
     let per_slot = known(step.committees(epoch))?.per_slot;
     let before = per_slot.saturating_mul(remainder(slot, step.s.slots_per_epoch));
-    let subnets = step.s.attestation_subnet_count;
+    let subnets = step.s.at(step.s.fork_at(epoch)).attestation_subnets();
     Ok(remainder(before.saturating_add(committee), subnets))
 }
 
@@ -1011,7 +1011,7 @@ impl Validating for Api<'_, '_> {
                 let before = wish.committees_at_slot.saturating_mul(place);
                 let subnet = remainder(
                     before.saturating_add(wish.committee_index),
-                    s.attestation_subnet_count,
+                    self.node.spec_at(wish.slot).attestation_subnets(),
                 );
                 self.desk.need_votes(wish.slot, subnet);
             }

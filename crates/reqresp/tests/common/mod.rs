@@ -72,7 +72,7 @@ pub fn request(s: &Spec, protocol: Protocol, most: usize, noise: &mut Noise) -> 
         Protocol::StatusV1 => plain(84),
         Protocol::StatusV2 => plain(92),
         Protocol::Goodbye | Protocol::Ping => plain(8),
-        Protocol::MetaDataV2 | Protocol::MetaDataV3 => plain(0),
+        Protocol::MetaDataV2 | Protocol::MetaDataV3 | Protocol::MetaDataV4 => plain(0),
         Protocol::BlocksByRange => plain(24),
         Protocol::BlocksByHead => plain(40),
         Protocol::BlobsByRange | Protocol::PayloadsByRange => plain(16),
@@ -122,6 +122,7 @@ pub fn answer(s: &Spec, protocol: Protocol, fork: Fork, noise: &mut Noise) -> Op
         Protocol::StatusV1 => plain(84),
         Protocol::StatusV2 => plain(92),
         Protocol::Goodbye | Protocol::Ping => plain(8),
+        Protocol::MetaDataV4 => plain(24),
         Protocol::MetaDataV2 | Protocol::MetaDataV3 => {
             // Only four bits of the last byte are there.
             let size = if protocol == Protocol::MetaDataV2 {
