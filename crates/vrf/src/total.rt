@@ -1,0 +1,21 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod tree;
+
+pub use tree::{Tree, leaf, node, parent, part, parts, secret};
+
+/// How many levels the tree has, `VRF_TREE_DEPTH`: one leaf for each slot.
+pub const DEPTH: u32 = 32;
+/// The height of the parts that a tree is made of, and of its lowest level that is kept.
+pub const PART: u32 = 16;
+/// The bytes of a secret, a leaf or a node.
+pub const NODE: usize = 40;
+/// The bytes of a seed, which is secret.
+pub const SEED: usize = 32;
+
+pub type Node = [u8; NODE];

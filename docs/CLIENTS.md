@@ -173,7 +173,9 @@ For builders, in [builder](../crates/builder/src), [builders.rs](../bin/beacon/s
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),
 [requests between nodes](../crates/reqresp/README.md) and
-[keys and duties](../crates/keystore/README.md). So has
+[keys and duties](../crates/keystore/README.md) and
+[post-quantum signatures](../crates/xmss/README.md#what-was-learned-from-whom) and
+[RANDAO's secrets from Izar on](../crates/vrf/README.md#what-was-learned-from-whom). So has
 [the validator client](../bin/validator/README.md#what-was-learned-from-whom). The options for an execution client have
 the names that [ethlambda](https://github.com/lambdaclass/ethlambda) gives them.
 

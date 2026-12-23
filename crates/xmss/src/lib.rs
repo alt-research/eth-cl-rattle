@@ -1,12 +1,16 @@
 // leanXMSS, the signatures of validators and builders from Izar on (EIP-8530).
 //
 // A key is a Merkle tree over 2^32 one-time keys, and each of those may sign only one
-// message. Everything is made of Keccak-256, cut to 20 bytes. The rules are those of
-// https://github.com/ethereum/lean-xmss.
+// message. Everything is made of Keccak-256, cut to 20 bytes, and the secrets of SHAKE256.
+// The rules are those of `formal/Scheme/Spec.lean` in https://github.com/ethereum/lean-xmss.
 
 mod hash;
+mod keys;
+mod sign;
 mod verify;
 
+pub use keys::{Key, PART, part, parts};
+pub use sign::TRIES;
 pub use verify::{leaf_of, verify};
 
 /// The bytes of a hash.
@@ -15,6 +19,8 @@ pub const NODE: usize = 20;
 pub const PUBLIC_KEY: usize = 2 * NODE;
 /// What is signed.
 pub const MESSAGE: usize = 40;
+/// A secret seed, which a key is made from.
+pub const SEED: usize = 32;
 /// How many levels the tree has above its leaves.
 pub const HEIGHT: usize = 32;
 /// How many chains of hashes a one-time key has.

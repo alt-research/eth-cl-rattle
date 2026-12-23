@@ -23,7 +23,7 @@ use validator_core::selections::Selections;
 use validator_core::signing::Chain;
 
 /// The last fork whose rules this program knows.
-pub const NEWEST: Fork = Fork::Heze;
+pub const NEWEST: Fork = Fork::Izar;
 
 /// What our validators want of builders.
 #[derive(Clone)]

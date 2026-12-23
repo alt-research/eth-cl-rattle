@@ -1,8 +1,8 @@
 diff --git a/crates/beacon_api/src/containers.rs b/crates/beacon_api/src/containers.rs
-index e30ab4c..4549912 100644
+index 1d2ef93..b9cd852 100644
 --- a/crates/beacon_api/src/containers.rs
 +++ b/crates/beacon_api/src/containers.rs
-@@ -208,7 +208,6 @@ members! {
+@@ -244,7 +244,6 @@ members! {
          source_address;
          validator_pubkey;
          pq_data;
@@ -10,7 +10,7 @@ index e30ab4c..4549912 100644
      }
      BuilderPqRegistrationRequest {
          source_address;
-@@ -335,14 +334,10 @@ members! {
+@@ -392,14 +391,10 @@ members! {
      ValidatorPqRegistration {
          validator_index;
          pq_data;
@@ -25,11 +25,23 @@ index e30ab4c..4549912 100644
      }
      BeaconState {
          genesis_time;
+diff --git a/crates/transition/src/lib.rs b/crates/transition/src/lib.rs
+index e2c21d5..4b4f897 100644
+--- a/crates/transition/src/lib.rs
++++ b/crates/transition/src/lib.rs
+@@ -19,7 +19,6 @@ mod epoch;
+ mod exits;
+ mod genesis;
+ mod income;
+-mod izar;
+ mod justification;
+ mod orbit;
+ mod payload;
 diff --git a/crates/transition/src/registrations.rs b/crates/transition/src/registrations.rs
-index 762d341..458d55e 100644
+index 7a833ad..0fb0b6b 100644
 --- a/crates/transition/src/registrations.rs
 +++ b/crates/transition/src/registrations.rs
-@@ -3,7 +3,7 @@
+@@ -4,7 +4,7 @@
  use crate::edit::Edit;
  use crate::math::Outcome;
  use crate::step::Step;
@@ -38,7 +50,7 @@ index 762d341..458d55e 100644
  use types::{
      BuilderPqRegistration, BuilderPqRegistrationRequest, FAR_FUTURE, Pubkey,
      ValidatorPqRegistration, ValidatorPqRegistrationRequest,
-@@ -62,7 +62,7 @@ impl<'a> Step<'a> {
+@@ -63,7 +63,7 @@ impl<'a> Step<'a> {
          for page in self.state.validator_pq_registrations.pages() {
              for registration in page.iter() {
                  if registration.validator_index != index
@@ -47,7 +59,7 @@ index 762d341..458d55e 100644
                  {
                      return true;
                  }
-@@ -71,18 +71,6 @@ impl<'a> Step<'a> {
+@@ -72,18 +72,6 @@ impl<'a> Step<'a> {
          false
      }
  
@@ -66,7 +78,7 @@ index 762d341..458d55e 100644
      pub fn process_validator_pq_registration(
          &mut self,
          request: &ValidatorPqRegistrationRequest,
-@@ -98,35 +86,12 @@ impl<'a> Step<'a> {
+@@ -99,36 +87,12 @@ impl<'a> Step<'a> {
          {
              return Ok(());
          }
@@ -83,9 +95,10 @@ index 762d341..458d55e 100644
 -            let Some(target) = self.find(&pubkey) else {
 -                return Ok(());
 -            };
+-            let taker = self.state.validators.at(target)?;
 -            if target == place
 -                || request.sweep_threshold != 0
--                || !is_active(self.state.validators.at(target)?, self.current_epoch())
+-                || !is_active(taker, self.current_epoch())
 -                || !self.has_own_key(target as u64)
 -            {
 -                return Ok(());
@@ -105,7 +118,7 @@ index 762d341..458d55e 100644
          };
          match self.validator_registration(index) {
              Some(i) => self.state.validator_pq_registrations.set(i, registration),
-@@ -160,7 +125,6 @@ impl<'a> Step<'a> {
+@@ -162,7 +126,6 @@ impl<'a> Step<'a> {
          let registration = BuilderPqRegistration {
              builder_pubkey: request.builder_pubkey,
              pq_data: request.pq_data,
@@ -113,11 +126,50 @@ index 762d341..458d55e 100644
          };
          match self.builder_registration(&request.builder_pubkey) {
              Some(i) => self.state.builder_pq_registrations.set(i, registration),
+diff --git a/crates/transition/src/total.rt b/crates/transition/src/total.rt
+index 5f44056..f31f6c3 100644
+--- a/crates/transition/src/total.rt
++++ b/crates/transition/src/total.rt
+@@ -21,7 +21,6 @@ mod epoch;
+ mod exits;
+ mod genesis;
+ mod income;
+-mod izar;
+ mod justification;
+ mod orbit;
+ mod payload;
+diff --git a/crates/transition/src/upgrade.rs b/crates/transition/src/upgrade.rs
+index b48781a..077a9f3 100644
+--- a/crates/transition/src/upgrade.rs
++++ b/crates/transition/src/upgrade.rs
+@@ -14,12 +14,6 @@ impl<'a> Step<'a> {
+     /// Makes a state of the next fork out of one of the fork before.
+     pub fn upgrade(&mut self, fork: Fork) -> Outcome {
+         ensure(self.s.fork.next() == Some(fork), "forks can't be left out")?;
+-        let quorum = if fork == Fork::Izar {
+-            // By the rules of the fork before.
+-            self.builder_quorum()?
+-        } else {
+-            0
+-        };
+         self.s = self.s.at(fork);
+         self.forget();
+         self.state.fork = ForkRecord {
+@@ -45,7 +39,8 @@ impl<'a> Step<'a> {
+                 self.state.deposit_requests_start_index = 0;
+                 Ok(())
+             }
+-            Fork::Izar => self.upgrade_to_izar(quorum),
++            // v1.7.0-beta.6 has no Izar, and its registrations have too little for it.
++            Fork::Izar => Err(Invalid("there is no Izar")),
+             // The new fields of Capella and Deneb start with zeros.
+             _ => Ok(()),
+         }
 diff --git a/crates/types/src/beacon.rs b/crates/types/src/beacon.rs
-index c5e4ebe..3d35793 100644
+index e35c1c3..3bbc6c9 100644
 --- a/crates/types/src/beacon.rs
 +++ b/crates/types/src/beacon.rs
-@@ -315,8 +315,7 @@ container! {
+@@ -306,8 +306,7 @@ container! {
      ValidatorPqRegistrationRequest {
          source_address: Address;
          validator_pubkey: Pubkey;
@@ -127,7 +179,7 @@ index c5e4ebe..3d35793 100644
      }
  }
  
-@@ -324,7 +323,7 @@ container! {
+@@ -315,7 +314,7 @@ container! {
      BuilderPqRegistrationRequest {
          source_address: Address;
          builder_pubkey: Pubkey;
@@ -136,7 +188,7 @@ index c5e4ebe..3d35793 100644
      }
  }
  
-@@ -516,18 +515,14 @@ container! {
+@@ -531,18 +530,14 @@ container! {
  container! {
      ValidatorPqRegistration {
          validator_index: u64;

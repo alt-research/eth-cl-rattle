@@ -49,7 +49,7 @@ More is proved of the code that matters most:
 
 | Code | Claim | Where it is made |
 |---|---|---|
-| All 35 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
+| All 36 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
 | The program `bin/beacon` | It never panics, whatever its arguments and files are | `#![never_panics]` in `src/never_panics.rt` |
 | The program `bin/validator` | The same. That it never signs twice is tested, not proved. | `#![never_panics]` in `src/never_panics.rt` |
 | `crates/store/database`, which reads and writes the files of `crates/store` | It never panics. That it ends isn't proved, since a disk may never answer. | The same |
@@ -67,7 +67,7 @@ grep -L 'root = "src/never_panics.rt"' bin/{beacon,validator}/BUILD.bazel crates
 So the checks on a message from the network, the state transition, fork choice, light clients
 and the cryptography can't be stopped by an overflow, a bad index, a division by zero or an
 endless loop. If you break one of the checks behind that, the build names the line and stops:
-`tools/break_proofs.py` does it [309 times](docs/TESTS.md#broken-code).
+`tools/break_proofs.py` does it [320 times](docs/TESTS.md#broken-code).
 
 `proofs/` has what Rattle doesn't find by itself: the invariants of loops, the sizes by which
 recursion ends, and a few lemmas.
@@ -127,8 +127,11 @@ recursion ends, and a few lemmas.
 - **After a crash.** That `crates/store` finds the right data again is tested and not proved.
 - **Passing on isn't believing.** The gossip checks accept a message if a node should pass
   it on. Fork choice then checks it once more.
-- **Gloas and Heze** are as in v1.7.1 of the specs. Gloas runs on Hoodi and Sepolia, but not
-  yet on mainnet. Heze's EIPs are drafts, so it is the least certain part.
+- **Gloas, Heze and Izar** are as in v1.7.2 of the specs. Gloas runs on Hoodi and Sepolia, but not
+  yet on mainnet. The EIPs of Heze and Izar are drafts, and Izar's signature scheme is still being
+  audited, so these are the least certain parts.
+- **A leaf signs once.** That a post-quantum key never signs twice with a leaf is tested, not proved.
+  It takes that the data folder isn't put back to an older copy, and that no other program has the key.
 
 ### Known weak spots
 

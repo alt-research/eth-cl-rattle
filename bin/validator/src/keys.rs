@@ -4,6 +4,10 @@
 // API. Either way, it signs two kinds of things only: what `Keeper` has approved, and what is
 // harmless. Keys can come and go while the program runs, through the key manager.
 //
+// From Izar on, validators have post-quantum keys. Those are local, and come only when the
+// program starts. Each signature takes a leaf that `Counter` has on the disk as used. A key of
+// either kind signs only messages of its own forks.
+//
 // A remote signer is asked only after all local keys have signed, so a signer that is slow or
 // away holds up nobody but its own keys, and those only until the duty's end. Each signer gets
 // threads of its own. What it answers is used only if it is a signature of the right root by
@@ -11,21 +15,30 @@
 
 use crate::clock::now;
 use crate::connection::Connection;
+use crate::counter::{Counter, why_not};
 use crate::keeper::{Approved, lock};
 use crate::locks::Mutex;
 use crate::threads::both;
 use bls::{PublicKey, SecretKey, verify};
 use http::{Address, post_to};
-use keystore::Keystore;
+use keystore::{Keystore, PqSecrets, is_pq, pq_name};
 use std::fs::{self, File};
+use std::sync::Arc;
 use table::Table;
-use types::{Pubkey, Root, Signature};
+use types::{PqPubkey, Pubkey, Reveal, Root, Signature, key_in};
 use validator_core::exits::Leaving;
+use validator_core::leaves::Leaf;
+use validator_core::post_quantum::{Seeds, Signer, Unopened, open_keys, reveal};
 use validator_core::remote::{read_signature, request, sign_path};
-use validator_core::signing::{Chain, Harmless, Message};
+use validator_core::signing::{Chain, Harmless, Message, Seal};
 
 /// The name of a keystore in a folder of its own, which most clients give it.
 pub const FILE: &str = "voting-keystore.json";
+
+/// What the caches of a post-quantum key are named, after its keystore without `.json`. They
+/// hold no secret, but take hours to make again.
+pub const KEY_CACHE: &str = "xmss-cache";
+pub const VRF_CACHE: &str = "vrf-cache";
 
 /// How many requests go to one signer at once.
 const WAYS: usize = 8;
@@ -48,6 +61,15 @@ pub enum Place {
         derivation_path: String,
     },
     Remote(Remote),
+    /// What a validator has from Izar on.
+    PostQuantum(Arc<PostQuantum>),
+}
+
+/// A validator's post-quantum key, and its tree of secrets for RANDAO.
+pub struct PostQuantum {
+    public_key: PqPubkey,
+    signer: Mutex<Signer>,
+    secrets: vrf::Tree,
 }
 
 /// A key in a signer.
@@ -83,6 +105,12 @@ pub struct Keys {
     /// Where the keystores and their passwords are.
     pub folder: String,
     pub passwords: String,
+    /// Keystores of post-quantum keys, until `start_post_quantum`.
+    later: Vec<(String, PqSecrets)>,
+    /// The leaves that these keys have used. `None` if there are none.
+    counter: Mutex<Option<Counter>>,
+    /// How many of them sign at once.
+    threads: usize,
     /// Another program that asks can't use the same keystores.
     _lock: File,
 }
@@ -131,11 +159,57 @@ pub struct Asked {
 }
 
 /// Signatures for some jobs, by their places.
-pub type Turn = Vec<(usize, Signature)>;
+pub type Turn = Vec<(usize, Seal)>;
+
+/// What came of some jobs at once: the signatures of local keys, the jobs for signers, and
+/// those that failed, and why.
+pub struct Local {
+    pub signed: Turn,
+    pub asked: Vec<Asked>,
+    pub failed: Vec<(usize, String)>,
+}
+
+/// A job for a post-quantum key, which has no leaf yet.
+struct Waiting {
+    place: usize,
+    key: Arc<PostQuantum>,
+    root: Root,
+    pubkey: Pubkey,
+    number: u64,
+}
+
+/// What a post-quantum key signs, and where.
+struct Task {
+    place: usize,
+    key: Arc<PostQuantum>,
+    root: Root,
+    leaf: Leaf,
+}
+
+/// Signs at leaves that the disk has as used, on up to so many threads. Each takes some 20 ms.
+fn sign_tasks(mut tasks: Vec<Task>, threads: usize) -> Vec<(usize, Result<Seal, String>)> {
+    let half = tasks.len() / 2;
+    if threads < 2 || half == 0 {
+        let mut signed = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            let seal = task.key.signer.lock().sign(task.leaf, &task.root);
+            let seal = seal.map_err(|_| "its key has no such leaf".to_string());
+            signed.push((task.place, seal));
+        }
+        return signed;
+    }
+    let right = tasks.split_off(half);
+    let (mut signed, more) = both(
+        move || sign_tasks(right, threads - threads / 2),
+        move || sign_tasks(tasks, threads / 2),
+    );
+    signed.extend(more);
+    signed
+}
 
 /// What the signers have answered so far.
 pub struct Ready {
-    signed: Vec<(usize, Signature)>,
+    signed: Turn,
     failed: Vec<(usize, String)>,
     is_done: bool,
 }
@@ -150,7 +224,7 @@ impl Ready {
     }
 
     /// The signatures that have come since the last look, and whether all signers have answered.
-    pub fn take(ready: &Mutex<Ready>) -> (Vec<(usize, Signature)>, bool) {
+    pub fn take(ready: &Mutex<Ready>) -> (Turn, bool) {
         let mut ready = ready.lock();
         let signed = std::mem::take(&mut ready.signed);
         (signed, ready.is_done)
@@ -176,13 +250,15 @@ macro_rules! sign_in_turns {
         let jobs: &[crate::keys::Job] = $jobs;
         let end: u64 = $end;
         let mut take = $take;
-        let (signed, asked) = keys.sign_local(jobs);
+        let crate::keys::Local {
+            signed,
+            asked,
+            mut failed,
+        } = keys.sign_local(chain, jobs);
         if !signed.is_empty() {
             take(signed);
         }
-        if asked.is_empty() {
-            Vec::new()
-        } else {
+        if !asked.is_empty() {
             let ready = crate::keys::Ready::new();
             crate::threads::both(
                 || keys.sign_remote(chain, jobs, asked, end, &ready),
@@ -197,8 +273,9 @@ macro_rules! sign_in_turns {
                     }
                 },
             );
-            crate::keys::Ready::failed(&ready)
+            failed.extend(crate::keys::Ready::failed(&ready));
         }
+        failed
     }};
 }
 
@@ -232,19 +309,30 @@ fn find(folder: &str) -> Result<Vec<(String, String)>, String> {
     Ok(found)
 }
 
+/// What a keystore holds.
+pub enum Unsealed {
+    Bls(SecretKey),
+    /// What a validator has from Izar on.
+    PostQuantum(PqSecrets),
+}
+
 /// Opens a keystore with its password.
-fn unseal(sealed: &Sealed) -> Result<(Pubkey, SecretKey), String> {
+fn unseal(sealed: &Sealed) -> Result<(Pubkey, Unsealed), String> {
     let told = |error| format!("{}: {error:?}", sealed.path);
+    if sealed.keystore.pubkey.as_ref().is_some_and(is_pq) {
+        let secrets = sealed.keystore.open_pq(&sealed.password).map_err(told)?;
+        return Ok((pq_name(&secrets.public_key), Unsealed::PostQuantum(secrets)));
+    }
     let secret = sealed.keystore.open_key(&sealed.password).map_err(told)?;
     let Some(key) = SecretKey::from_bytes(&secret) else {
         return Err(format!("{} has no key", sealed.path));
     };
-    Ok((key.public_key().to_bytes(), key))
+    Ok((key.public_key().to_bytes(), Unsealed::Bls(key)))
 }
 
 /// Opens keystores on up to so many threads, and gives the keys in their order. Each takes
 /// about a second.
-pub fn unseal_all(sealed: &[Sealed], threads: usize) -> Vec<Result<(Pubkey, SecretKey), String>> {
+pub fn unseal_all(sealed: &[Sealed], threads: usize) -> Vec<Result<(Pubkey, Unsealed), String>> {
     let half = sealed.len() / 2;
     let (Some(left), Some(right)) = (sealed.get(..half), sealed.get(half..)) else {
         return Vec::new();
@@ -264,8 +352,70 @@ pub fn unseal_all(sealed: &[Sealed], threads: usize) -> Vec<Result<(Pubkey, Secr
     opened
 }
 
+/// A cache of a post-quantum key, beside its keystore.
+pub fn cache_path(keystore: &str, cache: &str) -> String {
+    let name = keystore.strip_suffix(".json").unwrap_or(keystore);
+    format!("{name}.{cache}")
+}
+
+/// Opens a post-quantum key with the caches beside its keystore. `next` is the leaf where it
+/// signs next.
+fn load(keystore: &str, secrets: &PqSecrets, next: u64) -> Result<PostQuantum, String> {
+    let (key_path, vrf_path) = (
+        cache_path(keystore, KEY_CACHE),
+        cache_path(keystore, VRF_CACHE),
+    );
+    let read = |path: &str| fs::read(path).map_err(|error| format!("{path}: {error}"));
+    let seeds = Seeds {
+        key_seed: &secrets.key_seed,
+        vrf_seed: &secrets.vrf_seed,
+        public_key: &secrets.public_key,
+        vrf_root: &secrets.vrf_root,
+    };
+    let opened = open_keys(seeds, &read(&key_path)?, &read(&vrf_path)?, next);
+    let (signer, tree) = opened.map_err(|unopened| {
+        let path = match unopened {
+            Unopened::KeyCache => key_path,
+            Unopened::VrfCache => vrf_path,
+        };
+        format!("{path} isn't of the key in {keystore}")
+    })?;
+    Ok(PostQuantum {
+        public_key: secrets.public_key,
+        signer: Mutex::new(signer),
+        secrets: tree,
+    })
+}
+
+/// Opens post-quantum keys on up to so many threads, and gives them in their order. Each reads
+/// 80 MB, and takes some seconds.
+fn load_all(
+    found: &[(String, PqSecrets)],
+    counter: &Counter,
+    threads: usize,
+) -> Vec<Result<PostQuantum, String>> {
+    let half = found.len() / 2;
+    let (Some(left), Some(right)) = (found.get(..half), found.get(half..)) else {
+        return Vec::new();
+    };
+    if threads < 2 || half == 0 {
+        let mut loaded = Vec::with_capacity(found.len());
+        for (keystore, secrets) in found {
+            let next = counter.next(&secrets.public_key).unwrap_or(0);
+            loaded.push(load(keystore, secrets, next));
+        }
+        return loaded;
+    }
+    let (mut loaded, more) = both(
+        || load_all(left, counter, threads / 2),
+        || load_all(right, counter, threads - threads / 2),
+    );
+    loaded.extend(more);
+    loaded
+}
+
 /// The password of a keystore `NAME`, in the file `NAME` or `NAME.txt`.
-fn password_of(passwords: &str, name: &str) -> Result<(String, String), String> {
+pub fn password_of(passwords: &str, name: &str) -> Result<(String, String), String> {
     let mut path = format!("{passwords}/{name}");
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
@@ -340,8 +490,15 @@ impl Keys {
             keys: Table::new(),
             next: 0,
         };
+        let mut later = Vec::new();
         for (one, opened) in sealed.iter().zip(unseal_all(&sealed, threads)) {
-            let (pubkey, secret) = opened?;
+            let (pubkey, secret) = match opened? {
+                (pubkey, Unsealed::Bls(secret)) => (pubkey, secret),
+                (_, Unsealed::PostQuantum(secrets)) => {
+                    later.push((one.path.clone(), secrets));
+                    continue;
+                }
+            };
             let place = Place::Local {
                 secret,
                 keystore: Some(one.path.clone()),
@@ -356,8 +513,72 @@ impl Keys {
             timeout_ms,
             folder: folder.to_string(),
             passwords: passwords.to_string(),
+            later,
+            counter: Mutex::new(None),
+            threads,
             _lock: lock,
         })
+    }
+
+    /// How many post-quantum keys wait for `start_post_quantum`.
+    pub fn waiting(&self) -> usize {
+        self.later.len()
+    }
+
+    /// Opens the post-quantum keys that `open` has found, once it's known which network this
+    /// is, with the file in the data folder that says which of their leaves are used. If one
+    /// can't be opened, none may sign.
+    pub fn start_post_quantum(&mut self, folder: &str, network: &Root) -> Result<(), String> {
+        let later = std::mem::take(&mut self.later);
+        if later.is_empty() {
+            return Ok(());
+        }
+        let mut names = Vec::with_capacity(later.len());
+        for (path, secrets) in &later {
+            if names.contains(&secrets.public_key) {
+                return Err(format!("{path} has a key that is there twice"));
+            }
+            names.push(secrets.public_key);
+        }
+        let counter = Counter::open(folder, network, &names)?;
+        for loaded in load_all(&later, &counter, self.threads) {
+            let key = loaded?;
+            let pubkey = pq_name(&key.public_key);
+            self.add(pubkey, Place::PostQuantum(Arc::new(key)));
+        }
+        *self.counter.lock() = Some(counter);
+        Ok(())
+    }
+
+    /// Makes what the next signatures of the post-quantum keys need, so that they don't have
+    /// to wait for it. Mostly it's there already. Gives the keys that have no leaf left.
+    pub fn prepare(&self) -> Vec<Pubkey> {
+        let mut found = Vec::new();
+        for (pubkey, entry) in self.set.lock().keys.entries() {
+            if let Place::PostQuantum(key) = &entry.place {
+                found.push((*pubkey, key.clone()));
+            }
+        }
+        let mut spent = Vec::new();
+        for (pubkey, key) in found {
+            if !key.signer.lock().prepare() {
+                spent.push(pubkey);
+            }
+        }
+        spent
+    }
+
+    /// What a post-quantum key reveals in its block of a slot, which takes some 40 ms. `None`
+    /// if the key isn't one, or its tree doesn't reach that far.
+    pub fn reveal(&self, pubkey: &Pubkey, slot: u64) -> Option<Reveal> {
+        let key = match self.set.lock().keys.get(pubkey) {
+            Some(Entry {
+                place: Place::PostQuantum(key),
+                ..
+            }) => key.clone(),
+            _ => return None,
+        };
+        reveal(&key.secrets, slot)
     }
 
     pub fn len(&self) -> usize {
@@ -377,7 +598,14 @@ impl Keys {
         pubkeys
     }
 
-    /// The local keys, with their derivation paths.
+    /// The keys that sign from Izar on, or those until then.
+    pub fn pubkeys_of(&self, is_izar: bool) -> Vec<Pubkey> {
+        let mut pubkeys = self.pubkeys();
+        pubkeys.retain(|pubkey| key_in(pubkey).is_some() == is_izar);
+        pubkeys
+    }
+
+    /// The local keys that the key manager can change, with their derivation paths.
     pub fn locals(&self) -> Vec<(Pubkey, String)> {
         let set = self.set.lock();
         let mut found = Vec::new();
@@ -413,15 +641,16 @@ impl Keys {
         true
     }
 
-    /// Takes keys away, if they are of the kind `is_remote` says. From when this returns, they
-    /// sign nothing. Gives where each was.
+    /// Takes keys away, if they are of the kind `is_remote` says, and none that are post-quantum.
+    /// From when this returns, they sign nothing. Gives where each was.
     pub fn remove(&self, pubkeys: &[Pubkey], is_remote: bool) -> Vec<Option<Place>> {
         let mut set = self.set.lock();
         let mut removed = Vec::with_capacity(pubkeys.len());
         for pubkey in pubkeys {
-            let is_kind = match set.keys.get(pubkey) {
-                Some(entry) => matches!(entry.place, Place::Remote(_)) == is_remote,
-                None => false,
+            let is_kind = match set.keys.get(pubkey).map(|entry| &entry.place) {
+                Some(Place::Remote(_)) => is_remote,
+                Some(Place::Local { .. }) => !is_remote,
+                Some(Place::PostQuantum(_)) | None => false,
             };
             if !is_kind {
                 removed.push(None);
@@ -433,30 +662,104 @@ impl Keys {
         removed
     }
 
-    /// Signs with the local keys, and gives the places of the jobs whose keys are remote.
-    pub fn sign_local(&self, jobs: &[Job]) -> (Vec<(usize, Signature)>, Vec<Asked>) {
-        let set = self.set.lock();
-        let mut signed = Vec::with_capacity(jobs.len());
-        let mut asked = Vec::new();
-        let mut place: usize = 0;
-        for job in jobs {
-            let Some(entry) = set.keys.get(&job.pubkey) else {
-                place = place.saturating_add(1);
-                continue;
-            };
-            match &entry.place {
-                Place::Local { secret, .. } => {
-                    signed.push((place, secret.sign(&job.signing_root).to_bytes()));
+    /// Signs with the local keys, and gives the places of the jobs whose keys are remote. A key
+    /// that isn't of the message's fork signs nothing.
+    pub fn sign_local(&self, chain: &Chain, jobs: &[Job]) -> Local {
+        let mut out = Local {
+            signed: Vec::with_capacity(jobs.len()),
+            asked: Vec::new(),
+            failed: Vec::new(),
+        };
+        let mut waiting = Vec::new();
+        {
+            let set = self.set.lock();
+            let mut next: usize = 0;
+            for job in jobs {
+                let place = next;
+                next = next.saturating_add(1);
+                let Some(entry) = set.keys.get(&job.pubkey) else {
+                    continue;
+                };
+                let is_new = matches!(entry.place, Place::PostQuantum(_));
+                if !chain.is_for(is_new, job.message) {
+                    let reason = "a key of its kind doesn't sign this".to_string();
+                    out.failed.push((place, reason));
+                    continue;
                 }
-                Place::Remote(remote) => asked.push(Asked {
-                    place,
-                    remote: remote.clone(),
-                    number: entry.number,
-                }),
+                match &entry.place {
+                    Place::Local { secret, .. } => {
+                        let signature = secret.sign(&job.signing_root).to_bytes();
+                        out.signed.push((place, Seal::new(signature)));
+                    }
+                    Place::Remote(remote) => out.asked.push(Asked {
+                        place,
+                        remote: remote.clone(),
+                        number: entry.number,
+                    }),
+                    Place::PostQuantum(key) => waiting.push(Waiting {
+                        place,
+                        key: key.clone(),
+                        root: job.signing_root,
+                        pubkey: job.pubkey,
+                        number: entry.number,
+                    }),
+                }
             }
-            place = place.saturating_add(1);
         }
-        (signed, asked)
+        if !waiting.is_empty() {
+            self.sign_post_quantum(waiting, &mut out);
+        }
+        out
+    }
+
+    /// Gives each job a leaf of its own, all with one write, and signs at them.
+    fn sign_post_quantum(&self, waiting: Vec<Waiting>, out: &mut Local) {
+        let mut names = Vec::with_capacity(waiting.len());
+        for one in &waiting {
+            names.push(one.key.public_key);
+        }
+        // From here on, the disk has the leaves as used.
+        let taken = match self.counter.lock().as_mut() {
+            Some(counter) => counter.take(&names),
+            None => Err("nobody counts the leaves of its key".to_string()),
+        };
+        let leaves = match taken {
+            Ok(leaves) => leaves,
+            Err(reason) => {
+                for one in &waiting {
+                    out.failed.push((one.place, reason.clone()));
+                }
+                return;
+            }
+        };
+        let mut tasks = Vec::with_capacity(waiting.len());
+        for (one, leaf) in waiting.iter().zip(leaves) {
+            match leaf {
+                Ok(leaf) => tasks.push(Task {
+                    place: one.place,
+                    key: one.key.clone(),
+                    root: one.root,
+                    leaf,
+                }),
+                Err(refused) => out.failed.push((one.place, why_not(refused))),
+            }
+        }
+        let signed = sign_tasks(tasks, self.threads);
+        let set = self.set.lock();
+        for (place, seal) in signed {
+            let is_here = waiting.iter().any(|one| {
+                one.place == place
+                    && set.keys.get(&one.pubkey).map(|entry| entry.number) == Some(one.number)
+            });
+            match seal {
+                Ok(_) if !is_here => {
+                    let reason = "the key has been removed".to_string();
+                    out.failed.push((place, reason));
+                }
+                Ok(seal) => out.signed.push((place, seal)),
+                Err(reason) => out.failed.push((place, reason)),
+            }
+        }
     }
 
     /// A free connection to a signer.
@@ -585,21 +888,18 @@ impl Keys {
             Ok(_) if !is_here => ready
                 .failed
                 .push((one.place, "the key has been removed".to_string())),
-            Ok(signature) => ready.signed.push((one.place, signature)),
+            Ok(signature) => ready.signed.push((one.place, Seal::new(signature))),
             Err(reason) => ready.failed.push((one.place, reason)),
         }
     }
 
     /// Signs one job.
-    pub fn sign(&self, chain: &Chain, job: &Job, end: u64) -> Result<Signature, String> {
+    pub fn sign(&self, chain: &Chain, job: &Job, end: u64) -> Result<Seal, String> {
         let mut found = Err("its key is missing".to_string());
         let jobs = [*job];
-        let failed = sign_in_turns!(self, chain, &jobs, end, |mut signed: Vec<(
-            usize,
-            Signature
-        )>| {
-            if let Some((_, signature)) = signed.pop() {
-                found = Ok(signature);
+        let failed = sign_in_turns!(self, chain, &jobs, end, |mut signed: crate::keys::Turn| {
+            if let Some((_, seal)) = signed.pop() {
+                found = Ok(seal);
             }
         });
         for (_, reason) in failed {
@@ -610,12 +910,12 @@ impl Keys {
 
     /// Signs all jobs, and gives the signatures in their order. A key that is missing or that
     /// failed gives `None`.
-    pub fn sign_all(&self, chain: &Chain, jobs: &[Job], end: u64) -> Vec<Option<Signature>> {
+    pub fn sign_all(&self, chain: &Chain, jobs: &[Job], end: u64) -> Vec<Option<Seal>> {
         let mut found = vec![None; jobs.len()];
         sign_in_turns!(self, chain, jobs, end, |signed: crate::keys::Turn| {
-            for (place, signature) in signed {
+            for (place, seal) in signed {
                 if let Some(slot) = found.get_mut(place) {
-                    *slot = Some(signature);
+                    *slot = Some(seal);
                 }
             }
         });

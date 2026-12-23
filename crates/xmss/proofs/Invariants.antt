@@ -1,13 +1,74 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.xmss.crate.given use hash-walk-given, verify-digits-given, verify-verify-given
-from RattleGenerated.Prelude use ℕ, ⊤, ◌-◌
+from Rattle.xmss.crate.given use
+    hash-chain-given, hash-starts-given, keys-climb-given, keys-impl-Key-path-given, keys-one_time-given,
+    keys-pairs-given, keys-subtree-given, keys-upper-given, sign-impl-Key-sign-given, sign-search-given,
+    verify-digits-given, verify-verify-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌^◌
 
-abbrev pub hash-walk {𝓁} : hash-walk-given {𝓁, _}
-hash-walk = record {
+abbrev pub hash-chain {𝓁} : hash-chain-given {𝓁, _}
+hash-chain = record {
   loop-at = λ now. ⊤;
-  loop-at-measure = λ now. 3 - now.at;
+  loop-at-measure = λ now. now.to - now.at;
+}
+
+abbrev pub hash-starts {𝓁} : hash-starts-given {𝓁, _}
+hash-starts = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 80 - now.i;
+}
+
+abbrev pub keys-one_time {𝓁} : keys-one_time-given {𝓁, _}
+keys-one_time = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 80 - now.i;
+}
+
+abbrev pub keys-pairs {𝓁} : keys-pairs-given {𝓁, _}
+keys-pairs = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub keys-subtree {𝓁} : keys-subtree-given {𝓁, _}
+keys-subtree = record {
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. now.count - now.k;
+}
+
+abbrev pub keys-climb {𝓁} : keys-climb-given {𝓁, _}
+keys-climb = record {
+  loop-height = λ now. ⊤;
+  loop-height-measure = λ now. 32 - now.height;
+}
+
+abbrev pub keys-upper {𝓁} : keys-upper-given {𝓁, _}
+keys-upper = record {
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. 32 - now.at;
+}
+
+abbrev pub keys-impl-Key-path {𝓁} : keys-impl-Key-path-given {𝓁, _}
+keys-impl-Key-path = record {
+  loop-z = λ now. ⊤;
+  loop-z-measure = λ now. 32 - now.z;
+}
+
+abbrev pub sign-search {𝓁} : sign-search-given {𝓁, _}
+sign-search = record {
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. 2 - now.k;
+  loop-tries = λ now. ⊤;
+  loop-tries-measure = λ now. 2 ^ 32 - now.tries;
+}
+
+abbrev pub sign-impl-Key-sign {𝓁} : sign-impl-Key-sign-given {𝓁, _}
+sign-impl-Key-sign = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 80 - now.i;
+  loop-z = λ now. ⊤;
+  loop-z-measure = λ now. 32 - now.z;
 }
 
 abbrev pub verify-digits {𝓁} : verify-digits-given {𝓁, _}

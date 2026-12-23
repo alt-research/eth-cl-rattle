@@ -401,12 +401,6 @@ impl Spec {
         }
     }
 
-    /// Whether the registrations of post-quantum keys outlast those who made them. The consensus
-    /// specs want this from v1.7.2 on, for Izar. Networks without Izar still go by v1.7.1.
-    pub fn keeps_registrations(&self) -> bool {
-        self.start_of(Fork::Izar) != crate::FAR_FUTURE
-    }
-
     /// The same network under the rules of another fork.
     pub fn at(&self, fork: Fork) -> Spec {
         let mut spec = self.clone();

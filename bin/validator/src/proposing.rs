@@ -15,7 +15,7 @@ use crate::keys::Job;
 use crate::nodes::{JSON, Nodes, SSZ};
 use http::Response;
 use types::builder::{BlindedBeaconBlock, SignedBlindedBeaconBlock};
-use types::{BeaconBlock, Fork, SignedBeaconBlock, Spec, Ssz, encode};
+use types::{BeaconBlock, Fork, Pubkey, Reveal, SignedBeaconBlock, Spec, Ssz, encode, key_in};
 use validator_core::answers::BlockDuty;
 use validator_core::checks::{Contents, check_bid_block, check_blinded, check_block};
 use validator_core::clock::Moment;
@@ -48,9 +48,40 @@ enum Made {
 /// What a status of 202 means.
 const ALREADY: &str = ", but the node had it already or can't use it";
 
+/// What a validator reveals in its block of a slot.
+struct Ahead {
+    slot: u64,
+    pubkey: Pubkey,
+    reveal: Reveal,
+}
+
+/// Makes the reveal of a block in the next slot, from Izar on, so that the block needn't wait
+/// for it.
+fn look_ahead(board: &Board, slot: u64, ahead: &mut Option<Ahead>) {
+    let Some(duty) = board.facts.lock().duties.block_at(slot) else {
+        return;
+    };
+    let pubkey = duty.pubkey;
+    let is_there = match ahead {
+        Some(known) => known.slot == slot && known.pubkey == pubkey,
+        None => false,
+    };
+    if is_there || key_in(&pubkey).is_none() {
+        return;
+    }
+    if let Some(reveal) = board.keys.reveal(&pubkey, slot) {
+        *ahead = Some(Ahead {
+            slot,
+            pubkey,
+            reveal,
+        });
+    }
+}
+
 pub fn run(board: &Board) {
     let mut nodes = Nodes::new(board);
     let mut done = None;
+    let mut ahead = None;
     while !board.is_over() {
         // The genesis is the block of slot 0.
         if let Some(slot) = board.slot()
@@ -61,20 +92,22 @@ pub fn run(board: &Board) {
             if let Some(duty) = duty {
                 done = Some(slot);
                 if board.keys.has(&duty.pubkey) && board.may_sign(slot) {
-                    propose(board, &mut nodes, &duty);
+                    propose(board, &mut nodes, &duty, ahead.take());
                 }
             } else if now() > board.clock.due(&board.chain.spec, slot, Moment::Vote) {
                 // Nobody would vote for a block that comes this late.
                 done = Some(slot);
             }
+        } else if let Some(slot) = board.slot() {
+            look_ahead(board, slot.saturating_add(1), &mut ahead);
         }
         pause(LOOK_MS);
     }
 }
 
-fn propose(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) {
+fn propose(board: &Board, nodes: &mut Nodes, duty: &BlockDuty, ahead: Option<Ahead>) {
     let (slot, index) = (duty.slot, duty.validator_index);
-    match make(board, nodes, duty) {
+    match make(board, nodes, duty, ahead) {
         Ok(text) => log(&format!("slot {slot}: block by validator {index}: {text}")),
         Err(reason) => log(&format!(
             "slot {slot}: block by validator {index} missed: {reason}"
@@ -82,17 +115,42 @@ fn propose(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) {
     }
 }
 
+/// What a proposer reveals: its signature of the epoch, or from Izar on the secret of the
+/// slot, which may have been made ahead.
+fn reveal(board: &Board, duty: &BlockDuty, ahead: Option<Ahead>) -> Result<Reveal, String> {
+    if key_in(&duty.pubkey).is_none() {
+        let harmless = board.chain.randao(duty.slot);
+        let job = Job::harmless(&duty.pubkey, &harmless);
+        let seal = board
+            .keys
+            .sign(&board.chain, &job, board.end_of(duty.slot))?;
+        return Ok(Reveal::Signature(seal.signature));
+    }
+    if let Some(ahead) = ahead
+        && ahead.slot == duty.slot
+        && ahead.pubkey == duty.pubkey
+    {
+        return Ok(ahead.reveal);
+    }
+    board
+        .keys
+        .reveal(&duty.pubkey, duty.slot)
+        .ok_or_else(|| "its key has no secret for the slot".to_string())
+}
+
 /// Has a node make a block, signs it and publishes it. Once a block is signed, it's that one
 /// or none, whatever happens.
-fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, String> {
+fn make(
+    board: &Board,
+    nodes: &mut Nodes,
+    duty: &BlockDuty,
+    ahead: Option<Ahead>,
+) -> Result<String, String> {
     let chain = &board.chain;
     let slot = duty.slot;
     let s = chain.spec_at(slot);
     let end = board.end_of(slot);
-    let harmless = chain.randao(slot);
-    let randao = board
-        .keys
-        .sign(chain, &Job::harmless(&duty.pubkey, &harmless), end)?;
+    let ours = reveal(board, duty, ahead)?;
     let graffiti = board.graffiti_of(&duty.pubkey);
     let read = |response: &Response| {
         if let Some(blinded) = response.field(BLINDED)
@@ -103,7 +161,10 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
             }
             let bytes = block_bytes(board, &s, response, true)?;
             let block = BlindedBeaconBlock::read(&s, &bytes).map_err(|fault| fault.name())?;
-            let randao = randao_of(board, &randao, &block.body.randao_reveal);
+            let Reveal::Signature(randao) = randao_of(board, &ours, &block.body.randao_reveal)
+            else {
+                return Err("a blinded block has no such reveal".to_string());
+            };
             check_blinded(&s, &block, duty, &randao)?;
             return Ok((Made::Blinded, bytes));
         }
@@ -121,7 +182,7 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
                 .message
                 .fee_recipient;
             let recipient = board.fee_recipient_in(slot, &duty.pubkey, found);
-            let randao = randao_of(board, &randao, &block.body.randao_reveal);
+            let randao = randao_of(board, &ours, &block.body.randao_reveal);
             check_bid_block(&s, &block, duty, &randao, &recipient)?;
             // It goes back with the block, in a head of its own, so it can't hold a line end.
             let url = response
@@ -140,13 +201,13 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
                 &body.execution_payload.fee_recipient
             };
             let recipient = board.fee_recipient_in(slot, &duty.pubkey, found);
-            let randao = randao_of(board, &randao, &body.randao_reveal);
+            let randao = randao_of(board, &ours, &body.randao_reveal);
             check_block(&s, &contents, duty, &randao, &recipient)?;
         }
         Ok((Made::Own, bytes))
     };
     let (whose, bytes) = if s.has(Fork::Gloas) {
-        let path = bodies::new_late_block(slot, &randao, &graffiti);
+        let path = bodies::new_late_block(slot, &ours, &graffiti);
         let fields = [
             ("Content-Type", JSON),
             ("Accept", SSZ),
@@ -174,7 +235,7 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
             .builders
             .as_ref()
             .map_or(0, |builders| builders.boost_factor);
-        let path = bodies::new_block(slot, &randao, &graffiti, boost);
+        let path = bodies::new_block(slot, &ours, &graffiti, boost);
         nodes.get(&path, SSZ, read, end)?
     };
     let made = now().saturating_sub(board.clock.start_of(slot));
@@ -186,10 +247,10 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
     let contents = Contents::read(&s, &bytes)?;
     let approved = approve(board, chain.block(&duty.pubkey, &contents.block))?;
     let message = Message::block(&s, &contents.block);
-    let signature = board
+    let seal = board
         .keys
         .sign(chain, &Job::approved(&approved, &message), end)?;
-    let body = contents.signed(&signature);
+    let body = contents.signed(&seal);
     let status = nodes.publish(bodies::BLOCKS, SSZ, s.fork.name(), &body, end)?;
     let late = now().saturating_sub(board.clock.start_of(slot));
     if let Some(envelope) = &contents.envelope {
@@ -255,7 +316,7 @@ fn propose_blinded(
     let end = board.end_of(duty.slot);
     let approved = approve(board, board.chain.blinded_block(&duty.pubkey, &block))?;
     let message = Message::blinded_block(s, &block);
-    let signature = board
+    let seal = board
         .keys
         .sign(&board.chain, &Job::approved(&approved, &message), end)?;
     let header = &block.body.execution_payload_header;
@@ -266,7 +327,7 @@ fn propose_blinded(
     );
     let signed = SignedBlindedBeaconBlock {
         message: block,
-        signature,
+        signature: seal.signature,
     };
     let body = encode(s, &signed);
     let published = nodes.publish(bodies::BLINDED_BLOCKS, SSZ, s.fork.name(), &body, end);
@@ -295,7 +356,7 @@ fn propose_bid(
     let end = board.end_of(duty.slot);
     let approved = approve(board, board.chain.block(&duty.pubkey, &block))?;
     let message = Message::block(s, &block);
-    let signature = board
+    let seal = board
         .keys
         .sign(&board.chain, &Job::approved(&approved, &message), end)?;
     let bid = &block.body.signed_execution_payload_bid.message;
@@ -307,8 +368,8 @@ fn propose_bid(
     );
     let signed = SignedBeaconBlock {
         message: block,
-        signature,
-        pq_signature: types::Seq::new(Vec::new()),
+        signature: seal.signature,
+        pq_signature: seal.pq_signature,
     };
     let body = encode(s, &signed);
     // The node hands the block to the builder that it asked for the bid.
@@ -345,14 +406,14 @@ fn publish_payload(
     let end = board.end_of(duty.slot);
     let harmless = board.chain.payload(envelope);
     let job = Job::harmless(&duty.pubkey, &harmless);
-    let signature = board.keys.sign(&board.chain, &job, end)?;
+    let seal = board.keys.sign(&board.chain, &job, end)?;
     let fields = [
         ("Content-Type", SSZ),
         ("Accept", JSON),
         ("Eth-Consensus-Version", s.fork.name()),
         ("Eth-Blob-Data-Included", "true"),
     ];
-    let body = contents.signed_payload(&signature);
+    let body = contents.signed_payload(&seal);
     let read = |_: &Response| Ok(());
     nodes.post(bodies::PAYLOADS, &fields, &body, read, end)?;
     Ok(now().saturating_sub(board.clock.start_of(duty.slot)))

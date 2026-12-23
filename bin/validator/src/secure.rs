@@ -3,6 +3,7 @@
 // system's: there is no way to turn that off.
 
 use crate::clock::now;
+use crate::files::random;
 use http::{Address, Tls};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Write};
@@ -163,14 +164,6 @@ pub fn server_config(cert: &str, key: &str) -> Result<ServerConfig, String> {
         client_auth: None,
         quic: None,
     })
-}
-
-fn random() -> Result<[u8; 32], String> {
-    let mut bytes = [0; 32];
-    File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .map_err(|error| format!("/dev/urandom: {error}"))?;
-    Ok(bytes)
 }
 
 /// The name of an alert that a server may send about a certificate or the protocol.

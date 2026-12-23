@@ -1,7 +1,10 @@
 // The commands of `validator`.
 
 use crate::board::Builders;
+use crate::counter::Counter;
+use crate::files::{folder_of, save};
 use crate::keeper::{Keeper, Start};
+use crate::making::{self, Wish};
 use crate::running::{self, Settings};
 use crate::secure;
 use json::hex;
@@ -33,10 +36,13 @@ const USAGE: &str =
                      [--distributed]
        validator import --data-dir FOLDER FILE
        validator export --data-dir FOLDER FILE
+       validator make-key --data-dir FOLDER --validators-dir FOLDER --secrets-dir FOLDER
+                     [--threads N] [--height N] NAME
+       validator export-leaves --data-dir FOLDER FILE
        validator exit --help
 
 `run` does what validators have to do, through the Beacon API of a node: it votes,
-aggregates, signs for sync committees, and makes blocks, up to Heze. Of several
+aggregates, signs for sync committees, and makes blocks, up to Izar. Of several
 nodes it asks the best one, and the others when that one fails.
 
 Keystores are in --validators-dir as NAME/voting-keystore.json or NAME.json, and the
@@ -90,6 +96,20 @@ With --distributed, the keys are shares of distributed validators, and --beacon-
 is middleware such as Charon. Who aggregates is decided by the selection proofs that it
 combines from the shares. It can't be used with --enable-doppelganger-protection.
 
+From Izar on, validators sign with post-quantum keys. `make-key` makes one as NAME.json in
+--validators-dir, with a password of its own in --secrets-dir. That takes a core about a
+hundred hours, so it uses all of them. It can be stopped, and goes on when it runs again. In
+the end it counts the key in --data-dir, for which `run` has to be stopped for a moment, and
+says what registers the key. Beside the keystore are two caches: if they are lost,
+`make-key` makes them again. Start `run` anew to use the key: until Izar, the validators sign
+with their BLS keys, so keep both. With --height N, below 32, the key has only 2^N signatures
+and secrets for the first slots, which is made faster, but is of use only in test networks.
+
+Such a key may sign only once with each of its 2^32 leaves. Which ones are used is in
+--data-dir too, on the disk before a signature leaves, and `run` doesn't start if this is
+lost. To move such a key, stop the program for good, take --data-dir along, or bring both
+files of `export` and `export-leaves` to `import`, in this order.
+
 Without --config, the node says what the network's settings are. `import` and `export`
 read and write the file of EIP-3076.";
 
@@ -123,6 +143,7 @@ struct Options {
     boost_factor: Option<String>,
     min_bid: Option<String>,
     distributed: bool,
+    height: Option<u32>,
     paths: Vec<String>,
 }
 
@@ -199,6 +220,7 @@ fn options() -> Result<Options, String> {
         boost_factor: None,
         min_bid: None,
         distributed: false,
+        height: None,
         paths: Vec::new(),
     };
     let mut arguments = arguments()?.into_iter();
@@ -267,6 +289,14 @@ fn options() -> Result<Options, String> {
             }
             "--init-slashing-protection" => {
                 options.may_be_new = true;
+                continue;
+            }
+            "--height" => {
+                let value = joined.or_else(|| arguments.next());
+                options.height = match value.map(|text| text.parse()) {
+                    Some(Ok(height)) => Some(height),
+                    _ => return Err("--height needs a whole number".to_string()),
+                };
                 continue;
             }
             "--threads" => {
@@ -470,20 +500,31 @@ fn only_path(options: &Options) -> Result<&str, String> {
     }
 }
 
-/// The network of a file of EIP-3076.
-fn network_of(text: &[u8]) -> Option<Root> {
+/// The network of a file of EIP-3076, or of one with the leaves of post-quantum keys, and
+/// whether it is one of those.
+fn about(text: &[u8]) -> Option<(Root, bool)> {
     let file = json::parse(text).ok()?;
-    let root = file.get("metadata")?.get("genesis_validators_root")?;
-    fixed(root.text()?)
+    let about = file.get("metadata")?;
+    let root = about.get("genesis_validators_root")?;
+    let version = about.get("interchange_format_version");
+    let version = version.and_then(|version| version.text()).unwrap_or("");
+    Some((fixed(root.text()?)?, version.starts_with("xmss-leaves-")))
 }
 
 fn import(options: &Options) -> Result<(), String> {
     let folder = needed(&options.folder, "--data-dir")?;
     let path = only_path(options)?;
     let text = read(path)?;
-    let Some(network) = network_of(&text) else {
+    let Some((network, has_leaves)) = about(&text) else {
         return Err(format!("{path} doesn't say of which network it is"));
     };
+    if has_leaves {
+        // The keys need their slashing protection, too, so that has to be there already.
+        let (_keeper, _) = Keeper::open(folder, Some(&network), Start::Old)?;
+        return Counter::open(folder, &network, &[])?
+            .import(&text)
+            .map_err(|error| format!("{path}: {error}"));
+    }
     let (mut keeper, _) = Keeper::open(folder, Some(&network), Start::OldOrNew)?;
     keeper
         .import(&text)
@@ -495,6 +536,32 @@ fn export(options: &Options) -> Result<(), String> {
     let path = only_path(options)?;
     let (keeper, _) = Keeper::open(folder, None, Start::Old)?;
     fs::write(path, keeper.export()).map_err(|error| format!("{path}: {error}"))
+}
+
+/// Writes which leaves of post-quantum keys are used.
+fn export_leaves(options: &Options) -> Result<(), String> {
+    let folder = needed(&options.folder, "--data-dir")?;
+    let path = only_path(options)?;
+    let (keeper, _) = Keeper::open(folder, None, Start::Old)?;
+    let Some(text) = Counter::open(folder, keeper.network(), &[])?.export() else {
+        return Err(format!("{folder} has no post-quantum keys"));
+    };
+    let name = path.rsplit('/').next().unwrap_or(path);
+    save(folder_of(path), name, text.as_bytes())
+}
+
+fn make_key(options: &Options) -> Result<(), String> {
+    let [name] = options.paths.as_slice() else {
+        return Err(format!("make-key needs one name\n\n{USAGE}"));
+    };
+    making::make(&Wish {
+        keystores: needed(&options.keystores, "--validators-dir")?,
+        passwords: needed(&options.passwords, "--secrets-dir")?,
+        data: needed(&options.folder, "--data-dir")?,
+        name,
+        height: options.height,
+        threads: options.threads,
+    })
 }
 
 /// Does what the arguments say.
@@ -522,6 +589,8 @@ fn others() -> Result<(), String> {
             "run" => run(&options),
             "import" => import(&options),
             "export" => export(&options),
+            "make-key" => make_key(&options),
+            "export-leaves" => export_leaves(&options),
             "" => Err(USAGE.to_string()),
             other => Err(format!("there is no command {other}\n\n{USAGE}")),
         },

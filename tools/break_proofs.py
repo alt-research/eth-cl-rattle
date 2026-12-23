@@ -25,7 +25,7 @@ FAULTS = [
     ("ssz_read", "bits.rs", "a shift by too much", [
         ("while top < 7 && last >> (top + 1) != 0 {", "while top < 8 && last >> (top + 1) != 0 {")]),
     ("ssz_read", "bits.rs", "an overflow", [("before.len().checked_mul(8)", "Some(before.len() * 8)")]),
-    ("hashes", "keccak.rs", "an index past the end", [("while i < block.len() && i < RATE {", "while i < block.len() {")]),
+    ("hashes", "keccak.rs", "an index past the end", [("        if w == RATE / 8 {\n            return;\n        }\n", "")]),
     ("hashes", "keccak.rs", "a loop without an end", [("        rest = &rest[RATE..];\n", "")]),
     ("hashes", "wide.rs", "an underflow", [
         ("x >> by | x << 32u32.wrapping_sub(by)", "x >> by | x << (32 - by)")]),
@@ -411,7 +411,7 @@ FAULTS = [
     ("bls", "signing.rs", "an underflow", [("for i in 0..16u32 {", "for i in 0..17u32 {")]),
     ("validator_core", "clock.rs", "an overflow", [
         ("self.slot_length.saturating_mul(parts) / PARTS", "self.slot_length * parts / PARTS")]),
-    ("validator_core", "journal.rs", "a slice of another length", [
+    ("validator_core", "frames.rs", "a slice of another length", [
         ("out.copy_from_slice(&hash[..8]);", "out.copy_from_slice(&hash[..9]);")]),
     ("validator_core", "checks.rs", "an overflow", [
         ("bytes.get(start..start.checked_add(OFFSET)?)?", "bytes.get(start..start + OFFSET)?")]),
@@ -537,8 +537,7 @@ FAULTS = [
     ("beacon", "desk.rs", "an overflow", [
         ("block_number: parent.block_number.saturating_add(1),", "block_number: parent.block_number + 1,")]),
     ("validator", "planning.rs", "an overflow", [
-        ("for epoch in [epoch, epoch.saturating_add(1)] {\n            let path = bodies::late_block_duties(epoch);",
-         "for epoch in [epoch, epoch + 1] {\n            let path = bodies::late_block_duties(epoch);")]),
+        ("for epoch in [epoch, epoch.saturating_add(1)] {\n            // Who", "for epoch in [epoch, epoch + 1] {\n            // Who")]),
     ("validator_core", "exits.rs", "an overflow", [
         (".saturating_add(s.shard_committee_period);", " + s.shard_committee_period;")]),
     ("validator_core", "exits.rs", "an underflow", [
@@ -625,7 +624,31 @@ FAULTS = [
         ("    while i < CHAINS {\n        // Two bits", "    while i <= CHAINS {\n        // Two bits")]),
     ("xmss", "verify.rs", "a loop without an end", [("        height += 1;\n", "")]),
     ("xmss", "verify.rs", "an overflow", [("at.saturating_add(NODE)", "at + NODE")]),
-    ("hashes", "keccak.rs", "an index past the end", [("while i < N && i < RATE {", "while i < N {")]),
+    ("hashes", "keccak.rs", "an index past the end", [
+        ("while w < RATE / 8 && !rest.is_empty() {", "while w <= 25 && !rest.is_empty() {")]),
+    ("hashes", "keccak.rs", "a loop without an end", [
+        ("        squeeze(&lanes, now);\n        rest = later;\n", "        squeeze(&lanes, now);\n")]),
+    # the validator client from Izar on
+    ("xmss", "sign.rs", "an index past the end", [("    while k < 2 {\n", "    while k <= 2 {\n")]),
+    ("xmss", "sign.rs", "a loop without an end", [("        tries += 1;\n", "")]),
+    ("xmss", "keys.rs", "a slice past the end", [
+        ("let (last, nodes) = rest.split_first_chunk::<4>()?;", "let (last, nodes) = (rest.first_chunk::<4>()?, &rest[5..]);")]),
+    ("vrf", "tree.rs", "a slice past the end", [
+        ("let (last, nodes) = rest.split_first_chunk::<4>()?;", "let (last, nodes) = (rest.first_chunk::<4>()?, &rest[5..]);")]),
+    ("vrf", "tree.rs", "an overflow", [
+        ("u64::from(u32::from_le_bytes(*last)) + 1", "u64::from(u32::from_le_bytes(*last) + 1)")]),
+    ("keystore", "post_quantum.rs", "a copy of another length", [
+        ("        let (vrf_root, rest) = rest.split_first_chunk::<PUBLIC>()?;\n        if !rest.is_empty() {\n            return None;\n        }\n",
+         "        let mut root = [0; PUBLIC];\n        root.copy_from_slice(rest);\n        let vrf_root = &root;\n")]),
+    ("validator_core", "leaves.rs", "an overflow", [
+        ("count.next.saturating_add(self.ahead)", "(count.next + self.ahead)")]),
+    ("validator_core", "leaves.rs", "an index past the end", [
+        ("if let Some((key, old)) = self.counts.entries().get(*place) {\n",
+         "{\n                    let (key, old) = &self.counts.entries()[*place];\n")]),
+    ("validator", "making.rs", "a slice past the end", [
+        ("let Some((block, after)) = rest.split_at_checked(self.length(first, end)) else {\n                break;\n            };",
+         "let (block, after) = rest.split_at(self.length(first, end));")]),
+    ("validator", "making.rs", "a copy of another length", [("key.copy_from_slice(&name[8..]);", "key.copy_from_slice(&name[7..]);")]),
     ("transition", "orbit.rs", "a slice past the end", [("&rest[middle + 1..]", "&rest[middle + 2..]")]),
     ("transition", "orbit.rs", "a loop without an end", [("&rest[..middle]", "&rest[..middle + 1]")]),
     ("transition", "post_quantum.rs", "an index past the end", [

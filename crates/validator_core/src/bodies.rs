@@ -9,7 +9,7 @@ use types::network::{
     PayloadAttestationMessage, SignedAggregateAndProof, SignedContributionAndProof,
     SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
 };
-use types::{Address, Root, Seq, Signature, Spec};
+use types::{Address, Reveal, Root, Seq, Spec, key_in};
 
 pub const GENESIS: &str = "/eth/v1/beacon/genesis";
 pub const SPEC: &str = "/eth/v1/config/spec";
@@ -85,10 +85,25 @@ pub fn contribution(slot: u64, subcommittee: u64, head: &Root) -> String {
     )
 }
 
+/// What a proposer reveals, as a request has it: a signature, or from Izar on a secret and its
+/// proof, one after the other.
+fn revealed(reveal: &Reveal) -> String {
+    match reveal {
+        Reveal::Signature(signature) => to_hex(signature),
+        Reveal::Secret(proof) => {
+            let mut bytes = Vec::new();
+            for node in proof.iter() {
+                bytes.extend_from_slice(node);
+            }
+            to_hex(&bytes)
+        }
+    }
+}
+
 /// Asks for a block. A boost of zero means the execution client's own payload, and 100 that
 /// of a builder if it pays more.
-pub fn new_block(slot: u64, randao: &Signature, graffiti: &Root, boost: u64) -> String {
-    let (randao, graffiti) = (to_hex(randao), to_hex(graffiti));
+pub fn new_block(slot: u64, randao: &Reveal, graffiti: &Root, boost: u64) -> String {
+    let (randao, graffiti) = (revealed(randao), to_hex(graffiti));
     format!(
         "/eth/v3/validator/blocks/{slot}\
          ?randao_reveal={randao}&graffiti={graffiti}&builder_boost_factor={boost}"
@@ -97,8 +112,8 @@ pub fn new_block(slot: u64, randao: &Signature, graffiti: &Root, boost: u64) -> 
 
 /// The same from Gloas on, with the payload and its blobs, so that they can be published
 /// through any node.
-pub fn new_late_block(slot: u64, randao: &Signature, graffiti: &Root) -> String {
-    let (randao, graffiti) = (to_hex(randao), to_hex(graffiti));
+pub fn new_late_block(slot: u64, randao: &Reveal, graffiti: &Root) -> String {
+    let (randao, graffiti) = (revealed(randao), to_hex(graffiti));
     format!(
         "/eth/v4/validator/blocks/{slot}\
          ?randao_reveal={randao}&graffiti={graffiti}&include_payload=true"
@@ -143,7 +158,11 @@ fn wrapped(before: &[u8], inner: &[u8], after: &[u8]) -> Vec<u8> {
 pub fn who(pubkeys: &[Pubkey]) -> Vec<u8> {
     let mut items = Vec::new();
     for pubkey in pubkeys {
-        items.push(format!("\"{}\"", to_hex(pubkey)));
+        let name = match key_in(pubkey) {
+            Some(key) => to_hex(&key),
+            None => to_hex(pubkey),
+        };
+        items.push(format!("\"{name}\""));
     }
     wrapped(b"{\"ids\":", &list(&items), b"}")
 }

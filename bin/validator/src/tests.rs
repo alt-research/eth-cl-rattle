@@ -4,6 +4,7 @@ mod distributed;
 mod exits;
 mod gloas;
 mod hostile;
+mod izar;
 mod manager;
 mod remote;
 mod secure;

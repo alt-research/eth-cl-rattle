@@ -64,6 +64,11 @@ pub enum Start {
     OldOrNew,
 }
 
+/// Whether a folder has a journal.
+pub fn has_journal(path: &str) -> bool {
+    fs::metadata(format!("{path}/{JOURNAL}")).is_ok()
+}
+
 /// Locks a file or a folder, if no other program has.
 pub fn lock(file: File, path: &str) -> Result<File, String> {
     match file.try_lock() {
@@ -148,6 +153,11 @@ impl Keeper {
             _lock: lock,
         };
         Ok((keeper, was_cut))
+    }
+
+    /// The network whose messages it knows.
+    pub fn network(&self) -> &Root {
+        &self.network
     }
 
     /// Writes the journal anew, with only what still matters.

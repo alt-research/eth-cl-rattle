@@ -222,13 +222,20 @@ pub fn run(settings: &Settings) -> Result<String, String> {
     }
     let nodes = addresses(settings.nodes, &settings.tls.nodes)?;
     let signer = &settings.signer;
-    let keys = Keys::open(
+    let mut keys = Keys::open(
         settings.keystores,
         settings.passwords,
         settings.threads,
         signer.timeout_ms,
     )?;
-    log(&format!("{} keystores are open", keys.len()));
+    let waiting = keys.waiting();
+    log(&format!(
+        "{} keystores are open",
+        keys.len().saturating_add(waiting)
+    ));
+    if settings.distributed && waiting > 0 {
+        return Err("post-quantum keys can't be used with --distributed".to_string());
+    }
     let start = if settings.may_be_new {
         Start::OldOrNew
     } else {
@@ -237,6 +244,10 @@ pub fn run(settings: &Settings) -> Result<String, String> {
     let (genesis, spec) = find_network(&nodes, settings.spec.as_ref());
     let network = genesis.validators_root;
     let (keeper, was_cut) = Keeper::open(settings.folder, Some(&network), start)?;
+    keys.start_post_quantum(settings.folder, &network)?;
+    if waiting > 0 {
+        log(&format!("{waiting} of them have keys for Izar"));
+    }
     add_remote_keys(&keys, settings)?;
     let mut per_key = PerKey::new(settings.defaults);
     let path = format!("{}/{PER_KEY}", settings.folder);

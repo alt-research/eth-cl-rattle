@@ -573,6 +573,8 @@ dependencies = [
  "light",
  "transition",
  "types",
+ "vrf",
+ "xmss",
 ]
 
 [[package]]
@@ -736,6 +738,7 @@ dependencies = [
  "beacon_api",
  "bls",
  "config",
+ "hashes",
  "http",
  "json",
  "keystore",
@@ -745,6 +748,8 @@ dependencies = [
  "tls_x509",
  "types",
  "validator_core",
+ "vrf",
+ "xmss",
 ]
 
 [[package]]
@@ -762,7 +767,16 @@ dependencies = [
  "table",
  "transition",
  "types",
+ "vrf",
+ "xmss",
  "yaml",
+]
+
+[[package]]
+name = "vrf"
+version = "0.1.0"
+dependencies = [
+ "hashes",
 ]
 
 [[package]]

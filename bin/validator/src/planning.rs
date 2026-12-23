@@ -10,7 +10,7 @@ use types::builder::{
     ValidatorRegistration,
 };
 use types::network::{ProposerPreferences, SignedProposerPreferences};
-use types::{Fork, Pubkey, Signature};
+use types::{Fork, Pubkey, Signature, key_in};
 use validator_core::answers::{
     VoteDuty, read_block_duties, read_genesis, read_liveness, read_payload_duties,
     read_sync_duties, read_syncing, read_validators, read_vote_duties,
@@ -21,7 +21,7 @@ use validator_core::doppelganger::Verdict;
 use validator_core::duties::Vote;
 use validator_core::health::{Health, health};
 use validator_core::selections::aggregates;
-use validator_core::signing::Harmless;
+use validator_core::signing::{Harmless, Seal};
 
 /// How long to wait before the next look at the clock.
 const LOOK_MS: u64 = 10;
@@ -110,6 +110,11 @@ impl Planner<'_> {
         };
         self.look_at_nodes();
         let is_new = is_before || self.epoch != Some(epoch);
+        if fork >= Fork::Izar {
+            // From now on, the chain knows validators by their other keys.
+            let mut facts = board.facts.lock();
+            facts.indices.retain(|(pubkey, _)| key_in(pubkey).is_some());
+        }
         if is_new || has_new_keys {
             self.find_indices(slot);
             self.has_news |= has_new_keys;
@@ -145,7 +150,9 @@ impl Planner<'_> {
                 }
             }
         }
-        self.find_sync_duties(slot, is_new, &indices);
+        if fork < Fork::Izar {
+            self.find_sync_duties(slot, is_new, &indices);
+        }
         if !is_told {
             self.tell_fees(slot);
         }
@@ -163,6 +170,23 @@ impl Planner<'_> {
         self.epoch = Some(epoch);
         let period = self.period(epoch);
         board.facts.lock().duties.forget_before(epoch, period);
+        for pubkey in board.keys.prepare() {
+            let name = json::to_hex(&pubkey);
+            log(&format!(
+                "slot {slot}: all leaves of the key {name} are used, so it signs nothing more"
+            ));
+        }
+    }
+
+    /// Whether what is known of the duties in an epoch can still change with each block. So it
+    /// is in the epoch before Izar, which draws all of its first epoch's again from the state
+    /// at its start, and it is asked for once more then.
+    fn is_open(&self, epoch: u64) -> bool {
+        let fork_at = |epoch| self.board.chain.spec.fork_at(epoch);
+        match self.epoch {
+            Some(last) => fork_at(epoch) >= Fork::Izar && fork_at(last) < Fork::Izar,
+            None => false,
+        }
     }
 
     /// Tells the nodes who gets the fees.
@@ -229,8 +253,8 @@ impl Planner<'_> {
                 jobs.push(Job::harmless(&message.pubkey, harmless));
             }
             let signatures = board.keys.sign_all(&board.chain, &jobs, self.end());
-            for (message, signature) in new.iter().zip(signatures) {
-                let Some(signature) = signature else {
+            for (message, seal) in new.iter().zip(signatures) {
+                let Some(seal) = seal else {
                     log(&format!(
                         "slot {slot}: a validator isn't registered with builders, since its key didn't sign"
                     ));
@@ -238,7 +262,7 @@ impl Planner<'_> {
                 };
                 let registration = SignedValidatorRegistration {
                     message: *message,
-                    signature,
+                    signature: seal.signature,
                 };
                 self.registrations
                     .retain(|known| known.message.pubkey != message.pubkey);
@@ -274,6 +298,10 @@ impl Planner<'_> {
         }
         let mut wanted = Vec::new();
         for epoch in [epoch, epoch.saturating_add(1)] {
+            // Who proposes in Izar's first epoch is only known when it starts.
+            if epoch == board.chain.spec.start_of(Fork::Izar) {
+                continue;
+            }
             let path = bodies::late_block_duties(epoch);
             let end = self.end();
             let answer = self
@@ -306,9 +334,13 @@ impl Planner<'_> {
             }
         }
         // Each builder that a proposer asks itself gets a request that it signs for the slot.
+        // There is none yet that a post-quantum key could sign.
         let mut asked: Vec<(Pubkey, Builder, BuilderRequestAuth, Harmless)> = Vec::new();
         if let Some(builders) = &board.builders {
             for (pubkey, _, message) in &wanted {
+                if key_in(pubkey).is_some() {
+                    continue;
+                }
                 for builder in builders.of(pubkey).builders {
                     let auth = auth(&builder, message.proposal_slot);
                     let harmless = board.chain.request_auth(&auth);
@@ -327,8 +359,8 @@ impl Planner<'_> {
         let auth_signatures = signatures.split_off(wanted.len().min(signatures.len()));
         let mut signed = Vec::new();
         let mut noted = Vec::new();
-        for ((pubkey, _, message), signature) in wanted.iter().zip(signatures) {
-            let Some(signature) = signature else {
+        for ((pubkey, _, message), seal) in wanted.iter().zip(signatures) {
+            let Some(seal) = seal else {
                 continue;
             };
             let (slot, message) = (message.proposal_slot, message.clone());
@@ -337,8 +369,8 @@ impl Planner<'_> {
             board.facts.lock().promised.push(promise);
             signed.push(SignedProposerPreferences {
                 message,
-                signature,
-                pq_signature: types::Seq::new(Vec::new()),
+                signature: seal.signature,
+                pq_signature: seal.pq_signature,
             });
         }
         // In the epoch before Gloas, they are of that fork already.
@@ -373,12 +405,12 @@ impl Planner<'_> {
         slot: u64,
         s: &types::Spec,
         asked: Vec<(Pubkey, Builder, BuilderRequestAuth, Harmless)>,
-        signatures: Vec<Option<Signature>>,
+        signatures: Vec<Option<Seal>>,
     ) {
         let board = self.board;
         let mut entries = Vec::new();
-        for ((pubkey, builder, message, _), signature) in asked.into_iter().zip(signatures) {
-            let Some(signature) = signature else {
+        for ((pubkey, builder, message, _), seal) in asked.into_iter().zip(signatures) {
+            let Some(Seal { signature, .. }) = seal else {
                 continue;
             };
             let wanted = message.slot;
@@ -493,7 +525,9 @@ impl Planner<'_> {
     fn find_indices(&mut self, slot: u64) {
         let board = self.board;
         let count = board.facts.lock().indices.len();
-        let pubkeys = board.keys.pubkeys();
+        // Until Izar, no node knows a validator by its post-quantum key, and then only by that.
+        let is_izar = board.chain.spec_at(slot).fork >= Fork::Izar;
+        let pubkeys = board.keys.pubkeys_of(is_izar);
         // An empty list would ask for all validators.
         if count == pubkeys.len() || pubkeys.is_empty() {
             return;
@@ -520,7 +554,7 @@ impl Planner<'_> {
             log(&format!(
                 "the chain knows {} of our {} validators",
                 indices.len(),
-                board.keys.len()
+                pubkeys.len()
             ));
         }
         board.facts.lock().indices = indices;
@@ -562,7 +596,8 @@ impl Planner<'_> {
     fn find_votes(&mut self, slot: u64, epoch: u64, indices: &[u64]) -> Result<(), String> {
         let board = self.board;
         let count = indices.len();
-        if !board.facts.lock().duties.needs_votes(epoch, count, None) {
+        let is_open = self.is_open(epoch);
+        if !is_open && !board.facts.lock().duties.needs_votes(epoch, count, None) {
             let first = indices.get(..1).unwrap_or(&[]);
             let (root, _) = self.ask_votes(epoch, first)?;
             if !board
@@ -586,6 +621,20 @@ impl Planner<'_> {
             if board.keys.has(&duty.pubkey) {
                 ours.push(duty);
             }
+        }
+        if board.chain.spec.fork_at(epoch) >= Fork::Izar {
+            // Nobody aggregates any more.
+            let mut votes = Vec::with_capacity(ours.len());
+            for duty in ours {
+                votes.push(Vote {
+                    duty,
+                    aggregates: None,
+                });
+            }
+            let mut facts = board.facts.lock();
+            facts.duties.set_votes(epoch, root, count, votes);
+            self.has_news = true;
+            return Ok(());
         }
         let mut selections = Vec::with_capacity(ours.len());
         for duty in &ours {
@@ -625,7 +674,7 @@ impl Planner<'_> {
             |signed: crate::keys::Turn| {
                 for (place, proof) in signed {
                     if let Some(known) = proofs.get_mut(place) {
-                        *known = Some(proof);
+                        *known = Some(proof.signature);
                     }
                 }
                 set(&proofs);
@@ -649,7 +698,7 @@ impl Planner<'_> {
         let count = indices.len();
         let path = bodies::payload_duties(epoch);
         let what = "the list of payload committees";
-        if !board.facts.lock().duties.needs_payloads(epoch, count, None) {
+        if !self.is_open(epoch) && !board.facts.lock().duties.needs_payloads(epoch, count, None) {
             let first = bodies::indices(indices.get(..1).unwrap_or(&[]));
             let end = self.end();
             let (root, _) = self
@@ -689,6 +738,9 @@ impl Planner<'_> {
         let this = self.period(epoch);
         let next = this.saturating_add(1);
         for (period, epoch) in [(this, epoch), (next, next.saturating_mul(length))] {
+            if board.chain.spec.fork_at(epoch) >= Fork::Izar {
+                continue;
+            }
             if !is_new && !board.facts.lock().duties.needs_period(period, count) {
                 continue;
             }
@@ -737,8 +789,12 @@ impl Planner<'_> {
                 bodies_of.push((bodies::SUBSCRIPTIONS, bodies::subscriptions(&duties)));
             }
             let length = board.chain.spec.epochs_per_sync_committee_period;
-            let this = self.period(board.chain.epoch_of(slot.saturating_add(1)));
+            let next = board.chain.epoch_of(slot.saturating_add(1));
+            let this = self.period(next);
             for period in [this, this.saturating_add(1)] {
+                if board.chain.spec.fork_at(next) >= Fork::Izar {
+                    break;
+                }
                 let start = period.saturating_mul(length);
                 let until = start.saturating_add(length);
                 let duties = facts.duties.sync_duties(period);

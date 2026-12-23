@@ -73,6 +73,8 @@ pub enum Why {
     Withdrawing {
         amount: u64,
     },
+    /// Izar takes exits only from the execution layer.
+    Requested,
 }
 
 impl Why {
@@ -117,6 +119,9 @@ impl Why {
                 "the validator waits for partial withdrawals of {amount} Gwei, and can't leave \
                  before they are done"
             ),
+            Why::Requested => "from Izar on, no block takes a signed exit: the validator's \
+                               withdrawal address asks for it on the execution layer (EIP-8531)"
+                .to_string(),
         }
     }
 }
@@ -188,6 +193,9 @@ pub fn check(
         return Err(Why::Later { epoch, current });
     }
     let at = epoch.max(current);
+    if s.fork_at(at) >= Fork::Izar {
+        return Err(Why::Requested);
+    }
     if standing.slashed {
         return Err(Why::Slashed);
     }

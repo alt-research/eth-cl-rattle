@@ -15,7 +15,7 @@ use crate::clock::{now, pause};
 use crate::commands::{arguments, parted};
 use crate::connection::Connection;
 use crate::keymanager::{Manager, remote};
-use crate::keys::{Job, Remote, Sealed, ask, unseal_all};
+use crate::keys::{Job, Remote, Sealed, Unsealed, ask, unseal_all};
 use crate::nodes::Nodes;
 use crate::secure::{self, Files};
 use beacon_api::to_json;
@@ -240,9 +240,16 @@ fn keys(options: &Options) -> Result<Vec<(Pubkey, Key)>, String> {
         Err(_) => 1,
     };
     let mut found: Vec<(Pubkey, Key)> = Vec::new();
-    for opened in unseal_all(&sealed, threads) {
-        let (pubkey, secret) = opened?;
-        found.push((pubkey, Key::Local(secret)));
+    for (one, opened) in sealed.iter().zip(unseal_all(&sealed, threads)) {
+        match opened? {
+            (pubkey, Unsealed::Bls(secret)) => found.push((pubkey, Key::Local(secret))),
+            (_, Unsealed::PostQuantum(_)) => {
+                return Err(format!(
+                    "{} has a post-quantum key, whose exit goes through the execution layer",
+                    one.path
+                ));
+            }
+        }
     }
     if let Some(url) = &options.signer {
         for pubkey in &options.signer_keys {
@@ -621,7 +628,7 @@ fn exit(options: &Options) -> Result<(), String> {
             .map_err(|error| format!("the standard output: {error}"))?;
         say(&format!(
             "Signed {} exits from epoch {epoch} on, and sent none. Whoever has them can send them, \
-             also in later forks: keep them like the keys.",
+             also in later forks before Izar: keep them like the keys.",
             signed.len()
         ));
         return Ok(());
@@ -700,6 +707,9 @@ impl Manager<'_> {
         if epoch == FAR_FUTURE {
             return (400, error("the epoch is too large"));
         }
+        if board.chain.spec.fork_at(epoch.max(current)) >= Fork::Izar {
+            return (400, error(&Why::Requested.explain()));
+        }
         let path = format!("/eth/v1/beacon/states/head/validators/{}", to_hex(pubkey));
         let end = now().saturating_add(ASK_MS);
         let found = Nodes::new(board).get_json(&path, read_standings, "a validator", end);
@@ -720,14 +730,14 @@ impl Manager<'_> {
         let message = leaving(&board.chain, &exit, current);
         let job = Job::leaving(pubkey, &message);
         match board.keys.sign(&board.chain, &job, end) {
-            Ok(signature) => {
+            Ok(seal) => {
                 log(&format!(
                     "the key manager signed an exit of {} from epoch {epoch} on",
                     to_hex(pubkey)
                 ));
                 let signed = SignedVoluntaryExit {
                     message: exit,
-                    signature,
+                    signature: seal.signature,
                 };
                 (200, signed_exit(&board.chain.spec, &signed))
             }

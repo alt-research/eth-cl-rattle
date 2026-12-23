@@ -3,8 +3,9 @@
 A validator client. It has the keys of validators and does what they have to do, through the
 standard [Beacon API](https://github.com/ethereum/beacon-APIs) of any node: it votes,
 aggregates votes, signs and aggregates for sync committees, and makes blocks. It works from
-Electra to Gloas, where it also signs the payloads of its blocks, and says in payload committees
-whether those of others came in time.
+Electra to Izar. From Gloas on, it also signs the payloads of its blocks, and says in payload
+committees whether those of others came in time. From Izar on, it signs with
+[post-quantum keys](#post-quantum-keys).
 
 > [!WARNING]
 > Nobody has audited this. Use it only on test networks, with keys that are worth nothing.
@@ -71,6 +72,40 @@ validator export --data-dir data slashing-protection.json    # and back
 
 None of this helps if the same keys run in a second place, or if an old copy of the data folder
 is put back.
+
+## Post-quantum keys
+
+From Izar on, validators sign with leanXMSS, whose signatures are made of hashes. Until then they
+need their BLS keys, so a validator has both. No network has run this yet, and leanXMSS is still
+being audited.
+
+```sh
+validator make-key --data-dir data --validators-dir keys --secrets-dir secrets NAME
+```
+
+- **Making a key** takes a core about a hundred hours, so the program uses all of them (`--threads`).
+  It can be stopped at any time and goes on when it runs again. `NAME.parts` holds what is done.
+- **In the end** there are `NAME.json`, a keystore with a password of its own in the secrets folder,
+  and two caches, `NAME.xmss-cache` and `NAME.vrf-cache`. The caches aren't secret, and `make-key` makes
+  them again if they are lost. `run` has to be stopped for a moment then, since the new key is counted
+  in the data folder.
+- **To register the key** ([EIP-8483](https://eips.ethereum.org/EIPS/eip-8483)), the validator's
+  withdrawal address sends the 80 bytes that the program prints. It doesn't send them itself.
+- **For test networks**, `--height N` makes a smaller key with 2^N signatures and secrets for the first
+  slots only.
+
+A key has 2^32 leaves, and whoever signs two messages with the same leaf gives part of the key away.
+So `leaves.journal` in the data folder counts them. The count is on the disk before a signature
+leaves, and is up to 64 ahead: a crash loses a few leaves, but uses none twice. `run` doesn't start
+with such a key if its count is lost. To move a key, stop the program for good, then take the data
+folder along, or both of its files:
+
+```sh
+validator export --data-dir data slashing-protection.json
+validator export-leaves --data-dir data leaves.json
+validator import --data-dir new slashing-protection.json     # in this order
+validator import --data-dir new leaves.json
+```
 
 ## Remote signers
 
@@ -454,9 +489,9 @@ program does, since from Electra on an exit isn't valid while one waits.
 
 ## What is missing
 
-- **Forks.** It signs nothing before Electra, and ends at Heze, which is still a draft.
-- **Preferences.** It doesn't announce what its proposers want from builders (`proposer_preferences`), since it
-  signs no block with a builder's payload.
+- **Forks.** It signs nothing before Electra, and ends at Izar, which is still a draft.
+- **Post-quantum keys** can't be in a remote signer, the key manager API doesn't list them, and
+  `--distributed` refuses them. No network has run them yet.
 - **TLS 1.2**, and client certificates with RSA keys or in PKCS#12 files.
 - **The key manager's** token can't be changed while it runs.
 - **Builders.** One gas limit for all validators, and up to Fulu one boost factor. From Gloas
@@ -465,8 +500,6 @@ program does, since from Electra on an exit isn't valid while one waits.
   signed like any other block: once it is, no other block of the slot can be, and the slot is lost
   if the builder doesn't publish it. [NETWORKS.md](../../docs/NETWORKS.md#with-a-builder) has the
   rest.
-- **Remote signers, and an API to manage keys** while it runs.
-- One fee recipient for all validators, and one graffiti.
 - Messages go to the first node that takes them, and not to all.
 - Slashing protection knows only the newest messages, so it can refuse one that would be safe. It never
   lets one through that isn't.

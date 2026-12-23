@@ -39,7 +39,7 @@ use types::{
 use validator_core::answers::{BlockDuty, read_payload_duties, read_payload_vote};
 use validator_core::bodies;
 use validator_core::checks::{Contents, check_block};
-use validator_core::signing::Harmless;
+use validator_core::signing::{Harmless, Seal};
 
 pub(super) const SLOT_MS: u64 = 2000;
 const HEADER_HASH: Root = [0xee; 32];
@@ -908,7 +908,8 @@ fn validators_go_into_gloas() {
     };
     let sign = |index: u64, message: &Harmless| key(index).sign(message.signing_root()).to_bytes();
     let randao = sign(0, &keys.randao(slot));
-    let route = bodies::new_late_block(slot, &randao, &[3; 32]);
+    let reveal = types::Reveal::Signature(randao);
+    let route = bodies::new_late_block(slot, &reveal, &[3; 32]);
     let answer = chain.post(&route, json, "false", bodies::NO_BUILDERS);
     assert_eq!(answer.status, 200);
     assert_eq!(answer.field("Eth-Execution-Payload-Included"), Some("true"));
@@ -919,12 +920,12 @@ fn validators_go_into_gloas() {
         validator_index: 0,
         slot,
     };
-    let checked = check_block(&s, &contents, &duty, &randao, &[7; 20]);
+    let checked = check_block(&s, &contents, &duty, &reveal, &[7; 20]);
     assert_eq!(checked, Ok(()));
     let promise = keys.block(&duty.pubkey, &contents.block);
     let signature = key(0).sign(&promise.signing_root).to_bytes();
     let envelope = contents.envelope.as_ref().unwrap();
-    let signed_payload = contents.signed_payload(&sign(0, &keys.payload(envelope)));
+    let signed_payload = contents.signed_payload(&Seal::new(sign(0, &keys.payload(envelope))));
     // The node can't use a payload before its block, so the client has to send it again.
     let answer = chain.post(bodies::PAYLOADS, ssz, "true", &signed_payload);
     assert_eq!(answer.status, 500);
@@ -948,13 +949,23 @@ fn validators_go_into_gloas() {
         ssz: ssz_of,
     };
     assert!(chain.held.take_block(None, 1, held, Vec::new(), 0));
-    let answer = chain.post(bodies::BLOCKS, ssz, "false", &contents.signed(&signature));
+    let answer = chain.post(
+        bodies::BLOCKS,
+        ssz,
+        "false",
+        &contents.signed(&Seal::new(signature)),
+    );
     assert_eq!(answer.status, 200);
     assert!(chain.letters(Topic::Block).is_empty());
     // As it is without the gossip, so that the block is published now.
     chain.held = Pool::new(0);
     chain.seen = Seen::new();
-    let answer = chain.post(bodies::BLOCKS, ssz, "false", &contents.signed(&signature));
+    let answer = chain.post(
+        bodies::BLOCKS,
+        ssz,
+        "false",
+        &contents.signed(&Seal::new(signature)),
+    );
     assert_eq!(answer.status, 200);
     chain.add_own();
     let answer = chain.post(bodies::PAYLOADS, ssz, "true", &signed_payload);

@@ -120,12 +120,20 @@ fn refusals() {
     );
     // Before Electra, nothing waits for partial withdrawals.
     assert_eq!(check(&spec(Fork::Deneb), &ok, 1, now, now, false), Ok(()));
+    // From Izar on, no exit is signed any more, also none that would be kept until then.
+    let mut izar = spec(Fork::Heze);
+    izar.epochs[Fork::Izar.index()] = now + 1;
+    assert_eq!(check(&izar, &ok, 0, now, now, true), Ok(()));
+    let late = check(&izar, &ok, 0, now + 1, now, true);
+    assert_eq!(late, Err(Why::Requested));
+    assert_eq!(check(&izar, &ok, 0, now, now + 1, false), late);
 
     for why in [
         Why::Unknown,
         Why::Slashed,
         Why::Optimistic,
         Why::TooYoung { eligible_epoch: 9 },
+        Why::Requested,
     ] {
         assert!(!why.explain().is_empty());
     }

@@ -204,9 +204,6 @@ impl<'a> Step<'a> {
         }
         let epoch = self.builder_exit_epoch()?;
         self.state.builders.edit(place)?.withdrawable_epoch = epoch;
-        if self.s.has(Fork::Heze) && !self.s.keeps_registrations() {
-            self.remove_builder_registration(&request.pubkey)?;
-        }
         Ok(())
     }
 

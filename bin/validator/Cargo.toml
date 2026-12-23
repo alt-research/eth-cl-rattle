@@ -12,6 +12,7 @@ workspace = true
 beacon_api = { path = "../../crates/beacon_api" }
 bls = { path = "../../crates/bls" }
 config = { path = "../../crates/config" }
+hashes = { path = "../../crates/hashes" }
 http = { path = "../../crates/http" }
 json = { path = "../../crates/json" }
 keystore = { path = "../../crates/keystore" }
@@ -21,3 +22,5 @@ tls = { workspace = true }
 tls_x509 = { workspace = true }
 types = { path = "../../crates/types" }
 validator_core = { path = "../../crates/validator_core" }
+vrf = { path = "../../crates/vrf" }
+xmss = { path = "../../crates/xmss" }

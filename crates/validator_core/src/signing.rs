@@ -26,7 +26,7 @@ use types::network::{
 };
 use types::{
     AttestationData, BeaconBlock, BeaconBlockHeader, ExecutionPayloadEnvelope, Fork,
-    PayloadAttestationData, Root, Signature, Spec, Ssz, VoluntaryExit,
+    PayloadAttestationData, PqSignature, Root, Seq, Signature, Spec, Ssz, VoluntaryExit,
 };
 
 /// `DOMAIN_APPLICATION_BUILDER` of the builder specs.
@@ -38,6 +38,41 @@ const AGGREGATORS: u64 = 16;
 const SYNC_AGGREGATORS: u64 = 16;
 /// `SYNC_COMMITTEE_SUBNET_COUNT`.
 pub const SUBCOMMITTEES: u64 = 4;
+
+/// A signature by a key of either kind. What is sent has a place for each, and the one that its
+/// fork doesn't know stays empty.
+#[derive(Clone, PartialEq)]
+pub struct Seal {
+    pub signature: Signature,
+    pub pq_signature: PqSignature,
+}
+
+impl Seal {
+    /// By a BLS key, until Izar.
+    pub fn new(signature: Signature) -> Seal {
+        Seal {
+            signature,
+            pq_signature: Seq::new(Vec::new()),
+        }
+    }
+
+    /// By a leanXMSS key, from Izar on.
+    pub fn post_quantum(pq_signature: PqSignature) -> Seal {
+        Seal {
+            signature: [0; 96],
+            pq_signature,
+        }
+    }
+
+    /// The bytes that are sent.
+    pub fn bytes(&self) -> &[u8] {
+        if self.pq_signature.is_empty() {
+            &self.signature
+        } else {
+            &self.pq_signature
+        }
+    }
+}
 
 /// What a validator is about to say, as far as it could get slashed for it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -179,6 +214,29 @@ impl Chain {
     fn domain(&self, purpose: [u8; 4], epoch: u64) -> Root {
         let version = self.spec.version_of(self.spec.fork_at(epoch));
         domain(&self.spec, purpose, version, self.genesis_validators_root)
+    }
+
+    /// Whether a key of one kind may sign a message. Until Izar, only BLS keys sign, and from
+    /// then on only the post-quantum ones, which reveal no signature as RANDAO, and have no
+    /// aggregates and no sync committees. Builders still know proposers by their BLS keys.
+    pub fn is_for(&self, is_post_quantum: bool, message: &Message) -> bool {
+        let is_izar = self.spec.fork_at(self.epoch_of_message(message)) >= Fork::Izar;
+        match message {
+            Message::Block(_)
+            | Message::Vote(_)
+            | Message::Payload(_)
+            | Message::PayloadVote(_)
+            | Message::Preferences(_) => is_izar == is_post_quantum,
+            Message::Registration(_) | Message::RequestAuth(_) | Message::Exit { .. } => {
+                !is_post_quantum
+            }
+            Message::Randao { .. }
+            | Message::Selection { .. }
+            | Message::Aggregate(_)
+            | Message::SyncMessage { .. }
+            | Message::SyncSelection(_)
+            | Message::Contribution(_) => !is_izar && !is_post_quantum,
+        }
     }
 
     fn root<T: Ssz>(&self, object: &T, purpose: [u8; 4], slot: u64) -> Root {

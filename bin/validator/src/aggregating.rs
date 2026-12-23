@@ -82,10 +82,13 @@ pub fn aggregate(
         end,
         |signed: crate::keys::Turn| {
             let mut list = Vec::with_capacity(signed.len());
-            for (place, signature) in signed {
+            for (place, seal) in signed {
                 if let Some((_, message, _)) = messages.get(place) {
                     let message = message.clone();
-                    list.push(SignedAggregateAndProof { message, signature });
+                    list.push(SignedAggregateAndProof {
+                        message,
+                        signature: seal.signature,
+                    });
                 }
             }
             let count = list.len();
