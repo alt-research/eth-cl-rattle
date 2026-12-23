@@ -278,6 +278,12 @@ pub fn times(mut list: Vec<f64>) -> String {
     }
 }
 
+/// The slot of a signed block, which starts with the block's place, after the signature.
+pub fn slot_of(block: &[u8]) -> Option<u64> {
+    let place = u32::from_le_bytes(*block.first_chunk()?) as usize;
+    Some(u64::from_le_bytes(*block.get(place..)?.first_chunk()?))
+}
+
 /// The blocks of a network, whose folder has them by their slots. It also gives the votes
 /// of the blocks to a pool, and compares what the pool chooses for each block with what its
 /// proposer had. That works from Gloas on, too.
@@ -292,7 +298,7 @@ pub fn network(config: &str, state: &str, folder: &str) -> Done<()> {
     let mut blocks: Vec<SignedBeaconBlock> = Vec::new();
     for name in names(folder) {
         let bytes = read(&format!("{folder}/{name}"))?;
-        let s = at(number(&bytes, 100));
+        let s = at(slot_of(&bytes).ok_or("a block is too short")?);
         let block = SignedBeaconBlock::read(&s, &bytes);
         blocks.push(block.map_err(|fault| format!("{name}: {}", fault.name()))?);
     }

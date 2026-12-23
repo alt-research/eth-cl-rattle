@@ -59,6 +59,14 @@ fn number_at(bytes: &[u8], at: usize) -> u64 {
     }
 }
 
+/// The slot of a signed block, which starts with the block's place, after the signature.
+fn slot_of(block: &[u8]) -> u64 {
+    match block.first_chunk::<4>() {
+        Some(place) => number_at(block, u32::from_le_bytes(*place) as usize),
+        None => 0,
+    }
+}
+
 fn epoch_of(s: &Spec, slot: u64) -> u64 {
     slot.checked_div(s.slots_per_epoch).unwrap_or(0)
 }
@@ -104,8 +112,7 @@ impl Chain {
         let config = yaml::parse(&text).map_err(|e| format!("not YAML at {}", e.0))?;
         let mut blocks: Vec<Block> = Vec::new();
         for bytes in files(&format!("{folder}/blocks")) {
-            // Past an offset and a signature.
-            let s = spec_at(&spec, number_at(&bytes, 100));
+            let s = spec_at(&spec, slot_of(&bytes));
             let value = SignedBeaconBlock::read(&s, &bytes)
                 .map_err(|fault| format!("a block can't be read: {fault:?}"))?;
             blocks.push(Block {

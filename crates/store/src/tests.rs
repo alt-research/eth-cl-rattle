@@ -207,11 +207,17 @@ fn root_of(seed: u64) -> Root {
 
 /// The start of a signed block is all that the store looks at.
 fn block_ssz(slot: u64, parent: &Root, size: usize) -> Vec<u8> {
-    let mut ssz = vec![1; 100];
+    signed_ssz(96, slot, parent, size)
+}
+
+/// A signed block, whose signature has so many bytes.
+fn signed_ssz(signature: usize, slot: u64, parent: &Root, size: usize) -> Vec<u8> {
+    let mut ssz = (4 + signature as u32).to_le_bytes().to_vec();
+    ssz.resize(4 + signature, 1);
     ssz.extend_from_slice(&slot.to_le_bytes());
     ssz.extend_from_slice(&[2; 8]);
     ssz.extend_from_slice(parent);
-    ssz.resize(148 + size, slot as u8);
+    ssz.resize(ssz.len() + size, slot as u8);
     ssz
 }
 
@@ -727,7 +733,16 @@ fn records_come_back_and_changes_are_noticed() {
     each_change_is_noticed(&diff);
     let other = Name::of_block(Kind::State, 78, [6; 32]);
     assert_eq!(Record::read(&other, diff.to_bytes()), Err(Fault::Name));
-    assert_eq!(Record::block([4; 32], vec![0; 147]), None);
+    // From Izar on, a signature is longer.
+    let izar = signed_ssz(2264, 78, &[6; 32], 60);
+    assert_eq!(block_place(&izar), Some((78, [6; 32])));
+    let record = Record::block([4; 32], izar).unwrap();
+    assert_eq!((record.name.slot, record.parent), (78, [6; 32]));
+    let mut short = block_ssz(77, &[5; 32], 0);
+    short.pop();
+    assert_eq!(Record::block([4; 32], short), None);
+    assert_eq!(block_place(&[255; 200]), None);
+    assert_eq!(block_place(&[0; 3]), None);
 
     let pairs: Vec<KeyPair> = (0..5).map(|i| ([i; 48], [i + 1; 96])).collect();
     assert_eq!(Record::keys(3, &pairs).pairs(), pairs);

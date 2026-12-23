@@ -1,12 +1,15 @@
 // What other nodes get from the database.
 
+use crate::files::parse_block;
 use crate::node::Node;
 use crate::serve::Library;
 use crate::tests::desk::with_gloas;
 use reqresp::{Answer, BlocksByRange, ColumnsByRange, Request, SlotRange, write_answer};
-use store::Record;
+use store::{Kind, Name, Record};
 use types::network::DataColumnSidecar;
-use types::{Fork, Root, Seq, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Ssz, encode};
+use types::{
+    FORKS, Fork, Root, Seq, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
+};
 
 /// The first slot of Gloas in the tests' chain.
 const FIRST: u64 = 8;
@@ -119,4 +122,28 @@ fn blocks_and_columns_of_gloas_are_sent() {
             assert_eq!(ask(node, request).len(), count);
         }
     });
+}
+
+/// A block of any fork is saved under its slot and with its parent, and is read with the rules of
+/// its fork, though its signature is longer from Izar on.
+#[test]
+fn blocks_of_all_forks_are_known_by_their_bytes() {
+    let mut spec = Spec::minimal(Fork::Phase0);
+    for (i, epoch) in spec.epochs.iter_mut().enumerate() {
+        *epoch = i as u64 * 2;
+    }
+    for fork in FORKS {
+        let s = spec.at(fork);
+        let mut signed = SignedBeaconBlock::zero(&s);
+        signed.message.slot = (fork.index() as u64 * 2 + 1) * s.slots_per_epoch + 3;
+        signed.message.proposer_index = 5;
+        signed.message.parent_root = [fork.index() as u8 + 1; 32];
+        let ssz = encode(&s, &signed);
+        let record = Record::block([9; 32], ssz.clone()).unwrap();
+        let name = Name::of_block(Kind::Block, signed.message.slot, [9; 32]);
+        assert!(record.name == name, "{}", fork.name());
+        assert_eq!(record.parent, signed.message.parent_root);
+        let (rules, read) = parse_block(&spec, &ssz, "it").unwrap();
+        assert!(rules.fork == fork && read == signed, "{}", fork.name());
+    }
 }
