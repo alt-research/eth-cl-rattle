@@ -135,8 +135,8 @@ without the change, and all of those have to pass.
 
 | | Cases | Passed | Failed |
 |---|---|---|---|
-| Altered | 6,541 | 0 | 6,541 |
-| The same, not altered | 6,541 | 6,541 | 0 |
+| Altered | 7,356 | 0 | 7,356 |
+| The same, not altered | 7,356 | 7,356 | 0 |
 
 ```sh
 tools/alter_vectors.py VECTORS/consensus/tests ALTERED/consensus/tests 20
