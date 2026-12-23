@@ -53,6 +53,23 @@ impl Response {
         Response::empty(LATER)
     }
 
+    /// The same, but the request has to be asked again with the ticket.
+    pub(crate) fn later_with(ticket: u64) -> Response {
+        Response {
+            body: ticket.to_le_bytes().to_vec(),
+            ..Response::empty(LATER)
+        }
+    }
+
+    /// The ticket of such an answer.
+    pub(crate) fn ticket(&self) -> Option<u64> {
+        if self.status != LATER {
+            return None;
+        }
+        let bytes = <[u8; 8]>::try_from(self.body.as_slice()).ok()?;
+        Some(u64::from_le_bytes(bytes))
+    }
+
     /// Whether the answer has to wait.
     pub(crate) fn is_later(&self) -> bool {
         self.status == LATER

@@ -29,6 +29,7 @@ pub struct Relay {
 }
 
 /// What a builder answered, if it did.
+#[derive(Clone)]
 pub struct Answer {
     pub status: u16,
     pub body: Vec<u8>,

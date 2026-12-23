@@ -301,7 +301,7 @@ pub fn run(settings: &Settings) -> Result<String, String> {
         },
         clock,
         nodes,
-        builders: settings.builders,
+        builders: settings.builders.clone(),
         keys,
         per_key: Mutex::new(per_key),
         keeper: Mutex::new(keeper),

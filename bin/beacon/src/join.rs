@@ -8,6 +8,8 @@ use crate::api::Told;
 use crate::archive::{Archive, Layers};
 use crate::builders::Builders;
 use crate::chain::{Chain, Front};
+use crate::connection::Reach;
+use crate::direct::{Courier, Direct};
 use crate::files;
 use crate::network::{
     self, Clock, Dialer, Queues, Random, custody_columns, custody_name, run_with,
@@ -55,6 +57,8 @@ pub struct Place<'a> {
     pub builder: Option<String>,
     /// A file of the roots of TLS for an https:// builder, instead of the system's.
     pub builder_roots: Option<String>,
+    /// Whether the builders that validator clients name may be in private networks.
+    pub private_builders: bool,
     /// The same for an https:// --checkpoint-sync-url.
     pub source_roots: Option<String>,
     /// With --archive, its layers.
@@ -387,8 +391,14 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         }
         None => (None, None),
     };
+    let reach = if place.private_builders {
+        Reach::Any
+    } else {
+        Reach::Public
+    };
+    let (direct, direct_couriers) = Direct::new(reach, place.builder_roots.as_deref());
     let mut chain = Chain::new(node, front, setup, columns, earliest, events, orders);
-    chain.set_builders(builders);
+    chain.set_builders(builders, Some(direct));
     chain.set_fetching(fetching);
     chain.set_archive(archive);
     let writer = chain.take_backfill_writer();
@@ -437,9 +447,14 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
                                             }
                                         },
                                         move || {
-                                            if let Some(writer) = writer {
-                                                writer.run();
-                                            }
+                                            both(
+                                                move || {
+                                                    if let Some(writer) = writer {
+                                                        writer.run();
+                                                    }
+                                                },
+                                                move || run_couriers(direct_couriers),
+                                            )
                                         },
                                     )
                                 },
@@ -458,4 +473,11 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         },
     );
     outcome
+}
+
+/// Runs the couriers of builders that the node asks itself, each on a thread of its own.
+fn run_couriers(mut couriers: Vec<Courier>) {
+    if let Some(courier) = couriers.pop() {
+        both(move || courier.run(), move || run_couriers(couriers));
+    }
 }

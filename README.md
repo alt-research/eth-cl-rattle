@@ -192,7 +192,7 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Engine API | Payloads up to Heze, and the head, safe and final blocks go to an execution client, which can also be away for a while. From Gloas on, [`beacon blocks`](docs/NETWORKS.md#with-an-execution-client) reads signed envelopes with `--payload-dir`. |
 | 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, light clients, the fork choice, and what validators need up to Heze. The validator clients of Lighthouse and Teku work with it, too, and so does Charon, the middleware of distributed validators. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. With `--archive`, `beacon node` keeps [diffs of old states](crates/store/README.md#the-files) and answers with any state since its first one. |
-| 🟡 | Making blocks | `beacon node` makes blocks for validators, with votes and operations from its pools, payloads from its execution client or [from builders](docs/NETWORKS.md#with-a-builder), and the columns that go with a block. Blobs only from Fulu on. From Gloas on, builders' bids come only by gossip. |
+| 🟡 | Making blocks | `beacon node` makes blocks for validators, with votes and operations from its pools, payloads from its execution client or [from builders](docs/NETWORKS.md#with-a-builder), and the columns that go with a block. Blobs only from Fulu on. From Gloas on, builders' bids come by gossip and from the builders that the validators name. |
 | ✅ | Validator client | `validator` votes, aggregates, takes part in sync committees and proposes blocks from Electra to Heze, through the Beacon API of `beacon node` or of other clients, over HTTP or HTTPS, with local keys or keys in a remote signer such as Web3Signer, and a key manager API. With `--distributed`, it holds [shares of distributed validators](bin/validator/README.md#distributed-validators) behind Charon. `validator exit` makes validators leave, after it has checked that each exit can be valid. |
 
 So it can follow a network by itself up to Heze, with validators of its own in private networks,
@@ -204,9 +204,7 @@ So it can follow a network by itself up to Heze, with validators of its own in p
 What a node needs and the core doesn't have yet, in the order that each builds on the one
 before:
 
-- [ ] **Gloas.** Left to do: asking builders for bids directly.
-- [ ] **Beacon API.** Left to do: `builder_preferences`, and serving the API from
-  `beacon follow`.
+- [ ] **Beacon API.** Left to do: serving the API from `beacon follow`.
 - [ ] **Database.** Left to do: old states from before the first state, which take the
   genesis and all blocks since, as Lighthouse makes them with `--reconstruct-historic-states`,
   and making several old states at once, which Teku and Prysm do about ten times as fast.

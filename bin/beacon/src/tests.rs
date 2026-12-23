@@ -3,8 +3,10 @@
 
 mod archive;
 mod backfill;
+mod bids;
 mod builders;
 mod desk;
+mod direct;
 mod execution;
 mod explorer;
 mod fill;

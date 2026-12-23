@@ -988,6 +988,27 @@ fn requests_to_a_remote_signer() {
         timestamp: 1_800_000_000,
         pubkey: [2; 48],
     };
+    // What a proposer signs for a builder: the version of the slot's fork, and no fork_info,
+    // as Lighthouse and ethlambda send it.
+    let auth = types::builder::BuilderRequestAuth {
+        data: types::Seq::new(b"builder.example.com".to_vec()),
+        slot,
+    };
+    let harmless = gloas.request_auth(&auth);
+    assert_eq!(
+        *harmless.signing_root(),
+        builder::auth_root(&gloas.spec, &auth)
+    );
+    let sent = json::parse(&request(&gloas, harmless.message(), &root)).unwrap();
+    assert_eq!(text_at(&sent, &["type"]), "BUILDER_REQUEST_AUTH");
+    assert!(sent.get("fork_info").is_none());
+    let signed = at(&sent, &["builder_request_auth"]);
+    assert_eq!(text_at(signed, &["version"]), "GLOAS");
+    assert_eq!(
+        text_at(signed, &["data", "data"]),
+        json::to_hex(b"builder.example.com")
+    );
+    assert_eq!(text_at(signed, &["data", "slot"]), slot.to_string());
     let sent = parse(chain.registration(&registration).message());
     assert_eq!(text_at(&sent, &["type"]), "VALIDATOR_REGISTRATION");
     assert!(sent.get("fork_info").is_none());
@@ -1469,4 +1490,171 @@ fn a_combined_proof_chooses_an_aggregator_once() {
     assert_eq!(duties.votes_at(17)[0].aggregates, Some(yes));
     assert_eq!(duties.subscriptions(2, 0), [(duty, true)]);
     assert_eq!(duties.choose(3, 17, &yes), None);
+}
+
+/// `builder_definitions.yml`, as Lighthouse documents it.
+#[test]
+fn builder_definitions() {
+    use crate::builders::*;
+    let key = |byte: u8| format!("0x{}", format!("{byte:02x}").repeat(48));
+    let text = format!(
+        r#"# For all keys
+min_bid: 0
+builder_boost_factor: 100
+
+builders:
+  - enabled: true
+    url: "https://Builder-A.example.com/"
+    max_execution_payment: 1000000000
+  - enabled: true
+    url: "https://builder-b.example.com"
+    max_execution_payment: "1000000000"
+    min_bid: 500000000
+    builder_boost_factor: 120
+    builder_pubkeys:
+      - "{b}"
+    auth_data: "0x6275696c"
+  - enabled: false
+    url: "https://off.example.com"
+    max_execution_payment: 0
+
+validator_configs:
+  "{one}":
+    min_bid: 7
+    builders: []
+  "{two}":
+    builder_boost_factor: 90
+"#,
+        b = key(0xb),
+        one = key(1),
+        two = key(2),
+    );
+    let definitions = Definitions::read(text.as_bytes()).unwrap();
+    assert!(definitions.has_builders());
+    let all = definitions.of(&[3; 48], 1, 2);
+    assert_eq!((all.min_bid, all.builder_boost_factor), (0, 100));
+    assert_eq!(all.builders.len(), 2);
+    let a = &all.builders[0];
+    assert_eq!(a.url, "https://Builder-A.example.com/");
+    assert_eq!(a.auth_data, b"builder-a.example.com");
+    assert_eq!((a.min_bid, a.builder_boost_factor), (Some(0), Some(100)));
+    assert_eq!(a.max_execution_payment, 1_000_000_000);
+    let b = &all.builders[1];
+    assert_eq!(b.auth_data, b"buil");
+    assert_eq!(b.builder_pubkeys, vec![[0xb; 48]]);
+    assert_eq!(
+        (b.min_bid, b.builder_boost_factor),
+        (Some(500_000_000), Some(120))
+    );
+    let one = definitions.of(&[1; 48], 1, 2);
+    assert_eq!((one.min_bid, one.builder_boost_factor), (7, 100));
+    assert!(one.builders.is_empty());
+    let two = definitions.of(&[2; 48], 1, 2);
+    assert_eq!(two.builder_boost_factor, 90);
+    assert_eq!(two.builders[0].builder_boost_factor, Some(90));
+    assert_eq!(two.builders[1].builder_boost_factor, Some(120));
+
+    // What the options say counts where the file says nothing.
+    let none = Definitions::read(b"").unwrap();
+    assert!(!none.has_builders());
+    let wanted = none.of(&[1; 48], 5, 110);
+    assert_eq!((wanted.min_bid, wanted.builder_boost_factor), (5, 110));
+    assert!(Definitions::read(b"# nothing\n").is_ok());
+
+    // What goes to the node: the request for a block, and the preferences.
+    let s = Spec::minimal(Fork::Gloas);
+    let signed = vec![(b.url.clone(), [9; 96])];
+    let config = config(&all, 40, &signed);
+    assert_eq!(
+        config.builders.len(),
+        1,
+        "a builder without a signature isn't asked"
+    );
+    let entry = &config.builders[0];
+    assert_eq!(&entry.url[..], b"https://builder-b.example.com");
+    assert_eq!(entry.auth.message.slot, 40);
+    assert_eq!(&entry.auth.message.data[..], b"buil");
+    assert_eq!(entry.auth.signature, [9; 96]);
+    assert_eq!(
+        (entry.min_bid, entry.builder_boost_factor),
+        (500_000_000, 120)
+    );
+    let body = String::from_utf8(beacon_api::to_json(&s, &config)).unwrap();
+    assert!(body.starts_with(r#"{"min_bid":"0","builder_boost_factor":"100","builders":[{"url":"https://builder-b.example.com","#), "{body}");
+    let auth = types::builder::SignedBuilderRequestAuth {
+        message: auth(b, 40),
+        signature: [9; 96],
+    };
+    let entry = preferences_entry(&[1; 48], b, auth);
+    let body = String::from_utf8(bodies::builder_preferences(&s, vec![entry])).unwrap();
+    assert!(
+        body.starts_with(&format!(
+            r#"[{{"proposer_pubkey":"{}","url":"https://builder-b.example.com","#,
+            key(1)
+        )),
+        "{body}"
+    );
+    assert!(
+        body.ends_with(r#""max_execution_payment":"1000000000"}]"#),
+        "{body}"
+    );
+
+    for (wrong, why) in [
+        ("builders: 3", "builders isn't a list"),
+        (
+            "builders:\n  - url: \"https://a.example\"",
+            "no max_execution_payment",
+        ),
+        ("builders:\n  - max_execution_payment: 1", "no url"),
+        (
+            "builders:\n  - url: \"ftp://a.example\"\n    max_execution_payment: 1",
+            "http://",
+        ),
+        (
+            "builders:\n  - url: \"https://u@a.example\"\n    max_execution_payment: 1",
+            "user",
+        ),
+        (
+            "builders:\n  - url: \"https://a.example\"\n    max_execution_payment: 1\n    auth_data: \"0x\"",
+            "auth_data",
+        ),
+        (
+            "builders:\n  - url: \"https://a.example\"\n    max_execution_payment: 1\n    auth_data: \"abc\"",
+            "auth_data",
+        ),
+        (
+            "builders:\n  - url: \"https://a.example\"\n    max_execution_payment: 1\n    enabled: yes",
+            "enabled",
+        ),
+        (
+            "builders:\n  - url: \"https://a.example\"\n    max_execution_payment: -1",
+            "whole number",
+        ),
+        (
+            "builders:\n  - url: \"https://a.example\"\n    max_execution_payment: 1\n    builder_pubkeys: [\"0x12\"]",
+            "48 bytes",
+        ),
+        (
+            "builders:\n  - url: \"https://a.example\"\n    max_execution_paymnet: 1",
+            "unknown member",
+        ),
+        ("min_bids: 1", "unknown member"),
+        (
+            "validator_configs:\n  \"0x12\":\n    min_bid: 1",
+            "isn't a key",
+        ),
+        ("[", "YAML"),
+    ] {
+        let Err(reason) = Definitions::read(wrong.as_bytes()) else {
+            panic!("{wrong} was read");
+        };
+        assert!(reason.contains(why), "{wrong}: {reason}");
+    }
+    let many: String = (0..65)
+        .map(|i| format!("  - url: \"https://b{i}.example\"\n    max_execution_payment: 0\n"))
+        .collect();
+    let Err(reason) = Definitions::read(format!("builders:\n{many}").as_bytes()) else {
+        panic!("65 builders were read");
+    };
+    assert!(reason.contains("more than 64"), "{reason}");
 }

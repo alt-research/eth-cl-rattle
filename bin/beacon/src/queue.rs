@@ -42,6 +42,15 @@ impl<T> Queue<T> {
         }
     }
 
+    /// Takes out the oldest item, if there is one, so that several ends share the work.
+    pub fn take_one(&self) -> Option<T> {
+        let mut kept = self.items.lock();
+        if kept.is_empty() {
+            return None;
+        }
+        Some(kept.remove(0))
+    }
+
     /// Takes out all that is in the queue, the oldest first.
     pub fn take(&self) -> Vec<T> {
         std::mem::take(&mut *self.items.lock())

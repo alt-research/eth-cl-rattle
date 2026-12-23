@@ -78,6 +78,23 @@ pub(crate) fn wide_member(object: &Json, name: &str, place: &mut [u8; 32]) -> Re
     }
 }
 
+/// A member that is text, and bytes in SSZ, no longer than its list may be.
+pub(crate) fn text_member<C: Capacity>(
+    s: &Spec,
+    object: &Json,
+    name: &str,
+    place: &mut Seq<u8, C>,
+) -> Result<(), Misread> {
+    let found = object.get(name).and_then(|value| value.text());
+    match found {
+        Some(text) if fits(C::shape(s), text.len()) => {
+            *place = Seq::new(text.as_bytes().to_vec());
+            Ok(())
+        }
+        _ => Err(Misread(format!(".{name}"))),
+    }
+}
+
 fn wide_number(text: &str) -> Option<[u8; 32]> {
     // More digits can only be zeros in front, or too much.
     if text.is_empty() || text.len() > 78 {

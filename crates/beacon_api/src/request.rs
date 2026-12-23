@@ -29,6 +29,11 @@ pub struct Request {
     /// Whether another request may follow on the same connection.
     pub keeps_alive: bool,
     pub body: Vec<u8>,
+    /// The node's number for this request, once it has said that its answer comes later.
+    pub ticket: Option<u64>,
+    /// From Gloas on, the builder whose bid a signed block takes, as the header
+    /// `Eth-Builder-Url` names it.
+    pub builder_url: Option<String>,
 }
 
 /// A request whose body is still missing.
@@ -198,6 +203,8 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
         has_blobs: None,
         keeps_alive: is_newer,
         body: Vec::new(),
+        ticket: None,
+        builder_url: None,
     };
     // Proxies may send the whole address.
     if let Some(rest) = target.strip_prefix("http://") {
@@ -287,6 +294,11 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
             } else {
                 return Err((400, "Eth-Blob-Data-Included is neither true nor false"));
             };
+        } else if name.eq_ignore_ascii_case("eth-builder-url") {
+            if request.builder_url.is_some() {
+                return Err((400, "there are two builders"));
+            }
+            request.builder_url = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("connection") {
             if has_word(value, "close") {
                 request.keeps_alive = false;

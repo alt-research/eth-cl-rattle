@@ -614,6 +614,81 @@ without a payload, and the circuit breaker counts that slot as missed. The valid
 the nodes what its validators want of the bids for their next blocks, from the epoch before
 Gloas on.
 
+#### Builders that the validators name
+
+From Gloas on, a validator client can also name builders that its proposers ask themselves,
+through the node, as the builder API of Gloas has it. `validator run --builder-proposals` reads
+them from `builder_definitions.yml` in `--data-dir`, as Lighthouse has it: for each builder its
+`url` and `max_execution_payment`, and maybe its own `min_bid`, `builder_boost_factor`,
+`builder_pubkeys` and `auth_data`, and the same for single keys under `validator_configs`.
+`--builder-min-bid` and `--builder-boost-factor` count where the file says nothing. For each
+block of its validators in this epoch and the next, the validator client signs a request for
+each builder, and hands the node the builder's preferences through
+`POST /eth/v1/validator/builder_preferences`. The node checks that each is for a slot to come
+and signed for its proposer, and passes it on to the builder.
+
+When the validator client asks for a block, it names the same builders in the body, each with
+the request that the proposer signed for the slot. The node asks them all for bids at once,
+while its execution client finishes its own payload, and checks each bid as gossip checks bids:
+the builder's signature, the slot, the parent block and payload, the randomness, the fee
+recipient and gas limit that the validator wants, a builder that is known, active, not about to
+leave and able to pay, and one of the `builder_pubkeys` if the entry names any. A bid counts with
+its `execution_payment` up to the entry's `max_execution_payment`, has to reach the entry's
+`min_bid`, and is weighed by the entry's `builder_boost_factor`. The bid that weighs most, of
+these and of gossip's, goes into the block if it is worth more than the node's own payload,
+weighed as 100, and the circuit breaker lets builders in. Otherwise, or if the block can't take
+it, the node's own payload does. The answer to the validator client names the builder in
+`Eth-Builder-Url`. The validator client names it again when it publishes the signed block, and
+the node then hands the block to that builder too, in SSZ, so that it publishes its payload at
+once, as Lighthouse does. A node that wasn't told the builder hands the block to the one whose bid
+it put in. Nothing waits for that, and a builder that doesn't take it is only logged.
+
+**The node connects to each `url` that a validator client names.** Whoever can reach the Beacon
+API can name one. So the node connects only to addresses of the internet: never to this machine,
+to private or shared networks, to links, or to the addresses for documents and tests, such as
+127.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, ::1,
+fc00::/7 and fe80::/10, and also not through an address of IPv6 that holds one of those.
+`beacon node --allow-private-builder-urls` allows them, as a private network needs. The node
+looks up a name once for each connection and checks each address that it gets, follows no
+redirect, and sends a builder only the requests of the builder API, with what the validator
+signed. A `url` has no user, query or fragment. https:// is checked as for `--builder`, with
+`--builder-tls-certs` if given.
+
+Couriers on threads of their own talk to the builders, so the chain never waits for one. Each
+builder has two seconds to take preferences, and the validator client gets its answer once all
+have answered or failed, within about twelve seconds. At most four such requests are under way
+at once. An answer is read up to 64 KiB, and one that doesn't come in time, can't be read or is
+longer counts as a refusal. For a block, each builder has 500 ms, as `X-Timeout-Ms` tells it, and
+a bid is read up to 1 MiB. Builders aren't asked any more once a sixth of the slot is over. The
+request for the block waits for them, but the chain goes on meanwhile, and the bids of a head that
+has moved on don't count.
+
+[`devnet/bids.yaml`](../devnet/bids.yaml) has a network that goes into Gloas at epoch 1 and Heze
+at 10, with eth-rattle under our node and validator client, beside Lighthouse, Teku and Lodestar,
+and buildoor as the builder that the validators name. buildoor follows Lighthouse, joins as a
+builder by a deposit once Gloas is there, and bids only when it is asked, not on gossip. It adds
+0.1 ether to what its payloads are worth, so that its bids beat the node's own. The image's
+`start.sh` copies `builder_definitions.yml` from where the package mounts it into the validator
+client's folder, and the node is started with `--allow-private-builder-urls`.
+[`devnet/hostile_builder.sh`](../devnet/hostile_builder.sh) adds three made-up builders in a
+container of their own: one bids a lot with a wrong signature and made-up fields, one answers too
+late, and one never answers. A fourth address names no machine. The container has to be in the
+enclave's network before Gloas, so the enclave is made first. Its address is fixed and high in
+the enclave's network, since Kurtosis gives the low ones to its services. The package is a copy
+with eth-rattle, as for [Hegota](#hegota):
+
+```sh
+kurtosis enclave add --name bids
+docker network inspect kt-bids --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'  # 172.16.4.0/22
+docker run -d --name bids-hostile --network kt-bids --ip 172.16.7.250 \
+    -v "$PWD/devnet/hostile_builder.sh:/hostile_builder.sh:ro" alpine:3.24 sh /hostile_builder.sh
+kurtosis run --enclave bids --args-file devnet/bids.yaml PACKAGE
+```
+
+`PACKAGE` is the copy of ethereum-package at 676b35b that eth-rattle's `tools/devnet/package.py`
+made, and the image is `eth-cl-rattle:bids`, made as
+[above](#as-a-participant-of-ethereum-package). [TESTS.md](TESTS.md#builders) has the results.
+
 [`devnet/builders.yaml`](../devnet/builders.yaml) has ethereum-package's builder (rbuilder), its
 relay and an MEV-Boost for each node, as in ethereum-package's own test of Fulu with builders. Its
 made-up builder can't read the configuration of today's clients. ethereum-package gives each
@@ -743,8 +818,7 @@ kurtosis run --enclave quicnet --args-file ../eth-cl-rattle/devnet/quic.yaml PAC
 and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both listen on
 127.0.0.1, unless `--http-address` says otherwise, and have no password. What the API can't do:
 
-- From Gloas on, no bids that it asks builders for itself, only those that came by gossip. No
-  blocks with blobs from before Fulu, also from builders.
+- No blocks with blobs from before Fulu, also from builders.
 - Only states since the last final one are there, and those of empty slots only by their
   number.
 - While the execution client is away, the node answers and says so, but adds no blocks.

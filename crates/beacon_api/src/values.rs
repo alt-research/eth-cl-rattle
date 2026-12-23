@@ -130,6 +130,9 @@ macro_rules! put_member {
     ($value:expr, $s:expr, $out:expr, wide_number) => {
         $crate::text::put_wide_number($out, &$value)
     };
+    ($value:expr, $s:expr, $out:expr, text) => {
+        $crate::text::put_text_bytes($out, &$value)
+    };
 }
 
 /// Reads one member's value.
@@ -139,6 +142,9 @@ macro_rules! read_member {
     };
     ($s:expr, $object:expr, $name:expr, $place:expr, wide_number) => {
         $crate::reading::wide_member($object, $name, $place)
+    };
+    ($s:expr, $object:expr, $name:expr, $place:expr, text) => {
+        $crate::reading::text_member($s, $object, $name, $place)
     };
 }
 

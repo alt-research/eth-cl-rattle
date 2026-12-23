@@ -13,6 +13,10 @@ use crate::validating::Validating;
 /// cut off, since others must not wait for it, nor may memory fill up.
 const MOST_WAITING: usize = 4 << 20;
 
+/// How many bytes of its next requests a client may send while it waits for an answer that
+/// is being made. Reading them shows whether the client is still there.
+const MOST_EARLY: usize = 1 << 16;
+
 /// What a client is told that waits before it sends a body.
 const GO_ON: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 
@@ -32,7 +36,8 @@ pub struct Connection {
     /// What the client wants events of, if it asked for them.
     topics: Option<Topics>,
     is_closing: bool,
-    /// A request whose answer has to wait, as for an old state that is being made.
+    /// A request whose answer isn't there yet. It is asked again in each round, with the
+    /// node's ticket if it gave one.
     waiting: Option<Request>,
 }
 
@@ -51,15 +56,29 @@ impl Connection {
         }
     }
 
-    /// Whether the answer to the last request has to wait.
+    /// Whether the client waits for something that is being made, such as an old state, which
+    /// can take long.
     pub fn is_waiting(&self) -> bool {
-        self.waiting.is_some()
+        self.waiting
+            .as_ref()
+            .is_some_and(|request| request.ticket.is_none())
     }
 
     /// Whether to read from the socket. Otherwise, the client has to take its
     /// answer first.
     pub fn wants_input(&self) -> bool {
-        !self.is_closing && self.to_send().is_empty()
+        !self.is_closing
+            && self.to_send().is_empty()
+            && !self.is_parked()
+            && (self.waiting.is_none() || self.input.len() < MOST_EARLY)
+    }
+
+    /// Whether the node is working on the answer to a request that it gave a ticket. The
+    /// client then waits for the node, which answers in time, and not the other way round.
+    pub fn is_parked(&self) -> bool {
+        self.waiting
+            .as_ref()
+            .is_some_and(|request| request.ticket.is_some())
     }
 
     /// Takes bytes from the client.
@@ -72,16 +91,17 @@ impl Connection {
 
     /// Answers the next request, if all of it is there and the one before is done.
     pub fn serve<N: Node + Validating + Exploring>(&mut self, node: &mut N) {
-        if !self.wants_input() || self.topics.is_some() {
+        if self.is_closing || !self.to_send().is_empty() || self.topics.is_some() {
             return;
         }
-        let next = match self.waiting.take() {
+        let request = match self.waiting.take() {
             Some(request) => Some(request),
             None => self.next_request(),
         };
-        if let Some(request) = next {
+        if let Some(mut request) = request {
             let answer = answer(node, &request);
             if answer.response.is_later() {
+                request.ticket = answer.response.ticket();
                 self.waiting = Some(request);
                 return;
             }
@@ -164,9 +184,11 @@ impl Connection {
     }
 
     /// Tells the client whose request waits that the node is too busy for it now, so that it
-    /// asks again later.
+    /// asks again later. One with a ticket still gets its answer.
     pub fn refuse_waiting(&mut self, reason: &str) {
-        if let Some(request) = self.waiting.take() {
+        if self.is_waiting()
+            && let Some(request) = self.waiting.take()
+        {
             let is_only_head = request.method == "HEAD";
             self.reply(
                 Response::error(503, reason),

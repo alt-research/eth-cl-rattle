@@ -256,8 +256,13 @@ impl<'a> Chain<'a> {
         }
     }
 
-    pub fn set_builders(&mut self, builders: Option<crate::builders::Builders>) {
+    pub fn set_builders(
+        &mut self,
+        builders: Option<crate::builders::Builders>,
+        direct: Option<crate::direct::Direct>,
+    ) {
         self.desk.builders = builders;
+        self.desk.direct = direct;
     }
 
     pub fn set_fetching(&mut self, fetching: Option<Fetching>) {

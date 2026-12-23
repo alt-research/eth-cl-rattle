@@ -1,6 +1,9 @@
 // What validators ask of a node, and what they hand in.
 
-use types::builder::{BlindedBeaconBlock, SignedBlindedBeaconBlock, SignedValidatorRegistration};
+use types::builder::{
+    BlindedBeaconBlock, BuilderEntry, BuilderPreferencesEntry, SignedBlindedBeaconBlock,
+    SignedValidatorRegistration,
+};
 use types::network::{PayloadAttestationMessage, SignedProposerPreferences};
 use types::network::{SignedAggregateAndProof, SignedContributionAndProof, SingleAttestation};
 use types::network::{SyncCommitteeContribution, SyncCommitteeMessage};
@@ -23,6 +26,9 @@ pub enum Refusal {
     Missing,
     /// The node is behind the chain, so that its answer would be wrong (503).
     Behind,
+    /// The node is at it, and waits for others, such as builders. The same request is asked
+    /// again with this ticket in a later round, so that the chain goes on meanwhile.
+    Later(u64),
 }
 
 /// Duties, and the block that they depend on.
@@ -106,24 +112,36 @@ pub struct NewBlock {
     /// The same block with only the header of a builder's payload, up to Fulu. If it is
     /// there, it is what the validator signs, and `block` and the blobs are left out.
     pub blinded: Option<BlindedBeaconBlock>,
+    /// From Gloas on, the address of the builder whose bid the block takes, if the node asked
+    /// it itself. The validator client names it again when it hands in the signed block.
+    pub builder_url: Option<String>,
 }
 
 /// What a validator wants of builders for a block.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq)]
 pub struct Wishes {
     /// How much a builder's payload counts against the node's own, in percent: 0 for never
     /// a builder's, `u64::MAX` for one whenever possible.
     pub boost_factor: u64,
     /// The least that a builder has to pay, in Gwei, from Gloas on.
     pub min_bid: u64,
+    /// The builders that the node asks itself, from Gloas on, each with what the proposer
+    /// signed for it. Those that can't be read are left out.
+    pub builders: Vec<BuilderEntry>,
+    /// The node's number for this request, if it said before that the block comes later.
+    pub ticket: Option<u64>,
 }
 
 impl Wishes {
     /// What the Beacon API says when a validator doesn't say anything.
-    pub const NONE: Wishes = Wishes {
-        boost_factor: 100,
-        min_bid: 0,
-    };
+    pub fn none() -> Wishes {
+        Wishes {
+            boost_factor: 100,
+            min_bid: 0,
+            builders: Vec::new(),
+            ticket: None,
+        }
+    }
 }
 
 /// A signed blinded block, up to Fulu.
@@ -275,6 +293,23 @@ pub trait Validating {
         Err(Refusal::Missing)
     }
 
+    /// Submits proposers' preferences to builders, from Gloas on: each entry to the builder at
+    /// its address, or why it can't be read. Gives those that failed, by their places in the
+    /// list, and why. While builders are still answering, this is `Refusal::Later`, and the
+    /// answer comes from `preferences_submitted`.
+    fn submit_preferences(
+        &mut self,
+        _fork: Fork,
+        _entries: Vec<Result<BuilderPreferencesEntry, String>>,
+    ) -> Result<Vec<(u64, String)>, Refusal> {
+        Err(Refusal::Missing)
+    }
+
+    /// The same for a ticket of `Refusal::Later`.
+    fn preferences_submitted(&mut self, _ticket: u64) -> Result<Vec<(u64, String)>, Refusal> {
+        Err(Refusal::Missing)
+    }
+
     /// Tells builders who gets the fees of some validators' blocks. A node without builders
     /// has nobody to tell.
     fn register(&mut self, _registrations: &[SignedValidatorRegistration]) -> Result<(), Refusal> {
@@ -283,6 +318,11 @@ pub trait Validating {
 
     /// Publishes a block. `false` says that it went out, but that this node can't use it
     /// (202).
+    /// Hands a block that a validator client published, and that takes a builder's bid, to
+    /// that builder, from Gloas on: at `url` if the client named one, as `Eth-Builder-Url`
+    /// does, or else the builder that the node asked for the bid. Nothing waits for it.
+    fn hand_to_builder(&mut self, _signed: &SignedBeaconBlock, _url: Option<&str>) {}
+
     fn take_block(&mut self, _contents: SignedContents, _level: Level) -> Result<bool, Refusal> {
         Err(Refusal::Missing)
     }

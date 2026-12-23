@@ -385,6 +385,58 @@ fn ask(node: &mut Node, archive: &mut Archive, path: &str, accept: &str) -> (u16
     (response.status, response.body, rounds)
 }
 
+/// What a client sends while it waits for an old state doesn't fill the memory, and it still
+/// gets the state, and then the answers to the requests that came early.
+#[test]
+fn waiting_clients_are_read_only_so_far() {
+    with_archive("early", |node, archive, states| {
+        let mut rest = Rest::new();
+        let mut connection = Connection::new();
+        let path = "/eth/v2/debug/beacon/states/9";
+        let old = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept: {SSZ}\r\n\r\n");
+        connection.receive(old.as_bytes());
+        let mut api = rest.api(node);
+        api.archive = Some(archive);
+        connection.serve(&mut api);
+        assert!(connection.is_waiting() && !connection.is_parked());
+        let small = "GET /eth/v1/node/version HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let mut early = 0;
+        while connection.wants_input() {
+            connection.receive(small.as_bytes());
+            early += 1;
+        }
+        assert_eq!(early, (1usize << 16).div_ceil(small.len()));
+        // Nor does it get another answer meanwhile.
+        connection.serve(&mut api);
+        assert!(connection.is_waiting() && connection.to_send().is_empty());
+        let mut answers = Vec::new();
+        wait(|| {
+            archive.run(node);
+            let mut api = rest.api(node);
+            api.archive = Some(archive);
+            connection.serve(&mut api);
+            let count = connection.to_send().len();
+            if count > 0 {
+                answers.push(connection.to_send().to_vec());
+                connection.sent(count);
+                // The rest of this answer, if its head went alone.
+                while !connection.to_send().is_empty() {
+                    let more = connection.to_send().to_vec();
+                    answers.last_mut().unwrap().extend_from_slice(&more);
+                    connection.sent(more.len());
+                }
+            }
+            answers.len() > early
+        });
+        assert!(answers[0].ends_with(&states[9]));
+        assert!(
+            answers[1..]
+                .iter()
+                .all(|answer| answer.starts_with(b"HTTP/1.1 200"))
+        );
+    });
+}
+
 /// What a client heard on a connection within a second: the status, or none if it still waits.
 fn status_within_a_second(stream: &mut TcpStream) -> Option<u16> {
     stream

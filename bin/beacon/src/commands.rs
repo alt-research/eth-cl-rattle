@@ -48,6 +48,7 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                    [--http-tls-cert FILE --http-tls-key FILE]
                    [--execution-endpoint URL --execution-jwt-secret FILE]
                    [--builder URL [--builder-tls-certs FILE]]
+                   [--allow-private-builder-urls]
                    [--archive [--hierarchy-exponents A,B]]
                    [--slasher [--slasher-dir FOLDER] [--slasher-broadcast [true|false]]
                     [--slasher-history-length EPOCHS] [--slasher-chunk-size EPOCHS]
@@ -94,6 +95,10 @@ It serves light clients too, on the network and on the API, unless
 --light-client-server is false.
 With --builder, up to Fulu, it asks a relay or MEV-Boost at URL for payloads, as
 http://HOST:PORT or http://0xKEY@HOST:PORT with the key that signs the bids.
+From Gloas on, it asks the builders that its validator clients name for bids, and
+hands them their preferences and signed blocks. It only connects to their addresses on
+the internet, unless --allow-private-builder-urls also lets it reach this machine and
+private networks.
 With --archive, its API also answers with each state since its first one, once it is
 final: the node then keeps all blocks, a whole state for each 2^B slots and how the
 state differs from that one every 2^A slots, with 8 and 15 unless
@@ -179,6 +184,8 @@ pub(crate) struct Options {
     slasher_update_ms: u64,
     slasher_offset_ms: u64,
     slasher_broadcast: bool,
+    /// Whether builders that validator clients name may be in private networks.
+    private_builders: bool,
 }
 
 /// Prints a text. Unlike `println!`, this doesn't panic if nobody reads it.
@@ -256,7 +263,13 @@ fn slasher_options(options: &Options, folder: &str) -> Option<slashing::Options>
 const BOOLEANS: [&str; 1] = ["slasher-broadcast"];
 
 /// The options that take no value.
-const FLAGS: [&str; 4] = ["archive", "disable-quic", "ignore-ws-check", "slasher"];
+const FLAGS: [&str; 5] = [
+    "allow-private-builder-urls",
+    "archive",
+    "disable-quic",
+    "ignore-ws-check",
+    "slasher",
+];
 
 impl Options {
     fn set_flag(&mut self, name: &str) {
@@ -265,6 +278,7 @@ impl Options {
             "ignore-ws-check" => self.ignores_age = true,
             "archive" => self.archive = true,
             "slasher" => self.slasher = true,
+            "allow-private-builder-urls" => self.private_builders = true,
             _ => {}
         }
     }
@@ -418,6 +432,7 @@ pub(crate) fn options(arguments: Vec<String>) -> Result<Options, String> {
         slasher_update_ms: 12_000,
         slasher_offset_ms: 10_500,
         slasher_broadcast: true,
+        private_builders: false,
     };
     let mut arguments = arguments.into_iter().peekable();
     while let Some(argument) = arguments.next() {
@@ -677,6 +692,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         shows,
         builder: options.builder.clone(),
         builder_roots: options.builder_roots.clone(),
+        private_builders: options.private_builders,
         source_roots: options.source_roots.clone(),
         archive: archive_layers(&options)?,
         slasher: slasher_options(&options, folder),

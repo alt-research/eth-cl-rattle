@@ -183,6 +183,9 @@ pub struct Secure {
     session: Session,
     /// What came and wasn't read yet.
     plain: Vec<u8>,
+    /// In milliseconds since 1970: when the socket isn't read any more, however much comes.
+    /// A server could otherwise send records with nothing in them for ever.
+    until: Option<u64>,
 }
 
 impl Secure {
@@ -197,6 +200,13 @@ impl Secure {
 
     /// Reads once from the socket into the session. False if the socket ended.
     fn fill(&mut self) -> Result<bool, Error> {
+        if let Some(until) = self.until {
+            let left = until.saturating_sub(crate::clock::milliseconds());
+            if left == 0 {
+                return Err(Error::from(ErrorKind::TimedOut));
+            }
+            let _ = self.tcp.set_read_timeout(Some(Duration::from_millis(left)));
+        }
         let mut buffer = vec![0; 1 << 16];
         let count = self.tcp.read(&mut buffer)?;
         if count == 0 {
@@ -214,8 +224,14 @@ impl Secure {
 }
 
 impl Stream {
-    /// Makes the handshake on a new connection, which waits at most `wait` for each piece.
-    pub fn secure(tcp: TcpStream, trust: &Trust, wait: Duration) -> Result<Stream, String> {
+    /// Makes the handshake on a new connection, which waits at most `wait` for each piece,
+    /// and is over by `until` if that is given.
+    pub fn secure(
+        tcp: TcpStream,
+        trust: &Trust,
+        wait: Duration,
+        until: Option<u64>,
+    ) -> Result<Stream, String> {
         let entropy = entropy()?;
         let session = Session::client(
             &trust.config,
@@ -227,6 +243,7 @@ impl Stream {
             tcp,
             session,
             plain: Vec::new(),
+            until,
         };
         let _ = secure.tcp.set_read_timeout(Some(wait));
         let _ = secure.tcp.set_write_timeout(Some(wait));
@@ -256,6 +273,14 @@ impl Stream {
 
     pub fn set_read_timeout(&self, wait: Option<Duration>) -> Result<(), Error> {
         self.tcp().set_read_timeout(wait)
+    }
+
+    /// When reading has to be over, in milliseconds since 1970, or `None` if there is no
+    /// such time. Without TLS, the caller sees to it between reads.
+    pub fn set_until(&mut self, until: Option<u64>) {
+        if let Stream::Secure(secure) = self {
+            secure.until = until;
+        }
     }
 
     pub fn set_write_timeout(&self, wait: Option<Duration>) -> Result<(), Error> {

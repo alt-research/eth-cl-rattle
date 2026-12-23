@@ -1482,9 +1482,71 @@ The tests do the rest, with a made-up builder and execution client over HTTP:
   slot and parent. The validator client tells its node what its validators want of builders, once
   for each of their blocks, and signs a block with a bid only if it is the right one and pays the
   validator's address.
-- **Not tested:** a real builder that bids by gossip in Gloas, since only buildoor does, a
-  builder's payload with blobs before Fulu, which the node refuses, and v1 of handing in a blinded
-  block in Fulu.
+- **Builders that the validators name**, from Gloas on: `crates/builder` reads their addresses
+  as the builder specs have them, with the specs' table of auth data and their examples of
+  requests in JSON and SSZ, writes IPv6 as RFC 5952 does, and tells addresses of the internet
+  from the others. Made-up builders over HTTP take preferences, refuse them, say nothing, answer a
+  byte at a time, send garbage or 100 MB, hang up, or answer too late. All are asked at once, and
+  each that doesn't take them in two seconds fails alone, in less than 3.5 seconds in all. A
+  builder on this machine isn't reached without `--allow-private-builder-urls`. Through the
+  Beacon API of a node in Gloas, entries for a slot that is over, of a key that isn't the
+  proposer's, of a slot whose proposer isn't known yet and with a wrong address fail, and the
+  builder gets the others. `validator_core` reads `builder_definitions.yml`, refuses what is
+  wrong in it, and signs for a remote signer as Lighthouse and ethlambda do.
+- **Bids of the builders that the validators name**, from Gloas on: a proposer names 25
+  made-up builders over HTTP. Their bids are signed by another key, or are for another slot,
+  parent block or payload, have the wrong randomness, fee recipient or gas limit, build on their
+  own payload, are of a builder that isn't known, can't pay or isn't of the keys that the
+  proposer named, are less than the entry's least bid or for another fork, or count for nothing
+  with a boost factor of 0. Others have no bid, refuse, say nothing, answer a byte at a time,
+  send garbage or 100 MB, hang up, or answer too late. Each of these would pay more than an honest
+  one, whose bid goes into the block, with `Eth-Builder-Url`, and comes through the whole state
+  transition. One whose payment outside the chain counts only up to the entry's cap loses to it.
+  The Beacon API answers in less than 0.9 seconds, though some builders never do. Without the
+  honest one, the next block has the node's own payload. A builder named twice is asked once,
+  and entries with a wrong address or slot aren't asked. Once the block is published with
+  `Eth-Builder-Url`, the builder gets it in SSZ, and also without the header, from the node that
+  asked it, but not with a wrong address or with the node's own payload. Through the Beacon API,
+  a block of Gloas goes to the builder that the header names, but not before Gloas, not if the
+  node had it, and not with two such headers. The validator client names the builder again when
+  it publishes a block with a bid.
+
+On December 22, 2026, [`bids.yaml`](../devnet/bids.yaml) ran as
+[NETWORKS.md](NETWORKS.md#with-a-builder) says, once as it is and once with Gloas from the genesis,
+`builder_count: 1` and Heze from epoch 8. Our node and validator client had 64 validators, and Lighthouse, Teku and
+Lodestar 32 each. buildoor (`main-19987e3`) was the honest builder, beside the made-up ones of
+[`hostile_builder.sh`](../devnet/hostile_builder.sh). The image had the proved programs of commit
+31e03d5. In slots 1 to 110 of each network, all four nodes had the same block in each slot, and
+each block's payload is in the chain, but perhaps the last one's, which the check can't see.
+
+| Gloas from | Blocks in Gloas | With buildoor's payload | Blocks in Heze | Empty slots | Final |
+|---|---|---|---|---|---|
+| Epoch 1 (slot 8), Heze from slot 80 | 72 of 72 | 17 | 31 of 31 | Slot 1 | Epoch 12, at slot 116 |
+| The genesis, Heze from slot 64 | 62 of 63 | 11 | 47 of 47 | Slot 1 | Epoch 12, at slot 117 |
+
+- **buildoor** bid only when our node asked it, and each of its 17 and 11 bids went into a block.
+  Each such block also went to buildoor, which took it. Its other answers had no bid: before its
+  deposit was active (19 and 14 times), or without a payload for the parent that was asked (24
+  and 29). It took the proposers' preferences 63 and 58 times.
+- **The made-up builders:** at each of the 60 and 56 proposals from Gloas on, the node refused
+  the bid with the wrong randomness, the answer that came too late, the one that never came, and
+  the name that no machine has. Our validators proposed in each slot that was theirs but slot 1 of
+  both networks, where the node had no payload of eth-rattle in time. In the first network, slot 1
+  is before Gloas, when no builder is asked. From Gloas on, their blocks were out after 543 and
+  544 ms on average and at most 600 ms, since the node waits up to 500 ms for builders. Before
+  Gloas, after 214 ms.
+- **Heze:** buildoor built no payload from the first slot of Heze on. Reth doesn't know its call
+  of `engine_forkchoiceUpdated` (-32601), and it can't read Lighthouse's state of Heze.
+- **Found:** before the first block of an epoch, the node refused preferences for the next epoch
+  as of proposers that aren't known yet. Commit 31e03d5 fixed it, with a test.
+- **Earlier runs:** each network ran twice before with Cargo builds, the first time without
+  31e03d5. In both runs with Gloas from epoch 1, Teku lost its peers and stopped, at slot 8 and at
+  slot 4, so its 32 validators missed their slots. In the second, it refused its peers for their
+  score and never handed the block of slot 5 to Besu. Why wasn't found. There, the circuit breaker
+  refused three of buildoor's bids, since the chain hadn't been final for too long.
+- **Not tested:** a real builder that bids by gossip in Gloas, since only buildoor does, bids in
+  Heze, since buildoor makes no payloads there, a builder's payload with blobs before Fulu, which
+  the node refuses, and v1 of handing in a blinded block in Fulu.
 
 ## Hegota
 

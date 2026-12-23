@@ -1,0 +1,86 @@
+# Our node asks builders for bids itself, from Gloas on, as the builder API of Gloas has it:
+# the validator client names them in builder_definitions.yml. buildoor follows Lighthouse, bids
+# only when it is asked and doesn't bid on gossip, so its payloads are in the chain only through
+# such requests. Three made-up builders of devnet/hostile_builder.sh lie, answer late and don't
+# answer, and one url names no machine. Gloas comes at epoch 1, and buildoor joins as a builder
+# by a deposit once it is there. Heze comes at epoch 10. buildoor adds 0.1 ether to what its
+# payloads are worth, so that its bids beat the node's own payloads. See docs/NETWORKS.md.
+
+participants:
+  - el_type: reth
+    el_image: ethpandaops/reth:hegota-devnet-1
+    cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:hegota-devnet-1
+    supernode: true
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:bids
+    cl_extra_params:
+      - --allow-private-builder-urls
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:bids
+    vc_extra_params:
+      - --builder-proposals
+    vc_extra_mounts:
+      /builders: builder_definitions.yml
+    supernode: true
+    validator_count: 64
+  - el_type: besu
+    el_image: ethpandaops/besu:hegota-devnet-1
+    cl_type: teku
+    cl_image: ethpandaops/teku:hegota-devnet-1
+  - el_type: nethermind
+    el_image: ethpandaops/nethermind:hegota-devnet-1
+    cl_type: lodestar
+    cl_image: ethpandaops/lodestar:hegota-devnet-1
+
+network_params:
+  preset: minimal
+  gloas_fork_epoch: 1
+  heze_fork_epoch: 10
+  num_validator_keys_per_node: 32
+  genesis_delay: 60
+
+ethereum_genesis_generator_params:
+  image: ethpandaops/ethereum-genesis-generator:6.2.15
+
+buildoor_params:
+  image: ethpandaops/buildoor:main-19987e3
+  builder_api: true
+  epbs_builder: false
+  lifecycle: true
+  extra_args:
+    - --builder-api-subsidy=100000000
+  instances:
+    - participant: 1
+
+extra_files:
+  builder_definitions.yml: |
+    builders:
+      - enabled: true
+        url: "http://buildoor-lighthouse-reth-1:8080"
+        max_execution_payment: 0
+      - enabled: true
+        url: "http://bids-hostile:9000"
+        max_execution_payment: 1000000000
+      - enabled: true
+        url: "http://bids-hostile:9001"
+        max_execution_payment: 0
+      - enabled: true
+        url: "http://bids-hostile:9002"
+        max_execution_payment: 0
+      - enabled: true
+        url: "http://bids-nowhere:9000"
+        max_execution_payment: 0
+
+additional_services:
+  - buildoor
+  - dora
+  - spamoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 10

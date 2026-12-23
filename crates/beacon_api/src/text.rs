@@ -39,6 +39,11 @@ pub(crate) fn put_text(out: &mut Vec<u8>, text: &str) {
     out.push(b'"');
 }
 
+/// Bytes that should be text, in quotation marks. Those that aren't UTF-8 become U+FFFD.
+pub(crate) fn put_text_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    put_text(out, &String::from_utf8_lossy(bytes));
+}
+
 /// `"0x"` with two digits for each byte.
 pub(crate) fn put_hex(out: &mut Vec<u8>, bytes: &[u8]) {
     put(out, "\"0x");

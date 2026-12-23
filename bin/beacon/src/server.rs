@@ -298,6 +298,14 @@ impl Talk {
             connection.refuse_waiting(BUSY);
         }
     }
+
+    /// Whether the node works on an answer, which it gives in time.
+    fn is_parked(&self) -> bool {
+        match self {
+            Talk::Api(connection) => connection.is_parked(),
+            Talk::Metrics(..) => false,
+        }
+    }
 }
 
 impl Client {
@@ -457,7 +465,7 @@ impl Client {
             {
                 connection.keep_alive();
             }
-        } else {
+        } else if !self.talk.is_parked() {
             self.is_gone |= silence > MOST_SECONDS;
         }
     }
