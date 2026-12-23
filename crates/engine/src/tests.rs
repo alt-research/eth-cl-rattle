@@ -391,7 +391,7 @@ fn requests_of_izar() {
     let list = transition::requests_list(&s, &requests);
     let back: Vec<String> = list.iter().map(|bytes| json::to_hex(bytes)).collect();
     assert_eq!(back, items);
-    assert!(read(Fork::Heze, &[exit.clone()]).is_none());
+    assert!(read(Fork::Heze, std::slice::from_ref(&exit)).is_none());
     assert!(read(Fork::Izar, &[threshold, exit]).is_none());
     assert!(read(Fork::Izar, &["0x09".to_string()]).is_none());
 }
