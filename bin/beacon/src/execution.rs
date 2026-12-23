@@ -1,6 +1,6 @@
 // Calls to an execution client through the Engine API.
 
-use crate::clock::{milliseconds, pause};
+use crate::clock::milliseconds;
 use crate::connection::Connection;
 use crate::queue::Queue;
 use engine::{
@@ -241,8 +241,9 @@ pub struct Watcher {
     found: Queue<Option<ClientVersion>>,
 }
 
-/// How long the watcher rests, in milliseconds.
-const REST: u64 = 50;
+/// How long the watcher sleeps at most while it doesn't look for the client, in milliseconds.
+/// Word that the client is away, or the chain's end going away, wakes it sooner.
+const REST: u64 = 1000;
 const FIRST_WAIT_MS: u64 = 250;
 const LONGEST_WAIT_MS: u64 = 4000;
 
@@ -275,7 +276,11 @@ impl Watcher {
                     look_at = Some(milliseconds().saturating_add(wait));
                 }
             }
-            pause(REST);
+            let sleep = match look_at {
+                Some(time) => time.saturating_sub(milliseconds()).clamp(1, REST),
+                None => REST,
+            };
+            self.lost.wait(sleep);
         }
     }
 }

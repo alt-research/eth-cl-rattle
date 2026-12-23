@@ -482,6 +482,26 @@ fn join_with(
         Reach::Public
     };
     let (direct, direct_couriers) = Direct::new(reach, place.builder_roots.as_deref());
+    // The chain's thread sleeps until news comes from the network or an answer from another
+    // thread, which all ring one bell.
+    let bell = events.bell();
+    if let Some(builders) = &builders {
+        builders.ring(&bell);
+    }
+    if let Some(fetching) = &fetching {
+        fetching.finds.ring(&bell);
+    }
+    if let Some(executing) = &executing {
+        executing.done.ring(&bell);
+    }
+    saving.ring(&bell);
+    if let Some(archive) = &archive {
+        archive.ring(&bell);
+    }
+    if let Some(link) = &slashing {
+        link.back.ring(&bell);
+    }
+    direct.ring(&bell);
     let mut chain = Chain::new(node, front, setup, columns, earliest, events, orders);
     chain.set_builders(builders, Some(direct));
     chain.set_fetching(fetching);

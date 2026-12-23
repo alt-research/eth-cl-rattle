@@ -19,11 +19,10 @@
 // This learns from Lighthouse, which has the option of the same name, and keeps diffs of
 // several layers (`--hierarchy-exponents`). Here there are two layers.
 
-use crate::clock::pause;
 use crate::files::{parse_block, parse_state};
 use crate::locks::Mutex;
 use crate::node::{Node, log};
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
 use crate::state_diff;
 use beacon_api::StatePlace;
 use database::Files;
@@ -36,8 +35,9 @@ use types::{BeaconState, Root, Spec, Ssz};
 /// `--hierarchy-exponents`, with two of them.
 pub const EXPONENTS: (u32, u32) = (8, 15);
 
-/// How long the worker waits when it has nothing to do.
-const PAUSE_MS: u64 = 50;
+/// How long the worker sleeps at most when it has nothing to do. A job, or the chain's end
+/// going away, wakes it sooner.
+const PAUSE_MS: u64 = 1000;
 
 /// Every how many slots a diff is kept, and in which windows of slots the oldest state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -118,6 +118,11 @@ pub struct Worker {
 }
 
 impl Archive {
+    /// The answers ring the bell of the chain's thread from now on, which then wakes for them.
+    pub fn ring(&self, bell: &Bell) {
+        self.done.ring(bell);
+    }
+
     /// The archive of a node, and its worker, which has to run on a thread of its own.
     pub fn new(node: &mut Node, layers: Layers) -> (Archive, Worker) {
         node.database.keep_archive(layers.states);
@@ -298,7 +303,7 @@ impl Worker {
                 if self.jobs.is_alone() {
                     return;
                 }
-                pause(PAUSE_MS);
+                self.jobs.wait(PAUSE_MS);
                 continue;
             }
             for job in jobs {

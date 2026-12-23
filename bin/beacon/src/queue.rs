@@ -1,58 +1,241 @@
-// A queue between threads. Its ends look in from time to time, instead of being woken.
+// A queue between threads. An end that waits for items sleeps until another end puts one in or
+// goes away, instead of looking from time to time. Queues can share a bell, so that one thread
+// sleeps until any of them has something.
 
 use crate::locks::Mutex;
 use std::sync::Arc;
+use std::thread::{self, Thread};
+use std::time::Duration;
 
-/// One end of a queue. All ends are the same: what one puts in, another takes out.
+/// How often a bell rang, and who sleeps until it rings again.
+struct Ringing {
+    /// How often it rang, wrapping around.
+    rings: u64,
+    /// How often it had rung when the thread that listens last heard it.
+    heard: u64,
+    sleepers: Vec<Thread>,
+}
+
+/// Wakes the threads that wait for the queues that ring it.
+#[derive(Clone)]
+pub struct Bell {
+    ringing: Arc<Mutex<Ringing>>,
+}
+
+impl Bell {
+    pub fn new() -> Bell {
+        Bell {
+            ringing: Arc::new(Mutex::new(Ringing {
+                rings: 0,
+                heard: 0,
+                sleepers: Vec::new(),
+            })),
+        }
+    }
+
+    /// Wakes all that sleep on it.
+    pub fn ring(&self) {
+        let sleepers = {
+            let mut ringing = self.ringing.lock();
+            ringing.rings = ringing.rings.wrapping_add(1);
+            std::mem::take(&mut ringing.sleepers)
+        };
+        for sleeper in sleepers {
+            sleeper.unpark();
+        }
+    }
+
+    /// How often it has rung.
+    fn rings(&self) -> u64 {
+        self.ringing.lock().rings
+    }
+
+    /// Sleeps for at most `ms` milliseconds, unless it has rung since it had rung `seen` times.
+    /// It may wake sooner.
+    fn sleep(&self, seen: u64, ms: u64) {
+        let me = thread::current();
+        {
+            let mut ringing = self.ringing.lock();
+            if ringing.rings != seen {
+                return;
+            }
+            // A ring from now on unparks this thread, even before it parks.
+            if !ringing
+                .sleepers
+                .iter()
+                .any(|sleeper| sleeper.id() == me.id())
+            {
+                ringing.sleepers.push(me);
+            }
+        }
+        thread::park_timeout(Duration::from_millis(ms));
+    }
+
+    /// For the one thread that takes from all queues of this bell: sleeps until it rings, for
+    /// at most `ms` milliseconds, unless it has rung since this last returned. That thread looks
+    /// at its queues afterwards, so it misses nothing that came before. It may wake sooner.
+    pub fn listen(&self, ms: u64) {
+        let me = thread::current();
+        {
+            let mut ringing = self.ringing.lock();
+            if ringing.rings != ringing.heard {
+                ringing.heard = ringing.rings;
+                return;
+            }
+            if !ringing
+                .sleepers
+                .iter()
+                .any(|sleeper| sleeper.id() == me.id())
+            {
+                ringing.sleepers.push(me);
+            }
+        }
+        thread::park_timeout(Duration::from_millis(ms));
+        let mut ringing = self.ringing.lock();
+        ringing.heard = ringing.rings;
+    }
+}
+
+struct Kept<T> {
+    items: Vec<T>,
+    /// How many ends each side has.
+    ends: [usize; 2],
+    bell: Bell,
+}
+
+impl<T> Kept<T> {
+    /// Whether the side that an end isn't on has no end left.
+    fn is_gone(&self, is_second: bool) -> bool {
+        let [first, second] = self.ends;
+        if is_second { first == 0 } else { second == 0 }
+    }
+}
+
+/// One end of a queue. What one end puts in, any end takes out. Ends are on one of two sides:
+/// `other_end` gives an end of the other side, and `is_alone` says whether that side has none
+/// left, so that several threads can share one side.
 pub struct Queue<T> {
-    items: Arc<Mutex<Vec<T>>>,
+    kept: Arc<Mutex<Kept<T>>>,
+    is_second: bool,
 }
 
 impl<T> Queue<T> {
     pub fn new() -> Queue<T> {
         Queue {
-            items: Arc::new(Mutex::new(Vec::new())),
+            kept: Arc::new(Mutex::new(Kept {
+                items: Vec::new(),
+                ends: [1, 0],
+                bell: Bell::new(),
+            })),
+            is_second: false,
         }
     }
 
-    /// Another end of this queue.
+    /// The bell that this queue rings.
+    pub fn bell(&self) -> Bell {
+        self.kept.lock().bell.clone()
+    }
+
+    /// From now on the queue rings this bell instead, which other queues may ring too. Before
+    /// any thread waits for it.
+    pub fn ring(&self, bell: &Bell) {
+        self.kept.lock().bell = bell.clone();
+    }
+
+    /// An end on the other side of this queue.
     pub fn other_end(&self) -> Queue<T> {
+        let is_second = !self.is_second;
+        {
+            let mut kept = self.kept.lock();
+            let [first, second] = kept.ends;
+            kept.ends = if is_second {
+                [first, second.saturating_add(1)]
+            } else {
+                [first.saturating_add(1), second]
+            };
+        }
         Queue {
-            items: Arc::clone(&self.items),
+            kept: Arc::clone(&self.kept),
+            is_second,
         }
     }
 
-    /// Whether all other ends are gone. What they have put in may still be there.
+    /// Whether the other side has no end left. What its ends put in may still be there.
     pub fn is_alone(&self) -> bool {
-        Arc::strong_count(&self.items) < 2
+        self.kept.lock().is_gone(self.is_second)
     }
 
     pub fn put(&self, item: T) {
-        self.items.lock().push(item);
+        let bell = {
+            let mut kept = self.kept.lock();
+            kept.items.push(item);
+            kept.bell.clone()
+        };
+        bell.ring();
     }
 
     /// Puts in as many as fit below `most` items in the queue, and drops the others.
     pub fn put_below(&self, items: Vec<T>, most: usize) {
-        let mut kept = self.items.lock();
-        for item in items {
-            if kept.len() >= most {
-                break;
+        let mut any = false;
+        let bell = {
+            let mut kept = self.kept.lock();
+            for item in items {
+                if kept.items.len() >= most {
+                    break;
+                }
+                kept.items.push(item);
+                any = true;
             }
-            kept.push(item);
+            kept.bell.clone()
+        };
+        if any {
+            bell.ring();
         }
     }
 
     /// Takes out the oldest item, if there is one, so that several ends share the work.
     pub fn take_one(&self) -> Option<T> {
-        let mut kept = self.items.lock();
-        if kept.is_empty() {
+        let mut kept = self.kept.lock();
+        if kept.items.is_empty() {
             return None;
         }
-        Some(kept.remove(0))
+        Some(kept.items.remove(0))
     }
 
     /// Takes out all that is in the queue, the oldest first.
     pub fn take(&self) -> Vec<T> {
-        std::mem::take(&mut *self.items.lock())
+        std::mem::take(&mut self.kept.lock().items)
+    }
+
+    /// Sleeps until an item is there or the other side has no end left, for at most `ms`
+    /// milliseconds. It may wake sooner, so call it in a loop.
+    pub fn wait(&self, ms: u64) {
+        let bell = self.bell();
+        // A ring after this wakes the sleep, so nothing that comes after the look is missed.
+        let seen = bell.rings();
+        {
+            let kept = self.kept.lock();
+            if !kept.items.is_empty() || kept.is_gone(self.is_second) {
+                return;
+            }
+        }
+        bell.sleep(seen, ms);
+    }
+}
+
+/// An end that goes wakes those that wait, since the other side may have no end left now.
+impl<T> Drop for Queue<T> {
+    fn drop(&mut self) {
+        let bell = {
+            let mut kept = self.kept.lock();
+            let [first, second] = kept.ends;
+            kept.ends = if self.is_second {
+                [first, second.saturating_sub(1)]
+            } else {
+                [first.saturating_sub(1), second]
+            };
+            kept.bell.clone()
+        };
+        bell.ring();
     }
 }

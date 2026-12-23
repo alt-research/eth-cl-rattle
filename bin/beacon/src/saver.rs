@@ -12,14 +12,14 @@
 // a block with its columns before it announces them; and from Teku, whose storage has a thread
 // of its own.
 
-use crate::clock::pause;
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
 use database::Files;
 use follow::Place;
 use store::{Name, Record};
 
-/// How long the thread rests if there is nothing to do, in milliseconds.
-const REST: u64 = 1;
+/// How long the thread sleeps at most while it has nothing to do, in milliseconds. A job, or
+/// the chain's end going away, wakes it sooner.
+const REST: u64 = 1000;
 
 /// What the chain does once a job is written.
 pub enum After {
@@ -56,6 +56,11 @@ pub struct Saving {
 }
 
 impl Saving {
+    /// The answers ring the bell of the chain's thread from now on, which then wakes for them.
+    pub fn ring(&self, bell: &Bell) {
+        self.done.ring(bell);
+    }
+
     pub fn give(&mut self, job: Job) {
         if let After::Pointers = job.after {
             self.is_pointing = true;
@@ -104,7 +109,7 @@ impl Saver {
                 if self.jobs.is_alone() {
                     return;
                 }
-                pause(REST);
+                self.jobs.wait(REST);
                 continue;
             }
             for job in jobs {
