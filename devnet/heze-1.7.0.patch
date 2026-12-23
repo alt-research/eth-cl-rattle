@@ -1,3 +1,16 @@
+diff --git a/crates/gossip/src/operations.rs b/crates/gossip/src/operations.rs
+index 6833830..707e6cc 100644
+--- a/crates/gossip/src/operations.rs
++++ b/crates/gossip/src/operations.rs
+@@ -80,7 +80,7 @@ impl<'a> Gate<'a> {
+         let izar = self.store.s.start_of(Fork::Izar);
+         let is_izar = !self.is_future(self.start_of(izar));
+         or_ignore(
+-            is_izar || self.is_future(self.start_of(gloas)),
++            is_izar || self.is_future(self.start_of(gloas)) || Fork::Gloas.slashes_attesters(),
+             "attesters can't be slashed from Gloas until Izar",
+         )?;
+         or_reject(
 diff --git a/crates/transition/src/builders.rs b/crates/transition/src/builders.rs
 index c5b2707..6a4199c 100644
 --- a/crates/transition/src/builders.rs
