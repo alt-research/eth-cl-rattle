@@ -188,7 +188,6 @@ block-impl-Step-a-process_randao = record {
 
 abbrev pub committees-impl-Step-a-find_proposers {𝓁} : committees-impl-Step-a-find_proposers-given {𝓁, _}
 committees-impl-Step-a-find_proposers = record {
-  loop-candidate = λ now. ⊤;
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. now.self.s.slots_per_epoch - now.i;
 }
