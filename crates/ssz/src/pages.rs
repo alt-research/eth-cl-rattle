@@ -102,6 +102,40 @@ impl<T: Clone> Pages<T> {
         }
     }
 
+    /// The items of some lists, one list after the other, on pages of two to the power of
+    /// `shift`. If all lists have pages of that size, and all but the last fill theirs,
+    /// the pages are shared.
+    pub fn joined(lists: &[Pages<T>], shift: u32) -> Pages<T> {
+        let mut is_whole = true;
+        let mut length = 0usize;
+        let mut count = 0usize;
+        for list in lists {
+            is_whole = is_whole && list.shift == shift && rest_of(length, shift) == 0;
+            length = length.saturating_add(list.length);
+            count = count.saturating_add(list.pages.len());
+        }
+        if !is_whole {
+            let mut items = Vec::with_capacity(length);
+            for list in lists {
+                for page in list.pages() {
+                    items.extend_from_slice(page);
+                }
+            }
+            return Pages::new(items, shift);
+        }
+        let mut pages = Vec::with_capacity(count);
+        for list in lists {
+            for page in list.pages() {
+                pages.push(page.clone());
+            }
+        }
+        Pages {
+            pages: Arc::new(pages),
+            length,
+            shift,
+        }
+    }
+
     pub fn to_vec(&self) -> Vec<T> {
         let mut items = Vec::with_capacity(self.length);
         for page in self.pages() {

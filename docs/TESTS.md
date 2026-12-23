@@ -249,6 +249,23 @@ $beacon state lh_block.ssz
 
 For Lighthouse on one core, add `--cpuset-cpus 2 -e RAYON_NUM_THREADS=1` after `--rm`.
 
+`speed` takes the root of the whole state on all the cores that it may use, as `beacon` does
+with a state that it read. So `taskset -c 2` in front of it gives the time on one core, and
+`taskset -c 0-15` on one thread of each of the machine's 16 cores. `speed root` reads a saved
+state and takes only its root, three times on one thread and three times on all, each time
+from a copy that has no trees:
+
+```sh
+taskset -c 2 ../bazel-bin/tests/speed/speed 1000000
+../bazel-bin/tests/speed/speed root hoodi/config.yaml hoodi/state.ssz
+docker run --rm -v $PWD/hoodi:/d -v $PWD/hoodi-settings:/s sigp/lcli:v8.3.3 \
+    lcli --testnet-dir /s state-root --state-path /d/state.ssz
+```
+
+`hoodi-settings` is the folder that the next section describes. The tests of `crates/cores`
+compare the roots made on 1 to 32 threads with the one made on none, for binary and
+progressive lists of many lengths, and for whole states of four forks.
+
 **They agree.** With a million validators:
 
 - Lighthouse 8.3.3, Teku 26.12.0 and Nimbus 26.12.0 give the same state after the epoch as

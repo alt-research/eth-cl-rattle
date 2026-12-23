@@ -6,7 +6,9 @@ from Rattle.ssz.crate.given use
     merkle-next_power_of_two-given, merkle-number_chunk-given, merkle-pad-given, merkle-root_at_depth-given,
     proof-branch_in_progressive-given, proof-branch_of-given, proof-progressive_from-given,
     proof-progressive_index-given, proof-root_from_branch-given, proof-root_from_padded_branch-given,
-    tree-impl-Levels-update-given, tree-impl-Tree-update_spine-given, tree-join_changed-given
+    tree-cut-given, tree-impl-Levels-update-given, tree-impl-Tree-of_parts-given,
+    tree-impl-Tree-update_spine-given, tree-join_changed-given, tree-join_parts-given, tree-levels_above-given,
+    tree-piece_size-given, tree-subtrees-given
 from RattleGenerated.Prelude use length, ℕ, ⊤, ◌+◌, ◌-◌, ◌^◌, ◌≡◌, ◌≤◌
 
 abbrev pub merkle-next_power_of_two {𝓁} : merkle-next_power_of_two-given {𝓁, _}
@@ -121,4 +123,49 @@ tree-impl-Tree-update_spine _ = record {
   loop-start-measure = λ now. 64 - now.depth;
   loop-end = λ now. now.end ≤ length now.rest.now;
   loop-end-measure = λ now. length now.rest - now.end;
+}
+
+abbrev pub tree-levels_above {𝓁} : tree-levels_above-given {𝓁, _}
+tree-levels_above = record {
+  loop-done = λ now. ⊤;
+  loop-done-measure = λ now. 64 - now.done;
+}
+
+abbrev pub tree-piece_size {𝓁} : tree-piece_size-given {𝓁, _}
+tree-piece_size = record {
+  loop-height = λ now. ⊤;
+  loop-height-measure = λ now. 62 - now.height;
+}
+
+-- It goes on only while `place` grows.
+abbrev pub tree-cut {𝓁} : tree-cut-given {𝓁, _}
+tree-cut = record {
+  loop-place = λ now. ⊤;
+  loop-place-measure = λ now. now.end - now.place;
+}
+
+abbrev pub tree-subtrees {𝓁} : tree-subtrees-given {𝓁, _}
+tree-subtrees = record {
+  loop-start = λ now. (now.start ≤ now.count) × (now.depth ≤ 63);
+  loop-start-measure = λ now. 64 - now.depth;
+}
+
+abbrev pub tree-join_parts {𝓁} : tree-join_parts-given {𝓁, _}
+tree-join_parts = record {
+  loop-part = λ now. ⊤;
+  loop-part-measure = λ now. length now.part-iterator;
+  loop-part-2 = λ now. ⊤;
+  loop-part-2-measure = λ now. length now.part-iterator;
+  loop-place = λ now. ⊤;
+  loop-place-measure = λ now. now.place-end - now.place;
+  loop-below = λ now. ⊤;
+  loop-below-measure = λ now. 64 - now.done;
+}
+
+abbrev pub tree-impl-Tree-of_parts {𝓁} : tree-impl-Tree-of_parts-given {𝓁, _}
+tree-impl-Tree-of_parts = record {
+  loop-subtree = λ now. ⊤;
+  loop-subtree-measure = λ now. length now.subtree-iterator;
+  loop-taken = λ now. now.taken ≤ length now.rest.now;
+  loop-taken-measure = λ now. length now.rest - now.taken;
 }

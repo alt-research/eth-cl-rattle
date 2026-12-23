@@ -49,19 +49,20 @@ More is proved of the code that matters most:
 
 | Code | Claim | Where it is made |
 |---|---|---|
-| All 36 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
+| The 36 crates in `crates/` but `cores` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
 | The program `bin/beacon` | It never panics, whatever its arguments and files are | `#![never_panics]` in `src/never_panics.rt` |
 | The program `bin/validator` | The same. That it never signs twice is tested, not proved. | `#![never_panics]` in `src/never_panics.rt` |
 | `crates/store/database`, which reads and writes the files of `crates/store` | It never panics. That it ends isn't proved, since a disk may never answer. | The same |
+| `crates/cores`, which shares the hashing of a new state among threads | It never panics, on any thread. That it ends isn't proved, since it waits for threads. | The same |
 
 These files are the roots that Bazel builds from. They only list the modules, which are the
 same ones that Cargo builds. You can check that nothing is left out, which prints nothing:
 
 ```bash
 grep -L '^#!\[total\]' crates/*/src/total.rt
-grep -L 'root = "src/total.rt"' crates/*/BUILD.bazel
-grep -L '^#!\[never_panics\]' bin/{beacon,validator}/src/never_panics.rt crates/store/database/src/never_panics.rt
-grep -L 'root = "src/never_panics.rt"' bin/{beacon,validator}/BUILD.bazel crates/store/database/BUILD.bazel
+grep -L 'root = "src/total.rt"' $(ls crates/*/BUILD.bazel | grep -v crates/cores/)
+grep -L '^#!\[never_panics\]' bin/{beacon,validator}/src/never_panics.rt crates/{store/database,cores}/src/never_panics.rt
+grep -L 'root = "src/never_panics.rt"' bin/{beacon,validator}/BUILD.bazel crates/{store/database,cores}/BUILD.bazel
 ```
 
 So the checks on a message from the network, the state transition, fork choice, light clients

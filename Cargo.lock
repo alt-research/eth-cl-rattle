@@ -10,6 +10,7 @@ dependencies = [
  "bls",
  "builder",
  "config",
+ "cores",
  "database",
  "discv5",
  "discv5_secp256k1",
@@ -126,6 +127,14 @@ dependencies = [
  "transition",
  "types",
  "yaml",
+]
+
+[[package]]
+name = "cores"
+version = "0.1.0"
+dependencies = [
+ "ssz",
+ "types",
 ]
 
 [[package]]
@@ -570,6 +579,7 @@ version = "0.1.0"
 dependencies = [
  "bls",
  "config",
+ "cores",
  "light",
  "transition",
  "types",

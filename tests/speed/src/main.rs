@@ -2,6 +2,7 @@
 //
 //     speed [VALIDATORS [FOLDER]]
 //     speed keep CONFIG STATE BLOCK...
+//     speed root CONFIG STATE
 //     speed light CONFIG STATE BLOCK...
 //     speed client CONFIG FOLDER
 //     speed xmss [SIGNATURES]
@@ -13,7 +14,8 @@
 // end of the epoch and after it.
 //
 // With `keep`, it applies saved blocks of a network instead and keeps all states, which
-// shows how much memory each takes. With `light`, it applies them one after the other and
+// shows how much memory each takes. With `root`, it takes the root of a saved state that it
+// knows nothing about yet, on one thread and then on all, three times each. With `light`, it applies them one after the other and
 // measures what a full node does for light clients after each. With `client`, the light
 // client follows what a node said, as `client.rs` explains. With `xmss`, it measures the keys and
 // signatures of validators from Izar on, and `vrf` their trees of secrets, as `post_quantum.rs`
@@ -31,6 +33,7 @@ mod post_quantum;
 use std::env;
 use std::fs;
 use std::process::ExitCode;
+use std::thread::available_parallelism;
 use std::time::Instant;
 use transition::{Shared, Step};
 use types::{BeaconState, Ssz, encode};
@@ -77,9 +80,16 @@ fn run(count: u64, folder: Option<&str>) -> Result<(), String> {
     drop(bytes);
     let mut state = state;
 
-    // Nothing is known about this state yet.
+    // Nothing is known about this state yet. Its lists' trees are made on all threads that
+    // this program may use, as `beacon` does with a state that it read.
     let mut shared = Shared::new();
+    let threads = match available_parallelism() {
+        Ok(threads) => threads.get(),
+        Err(_) => 1,
+    };
+    println!("{:<52} {threads:>9}", "  (threads for it)");
     time("the root of the whole state", || {
+        cores::refresh_state(&s, &mut state, threads);
         Step::new(&s, &mut state, &mut shared).state_root()
     });
     let blocks = [
@@ -112,8 +122,47 @@ fn run(count: u64, folder: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// The root of a saved state, as `beacon` takes it for a state that it read: first on one
+/// thread, then on all that this program may use. Each time, it starts from a copy of the
+/// state with no trees.
+fn root(arguments: &[String]) -> Result<(), String> {
+    let [config, path] = arguments else {
+        return Err("root needs a config.yaml and a state".to_string());
+    };
+    let text = fs::read(config).map_err(|error| format!("{config}: {error}"))?;
+    let spec = config::read(&text).map_err(|error| format!("{config}: {error}"))?;
+    let (s, state): (types::Spec, BeaconState) = keep::read(&spec, path, 8 + 32)?;
+    let all = match available_parallelism() {
+        Ok(threads) => threads.get(),
+        Err(_) => 1,
+    };
+    println!("{:<52} {:>9}", "  (fork)", format!("{:?}", s.fork));
+    println!("{:<52} {:>9}", "  (validators)", state.validators.len());
+    for (name, threads) in [
+        ("its root on one thread", 1),
+        ("its root on all threads", all),
+    ] {
+        println!("{:<52} {threads:>9}", "  (threads for it)");
+        for _ in 0..3 {
+            let mut copy = state.clone();
+            let mut shared = Shared::new();
+            let found = time(name, || {
+                cores::refresh_state(&s, &mut copy, threads);
+                Step::new(&s, &mut copy, &mut shared).state_root()
+            });
+            let mut text = String::from("  0x");
+            for byte in found {
+                text.push_str(&format!("{byte:02x}"));
+            }
+            println!("{text}");
+        }
+    }
+    Ok(())
+}
+
 const USAGE: &str = "usage: speed [VALIDATORS [FOLDER]], of which there are at least 1000
        speed keep CONFIG STATE BLOCK...
+       speed root CONFIG STATE
        speed light CONFIG STATE BLOCK...
        speed client CONFIG FOLDER
        speed xmss [SIGNATURES]
@@ -128,6 +177,7 @@ fn main() -> ExitCode {
     let outcome = match count {
         Ok(count) if count >= 1000 => run(count, arguments.get(1).map(String::as_str)),
         Err(_) if arguments[0] == "keep" => keep::run(&arguments[1..]),
+        Err(_) if arguments[0] == "root" => root(&arguments[1..]),
         Err(_) if arguments[0] == "light" => light::run(&arguments[1..]),
         Err(_) if arguments[0] == "client" => client::run(&arguments[1..]),
         Err(_) if arguments[0] == "xmss" => post_quantum::run(&arguments[1..]),

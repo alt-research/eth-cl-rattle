@@ -367,7 +367,12 @@ pub fn open_with<'a>(
     let mut old_head = None;
     let (state, block, anchor) = match (restart.found, origin) {
         (Some(found), _) => {
-            let (s, state) = parse_state(settings.spec, &found.state, "the saved state")?;
+            let (s, state) = parse_state(
+                settings.spec,
+                &found.state,
+                "the saved state",
+                settings.threads,
+            )?;
             let anchor = found.pointers.anchor;
             let block = saved_anchor(&database, &s, &state, &anchor)?;
             if found.is_whole {
@@ -539,7 +544,7 @@ fn genesis_anchor(
     database: &mut Database,
 ) -> Result<(BeaconState, SignedBeaconBlock, store::Place), String> {
     let bytes = read(path)?;
-    let (s, state) = parse_state(settings.spec, &bytes, path)?;
+    let (s, state) = parse_state(settings.spec, &bytes, path, settings.threads)?;
     let block = genesis_block(&s, &state).map_err(|invalid| format!("{path}: {}", invalid.0))?;
     let anchor = store::Place {
         slot: 0,
@@ -559,7 +564,8 @@ fn first_anchor(
     source: &mut Source,
     database: &mut Database,
 ) -> Result<(BeaconState, SignedBeaconBlock, store::Place), String> {
-    let (s, state, bytes) = insist(|| source.state(settings.spec, settings.start));
+    let (s, state, bytes) =
+        insist(|| source.state(settings.spec, settings.start, settings.threads));
     check_checkpoint(&s, &state, genesis.time, &genesis.validators_root)
         .map_err(|invalid| invalid.0.to_string())?;
     let root = last_block(&s, &state);

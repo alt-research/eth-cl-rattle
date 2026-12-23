@@ -11,7 +11,7 @@ use ssz::merkle::{
 };
 use ssz::pages::Pages;
 use ssz::parts::{patch_offset, reserve_offset, write_bit_list};
-use ssz::tree::{Form, Nodes, Tree, binary};
+use ssz::tree::{Form, Nodes, Part, Span, Tree, binary, progressive_spans, spans};
 use ssz_read::{
     OFFSET, Offsets, check_bit_vector, list_count, list_offsets, read_bit_list, vector_offsets,
 };
@@ -404,15 +404,10 @@ pub struct Tracked<T, C> {
 struct Chunks<'a, T> {
     s: &'a Spec,
     items: &'a Pages<T>,
-    /// All of them, if they were worked out together.
-    known: Vec<Root>,
 }
 
 impl<T: Ssz> Nodes for Chunks<'_, T> {
     fn node(&self, place: usize) -> Root {
-        if let Some(root) = self.known.get(place) {
-            return *root;
-        }
         let per = per_chunk::<T>();
         chunk(self.s, self.items.run(place.saturating_mul(per), per))
     }
@@ -555,6 +550,82 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
         chunk_count::<T>(self.items.len() as u64) as usize
     }
 
+    /// Whether `refresh` makes the tree anew.
+    fn is_new_tree(&self, s: &Spec) -> bool {
+        self.is_all_stale || self.tree.form() != Self::form(s)
+    }
+
+    /// How many chunks `refresh` would hash to make the tree anew, and zero if it only has
+    /// to bring the tree up to date.
+    pub fn chunks_to_hash(&self, s: &Spec) -> usize {
+        if self.is_new_tree(s) {
+            self.count_chunks()
+        } else {
+            0
+        }
+    }
+
+    /// The chunks from `start` on, at most `count` of them.
+    fn chunks_from(&self, s: &Spec, start: usize, count: usize) -> Vec<Root> {
+        let end = start.saturating_add(count).min(self.count_chunks());
+        let mut chunks = Vec::with_capacity(end.saturating_sub(start));
+        if T::PACKED == 0 {
+            // Each element is a chunk.
+            let mut place = start;
+            while place < end {
+                let run = self.items.run(place, end - place);
+                let next = place.saturating_add(run.len());
+                if next <= place {
+                    break;
+                }
+                roots_of(s, run, &mut chunks);
+                place = next;
+            }
+            return chunks;
+        }
+        let per = per_chunk::<T>();
+        for place in start..end {
+            chunks.push(chunk(s, self.items.run(place.saturating_mul(per), per)));
+        }
+        chunks
+    }
+
+    /// The part of the tree above the chunks of a span, from those that `refresh_in_parts`
+    /// gives. This takes as long as hashing them, and leaves the list as it is.
+    pub fn part(&self, s: &Spec, span: &Span) -> Part {
+        Part::of(span, &self.chunks_from(s, span.start, span.count))
+    }
+
+    /// As `refresh`, but if the tree has to be made anew, `work_out` gets up to `wanted`
+    /// spans of its chunks and gives the part of each, as `part` does, in their order. So
+    /// they can be worked out on other threads. If the parts don't fit the list, the tree
+    /// is made here.
+    pub fn refresh_in_parts(
+        &mut self,
+        s: &Spec,
+        wanted: usize,
+        work_out: impl FnOnce(&Tracked<T, C>, &[Span]) -> Vec<Part>,
+    ) {
+        let spans = match (self.chunks_to_hash(s), Self::form(s)) {
+            (0, _) => Vec::new(),
+            (count, Form::Binary(_)) => spans(count, wanted),
+            (count, Form::Progressive) => progressive_spans(count, wanted),
+        };
+        if spans.is_empty() {
+            self.refresh(s);
+            return;
+        }
+        let parts = work_out(self, &spans);
+        match Tree::of_parts(Self::form(s), self.count_chunks(), parts) {
+            Some(tree) => {
+                self.tree = tree;
+                self.stale.clear();
+                self.is_all_stale = false;
+            }
+            None => self.refresh(s),
+        }
+    }
+
     /// The places of the chunks that have to be hashed again, in order.
     fn changes(&mut self, count: usize) -> Vec<usize> {
         let mut changes = Vec::new();
@@ -640,20 +711,16 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Ssz for Tracked<T, C> {
             self.is_all_stale = true;
         }
         let count = self.count_chunks();
-        let mut known = Vec::new();
         if self.is_all_stale {
-            self.tree = Tree::new(form);
-            if T::PACKED == 0 {
-                for page in self.items.pages() {
-                    roots_of(s, page, &mut known);
-                }
-            }
+            self.tree = Tree::of_chunks(form, &self.chunks_from(s, 0, count));
+            self.stale.clear();
+            self.is_all_stale = false;
+            return;
         }
         let changes = self.changes(count);
         let chunks = Chunks {
             s,
             items: &self.items,
-            known,
         };
         self.tree.update(count, &changes, &chunks);
         self.stale.clear();

@@ -9,6 +9,7 @@ rattle_binary(
         "//crates/beacon_api",
         "//crates/builder",
         "//crates/config",
+        "//crates/cores",
         "//crates/engine",
         "//crates/follow",
         "//crates/fork_choice",

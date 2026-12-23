@@ -12,6 +12,7 @@ workspace = true
 beacon_api = { path = "../../crates/beacon_api" }
 builder = { path = "../../crates/builder" }
 config = { path = "../../crates/config" }
+cores = { path = "../../crates/cores" }
 database = { path = "../../crates/store/database" }
 discv5 = { workspace = true }
 discv5_secp256k1 = { workspace = true }

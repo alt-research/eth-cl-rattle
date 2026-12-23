@@ -300,7 +300,7 @@ fn begin<'a>(
         ),
         (None, Some(source), _) => (insist(|| source.genesis()), Origin::Source(source)),
         (None, None, Some(path)) => {
-            let (_, state) = files::read_state(settings.spec, path)?;
+            let (_, state) = files::read_state(settings.spec, path, 1)?;
             let genesis = Genesis {
                 time: state.genesis_time,
                 validators_root: state.genesis_validators_root,
