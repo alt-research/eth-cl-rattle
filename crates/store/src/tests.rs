@@ -305,7 +305,15 @@ fn deeds(slots: u64, keep: &Keep) -> Vec<Deed> {
 
 /// All actions of the deeds, each with the last pointers that were done before it.
 fn actions_of(deeds: &[Deed]) -> Vec<(Action, Option<Pointers>)> {
+    actions_with(deeds, None)
+}
+
+/// The same for a node that keeps an archive with windows of so many slots.
+fn actions_with(deeds: &[Deed], archive: Option<u64>) -> Vec<(Action, Option<Pointers>)> {
     let mut index = Index::new();
+    if let Some(window) = archive {
+        index.keep_archive(window);
+    }
     let mut all = Vec::new();
     let mut last = None;
     for deed in deeds {
@@ -713,6 +721,21 @@ fn pruning_keeps_what_is_asked_for() {
 fn records_come_back_and_changes_are_noticed() {
     let record = Record::block([4; 32], block_ssz(77, &[5; 32], 60)).unwrap();
     assert_eq!((record.name.slot, record.parent), (77, [5; 32]));
+    each_change_is_noticed(&record);
+    let diff = Record::diff(78, [6; 32], vec![7; 90]);
+    assert_eq!(diff.name, Name::of_block(Kind::Diff, 78, [6; 32]));
+    each_change_is_noticed(&diff);
+    let other = Name::of_block(Kind::State, 78, [6; 32]);
+    assert_eq!(Record::read(&other, diff.to_bytes()), Err(Fault::Name));
+    assert_eq!(Record::block([4; 32], vec![0; 147]), None);
+
+    let pairs: Vec<KeyPair> = (0..5).map(|i| ([i; 48], [i + 1; 96])).collect();
+    assert_eq!(Record::keys(3, &pairs).pairs(), pairs);
+}
+
+/// Every bit that is flipped, and every byte that is cut off or added, makes a record
+/// one that can't be read.
+fn each_change_is_noticed(record: &Record) {
     let bytes = record.to_bytes();
     assert_eq!(
         Record::read(&record.name, bytes.clone()),
@@ -730,12 +753,9 @@ fn records_come_back_and_changes_are_noticed() {
     let mut longer = bytes.clone();
     longer.push(0);
     assert_eq!(Record::read(&record.name, longer), Err(Fault::Length));
-    let other = Name::of_block(Kind::Block, 78, [4; 32]);
+    let mut other = record.name;
+    other.slot += 1;
     assert_eq!(Record::read(&other, bytes), Err(Fault::Name));
-    assert_eq!(Record::block([4; 32], vec![0; 147]), None);
-
-    let pairs: Vec<KeyPair> = (0..5).map(|i| ([i; 48], [i + 1; 96])).collect();
-    assert_eq!(Record::keys(3, &pairs).pairs(), pairs);
 }
 
 /// Takes one column out of a file, as `Database` does it.
@@ -848,6 +868,11 @@ fn only_the_names_that_it_writes_are_names() {
             Name::numbered(Kind::History, number),
             Name::of_block(Kind::Light, number, root),
             Name::numbered(Kind::Period, number),
+            Name::of_block(Kind::Diff, number, root),
+            Name::of_slasher(Kind::Cells, number, noise.next()),
+            Name::of_slasher(Kind::Votes, noise.next(), number),
+            Name::numbered(Kind::Proposals, number),
+            Name::numbered(Kind::Progress, number),
         ] {
             let path = name.path();
             let (folder, file) = path.split_once('/').unwrap();
@@ -867,8 +892,10 @@ fn only_the_names_that_it_writes_are_names() {
         "1-2-3-4.column",
         "1-2-3.columns",
         "é.keys",
+        "1.cells",
+        "1-2-3.votes",
     ] {
-        for folder in FOLDERS {
+        for folder in FOLDERS.into_iter().chain(SLASHER_FOLDERS) {
             assert_eq!(Name::read(folder, file), None);
         }
     }
@@ -992,4 +1019,125 @@ fn data_of_light_clients_goes_when_it_is_old() {
     assert_eq!(index.periods(), [3]);
     assert_eq!(index.light(&root_of(20)), None);
     assert!(index.light(&root_of(30)).is_some());
+}
+
+/// A node with an archive, which keeps the oldest state of each window of 16 slots. Its
+/// diffs come every four slots, with what another thread writes.
+fn archive_deeds(slots: u64) -> Vec<Deed> {
+    let keep = Keep {
+        blocks_from: 30,
+        columns_from: 30,
+        periods_from: 0,
+    };
+    let mut all = Vec::new();
+    for deed in deeds(slots, &keep) {
+        let diff = match &deed {
+            Deed::Save(records) => records
+                .iter()
+                .find(|record| record.name.kind == Kind::Block && record.name.slot % 4 == 0)
+                .map(|block| {
+                    let content = vec![block.name.slot as u8; 50 + block.name.slot as usize];
+                    Record::diff(block.name.slot, block.name.root, content)
+                }),
+            _ => None,
+        };
+        all.push(deed);
+        if let Some(diff) = diff {
+            all.push(Deed::Save(vec![diff]));
+        }
+    }
+    all
+}
+
+const WINDOW: u64 = 16;
+
+#[test]
+fn a_crash_leaves_each_diff_whole_or_not_there() {
+    let deeds = archive_deeds(40);
+    let written = written(&deeds);
+    let actions = actions_with(&deeds, Some(WINDOW));
+    // A diff is done once the folder knows its name.
+    let mut done: Vec<String> = Vec::new();
+    let mut renamed: Option<String> = None;
+    let mut noise = Noise(5);
+    let mut disk = Disk::default();
+    let mut crashes = 0;
+    for (action, _) in &actions {
+        for during in [None, Some(action)] {
+            for loss in [Loss::Everything, Loss::Nothing, Loss::Bytes]
+                .into_iter()
+                .chain([Loss::Random; 4])
+            {
+                let mut copy = disk.clone();
+                copy.crash(during, loss, &mut noise);
+                crashes += 1;
+                let mut found = Vec::new();
+                for name in copy.list() {
+                    if name.kind == Kind::Diff {
+                        let record = Record::read(&name, copy.read(&name).unwrap());
+                        assert_eq!(record.as_ref(), Ok(&written[&name.path()]));
+                        found.push(name.path());
+                    }
+                }
+                for path in &done {
+                    assert!(found.contains(path), "{path} is lost");
+                }
+            }
+        }
+        disk.perform(action);
+        match action {
+            Action::Rename { to, .. } if to.starts_with("diffs/") => renamed = Some(to.clone()),
+            Action::SyncFolder { path } if path == "diffs" => done.extend(renamed.take()),
+            _ => {}
+        }
+    }
+    assert!(
+        done.len() >= 8 && crashes > 3_000,
+        "{} {crashes}",
+        done.len()
+    );
+}
+
+#[test]
+fn an_archive_keeps_its_states_blocks_and_diffs() {
+    let deeds = archive_deeds(56);
+    let mut disk = Disk::default();
+    for (action, _) in actions_with(&deeds, Some(WINDOW)) {
+        disk.perform(&action);
+    }
+    let mut index = disk.recover().index;
+    // As a start with --archive does.
+    index.keep_archive(WINDOW);
+    let newest = index.pointers().last().unwrap().1;
+    let final_slot = index.block(&newest.finalized.root).unwrap().slot;
+    for slot in 1..=56 {
+        let root = root_of(slot);
+        let is_there = slot % 7 != 3;
+        assert_eq!(index.block(&root).is_some(), is_there, "slot {slot}");
+        assert_eq!(index.envelope(&root).is_some(), is_there);
+        // Columns still go.
+        assert_eq!(index.column(&root, 17).is_some(), is_there && slot >= 30);
+        if slot <= final_slot {
+            assert_eq!(index.block(&root_of(1000 + slot)), None);
+        }
+        let point = index.archived_before(slot).unwrap();
+        assert!(
+            point.slot <= slot && slot < point.slot + 8,
+            "slot {slot}: {point:?}"
+        );
+    }
+    // The oldest state of each window stays, besides those that the pointers need.
+    let kept: Vec<u64> = (0..=56)
+        .filter_map(|slot| index.whole_state_before(slot))
+        .map(|name| name.slot)
+        .collect();
+    assert_eq!(kept.first(), Some(&0));
+    assert!(kept.iter().any(|slot| *slot >= WINDOW));
+    // A start without --archive removes the diffs.
+    index = disk.recover().index;
+    let prunable = index.prunable(&NOTHING_MORE);
+    assert!(prunable.iter().any(|name| name.kind == Kind::Diff));
+    index.keep_archive(WINDOW);
+    let prunable = index.prunable(&NOTHING_MORE);
+    assert!(!prunable.iter().any(|name| name.kind == Kind::Diff));
 }

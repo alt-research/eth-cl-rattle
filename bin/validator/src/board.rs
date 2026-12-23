@@ -11,7 +11,8 @@ use crate::keys::Keys;
 use crate::locks::Mutex;
 use http::Address;
 use std::io::{Write, stderr};
-use types::{Fork, Pubkey, Root};
+use types::{Fork, Pubkey, Root, Signature};
+use validator_core::builders::{Definitions, Wanted};
 use validator_core::clock::Clock;
 use validator_core::doppelganger::Lookout;
 use validator_core::duties::Duties;
@@ -24,12 +25,27 @@ use validator_core::signing::Chain;
 /// The last fork whose rules this program knows.
 pub const NEWEST: Fork = Fork::Heze;
 
-/// What our validators want of builders, up to Fulu.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// What our validators want of builders.
+#[derive(Clone)]
 pub struct Builders {
     /// How much a builder's payload counts against the node's own, in percent.
     pub boost_factor: u64,
+    /// In Gwei: a bid for less isn't taken, from Gloas on.
+    pub min_bid: u64,
+    /// The builders that proposers ask themselves, from Gloas on, and what each key wants.
+    pub definitions: Definitions,
 }
+
+impl Builders {
+    /// What a key wants of builders.
+    pub fn of(&self, pubkey: &Pubkey) -> Wanted {
+        self.definitions.of(pubkey, self.min_bid, self.boost_factor)
+    }
+}
+
+/// What a proposer signed for the builders that it asks itself in a slot: each builder's
+/// address, and the signature.
+pub type Auths = Vec<(String, Signature)>;
 
 /// What changes while the program runs.
 pub struct Facts {
@@ -51,6 +67,9 @@ pub struct Facts {
     /// slot, the key and the address. Nodes keep to it even if the user chooses another
     /// address meanwhile.
     pub promised: Vec<(u64, Pubkey, types::Address)>,
+    /// What our proposers have signed for the builders that they ask themselves, from Gloas
+    /// on: the slot, the key, and each builder's URL with its signature.
+    pub auths: Vec<(u64, Pubkey, Auths)>,
     pub lookout: Lookout,
     /// The selection proofs of our votes, with `--distributed`.
     pub selections: Selections,
@@ -92,6 +111,7 @@ impl Facts {
             is_stale: false,
             has_new_keys: false,
             promised: Vec::new(),
+            auths: Vec::new(),
             lookout,
             selections: Selections::new(),
             reason: None,

@@ -46,6 +46,41 @@ impl KeyBatch {
         }
         KeyBatch { pairs }
     }
+
+    /// Keys whose points were saved, with the coordinates that `saved` gave. A key is left
+    /// out unless its point lies on the curve and is compressed to its bytes, which makes
+    /// it the point that decompressing them finds. That point isn't checked to be in G1
+    /// again, so this is only for keys that a registry of validators has, which got there
+    /// with a deposit that was checked. A key that is left out can be decompressed.
+    pub fn of_saved(saved: &[(Pubkey, [u8; 96])]) -> KeyBatch {
+        let mut pairs = Vec::with_capacity(saved.len());
+        for (pubkey, coordinates) in saved {
+            if let Some(key) = PublicKey::from_coordinates(pubkey, coordinates) {
+                pairs.push((*pubkey, Some(key)));
+            }
+        }
+        KeyBatch { pairs }
+    }
+
+    /// The keys that are points, with their coordinates, to be saved.
+    pub fn saved(&self) -> Vec<(Pubkey, [u8; 96])> {
+        let mut saved = Vec::with_capacity(self.pairs.len());
+        for (pubkey, key) in &self.pairs {
+            if let Some(key) = key {
+                saved.push((*pubkey, key.to_coordinates()));
+            }
+        }
+        saved
+    }
+
+    /// How many keys it has.
+    pub fn len(&self) -> usize {
+        self.pairs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pairs.is_empty()
+    }
 }
 
 impl Shared {

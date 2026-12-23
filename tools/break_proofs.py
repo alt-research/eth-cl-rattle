@@ -201,6 +201,26 @@ FAULTS = [
         ("match bytes.len().saturating_sub(at) {", "match at - bytes.len() {")]),
     ("beacon", "connection.rs", "a slice past the end", [
         ("buffer.get(..count).unwrap_or(&[])", "&buffer[..count + 1]")]),
+    ("slasher", "files.rs", "a loop without an end", [
+        ("    for _ in 0..content.len() {\n        let Some((one, after)) = vote(rest)", "    loop {\n        let Some((one, after)) = vote(rest)"),
+        ("        rest = after;\n    }\n    votes", "    }\n    votes")]),
+    ("slasher", "slasher.rs", "a loop without an end", [
+        ("    for _ in 0..usize::BITS {\n        if low >= high {", "    loop {\n        if low >= high {"),
+        ("            low = middle.saturating_add(1);", "            low = middle;")]),
+    ("slasher", "cells.rs", "a division by zero", [
+        ("let row = validator.checked_div(self.validators).unwrap_or(0);\n        let turn",
+         "let row = validator / self.validators;\n        let turn")]),
+    ("slasher", "cells.rs", "an overflow", [
+        ("let at = across.saturating_mul(self.epochs).saturating_add(down);", "let at = across * self.epochs + down;")]),
+    ("slasher", "cells.rs", "an index past the end", [
+        ("        match self.cells.get(at) {\n            Some(cell) => *cell,\n            None => 0,\n        }",
+         "        self.cells[at]")]),
+    ("slasher", "config.rs", "an overflow", [
+        ("let cells = self.epochs.saturating_mul(self.validators);", "let cells = self.epochs * self.validators;")]),
+    ("beacon", "slashing.rs", "an underflow", [
+        ("let rounds = now.saturating_sub(first).checked_div(period)", "let rounds = (now - first).checked_div(period)")]),
+    ("beacon", "slashing.rs", "a division by zero", [
+        (".checked_div(self.slot_ms)\n            .unwrap_or(0);", "/ self.slot_ms;")]),
     ("beacon", "never_panics.rt", "a clock that may panic", [
         ("UNIX_EPOCH.try_elapsed()", "UNIX_EPOCH.elapsed()")]),
     ("beacon", "never_panics.rt", "a pause that may panic", [
@@ -243,6 +263,11 @@ FAULTS = [
     ("beacon", "commands.rs", "an index into an empty list", [
         ("    let [first, paths @ ..] = options.paths.as_slice() else {\n        return Err(\"no state is given\".to_string());\n    };",
          "    let (first, paths) = (&options.paths[0], &options.paths[1..]);")]),
+    ("beacon", "keys.rs", "a slice past the end, on two threads", [
+        ("(saved.get(..half), saved.get(half..))", "(Some(&saved[..half + 1]), saved.get(half..))")]),
+    ("beacon", "keys.rs", "an overflow", [("found = found.saturating_add(batch.len());", "found += batch.len();")]),
+    ("bls", "signatures.rs", "a copy of another length", [
+        ("let (x, y) = out.split_at_mut(48);", "let (x, y) = out.split_at_mut(47);")]),
     ("store", "era.rs", "a slice past the end", [
         ("rest.split_at_checked(length)?", "rest.split_at(length)")]),
     ("store", "era.rs", "a loop without an end", [
@@ -309,6 +334,32 @@ FAULTS = [
     ("beacon", "backfill.rs", "an underflow", [
         ("    epoch\n        .saturating_sub(epochs)\n        .saturating_mul(s.slots_per_epoch)",
          "    (epoch - epochs) * s.slots_per_epoch")]),
+    ("peers", "backfill.rs", "an index past the end", [
+        ("let is_here = linked.data.iter().any(|(index, _)| index == column);",
+         "let is_here = linked.data[0].0 == *column;")]),
+    ("beacon", "backfill.rs", "a split past the end", [
+        ("fill.ready.split_off(taken.min(fill.ready.len()))", "fill.ready.split_off(taken.saturating_add(1))")]),
+    ("beacon", "backfill.rs", "an overflow", [
+        ("fill.saved_at.saturating_add(FILL_PAUSE)", "fill.saved_at + FILL_PAUSE")]),
+    ("store", "index.rs", "a division by zero", [
+        ("let Some(own) = state.slot.checked_div(window) else {",
+         "let Some(own) = Some(state.slot / window) else {")]),
+    ("beacon", "state_diff.rs", "a slice past the end", [
+        ("new.extend_from_slice(old.get(place..place.checked_add(count)?)?);",
+         "new.extend_from_slice(&old[place..place.checked_add(count)?]);")]),
+    ("beacon", "state_diff.rs", "an overflow", [("old.wrapping_add(change)", "old + change")]),
+    ("beacon", "archive.rs", "a division by zero", [
+        ("let window = place.slot.checked_div(self.layers.diffs).unwrap_or(0);",
+         "let window = place.slot / self.layers.diffs;")]),
+    ("beacon", "archive.rs", "an index past the end", [
+        ("if let Some(name) = blocks.get(*place)", "if let Some(name) = Some(&blocks[*place])")]),
+    ("beacon", "older.rs", "an overflow", [
+        ("self.rest_until = now.saturating_add(REST_MS);", "self.rest_until = now + REST_MS;")]),
+    ("beacon", "older.rs", "an overflow", [
+        ("count = count.saturating_add(1);", "count += 1;")]),
+    ("beacon", "server.rs", "an overflow", [
+        ("            if client.talk.is_waiting() {\n                waiting = waiting.saturating_add(1);\n",
+         "            if client.talk.is_waiting() {\n                waiting += 1;\n")]),
     ("peers", "search.rs", "an overflow", [("self.pause.saturating_mul(2)", "(self.pause * 2)")]),
     ("peers", "book.rs", "an overflow", [
         ("entry.failures = entry.failures.saturating_add(1);", "entry.failures += 1;")]),
@@ -523,9 +574,54 @@ FAULTS = [
         ("let after = clock.first_slot(epoch.saturating_add(2));", "let after = clock.first_slot(epoch + 2);")]),
     ("validator", "distributed.rs", "an underflow", [
         ("let late = now().saturating_sub(board.clock.start_of(slot));", "let late = now() - board.clock.start_of(slot);")]),
+    # the thread that writes older blocks
+    ("beacon", "writer.rs", "an index past the end", [
+        ("let any = !jobs.is_empty();", "let any = !jobs[0].records.is_empty() || !jobs.is_empty();")]),
+    ("beacon", "backfill.rs", "an overflow", [
+        ("self.fill_after = now.saturating_add(FILL_REST);", "self.fill_after = now + FILL_REST;")]),
+    # builders that the validators name
+    ("builder", "direct.rs", "an index past the end", [("*bytes.get_mut(count)? = value;", "bytes[count] = value;")]),
+    ("builder", "direct.rs", "an overflow", [
+        ("value.saturating_add(execution_payment.min(max_execution_payment))", "value + execution_payment.min(max_execution_payment)")]),
+    ("beacon", "direct.rs", "an underflow", [
+        ("let wait_ms = deadline_ms.saturating_sub(milliseconds());", "let wait_ms = deadline_ms - milliseconds();")]),
+    ("beacon", "direct.rs", "an overflow", [
+        ("errand.deadline_ms.min(now.saturating_add(errand.wait_ms))", "errand.deadline_ms.min(now + errand.wait_ms)")]),
+    ("beacon", "direct.rs", "an overflow", [
+        ("let deadline = milliseconds().saturating_add(SUBMIT_MS);", "let deadline = milliseconds() + SUBMIT_MS;")]),
+    ("beacon", "desk.rs", "an overflow", [
+        ("start_of(node, slot).saturating_add(node.settings.spec.slot_duration_ms / 6)",
+         "start_of(node, slot) + node.settings.spec.slot_duration_ms / 6")]),
+    ("beacon", "desk.rs", "an overflow", [("let deadline = now.saturating_add(BID_MS);", "let deadline = now + BID_MS;")]),
+    ("beacon_api", "posts.rs", "a slice past the end", [
+        ("let bytes = request.body.get(start..start.checked_add(8)?)?;", "let bytes = &request.body[start..start + 8];")]),
+    # port mapping, IPv6, the receive buffer and pruning
+    ("portmap", "address.rs", "a slice past the end", [("let scheme = url.get(..7)?;", "let scheme = &url[..7];")]),
+    ("portmap", "xml.rs", "a slice past the end", [("let local = name.get(start..)?;", "let local = &name[start + 1..];")]),
+    ("portmap", "pmp.rs", "a slice past the end", [
+        ("match bytes.get(at..).and_then(|rest| rest.first_chunk::<4>()) {", "match bytes[at..].first_chunk::<4>() {")]),
+    ("portmap", "route.rs", "an index past the end", [
+        ("let [destination, gateway, flags, _, _, metric, mask] = fields.as_slice() else {\n            continue;\n        };",
+         "let (destination, gateway, flags, metric, mask) =\n            (&fields[0], &fields[1], &fields[2], &fields[5], &fields[6]);")]),
+    ("portmap", "lease.rs", "an overflow", [("now.saturating_add(seconds.saturating_mul(1000))", "now + seconds * 1000")]),
+    ("beacon", "network/mapping.rs", "an overflow", [("        wait = wait.saturating_mul(2);\n", "        wait *= 2;\n")]),
+    ("beacon", "network/mapping.rs", "a slice past the end", [
+        ("let Some(location) = ssdp::location(buffer.get(..count).unwrap_or(&[])) else {",
+         "let Some(location) = ssdp::location(&buffer[..count + 1]) else {")]),
+    ("beacon", "network/listen.rs", "an underflow", [
+        ("    if size >= BUFFER {\n        return None;\n    }", "    if size == BUFFER {\n        return None;\n    }"),
+        ("        size / 1024\n", "        (BUFFER - size) / 1024\n")]),
+    ("beacon", "never_panics.rt", "a slice past the end", [
+        ("let size = value.first_chunk::<4>()?;", "let size = value[usize::from(length[0])..].first_chunk::<4>()?;")]),
+    ("beacon", "network/prune.rs", "an index past the end", [
+        ("let is_out = is_gone.get(place).copied().unwrap_or(true)", "let is_out = is_gone[place + 1]")]),
+    ("beacon", "network/prune.rs", "an overflow", [("                    shared = shared.saturating_add(1);", "                    shared += 1;")]),
 ]
 
 HARMLESS = [
+    ("beacon", "server.rs", "it was checked to be below the limit", [
+        ("                } else {\n                    waiting = waiting.saturating_add(1);\n",
+         "                } else {\n                    waiting += 1;\n")]),
     ("beacon", "chain.rs", "a place that was found is inside the list", [
         ("Some(place) if place < self.made.len() => {", "Some(place) => {")]),
     ("beacon_api", "light.rs", "a length is far below 2^64, so adding 4 can't overflow", [
@@ -544,10 +640,14 @@ HARMLESS = [
         ("let root = step.block_root_at(slot - 1)?;", "let root = step.block_root_at(slot - 1)?;\n            let _ = 7 / slot;")]),
     ("pools", "payloads.rs", "no number is above the largest", [
         ("usize::MAX.saturating_sub(*count)", "usize::MAX - *count")]),
+    ("gossip", "seen.rs", "it was checked to be below the most", [
+        ("self.known_checks = self.known_checks.saturating_add(1);", "self.known_checks += 1;")]),
     ("peers", "book.rs", "the loop ends before it could be too many", [
         ("count = count.saturating_add(1);", "count += 1;")]),
     ("beacon", "builders.rs", "it was checked to be later", [
         ("let wait = HEADER_MS.min(latest.saturating_sub(now));", "let wait = HEADER_MS.min(latest - now);")]),
+    ("builder", "direct.rs", "no more than 8 groups were let through", [
+        ("let start = 8usize.saturating_sub(back.len());", "let start = 8 - back.len();")]),
 ]
 
 

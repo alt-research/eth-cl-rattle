@@ -1,6 +1,6 @@
 // What a node calls.
 
-use crate::folder::Folder;
+use crate::folder::{Files, Folder};
 use store::{
     Found, History, Index, Keep, KeyPair, Kind, Name, Part, Place, Pointers, Record, Recovery,
     Root, removals, writes,
@@ -163,6 +163,32 @@ impl Database {
     /// What is on the disk.
     pub fn index(&self) -> &Index {
         &self.index
+    }
+
+    /// The folder, for another thread that reads, or writes what this is told of later.
+    pub fn files(&self) -> Files {
+        self.folder.files()
+    }
+
+    /// Notes records that another thread wrote, with `Files`.
+    pub fn learn(&mut self, names: &[Name]) {
+        for name in names {
+            self.index.add(name);
+        }
+    }
+
+    /// The same with the records themselves, for what their content tells, such as a block's
+    /// parent or a history.
+    pub fn learn_records(&mut self, records: &[Record]) {
+        for record in records {
+            self.index.add_record(record);
+        }
+    }
+
+    /// From now on, it keeps an archive: all final blocks, diffs, and the oldest state of
+    /// each window of so many slots.
+    pub fn keep_archive(&mut self, window: u64) {
+        self.index.keep_archive(window);
     }
 
     /// Adds public keys that were decompressed since the last time.

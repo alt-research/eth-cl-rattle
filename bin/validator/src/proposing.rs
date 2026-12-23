@@ -17,10 +17,10 @@ use http::Response;
 use types::builder::{BlindedBeaconBlock, SignedBlindedBeaconBlock};
 use types::{BeaconBlock, Fork, SignedBeaconBlock, Spec, Ssz, encode};
 use validator_core::answers::BlockDuty;
-use validator_core::bodies;
 use validator_core::checks::{Contents, check_bid_block, check_blinded, check_block};
 use validator_core::clock::Moment;
 use validator_core::signing::{Message, Promise};
+use validator_core::{bodies, builders};
 
 /// How long to wait before the next look at the clock.
 const LOOK_MS: u64 = 5;
@@ -30,15 +30,19 @@ const BLINDED: &str = "Eth-Execution-Payload-Blinded";
 /// The same from Gloas on, the other way round.
 const INCLUDED: &str = "Eth-Execution-Payload-Included";
 
+/// The builder whose bid a block takes, if the node asked it itself, from Gloas on.
+const BUILDER_URL: &str = "Eth-Builder-Url";
+
 /// Whose payload a block that a node made has.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Made {
     /// The node's own.
     Own,
     /// A builder's, of which the block only has the header, up to Fulu.
     Blinded,
-    /// A builder's, from Gloas on, whose bid the block takes.
-    Bid,
+    /// A builder's, from Gloas on, whose bid the block takes, and the builder's address if the
+    /// node asked it for the bid.
+    Bid(Option<String>),
 }
 
 /// What a status of 202 means.
@@ -119,7 +123,12 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
             let recipient = board.fee_recipient_in(slot, &duty.pubkey, found);
             let randao = randao_of(board, &randao, &block.body.randao_reveal);
             check_bid_block(&s, &block, duty, &randao, &recipient)?;
-            return Ok((Made::Bid, response.body.clone()));
+            // It goes back with the block, in a head of its own, so it can't hold a line end.
+            let url = response
+                .field(BUILDER_URL)
+                .filter(|url| url.bytes().all(|byte| byte.is_ascii_graphic()))
+                .map(str::to_string);
+            return Ok((Made::Bid(url), response.body.clone()));
         }
         let bytes = block_bytes(board, &s, response, false)?;
         {
@@ -143,20 +152,35 @@ fn make(board: &Board, nodes: &mut Nodes, duty: &BlockDuty) -> Result<String, St
             ("Accept", SSZ),
             ("Eth-Consensus-Version", s.fork.name()),
         ];
-        let body = match board.builders {
-            Some(builders) => bodies::builders(builders.boost_factor),
+        let body = match &board.builders {
+            Some(builders) => {
+                // Only the builders for which the proposer has signed a request ahead.
+                let auths = board
+                    .facts
+                    .lock()
+                    .auths
+                    .iter()
+                    .find(|(wanted, pubkey, _)| *wanted == slot && *pubkey == duty.pubkey)
+                    .map(|(_, _, auths)| auths.clone())
+                    .unwrap_or_default();
+                let config = builders::config(&builders.of(&duty.pubkey), slot, &auths);
+                bodies::builder_config(&s, &config)
+            }
             None => bodies::NO_BUILDERS.to_vec(),
         };
         nodes.post(&path, &fields, &body, read, end)?
     } else {
-        let boost = board.builders.map_or(0, |builders| builders.boost_factor);
+        let boost = board
+            .builders
+            .as_ref()
+            .map_or(0, |builders| builders.boost_factor);
         let path = bodies::new_block(slot, &randao, &graffiti, boost);
         nodes.get(&path, SSZ, read, end)?
     };
     let made = now().saturating_sub(board.clock.start_of(slot));
     match whose {
         Made::Blinded => return propose_blinded(board, nodes, &s, duty, &bytes, made),
-        Made::Bid => return propose_bid(board, nodes, &s, duty, &bytes, made),
+        Made::Bid(url) => return propose_bid(board, nodes, &s, duty, &bytes, made, url),
         Made::Own => {}
     }
     let contents = Contents::read(&s, &bytes)?;
@@ -265,6 +289,7 @@ fn propose_bid(
     duty: &BlockDuty,
     bytes: &[u8],
     made: u64,
+    url: Option<String>,
 ) -> Result<String, String> {
     let block = BeaconBlock::read(s, bytes).map_err(|fault| fault.name())?;
     let end = board.end_of(duty.slot);
@@ -285,10 +310,24 @@ fn propose_bid(
         signature,
     };
     let body = encode(s, &signed);
-    let status = nodes.publish(bodies::BLOCKS, SSZ, s.fork.name(), &body, end)?;
+    // The node hands the block to the builder that it asked for the bid.
+    let mut fields = vec![
+        ("Content-Type", SSZ),
+        ("Accept", JSON),
+        ("Eth-Consensus-Version", s.fork.name()),
+    ];
+    if let Some(url) = &url {
+        fields.push((BUILDER_URL, url.as_str()));
+    }
+    let published = |response: &Response| Ok(response.status);
+    let status = nodes.post(bodies::BLOCKS, &fields, &body, published, end)?;
     let late = now().saturating_sub(board.clock.start_of(duty.slot));
     let already = if status == 202 { ALREADY } else { "" };
-    Ok(format!("{text}, out after {late} ms{already}"))
+    let to = match &url {
+        Some(url) => format!(", also to {url}"),
+        None => String::new(),
+    };
+    Ok(format!("{text}, out after {late} ms{to}{already}"))
 }
 
 /// Signs the payload of a block that is out, and publishes it with its blobs. Gives when, in

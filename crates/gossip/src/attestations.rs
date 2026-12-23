@@ -11,7 +11,23 @@ use transition::constants::{
 };
 use transition::math::{divide, remainder};
 use types::network::{SignedAggregateAndProof, SingleAttestation};
-use types::{Attestation, AttestationData, Fork, Pubkey, Root, Signature, Spec, Ssz};
+use types::{
+    Attestation, AttestationData, Fork, IndexedAttestation, Pubkey, Root, Seq, Signature, Spec, Ssz,
+};
+
+/// A vote as a slasher takes it.
+fn indexed(
+    mut attesters: Vec<u64>,
+    data: &AttestationData,
+    signature: &Signature,
+) -> IndexedAttestation {
+    attesters.sort_unstable();
+    IndexedAttestation {
+        attesting_indices: Seq::new(attesters),
+        data: *data,
+        signature: *signature,
+    }
+}
 
 /// Whether a signature, which nobody can predict, picks a validator as one of
 /// those who put votes together.
@@ -107,10 +123,20 @@ impl<'a> Gate<'a> {
         signature: &Signature,
     ) -> Verdict<Unsettled> {
         let note = Note::Vote((data.target.epoch, attester));
-        self.expect_new(&note)?;
+        // A second vote of a validator for a target is refused, but a slasher wants it if
+        // it is signed.
+        if let Err(refusal) = self.expect_new(&note)
+            && !self.seen.may_check_known()
+        {
+            return Err(refusal);
+        }
         let message = self.message(data, DOMAIN_BEACON_ATTESTER, data.target.epoch);
         let sets = self.signature_of(attester, &message, signature)?;
-        Ok(Unsettled { sets, note })
+        let mut vote = None;
+        if self.seen.is_watched() {
+            vote = Some(indexed(vec![attester], data, signature));
+        }
+        Ok(Unsettled { sets, note, vote })
     }
 
     /// `beacon_attestation_{subnet}` until Deneb
@@ -233,8 +259,13 @@ impl<'a> Gate<'a> {
             must(step.expect_signature(&key, &messages[0], &proof.selection_proof))?;
             must(step.expect_signature(&key, &messages[1], &signed.signature))?;
             must(step.expect_signature(&pubkeys, &messages[2], &aggregate.signature))?;
-            Ok(step.take_signatures())
+            Ok((step.take_signatures(), attesters))
         })?;
-        Ok(Unsettled { sets, note })
+        let (sets, attesters) = sets;
+        let mut vote = None;
+        if self.seen.is_watched() {
+            vote = Some(indexed(attesters, data, &aggregate.signature));
+        }
+        Ok(Unsettled { sets, note, vote })
     }
 }

@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 beacon_api = { path = "../beacon_api" }
+builder = { path = "../builder" }
 config = { path = "../config" }
 hashes = { path = "../hashes" }
 json = { path = "../json" }
@@ -17,8 +18,8 @@ slashing_protection = { path = "../slashing_protection" }
 table = { path = "../table" }
 transition = { path = "../transition" }
 types = { path = "../types" }
+yaml = { path = "../yaml" }
 
 [dev-dependencies]
 bls = { path = "../bls" }
 snappy = { path = "../snappy" }
-yaml = { path = "../yaml" }

@@ -81,6 +81,10 @@ pub struct Index {
     light: Table<Root, u64>,
     /// The periods with data for light clients.
     periods: Vec<u64>,
+    /// The slots of the diffs of the archive, by the block.
+    diffs: Table<Root, u64>,
+    /// With an archive, how many slots a window has, of which the oldest state stays.
+    archive: Option<u64>,
     /// Above the numbers of all pointers and keys so far.
     next: u64,
 }
@@ -152,6 +156,9 @@ impl Index {
                     self.periods.push(name.number);
                 }
             }
+            Kind::Diff => self.diffs.insert(name.root, name.slot),
+            // The slasher's files aren't in the node's folder.
+            Kind::Cells | Kind::Votes | Kind::Proposals | Kind::Progress => {}
         }
     }
 
@@ -195,6 +202,7 @@ impl Index {
         let mut columns: Set<(Root, u64)> = Set::new();
         let mut blobs: Set<(Root, u64)> = Set::new();
         let mut light: Set<Root> = Set::new();
+        let mut diffs: Set<Root> = Set::new();
         let mut has_empty_sets = false;
         for name in names {
             match name.kind {
@@ -227,7 +235,12 @@ impl Index {
                 }
                 Kind::Light => light.insert(name.root, ()),
                 Kind::Period => self.periods.retain(|number| *number != name.number),
+                Kind::Diff => diffs.insert(name.root, ()),
+                Kind::Cells | Kind::Votes | Kind::Proposals | Kind::Progress => {}
             }
+        }
+        if !diffs.is_empty() {
+            self.diffs.retain(|root, _| !diffs.contains(root));
         }
         if !light.is_empty() {
             self.light.retain(|root, _| !light.contains(root));
@@ -325,6 +338,86 @@ impl Index {
 
     pub fn has_state(&self, place: &Place) -> bool {
         self.states.contains(place)
+    }
+
+    /// From now on, the archive keeps all final blocks, its diffs, and the oldest state of
+    /// each window of so many slots.
+    pub fn keep_archive(&mut self, window: u64) {
+        self.archive = Some(window);
+    }
+
+    /// The newest state or diff of a block up to a slot, which the archive starts from.
+    /// A state comes before a diff of the same block.
+    pub fn archived_before(&self, slot: u64) -> Option<Name> {
+        let mut newest: Option<Name> = None;
+        let is_newer = |newest: &Option<Name>, found: u64| match newest {
+            Some(name) => found > name.slot,
+            None => true,
+        };
+        for state in &self.states {
+            if state.slot <= slot && is_newer(&newest, state.slot) {
+                newest = Some(Name::of_block(Kind::State, state.slot, state.root));
+            }
+        }
+        for (root, found) in self.diffs.entries() {
+            if *found <= slot && is_newer(&newest, *found) {
+                newest = Some(Name::of_block(Kind::Diff, *found, *root));
+            }
+        }
+        newest
+    }
+
+    /// The oldest state or diff of a block after a slot. Its block is final, so the blocks
+    /// of the final chain are those that lead to it.
+    pub fn archived_after(&self, slot: u64) -> Option<Name> {
+        let mut oldest: Option<Name> = None;
+        let is_older = |oldest: &Option<Name>, found: u64| match oldest {
+            Some(name) => found < name.slot,
+            None => true,
+        };
+        for state in &self.states {
+            if state.slot > slot && is_older(&oldest, state.slot) {
+                oldest = Some(Name::of_block(Kind::State, state.slot, state.root));
+            }
+        }
+        for (root, found) in self.diffs.entries() {
+            if *found > slot && is_older(&oldest, *found) {
+                oldest = Some(Name::of_block(Kind::Diff, *found, *root));
+            }
+        }
+        oldest
+    }
+
+    /// The newest state up to a slot that the archive keeps, which its diffs are of.
+    pub fn whole_state_before(&self, slot: u64) -> Option<Name> {
+        let mut newest: Option<Place> = None;
+        for state in &self.states {
+            let is_newer = match newest {
+                Some(place) => state.slot > place.slot,
+                None => true,
+            };
+            if state.slot <= slot && is_newer && self.is_archived(state) {
+                newest = Some(*state);
+            }
+        }
+        let place = newest?;
+        Some(Name::of_block(Kind::State, place.slot, place.root))
+    }
+
+    /// Whether the archive keeps a state: whether it is the oldest of its window.
+    fn is_archived(&self, state: &Place) -> bool {
+        let Some(window) = self.archive else {
+            return false;
+        };
+        let Some(own) = state.slot.checked_div(window) else {
+            return false;
+        };
+        for other in &self.states {
+            if other.slot < state.slot && other.slot.checked_div(window) == Some(own) {
+                return false;
+            }
+        }
+        true
     }
 
     /// The slot that the blocks from an anchor on begin with. Its block may be older than
@@ -535,7 +628,8 @@ impl Index {
             }
         }
         for state in &self.states {
-            if !kept.iter().any(|(_, pointers)| pointers.anchor == *state) {
+            let is_anchor = kept.iter().any(|(_, pointers)| pointers.anchor == *state);
+            if !is_anchor && !self.is_archived(state) {
                 names.push(Name::of_block(Kind::State, state.slot, state.root));
             }
         }
@@ -543,7 +637,15 @@ impl Index {
         for (_, pointers) in &kept {
             needed_from = needed_from.min(self.first_slot(&pointers.anchor));
         }
-        let blocks_from = needed_from.min(keep.blocks_from);
+        let mut blocks_from = needed_from.min(keep.blocks_from);
+        if self.archive.is_some() {
+            blocks_from = 0;
+        } else {
+            // Without an archive, its diffs are of no use.
+            for (root, slot) in self.diffs.entries() {
+                names.push(Name::of_block(Kind::Diff, *slot, *root));
+            }
+        }
         let columns_from = needed_from.min(keep.columns_from);
         let lost = self.lost(&kept);
         for (root, block) in self.blocks.entries() {

@@ -49,7 +49,7 @@ More is proved of the code that matters most:
 
 | Code | Claim | Where it is made |
 |---|---|---|
-| All 32 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
+| All 34 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
 | The program `bin/beacon` | It never panics, whatever its arguments and files are | `#![never_panics]` in `src/never_panics.rt` |
 | The program `bin/validator` | The same. That it never signs twice is tested, not proved. | `#![never_panics]` in `src/never_panics.rt` |
 | `crates/store/database`, which reads and writes the files of `crates/store` | It never panics. That it ends isn't proved, since a disk may never answer. | The same |
@@ -67,7 +67,7 @@ grep -L 'root = "src/never_panics.rt"' bin/{beacon,validator}/BUILD.bazel crates
 So the checks on a message from the network, the state transition, fork choice, light clients
 and the cryptography can't be stopped by an overflow, a bad index, a division by zero or an
 endless loop. If you break one of the checks behind that, the build names the line and stops:
-`tools/break_proofs.py` does it [163 times](docs/TESTS.md#broken-code).
+`tools/break_proofs.py` does it [298 times](docs/TESTS.md#broken-code).
 
 `proofs/` has what Rattle doesn't find by itself: the invariants of loops, the sizes by which
 recursion ends, and a few lemmas.

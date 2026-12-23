@@ -6,8 +6,11 @@ mod call;
 mod clock;
 mod dialers;
 pub mod discover;
+pub mod listen;
+pub mod mapping;
 mod messages;
 pub mod place;
+pub mod prune;
 pub mod rules;
 pub mod subnets;
 mod udp;
@@ -28,9 +31,11 @@ use enr::{Record, node_id};
 use gossip::Topic;
 use gossipsub::{Gossipsub, Verdict};
 use link::{Link, News, Reason, Side};
+use listen::Families;
+use mapping::Outside;
 use noise::Entropy;
 use p2p_address::{PeerId, SecretKey};
-use peers::{Ask, Book, Contact, Fault, Search, judge};
+use peers::{Ask, Book, Contact, Elsewhere, Fault, Search, judge};
 use place::Place;
 use quic::{Accepted, Route};
 use reqresp::{
@@ -41,7 +46,7 @@ use rules::{Beacon, pack, rating, topics, unpack};
 use sidecars::{columns_of_group, custody_groups};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use subnets::{FEW, Subnets, long_lived};
 use types::{Fork, Root, Spec};
 use udp::{Quic, address_bytes};
@@ -49,6 +54,9 @@ use udp::{Quic, address_bytes};
 const SECOND: u64 = 1000;
 const MINUTE: u64 = 60 * SECOND;
 const HOUR: u64 = 60 * MINUTE;
+
+/// How often to look whether this machine's address of IPv6 changed.
+const IP6_CHECK: u64 = 10 * MINUTE;
 
 /// How long the handshakes may take, and how long to wait for the other node's status.
 const HANDSHAKE: u64 = 10 * SECOND;
@@ -82,6 +90,13 @@ const HEARTBEAT: u64 = 700;
 /// How often the chain hears how many nodes are in each subnet.
 const COUNT_TIME: u64 = 10 * SECOND;
 
+/// How often to say goodbye to nodes if there are too many, as Lighthouse and Lodestar do;
+/// how long a node is here before it may have to go; and how long it isn't dialed again
+/// then, as in Prysm and Lodestar.
+const PRUNE_TIME: u64 = 30 * SECOND;
+const GRACE: u64 = MINUTE;
+const PRUNED_REST: u64 = 5 * MINUTE;
+
 /// How many messages may wait for a verdict. Others are dropped then.
 const MOST_PENDING: usize = 2048;
 
@@ -104,13 +119,18 @@ pub struct Settings {
     pub udp: u16,
     /// The UDP port of QUIC, unless it is off.
     pub quic: Option<u16>,
-    /// The address that others can reach this node at, if the user knows it.
-    pub ip: Option<IpAddr>,
+    /// Where to listen: `::` for all addresses of both families.
+    pub listen: IpAddr,
+    /// The addresses that others can reach this node at, if the user knows them.
+    pub ip: Option<Ipv4Addr>,
+    pub ip6: Option<Ipv6Addr>,
     pub bootnodes: Vec<Record>,
     /// How many nodes to be connected with.
     pub target: usize,
     /// How many custody groups this node keeps.
     pub groups: u64,
+    /// Where the router's mappings are told, if ports are mapped.
+    pub outside: Option<Queue<Outside>>,
 }
 
 /// Where the network's thread hears from the others, and where it tells them.
@@ -284,6 +304,14 @@ struct Network {
     quic: Option<Quic>,
     /// The nodes whose QUIC didn't answer, and until when they are dialed over TCP only.
     without_quic: Vec<(PeerId, u64)>,
+    /// What the router passes on to this node, when it says.
+    outside: Option<Queue<Outside>>,
+    /// The families that the sockets take, and those in which this node reaches others.
+    taken: Families,
+    reached: Families,
+    /// Whether the user gave the address of IPv6, and when to look at this machine's next.
+    keeps_ip6: bool,
+    next_ip6: u64,
 }
 
 /// Runs the network until the chain's thread is gone.
@@ -309,6 +337,34 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     let name = custody_name(&key.public().peer_id())
         .ok_or_else(|| "the node's key has no name".to_string())?;
     let columns = custody_columns(&s, &name, settings.groups);
+    let (discovery, families) = listen::udp(settings.listen, settings.udp)
+        .map_err(|error| format!("UDP port {}: {error}", settings.udp))?;
+    let (listener, mut taken) = listen::tcp(settings.listen, settings.tcp)
+        .map_err(|error| format!("TCP port {}: {error}", settings.tcp))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("TCP port {}: {error}", settings.tcp))?;
+    let quic = match settings.quic {
+        Some(port) => Some(Quic::open(settings.listen, port, &key, &mut random)?),
+        None => None,
+    };
+    // A family is there if all sockets take it.
+    taken.v4 = taken.v4 && families.v4;
+    taken.v6 = taken.v6 && families.v6;
+    if let Some(quic) = &quic {
+        taken.v4 = taken.v4 && quic.families.v4;
+        taken.v6 = taken.v6 && quic.families.v6;
+    }
+    let mut reached = listen::reachable(taken);
+    // A family of an address that the user gives is reached, as on a private network
+    // without a way to the internet.
+    reached.v4 = reached.v4 || (taken.v4 && settings.ip.is_some());
+    reached.v6 = reached.v6 || (taken.v6 && settings.ip6.is_some());
+    let ip6 = match settings.ip6 {
+        Some(ip) => Some(ip),
+        None if reached.v6 => listen::public6(),
+        None => None,
+    };
     let place = Place {
         sequence: settings.sequence,
         subnets: Subnets {
@@ -318,9 +374,13 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         },
         groups: settings.groups,
         ip: settings.ip,
+        ip6,
+        v4: taken.v4,
+        v6: reached.v6,
         tcp: settings.tcp,
         udp: settings.udp,
         quic: settings.quic,
+        outside: None,
     };
     let card = place.card(&clock, epoch);
     let bootnodes = settings.bootnodes;
@@ -336,17 +396,18 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         settings.sequence,
         &card,
         bootnodes,
+        discovery,
+        families,
+        reached,
+        settings.ip.is_none() && settings.ip6.is_none(),
     )?;
     log(&format!("This node is {}", key.public().peer_id().text()));
+    log(&format!(
+        "It listens over {}, and dials over {}",
+        taken.text(),
+        reached.text()
+    ));
     log(&format!("Its record is {}", finder.text()));
-    let address = SocketAddr::from(([0, 0, 0, 0], settings.tcp));
-    let fail = |error: std::io::Error| format!("TCP port {}: {error}", settings.tcp);
-    let listener = TcpListener::bind(address).map_err(fail)?;
-    listener.set_nonblocking(true).map_err(fail)?;
-    let quic = match settings.quic {
-        Some(port) => Some(Quic::open(port, &key, &mut random)?),
-        None => None,
-    };
     let mut config = gossipsub::Config::ethereum(&times);
     // A block that comes late loses its votes, so this node's own messages take no detour.
     config.flood_publish = true;
@@ -381,6 +442,11 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         record: String::new(),
         quic,
         without_quic: Vec::new(),
+        outside: settings.outside,
+        taken,
+        reached,
+        keeps_ip6: settings.ip6.is_some(),
+        next_ip6: now.saturating_add(IP6_CHECK),
     };
     network.tell(Event::MetaData(network.place.metadata()));
     match network.quic.as_ref().map(Quic::reader) {
@@ -396,6 +462,7 @@ impl Network {
         let mut next_beat = start;
         let mut next_second = start;
         let mut next_count = start;
+        let mut next_prune = start.saturating_add(PRUNE_TIME);
         loop {
             now = now.max(milliseconds());
             let Some(count) = self.take_orders(now) else {
@@ -439,6 +506,12 @@ impl Network {
             if now >= next_second {
                 next_second = now.saturating_add(SECOND);
                 self.look_for_nodes(now);
+                self.take_outside();
+                self.check_ip6(now);
+                if now >= next_prune {
+                    next_prune = now.saturating_add(PRUNE_TIME);
+                    self.prune(now);
+                }
                 if now >= next_count {
                     next_count = now.saturating_add(COUNT_TIME);
                     self.count_subnet_peers();
@@ -691,6 +764,7 @@ impl Network {
             return;
         }
         for contact in self.book.to_dial(now, count, suits) {
+            let contact = self.ordered(contact);
             if contact.quic != 0 && self.quic.is_some() && !self.lacks_quic(&contact.name, now) {
                 // Like the other clients, QUIC first, and TCP if it doesn't answer.
                 if let Err(contact) = self.dial_quic(contact, now) {
@@ -700,6 +774,37 @@ impl Network {
                 self.dial_tcp(contact);
             }
         }
+    }
+
+    /// A node with its address of IPv6 first if this node reaches nobody over IPv4, and
+    /// without an address of a family that the sockets don't take.
+    fn ordered(&self, mut contact: Contact) -> Contact {
+        let Some(other) = contact.elsewhere.take() else {
+            return contact;
+        };
+        let (first, second) = if !self.reached.v4 && contact.ip.len() == 4 {
+            let first = Elsewhere {
+                ip: std::mem::take(&mut contact.ip),
+                port: contact.port,
+                quic: contact.quic,
+            };
+            contact.ip = other.ip;
+            contact.port = other.port;
+            contact.quic = other.quic;
+            (contact, first)
+        } else {
+            (contact, other)
+        };
+        let mut contact = first;
+        let takes = if second.ip.len() == 16 {
+            self.taken.v6
+        } else {
+            self.taken.v4
+        };
+        if takes {
+            contact.elsewhere = Some(second);
+        }
+        contact
     }
 
     /// Hands a node to the threads that dial over TCP.
@@ -715,10 +820,18 @@ impl Network {
     }
 
     /// Dials a node over QUIC. Gives the contact back if that can't be tried.
+    #[allow(clippy::result_large_err)]
     fn dial_quic(&mut self, contact: Contact, now: u64) -> Result<(), Contact> {
         let Some(ip) = dialers::ip_address(&contact.ip) else {
             return Err(contact);
         };
+        let takes = match &self.quic {
+            Some(quic) => quic.takes(ip),
+            None => false,
+        };
+        if !takes {
+            return Err(contact);
+        }
         let to = SocketAddr::new(ip, contact.quic);
         let made = match (
             udp::new_cid(&mut self.random),
@@ -928,6 +1041,76 @@ impl Network {
             let card = self.place.card(&self.clock, self.epoch);
             self.finder.change(&card);
             self.tell(Event::MetaData(self.place.metadata()));
+        }
+    }
+
+    /// Says goodbye to nodes beyond the target, but keeps the last ones of each subnet that
+    /// this node needs. Only once it follows the chain: before, more nodes give more blocks.
+    fn prune(&mut self, now: u64) {
+        if !self.follows {
+            return;
+        }
+        let digest = self.clock.digest(self.epoch);
+        let mut places = Vec::new();
+        let mut peers = Vec::new();
+        for (place, call) in self.calls.iter().enumerate() {
+            let Some(name) = call.name else {
+                continue;
+            };
+            if call.status.is_none() || call.closes_at.is_some() {
+                continue;
+            }
+            places.push(place);
+            peers.push(prune::Peer {
+                subnets: call.joined.at(digest),
+                score: self.book.score(&name, now),
+                is_dialed: call.dialed.is_some(),
+                since: call.since,
+                is_new: now.saturating_sub(call.since) < GRACE,
+            });
+        }
+        let pruned = prune::to_prune(&peers, self.wanted(), self.target);
+        if pruned.is_empty() {
+            return;
+        }
+        log(&format!(
+            "Says goodbye to {} of {} nodes, and keeps the last ones of each subnet",
+            pruned.len(),
+            peers.len()
+        ));
+        for index in pruned {
+            if let Some(place) = places.get(index) {
+                self.say_goodbye(*place, goodbye::TOO_MANY_PEERS, PRUNED_REST, now);
+            }
+        }
+    }
+
+    /// Puts this machine's address of IPv6 into the record if it changed, as a temporary
+    /// address does every day (RFC 8981).
+    fn check_ip6(&mut self, now: u64) {
+        if self.keeps_ip6 || !self.place.v6 || now < self.next_ip6 {
+            return;
+        }
+        self.next_ip6 = now.saturating_add(IP6_CHECK);
+        let ip6 = listen::public6();
+        if ip6.is_some() && ip6 != self.place.ip6 {
+            self.place.ip6 = ip6;
+            let card = self.place.card(&self.clock, self.epoch);
+            self.finder.change(&card);
+        }
+    }
+
+    /// Puts what the router passes on into the record.
+    fn take_outside(&mut self) {
+        let Some(queue) = &self.outside else {
+            return;
+        };
+        if let Some(outside) = queue.take().last()
+            && self.place.outside != Some(*outside)
+        {
+            self.place.outside = Some(*outside);
+            let card = self.place.card(&self.clock, self.epoch);
+            self.finder.change(&card);
         }
     }
 

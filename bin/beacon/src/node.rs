@@ -5,10 +5,11 @@
 
 use crate::backfill::kept_epochs;
 use crate::clock::{milliseconds, pause};
-use crate::commands::{check_payload_hash, learn_keys, print};
+use crate::commands::{check_payload_hash, print};
 use crate::execution::{Engine, Trouble, Watcher, word};
 use crate::fetcher::{Fetcher, Fetching};
 use crate::files::{parse_block, parse_envelope, parse_state, read};
+use crate::keys::learn_keys;
 use crate::light::{Light, period_of};
 use crate::queue::Queue;
 use crate::source::Source;
@@ -297,6 +298,8 @@ pub struct Node<'a> {
     pub light: Option<Light>,
     /// The block that the user trusts, until it is known to be in the chain.
     trusted: Option<Checkpoint>,
+    /// The headers and votes of added blocks, for a slasher, if one runs.
+    pub for_slasher: Option<Vec<gossip::Signed>>,
 }
 
 /// Opens the folder, and goes on from what is in it. If that is nothing, the first state
@@ -305,6 +308,17 @@ pub fn open<'a>(
     settings: &'a Settings<'a>,
     genesis: Genesis,
     origin: Origin,
+) -> Result<Node<'a>, String> {
+    open_with(settings, genesis, origin, None)
+}
+
+/// The same for a node whose database keeps an archive with windows of so many slots. It
+/// has to know that before the blocks of the last run come again, which prunes.
+pub fn open_with<'a>(
+    settings: &'a Settings<'a>,
+    genesis: Genesis,
+    origin: Origin,
+    archive: Option<u64>,
 ) -> Result<Node<'a>, String> {
     let engine = settings
         .engine
@@ -327,6 +341,9 @@ pub fn open<'a>(
         log(&format!("{} can't be read", name.path()));
     }
     let mut database = restart.database;
+    if let Some(window) = archive {
+        database.keep_archive(window);
+    }
     let mut again = Vec::new();
     let mut old_head = None;
     let (state, block, anchor) = match (restart.found, origin) {
@@ -401,10 +418,19 @@ pub fn open<'a>(
         state_roots: vec![(anchor.root, state_root)],
         light,
         trusted: settings.trusted,
+        for_slasher: None,
     };
-    let _ = node
-        .store
-        .at_block(0, |step| learn_keys(step, settings.threads, usize::MAX));
+    if let Some(entry) = node.store.entries.first() {
+        let state = entry.state();
+        let epoch = state.slot.checked_div(settings.spec.slots_per_epoch);
+        learn_keys(
+            &mut node.database,
+            &mut node.store.shared,
+            &state.validators,
+            epoch.unwrap_or(0),
+            settings.threads,
+        );
+    }
     node.add_again(&again)?;
     node.settle()?;
     if let Some(old_head) = old_head
@@ -659,7 +685,12 @@ impl Node<'_> {
             }
             return Err(self.payloads.explain(&invalid));
         }
-        self.store.take_votes(&signed.message);
+        let votes = self
+            .store
+            .take_votes(&signed.message, self.for_slasher.is_some());
+        if let Some(signed_ones) = &mut self.for_slasher {
+            crate::slashing::note_block(&self.store, signed, votes, signed_ones);
+        }
         let root = signed.message.root(&s);
         if let Some(light) = &mut self.light
             && let Some(place) = self.store.find(&root)

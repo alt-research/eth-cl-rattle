@@ -87,6 +87,16 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Moving to the new topics before a fork, and leaving the old ones two epochs after | All clients |
 | Two subnets of votes that the node's name decides, and others every 256 epochs | The consensus specs, Prysm, Lodestar. Lighthouse always keeps the same two |
 | At least three nodes in each subnet that is needed, and room for a few more if some lack them | Lighthouse, Prysm |
+| Beyond the target, every 30 seconds, goodbyes first to nodes with a bad score, then to those in no needed subnet, then from the most crowded subnets, but not to the last ones of a subnet, and no dialing them again for five minutes | Lighthouse and Lodestar for the order and the time; Prysm and Lodestar for the five minutes |
+| A fifth of the target kept of the nodes that this one dialed | Lighthouse, which keeps 30 %, and Lodestar, 10 % |
+| One socket for both families on `::`, and IPv4 alone where that can't be | Nimbus, and Teku with `::` |
+| `ip6`, `tcp6`, `udp6` and `quic6` in the record, with the same ports as IPv4 | EIP-778; Lighthouse and Lodestar for the same ports |
+| The address of IPv6 from the user, or this machine's public one, but not a private one | Lighthouse and Lodestar, which turn IPv6 on only with a global address |
+| Asking the router to map the ports over UPnP, and over NAT-PMP if that fails, and `--disable-upnp` | Lighthouse and Grandine for UPnP and the option; Nimbus and Prysm for NAT-PMP |
+| Leases of an hour that are renewed at half their time, a lease for good where the router wants one, and the mappings taken away at the end | RFC 6886 and Lighthouse; Prysm and Nimbus for the lease for good |
+| Answers only from the gateway, the description only at the address that answered, and limits on sizes | igd-next |
+| Not asking the router if the node's own address is public | Nimbus |
+| A receive buffer of 7 MiB for QUIC, and a warning if Linux gives less | quic-go, and ethlambda for the advice on `net.core.rmem_max` |
 | All subnets of votes together with the weight 1 for the scores of nodes, and those of the sync committee with 0.4 | Lighthouse, Teku and Prysm, and Prysm for the second |
 | Sending its own messages to all nodes in a topic, not just to some | Nimbus, Lodestar, and Teku for small ones |
 | A code of its own for blocks from before what a node has | The consensus specs, Teku |
@@ -109,6 +119,7 @@ code here is written anew.
 | A parent that an answer leaves out is asked for by its root, which shows who left it out | Teku asks by root after an empty range, Nimbus blames a node that withheld blocks once a later one doesn't link |
 | A range that a node said was empty is asked for again, from another, once a block in it turns up | Lighthouse, Prysm |
 | The oldest block and its parent, written after the blocks, so that a crash only repeats work | Lighthouse (`AnchorInfo`), Prysm (`BackfillStatus`), Grandine |
+| Older blocks written beside the chain and not on its thread, and told of only once they are on the disk | Lighthouse (a worker of its beacon processor), Prysm (the loop of its backfill service), Teku (`onFinalizedBlocks`, which its storage answers later) |
 | A restart looks for blocks that were saved before that note | Nimbus, which finds its oldest block from the database |
 | As far back as `compute_min_epochs_for_block_requests`, which counts from now and is shorter from Gloas on | The consensus specs, Lighthouse, Prysm, Grandine |
 | Only while the head needs nothing from other nodes, and not early in a slot | Lighthouse (pauses during range sync, works at set times in a slot), Teku, Grandine |
@@ -126,8 +137,20 @@ code here is written anew.
 | The number of nodes in each subnet as `network_subnet_peer_count` | Teku |
 | Telling the execution client the columns that are kept, with the lowest bit first | Lighthouse, Prysm, Geth, Reth |
 
-For builders, in [builder](../crates/builder/src), [builders.rs](../bin/beacon/src/builders.rs)
-and [the validator client](../bin/validator/src/proposing.rs):
+For old states, in [archive.rs](../bin/beacon/src/archive.rs) and
+[state_diff.rs](../bin/beacon/src/state_diff.rs) of `beacon` and the [index](../crates/store/src/index.rs)
+of `store`. The code is written anew; the choices were measured as
+[TESTS.md](TESTS.md#old-states) says.
+
+| Idea | Where it is known from |
+|---|---|
+| Whole states and diffs at numbers of slots that are powers of 2, in `--hierarchy-exponents` | Lighthouse, with seven layers by default and two here; Prysm (`--state-diff-exponents`) and Grandine (`--state-hierarchy`) |
+| Validators compared one by one, balances and inactivity scores as differences, the rest as a delta of bytes | Lighthouse, with xdelta3 for the rest |
+| States in between made from the nearest kept one and the blocks after it | Lighthouse, Prysm, Teku, Lodestar and Nimbus, of which the last three keep only whole states |
+| `--archive` | Lighthouse, where it also makes the states from before the first one; Prysm has `--enable-archive` |
+
+For builders, in [builder](../crates/builder/src), [builders.rs](../bin/beacon/src/builders.rs),
+[direct.rs](../bin/beacon/src/direct.rs) and [the validator client](../bin/validator/src/proposing.rs):
 
 | Idea | Where it is known from |
 |---|---|
@@ -141,6 +164,11 @@ and [the validator client](../bin/validator/src/proposing.rs):
 | Never a second block for a slot whose blinded block was signed | The builder specs |
 | Signing registrations without waiting for doppelganger protection, since they are harmless | Lighthouse |
 | From Gloas on, the highest bid by gossip for each slot and parent, and the bid's worth against the node's own payload | The Gloas specs, Lighthouse |
+| The builders that the validators name in `builder_definitions.yml`, in the format of Lighthouse's, with `--builder-min-bid` | Lighthouse, ethlambda |
+| Handing builders the preferences of all entries at once, each with its own time, and answering once all have answered | Lighthouse, ethlambda, Nimbus |
+| Addresses that a validator client names only on the internet, unless `--allow-private-builder-urls`; each name looked up once for a connection, and no redirects | ethlambda |
+| At most a few submissions of preferences at once, and short answers of builders | ethlambda, Teku |
+| A remote signer's `BUILDER_REQUEST_AUTH` without `fork_info` | Lighthouse, ethlambda |
 
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),

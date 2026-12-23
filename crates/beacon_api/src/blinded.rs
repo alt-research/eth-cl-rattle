@@ -1,6 +1,7 @@
 // How the containers of the builder API look in JSON: registrations, bids, blinded blocks
 // and what a builder gives for one. Validators sign the first and the third, and nodes
-// hand them on.
+// hand them on. From Gloas on, the requests that proposers sign for builders, and what a
+// validator client tells its node about them.
 
 use crate::reading::{FromJson, Misread};
 use crate::text::Object;
@@ -65,5 +66,39 @@ members! {
     ExecutionPayloadAndBlobsBundle {
         execution_payload;
         blobs_bundle;
+    }
+    BuilderRequestAuth {
+        data;
+        slot;
+    }
+    SignedBuilderRequestAuth {
+        message;
+        signature;
+    }
+    BuilderPreferences {
+        max_execution_payment;
+    }
+    BuilderPreferencesRequest {
+        preferences;
+        auth;
+    }
+    BuilderEntry {
+        url as text;
+        auth;
+        builder_pubkeys;
+        max_execution_payment;
+        min_bid;
+        builder_boost_factor;
+    }
+    BuilderConfig {
+        min_bid;
+        builder_boost_factor;
+        builders;
+    }
+    BuilderPreferencesEntry {
+        proposer_pubkey;
+        url as text;
+        auth;
+        max_execution_payment;
     }
 }

@@ -1,11 +1,13 @@
 // The commands of `beacon`.
 
+use crate::archive::{EXPONENTS, Layers};
 use crate::connection::LONG_MS;
 use crate::execution::{Engine, Trouble, word};
 use crate::files::{self, read_block, read_state};
 use crate::follow::follow;
 use crate::join::{Place, Shows, join};
 use crate::node::Settings;
+use crate::slashing;
 use crate::threads::both;
 use crate::trusted::read_checkpoint;
 use engine::Status;
@@ -14,7 +16,7 @@ use json::{Json, to_hex};
 use payload_hash::block_hash;
 use std::env;
 use std::io::{Write, stderr, stdout};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::process::ExitCode;
 use std::thread::available_parallelism;
 use transition::{KeyBatch, Shared, Step};
@@ -39,13 +41,20 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                    [--start finalized|genesis]
                    [--wss-checkpoint ROOT:EPOCH] [--ignore-ws-check]
                    [--bootnodes ENR,...] [--node-key FILE] [--gossipsub-port PORT]
-                   [--discovery.port PORT] [--discovery.advertise-ip IP]
+                   [--discovery.port PORT] [--listen-address IP]
+                   [--discovery.advertise-ip IP[,IP]] [--disable-upnp]
                    [--discovery.target-peers N] [--custody-group-count N]
                    [--threads N] [--light-client-server true|false]
                    [--http-address IP] [--api-port PORT] [--metrics-port PORT]
                    [--http-tls-cert FILE --http-tls-key FILE]
                    [--execution-endpoint URL --execution-jwt-secret FILE]
                    [--builder URL [--builder-tls-certs FILE]]
+                   [--allow-private-builder-urls]
+                   [--archive [--hierarchy-exponents A,B]]
+                   [--slasher [--slasher-dir FOLDER] [--slasher-broadcast [true|false]]
+                    [--slasher-history-length EPOCHS] [--slasher-chunk-size EPOCHS]
+                    [--slasher-validator-chunk-size N] [--slasher-update-period SECONDS]
+                    [--slasher-slot-offset SECONDS]]
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
 before them, and checks each one, but not what its transactions do unless
@@ -63,7 +72,9 @@ A payload that the next block skips needs no file. The last block needs one.
 `follow` follows the chain of another node through its Beacon API. It
 starts from that node's last final state, or from the genesis, applies each block
 and checks it, hands the payloads to the execution client, and says which block is
-the head and what is final. All that it needs to go on after a restart is in
+the head and what is final. Once it has the head, it also fetches the blocks and
+payloads from before its first state, as far back as the specs want them kept,
+and checks their signatures. All that it needs to go on after a restart is in
 FOLDER. It has to trust the node for the first state, and for whether the blobs of
 a block can be had.
 `node` does the same without that trust: it joins the network, and gets the blocks,
@@ -72,12 +83,18 @@ a node with a Beacon API, or the state of the genesis: --network names a folder 
 the network's config.yaml and genesis.ssz. --trusted-setup names the file trusted_setup_4096.json of
 the consensus specs. It listens on TCP port 9001 and UDP port 9000, unless other
 ports are given, and for QUIC on UDP port 9001, or --quic-port, unless
---disable-quic. It wants to be connected with 64 nodes. It keeps the columns of 8
-custody groups, or of up to 128 with --custody-group-count, and more if its
-validators have more than 256 ETH: one for each 32 ETH. Its key is in FOLDER,
-unless --node-key names another file. With --api-port it serves a part of the Beacon
-API, and with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless
---http-address says otherwise. Whoever can reach the API can ask for whole states.
+--disable-quic. It listens on these ports over IPv4 and IPv6, or on the address
+of --listen-address, and 0.0.0.0 there is IPv4 alone. Others reach it at the
+addresses of --discovery.advertise-ip, one of each family, or at what they see and
+at this machine's public IPv6 address. Behind a home router, it asks the router to
+pass the ports of IPv4 on, with UPnP or NAT-PMP, unless --disable-upnp. It wants to
+be connected with 64 nodes, and says goodbye to more, but keeps the last ones of
+each subnet that it needs. It keeps the columns of 8 custody groups, or of up to 128
+with --custody-group-count, and more if its validators have more than 256 ETH: one
+for each 32 ETH. Its key is in FOLDER, unless --node-key names another file. With
+--api-port it serves a part of the Beacon API, and with --metrics-port numbers for
+Prometheus, both on 127.0.0.1 unless --http-address says otherwise. Whoever can
+reach the API can ask for whole states.
 With --http-tls-cert and --http-tls-key, PEM files of a certificate and its key (P-256
 or Ed25519, where P-256 works with more clients), the API has TLS 1.3, and the metrics
 don't.
@@ -85,6 +102,25 @@ It serves light clients too, on the network and on the API, unless
 --light-client-server is false.
 With --builder, up to Fulu, it asks a relay or MEV-Boost at URL for payloads, as
 http://HOST:PORT or http://0xKEY@HOST:PORT with the key that signs the bids.
+From Gloas on, it asks the builders that its validator clients name for bids, and
+hands them their preferences and signed blocks. It only connects to their addresses on
+the internet, unless --allow-private-builder-urls also lets it reach this machine and
+private networks.
+With --archive, its API also answers with each state since its first one, once it is
+final: the node then keeps all blocks, a whole state for each 2^B slots and how the
+state differs from that one every 2^A slots, with 8 and 15 unless
+--hierarchy-exponents gives others. On mainnet, that is every 8 epochs and every 1,024.
+An old state is made from these and the blocks after them, which can take some seconds
+or more; the answer waits for it.
+With --slasher, it looks for validators that signed two blocks for one slot, two
+votes for one target, or a vote that surrounds another, in the blocks and messages
+that it checked. It compares votes of the last 4096 epochs, or of
+--slasher-history-length, and keeps them in FOLDER/slasher, or in --slasher-dir. Its
+proposers put the slashings into blocks, and unless --slasher-broadcast is false it
+sends them to other nodes. Every 12 seconds, or --slasher-update-period, 10.5 seconds
+into a slot, or --slasher-slot-offset, it compares what came. A folder is read only
+with the --slasher-chunk-size and --slasher-validator-chunk-size that made it: 16
+epochs and 256 validators to a file, unless others are given.
 
 Both refuse to go on from a state that is so old that another chain could have been made
 up since then, unless --ignore-ws-check is given. With --wss-checkpoint, they stop if
@@ -104,7 +140,7 @@ States and blocks are SSZ files, as the Beacon API gives them. Files that end in
 /// How many slots in a row can be without a block: about two weeks on mainnet.
 const MOST_SLOTS: u64 = 100_000;
 
-struct Options {
+pub(crate) struct Options {
     command: String,
     spec: Spec,
     out: Option<String>,
@@ -123,7 +159,15 @@ struct Options {
     /// is off.
     quic: Option<u16>,
     no_quic: bool,
-    ip: Option<IpAddr>,
+    archive: bool,
+    /// The exponents of the archive's layers, if --hierarchy-exponents gives them.
+    exponents: Option<(u32, u32)>,
+    /// Where to listen, and where others reach this node, if the user knows.
+    listen: IpAddr,
+    ip: Option<Ipv4Addr>,
+    ip6: Option<Ipv6Addr>,
+    /// Whether to ask the router to map the ports.
+    maps_ports: bool,
     bootnodes: Vec<Record>,
     target: usize,
     groups: u64,
@@ -142,6 +186,18 @@ struct Options {
     light: bool,
     ignores_age: bool,
     trusted: Option<Checkpoint>,
+    slasher: bool,
+    slasher_dir: Option<String>,
+    /// The slasher's history, the epochs and the validators of a file, and when it
+    /// compares, in milliseconds.
+    slasher_history: u64,
+    slasher_epochs: u64,
+    slasher_validators: u64,
+    slasher_update_ms: u64,
+    slasher_offset_ms: u64,
+    slasher_broadcast: bool,
+    /// Whether builders that validator clients name may be in private networks.
+    private_builders: bool,
 }
 
 /// Prints a text. Unlike `println!`, this doesn't panic if nobody reads it.
@@ -174,14 +230,69 @@ fn number<T: std::str::FromStr + PartialOrd + From<u8>>(
     }
 }
 
+/// Seconds, with up to three decimals, in milliseconds.
+pub fn seconds_in_ms(name: &str, value: &str) -> Result<u64, String> {
+    let wrong = || format!("--{name} needs a number of seconds");
+    let (whole, part) = value.split_once('.').unwrap_or((value, ""));
+    if whole.is_empty() || part.len() > 3 {
+        return Err(wrong());
+    }
+    let whole: u64 = whole.parse().map_err(|_| wrong())?;
+    let mut thousandths = 0u64;
+    let mut scale = 100u64;
+    for digit in part.bytes() {
+        if !digit.is_ascii_digit() {
+            return Err(wrong());
+        }
+        thousandths =
+            thousandths.saturating_add(u64::from(digit.saturating_sub(b'0')).saturating_mul(scale));
+        scale /= 10;
+    }
+    Ok(whole.saturating_mul(1000).saturating_add(thousandths))
+}
+
+fn slasher_options(options: &Options, folder: &str) -> Option<slashing::Options> {
+    if !options.slasher {
+        return None;
+    }
+    let mut config = slasher::Config::new(options.spec.slots_per_epoch);
+    config.history = options.slasher_history;
+    config.epochs = options.slasher_epochs;
+    config.validators = options.slasher_validators;
+    Some(slashing::Options {
+        folder: match &options.slasher_dir {
+            Some(dir) => dir.clone(),
+            None => format!("{folder}/slasher"),
+        },
+        config,
+        update_ms: options.slasher_update_ms,
+        offset_ms: options.slasher_offset_ms,
+        broadcast: options.slasher_broadcast,
+    })
+}
+
+/// The options that are true or false, and true without a value, as in Lighthouse.
+const BOOLEANS: [&str; 1] = ["slasher-broadcast"];
+
 /// The options that take no value.
-const FLAGS: [&str; 2] = ["disable-quic", "ignore-ws-check"];
+const FLAGS: [&str; 6] = [
+    "allow-private-builder-urls",
+    "archive",
+    "disable-quic",
+    "disable-upnp",
+    "ignore-ws-check",
+    "slasher",
+];
 
 impl Options {
     fn set_flag(&mut self, name: &str) {
         match name {
             "disable-quic" => self.no_quic = true,
+            "disable-upnp" => self.maps_ports = false,
             "ignore-ws-check" => self.ignores_age = true,
+            "archive" => self.archive = true,
+            "slasher" => self.slasher = true,
+            "allow-private-builder-urls" => self.private_builders = true,
             _ => {}
         }
     }
@@ -236,6 +347,19 @@ impl Options {
             "node-key" => self.key = Some(value),
             "trusted-setup" => self.setup = Some(value),
             "threads" => self.threads = number(name, &value)?,
+            "slasher-dir" => self.slasher_dir = Some(value),
+            "slasher-history-length" => self.slasher_history = number(name, &value)?,
+            "slasher-chunk-size" => self.slasher_epochs = number(name, &value)?,
+            "slasher-validator-chunk-size" => self.slasher_validators = number(name, &value)?,
+            "slasher-update-period" => {
+                self.slasher_update_ms = seconds_in_ms(name, &value)?.max(1);
+            }
+            "slasher-slot-offset" => self.slasher_offset_ms = seconds_in_ms(name, &value)?,
+            "slasher-broadcast" => match value.as_str() {
+                "true" => self.slasher_broadcast = true,
+                "false" => self.slasher_broadcast = false,
+                _ => return Err("--slasher-broadcast is true or false".to_string()),
+            },
             "light-client-server" => match value.as_str() {
                 "true" => self.light = true,
                 "false" => self.light = false,
@@ -246,9 +370,30 @@ impl Options {
             "quic-port" => self.quic = Some(number(name, &value)?),
             "discovery.target-peers" => self.target = number(name, &value)?,
             "custody-group-count" => self.groups = number(name, &value)?,
-            "discovery.advertise-ip" => match value.parse::<Ipv4Addr>() {
-                Ok(ip) => self.ip = Some(IpAddr::V4(ip)),
-                Err(_) => return Err(format!("{value} isn't an IPv4 address")),
+            "hierarchy-exponents" => {
+                let wrong = || format!("--{name} needs two numbers, such as 8,15");
+                let (first, second) = value.split_once(',').ok_or_else(wrong)?;
+                let first = first.parse().map_err(|_| wrong())?;
+                let second = second.parse().map_err(|_| wrong())?;
+                if Layers::of(first, second).is_none() {
+                    return Err(format!(
+                        "--{name} needs a lower number before a higher one, from 5 to 32"
+                    ));
+                }
+                self.exponents = Some((first, second));
+            }
+            "discovery.advertise-ip" => {
+                for text in value.split(',') {
+                    match text.trim().parse::<IpAddr>() {
+                        Ok(IpAddr::V4(ip)) => self.ip = Some(ip),
+                        Ok(IpAddr::V6(ip)) => self.ip6 = Some(ip),
+                        Err(_) => return Err(format!("{text} isn't an IP address")),
+                    }
+                }
+            }
+            "listen-address" => match value.parse::<IpAddr>() {
+                Ok(ip) => self.listen = ip,
+                Err(_) => return Err(format!("{value} isn't an IP address")),
             },
             "bootnodes" => {
                 for text in value.split(',') {
@@ -264,7 +409,7 @@ impl Options {
     }
 }
 
-fn options(arguments: Vec<String>) -> Result<Options, String> {
+pub(crate) fn options(arguments: Vec<String>) -> Result<Options, String> {
     let mut options = Options {
         command: String::new(),
         spec: Spec::mainnet(Fork::Phase0),
@@ -282,7 +427,12 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         udp: 9000,
         quic: None,
         no_quic: false,
+        archive: false,
+        exponents: None,
+        listen: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
         ip: None,
+        ip6: None,
+        maps_ports: true,
         bootnodes: Vec::new(),
         target: 64,
         groups: 0,
@@ -300,16 +450,30 @@ fn options(arguments: Vec<String>) -> Result<Options, String> {
         light: true,
         ignores_age: false,
         trusted: None,
+        slasher: false,
+        slasher_dir: None,
+        slasher_history: 4096,
+        slasher_epochs: 16,
+        slasher_validators: 256,
+        slasher_update_ms: 12_000,
+        slasher_offset_ms: 10_500,
+        slasher_broadcast: true,
+        private_builders: false,
     };
-    let mut arguments = arguments.into_iter();
+    let mut arguments = arguments.into_iter().peekable();
     while let Some(argument) = arguments.next() {
         if let Some(name) = argument.strip_prefix("--") {
             if FLAGS.contains(&name) {
                 options.set_flag(name);
                 continue;
             }
+            let is_bare = |next: Option<&String>| {
+                BOOLEANS.contains(&name)
+                    && !matches!(next.map(String::as_str), Some("true" | "false"))
+            };
             let (name, value) = match name.split_once('=') {
                 Some((name, value)) => (name, Some(value.to_string())),
+                None if is_bare(arguments.peek()) => (name, Some("true".to_string())),
                 None => (name, arguments.next()),
             };
             let Some(value) = value else {
@@ -344,7 +508,7 @@ const FEWEST_KEYS: usize = 1024;
 const FEWEST_BLOCKS: usize = 4;
 
 /// Decompresses public keys on up to `threads` threads.
-fn decompress(pubkeys: &[Pubkey], threads: usize) -> Vec<KeyBatch> {
+pub(crate) fn decompress(pubkeys: &[Pubkey], threads: usize) -> Vec<KeyBatch> {
     let half = pubkeys.len() / 2;
     let (Some(left), Some(right)) = (pubkeys.get(..half), pubkeys.get(half..)) else {
         return vec![KeyBatch::of(pubkeys)];
@@ -546,7 +710,10 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         tcp: options.tcp,
         udp: options.udp,
         quic: options.quic_port(),
+        listen: options.listen,
         ip: options.ip,
+        ip6: options.ip6,
+        maps_ports: options.maps_ports,
         bootnodes,
         target: options.target,
         groups: options.groups,
@@ -554,9 +721,24 @@ fn join_network(mut options: Options) -> Result<bool, String> {
         shows,
         builder: options.builder.clone(),
         builder_roots: options.builder_roots.clone(),
+        private_builders: options.private_builders,
         source_roots: options.source_roots.clone(),
+        archive: archive_layers(&options)?,
+        slasher: slasher_options(&options, folder),
     };
     join(&settings, options.source.as_deref(), place)
+}
+
+/// The layers of the archive, with --archive.
+pub(crate) fn archive_layers(options: &Options) -> Result<Option<Layers>, String> {
+    if !options.archive {
+        return match options.exponents {
+            Some(_) => Err("--hierarchy-exponents needs --archive".to_string()),
+            None => Ok(None),
+        };
+    }
+    let (first, second) = options.exponents.unwrap_or(EXPONENTS);
+    Ok(Layers::of(first, second))
 }
 
 fn blocks(options: &Options) -> Result<bool, String> {

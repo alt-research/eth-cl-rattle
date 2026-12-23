@@ -129,6 +129,11 @@ impl Record {
         Record::plain(Name::numbered(Kind::Period, period), content)
     }
 
+    /// How the state after a block differs from an older one, with the block's slot and root.
+    pub fn diff(slot: u64, block: Root, content: Vec<u8>) -> Record {
+        Record::plain(Name::of_block(Kind::Diff, slot, block), content)
+    }
+
     /// Public keys that were decompressed.
     pub fn keys(number: u64, pairs: &[KeyPair]) -> Record {
         let mut content = Vec::with_capacity(pairs.len().saturating_mul(PAIR));
@@ -137,6 +142,11 @@ impl Record {
             content.extend_from_slice(point);
         }
         Record::plain(Name::numbered(Kind::Keys, number), content)
+    }
+
+    /// One of the slasher's files, which says itself what is in it.
+    pub fn slasher(name: Name, content: Vec<u8>) -> Record {
+        Record::plain(name, content)
     }
 
     pub(crate) fn plain(name: Name, content: Vec<u8>) -> Record {

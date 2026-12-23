@@ -1,9 +1,11 @@
 // What the Beacon API and the metrics get to know from the chain.
 
+use crate::archive::Archive;
 use crate::desk::Desk;
 use crate::network::Order;
 use crate::node::{NO_ROOT, Node};
 use crate::queue::Queue;
+use crate::slashing::Report;
 use beacon_api::{
     BlockPlace, ClientVersion, Event, Genesis, HeadChange, Id, Identity, Peer, Reorg, StatePlace,
     Stored, Syncing,
@@ -42,7 +44,11 @@ pub struct Api<'n, 'a> {
     pub subnet_peers: &'n [(Topic, usize)],
     /// How often the execution client was asked for blobs, and how often it had them.
     pub blobs: Option<(u64, u64)>,
+    /// What the slasher has done, if it runs.
+    pub slasher: Option<Report>,
     pub is_syncing: bool,
+    /// Makes old states, with --archive.
+    pub archive: Option<&'n Archive>,
 }
 
 impl Api<'_, '_> {
@@ -244,6 +250,9 @@ impl Api<'_, '_> {
                 text += &format!("# TYPE {name} counter\n{name} {count}\n");
             }
         }
+        if let Some(report) = &self.slasher {
+            text += &report.metrics();
+        }
         text
     }
 }
@@ -363,8 +372,8 @@ impl beacon_api::Node for Api<'_, '_> {
         Some((Stored::Encoded(ssz), is_optimistic))
     }
 
-    /// Only states that aren't final. That of an empty slot is found by its slot, not by its
-    /// root.
+    /// Only states that aren't final, and those that the archive made. That of an empty slot
+    /// is found by its slot, not by its root.
     fn find_state(&self, id: &Id) -> Option<StatePlace> {
         match id {
             Id::Head => self.state_of(&self.node.head),
@@ -379,16 +388,48 @@ impl beacon_api::Node for Api<'_, '_> {
                             return Some(place);
                         }
                     }
-                    None
+                    let built = self.archive?.built_with(root)?;
+                    self.archive?.place(built.slot)
                 }
             },
-            Id::Genesis => self.state_of(&self.find_block(id)?.root),
+            Id::Genesis => {
+                let block = self.find_block(id);
+                match block.and_then(|block| self.state_of(&block.root)) {
+                    Some(place) => Some(place),
+                    None => self.archive?.place(0),
+                }
+            }
             Id::Slot(slot) if *slot > self.node.store.current_slot() => None,
-            Id::Slot(slot) => self.state_at(&self.last_until(*slot)?, *slot),
+            Id::Slot(slot) => match self.last_until(*slot) {
+                Some(block) => self.state_at(&block, *slot),
+                None => self.archive?.place(*slot),
+            },
         }
     }
 
+    /// An old state that the archive makes. Its answer waits.
+    fn is_coming(&self, id: &Id) -> bool {
+        let Some(archive) = self.archive else {
+            return false;
+        };
+        let slot = match id {
+            Id::Slot(slot) => *slot,
+            Id::Genesis => 0,
+            _ => return false,
+        };
+        if slot > self.final_slot() || self.last_until(slot).is_some() {
+            return false;
+        }
+        archive.is_making(self.node.database.index(), slot)
+    }
+
     fn state(&self, place: &StatePlace) -> Option<Stored<'_, BeaconState>> {
+        if let Some(built) = self
+            .archive
+            .and_then(|archive| archive.built_with(&place.root))
+        {
+            return Some(Stored::Value(&built.state));
+        }
         let store = &self.node.store;
         if let Some(block) = self.node.block_of_state(&place.root) {
             let entry = store.entries.get(store.find(&block)?)?;
@@ -435,6 +476,17 @@ impl Api<'_, '_> {
             let store = &mut self.node.store;
             let place = store.find(&block)?;
             return store.at_block(place, look).ok();
+        }
+        if let Some(built) = self
+            .archive
+            .and_then(|archive| archive.built_with(&place.root))
+        {
+            let mut state = built.state.clone();
+            return Some(look(&mut Step::new(
+                &built.s,
+                &mut state,
+                &mut self.node.store.shared,
+            )));
         }
         let (s, mut state) = self.state_of_empty_slot(place)?;
         Some(look(&mut Step::new(

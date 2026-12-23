@@ -82,10 +82,12 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/node-forks.yaml`](../devnet/node-forks.yaml) | Three clients with the minimal preset that go from Electra to Fulu, and then allow more blobs twice, for the same |
 | [`devnet/electra.yaml`](../devnet/electra.yaml) | Three clients that stay at Electra, with nine blobs in most blocks, for [older blocks](#older-blocks) and their blobs |
 | [`devnet/backfill.yaml`](../devnet/backfill.yaml) | Three clients that go from Electra to Fulu at epoch 6 and to Gloas at epoch 10, for the same with columns and payloads |
+| [`devnet/archive.yaml`](../devnet/archive.yaml) | Lighthouse, Teku and Prysm with the mainnet preset and slots of 6 seconds, from Electra to Gloas at epoch 1, for [old states under load](TESTS.md#under-load) |
 | [`devnet/builders.yaml`](../devnet/builders.yaml) | Two of this node beside Lighthouse and Teku, from Electra to Fulu, with a builder and a relay, for [builders](#with-a-builder) |
 | [`devnet/hegota.yaml`](../devnet/hegota.yaml) | Four pairs of this node and eth-rattle alone, from Gloas to Heze at epoch 4, for [Hegota](#hegota) |
 | [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml) | Six other consensus clients and four of this node, with five execution clients, for the same |
 | [`devnet/hegota-times.yaml`](../devnet/hegota-times.yaml) | Five nodes of four other consensus clients and four of this one, with the mainnet preset, for how soon each has a payload |
+| [`devnet/hegota-extras.yaml`](../devnet/hegota-extras.yaml) | Two of this node beside Lighthouse and Teku, one with builders that it asks itself, a slasher and an archive, for [all of these in Gloas and Heze](#hegota) |
 | [`devnet/requests.yaml`](../devnet/requests.yaml) | A playbook of our own: withdrawals, exits and consolidations that the execution layer asks for, with some that have to be ignored |
 
 ```sh
@@ -189,7 +191,10 @@ $B follow --config gen/config.yaml --start genesis --data-dir data \
 
 `--start genesis` hands every payload to the execution client, which then needs no peers.
 Without it, `follow` starts from the last final state, and the execution client has to get
-the blocks before that from its own peers. This compares the heads and what is final with
+the blocks before that from its own peers. Once it has the head, `follow` fetches the blocks
+and payloads from before that state too, walking back by the parents that blocks name, and
+checks the proposers' signatures. `tools/check_backfill.py data URL --blocks-only` compares
+them with another client's. This compares the heads and what is final with
 what other clients say:
 
 ```sh
@@ -233,6 +238,65 @@ $B node --config gen/config.yaml --start genesis --data-dir data \
 With another address it still works, but nodes that it hasn't called don't find it.
 `tools/check_follow.py` compares its heads as well. [TESTS.md](TESTS.md#as-a-node-of-a-network)
 has the results.
+
+### Addresses and peers
+
+**IPv4 and IPv6.** The node listens on one socket each for discovery, TCP and QUIC, bound to
+`::`, which takes both families, as Nimbus does by default and Teku does with `::`. Where that
+fails, or the system makes such sockets take IPv6 alone (`net.ipv6.bindv6only`), it listens over
+IPv4. `--listen-address` names one address instead: `0.0.0.0` is IPv4 alone, and an address of
+IPv6 is IPv6 alone. The record has `ip`, `tcp`, `udp` and `quic` for IPv4 and `ip6`, `tcp6`, `udp6`
+and `quic6` for IPv6, with the same ports. `--discovery.advertise-ip` takes one address of each
+family, as in `IP4,IP6`, also on a private network. Without one of IPv6, the node takes this
+machine's own public address of IPv6, if it has a route to the internet over IPv6, and looks for
+it again every ten minutes. A node whose record has both families is dialed over IPv4, and over
+IPv6 if that fails; a node that reaches nobody over IPv4 tries IPv6 first. Addresses of IPv4 in
+IPv6 (`::ffff:a.b.c.d`) count as IPv4, and are never put into a record or sent to, since they
+could pass the checks for private addresses.
+
+discv5 learns the node's address from what others see. discv5-rattle counts the votes of both
+families together, as nim-eth does, where sigp's and ChainSafe's discv5 count them apart. So with
+few voters of one family, the node may not learn its address of that family. With
+`--discovery.advertise-ip` it doesn't need to.
+
+**Behind a home router.** At the start, unless `--disable-upnp`, the node asks its router to pass
+three ports on to it over IPv4: the TCP port, the UDP port of discovery and that of QUIC. It asks
+over UPnP first, as Lighthouse does, and then over NAT-PMP (RFC 6886), as Nimbus and Prysm do. The
+router is the default gateway in `/proc/net/route`. The UPnP services are WANIPConnection 2 and 1
+and WANPPPConnection 1 of an InternetGatewayDevice. Leases last an hour and are renewed at half
+their time. A router that takes only leases for good (error 725) gets one, which is renewed every
+half hour. The mappings are taken away when the node stops on SIGINT or SIGTERM. The router's
+address outside and its ports go into the record, unless `--discovery.advertise-ip` gives an
+address of IPv4. A node whose own address is public doesn't ask.
+
+The router isn't trusted. Only the gateway's answers count, its description has to be at the
+address that answered, and the control URL there too. Answers are limited in size, 2 KiB for a
+search, 64 KiB for the description and 16 KiB for an action, and in time: three seconds for each,
+however slowly the bytes come. No other consensus client speaks PCP (RFC 6887), and neither does
+this one. Many routers speak only UPnP, and others NAT-PMP as well. Never let a test search on a
+real network: [`tools/fake_router.py`](../tools/fake_router.py) is a router for a
+network of containers without a way out, and [TESTS.md](TESTS.md#behind-a-home-router) says how it
+was used.
+
+**The receive buffer.** QUIC's UDP socket asks Linux to keep 7 MiB of datagrams that wait to be
+read, as quic-go does, where the default of 208 KiB holds about 90 datagrams. Linux gives at most
+twice `net.core.rmem_max`, and the node says so at the start if that is less than 7 MiB:
+
+```sh
+sudo sysctl -w net.core.rmem_max=7340032
+```
+
+Builds of Cargo don't ask, since Rust's library has no way to. Discovery's socket keeps the default.
+
+**Too many peers.** The node wants 64 peers, or `--discovery.target-peers`, and dials more while a
+subnet that it needs has fewer than three. Every 30 seconds, once it follows the chain, it says
+goodbye to those beyond the target, with the reason "too many peers", and doesn't dial them for
+five minutes. It keeps at least three peers in each subnet that it needs: those of the columns
+that it keeps, of its validators' duties, its two long-lived subnets of votes, and the sync
+committee's. First go those with a bad score, then those in none of these subnets, and then those
+whose subnets have the most others, the newest first, as in Lighthouse and Lodestar. A fifth of
+the target stay of those that it dialed itself, and a peer stays for its first minute, until its
+subnets are known.
 
 ### Older blocks
 
@@ -543,6 +607,24 @@ few epochs after a fork, Lighthouse forgets the new ones too, until the peer con
 `peers` is only to be trusted for a connection made after the fork. `columns` says whether
 the node has exactly the columns of its record, for each slot.
 
+After a higher count, the older blocks lack the columns of the new groups. Once the block from
+which the node has them all is final, and the blocks before its first state are all here, it
+fetches those columns from other nodes by range, the newest first, back to where the specs want
+columns kept. Each block gets a second file with them. The earliest slot of its status goes
+back only as they are saved, and `beginning.txt` in its folder notes it, so that a restart goes
+on from there. In [`devnet/backfill.yaml`](../devnet/backfill.yaml), with the node outside
+Kurtosis [as above](#as-a-node):
+
+```sh
+$B node ... --start genesis                      # 8 groups, until a slot after Fulu
+$B node ... --start genesis --custody-group-count 128
+# once its log says "The new columns of older blocks are here":
+tools/check_backfill.py data $(kurtosis port print backfill cl-1-lighthouse-geth http) 48 90 --columns 128
+```
+
+`--columns 128` wants that many in each block with blobs, byte for byte the same as the other
+client's. [TESTS.md](TESTS.md#columns-of-new-custody-groups) has the results.
+
 When a subnet that it needs has fewer than 3 nodes, the node looks for nodes of that subnet.
 It does up to 4 lookups at once, and if there are still too few, waits 30 seconds, then twice
 as long each time, up to 8 minutes. Its metrics have `network_subnet_peer_count`, with the
@@ -592,6 +674,81 @@ without a payload, and the circuit breaker counts that slot as missed. The valid
 the nodes what its validators want of the bids for their next blocks, from the epoch before
 Gloas on.
 
+#### Builders that the validators name
+
+From Gloas on, a validator client can also name builders that its proposers ask themselves,
+through the node, as the builder API of Gloas has it. `validator run --builder-proposals` reads
+them from `builder_definitions.yml` in `--data-dir`, as Lighthouse has it: for each builder its
+`url` and `max_execution_payment`, and maybe its own `min_bid`, `builder_boost_factor`,
+`builder_pubkeys` and `auth_data`, and the same for single keys under `validator_configs`.
+`--builder-min-bid` and `--builder-boost-factor` count where the file says nothing. For each
+block of its validators in this epoch and the next, the validator client signs a request for
+each builder, and hands the node the builder's preferences through
+`POST /eth/v1/validator/builder_preferences`. The node checks that each is for a slot to come
+and signed for its proposer, and passes it on to the builder.
+
+When the validator client asks for a block, it names the same builders in the body, each with
+the request that the proposer signed for the slot. The node asks them all for bids at once,
+while its execution client finishes its own payload, and checks each bid as gossip checks bids:
+the builder's signature, the slot, the parent block and payload, the randomness, the fee
+recipient and gas limit that the validator wants, a builder that is known, active, not about to
+leave and able to pay, and one of the `builder_pubkeys` if the entry names any. A bid counts with
+its `execution_payment` up to the entry's `max_execution_payment`, has to reach the entry's
+`min_bid`, and is weighed by the entry's `builder_boost_factor`. The bid that weighs most, of
+these and of gossip's, goes into the block if it is worth more than the node's own payload,
+weighed as 100, and the circuit breaker lets builders in. Otherwise, or if the block can't take
+it, the node's own payload does. The answer to the validator client names the builder in
+`Eth-Builder-Url`. The validator client names it again when it publishes the signed block, and
+the node then hands the block to that builder too, in SSZ, so that it publishes its payload at
+once, as Lighthouse does. A node that wasn't told the builder hands the block to the one whose bid
+it put in. Nothing waits for that, and a builder that doesn't take it is only logged.
+
+**The node connects to each `url` that a validator client names.** Whoever can reach the Beacon
+API can name one. So the node connects only to addresses of the internet: never to this machine,
+to private or shared networks, to links, or to the addresses for documents and tests, such as
+127.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, ::1,
+fc00::/7 and fe80::/10, and also not through an address of IPv6 that holds one of those.
+`beacon node --allow-private-builder-urls` allows them, as a private network needs. The node
+looks up a name once for each connection and checks each address that it gets, follows no
+redirect, and sends a builder only the requests of the builder API, with what the validator
+signed. A `url` has no user, query or fragment. https:// is checked as for `--builder`, with
+`--builder-tls-certs` if given.
+
+Couriers on threads of their own talk to the builders, so the chain never waits for one. Each
+builder has two seconds to take preferences, and the validator client gets its answer once all
+have answered or failed, within about twelve seconds. At most four such requests are under way
+at once. An answer is read up to 64 KiB, and one that doesn't come in time, can't be read or is
+longer counts as a refusal. For a block, each builder has 500 ms, as `X-Timeout-Ms` tells it, and
+a bid is read up to 1 MiB. Builders aren't asked any more once a sixth of the slot is over. The
+request for the block waits for them, but the chain goes on meanwhile, and the bids of a head that
+has moved on don't count.
+
+[`devnet/bids.yaml`](../devnet/bids.yaml) has a network that goes into Gloas at epoch 1 and Heze
+at 10, with eth-rattle under our node and validator client, beside Lighthouse, Teku and Lodestar,
+and buildoor as the builder that the validators name. buildoor follows Lighthouse, joins as a
+builder by a deposit once Gloas is there, and bids only when it is asked, not on gossip. It adds
+0.1 ether to what its payloads are worth, so that its bids beat the node's own. The image's
+`start.sh` copies `builder_definitions.yml` from where the package mounts it into the validator
+client's folder, and the node is started with `--allow-private-builder-urls`.
+[`devnet/hostile_builder.sh`](../devnet/hostile_builder.sh) adds three made-up builders in a
+container of their own: one bids a lot with a wrong signature and made-up fields, one answers too
+late, and one never answers. A fourth address names no machine. The container has to be in the
+enclave's network before Gloas, so the enclave is made first. Its address is fixed and high in
+the enclave's network, since Kurtosis gives the low ones to its services. The package is a copy
+with eth-rattle, as for [Hegota](#hegota):
+
+```sh
+kurtosis enclave add --name bids
+docker network inspect kt-bids --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'  # 172.16.4.0/22
+docker run -d --name bids-hostile --network kt-bids --ip 172.16.7.250 \
+    -v "$PWD/devnet/hostile_builder.sh:/hostile_builder.sh:ro" alpine:3.24 sh /hostile_builder.sh
+kurtosis run --enclave bids --args-file devnet/bids.yaml PACKAGE
+```
+
+`PACKAGE` is the copy of ethereum-package at 676b35b that eth-rattle's `tools/devnet/package.py`
+made, and the image is `eth-cl-rattle:bids`, made as
+[above](#as-a-participant-of-ethereum-package). [TESTS.md](TESTS.md#builders) has the results.
+
 [`devnet/builders.yaml`](../devnet/builders.yaml) has ethereum-package's builder (rbuilder), its
 relay and an MEV-Boost for each node, as in ethereum-package's own test of Fulu with builders. Its
 made-up builder can't read the configuration of today's clients. ethereum-package gives each
@@ -628,6 +785,12 @@ tools/check_validators.py rates $(kurtosis port print hegota cl-03-teku-besu htt
 its slot each node had the blocks and their payloads. In the first epoch, Teku can [say goodbye to its
 peers](TESTS.md#how-soon-a-payload-is-there) for the genesis block, so look at its peers before.
 
+[`devnet/hegota-extras.yaml`](../devnet/hegota-extras.yaml) has a node with `--slasher`, `--archive`
+and builders to ask, in Gloas from epoch 1 and in Heze from epoch 10. It starts as
+[the network for builders](#builders-that-the-validators-name) does, with an enclave of its own and
+a container named `extras-hostile`, and the validator client of its fifth node is stopped as for
+[slashings](#slashings).
+
 ### Voluntary exits
 
 [`devnet/exits.yaml`](../devnet/exits.yaml) has Lighthouse's and Teku's nodes and validator clients
@@ -662,6 +825,38 @@ docker run -d --network kt-exits -v $PWD/w3s:/w3s consensys/web3signer:26.9.0 --
 
 [TESTS.md](TESTS.md#voluntary-exits) has the results.
 
+### Slashings
+
+[`devnet/slasher.yaml`](../devnet/slasher.yaml) has Lighthouse's and Teku's nodes and two of ours,
+at Fulu with the minimal preset. They are alike but for `--slasher` on the third, so that the
+fourth shows what the slasher costs. Their image is the one above, named `eth-cl-rattle:slasher`,
+and the package is a copy with eth-rattle, as for Hegota. The validator client of the fifth node,
+Lighthouse's, is stopped as soon as the network runs, and
+[`tools/check_slasher.py`](../tools/check_slasher.py) signs with its keys what is slashable: two
+votes for one target, a vote that surrounds an older one, one that an older one surrounds, and two
+blocks for one slot. The second message of each pair goes only to the slasher's node. The
+signatures come from [`tests/conflicts`](../tests/conflicts), which has no slashing protection. It
+and the script refuse the genesis roots and chain ids of the public networks. Make these messages
+only in a private network like this one.
+
+```sh
+kurtosis run --enclave slasher --args-file devnet/slasher.yaml PACKAGE
+kurtosis service stop slasher vc-5-geth-lighthouse      # at once
+kurtosis files download slasher 5-lighthouse-geth-128-159 validators
+kurtosis files download slasher el_cl_genesis_data genesis
+cargo build --release -p conflicts
+S=$(kurtosis port print slasher cl-3-ethlambda-eth-rattle http)
+O=$(kurtosis port print slasher cl-4-ethlambda-eth-rattle http)
+tools/check_slasher.py make target/release/conflicts genesis/config.yaml validators "$S" "$O"
+tools/check_slasher.py slashed 128-130,158 URL...       # the Beacon APIs of all nodes
+tools/check_slasher.py blocks 30 URL
+```
+
+`make` waits until an epoch is justified, since one of its votes needs a source before the honest
+one, and takes about three epochs. The last two commands say which validators each node has
+slashed, and which blocks have the slashings. The slasher's node says what it found in its log and
+in its metrics, which start with `slasher_`. [TESTS.md](TESTS.md#slasher) has the results.
+
 ### Over QUIC
 
 `beacon node` speaks libp2p over QUIC as well as over TCP, with
@@ -683,14 +878,33 @@ kurtosis run --enclave quicnet --args-file ../eth-cl-rattle/devnet/quic.yaml PAC
 `PACKAGE` is the copy of the package that eth-rattle's `tools/devnet/package.py` made.
 [TESTS.md](TESTS.md#over-quic) has the results, also with TCP or QUIC blocked.
 
+### Over IPv6
+
+Kurtosis's networks have only IPv4. [`devnet/ipv6.yaml`](../devnet/ipv6.yaml) has Lighthouse,
+Lodestar and two of our nodes with eth-rattle, all of which listen over both families and put an
+address of IPv6 into their records. [`devnet/ipv6.sh`](../devnet/ipv6.sh) makes a network of IPv6
+alone, without a way out, and puts each of them on it as soon as the package makes it. Once the
+chain has started, it starts a third node of ours that is only on that network, so it has no IPv4
+at all, and it shows over which family each node has its peers:
+
+```sh
+devnet/ipv6.sh attach net6 &      # before the package starts the nodes
+kurtosis run --enclave net6 --args-file devnet/ipv6.yaml PACKAGE
+devnet/ipv6.sh alone net6 eth-cl-rattle:v6
+devnet/ipv6.sh peers net6
+```
+
+`PACKAGE` is the copy of the package with eth-rattle, as [over QUIC](#over-quic), and
+`eth-cl-rattle:v6` the image of this node as above. [TESTS.md](TESTS.md#over-ipv6) has the
+results.
+
 ### What the node can't do
 
 `--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`
 and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both listen on
 127.0.0.1, unless `--http-address` says otherwise, and have no password. What the API can't do:
 
-- From Gloas on, no bids that it asks builders for itself, only those that came by gossip. No
-  blocks with blobs from before Fulu, also from builders.
+- No blocks with blobs from before Fulu, also from builders.
 - Only states since the last final one are there, and those of empty slots only by their
   number.
 - While the execution client is away, the node answers and says so, but adds no blocks.

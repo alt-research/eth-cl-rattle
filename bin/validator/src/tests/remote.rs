@@ -264,7 +264,11 @@ fn remote_keys_that_are_good_slow_wrong_or_away() {
                 timeout_ms: TIMEOUT_MS,
             },
             manager: None,
-            builders: Some(crate::board::Builders { boost_factor: 100 }),
+            builders: Some(crate::board::Builders {
+                boost_factor: 100,
+                min_bid: 0,
+                definitions: Default::default(),
+            }),
             spec: None,
             looks_out: false,
             may_be_new: true,

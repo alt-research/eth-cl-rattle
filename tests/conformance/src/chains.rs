@@ -137,7 +137,7 @@ impl<'a> Chain<'a> {
             if outcome.is_ok() {
                 self.accepted.insert(root);
                 // A block also tells the store what is in it.
-                self.store.take_votes(&signed.message);
+                self.store.take_votes(&signed.message, false);
             }
             return Ok(outcome);
         }

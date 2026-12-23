@@ -6,32 +6,39 @@
 #![targets("x86_64-linux")]
 
 mod api;
+mod archive;
 mod backfill;
 mod builders;
 mod chain;
 mod commands;
 mod connection;
 mod desk;
+mod direct;
 mod execution;
 mod explorer;
 mod fetcher;
 mod files;
 mod follow;
 mod join;
+mod keys;
 mod light;
 mod network;
 mod news;
 mod node;
+mod older;
 mod proving;
 mod queue;
 mod rewards;
 mod secure;
 mod serve;
 mod server;
+mod slashing;
 mod source;
+mod state_diff;
 mod trusted;
 mod validating;
 mod votes;
+mod writer;
 
 /// The time. `main.rs` has a stand-in for Cargo's builds, whose library has
 /// neither `try_elapsed` nor `try_sleep`.
@@ -72,6 +79,90 @@ mod clock {
 /// has a stand-in for Cargo's builds.
 mod threads {
     pub use std::lang::rust::native::thread::join as both;
+}
+
+/// SIGINT and SIGTERM, which `beacon node` waits for while the router maps its ports, to
+/// take the mappings away before it ends. `main.rs` has a stand-in for Cargo's builds,
+/// whose library can't wait for signals.
+mod signals {
+    use std::signal::{Signal, Signals};
+
+    pub struct Watch(Signals);
+
+    /// From now on the signals wait to be read. This fails after a thread has started.
+    pub fn watch() -> Option<Watch> {
+        match Signals::new(&[Signal::Interrupt, Signal::Terminate]) {
+            Ok(signals) => Some(Watch(signals)),
+            Err(_) => None,
+        }
+    }
+
+    impl Watch {
+        /// Waits for a signal, and gives its name.
+        pub fn wait(&self) -> Option<&'static str> {
+            match self.0.wait() {
+                Ok(Signal::Interrupt) => Some("SIGINT"),
+                Ok(Signal::Terminate) => Some("SIGTERM"),
+                Ok(_) => Some("a signal"),
+                Err(_) => None,
+            }
+        }
+    }
+}
+
+/// Options of sockets that Rust's library can't read. `main.rs` has stand-ins for Cargo's
+/// builds.
+mod sockets {
+    use std::net::{TcpListener, UdpSocket};
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::linux;
+
+    /// IPPROTO_IPV6 and IPV6_V6ONLY, SOL_SOCKET and SO_RCVBUF.
+    const IPV6: u32 = 41;
+    const V6_ONLY: u32 = 26;
+    const SOCKET: u32 = 1;
+    const RECEIVE_BUFFER: u32 = 8;
+
+    /// Whether a socket of IPv6 takes nothing of IPv4, if Linux says.
+    #[unconfined]
+    fn is_v6_only(descriptor: u32) -> Option<bool> {
+        let mut value = [0; 128];
+        let mut length = [128, 0, 0, 0];
+        if linux::getsockopt_ipv6_v6only(descriptor, IPV6, V6_ONLY, &mut value, &mut length) < 0 {
+            return None;
+        }
+        let bytes = value.first_chunk::<4>()?;
+        Some(u32::from_le_bytes(*bytes) != 0)
+    }
+
+    #[unconfined]
+    pub fn udp_is_v6_only(socket: &UdpSocket) -> Option<bool> {
+        is_v6_only(socket.as_fd().as_raw_fd().cast_unsigned())
+    }
+
+    #[unconfined]
+    pub fn tcp_is_v6_only(listener: &TcpListener) -> Option<bool> {
+        is_v6_only(listener.as_fd().as_raw_fd().cast_unsigned())
+    }
+
+    /// Asks for a receive buffer of `bytes`, and gives the size that the socket has then,
+    /// if Linux says. Linux counts twice what is asked for, and gives at most twice
+    /// net.core.rmem_max.
+    #[unconfined]
+    pub fn enlarge(socket: &UdpSocket, bytes: u32) -> Option<u32> {
+        let descriptor = socket.as_fd().as_raw_fd().cast_unsigned();
+        let asked: &[u8] = &bytes.to_le_bytes();
+        let _ = linux::setsockopt_rcvbuf(descriptor, SOCKET, RECEIVE_BUFFER, Some(asked), 4);
+        let mut value = [0; 128];
+        let mut length = [128, 0, 0, 0];
+        if linux::getsockopt_rcvbuf(descriptor, SOCKET, RECEIVE_BUFFER, &mut value, &mut length)
+            < 0
+        {
+            return None;
+        }
+        let size = value.first_chunk::<4>()?;
+        Some(u32::from_le_bytes(*size))
+    }
 }
 
 /// The library's own lock, whose contract says that it never panics.

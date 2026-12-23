@@ -30,10 +30,15 @@ pub(crate) fn reason(refusal: Refusal) -> (u16, String) {
             503,
             "Beacon node is currently syncing and not serving request on that endpoint".to_string(),
         ),
+        // Only where the answer can't wait.
+        Refusal::Later(_) => (503, "the node is still at it".to_string()),
     }
 }
 
 pub(crate) fn refused(refusal: Refusal) -> Response {
+    if let Refusal::Later(ticket) = refusal {
+        return Response::later_with(ticket);
+    }
     let (status, reason) = reason(refusal);
     Response::error(status, &reason)
 }
@@ -383,7 +388,7 @@ fn ask_block<N: Validating>(
         Some(wishes) => wishes,
         None => Wishes {
             boost_factor: asked(target, "builder_boost_factor")?.unwrap_or(100),
-            min_bid: 0,
+            ..Wishes::none()
         },
     };
     node.new_block(slot, &randao, &graffiti, &wishes)
@@ -431,6 +436,7 @@ pub(crate) fn late_block<N: Validating>(
     let s = late_spec(s, slot)?;
     let new = ask_block(node, slot, target, Some(wishes))?;
     let digits = wei_digits(&new.payload_value);
+    let builder_url = new.builder_url.clone();
     // A builder's payload is the builder's to publish.
     let wants_payload = wants_payload && new.envelope.is_some();
     let mut data = Vec::new();
@@ -458,13 +464,29 @@ pub(crate) fn late_block<N: Validating>(
     Ok(Response {
         kind: Some(kind),
         version: Some(s.fork),
-        fields: vec![
-            ("Eth-Execution-Payload-Included", wants_payload.to_string()),
-            ("Eth-Execution-Payload-Value", digits),
-            ("Eth-Consensus-Block-Value", "0".to_string()),
-        ],
+        fields: late_fields(wants_payload, digits, builder_url),
         ..Response::json(body)
     })
+}
+
+/// The fields of the head of a block's answer, from Gloas on. A builder's address went through
+/// `BuilderUrl::parse`, so it has neither spaces nor line ends.
+fn late_fields(
+    wants_payload: bool,
+    digits: String,
+    builder_url: Option<String>,
+) -> Vec<(&'static str, String)> {
+    let mut fields = vec![
+        ("Eth-Execution-Payload-Included", wants_payload.to_string()),
+        ("Eth-Execution-Payload-Value", digits),
+        ("Eth-Consensus-Block-Value", "0".to_string()),
+    ];
+    if let Some(url) = builder_url
+        && url.bytes().all(|byte| (0x21..0x7f).contains(&byte))
+    {
+        fields.push(("Eth-Builder-Url", url));
+    }
+    fields
 }
 
 /// A block to sign, before Gloas. If a builder's payload is better, it is blinded: it has only

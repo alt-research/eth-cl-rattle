@@ -18,7 +18,9 @@ use transition::constants::{
     DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
 };
 use transition::signing::{domain, signing_root};
-use types::builder::{BlindedBeaconBlock, ValidatorRegistration};
+use types::builder::{
+    BlindedBeaconBlock, BuilderRequestAuth, DOMAIN_BUILDER_REQUEST_AUTH, ValidatorRegistration,
+};
 use types::network::{
     AggregateAndProof, ContributionAndProof, ProposerPreferences, SyncAggregatorSelectionData,
 };
@@ -78,6 +80,8 @@ pub enum Message {
     Registration(ValidatorRegistration),
     /// The same for one block, from Gloas on.
     Preferences(ProposerPreferences),
+    /// That a proposer asks a builder for its bid, or tells it what it wants.
+    RequestAuth(BuilderRequestAuth),
     /// A validator leaves for good, signed for a version that `exits::version` chose.
     Exit {
         exit: VoluntaryExit,
@@ -164,6 +168,7 @@ impl Chain {
             Message::Payload(envelope) => envelope.payload.slot_number,
             Message::PayloadVote(data) => data.slot,
             Message::Preferences(preferences) => preferences.proposal_slot,
+            Message::RequestAuth(auth) => auth.slot,
             Message::Exit { exit, .. } => return exit.epoch,
             // It is of no fork.
             Message::Registration(_) => return 0,
@@ -220,6 +225,17 @@ impl Chain {
         Harmless {
             signing_root: signing_root(&self.spec, registration, &domain),
             message: Message::Registration(*registration),
+        }
+    }
+
+    /// That a proposer asks a builder, from Gloas on. Like a registration, it is signed for
+    /// the network, but not for a fork.
+    pub fn request_auth(&self, auth: &BuilderRequestAuth) -> Harmless {
+        let version = self.spec.version_of(Fork::Phase0);
+        let domain = domain(&self.spec, DOMAIN_BUILDER_REQUEST_AUTH, version, [0; 32]);
+        Harmless {
+            signing_root: signing_root(&self.spec, auth, &domain),
+            message: Message::RequestAuth(auth.clone()),
         }
     }
 

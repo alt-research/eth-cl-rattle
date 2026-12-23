@@ -1,6 +1,7 @@
 // A node whose validators go through the first slots of Gloas, with a made-up execution
 // client. What the chain does with the desk's lists is done here by hand.
 
+use super::direct;
 use crate::api::Api;
 use crate::clock::{milliseconds, pause};
 use crate::desk::Desk;
@@ -40,11 +41,11 @@ use validator_core::bodies;
 use validator_core::checks::{Contents, check_block};
 use validator_core::signing::Harmless;
 
-const SLOT_MS: u64 = 2000;
+pub(super) const SLOT_MS: u64 = 2000;
 const HEADER_HASH: Root = [0xee; 32];
 
 /// The first slot of Gloas.
-const FIRST: u64 = 8;
+pub(super) const FIRST: u64 = 8;
 
 pub(super) fn key(index: u64) -> SecretKey {
     let mut secret = [0; 32];
@@ -53,13 +54,13 @@ pub(super) fn key(index: u64) -> SecretKey {
 }
 
 /// What the client has been asked to build, and with what blob.
-struct Building {
-    spec: Spec,
+pub(super) struct Building {
+    pub(super) spec: Spec,
     /// The call with the last attributes.
-    order: Option<String>,
-    asked: Vec<String>,
-    reject_payload: bool,
-    blob: (String, String, Vec<String>),
+    pub(super) order: Option<String>,
+    pub(super) asked: Vec<String>,
+    pub(super) reject_payload: bool,
+    pub(super) blob: (String, String, Vec<String>),
 }
 
 impl Building {
@@ -162,7 +163,7 @@ impl Building {
 }
 
 /// Reads one call after the other.
-fn serve(mut stream: TcpStream, building: Arc<Mutex<Building>>) {
+pub(super) fn serve(mut stream: TcpStream, building: Arc<Mutex<Building>>) {
     let mut bytes = Vec::new();
     let mut buffer = vec![0; 1 << 16];
     loop {
@@ -277,7 +278,9 @@ impl Chain<'_> {
             peers: &[],
             subnet_peers: &[],
             blobs: None,
+            slasher: None,
             is_syncing: false,
+            archive: None,
         })
     }
 
@@ -295,7 +298,13 @@ impl Chain<'_> {
     }
 
     /// What a validator signs in Gloas.
-    fn sign<T: Ssz>(&self, index: u64, object: &T, domain: [u8; 4], slot: u64) -> Signature {
+    pub(super) fn sign<T: Ssz>(
+        &self,
+        index: u64,
+        object: &T,
+        domain: [u8; 4],
+        slot: u64,
+    ) -> Signature {
         let s = self.node.settings.spec.at(Fork::Gloas);
         let version = s.version_of(Fork::Gloas);
         assert!(slot >= FIRST);
@@ -306,10 +315,15 @@ impl Chain<'_> {
     }
 
     /// Asks over the Beacon API, as a program with the keys would.
-    fn ask(&mut self, request: &[u8]) -> http::Response {
+    pub(super) fn ask(&mut self, request: &[u8]) -> http::Response {
         let mut connection = Connection::new();
         connection.receive(request);
         self.api(|api| connection.serve(api));
+        // The node may wait for builders, as the server asks again in each round.
+        while connection.is_parked() {
+            pause(5);
+            self.api(|api| connection.serve(api));
+        }
         let mut response = http::Response::new(1 << 24);
         let mut is_done = false;
         while !is_done {
@@ -324,7 +338,13 @@ impl Chain<'_> {
         response
     }
 
-    fn post(&mut self, path: &str, format: &str, blobs: &str, body: &[u8]) -> http::Response {
+    pub(super) fn post(
+        &mut self,
+        path: &str,
+        format: &str,
+        blobs: &str,
+        body: &[u8],
+    ) -> http::Response {
         let address = http::Address::parse("http://127.0.0.1", 5052).unwrap();
         let fields = [
             ("Content-Type", format),
@@ -346,8 +366,11 @@ impl Chain<'_> {
     }
 
     /// Has a block made, signed and published, and adds it. Gives the payload to sign.
-    fn propose(&mut self, slot: u64) -> (Root, SignedBeaconBlock, ExecutionPayloadEnvelope) {
-        self.propose_with(slot, &beacon_api::Wishes::NONE)
+    pub(super) fn propose(
+        &mut self,
+        slot: u64,
+    ) -> (Root, SignedBeaconBlock, ExecutionPayloadEnvelope) {
+        self.propose_with(slot, &beacon_api::Wishes::none())
     }
 
     /// The same, where the validator would take a builder's bid as it wishes.
@@ -450,6 +473,96 @@ impl Chain<'_> {
         }
         found
     }
+}
+
+/// The proposer of the next slot tells a made-up builder what it wants, through the node,
+/// which checks the entries first. Gives the builder.
+fn builders_get_preferences(chain: &mut Chain) -> Arc<Mutex<direct::Made>> {
+    let made = direct::Made::new(direct::Way::Takes);
+    let url = direct::listen(&made);
+    let (couriers, path) = {
+        let (found, couriers) = crate::direct::Direct::new(crate::connection::Reach::Any, None);
+        chain.desk.direct = Some(found);
+        (couriers, "/eth/v1/validator/builder_preferences")
+    };
+    direct::start(couriers);
+    let duties = chain.api(|api| api.block_duties(1, 1)).unwrap();
+    let duty = duties
+        .list
+        .iter()
+        .find(|duty| duty.slot == FIRST + 1)
+        .unwrap();
+    let proposer = duty.pubkey;
+    let s = chain.node.spec_at(FIRST + 1);
+    let entry = |pubkey: types::Pubkey, url: &str, slot: u64| {
+        let mut entry = types::builder::BuilderPreferencesEntry::zero(&s);
+        entry.proposer_pubkey = pubkey;
+        entry.url = types::Seq::new(url.as_bytes().to_vec());
+        entry.auth.message.data = types::Seq::new(b"127.0.0.1".to_vec());
+        entry.auth.message.slot = slot;
+        entry.auth.signature = [5; 96];
+        entry.max_execution_payment = 9;
+        entry
+    };
+    let mut other = key(63).public_key().to_bytes();
+    if other == proposer {
+        other = key(62).public_key().to_bytes();
+    }
+    let entries = vec![
+        entry(proposer, &url, FIRST + 1),
+        entry(other, &url, FIRST + 1),
+        entry(proposer, &url, FIRST - 1),
+        entry(proposer, "ftp://127.0.0.1", FIRST + 1),
+        entry(proposer, &url, FIRST + 100),
+    ];
+    let ssz = encode(
+        &s,
+        &types::Seq::<_, types::builder::PreferencesEntries>::new(entries),
+    );
+    let answer = chain.post(path, "application/octet-stream", "false", &ssz);
+    assert_eq!(answer.status, 400);
+    let body = String::from_utf8(answer.body).unwrap();
+    let failures = [
+        format!(
+            r#"{{"index":1,"message":"the key isn't the proposer's of slot {}"}}"#,
+            FIRST + 1
+        ),
+        format!(r#"{{"index":2,"message":"slot {} is over"}}"#, FIRST - 1),
+        r#"{"index":3,"message":"the address doesn't begin with http:// or https://"}"#.to_string(),
+        format!(
+            r#"{{"index":4,"message":"the proposer of slot {} isn't known yet"}}"#,
+            FIRST + 100
+        ),
+    ];
+    assert!(
+        body.contains(&format!(r#""failures":[{}]"#, failures.join(","))),
+        "{body}"
+    );
+    let asked = made.lock().unwrap().asked.clone();
+    assert_eq!(asked.len(), 1);
+    let line = format!(
+        "POST /eth/v1/builder/builder_preferences/{} HTTP/1.1",
+        json::to_hex(&proposer)
+    );
+    assert_eq!(asked[0].0, line);
+    let sent = String::from_utf8(asked[0].2.clone()).unwrap();
+    assert!(sent.starts_with(r#"{"preferences":{"max_execution_payment":"9"},"auth":{"message":{"data":"0x3132372e302e302e31","slot":"9"}"#), "{sent}");
+    // All taken: 200.
+    let ssz = encode(
+        &s,
+        &types::Seq::<_, types::builder::PreferencesEntries>::new(vec![entry(
+            proposer,
+            &url,
+            FIRST + 1,
+        )]),
+    );
+    assert_eq!(
+        chain
+            .post(path, "application/octet-stream", "false", &ssz)
+            .status,
+        200
+    );
+    made
 }
 
 /// A builder bids for the slot after the last block, over the Beacon API.
@@ -584,6 +697,7 @@ fn validators_go_into_gloas() {
     chain.wait_for(FIRST);
     let genesis_root = chain.node.head;
     assert_eq!(chain.api(|api| api.prepare(&[(0, [7; 20])])), Ok(()));
+    let _builder = builders_get_preferences(&mut chain);
 
     // There is no block yet to say something of. A vote for one from before Gloas says that
     // its payload is there.
@@ -744,7 +858,7 @@ fn validators_go_into_gloas() {
     assert_eq!(chain.desk.pools.bids.len(), 1);
     let wishes = beacon_api::Wishes {
         boost_factor: u64::MAX,
-        min_bid: 0,
+        ..beacon_api::Wishes::none()
     };
     let (second, signed, envelope) = chain.propose_with(FIRST + 2, &wishes);
     let body = &signed.message.body;

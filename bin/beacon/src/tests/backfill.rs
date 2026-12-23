@@ -6,7 +6,9 @@ use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
 use crate::serve::Library;
+use crate::writer::Writer;
 use bls::SecretKey;
+use database::Database;
 use engine::BlobsBundle;
 use follow::Genesis;
 use kzg::Setup;
@@ -30,9 +32,9 @@ static SETUP: LazyLock<Setup> = LazyLock::new(|| {
 });
 
 /// The slot of the block that the node starts from.
-const ANCHOR: u64 = 60;
+pub(super) const ANCHOR: u64 = 60;
 
-fn key(index: u64) -> SecretKey {
+pub(super) fn key(index: u64) -> SecretKey {
     let mut secret = [0; 32];
     secret[24..].copy_from_slice(&(index + 1).to_be_bytes());
     SecretKey::from_bytes(&secret).unwrap()
@@ -79,7 +81,7 @@ fn genesis(s: &Spec) -> BeaconState {
 }
 
 /// Nodes that start from the same genesis, each in its own folder.
-fn with_nodes(name: &str, count: usize, look: impl FnOnce(&mut [Node])) {
+pub(super) fn with_nodes(name: &str, count: usize, look: impl FnOnce(&mut [Node])) {
     let spec = spec();
     let state = genesis(&spec);
     let folder = std::env::temp_dir().join(format!("backfill-{name}-{}", std::process::id()));
@@ -96,10 +98,12 @@ fn with_nodes(name: &str, count: usize, look: impl FnOnce(&mut [Node])) {
                 .to_string()
         })
         .collect();
+    // The rules of a `config.yaml`, which begin with those of Phase 0.
+    let rules = spec.at(Fork::Phase0);
     let settings: Vec<Settings> = paths
         .iter()
         .map(|path| Settings {
-            spec: &spec,
+            spec: &rules,
             folder: path,
             start: "",
             engine: None,
@@ -123,15 +127,15 @@ fn with_nodes(name: &str, count: usize, look: impl FnOnce(&mut [Node])) {
 }
 
 /// A block and its blobs.
-struct Made {
-    signed: SignedBeaconBlock,
-    root: Root,
+pub(super) struct Made {
+    pub(super) signed: SignedBeaconBlock,
+    pub(super) root: Root,
     blobs: Vec<BlobSidecar>,
 }
 
 /// A chain of signed blocks after the genesis, with blobs in every fourth one. Some slots
 /// have no block.
-fn chain(node: &Node, until: u64) -> Vec<Made> {
+pub(super) fn chain(node: &Node, until: u64) -> Vec<Made> {
     let s = node.settings.spec.at(Fork::Electra);
     let genesis_root = node.store.genesis_validators_root;
     let mut parent = node.anchor.root;
@@ -204,7 +208,7 @@ fn save(node: &mut Node, made: &Made) {
 }
 
 /// Makes a node one that started from the block at `ANCHOR`, without its blobs.
-fn start_at_anchor(node: &mut Node, made: &[Made]) {
+pub(super) fn start_at_anchor(node: &mut Node, made: &[Made]) {
     let anchor = made.last().unwrap();
     let s = node.settings.spec.at(Fork::Electra);
     let record = Record::block(anchor.root, encode(&s, &anchor.signed)).unwrap();
@@ -240,11 +244,22 @@ enum Way {
     BadBlob,
 }
 
+/// Writes what the backfiller gave its writer and takes it back, as the writer's thread and
+/// the chain's would, until the writer has no job.
+pub(super) fn write(backfill: &mut Backfiller, writer: &Writer, node: &mut Node) {
+    let now = node.store.time_ms;
+    while backfill.take_written(node, now) {
+        writer.work();
+    }
+}
+
 /// Answers what the node asked for, as the others would. Gives how often each was blamed.
+/// Without a writer, nothing is written, as if the disk were too busy.
 fn run(
     nodes: &mut [Node],
     ways: &[Way],
     backfill: &mut Backfiller,
+    writer: Option<&Writer>,
     rounds: usize,
     blames: &mut HashMap<u64, usize>,
 ) -> usize {
@@ -254,6 +269,9 @@ fn run(
     for _ in 0..rounds {
         let now = client.store.time_ms;
         backfill.run(client, &orders, now, true);
+        if let Some(writer) = writer {
+            write(backfill, writer, client);
+        }
         for order in orders.take() {
             let ask = match order {
                 Order::Ask(ask) => ask,
@@ -299,7 +317,7 @@ fn run(
                 }
                 backfill.take_part(client, &SETUP, ask.number, answer);
             }
-            backfill.end(ask.number, true, now);
+            backfill.end(client, &SETUP, ask.number, true, now);
         }
         client.store.time_ms += 1_000;
         if backfill.earliest(client) == 0 {
@@ -334,7 +352,7 @@ fn check(client: &Node, made: &[Made]) {
     assert_eq!(history.oldest.slot, 0);
 }
 
-fn begin(nodes: &mut [Node]) -> (Vec<Made>, Backfiller) {
+fn begin(nodes: &mut [Node]) -> (Vec<Made>, Backfiller, Writer) {
     let made = chain(&nodes[0], ANCHOR);
     for server in nodes[1..].iter_mut() {
         for one in &made {
@@ -343,19 +361,27 @@ fn begin(nodes: &mut [Node]) -> (Vec<Made>, Backfiller) {
     }
     start_at_anchor(&mut nodes[0], &made);
     let mut backfill = Backfiller::new(&nodes[0], Vec::new(), 0);
+    let writer = backfill.take_writer().unwrap();
     for peer in 1..nodes.len() as u64 {
         backfill.update(peer, status(), Vec::new());
     }
-    (made, backfill)
+    (made, backfill, writer)
 }
 
 #[test]
 fn blocks_and_blobs_come_from_another_node() {
     with_nodes("honest", 2, |nodes| {
-        let (made, mut backfill) = begin(nodes);
+        let (made, mut backfill, writer) = begin(nodes);
         assert_eq!(backfill.earliest(&nodes[0]), ANCHOR + 1);
         let mut blames = HashMap::new();
-        let asked = run(nodes, &[Way::Honest], &mut backfill, 200, &mut blames);
+        let asked = run(
+            nodes,
+            &[Way::Honest],
+            &mut backfill,
+            Some(&writer),
+            200,
+            &mut blames,
+        );
         assert!(blames.is_empty());
         assert_eq!(backfill.earliest(&nodes[0]), 0);
         check(&nodes[0], &made);
@@ -368,9 +394,10 @@ fn blocks_and_blobs_come_from_another_node() {
 fn bad_copies_are_refused_and_fetched_again() {
     for way in [Way::BadSignature, Way::BadBlob] {
         with_nodes("bad", 3, |nodes| {
-            let (made, mut backfill) = begin(nodes);
+            let (made, mut backfill, writer) = begin(nodes);
             let mut blames = HashMap::new();
-            run(nodes, &[way, Way::Honest], &mut backfill, 500, &mut blames);
+            let ways = [way, Way::Honest];
+            run(nodes, &ways, &mut backfill, Some(&writer), 500, &mut blames);
             assert_eq!(backfill.earliest(&nodes[0]), 0);
             check(&nodes[0], &made);
             assert!(blames.get(&1).is_some_and(|count| *count > 0));
@@ -382,11 +409,18 @@ fn bad_copies_are_refused_and_fetched_again() {
 #[test]
 fn a_restart_goes_on_from_the_history() {
     with_nodes("restart", 2, |nodes| {
-        let (made, mut backfill) = begin(nodes);
+        let (made, mut backfill, writer) = begin(nodes);
         let mut blames = HashMap::new();
         let mut halfway = ANCHOR + 1;
         for _ in 0..10 {
-            run(nodes, &[Way::Honest], &mut backfill, 1, &mut blames);
+            run(
+                nodes,
+                &[Way::Honest],
+                &mut backfill,
+                Some(&writer),
+                1,
+                &mut blames,
+            );
             halfway = backfill.earliest(&nodes[0]);
             if halfway < ANCHOR {
                 break;
@@ -397,9 +431,17 @@ fn a_restart_goes_on_from_the_history() {
         assert_eq!(history.oldest.slot, halfway);
         // As after a restart, from what is on the disk.
         let mut again = Backfiller::new(&nodes[0], Vec::new(), 0);
+        let writer = again.take_writer().unwrap();
         assert_eq!(again.earliest(&nodes[0]), halfway);
         again.update(1, status(), Vec::new());
-        run(nodes, &[Way::Honest], &mut again, 200, &mut blames);
+        run(
+            nodes,
+            &[Way::Honest],
+            &mut again,
+            Some(&writer),
+            200,
+            &mut blames,
+        );
         assert_eq!(again.earliest(&nodes[0]), 0);
 
         // Once validators have it keep more columns, only later slots have all of them,
@@ -409,6 +451,233 @@ fn a_restart_goes_on_from_the_history() {
         again.keep_columns(vec![0, 1, 2, 3, 4], ANCHOR + 5);
         assert_eq!(again.earliest(&nodes[0]), ANCHOR + 9);
         check(&nodes[0], &made);
+    });
+}
+
+/// Whether a database knows the blocks of the chain from a slot up to the anchor, and has
+/// them byte for byte.
+fn has_blocks(database: &Database, made: &[Made], from: u64) -> bool {
+    let s = Spec::minimal(Fork::Electra);
+    made.iter()
+        .filter(|one| (from..ANCHOR).contains(&one.signed.message.slot))
+        .all(|one| {
+            let ssz = database.block(&one.root).unwrap();
+            database.index().block(&one.root).is_some() && ssz == Some(encode(&s, &one.signed))
+        })
+}
+
+/// Whether a database knows none of the blocks before the anchor.
+fn knows_none(database: &Database, made: &[Made]) -> bool {
+    made.iter()
+        .filter(|one| one.signed.message.slot < ANCHOR)
+        .all(|one| database.index().block(&one.root).is_none())
+}
+
+/// The files with histories in the node's folder, the oldest first.
+fn histories(node: &Node) -> Vec<std::path::PathBuf> {
+    let folder = format!("{}/history", node.settings.folder);
+    let mut files: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    files.sort();
+    files
+}
+
+/// Opens the node's folder again, as a restart would. Its lock goes first.
+fn restart(node: &mut Node) {
+    let root = node.genesis.validators_root;
+    let spare = format!("{}-spare", node.settings.folder);
+    let other = Database::open(&spare, root).unwrap().database;
+    drop(std::mem::replace(&mut node.database, other));
+    node.database = Database::open(node.settings.folder, root).unwrap().database;
+    std::fs::remove_dir_all(spare).unwrap();
+}
+
+#[test]
+fn the_chain_does_not_wait_for_the_disk() {
+    with_nodes("slow", 2, |nodes| {
+        let (made, mut backfill, writer) = begin(nodes);
+        let before = nodes[0].database.index().history();
+        let files = histories(&nodes[0]).len();
+        let mut blames = HashMap::new();
+        // The writer writes nothing, as if the disk were too busy, and the rounds go on.
+        let asked = run(nodes, &[Way::Honest], &mut backfill, None, 50, &mut blames);
+        assert!(blames.is_empty());
+        assert!(asked <= 12, "{asked}");
+        // What came waits, and none of it is known or told.
+        assert_eq!(backfill.earliest(&nodes[0]), ANCHOR + 1);
+        assert!(knows_none(&nodes[0].database, &made));
+        assert_eq!(nodes[0].database.index().history(), before);
+        assert_eq!(histories(&nodes[0]).len(), files);
+        // The writer writes one job: the blocks, and then the history that names them.
+        assert!(writer.work());
+        assert!(!writer.work());
+        assert_eq!(histories(&nodes[0]).len(), files + 1);
+        // Only once the chain's thread hears that they are written does it tell of them.
+        assert_eq!(backfill.earliest(&nodes[0]), ANCHOR + 1);
+        assert!(knows_none(&nodes[0].database, &made));
+        write(&mut backfill, &writer, &mut nodes[0]);
+        // The first may be the anchor's own blobs.
+        let history = nodes[0].database.index().history().unwrap();
+        assert!(history.oldest.slot <= ANCHOR, "{}", history.oldest.slot);
+        assert_eq!(backfill.earliest(&nodes[0]), history.oldest.slot);
+        assert!(has_blocks(&nodes[0].database, &made, history.oldest.slot));
+        // A restart finds the same.
+        restart(&mut nodes[0]);
+        assert_eq!(nodes[0].database.index().history(), Some(history));
+        assert!(has_blocks(&nodes[0].database, &made, history.oldest.slot));
+        run(
+            nodes,
+            &[Way::Honest],
+            &mut backfill,
+            Some(&writer),
+            200,
+            &mut blames,
+        );
+        assert_eq!(backfill.earliest(&nodes[0]), 0);
+        check(&nodes[0], &made);
+    });
+}
+
+#[test]
+fn a_crash_before_the_history_loses_no_blocks() {
+    with_nodes("crash", 2, |nodes| {
+        let (made, mut backfill, writer) = begin(nodes);
+        let mut blames = HashMap::new();
+        // A first job is written and taken.
+        for _ in 0..10 {
+            run(
+                nodes,
+                &[Way::Honest],
+                &mut backfill,
+                Some(&writer),
+                1,
+                &mut blames,
+            );
+            if backfill.earliest(&nodes[0]) < ANCHOR {
+                break;
+            }
+        }
+        let noted = nodes[0].database.index().history().unwrap();
+        assert!(noted.oldest.slot > 0 && noted.oldest.slot < ANCHOR);
+        // The next one is written, but the node stops before the history is. The writer
+        // writes that last, so it is as if its file weren't there.
+        let mut is_written = false;
+        for _ in 0..10 {
+            run(nodes, &[Way::Honest], &mut backfill, None, 1, &mut blames);
+            if writer.work() {
+                is_written = true;
+                break;
+            }
+        }
+        assert!(is_written);
+        drop(backfill);
+        restart(&mut nodes[0]);
+        let lost = nodes[0].database.index().history().unwrap();
+        assert!(lost.oldest.slot < noted.oldest.slot);
+        std::fs::remove_file(histories(&nodes[0]).pop().unwrap()).unwrap();
+        restart(&mut nodes[0]);
+        assert_eq!(nodes[0].database.index().history(), Some(noted));
+
+        // Then the blocks below the history are found on the disk, and not fetched again.
+        let mut again = Backfiller::new(&nodes[0], Vec::new(), 0);
+        let writer = again.take_writer().unwrap();
+        assert_eq!(again.earliest(&nodes[0]), noted.oldest.slot);
+        again.update(1, status(), Vec::new());
+        run(
+            nodes,
+            &[Way::Honest],
+            &mut again,
+            Some(&writer),
+            1,
+            &mut blames,
+        );
+        let found = nodes[0].database.index().history().unwrap();
+        assert_eq!(found, lost);
+        assert!(again.earliest(&nodes[0]) <= lost.oldest.slot + 1);
+        run(
+            nodes,
+            &[Way::Honest],
+            &mut again,
+            Some(&writer),
+            200,
+            &mut blames,
+        );
+        assert_eq!(again.earliest(&nodes[0]), 0);
+        check(&nodes[0], &made);
+    });
+}
+
+/// Lets the folders of blocks and blobs be written, or not. Gives whether that holds, which
+/// it doesn't for a program that may write anything.
+fn let_write(node: &Node, may: bool) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if may { 0o755 } else { 0o555 };
+    for kind in ["blocks", "blobs"] {
+        let folder = format!("{}/{kind}", node.settings.folder);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let probe = format!("{}/blocks/probe", node.settings.folder);
+    let is_written = std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    is_written == may
+}
+
+#[test]
+fn no_history_is_written_for_blocks_that_are_not() {
+    with_nodes("refused", 2, |nodes| {
+        let (made, mut backfill, writer) = begin(nodes);
+        let files = histories(&nodes[0]).len();
+        let mut blames = HashMap::new();
+        run(nodes, &[Way::Honest], &mut backfill, None, 10, &mut blames);
+        if !let_write(&nodes[0], false) {
+            let_write(&nodes[0], true);
+            return;
+        }
+        // The blocks can't be written, so the history isn't either, and the node neither
+        // knows nor tells of them.
+        assert!(writer.work());
+        assert_eq!(histories(&nodes[0]).len(), files);
+        write(&mut backfill, &writer, &mut nodes[0]);
+        assert_eq!(backfill.earliest(&nodes[0]), ANCHOR + 1);
+        assert!(knows_none(&nodes[0].database, &made));
+        assert!(nodes[0].database.index().history().is_none());
+        // Once they can be, they are fetched again.
+        assert!(let_write(&nodes[0], true));
+        run(
+            nodes,
+            &[Way::Honest],
+            &mut backfill,
+            Some(&writer),
+            200,
+            &mut blames,
+        );
+        assert_eq!(backfill.earliest(&nodes[0]), 0);
+        check(&nodes[0], &made);
+    });
+}
+
+#[test]
+fn the_writer_runs_beside_the_chain() {
+    with_nodes("beside", 2, |nodes| {
+        let (made, mut backfill, writer) = begin(nodes);
+        let mut blames = HashMap::new();
+        std::thread::scope(|scope| {
+            let thread = scope.spawn(move || writer.run());
+            for _ in 0..5_000 {
+                run(nodes, &[Way::Honest], &mut backfill, None, 1, &mut blames);
+                if backfill.earliest(&nodes[0]) == 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(backfill.earliest(&nodes[0]), 0);
+            check(&nodes[0], &made);
+            // Once the chain's end is gone, so is the writer.
+            drop(backfill);
+            thread.join().unwrap();
+        });
     });
 }
 

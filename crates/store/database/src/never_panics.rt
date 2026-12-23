@@ -9,7 +9,7 @@ mod database;
 mod folder;
 
 pub use database::{Database, Restart};
-pub use folder::Folder;
+pub use folder::{Files, Folder};
 
 /// `lib.rs` has a stand-in for Cargo's builds.
 mod disk {

@@ -32,10 +32,12 @@ dependencies = [
  "payload_hash",
  "peers",
  "pools",
+ "portmap",
  "produce",
  "quic",
  "reqresp",
  "sidecars",
+ "slasher",
  "snappy",
  "store",
  "table",
@@ -89,6 +91,18 @@ dependencies = [
  "json",
  "types",
  "yaml",
+]
+
+[[package]]
+name = "conflicts"
+version = "0.1.0"
+dependencies = [
+ "bls",
+ "config",
+ "json",
+ "keystore",
+ "types",
+ "validator_core",
 ]
 
 [[package]]
@@ -443,6 +457,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "portmap"
+version = "0.1.0"
+
+[[package]]
 name = "produce"
 version = "0.1.0"
 dependencies = [
@@ -520,6 +538,17 @@ dependencies = [
  "hashes",
  "kzg",
  "ssz",
+ "types",
+]
+
+[[package]]
+name = "slasher"
+version = "0.1.0"
+dependencies = [
+ "hashes",
+ "store",
+ "table",
+ "transition",
  "types",
 ]
 
@@ -723,6 +752,7 @@ version = "0.1.0"
 dependencies = [
  "beacon_api",
  "bls",
+ "builder",
  "config",
  "hashes",
  "json",

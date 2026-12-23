@@ -1,7 +1,7 @@
 // Blocks, and the headers of blocks that sidecars have with them.
 
 use crate::gate::{Gate, Refusal, Verdict, must, or_ignore, or_reject, should};
-use crate::seen::Advanced;
+use crate::seen::{Advanced, Signed};
 use fork_choice::PayloadStatus;
 use transition::Step;
 use transition::constants::DOMAIN_BEACON_PROPOSER;
@@ -118,6 +118,7 @@ impl<'a> Gate<'a> {
             "a block is from the wrong proposer",
         )?;
         self.seen.headers.insert(root, *signed);
+        self.seen.note_signed(Signed::Header(*signed));
         Ok(parent)
     }
 

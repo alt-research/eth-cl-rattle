@@ -15,7 +15,7 @@ use gossipsub::{Gossipsub, Rules, Verdict};
 use p2p_address::{PeerId, SecretKey};
 use peers::Contact;
 use reqresp::StatusV2;
-use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream, UdpSocket};
 use types::{Fork, Root, Spec};
 
 /// From hexadecimal digits.
@@ -263,10 +263,14 @@ fn place() -> Place {
             columns: 0,
         },
         groups: 4,
-        ip: Some(IpAddr::from([8, 8, 8, 8])),
+        ip: Some(Ipv4Addr::new(8, 8, 8, 8)),
+        ip6: None,
+        v4: true,
+        v6: false,
         tcp: 9000,
         udp: 9000,
         quic: None,
+        outside: None,
     }
 }
 
@@ -395,10 +399,13 @@ fn node(secret: u8, port: u16) -> (Settings, Queues, Ends) {
         tcp: port,
         udp: 0,
         quic: None,
+        listen: IpAddr::from([127, 0, 0, 1]),
         ip: None,
+        ip6: None,
         bootnodes: Vec::new(),
         target: 10,
         groups: 4,
+        outside: None,
     };
     let ends = Ends {
         orders: Queue::new(),
@@ -461,6 +468,7 @@ fn talk(ours: &Ends, theirs: &Ends, port: u16) {
         ip: vec![127, 0, 0, 1],
         port,
         quic: 0,
+        elsewhere: None,
         votes: 0,
         sync: 0,
         columns: 0,
@@ -655,7 +663,7 @@ fn free_udp_port() -> u16 {
 /// The record of the node with this secret, at 127.0.0.1.
 fn record_of(secret: u8, tcp: u16, quic: Option<u16>) -> enr::Record {
     let place = Place {
-        ip: Some(IpAddr::from([127, 0, 0, 1])),
+        ip: Some(Ipv4Addr::LOCALHOST),
         tcp,
         udp: free_udp_port(),
         quic,
@@ -802,6 +810,289 @@ fn a_node_without_quic_is_dialed_over_tcp() {
                     let peer = meet(&ours);
                     assert_eq!(peer.address, format!("/ip4/127.0.0.1/tcp/{tcp}"));
                     meet(&theirs);
+                },
+            )
+        },
+    );
+}
+
+/// Whether this machine has IPv6 on its loopback. Some containers don't.
+fn has_loopback6() -> bool {
+    UdpSocket::bind("[::1]:0").is_ok()
+}
+
+#[test]
+fn one_socket_takes_both_families() {
+    use crate::network::listen::{self, Families};
+    let all = IpAddr::from(Ipv6Addr::UNSPECIFIED);
+    let (socket, families) = listen::udp(IpAddr::from([127, 0, 0, 1]), 0).unwrap();
+    assert_eq!(families, Families::V4);
+    drop(socket);
+    if !has_loopback6() {
+        return;
+    }
+    let (socket, families) = listen::udp(IpAddr::from(Ipv6Addr::LOCALHOST), 0).unwrap();
+    assert_eq!(families, Families::V6);
+    drop(socket);
+    let (socket, families) = listen::udp(all, 0).unwrap();
+    assert_eq!(families, Families::BOTH);
+    let port = socket.local_addr().unwrap().port();
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let four = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let six = UdpSocket::bind("[::1]:0").unwrap();
+    four.send_to(b"4", ("127.0.0.1", port)).unwrap();
+    six.send_to(b"6", ("::1", port)).unwrap();
+    let mut buffer = [0; 8];
+    for _ in 0..2 {
+        let (_, from) = socket.recv_from(&mut buffer).unwrap();
+        let from = listen::canonical(from);
+        let expected = match buffer[0] {
+            b'4' => four.local_addr().unwrap(),
+            _ => six.local_addr().unwrap(),
+        };
+        assert_eq!(from, expected);
+        // The answer goes to an IPv4 address mapped into IPv6.
+        socket
+            .send_to(b"back", listen::to_send(from, families.v6))
+            .unwrap();
+    }
+    for other in [&four, &six] {
+        other
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        assert_eq!(other.recv_from(&mut buffer).unwrap().0, 4);
+    }
+    // The same for TCP.
+    let (listener, families) = listen::tcp(all, 0).unwrap();
+    assert_eq!(families, Families::BOTH);
+    let port = listener.local_addr().unwrap().port();
+    for ip in ["127.0.0.1", "::1"] {
+        let dialed = TcpStream::connect((ip, port)).unwrap();
+        let (_, from) = listener.accept().unwrap();
+        assert_eq!(listen::canonical(from), dialed.local_addr().unwrap());
+    }
+    // A port that is taken is an error, and not a reason to fall back to IPv4.
+    assert!(listen::tcp(all, port).is_err());
+}
+
+#[test]
+fn addresses_of_ipv6_that_others_can_reach() {
+    use crate::network::listen::{canonical, is_public6, to_send};
+    for (text, is_public) in [
+        ("2a01:4f8::1", true),
+        ("2600::1", true),
+        ("2001:db8::1", false),
+        ("2001::1", false),
+        ("2002:c000:201::1", false),
+        ("fd00::1", false),
+        ("fe80::1", false),
+        ("::1", false),
+        ("::ffff:8.8.8.8", false),
+        ("ff02::1", false),
+    ] {
+        assert_eq!(is_public6(text.parse().unwrap()), is_public, "{text}");
+    }
+    let four: std::net::SocketAddr = "8.8.8.8:9000".parse().unwrap();
+    let mapped: std::net::SocketAddr = "[::ffff:8.8.8.8]:9000".parse().unwrap();
+    let six: std::net::SocketAddr = "[2a01:4f8::1]:9000".parse().unwrap();
+    assert_eq!(canonical(mapped), four);
+    assert_eq!(canonical(six), six);
+    assert_eq!(to_send(four, true), mapped);
+    assert_eq!(to_send(four, false), four);
+    assert_eq!(to_send(six, true), six);
+}
+
+#[test]
+fn records_have_both_families() {
+    let six: Ipv6Addr = "2a01:4f8::1".parse().unwrap();
+    let place = Place {
+        ip6: Some(six),
+        v6: true,
+        quic: Some(9001),
+        ..place()
+    };
+    let card = place.card(&clock(), 2);
+    let mut builder = Builder::new(1);
+    card.write(&mut builder);
+    let record = builder.sign(&[5; 32], &[6; 32]).unwrap();
+    assert_eq!(record.bytes(b"ip6"), Some(&six.octets()[..]));
+    for key in [&b"udp6"[..], b"tcp6", b"quic6"] {
+        assert!(record.port(key).is_some());
+    }
+    let s = Spec::mainnet(Fork::Fulu);
+    let found = contact(&s, &record, card.fork.digest).unwrap();
+    assert_eq!(
+        (found.ip, found.port, found.quic),
+        (vec![8, 8, 8, 8], 9000, 9001)
+    );
+    let elsewhere = found.elsewhere.unwrap();
+    assert_eq!(elsewhere.ip, six.octets().to_vec());
+    assert_eq!((elsewhere.port, elsewhere.quic), (9000, 9001));
+    // Without IPv6, nothing of it is in the record.
+    let card = Place { v6: false, ..place }.card(&clock(), 2);
+    let mut builder = Builder::new(1);
+    card.write(&mut builder);
+    let record = builder.sign(&[5; 32], &[6; 32]).unwrap();
+    assert!(record.bytes(b"ip6").is_none() && record.port(b"tcp6").is_none());
+    assert!(
+        contact(&s, &record, card.fork.digest)
+            .unwrap()
+            .elsewhere
+            .is_none()
+    );
+    // A node of IPv6 alone has nothing of IPv4 in its record.
+    let card = Place {
+        v4: false,
+        v6: true,
+        ..place
+    }
+    .card(&clock(), 2);
+    let mut builder = Builder::new(1);
+    card.write(&mut builder);
+    let record = builder.sign(&[5; 32], &[6; 32]).unwrap();
+    assert!(record.bytes(b"ip").is_none() && record.port(b"udp").is_none());
+    assert_eq!(record.bytes(b"ip6"), Some(&six.octets()[..]));
+    // One with one port for both families, as EIP-778 allows.
+    builder.remove(b"udp6");
+    builder.remove(b"tcp6");
+    builder.remove(b"quic6");
+    builder.set_number(b"udp", 9000);
+    let record = builder.sign(&[5; 32], &[6; 32]).unwrap();
+    let found = contact(&s, &record, card.fork.digest).unwrap();
+    assert_eq!((found.ip, found.port), (six.octets().to_vec(), 9000));
+    assert!(found.elsewhere.is_none());
+    // Ones that can't be any node's: none, and an IPv4 address in IPv6.
+    for ip in [
+        Ipv6Addr::UNSPECIFIED,
+        Ipv4Addr::new(10, 0, 0, 1).to_ipv6_mapped(),
+    ] {
+        builder.set(b"ip6", &ip.octets());
+        let record = builder.sign(&[5; 32], &[6; 32]).unwrap();
+        assert!(contact(&s, &record, card.fork.digest).is_none());
+    }
+}
+
+/// The record of the node with this secret, at ::1 alone.
+/// An address of IPv6 that the user gives is in the record, also on a private network
+/// without a way to the internet over IPv6.
+#[test]
+fn a_private_address_of_ipv6_is_told() {
+    if !has_loopback6() {
+        return;
+    }
+    let private: Ipv6Addr = "fd42:6::31".parse().unwrap();
+    let (mut settings, queues, ends) = node(4, free_port());
+    settings.listen = IpAddr::from(Ipv6Addr::UNSPECIFIED);
+    settings.ip6 = Some(private);
+    both(
+        move || run(settings, queues),
+        move || {
+            // The record is told when it changes.
+            ends.orders.put(Order::Custody(8));
+            for _ in 0..500 {
+                for event in ends.events.take() {
+                    if let Event::Record(text) = event {
+                        let record = enr::Record::from_text(&text).unwrap();
+                        assert_eq!(record.bytes(b"ip6"), Some(&private.octets()[..]));
+                        assert!(record.port(b"tcp6").is_some());
+                        return;
+                    }
+                }
+                pause(10);
+            }
+            panic!("there was no record");
+        },
+    );
+}
+
+fn record6_of(secret: u8, tcp: u16, quic: Option<u16>, also_v4: bool) -> enr::Record {
+    let place = Place {
+        ip: also_v4.then_some(Ipv4Addr::LOCALHOST),
+        ip6: Some(Ipv6Addr::LOCALHOST),
+        v4: also_v4,
+        v6: true,
+        tcp,
+        udp: free_udp_port(),
+        quic,
+        ..place()
+    };
+    let clock = clock();
+    let card = place.card(&clock, clock.epoch(milliseconds()));
+    let mut builder = Builder::new(1);
+    card.write(&mut builder);
+    builder.sign(&[secret; 32], &[6; 32]).unwrap()
+}
+
+#[test]
+fn nodes_talk_over_quic_and_ipv6() {
+    if !has_loopback6() {
+        return;
+    }
+    let (tcp, quic) = (free_port(), free_udp_port());
+    let (mut other_settings, other_queues, theirs) = node(2, tcp);
+    other_settings.quic = Some(quic);
+    other_settings.listen = IpAddr::from(Ipv6Addr::LOCALHOST);
+    let (mut settings, queues, ours, contacts) = dialing_node(
+        1,
+        Some(free_udp_port()),
+        record6_of(2, tcp, Some(quic), false),
+    );
+    settings.listen = IpAddr::from(Ipv6Addr::UNSPECIFIED);
+    both(
+        move || run(settings, queues),
+        move || {
+            both(
+                move || run(other_settings, other_queues),
+                move || {
+                    for ends in [&ours, &theirs] {
+                        ends.orders.put(genesis_status());
+                    }
+                    let peer = meet(&ours);
+                    assert_eq!(peer.address, format!("/ip6/::1/udp/{quic}/quic-v1"));
+                    let peer = meet(&theirs);
+                    assert!(peer.address.starts_with("/ip6/::1/udp/") && peer.is_inbound);
+                    assert!(contacts.take().is_empty());
+                },
+            )
+        },
+    );
+}
+
+#[test]
+fn a_node_is_dialed_at_its_other_address() {
+    use crate::network::{Dialer, run_with};
+    if !has_loopback6() {
+        return;
+    }
+    // It listens on ::1 alone, but its record has 127.0.0.1 first.
+    let tcp = free_port();
+    let (mut other_settings, other_queues, theirs) = node(2, tcp);
+    other_settings.listen = IpAddr::from(Ipv6Addr::LOCALHOST);
+    let (mut settings, mut queues, ours) = node(1, free_port());
+    settings.bootnodes = vec![record6_of(2, tcp, None, true)];
+    settings.listen = IpAddr::from(Ipv6Addr::UNSPECIFIED);
+    let contacts = Queue::new();
+    queues.contacts = vec![contacts.other_end()];
+    let dialer = Dialer {
+        contacts,
+        done: ours.dialed.other_end(),
+    };
+    both(
+        move || run_with(vec![dialer], settings, queues),
+        move || {
+            both(
+                move || run(other_settings, other_queues),
+                move || {
+                    for ends in [&ours, &theirs] {
+                        ends.orders.put(genesis_status());
+                    }
+                    let peer = meet(&ours);
+                    assert_eq!(peer.address, format!("/ip6/::1/tcp/{tcp}"));
+                    meet(&theirs);
+                    // The dialer ends when the network does.
+                    drop(ours);
                 },
             )
         },

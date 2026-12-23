@@ -33,9 +33,19 @@ pub fn ip_address(bytes: &[u8]) -> Option<IpAddr> {
     }
 }
 
-fn dial(contact: &Contact) -> Option<TcpStream> {
-    let address = SocketAddr::new(ip_address(&contact.ip)?, contact.port);
+fn connect(ip: &[u8], port: u16) -> Option<TcpStream> {
+    let address = SocketAddr::new(ip_address(ip)?, port);
     TcpStream::connect_timeout(&address, Duration::from_secs(PATIENCE)).ok()
+}
+
+/// Dials a node at its first address, and then at its other one. Without a route to a
+/// family, the first try fails at once.
+fn dial(contact: &Contact) -> Option<TcpStream> {
+    if let Some(socket) = connect(&contact.ip, contact.port) {
+        return Some(socket);
+    }
+    let elsewhere = contact.elsewhere.as_ref()?;
+    connect(&elsewhere.ip, elsewhere.port)
 }
 
 impl Dialer {

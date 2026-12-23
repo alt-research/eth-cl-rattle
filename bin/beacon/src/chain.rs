@@ -6,12 +6,13 @@
 // its block, so it can't be judged before that is here.
 
 use crate::api::{Api, Told};
+use crate::archive::Archive;
 use crate::backfill::Backfiller;
 use crate::clock::{milliseconds, pause, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
 use crate::fetcher::{Fetching, Find, Wish};
 use crate::files::parse_block;
-use crate::join::{keep_beginning, save_groups};
+use crate::join::save_groups;
 use crate::network::{Event, Order};
 use crate::news::News;
 use crate::node::{NO_ROOT, Node, log};
@@ -19,7 +20,9 @@ use crate::proving::which_are_proved;
 use crate::queue::Queue;
 use crate::serve::Library;
 use crate::server::Server;
+use crate::slashing::{Link, exchange};
 use crate::votes::Vote;
+use crate::writer::Writer;
 use beacon_api::{Identity, Peer};
 use follow::{Block, Place};
 use fork_choice::Verdict as PayloadVerdict;
@@ -148,6 +151,8 @@ pub struct Chain<'a> {
     setup: Arc<Setup>,
     /// Gets blobs from the execution client, if there is one.
     fetching: Option<Fetching>,
+    /// Gives the slasher what it compares, and takes what it finds, if it runs.
+    slashing: Option<Link>,
     /// Those that are still to be sent, and when.
     made: Vec<Made>,
     next_made: u64,
@@ -174,6 +179,7 @@ pub struct Chain<'a> {
     subnet_peers: Vec<(Topic, usize)>,
     /// The epoch and the number of validators for which the custody was last counted.
     custody_counted: (u64, usize),
+    archive: Option<Archive>,
 }
 
 fn verdict(result: &Result<(), Refusal>) -> Verdict {
@@ -229,6 +235,7 @@ impl<'a> Chain<'a> {
             desk,
             setup,
             fetching: None,
+            slashing: None,
             made: Vec::new(),
             next_made: 0,
             columns,
@@ -245,15 +252,38 @@ impl<'a> Chain<'a> {
             backfill,
             subnet_peers: Vec::new(),
             custody_counted: (u64::MAX, 0),
+            archive: None,
         }
     }
 
-    pub fn set_builders(&mut self, builders: Option<crate::builders::Builders>) {
+    pub fn set_builders(
+        &mut self,
+        builders: Option<crate::builders::Builders>,
+        direct: Option<crate::direct::Direct>,
+    ) {
         self.desk.builders = builders;
+        self.desk.direct = direct;
     }
 
     pub fn set_fetching(&mut self, fetching: Option<Fetching>) {
         self.fetching = fetching;
+    }
+
+    pub fn set_archive(&mut self, archive: Option<Archive>) {
+        self.archive = archive;
+    }
+
+    /// The thread that writes older blocks, which has to run beside the chain's.
+    pub fn take_backfill_writer(&mut self) -> Option<Writer> {
+        self.backfill.take_writer()
+    }
+
+    pub fn set_slashing(&mut self, slashing: Option<Link>) {
+        if slashing.is_some() {
+            self.seen.watch();
+            self.node.for_slasher = Some(Vec::new());
+        }
+        self.slashing = slashing;
     }
 
     /// Goes on until something is wrong with this node, or the network has failed.
@@ -272,10 +302,17 @@ impl<'a> Chain<'a> {
             self.backfill
                 .run(&mut self.node, &self.orders, now, may_ask);
             self.earliest = self.backfill.earliest(&self.node);
+            if let Some(archive) = &mut self.archive {
+                archive.run(&mut self.node);
+            }
             self.show();
             self.publish_light(now);
             self.serve_validators();
             self.send_made();
+            if let Some(link) = &mut self.slashing {
+                let (seen, node, desk) = (&mut self.seen, &mut self.node, &mut self.desk);
+                exchange(link, seen, node, desk, &self.orders);
+            }
             for (peer, blame) in self.pool.take_blames() {
                 let fault = match blame {
                     Blame::Withheld => Fault::Useless,
@@ -324,7 +361,9 @@ impl<'a> Chain<'a> {
                 .fetching
                 .as_ref()
                 .map(|fetching| (fetching.asked, fetching.found)),
+            slasher: self.slashing.as_ref().map(|link| link.report),
             is_syncing,
+            archive: self.archive.as_ref(),
         };
         front
             .server
@@ -412,12 +451,9 @@ impl<'a> Chain<'a> {
         self.node.keep_columns(&columns);
         self.columns = columns;
         let next = self.node.store.current_slot().saturating_add(1);
+        // It notes them in the folder's beginning too, on the thread that writes for it.
         self.backfill.keep_columns(self.columns.clone(), next);
         self.earliest = self.backfill.earliest(&self.node);
-        let folder = self.node.settings.folder;
-        if let Err(reason) = keep_beginning(folder, next, &self.columns) {
-            log(&format!("The columns that are kept aren't noted: {reason}"));
-        }
     }
 
     /// Sends new updates for light clients to other nodes, once this node follows the
@@ -556,7 +592,8 @@ impl<'a> Chain<'a> {
                 answer,
             } => self.take_part(number, from, answer),
             Event::End(number, is_good) if Backfiller::owns(number) => {
-                self.backfill.end(number, is_good, now);
+                self.backfill
+                    .end(&self.node, &self.setup, number, is_good, now);
             }
             Event::End(number, is_good) => {
                 self.prove_columns(number);

@@ -33,11 +33,13 @@ p2p_address = { workspace = true }
 p2p_quic = { workspace = true }
 payload_hash = { path = "../../crates/payload_hash" }
 peers = { path = "../../crates/peers" }
+portmap = { path = "../../crates/portmap" }
 pools = { path = "../../crates/pools" }
 produce = { path = "../../crates/produce" }
 quic = { workspace = true }
 reqresp = { path = "../../crates/reqresp" }
 sidecars = { path = "../../crates/sidecars" }
+slasher = { path = "../../crates/slasher" }
 snappy = { path = "../../crates/snappy" }
 store = { path = "../../crates/store" }
 table = { path = "../../crates/table" }

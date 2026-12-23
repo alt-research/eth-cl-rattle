@@ -187,6 +187,9 @@ fn exchange(node: &mut Small, bytes: &[u8]) -> (Vec<u8>, bool) {
     loop {
         connection.serve(node);
         let count = connection.to_send().len();
+        if count == 0 && connection.is_parked() {
+            continue;
+        }
         if count == 0 {
             return (out, connection.is_over());
         }

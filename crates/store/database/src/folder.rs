@@ -3,7 +3,7 @@
 use crate::disk::sync;
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-use store::{Action, FOLDERS, Name, is_unfinished};
+use store::{Action, FOLDERS, Name, Record, SLASHER_FOLDERS, is_unfinished, writes};
 
 /// While it's locked, no other program that asks can use the folder.
 const LOCK: &str = "lock";
@@ -11,15 +11,33 @@ const LOCK: &str = "lock";
 /// A folder that this program alone uses.
 pub struct Folder {
     path: String,
+    /// The folders in it that hold records: the node's, or the slasher's.
+    folders: &'static [&'static str],
     /// The lock ends when this file is closed, even if the program is killed.
     _lock: File,
+}
+
+/// The same folder, for another thread of the program that holds the lock. It reads, and
+/// writes records that the database is told of afterwards.
+pub struct Files {
+    path: String,
 }
 
 impl Folder {
     /// Opens a folder, and makes it if it's new.
     pub fn open(path: &str) -> Result<Folder, String> {
+        Folder::open_with(path, &FOLDERS)
+    }
+
+    /// Opens the slasher's folder, and makes it if it's new.
+    pub fn open_slasher(path: &str) -> Result<Folder, String> {
+        Folder::open_with(path, &SLASHER_FOLDERS)
+    }
+
+    /// The same for a folder with other folders in it, such as the slasher's.
+    pub fn open_with(path: &str, folders: &'static [&'static str]) -> Result<Folder, String> {
         let told = |error| format!("{path}: {error}");
-        for folder in FOLDERS {
+        for folder in folders {
             fs::create_dir_all(format!("{path}/{folder}")).map_err(told)?;
         }
         let lock = File::create(format!("{path}/{LOCK}")).map_err(told)?;
@@ -38,6 +56,7 @@ impl Folder {
         }
         Ok(Folder {
             path: path.to_string(),
+            folders,
             _lock: lock,
         })
     }
@@ -45,8 +64,13 @@ impl Folder {
     /// The names of all records. Files that were being written when the program stopped
     /// are removed. Those with other names aren't touched.
     pub fn list(&self) -> Result<Vec<Name>, String> {
+        self.list_of(self.folders)
+    }
+
+    /// The same for some of the folders.
+    pub fn list_of(&self, folders: &[&str]) -> Result<Vec<Name>, String> {
         let mut names = Vec::new();
-        for folder in FOLDERS {
+        for folder in folders {
             let path = format!("{}/{folder}", self.path);
             for entry in fs::read_dir(&path).map_err(|error| format!("{path}: {error}"))? {
                 let entry = entry.map_err(|error| format!("{path}: {error}"))?;
@@ -67,11 +91,13 @@ impl Folder {
 
     /// The bytes of a file. `None` if there is none.
     pub fn read(&self, name: &Name) -> Result<Option<Vec<u8>>, String> {
-        let path = format!("{}/{}", self.path, name.path());
-        match fs::read(&path) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("{path}: {error}")),
+        read(&self.path, name)
+    }
+
+    /// The folder for another thread.
+    pub fn files(&self) -> Files {
+        Files {
+            path: self.path.clone(),
         }
     }
 
@@ -101,25 +127,7 @@ impl Folder {
     }
 
     pub fn perform(&self, action: &Action) -> Result<(), String> {
-        let full = |path: &str| format!("{}/{path}", self.path);
-        let (done, path) = match action {
-            Action::Create { path, bytes } => {
-                let created = File::create(full(path)).and_then(|mut file| file.write_all(bytes));
-                (created, path)
-            }
-            Action::Sync { path } | Action::SyncFolder { path } => {
-                (File::open(full(path)).and_then(|file| sync(&file)), path)
-            }
-            Action::Rename { from, to } => (fs::rename(full(from), full(to)), to),
-            Action::Remove { path } => {
-                let removed = match fs::remove_file(full(path)) {
-                    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-                    other => other,
-                };
-                (removed, path)
-            }
-        };
-        done.map_err(|error| format!("{}: {error}", full(path)))
+        perform(&self.path, action)
     }
 
     /// Does all in order, and stops at the first that fails. What comes after a failed
@@ -130,4 +138,53 @@ impl Folder {
         }
         Ok(())
     }
+}
+
+impl Files {
+    /// A record, if its file is there and whole.
+    pub fn read(&self, name: &Name) -> Result<Option<Record>, String> {
+        Ok(match read(&self.path, name)? {
+            Some(bytes) => Record::read(name, bytes).ok(),
+            None => None,
+        })
+    }
+
+    /// Writes records as the database does. When this returns, they outlast a crash.
+    pub fn write(&self, records: &[Record]) -> Result<(), String> {
+        for action in writes(records) {
+            perform(&self.path, &action)?;
+        }
+        Ok(())
+    }
+}
+
+fn read(folder: &str, name: &Name) -> Result<Option<Vec<u8>>, String> {
+    let path = format!("{folder}/{}", name.path());
+    match fs::read(&path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{path}: {error}")),
+    }
+}
+
+fn perform(folder: &str, action: &Action) -> Result<(), String> {
+    let full = |path: &str| format!("{folder}/{path}");
+    let (done, path) = match action {
+        Action::Create { path, bytes } => {
+            let created = File::create(full(path)).and_then(|mut file| file.write_all(bytes));
+            (created, path)
+        }
+        Action::Sync { path } | Action::SyncFolder { path } => {
+            (File::open(full(path)).and_then(|file| sync(&file)), path)
+        }
+        Action::Rename { from, to } => (fs::rename(full(from), full(to)), to),
+        Action::Remove { path } => {
+            let removed = match fs::remove_file(full(path)) {
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+                other => other,
+            };
+            (removed, path)
+        }
+    };
+    done.map_err(|error| format!("{}: {error}", full(path)))
 }

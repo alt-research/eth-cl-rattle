@@ -27,4 +27,8 @@ if [ -n "$manager" ]; then
     install -m 600 "$keys/api-token.txt" /keymanager-token.txt || exit 1
     set -- "$@" --http "--http-address=${address:-127.0.0.1}" --http-token-path=/keymanager-token.txt
 fi
+# The builders that the validators name, if the package mounts them (devnet/bids.yaml).
+if [ -f /builders/builder_definitions.yml ]; then
+    mkdir -p /validator-data && cp /builders/builder_definitions.yml /validator-data/ || exit 1
+fi
 exec /usr/local/bin/validator run --data-dir=/validator-data "$@"

@@ -4,7 +4,7 @@ use crate::answers::{SyncDuty, VoteDuty};
 use beacon_api::to_json;
 use json::to_hex;
 use slashing_protection::Pubkey;
-use types::builder::SignedValidatorRegistration;
+use types::builder::{BuilderConfig, BuilderPreferencesEntry, SignedValidatorRegistration};
 use types::network::{
     PayloadAttestationMessage, SignedAggregateAndProof, SignedContributionAndProof,
     SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
@@ -32,6 +32,8 @@ pub const PREPARATIONS: &str = "/eth/v1/validator/prepare_beacon_proposer";
 pub const REGISTRATIONS: &str = "/eth/v1/validator/register_validator";
 pub const BLINDED_BLOCKS: &str = "/eth/v2/beacon/blinded_blocks";
 pub const PREFERENCES: &str = "/eth/v1/validator/proposer_preferences";
+/// The same, for each builder that a proposer asks itself, from Gloas on.
+pub const BUILDER_PREFERENCES: &str = "/eth/v1/validator/builder_preferences";
 
 pub fn vote_duties(epoch: u64) -> String {
     format!("/eth/v1/validator/duties/attester/{epoch}")
@@ -221,6 +223,15 @@ pub fn payload_votes(s: &Spec, messages: Vec<PayloadAttestationMessage>) -> Vec<
 
 pub fn preferences(s: &Spec, preferences: Vec<SignedProposerPreferences>) -> Vec<u8> {
     to_json(s, &Seq::<_, Any>::new(preferences))
+}
+
+/// What a proposer wants of builders, in the body of a request for a block from Gloas on.
+pub fn builder_config(s: &Spec, config: &BuilderConfig) -> Vec<u8> {
+    to_json(s, config)
+}
+
+pub fn builder_preferences(s: &Spec, entries: Vec<BuilderPreferencesEntry>) -> Vec<u8> {
+    to_json(s, &Seq::<_, Any>::new(entries))
 }
 
 pub fn registrations(s: &Spec, registrations: Vec<SignedValidatorRegistration>) -> Vec<u8> {
