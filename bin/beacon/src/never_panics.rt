@@ -36,6 +36,7 @@ mod state_diff;
 mod trusted;
 mod validating;
 mod votes;
+mod writer;
 
 /// The time. `main.rs` has a stand-in for Cargo's builds, whose library has
 /// neither `try_elapsed` nor `try_sleep`.

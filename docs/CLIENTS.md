@@ -109,6 +109,7 @@ code here is written anew.
 | A parent that an answer leaves out is asked for by its root, which shows who left it out | Teku asks by root after an empty range, Nimbus blames a node that withheld blocks once a later one doesn't link |
 | A range that a node said was empty is asked for again, from another, once a block in it turns up | Lighthouse, Prysm |
 | The oldest block and its parent, written after the blocks, so that a crash only repeats work | Lighthouse (`AnchorInfo`), Prysm (`BackfillStatus`), Grandine |
+| Older blocks written beside the chain and not on its thread, and told of only once they are on the disk | Lighthouse (a worker of its beacon processor), Prysm (the loop of its backfill service), Teku (`onFinalizedBlocks`, which its storage answers later) |
 | A restart looks for blocks that were saved before that note | Nimbus, which finds its oldest block from the database |
 | As far back as `compute_min_epochs_for_block_requests`, which counts from now and is shorter from Gloas on | The consensus specs, Lighthouse, Prysm, Grandine |
 | Only while the head needs nothing from other nodes, and not early in a slot | Lighthouse (pauses during range sync, works at set times in a slot), Teku, Grandine |

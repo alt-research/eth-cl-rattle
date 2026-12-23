@@ -177,6 +177,14 @@ impl Database {
         }
     }
 
+    /// The same with the records themselves, for what their content tells, such as a block's
+    /// parent or a history.
+    pub fn learn_records(&mut self, records: &[Record]) {
+        for record in records {
+            self.index.add_record(record);
+        }
+    }
+
     /// From now on, it keeps an archive: all final blocks, diffs, and the oldest state of
     /// each window of so many slots.
     pub fn keep_archive(&mut self, window: u64) {

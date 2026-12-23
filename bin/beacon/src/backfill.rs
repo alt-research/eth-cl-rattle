@@ -10,7 +10,8 @@
 //
 // What is saved is noted in a history, after the blocks, so that a restart goes on below
 // the oldest block. The slot that other nodes are told is that block's, once all after it
-// is on the disk.
+// is on the disk. `writer.rs` writes both on a thread of its own, so that the chain's thread
+// doesn't wait for the disk.
 //
 // Once a node keeps more columns, the blocks on the disk lack the new ones. After the
 // older blocks are here and the blocks before the change are final, it walks down the chain
@@ -21,11 +22,11 @@
 // so those that come in one answer are checked together, on all threads, and the chain's
 // thread waits for the proofs of one block at a time.
 
-use crate::join::keep_beginning;
 use crate::network::Order;
 use crate::node::{Node, add_data, log};
 use crate::proving::which_are_proved;
 use crate::queue::Queue;
+use crate::writer::{Job, Outcome, Writer, Writes};
 use follow::{Block, Place};
 use kzg::Setup;
 use payload_hash::block_hash;
@@ -57,7 +58,7 @@ const FILL_HELD: usize = 64;
 const FILL_READS: usize = 32;
 
 /// How many blocks' columns are saved at once, and how long it is until the next save, in
-/// milliseconds. Each block's columns are a file that is synced, while the chain waits.
+/// milliseconds. Each block's columns are a file that is synced.
 const FILL_SAVED: usize = 16;
 const FILL_PAUSE: u64 = 1_000;
 
@@ -168,6 +169,39 @@ pub struct Backfiller {
     fill: Option<Fill>,
     /// No walk for columns begins before this time.
     fill_after: u64,
+    /// The thread that writes what came, and what its job is.
+    writes: Writes,
+    writer: Option<Writer>,
+    writing: Writing,
+    /// What is to be written once the writer has no job: a history, and whether the
+    /// beginning has to be written again, for the columns of now.
+    history_due: Option<History>,
+    beginning_due: bool,
+}
+
+/// What the writer's job is, for when it is done.
+enum Writing {
+    Nothing,
+    /// Blocks, down to the oldest of them, if any. Below the last good one, all is asked
+    /// for again, from the place in the batch that `bad` gives.
+    Blocks {
+        oldest: Option<Link>,
+        bad: Option<u64>,
+    },
+    /// Columns, and then the beginning: the first slot from which the node has all that it
+    /// keeps. `is_over` if the walk for them ends, and `is_bottom` if it ends at the bottom.
+    Columns {
+        custody_from: u64,
+        is_over: bool,
+        is_bottom: bool,
+    },
+    /// The same, but the node keeps other columns now, so that what it tells of them is
+    /// of no use.
+    Stale,
+    /// The beginning alone.
+    Beginning,
+    /// The history alone.
+    History,
 }
 
 /// The parent of a block on the disk, and what is needed of the blocks before it.
@@ -186,15 +220,23 @@ impl Backfiller {
     /// Goes on from what is on the disk. `custody_from` is the first slot from which the
     /// node has all of the columns that it keeps now.
     pub fn new(node: &Node, columns: Vec<u64>, custody_from: u64) -> Backfiller {
-        let over = |saved: Link| Backfiller {
-            stage: Stage::Over,
-            saved,
-            is_whole: true,
-            columns: columns.clone(),
-            custody_from,
-            statuses: Vec::new(),
-            fill: None,
-            fill_after: 0,
+        let over = |saved: Link| {
+            let (writes, writer) = Writes::new(node);
+            Backfiller {
+                stage: Stage::Over,
+                saved,
+                is_whole: true,
+                columns: columns.clone(),
+                custody_from,
+                statuses: Vec::new(),
+                fill: None,
+                fill_after: 0,
+                writes,
+                writer: Some(writer),
+                writing: Writing::Nothing,
+                history_due: None,
+                beginning_due: false,
+            }
         };
         let anchor = node.anchor;
         let at_anchor = Link {
@@ -219,6 +261,7 @@ impl Backfiller {
                 None => return over(at_anchor),
             },
         };
+        let (writes, writer) = Writes::new(node);
         Backfiller {
             stage: Stage::Walking {
                 oldest: start,
@@ -231,7 +274,17 @@ impl Backfiller {
             statuses: Vec::new(),
             fill: None,
             fill_after: 0,
+            writes,
+            writer: Some(writer),
+            writing: Writing::Nothing,
+            history_due: None,
+            beginning_due: false,
         }
+    }
+
+    /// The writer's end, once. It has to run on a thread of its own, or nothing is saved.
+    pub fn take_writer(&mut self) -> Option<Writer> {
+        self.writer.take()
     }
 
     /// The slot from which on the node has all blocks and all that the specs want kept of
@@ -264,6 +317,37 @@ impl Backfiller {
         // What the walk saved stays. It begins again, for all columns, from the top.
         self.fill = None;
         self.fill_after = 0;
+        if let Writing::Columns { .. } = self.writing {
+            self.writing = Writing::Stale;
+        }
+        // The beginning notes it for a restart, but after what the writer does now, which
+        // may be a beginning from before.
+        self.beginning_due = true;
+    }
+
+    /// Gives the writer what is due, if it has no job. One job at a time keeps them in
+    /// order, and the history's number the next one.
+    fn give_due(&mut self, node: &Node) {
+        if self.writes.is_busy() {
+            return;
+        }
+        if let Some(history) = self.history_due.take() {
+            let record = Record::history(node.database.index().next_number(), &history);
+            self.writes.give(Job {
+                records: Vec::new(),
+                then: vec![record],
+                beginning: None,
+            });
+            self.writing = Writing::History;
+        } else if self.beginning_due {
+            self.writes.give(Job {
+                records: Vec::new(),
+                then: Vec::new(),
+                beginning: Some((self.custody_from, self.columns.clone())),
+            });
+            self.writing = Writing::Beginning;
+            self.beginning_due = false;
+        }
     }
 
     fn windows(node: &Node) -> Windows {
@@ -321,6 +405,7 @@ impl Backfiller {
             .saturating_mul(HEAD_TIME)
             / 100;
         let may_ask = may_ask && in_slot >= head_time;
+        self.take_written(node, now);
         match &mut self.stage {
             Stage::Walking { oldest, steps } => {
                 let (oldest, steps) = (*oldest, *steps);
@@ -339,12 +424,20 @@ impl Backfiller {
                     };
                     orders.put(Order::Blame(peer, fault));
                 }
-                let done = plan.take_done();
+                // What came waits in the plan while the writer is busy.
+                let done = if self.writes.is_busy() {
+                    Vec::new()
+                } else {
+                    plan.take_done()
+                };
                 let is_done = plan.is_done();
                 if !done.is_empty() {
                     self.save(node, done);
                 }
-                if is_done && let Stage::Fetching(_) = self.stage {
+                if is_done
+                    && !self.writes.is_busy()
+                    && let Stage::Fetching(_) = self.stage
+                {
                     log(&format!(
                         "The blocks from slot {} on are here, as far back as needed",
                         self.saved.slot
@@ -381,9 +474,9 @@ impl Backfiller {
             orders.put(Order::Blame(peer, Fault::Wrong));
         }
         fill.ready.extend(fill.plan.take_done());
-        if may_ask && now >= fill.saved_at.saturating_add(FILL_PAUSE) {
+        if may_ask && !self.writes.is_busy() && now >= fill.saved_at.saturating_add(FILL_PAUSE) {
             fill.saved_at = now;
-            self.save_fill(node, now);
+            self.save_fill(now);
         }
     }
 
@@ -423,9 +516,9 @@ impl Backfiller {
         })
     }
 
-    /// Saves the columns of a few blocks that have them, and then tells that from the oldest
-    /// of these on all are here.
-    fn save_fill(&mut self, node: &mut Node, now: u64) {
+    /// Gives the writer the columns of a few blocks that have them, and then the note that
+    /// from the oldest of these on all are here.
+    fn save_fill(&mut self, now: u64) {
         let Some(fill) = &mut self.fill else {
             return;
         };
@@ -453,25 +546,86 @@ impl Backfiller {
         }
         let is_over = fill.is_read && fill.plan.is_done() && fill.ready.is_empty();
         let is_bottom = fill.is_bottom;
-        if !records.is_empty()
-            && let Err(trouble) = node.database.save(&records)
-        {
-            log(&format!(
-                "Columns of older blocks can't be saved: {trouble}"
-            ));
-            self.fill = None;
-            self.fill_after = now.saturating_add(FILL_REST);
-            return;
-        }
         let mut custody_from = self.custody_from;
         if let Some(slot) = lowest {
             custody_from = custody_from.min(slot);
         }
+        if is_over && is_bottom {
+            // Below the walk, blocks came with all columns, or the specs want none.
+            custody_from = 0;
+        }
+        let beginning =
+            (custody_from < self.custody_from).then(|| (custody_from, self.columns.clone()));
+        let writing = Writing::Columns {
+            custody_from,
+            is_over,
+            is_bottom,
+        };
+        if records.is_empty() && beginning.is_none() {
+            self.columns_written(writing, Outcome::Written, now);
+            return;
+        }
+        self.writes.give(Job {
+            records,
+            then: Vec::new(),
+            beginning,
+        });
+        self.writing = writing;
+    }
+
+    /// Takes what the writer did, if it is done, and gives it what is due. Gives whether it
+    /// has a job still.
+    pub fn take_written(&mut self, node: &mut Node, now: u64) -> bool {
+        if let Some(outcome) = self.writes.take(node) {
+            match std::mem::replace(&mut self.writing, Writing::Nothing) {
+                Writing::Nothing | Writing::Stale => {}
+                Writing::Blocks { oldest, bad } => {
+                    self.blocks_written(node, oldest, bad, outcome);
+                }
+                writing @ Writing::Columns { .. } => self.columns_written(writing, outcome, now),
+                Writing::Beginning => {
+                    if let Outcome::Unnoted(reason) | Outcome::Failed(reason) = outcome {
+                        log(&format!("The columns that are kept aren't noted: {reason}"));
+                    }
+                }
+                Writing::History => {
+                    if let Outcome::Unnoted(_) | Outcome::Failed(_) = outcome {
+                        log("The history of older blocks can't be noted");
+                    }
+                }
+            }
+        }
+        self.give_due(node);
+        self.writes.is_busy()
+    }
+
+    /// Once columns are saved, other nodes may hear that the node has them.
+    fn columns_written(&mut self, writing: Writing, outcome: Outcome, now: u64) {
+        let Writing::Columns {
+            custody_from,
+            is_over,
+            is_bottom,
+        } = writing
+        else {
+            return;
+        };
+        match outcome {
+            Outcome::Written => {}
+            Outcome::Unnoted(reason) => {
+                log(&format!("The columns that are kept aren't noted: {reason}"));
+            }
+            Outcome::Failed(trouble) => {
+                log(&format!(
+                    "Columns of older blocks can't be saved: {trouble}"
+                ));
+                self.fill = None;
+                self.fill_after = now.saturating_add(FILL_REST);
+                return;
+            }
+        }
         if is_over {
             self.fill = None;
             if is_bottom {
-                // Below the walk, blocks came with all columns, or the specs want none.
-                custody_from = 0;
                 log("The new columns of older blocks are here, as far back as needed");
             } else {
                 // A block that can't be read: not before a restart.
@@ -483,10 +637,6 @@ impl Backfiller {
         }
         if custody_from < self.custody_from {
             self.custody_from = custody_from;
-            let folder = node.settings.folder;
-            if let Err(reason) = keep_beginning(folder, custody_from, &self.columns) {
-                log(&format!("The columns that are kept aren't noted: {reason}"));
-            }
         }
     }
 
@@ -528,9 +678,8 @@ impl Backfiller {
                 },
                 parent: link.parent,
             };
-            if node_history(node, &history).is_none() {
-                log("The history of older blocks can't be noted");
-            }
+            self.history_due = Some(history);
+            self.give_due(node);
         }
         let s = node.spec_at(link.slot);
         let needs = needs_of(&s, &signed);
@@ -694,16 +843,10 @@ impl Backfiller {
             }
             oldest = Some(Link { slot, root, parent });
         }
-        if !records.is_empty()
-            && let Err(trouble) = node.database.save(&records)
-        {
-            log(&format!("Older blocks can't be saved: {trouble}"));
-            oldest = None;
-            bad = Some(0);
-        }
+        // The history names the oldest, so the writer writes it after the blocks. With one job
+        // at a time, its number is still the next one then.
+        let mut then = Vec::new();
         if let Some(link) = oldest {
-            self.saved = link;
-            self.is_whole = true;
             let history = History {
                 oldest: store::Place {
                     slot: link.slot,
@@ -711,9 +854,49 @@ impl Backfiller {
                 },
                 parent: link.parent,
             };
-            if node_history(node, &history).is_none() {
-                log("The history of older blocks can't be noted");
+            then.push(Record::history(
+                node.database.index().next_number(),
+                &history,
+            ));
+        }
+        if records.is_empty() && then.is_empty() {
+            self.blocks_written(node, None, bad, Outcome::Written);
+            return;
+        }
+        self.writes.give(Job {
+            records,
+            then,
+            beginning: None,
+        });
+        self.writing = Writing::Blocks { oldest, bad };
+    }
+
+    /// Once blocks are saved, other nodes may hear that the node has them. Below a bad one,
+    /// all is asked for again.
+    fn blocks_written(
+        &mut self,
+        node: &mut Node,
+        oldest: Option<Link>,
+        bad: Option<u64>,
+        outcome: Outcome,
+    ) {
+        match outcome {
+            Outcome::Written => {}
+            Outcome::Unnoted(_) => log("The history of older blocks can't be noted"),
+            Outcome::Failed(trouble) => {
+                log(&format!("Older blocks can't be saved: {trouble}"));
+                // None of it counts, not even the oldest block's own data: fetching begins
+                // again from what is on the disk, as after a restart.
+                self.stage = Stage::Walking {
+                    oldest: self.saved,
+                    steps: 0,
+                };
+                return;
             }
+        }
+        if let Some(link) = oldest {
+            self.saved = link;
+            self.is_whole = true;
         }
         if let Some(from) = bad {
             // Below the last good block, all is asked for again.
@@ -808,10 +991,6 @@ fn read_for_fill(
             return;
         }
     }
-}
-
-fn node_history(node: &mut Node, history: &History) -> Option<()> {
-    node.database.save_history(history).ok()
 }
 
 /// The root of the genesis block, if the newest state still knows it.

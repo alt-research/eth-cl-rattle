@@ -31,6 +31,7 @@ mod state_diff;
 mod trusted;
 mod validating;
 mod votes;
+mod writer;
 
 #[cfg(test)]
 mod tests;

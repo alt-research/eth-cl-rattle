@@ -381,6 +381,7 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
     chain.set_builders(builders);
     chain.set_fetching(fetching);
     chain.set_archive(archive);
+    let writer = chain.take_backfill_writer();
     let (_, outcome) = both(
         move || {
             both(
@@ -409,9 +410,18 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
                                     }
                                 },
                                 move || {
-                                    if let Some(worker) = worker {
-                                        worker.run();
-                                    }
+                                    both(
+                                        move || {
+                                            if let Some(worker) = worker {
+                                                worker.run();
+                                            }
+                                        },
+                                        move || {
+                                            if let Some(writer) = writer {
+                                                writer.run();
+                                            }
+                                        },
+                                    )
                                 },
                             )
                         },

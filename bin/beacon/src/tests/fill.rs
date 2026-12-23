@@ -1,12 +1,14 @@
 // A node of Fulu that keeps more columns now fetches those that its blocks lack from others,
 // which answer as `Library` does. It tells a lower earliest slot only for what it saved.
 
+use super::backfill::write;
 use super::gloas::genesis;
 use crate::backfill::Backfiller;
 use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
 use crate::serve::Library;
+use crate::writer::Writer;
 use follow::Genesis;
 use json::to_hex;
 use kzg::{CellProver, Setup};
@@ -130,20 +132,26 @@ fn has_all_from(node: &Node, made: &[Made], from: u64) -> bool {
 
 /// Answers what the node asks for, as the others would, until it says that it has all.
 /// Meanwhile what it says is never more than it has. Gives how often each was blamed.
+/// Without a writer, nothing is written, as if the disk were too busy.
 fn run(
     nodes: &mut [Node],
     ways: &[Way],
     backfill: &mut Backfiller,
+    writer: Option<&Writer>,
     made: &[Made],
+    rounds: usize,
 ) -> HashMap<u64, usize> {
     let (client, servers) = nodes.split_first_mut().unwrap();
     let orders = Queue::new();
     let all: Vec<u64> = (0..128).collect();
     let mut blames = HashMap::new();
     let mut earliest = backfill.earliest(client);
-    for _ in 0..300 {
+    for _ in 0..rounds {
         let now = client.store.time_ms;
         backfill.run(client, &orders, now, true);
+        if let Some(writer) = writer {
+            write(backfill, writer, client);
+        }
         for order in orders.take() {
             let ask = match order {
                 Order::Ask(ask) => ask,
@@ -290,13 +298,14 @@ fn new_columns_of_older_blocks_come_from_others() {
     for ways in [vec![Way::Honest], vec![Way::BadProof, Way::Honest]] {
         with_nodes("columns", ways.len() + 1, |nodes, made, beginning| {
             let mut backfill = Backfiller::new(&nodes[0], BEFORE.to_vec(), 0);
+            let writer = backfill.take_writer().unwrap();
             for peer in 1..=ways.len() as u64 {
                 backfill.update(peer, status(), (0..128).collect());
             }
             assert_eq!(backfill.earliest(&nodes[0]), 0);
             backfill.keep_columns(NOW.to_vec(), CHANGE);
             assert_eq!(backfill.earliest(&nodes[0]), CHANGE);
-            let blames = run(nodes, &ways, &mut backfill, made);
+            let blames = run(nodes, &ways, &mut backfill, Some(&writer), made, 300);
             assert_eq!(backfill.earliest(&nodes[0]), 0);
             check(&nodes[0], made);
             // As a restart would read it.
@@ -317,6 +326,7 @@ fn new_columns_of_older_blocks_come_from_others() {
 fn nothing_is_fetched_before_the_blocks_are_final() {
     with_nodes("final", 2, |nodes, made, _| {
         let mut backfill = Backfiller::new(&nodes[0], BEFORE.to_vec(), 0);
+        let writer = backfill.take_writer().unwrap();
         backfill.update(1, status(), (0..128).collect());
         backfill.keep_columns(NOW.to_vec(), CHANGE);
         let finalized = nodes[0].store.finalized;
@@ -324,14 +334,52 @@ fn nothing_is_fetched_before_the_blocks_are_final() {
         let orders = Queue::new();
         let now = nodes[0].store.time_ms;
         backfill.run(&mut nodes[0], &orders, now, true);
+        write(&mut backfill, &writer, &mut nodes[0]);
         assert!(orders.take().is_empty());
         assert_eq!(backfill.earliest(&nodes[0]), CHANGE);
         // Once they are, a restart that kept the change goes on from it.
         nodes[0].store.finalized = finalized;
         let mut again = Backfiller::new(&nodes[0], NOW.to_vec(), CHANGE);
+        let writer = again.take_writer().unwrap();
         again.update(1, status(), (0..128).collect());
-        run(nodes, &[Way::Honest], &mut again, made);
+        run(nodes, &[Way::Honest], &mut again, Some(&writer), made, 300);
         assert_eq!(again.earliest(&nodes[0]), 0);
         check(&nodes[0], made);
+    });
+}
+
+#[test]
+fn columns_are_told_only_once_they_are_written() {
+    with_nodes("slow", 2, |nodes, made, beginning| {
+        let mut backfill = Backfiller::new(&nodes[0], BEFORE.to_vec(), 0);
+        let writer = backfill.take_writer().unwrap();
+        backfill.update(1, status(), (0..128).collect());
+        backfill.keep_columns(NOW.to_vec(), CHANGE);
+        write(&mut backfill, &writer, &mut nodes[0]);
+        // Then the writer writes nothing, as if the disk were too busy. What came waits,
+        // and what the node tells stays where it was.
+        run(nodes, &[Way::Honest], &mut backfill, None, made, 50);
+        assert_eq!(backfill.earliest(&nodes[0]), CHANGE);
+        assert!(!has_all_from(&nodes[0], made, 0));
+        // Once the writer has written a job, the node hears of it, and tells it.
+        assert!(writer.work());
+        assert_eq!(backfill.earliest(&nodes[0]), CHANGE);
+        write(&mut backfill, &writer, &mut nodes[0]);
+        let told = backfill.earliest(&nodes[0]);
+        assert!(told < CHANGE, "{told}");
+        assert!(has_all_from(&nodes[0], made, told));
+        run(
+            nodes,
+            &[Way::Honest],
+            &mut backfill,
+            Some(&writer),
+            made,
+            300,
+        );
+        assert_eq!(backfill.earliest(&nodes[0]), 0);
+        check(&nodes[0], made);
+        let text = std::fs::read_to_string(beginning).unwrap();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(words[2..], ["0", "10", "33", "70", "101"]);
     });
 }

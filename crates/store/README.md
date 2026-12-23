@@ -33,6 +33,11 @@ database.save_history(&History { oldest, parent })?;   // older blocks, once the
   you can, since it then syncs each folder only once.
 - `point` refuses pointers to something that isn't there, and `save_history` a history whose
   oldest block isn't.
+- So that a thread doesn't wait for the disk, another one can write with `database.files()`,
+  in the same way. The database counts the records only once it is told of them with
+  `learn_records`, or `learn` for their names. `beacon` writes the older blocks and then their
+  history like that, one job at a time, so that the history's number (`next_number`) is still
+  the next one when the thread is done.
 - The **anchor** is the state that a restart begins with. It has to be final, but may be
   older than the finalized checkpoint. A state of Hoodi takes 235 MB, so writing one in
   each epoch would be 50 GB a day. The blocks after it are applied again.

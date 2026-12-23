@@ -145,7 +145,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 269 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 271 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Thirteen more changes look alike but do no harm, since another check
@@ -153,21 +153,22 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 269 | 269 | 0 |
+| Faults | 271 | 271 | 0 |
 | Harmless | 13 | 0 | 13 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 282 changes: 269 refused, 13 accepted, 0 not as expected
+# 284 changes: 271 refused, 13 accepted, 0 not as expected
 ```
 
 The complete list, which had 254 changes then, was run on December 22, 2026 (UTC), on the sources of
 commit 542b1b8. After that, the changes to each crate were run again when its code had changed:
 `gossip`, `transition`, `produce` and `beacon_api` on 1003553, `engine`, `sidecars` and `beacon` on
 17eb9fa, and `store` on the sources named above, with those to the two files of `beacon` that had
-changed since. The fourteen for the saved keys, for the columns of older blocks, for the archive of
-old states, for the older blocks of `beacon follow` and for the clients that wait for old states
-were run on the sources of their commits, and all were refused. The harmless one for those clients
+changed since. The sixteen for the saved keys, for the columns of older blocks, for the archive of
+old states, for the older blocks of `beacon follow`, for the clients that wait for old states and
+for the thread that writes older blocks were run on the sources of their commits, and all were
+refused. The harmless one for those clients
 was accepted.
 
 Five of the harmless ones were on the list of faults at first, until the proofs accepted them.
@@ -699,6 +700,68 @@ A node that sends a column with a wrong proof is blamed, and only that one. Noth
 while the blocks aren't final, and a node started again goes on. The planner's tests in
 [`tests_backfill.rs`](../crates/peers/src/tests_backfill.rs) ask only for columns, of blocks that
 are on the disk, from nodes that have them, and give new columns also to blocks that wait.
+
+### Beside other writers
+
+Each file of an older block is synced, and there are up to three a block. While the chain's
+thread did that, a busy disk held it up. On `hegota-devnet-0`, a node of commit 4da2ee5 with
+`devnet/heze-beta6.patch` fetched 60,064 slots of older blocks and took more than a second for 11
+small answers, up to 8.2 s. On that machine, the files of 32 blocks took 0.24 s to sync on a quiet
+disk, and 11.4 s at the median beside four programs that wrote. Now a thread of its own,
+[`writer.rs`](../bin/beacon/src/writer.rs), writes them, first the blocks with their data and then
+the history that names them. The chain's thread learns of them only once they are on the disk.
+Until then, what came waits in the plan, which holds 256 blocks at the most, so a slow disk slows
+the fetching and not the head. The columns of new custody groups and the folder's beginning go the
+same way.
+
+On December 23, 2026, two nodes joined Hoodi from the same final state at slot 4,647,744, at the
+same time and on the same disk of a virtual machine that did other work too: one of commit 9d301ec,
+before this change, and one with it. Neither had an execution client. Once both fetched older
+blocks, [`tools/disk_load.py`](../tools/disk_load.py) asked each for the sync status and the head's
+header, one after the other, each on a new connection, for 300 s. Then it did the same for 300 s
+while four threads wrote 256 MB files and synced each one, and then for 300 s more without them.
+Meanwhile it timed, every 10 s, the writing and syncing of 96 files as large as 32 blocks' with
+their payloads and columns. That took 0.23 s at the median while the disk was quiet, and 16 s beside
+the four writers, at the longest 27 s.
+
+| While the disk | Node | Small answers | Over 1 s | Head seen into its slot, median and latest | Older blocks saved |
+|---|---|---|---|---|---|
+| Is quiet | Before | 4,858: 25 ms median, 99 % in 217 ms, longest 2.1 s | 5 | 1.6 s, 5.2 s | 8.2 a second |
+| | After | 4,938: 36 ms, 181 ms, 1.6 s | 2 | 1.6 s, 5.1 s | 9.5 a second |
+| Has four writers | Before | 628: 45 ms, 15.5 s, 23.6 s | 37 | 9.4 s, 28.3 s | 1.4 a second |
+| | After | 4,020: 36 ms, 524 ms, 2.9 s | 30 | 3.0 s, 4.5 s | 6.1 a second |
+| Is quiet again | Before | 5,534: 11 ms, 195 ms, 1.5 s | 4 | 1.4 s, 3.1 s | 6.0 a second |
+| | After | 5,944: 11 ms, 160 ms, 1.2 s | 1 | 1.2 s, 3.1 s | 6.6 a second |
+
+Beside the writers, the node from before answered 628 times and the other 4,020, as each of its
+answers waited for its saves. It saw a head up to 28 s late, more than two slots, and saved older
+blocks less than a quarter as fast. With the change, small answers took as long at the median as on a quiet disk. The
+head came 1.4 s later than then, and 30 answers took more than a second, up to 2.9 s. The chain's
+thread still saves new blocks, their columns and states itself, which the slow syncs may explain,
+but that wasn't measured apart. Neither node said that something couldn't be saved.
+
+Then both were started again on their folders, with their ports swapped. Each went on from its
+history, below the first state, and the same measurement gave the same picture. Beside the
+writers, the node from before answered 622 times, 99 % in 15.7 s and at the longest in 34.8 s, and
+saw a head up to 33.4 s late (7.6 s at the median). The node with the change answered 3,976 times,
+99 % in 691 ms and at the longest in 3.4 s (27 over 1 s), and saw each head 3.1 s into its slot at
+the median and 4.8 s at the latest. It saved 6.0 older blocks a second, and the other 1.5. On a
+quiet disk, both answered in about 40 ms at the median and saw the head about 1.5 s into its
+slot. The 13,127 blocks and 13,061 payload envelopes that both had then, from slot 4,634,018 to
+4,648,027, were byte for byte the same in both folders, and the node with the change had all
+that the other had. Their columns weren't compared, since each node keeps other ones. The
+public Hoodi node refused `tools/check_backfill.py` (403), so nothing was compared with it.
+
+The unit tests in [`backfill.rs`](../bin/beacon/src/tests/backfill.rs) let the writer write
+nothing for 50 rounds. Meanwhile no block that came is known or told, and the history stays
+where it was. Once it writes, the blocks and then their history are on the disk, and the node tells
+of them only after it has heard so. After a crash before that history, a start finds the blocks on
+the disk and asks for none of them again. While the folders of blocks and blobs can't be written,
+no history is written either, and once they can, all comes again. The first version of the writer,
+which did what the code before it did after a failed write, lost the blobs of the first state's
+own block there. A writer on a thread of its own writes all, and ends once the chain's thread
+lets go of it. In [`fill.rs`](../bin/beacon/src/tests/fill.rs), columns are told only once they
+are written.
 
 ### For `beacon follow`
 

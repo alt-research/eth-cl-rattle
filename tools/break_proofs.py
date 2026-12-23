@@ -554,6 +554,11 @@ FAULTS = [
         ("let after = clock.first_slot(epoch.saturating_add(2));", "let after = clock.first_slot(epoch + 2);")]),
     ("validator", "distributed.rs", "an underflow", [
         ("let late = now().saturating_sub(board.clock.start_of(slot));", "let late = now() - board.clock.start_of(slot);")]),
+    # the thread that writes older blocks
+    ("beacon", "writer.rs", "an index past the end", [
+        ("let any = !jobs.is_empty();", "let any = !jobs[0].records.is_empty() || !jobs.is_empty();")]),
+    ("beacon", "backfill.rs", "an overflow", [
+        ("self.fill_after = now.saturating_add(FILL_REST);", "self.fill_after = now + FILL_REST;")]),
 ]
 
 HARMLESS = [

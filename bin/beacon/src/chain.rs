@@ -12,7 +12,7 @@ use crate::clock::{milliseconds, pause, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
 use crate::fetcher::{Fetching, Find, Wish};
 use crate::files::parse_block;
-use crate::join::{keep_beginning, save_groups};
+use crate::join::save_groups;
 use crate::network::{Event, Order};
 use crate::news::News;
 use crate::node::{NO_ROOT, Node, log};
@@ -21,6 +21,7 @@ use crate::queue::Queue;
 use crate::serve::Library;
 use crate::server::Server;
 use crate::votes::Vote;
+use crate::writer::Writer;
 use beacon_api::{Identity, Peer};
 use follow::{Block, Place};
 use fork_choice::Verdict as PayloadVerdict;
@@ -263,6 +264,11 @@ impl<'a> Chain<'a> {
         self.archive = archive;
     }
 
+    /// The thread that writes older blocks, which has to run beside the chain's.
+    pub fn take_backfill_writer(&mut self) -> Option<Writer> {
+        self.backfill.take_writer()
+    }
+
     /// Goes on until something is wrong with this node, or the network has failed.
     pub fn run(mut self) -> Result<bool, String> {
         loop {
@@ -423,12 +429,9 @@ impl<'a> Chain<'a> {
         self.node.keep_columns(&columns);
         self.columns = columns;
         let next = self.node.store.current_slot().saturating_add(1);
+        // It notes them in the folder's beginning too, on the thread that writes for it.
         self.backfill.keep_columns(self.columns.clone(), next);
         self.earliest = self.backfill.earliest(&self.node);
-        let folder = self.node.settings.folder;
-        if let Err(reason) = keep_beginning(folder, next, &self.columns) {
-            log(&format!("The columns that are kept aren't noted: {reason}"));
-        }
     }
 
     /// Sends new updates for light clients to other nodes, once this node follows the
