@@ -445,7 +445,7 @@ fn join_with(
         Some((executor, executing)) => (Some(executor), Some(executing)),
         None => (None, None),
     };
-    let (saver, saving) = Saver::new(node.database.files());
+    let (saver, saving) = Saver::new(node.database.files(), node.settings.threads);
     let (archive, worker) = match place.archive {
         Some(layers) => {
             let (archive, worker) = Archive::new(&mut node, layers);

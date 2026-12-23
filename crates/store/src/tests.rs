@@ -828,6 +828,33 @@ fn each_column_can_be_read_without_the_others() {
 }
 
 #[test]
+fn columns_with_their_sums_are_the_same_record() {
+    let root = root_of(6);
+    let columns = vec![(127, vec![7; 9]), (0, vec![1; 12]), (64, Vec::new())];
+    let summed = columns
+        .iter()
+        .map(|(column, ssz)| (*column, hashes::sha256(ssz), ssz.clone()))
+        .collect();
+    let record = Record::summed_columns(77, root, summed).unwrap();
+    assert_eq!(
+        Some(&record),
+        Record::columns(77, root, columns.clone()).as_ref()
+    );
+
+    // With a wrong sum, that column can't be read, and the others can.
+    let mut summed: Vec<_> = columns
+        .iter()
+        .map(|(column, ssz)| (*column, hashes::sha256(ssz), ssz.clone()))
+        .collect();
+    summed[0].1[0] ^= 1;
+    let wrong = Record::summed_columns(77, root, summed).unwrap();
+    let bytes = wrong.to_bytes();
+    assert_eq!(one_column(&wrong.name, &bytes, 127), None);
+    assert_eq!(one_column(&wrong.name, &bytes, 0), Some(vec![1; 12]));
+    assert!(Record::read(&wrong.name, bytes).is_err());
+}
+
+#[test]
 fn the_index_knows_the_columns_of_all_files() {
     let (root, other) = (root_of(1), root_of(2));
     let mut index = Index::new();
