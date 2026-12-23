@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 786c2634c0268932bb1fa6091da94bd55f2915f55fd39af4b0c86c9478421983
+# d4ebdd383a592f5d09c6bc655d5ff81a9e7eb899b74206d4cc7f958122f8918e
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
 # 9dea945d5a7cfce9c66b125b1eeea6890e73de2d7797a52229cb6e569878f479
-# 7dd14df9cf594e3e89c22b0a62d771d4d4a4f9f58326e8a311178d5fa727e4ab
+# f2a627bde507ea6609d715798e48054f0697810bbab2ed74b27d585b42711978
 # 28cf80f691bab9dbb6e2dfcea75b8ac0c24ac73f73f0675d36c98e1ea8b848a6
 ```
 
@@ -146,7 +146,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 320 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 322 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Fifteen more changes look alike but do no harm, since another check
@@ -154,16 +154,16 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 320 | 320 | 0 |
+| Faults | 322 | 322 | 0 |
 | Harmless | 15 | 0 | 15 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 335 changes: 320 refused, 15 accepted, 0 not as expected
+# 337 changes: 322 refused, 15 accepted, 0 not as expected
 ```
 
 The complete list was run on December 23, 2026 (UTC), on the sources named above, in eight parts
-at once in folders of their own, on two machines.
+at once in folders of their own.
 
 Five of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -1585,6 +1585,24 @@ says how to start the first two.
 
 What wasn't tried on a live network: registrations of post-quantum keys, frame transactions, and
 an honest bid of an outside builder in Heze. The official tests cover the consensus rules for registrations.
+
+### With most of the validators
+
+On December 23, 2026 (UTC), [`hegota-clients.yaml`](../devnet/hegota-clients.yaml) ran with 288 of its
+480 validators, 60 percent, on our four nodes: `validator_count: 72` for each of them and 32 for each of
+the six others, all of ours with our own validator client. The programs were those named at the top, with
+their proofs. So this node's blocks were those that the six other clients had to build on.
+
+- **The chain:** a block in each of slots 1 to 173, 142 of them in Heze, and the same one at all ten nodes
+  and execution clients. All payloads were used, with 19,944 transactions and 2,024 blobs. Epoch 19 was
+  final in slot 173.
+- **Whose blocks:** 109 were ours, 63 percent. The others were Prysm's (19), Lodestar's (13), Nimbus' (10),
+  ethlambda's and Teku's (9 each) and Lighthouse's (4).
+- **Memory:** 207 to 243 MiB for each of our nodes, 257 for Prysm, 273 for Nimbus, 527 for ethlambda, 805
+  for Lighthouse, 1,015 for Teku and 2,158 for Lodestar. That is one look at `docker stats` at the end.
+
+It takes two thirds of the validators to make a block final. With 60 percent, a mistake in our node alone
+couldn't have done that, which is why it wasn't more.
 
 ### With a slasher, an archive and builders
 

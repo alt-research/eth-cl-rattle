@@ -382,8 +382,8 @@ FAULTS = [
          "        .clamp(spec.samples_per_slot, spec.number_of_custody_groups);")]),
     ("beacon", "network/discover.rs", "a slice past the end", [
         ("self.buffer.get(..length).unwrap_or(&[]).to_vec()", "self.buffer[..length].to_vec()")]),
-    ("beacon", "api.rs", "a slice past the end", [
-        ("let slot = ssz.get(100..108)?.first_chunk::<8>()?;", "let slot = ssz[100..108].first_chunk::<8>()?;")]),
+    ("beacon", "api.rs", "an index past the end", [
+        ("let entry = store.entries.get(place)?;", "let entry = &store.entries[place];")]),
     ("beacon", "api.rs", "an overflow", [
         ("        checkpoint.epoch.saturating_mul(per_epoch)\n", "        checkpoint.epoch * per_epoch\n")]),
     ("beacon", "api.rs", "a division by zero", [
@@ -723,6 +723,14 @@ def main():
     wanted = sys.argv[2:]
     changes = [(True, *fault) for fault in FAULTS] + [(False, *change) for change in HARMLESS]
     changes = [change for change in changes if not wanted or change[1] in wanted]
+    for _, package, source, what, replacements in changes:
+        path = "%s/src/%s" % (folder_of(package), source)
+        with open(path, encoding="utf-8") as file:
+            text = file.read()
+        for old, new in replacements:
+            if old not in text:
+                sys.exit("%s has changed: there is no %r" % (path, old))
+            text = text.replace(old, new, 1)
     surprises = 0
     for package in sorted({change[1] for change in changes}):
         if open_goals(package)[0]:
@@ -736,8 +744,6 @@ def main():
             before = file.read()
         after = before
         for old, new in replacements:
-            if old not in after:
-                sys.exit("%s has changed: there is no %r" % (path, old))
             after = after.replace(old, new, 1)
         with open(path, "w", encoding="utf-8") as file:
             file.write(after)

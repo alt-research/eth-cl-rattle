@@ -89,7 +89,7 @@ validator make-key --data-dir data --validators-dir keys --secrets-dir secrets N
   and two caches, `NAME.xmss-cache` and `NAME.vrf-cache`. The caches aren't secret, and `make-key` makes
   them again if they are lost. `run` has to be stopped for a moment then, since the new key is counted
   in the data folder.
-- **To register the key** ([EIP-8483](https://github.com/ethereum/EIPs/blob/master/EIPS/eip-8483.md)),
+- **To register the key** ([EIP-8483](https://github.com/ethereum/EIPs/blob/113fd3392a07ea82caefceed53ace32b2ae64f8f/EIPS/eip-8483.md)),
   `make-registration` prints what the validator's withdrawal address has to send to the contract, with a
   fee: the validator's BLS key, the new key, and a signature that shows that whoever registers it has
   it. That takes one of the key's leaves. The program doesn't send it itself. `--chain-id` is that of
