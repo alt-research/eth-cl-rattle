@@ -233,6 +233,11 @@ impl Leaves {
         &self.network
     }
 
+    /// The leaf where a key signs next, if it is counted.
+    pub fn next(&self, key: &PqPubkey) -> Option<u64> {
+        Some(self.counts.get(key)?.next)
+    }
+
     /// How many leaves a key has left, if it is counted.
     pub fn left(&self, key: &PqPubkey) -> Option<u64> {
         let count = self.counts.get(key)?;

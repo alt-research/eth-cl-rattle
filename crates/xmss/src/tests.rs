@@ -212,9 +212,14 @@ fn keys_from_parts_and_caches_are_the_same() {
     for kept in [11, 12, 13, 40] {
         let mut key = Key::from_parts(&seed, height, kept, &all).unwrap();
         assert_eq!(key.public_key(), public_key);
-        let mut again = Key::from_cache(&seed, &public_key, &cache, kept).unwrap();
+        let mut again = Key::from_cache(&seed, &public_key, &cache, kept, 0).unwrap();
+        // The part that it needs first comes from the cache, whichever leaf that is.
+        for leaf in [0, 5000, 8191, 8192, u32::MAX] {
+            let mut later = Key::from_cache(&seed, &public_key, &cache, kept, leaf).unwrap();
+            assert_eq!(later.sign(5000, &message).unwrap(), signatures[3]);
+        }
         let higher = key.cache();
-        let mut from_higher = Key::from_cache(&seed, &public_key, &higher, 0).unwrap();
+        let mut from_higher = Key::from_cache(&seed, &public_key, &higher, 0, 0).unwrap();
         for (leaf, signature) in [0, 1023, 1024, 5000, 8191].iter().zip(&signatures) {
             assert_eq!(
                 &key.sign(*leaf, &message).unwrap(),
@@ -226,22 +231,22 @@ fn keys_from_parts_and_caches_are_the_same() {
         }
     }
     // A cache needs the right seed and public key, and has to be whole.
-    assert!(Key::from_cache(&test_seed(78), &public_key, &cache, 10).is_none());
+    assert!(Key::from_cache(&test_seed(78), &public_key, &cache, 10, 0).is_none());
     let mut other = public_key;
     other[NODE] ^= 1;
-    assert!(Key::from_cache(&seed, &other, &cache, 10).is_none());
+    assert!(Key::from_cache(&seed, &other, &cache, 10, 0).is_none());
     let mut changed = cache.clone();
     changed[8 + 3 * NODE] ^= 1;
-    assert!(Key::from_cache(&seed, &public_key, &changed, 10).is_none());
-    assert!(Key::from_cache(&seed, &public_key, &cache[..cache.len() - 1], 10).is_none());
-    assert!(Key::from_cache(&seed, &public_key, &cache[..8 + 3 * NODE], 10).is_none());
+    assert!(Key::from_cache(&seed, &public_key, &changed, 10, 0).is_none());
+    assert!(Key::from_cache(&seed, &public_key, &cache[..cache.len() - 1], 10, 0).is_none());
+    assert!(Key::from_cache(&seed, &public_key, &cache[..8 + 3 * NODE], 10, 0).is_none());
     assert!(Key::from_parts(&seed, height, 10, &all[1..]).is_none());
     // A small key's cache is checked against its leaves.
     let small = Key::generate(&seed, 4).unwrap();
     let mut changed = small.cache();
-    assert!(Key::from_cache(&seed, &small.public_key(), &changed, 0).is_some());
+    assert!(Key::from_cache(&seed, &small.public_key(), &changed, 0, 0).is_some());
     changed[9] ^= 1;
-    assert!(Key::from_cache(&seed, &small.public_key(), &changed, 0).is_none());
+    assert!(Key::from_cache(&seed, &small.public_key(), &changed, 0, 0).is_none());
 }
 
 #[test]

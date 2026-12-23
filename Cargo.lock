@@ -747,6 +747,8 @@ dependencies = [
  "tls_x509",
  "types",
  "validator_core",
+ "vrf",
+ "xmss",
 ]
 
 [[package]]

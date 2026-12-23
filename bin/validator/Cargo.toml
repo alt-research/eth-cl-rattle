@@ -21,3 +21,5 @@ tls = { workspace = true }
 tls_x509 = { workspace = true }
 types = { path = "../../crates/types" }
 validator_core = { path = "../../crates/validator_core" }
+vrf = { path = "../../crates/vrf" }
+xmss = { path = "../../crates/xmss" }

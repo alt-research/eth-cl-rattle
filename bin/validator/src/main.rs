@@ -8,6 +8,7 @@ mod aggregating;
 mod board;
 mod commands;
 mod connection;
+mod counter;
 mod distributed;
 mod exits;
 mod files;

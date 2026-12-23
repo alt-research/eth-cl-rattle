@@ -120,14 +120,14 @@ fn vote(
         end,
         |signed: crate::keys::Turn| {
             let mut list = Vec::with_capacity(signed.len());
-            for (place, signature) in signed {
+            for (place, seal) in signed {
                 if let Some(duty) = duties.get(place) {
                     list.push(SingleAttestation {
                         committee_index: duty.committee_index,
                         attester_index: duty.validator_index,
                         data,
-                        signature,
-                        pq_signature: types::Seq::new(Vec::new()),
+                        signature: seal.signature,
+                        pq_signature: seal.pq_signature,
                     });
                 }
             }

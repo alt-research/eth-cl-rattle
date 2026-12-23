@@ -16,6 +16,8 @@ rattle_binary(
         "//crates/table",
         "//crates/types",
         "//crates/validator_core",
+        "//crates/vrf",
+        "//crates/xmss",
         "@rattle//library/std",
         "@tls_rattle//crates/tls",
         "@tls_rattle//crates/tls_x509",

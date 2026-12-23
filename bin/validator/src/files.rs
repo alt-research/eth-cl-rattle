@@ -21,6 +21,12 @@ pub fn sync_folder(path: &str) -> Result<(), String> {
 /// name. The folder has to be there. The file is made with the rights `RIGHTS`, so it is never
 /// open to others, not even for a moment.
 pub fn save(folder: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+    replace(folder, name, bytes)?;
+    Ok(())
+}
+
+/// The same, and gives the file, to write more after its end.
+pub fn replace(folder: &str, name: &str, bytes: &[u8]) -> Result<File, String> {
     let path = format!("{folder}/{name}");
     let new = format!("{path}.new");
     let told = |error| format!("{new}: {error}");
@@ -38,7 +44,8 @@ pub fn save(folder: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
     file.write_all(bytes).map_err(told)?;
     sync(&file).map_err(told)?;
     fs::rename(&new, &path).map_err(told)?;
-    sync_folder(folder)
+    sync_folder(folder)?;
+    Ok(file)
 }
 
 /// Makes a folder, if it isn't there, so that it stays after a crash.

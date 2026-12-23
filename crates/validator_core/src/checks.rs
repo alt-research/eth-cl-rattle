@@ -4,19 +4,18 @@
 // epoch that is far ahead: slashing protection would then refuse every later vote.
 
 use crate::answers::BlockDuty;
+use crate::signing::Seal;
 use slashing_protection::Root;
 use transition::constants::SELF_BUILD;
 use types::builder::BlindedBeaconBlock;
 use types::network::SyncCommitteeContribution;
 use types::{
     Address, Attestation, AttestationData, BeaconBlock, ExecutionPayloadEnvelope, Fork,
-    PayloadAttestationData, Signature, Spec, Ssz,
+    PayloadAttestationData, Reveal, Signature, Spec, Ssz,
 };
 
 /// How long an offset in SSZ is.
 const OFFSET: usize = 4;
-/// Something signed in SSZ starts with its place, and the signature.
-const SIGNED_HEAD: usize = OFFSET + 96;
 
 /// Whether a vote is for this slot, and has the form that all votes have since Electra. From
 /// Gloas on, the index says whether the block's payload is in the chain.
@@ -110,10 +109,13 @@ fn offset(bytes: &[u8], i: usize) -> Option<usize> {
     Some(u32::from_le_bytes(bytes) as usize)
 }
 
-/// Something signed in SSZ, of which the bytes are known.
-fn signed(message: &[u8], signature: &Signature) -> Vec<u8> {
-    let mut out = Vec::with_capacity(SIGNED_HEAD.saturating_add(message.len()));
-    out.extend_from_slice(&(SIGNED_HEAD as u32).to_le_bytes());
+/// Something signed in SSZ, of which the bytes are known. It starts with its place, and the
+/// signature.
+fn signed(message: &[u8], seal: &Seal) -> Vec<u8> {
+    let signature = seal.bytes();
+    let head = OFFSET.saturating_add(signature.len());
+    let mut out = Vec::with_capacity(head.saturating_add(message.len()));
+    out.extend_from_slice(&(head as u32).to_le_bytes());
     out.extend_from_slice(signature);
     out.extend_from_slice(message);
     out
@@ -173,8 +175,8 @@ impl<'a> Contents<'a> {
 
     /// The block with its signature, as it is published. Its blobs go with it, or from Gloas
     /// on with the payload.
-    pub fn signed(&self, signature: &Signature) -> Vec<u8> {
-        let signed = signed(self.block_bytes, signature);
+    pub fn signed(&self, seal: &Seal) -> Vec<u8> {
+        let signed = signed(self.block_bytes, seal);
         if self.envelope.is_some() {
             signed
         } else {
@@ -183,8 +185,16 @@ impl<'a> Contents<'a> {
     }
 
     /// The payload with its signature and its blobs, as it is published from Gloas on.
-    pub fn signed_payload(&self, signature: &Signature) -> Vec<u8> {
-        self.with_blobs(&signed(self.envelope_bytes, signature))
+    pub fn signed_payload(&self, seal: &Seal) -> Vec<u8> {
+        self.with_blobs(&signed(self.envelope_bytes, seal))
+    }
+}
+
+/// Whether a block reveals what its proposer wants to.
+fn reveals(block: &BeaconBlock, reveal: &Reveal) -> bool {
+    match reveal {
+        Reveal::Signature(signature) => block.body.randao_reveal == *signature,
+        Reveal::Secret(proof) => block.body.vrf_reveal == *proof,
     }
 }
 
@@ -223,7 +233,7 @@ pub fn check_block(
     s: &Spec,
     contents: &Contents,
     duty: &BlockDuty,
-    randao: &Signature,
+    reveal: &Reveal,
     fee_recipient: &Address,
 ) -> Result<(), &'static str> {
     let block = &contents.block;
@@ -233,7 +243,7 @@ pub fn check_block(
     if block.proposer_index != duty.validator_index {
         return Err("the block is another validator's");
     }
-    if block.body.randao_reveal != *randao {
+    if !reveals(block, reveal) {
         return Err("the block has another randao reveal");
     }
     if s.has(Fork::Gloas) {
@@ -280,7 +290,7 @@ pub fn check_bid_block(
     s: &Spec,
     block: &BeaconBlock,
     duty: &BlockDuty,
-    randao: &Signature,
+    reveal: &Reveal,
     fee_recipient: &Address,
 ) -> Result<(), &'static str> {
     if !s.has(Fork::Gloas) {
@@ -292,7 +302,7 @@ pub fn check_bid_block(
     if block.proposer_index != duty.validator_index {
         return Err("the block is another validator's");
     }
-    if block.body.randao_reveal != *randao {
+    if !reveals(block, reveal) {
         return Err("the block has another randao reveal");
     }
     let bid = &block.body.signed_execution_payload_bid.message;

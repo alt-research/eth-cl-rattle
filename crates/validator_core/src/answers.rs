@@ -1,6 +1,6 @@
 // What a node answers. `None` stands for an answer that can't be understood.
 
-use crate::read::{count, fixed, list, number, truth};
+use crate::read::{count, fixed, key, list, number, truth};
 use json::Json;
 use slashing_protection::Pubkey;
 use types::network::SyncCommitteeContribution;
@@ -141,7 +141,7 @@ pub fn read_validators(text: &[u8]) -> Option<Vec<Known>> {
     let mut found = Vec::new();
     for entry in list(Some(&data))? {
         found.push(Known {
-            pubkey: fixed(entry.get("validator")?.get("pubkey"))?,
+            pubkey: key(entry.get("validator")?.get("pubkey"))?,
             index: number(entry.get("index"))?,
             status: entry.get("status")?.text()?.to_string(),
         });
@@ -160,7 +160,7 @@ pub fn read_vote_duties(text: &[u8]) -> Option<(Root, Vec<VoteDuty>)> {
     let mut duties = Vec::new();
     for entry in list(answer.get("data"))? {
         duties.push(VoteDuty {
-            pubkey: fixed(entry.get("pubkey"))?,
+            pubkey: key(entry.get("pubkey"))?,
             validator_index: number(entry.get("validator_index"))?,
             slot: number(entry.get("slot"))?,
             committee_index: number(entry.get("committee_index"))?,
@@ -177,7 +177,7 @@ pub fn read_block_duties(text: &[u8]) -> Option<(Root, Vec<BlockDuty>)> {
     let mut duties = Vec::new();
     for entry in list(answer.get("data"))? {
         duties.push(BlockDuty {
-            pubkey: fixed(entry.get("pubkey"))?,
+            pubkey: key(entry.get("pubkey"))?,
             validator_index: number(entry.get("validator_index"))?,
             slot: number(entry.get("slot"))?,
         });
@@ -191,7 +191,7 @@ pub fn read_payload_duties(text: &[u8]) -> Option<(Root, Vec<PayloadDuty>)> {
     let mut duties = Vec::new();
     for entry in list(answer.get("data"))? {
         duties.push(PayloadDuty {
-            pubkey: fixed(entry.get("pubkey"))?,
+            pubkey: key(entry.get("pubkey"))?,
             validator_index: number(entry.get("validator_index"))?,
             slot: number(entry.get("slot"))?,
         });
@@ -220,7 +220,7 @@ pub fn read_sync_duties(text: &[u8]) -> Option<Vec<SyncDuty>> {
             positions.push(count(place)?);
         }
         duties.push(SyncDuty {
-            pubkey: fixed(entry.get("pubkey"))?,
+            pubkey: key(entry.get("pubkey"))?,
             validator_index: number(entry.get("validator_index"))?,
             positions,
         });

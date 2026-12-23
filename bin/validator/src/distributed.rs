@@ -19,7 +19,7 @@ use crate::clock::{now, pause};
 use crate::connection::Connection;
 use crate::nodes::{JSON, Nodes};
 use http::{Response, post_to};
-use types::{Signature, Spec};
+use types::{Reveal, Signature, Spec};
 use validator_core::answers::read_error;
 use validator_core::bodies;
 use validator_core::selections::{self, SYNC_SELECTIONS, Selection, VOTE_SELECTIONS};
@@ -244,6 +244,10 @@ pub fn block_bytes(
 
 /// The randao reveal that a new block must have: ours, or with middleware the one that it
 /// combined from the shares, which only it knows.
-pub fn randao_of(board: &Board, ours: &Signature, found: &Signature) -> Signature {
-    if board.distributed { *found } else { *ours }
+pub fn randao_of(board: &Board, ours: &Reveal, found: &Signature) -> Reveal {
+    if board.distributed {
+        Reveal::Signature(*found)
+    } else {
+        ours.clone()
+    }
 }

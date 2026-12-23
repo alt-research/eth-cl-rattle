@@ -159,6 +159,23 @@ fn first_under(number: u32, level: u32) -> u32 {
     ((number as u64) >> level << level) as u32
 }
 
+/// The part between `from` and `to` around a leaf, from all nodes of these levels.
+fn cut(levels: &[Vec<Node>], from: u32, to: u32, number: u32) -> Option<Part> {
+    let first = first_under(number, to);
+    let mut part = Vec::new();
+    let mut height = from;
+    for level in levels {
+        let start = (first >> height) as usize;
+        let count = 1usize << to.checked_sub(height)?.min(HEIGHT as u32);
+        part.push(level.get(start..start.checked_add(count)?)?.to_vec());
+        height = height.saturating_add(1);
+    }
+    Some(Part {
+        first,
+        levels: part,
+    })
+}
+
 /// How many nodes of `low(height)` a key has: each is the top of a part, with 1024 leaves
 /// below it, or all of the leaves if they are fewer.
 pub fn parts(height: u32) -> u64 {
@@ -258,7 +275,8 @@ impl Key {
     }
 
     /// A key from its seed, its public key and its cache, keeping the levels from `kept` up,
-    /// or from the level of the cache if that is higher. The public key has to come from a
+    /// or from the level of the cache if that is higher, and what the cache has below that
+    /// around the leaf `number`, where it signs next. The public key has to come from a
     /// place that can be trusted, such as the chain, and not from next to the cache: a cache
     /// and a public key that are made up could make the key sign with a one-time key twice.
     /// `None` if they don't fit together.
@@ -267,6 +285,7 @@ impl Key {
         public_key: &[u8; PUBLIC_KEY],
         cache: &[u8],
         kept: u32,
+        number: u32,
     ) -> Option<Key> {
         let (first, rest) = cache.split_first_chunk::<4>()?;
         let (last, nodes) = rest.split_first_chunk::<4>()?;
@@ -298,6 +317,11 @@ impl Key {
             let kept = between(kept, level, height);
             let mut levels = climb(&own, nodes.to_vec(), level, 0, kept);
             let nodes = levels.pop()?;
+            let middle = if kept > level && level == low(height) && number <= last {
+                Some(cut(&levels, level, kept, number)?)
+            } else {
+                None
+            };
             let upper = upper(&own, seed, height, kept, nodes);
             let root = *upper.last()?.first()?;
             Key {
@@ -308,7 +332,7 @@ impl Key {
                 height,
                 kept,
                 upper,
-                middle: None,
+                middle,
                 bottom: None,
             }
         };

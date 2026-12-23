@@ -7,12 +7,12 @@ use crate::duties::{Duties, Vote};
 use crate::events::{Event, Events, NewHead, NewPayload};
 use crate::health::{Health, health, order};
 use crate::journal::{Broken, next, note, read, start};
-use crate::signing::{Chain, Promise, Saying, is_aggregator, is_sync_aggregator};
+use crate::signing::{Chain, Promise, Saying, Seal, is_aggregator, is_sync_aggregator};
 use slashing_protection::Protection;
 use types::network::*;
 use types::{
     Attestation, AttestationData, BeaconBlock, Checkpoint, ExecutionPayloadEnvelope, Fork,
-    PayloadAttestationData, SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
+    PayloadAttestationData, Reveal, SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
 };
 
 const NETWORK: [u8; 32] = [7; 32];
@@ -363,7 +363,7 @@ fn blocks() {
     let contents = Contents::read(&s, &bytes).unwrap();
     assert!(contents.block == block && contents.envelope.is_none());
     let check = |duty: &BlockDuty, randao: &[u8; 96], recipient: &[u8; 20]| {
-        check_block(&s, &contents, duty, randao, recipient)
+        check_block(&s, &contents, duty, &Reveal::Signature(*randao), recipient)
     };
     assert_eq!(check(&DUTY, &[8; 96], &[5; 20]), Ok(()));
     assert!(check(&DUTY, &[8; 96], &[4; 20]).is_err());
@@ -378,7 +378,7 @@ fn blocks() {
         assert!(check(&other, &[8; 96], &[5; 20]).is_err());
     }
 
-    let signed = contents.signed(&[3; 96]);
+    let signed = contents.signed(&Seal::new([3; 96]));
     assert_eq!(place(&signed, 0), 12);
     let (proofs, blobs) = (place(&signed, 1), place(&signed, 2));
     let read = types::SignedBeaconBlock::read(&s, &signed[12..proofs]).unwrap();
@@ -413,16 +413,16 @@ fn blocks_with_late_payloads() {
     };
     let check = |bytes: &[u8]| {
         let contents = Contents::read(&s, bytes).unwrap();
-        check_block(&s, &contents, &DUTY, &[8; 96], &[5; 20])
+        check_block(&s, &contents, &DUTY, &Reveal::Signature([8; 96]), &[5; 20])
     };
     let bytes = pack(&block, &envelope);
     assert_eq!(check(&bytes), Ok(()));
 
     // The block goes alone, and the blobs with the payload.
     let contents = Contents::read(&s, &bytes).unwrap();
-    let signed = types::SignedBeaconBlock::read(&s, &contents.signed(&[3; 96])).unwrap();
+    let signed = types::SignedBeaconBlock::read(&s, &contents.signed(&Seal::new([3; 96]))).unwrap();
     assert!(signed.message == block && signed.signature == [3; 96]);
-    let sent = contents.signed_payload(&[7; 96]);
+    let sent = contents.signed_payload(&Seal::new([7; 96]));
     let (proofs, blobs) = (place(&sent, 1), place(&sent, 2));
     let signed = SignedExecutionPayloadEnvelope::read(&s, &sent[12..proofs]).unwrap();
     assert!(signed.message == envelope && signed.signature == [7; 96]);
@@ -597,11 +597,11 @@ fn requests() {
     ] {
         assert!(json::parse(&body).is_ok());
     }
-    let path = bodies::new_block(4, &[1; 96], &[2; 32], 0);
+    let path = bodies::new_block(4, &Reveal::Signature([1; 96]), &[2; 32], 0);
     assert!(path.starts_with("/eth/v3/validator/blocks/4?randao_reveal=0x0101"));
     assert!(path.ends_with("&builder_boost_factor=0"));
     assert!(!path.contains(' '));
-    let path = bodies::new_late_block(4, &[1; 96], &[2; 32]);
+    let path = bodies::new_late_block(4, &Reveal::Signature([1; 96]), &[2; 32]);
     assert!(path.starts_with("/eth/v4/validator/blocks/4?randao_reveal=0x0101"));
     assert!(path.ends_with("&include_payload=true") && !path.contains(' '));
     let body = json::parse(bodies::NO_BUILDERS).unwrap();
@@ -1290,7 +1290,9 @@ fn blocks_with_bids() {
     bid.parent_block_root = [4; 32];
     bid.fee_recipient = [3; 20];
     bid.builder_index = 2;
-    let check = |block: &BeaconBlock| check_bid_block(&s, block, &DUTY, &[8; 96], &[3; 20]);
+    let check = |block: &BeaconBlock| {
+        check_bid_block(&s, block, &DUTY, &Reveal::Signature([8; 96]), &[3; 20])
+    };
     assert_eq!(check(&block), Ok(()));
     let changes: [fn(&mut BeaconBlock); 6] = [
         |block| block.slot = 78,
@@ -1325,7 +1327,7 @@ fn blocks_with_bids() {
     }
     let fulu = Spec::minimal(Fork::Fulu);
     let before = new_block(&fulu);
-    assert!(check_bid_block(&fulu, &before, &DUTY, &[8; 96], &[3; 20]).is_err());
+    assert!(check_bid_block(&fulu, &before, &DUTY, &Reveal::Signature([8; 96]), &[3; 20]).is_err());
 }
 
 /// A proof that does or doesn't make a member of a committee of 32 an aggregator.

@@ -1,17 +1,16 @@
 // What validators and builders sign from Izar on: the same as the consensus specs' code.
 
+use crate::answers::BlockDuty;
+use crate::checks::{Contents, check_block};
 use crate::leaves::{LEAVES, Leaf, Leaves, Origin};
-use crate::post_quantum::{
-    Signer, Unopened, Unsigned, message, open_keys, own_bid, protected, reveal,
-};
-use crate::signing::Chain;
+use crate::post_quantum::{Seeds, Signer, Unopened, Unsigned, message, open_keys, reveal};
+use crate::signing::{Chain, Message, Seal};
 use hashes::sha256;
 use std::collections::HashMap;
-use transition::constants::DOMAIN_BEACON_BUILDER;
 use types::network::{ProposerPreferences, SingleAttestation};
 use types::{
-    AttestationData, BeaconBlock, ExecutionPayloadBid, ExecutionPayloadEnvelope, Fork,
-    PayloadAttestationData, PqPubkey, Seq, SignedBeaconBlock, SignedExecutionPayloadBid, Spec, Ssz,
+    AttestationData, BeaconBlock, ExecutionPayloadEnvelope, Fork, PayloadAttestationData, PqPubkey,
+    Reveal, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz, as_pubkey, encode,
 };
 
 /// The minimal network, with Izar from the start, as the specs' code signed for.
@@ -66,44 +65,35 @@ fn signatures_are_the_specs() {
             .entry(number)
             .or_insert_with(|| Signer::new(test_key(number)));
         let key = signer.public_key();
-        let at = leaf(&key, index);
-        let (root, signature) = match words[0] {
+        let named = as_pubkey(&key);
+        let root = match words[0] {
             "block" => {
                 let block = BeaconBlock::read(&s, &ssz).unwrap();
-                let root = chain.block(&protected(&key), &block).signing_root;
-                (root, signer.sign(at, &root).unwrap())
+                chain.block(&named, &block).signing_root
             }
             "vote" => {
                 let data = AttestationData::read(&s, &ssz).unwrap();
-                let root = chain.vote(&protected(&key), &data).signing_root;
-                let vote = chain.pq_vote(signer, at, 2, 9, data, &root).unwrap();
-                (root, vote.pq_signature)
+                chain.vote(&named, &data).signing_root
             }
             "payload_vote" => {
                 let data = PayloadAttestationData::read(&s, &ssz).unwrap();
-                let root = *chain.payload_vote(&data).signing_root();
-                let vote = chain.pq_payload_vote(signer, at, 9, data).unwrap();
-                (root, vote.pq_signature)
+                *chain.payload_vote(&data).signing_root()
             }
             "preferences" => {
                 let preferences = ProposerPreferences::read(&s, &ssz).unwrap();
-                let root = *chain.preferences(&preferences).signing_root();
-                let signed = chain.pq_preferences(signer, at, preferences).unwrap();
-                (root, signed.pq_signature)
-            }
-            "bid" => {
-                let bid = ExecutionPayloadBid::read(&s, &ssz).unwrap();
-                let root = chain.root(&bid, DOMAIN_BEACON_BUILDER, bid.slot);
-                (root, chain.pq_bid(signer, at, bid).unwrap().pq_signature)
+                *chain.preferences(&preferences).signing_root()
             }
             "envelope" => {
                 let envelope = ExecutionPayloadEnvelope::read(&s, &ssz).unwrap();
-                let root = *chain.payload(&envelope).signing_root();
-                let signed = chain.pq_envelope(signer, at, envelope).unwrap();
-                (root, signed.pq_signature)
+                *chain.payload(&envelope).signing_root()
             }
+            // Only builders sign these.
+            "bid" => continue,
             kind => panic!("{kind}"),
         };
+        let seal = signer.sign(leaf(&key, index), &root).unwrap();
+        let signature = seal.pq_signature;
+        assert!(seal.signature == [0; 96]);
         assert_eq!(message(&root).to_vec(), bytes(words[4]), "{line:.60}");
         assert_eq!(sha256(&signature).to_vec(), bytes(words[5]), "{line:.60}");
         assert!(xmss::verify(&key, &message(&root), &signature));
@@ -114,7 +104,7 @@ fn signatures_are_the_specs() {
         assert!(!xmss::verify(&key, &message(&root), &changed));
         *kinds.entry(words[0].to_string()).or_default() += 1;
     }
-    assert_eq!(kinds.len(), 6);
+    assert_eq!(kinds.len(), 5);
     assert!(kinds.values().all(|count| *count == 6));
 }
 
@@ -127,6 +117,18 @@ fn test_secrets() -> vrf::Tree {
     vrf::Tree::from_parts(&seed, vrf::DEPTH, &parts).unwrap()
 }
 
+/// Parts in SSZ, each of which has its place in front.
+fn join(parts: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut place = 4 * parts.len();
+    for part in parts {
+        out.extend_from_slice(&(place as u32).to_le_bytes());
+        place += part.len();
+    }
+    out.extend(parts.concat());
+    out
+}
+
 #[test]
 fn a_block_has_the_proposers_reveal() {
     let chain = chain();
@@ -134,52 +136,62 @@ fn a_block_has_the_proposers_reveal() {
     let secrets = test_secrets();
     let mut signer = Signer::new(test_key(3));
     let key = signer.public_key();
+    let wanted = reveal(&secrets, 77).unwrap();
+    let Reveal::Secret(proof) = &wanted else {
+        panic!("it's a signature");
+    };
+    assert!(transition::is_vrf_proof(&secrets.root(), 77, proof));
+    let mut envelope = ExecutionPayloadEnvelope::zero(&s);
+    envelope.payload.slot_number = 77;
+    envelope.builder_index = u64::MAX;
     let mut block = BeaconBlock::zero(&s);
     block.slot = 77;
     block.proposer_index = 4;
-    block.body.vrf_reveal = reveal(&secrets, 77).unwrap();
-    assert!(transition::is_vrf_proof(
-        &secrets.root(),
-        77,
-        &block.body.vrf_reveal
-    ));
-    let approved = chain.block(&protected(&key), &block).signing_root;
-    let signed = chain
-        .pq_block(
-            &mut signer,
-            &secrets,
-            leaf(&key, 12),
-            block.clone(),
-            &approved,
-        )
-        .unwrap();
-    assert!(transition::PqCheck::new(&key, &approved, &signed.pq_signature).is_right());
-    // It is the same block after it's sent.
-    let mut out = Vec::new();
-    signed.write(&s, &mut out);
-    let read = SignedBeaconBlock::read(&s, &out).unwrap();
-    assert!(read == signed);
-    assert_eq!(read.pq_signature.len(), xmss::SIGNATURE);
-    // Another root, another slot's reveal, or another key's leaf, and nothing is signed.
-    let refused = chain.pq_block(
-        &mut signer,
-        &secrets,
-        leaf(&key, 13),
-        block.clone(),
-        &[9; 32],
-    );
-    assert_eq!(refused.err(), Some(Unsigned::NotApproved));
-    let mut wrong = block.clone();
-    wrong.body.vrf_reveal = reveal(&secrets, 78).unwrap();
-    let root = chain.block(&protected(&key), &wrong).signing_root;
-    let refused = chain.pq_block(&mut signer, &secrets, leaf(&key, 14), wrong, &root);
-    assert_eq!(refused.err(), Some(Unsigned::Reveal));
-    let refused = chain.pq_block(&mut signer, &secrets, leaf(&[1; 40], 15), block, &approved);
-    assert_eq!(refused.err(), Some(Unsigned::OtherKey));
+    block.body.vrf_reveal = proof.clone();
+    let bid = &mut block.body.signed_execution_payload_bid.message;
+    bid.builder_index = u64::MAX;
+    bid.execution_requests_root = envelope.execution_requests.root(&s);
+    envelope.beacon_block_root = block.root(&s);
+
+    // As a node gives it, with a proof and a blob.
+    let sent = join(&[
+        &encode(&s, &block),
+        &encode(&s, &envelope),
+        &[1; 48],
+        &[2; 99],
+    ]);
+    let contents = Contents::read(&s, &sent).unwrap();
+    let duty = BlockDuty {
+        pubkey: as_pubkey(&key),
+        validator_index: 4,
+        slot: 77,
+    };
+    let check = |reveal: &Reveal| check_block(&s, &contents, &duty, reveal, &[0; 20]);
+    assert_eq!(check(&wanted), Ok(()));
+    // Another slot's secret, or a signature, isn't what was asked for.
+    assert!(check(&reveal(&secrets, 78).unwrap()).is_err());
+    let mut changed = proof.clone();
+    changed[32][39] ^= 1;
+    assert!(check(&Reveal::Secret(changed)).is_err());
+
+    let root = chain.block(&as_pubkey(&key), &contents.block).signing_root;
+    let seal = signer.sign(leaf(&key, 12), &root).unwrap();
+    let signed = SignedBeaconBlock::read(&s, &contents.signed(&seal)).unwrap();
+    assert!(signed.message == block && signed.pq_signature == seal.pq_signature);
+    assert!(transition::PqCheck::new(&key, &root, &signed.pq_signature).is_right());
+
+    let root = *chain.payload(&envelope).signing_root();
+    let seal = signer.sign(leaf(&key, 13), &root).unwrap();
+    let sent = contents.signed_payload(&seal);
+    let place = |i: usize| u32::from_le_bytes(sent[4 * i..4 * i + 4].try_into().unwrap()) as usize;
+    let signed = SignedExecutionPayloadEnvelope::read(&s, &sent[place(0)..place(1)]).unwrap();
+    assert!(signed.message == envelope && signed.pq_signature == seal.pq_signature);
+    assert_eq!(sent[place(1)..place(2)], [1; 48]);
+    assert_eq!(sent[place(2)..], [2; 99]);
 }
 
 #[test]
-fn votes_need_their_approved_roots() {
+fn a_key_signs_only_at_its_own_leaves() {
     let chain = chain();
     let s = chain.spec.clone();
     let mut signer = Signer::new(test_key(5));
@@ -187,104 +199,103 @@ fn votes_need_their_approved_roots() {
     let mut data = AttestationData::zero(&s);
     data.slot = 9;
     data.target.epoch = 1;
-    let named = protected(&key);
+    let named = as_pubkey(&key);
     assert!(named[..8] == [0; 8] && named[8..] == key);
-    let approved = chain.vote(&named, &data).signing_root;
-    let vote = chain
-        .pq_vote(&mut signer, leaf(&key, 0), 1, 30, data, &approved)
-        .unwrap();
-    let mut out = Vec::new();
-    vote.write(&s, &mut out);
-    assert!(SingleAttestation::read(&s, &out).unwrap() == vote);
-    assert!(xmss::verify(&key, &message(&approved), &vote.pq_signature));
-    let mut later = data;
-    later.target.epoch = 2;
-    let refused = chain.pq_vote(&mut signer, leaf(&key, 1), 1, 30, later, &approved);
-    assert_eq!(refused.err(), Some(Unsigned::NotApproved));
+    let root = chain.vote(&named, &data).signing_root;
+    let Seal {
+        signature,
+        pq_signature,
+    } = signer.sign(leaf(&key, 0), &root).unwrap();
+    let vote = SingleAttestation {
+        committee_index: 1,
+        attester_index: 30,
+        data,
+        signature,
+        pq_signature,
+    };
+    assert!(SingleAttestation::read(&s, &encode(&s, &vote)).unwrap() == vote);
+    assert!(xmss::verify(&key, &message(&root), &vote.pq_signature));
+    let refused = signer.sign(leaf(&[1; 40], 1), &root);
+    assert_eq!(refused.err(), Some(Unsigned::OtherKey));
     // A key of a test has no leaf 1024.
-    let refused = chain.pq_vote(&mut signer, leaf(&key, 1024), 1, 30, data, &approved);
+    assert!(signer.prepare());
+    signer.sign(leaf(&key, 1023), &root).unwrap();
+    assert!(!signer.prepare());
+    let refused = signer.sign(leaf(&key, 1024), &root);
     assert_eq!(refused.err(), Some(Unsigned::NoLeaf));
 }
 
 #[test]
-fn an_own_bid_is_signed_by_nobody() {
-    let s = chain().spec;
-    let mut bid = ExecutionPayloadBid::zero(&s);
-    bid.slot = 3;
-    let signed = own_bid(bid.clone()).unwrap();
-    assert!(signed.pq_signature == Seq::new(vec![0; xmss::SIGNATURE]));
-    let mut out = Vec::new();
-    signed.write(&s, &mut out);
-    assert!(SignedExecutionPayloadBid::read(&s, &out).unwrap() == signed);
-    bid.value = 1;
-    assert!(own_bid(bid).is_none());
-}
-
-#[test]
 fn keys_open_from_their_caches() {
-    let chain = chain();
-    let s = chain.spec.clone();
     let mut seed = [0; 32];
     seed[24..].copy_from_slice(&6u64.to_be_bytes());
-    let made = test_key(6);
+    let mut made = test_key(6);
     let public_key = made.public_key();
     let tree = vrf::Tree::generate(&[5; 32], vrf::PART + 1).unwrap();
-    let root = tree.root();
+    let vrf_root = tree.root();
     let (key_cache, vrf_cache) = (made.cache(), tree.cache());
-    let (mut signer, secrets) =
-        open_keys(&seed, &[5; 32], &public_key, &root, &key_cache, &vrf_cache).unwrap();
+    let seeds = Seeds {
+        key_seed: &seed,
+        vrf_seed: &[5; 32],
+        public_key: &public_key,
+        vrf_root: &vrf_root,
+    };
+    let (mut signer, secrets) = open_keys(seeds, &key_cache, &vrf_cache, 700).unwrap();
     assert_eq!((signer.public_key(), signer.leaves()), (public_key, 1024));
-    assert_eq!(secrets.root(), root);
-    assert!(signer.prepare(1023) && !signer.prepare(1024));
+    assert_eq!(secrets.root(), vrf_root);
     // It signs as the key that was made whole.
-    let data = PayloadAttestationData::zero(&s);
-    let ours = chain.pq_payload_vote(&mut signer, leaf(&public_key, 700), 1, data);
-    let mut whole = Signer::new(made);
-    let theirs = chain.pq_payload_vote(&mut whole, leaf(&public_key, 700), 1, data);
-    assert!(ours.unwrap() == theirs.unwrap());
+    let ours = signer.sign(leaf(&public_key, 700), &[8; 32]).unwrap();
+    let theirs = made.sign(700, &message(&[8; 32])).unwrap();
+    assert!(ours.pq_signature.to_vec() == theirs);
+    let (mut spent, _) = open_keys(seeds, &key_cache, &vrf_cache, 1024).unwrap();
+    assert!(!spent.prepare());
     // Caches that lead elsewhere, or seeds of other keys, are refused.
-    let opened = open_keys(&seed, &[5; 32], &[1; 40], &root, &key_cache, &vrf_cache);
-    assert_eq!(opened.err(), Some(Unopened::KeyCache));
-    let opened = open_keys(
-        &[1; 32],
-        &[5; 32],
-        &public_key,
-        &root,
-        &key_cache,
-        &vrf_cache,
-    );
-    assert_eq!(opened.err(), Some(Unopened::KeyCache));
-    let opened = open_keys(
-        &seed,
-        &[5; 32],
-        &public_key,
-        &[1; 40],
-        &key_cache,
-        &vrf_cache,
-    );
-    assert_eq!(opened.err(), Some(Unopened::VrfCache));
+    let refused = |seeds, vrf_cache: &[u8]| open_keys(seeds, &key_cache, vrf_cache, 0).err();
+    let other = Seeds {
+        public_key: &[1; 40],
+        ..seeds
+    };
+    assert_eq!(refused(other, &vrf_cache), Some(Unopened::KeyCache));
+    let other = Seeds {
+        key_seed: &[1; 32],
+        ..seeds
+    };
+    assert_eq!(refused(other, &vrf_cache), Some(Unopened::KeyCache));
+    let other = Seeds {
+        vrf_root: &[1; 40],
+        ..seeds
+    };
+    assert_eq!(refused(other, &vrf_cache), Some(Unopened::VrfCache));
     let mut changed = vrf_cache.clone();
     changed[20] ^= 1;
-    let opened = open_keys(&seed, &[5; 32], &public_key, &root, &key_cache, &changed);
-    assert_eq!(opened.err(), Some(Unopened::VrfCache));
+    assert_eq!(refused(seeds, &changed), Some(Unopened::VrfCache));
 }
 
 #[test]
-fn a_bid_is_signed_for_the_fork_of_its_slot() {
-    let from_start = chain();
-    let s = from_start.spec.clone();
+fn each_fork_has_its_own_keys() {
     // Heze before epoch 1, and Izar from then on.
-    let mut later = chain();
-    later.spec.epochs[Fork::Izar as usize] = 1;
-    let mut signer = Signer::new(test_key(7));
-    let key = signer.public_key();
-    let mut bid = ExecutionPayloadBid::zero(&s);
-    bid.slot = 8;
-    let signed = later
-        .pq_bid(&mut signer, leaf(&key, 3), bid.clone())
-        .unwrap();
-    let root = from_start.root(&bid, DOMAIN_BEACON_BUILDER, 0);
-    assert!(xmss::verify(&key, &message(&root), &signed.pq_signature));
-    let heze = later.root(&bid, DOMAIN_BEACON_BUILDER, 0);
-    assert!(heze != root);
+    let mut chain = chain();
+    chain.spec.epochs[Fork::Izar as usize] = 1;
+    let mut data = AttestationData::zero(&chain.spec);
+    let mut asked = types::builder::BuilderRequestAuth::zero(&chain.spec);
+    for (slot, is_izar) in [(7, false), (8, true)] {
+        data.slot = slot;
+        data.target.epoch = slot / 8;
+        asked.slot = slot;
+        let vote = Message::Vote(data);
+        assert_eq!(chain.is_for(true, &vote), is_izar);
+        assert_eq!(chain.is_for(false, &vote), !is_izar);
+        // What Izar doesn't have any more is signed by nobody.
+        for gone in [
+            chain.sync_message(slot, &[1; 32]),
+            chain.randao(slot),
+            chain.selection(slot),
+        ] {
+            assert!(!chain.is_for(true, gone.message()));
+            assert_eq!(chain.is_for(false, gone.message()), !is_izar);
+        }
+        let asked = chain.request_auth(&asked);
+        assert!(!chain.is_for(true, asked.message()));
+        assert!(chain.is_for(false, asked.message()));
+    }
 }

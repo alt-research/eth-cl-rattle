@@ -15,7 +15,7 @@ use crate::clock::{now, pause};
 use crate::commands::{arguments, parted};
 use crate::connection::Connection;
 use crate::keymanager::{Manager, remote};
-use crate::keys::{Job, Remote, Sealed, ask, unseal_all};
+use crate::keys::{Job, Remote, Sealed, Unsealed, ask, unseal_all};
 use crate::nodes::Nodes;
 use crate::secure::{self, Files};
 use beacon_api::to_json;
@@ -240,9 +240,16 @@ fn keys(options: &Options) -> Result<Vec<(Pubkey, Key)>, String> {
         Err(_) => 1,
     };
     let mut found: Vec<(Pubkey, Key)> = Vec::new();
-    for opened in unseal_all(&sealed, threads) {
-        let (pubkey, secret) = opened?;
-        found.push((pubkey, Key::Local(secret)));
+    for (one, opened) in sealed.iter().zip(unseal_all(&sealed, threads)) {
+        match opened? {
+            (pubkey, Unsealed::Bls(secret)) => found.push((pubkey, Key::Local(secret))),
+            (_, Unsealed::PostQuantum(_)) => {
+                return Err(format!(
+                    "{} has a post-quantum key, whose exit goes through the execution layer",
+                    one.path
+                ));
+            }
+        }
     }
     if let Some(url) = &options.signer {
         for pubkey in &options.signer_keys {
@@ -720,14 +727,14 @@ impl Manager<'_> {
         let message = leaving(&board.chain, &exit, current);
         let job = Job::leaving(pubkey, &message);
         match board.keys.sign(&board.chain, &job, end) {
-            Ok(signature) => {
+            Ok(seal) => {
                 log(&format!(
                     "the key manager signed an exit of {} from epoch {epoch} on",
                     to_hex(pubkey)
                 ));
                 let signed = SignedVoluntaryExit {
                     message: exit,
-                    signature,
+                    signature: seal.signature,
                 };
                 (200, signed_exit(&board.chain.spec, &signed))
             }

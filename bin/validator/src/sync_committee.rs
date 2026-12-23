@@ -7,8 +7,8 @@ use crate::distributed::combine_sync;
 use crate::keys::Job;
 use crate::nodes::{JSON, Nodes};
 use crate::voting::{next_slot, wait_until};
-use types::Root;
 use types::network::{ContributionAndProof, SignedContributionAndProof, SyncCommitteeMessage};
+use types::{Fork, Root, Signature};
 use validator_core::answers::{SyncDuty, read_contribution, read_head};
 use validator_core::bodies;
 use validator_core::checks::check_contribution;
@@ -20,7 +20,8 @@ pub fn run(board: &Board) {
     let mut done = None;
     while let Some(slot) = next_slot(board, done, Moment::SyncMessage) {
         done = Some(slot);
-        if !board.may_sign(slot) {
+        // Izar has no sync committees.
+        if !board.may_sign(slot) || board.chain.spec_at(slot).fork >= Fork::Izar {
             continue;
         }
         let period = board.chain.sync_period(slot);
@@ -82,13 +83,13 @@ fn sign_head(
         end,
         |signed: crate::keys::Turn| {
             let mut messages = Vec::with_capacity(signed.len());
-            for (place, signature) in signed {
+            for (place, seal) in signed {
                 if let Some(duty) = duties.get(place) {
                     messages.push(SyncCommitteeMessage {
                         slot,
                         beacon_block_root: head,
                         validator_index: duty.validator_index,
-                        signature,
+                        signature: seal.signature,
                     });
                 }
             }
@@ -155,7 +156,10 @@ fn contribute(
         jobs.push(Job::harmless(&duty.pubkey, harmless));
     }
     let due = board.clock.due(&s, slot, Moment::Contribution);
-    let mut proofs = board.keys.sign_all(chain, &jobs, due);
+    let mut proofs: Vec<Option<Signature>> = Vec::with_capacity(jobs.len());
+    for seal in board.keys.sign_all(chain, &jobs, due) {
+        proofs.push(seal.map(|seal| seal.signature));
+    }
     if board.distributed {
         let mut places = Vec::with_capacity(asked.len());
         for (subcommittee, duty, _) in &asked {
@@ -224,10 +228,13 @@ fn contribute(
         end,
         |signed: crate::keys::Turn| {
             let mut list = Vec::with_capacity(signed.len());
-            for (place, signature) in signed {
+            for (place, seal) in signed {
                 if let Some((_, message, _)) = messages.get(place) {
                     let message = message.clone();
-                    list.push(SignedContributionAndProof { message, signature });
+                    list.push(SignedContributionAndProof {
+                        message,
+                        signature: seal.signature,
+                    });
                 }
             }
             let count = list.len();

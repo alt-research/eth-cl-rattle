@@ -109,13 +109,13 @@ fn sign(
         end,
         |signed: crate::keys::Turn| {
             let mut messages = Vec::with_capacity(signed.len());
-            for (place, signature) in signed {
+            for (place, seal) in signed {
                 if let Some(duty) = duties.get(place) {
                     messages.push(PayloadAttestationMessage {
                         validator_index: duty.validator_index,
                         data: *data,
-                        signature,
-                        pq_signature: types::Seq::new(Vec::new()),
+                        signature: seal.signature,
+                        pq_signature: seal.pq_signature,
                     });
                 }
             }

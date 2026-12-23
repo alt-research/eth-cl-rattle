@@ -18,7 +18,7 @@
 use crate::board::{Board, log};
 use crate::clock::{now, pause};
 use crate::files::{folder_of, make_folder, remove, save};
-use crate::keys::{FILE, Place, Remote, Sealed, unseal_all};
+use crate::keys::{FILE, Place, Remote, Sealed, Unsealed, unseal_all};
 use crate::secure::{Files, Stream};
 use beacon_api::{Parsed, parse_request};
 use bls::PublicKey;
@@ -30,7 +30,7 @@ use std::io::{ErrorKind, Read};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
-use types::Pubkey;
+use types::{Pubkey, key_in};
 use validator_core::keymanager::{
     Asked, Import, Refusal, Setting, Status, Value, check_token, deleted, error, keystores,
     read_remote_file, read_request, remote_file, remote_keys_list, setting, statuses,
@@ -334,24 +334,29 @@ impl Manager<'_> {
             *status = Some(match result {
                 Err(reason) => Status::Error(reason),
                 Ok((pubkey, _)) if keys.has(&pubkey) => Status::Duplicate,
-                Ok((pubkey, secret)) => match self.store(&pubkey, text, &one.password) {
-                    Err(reason) => Status::Error(reason),
-                    Ok((keystore, password)) => {
-                        let place = Place::Local {
-                            secret,
-                            keystore: Some(keystore),
-                            password: Some(password),
-                            derivation_path: one.keystore.path.clone(),
-                        };
-                        if keys.add(pubkey, place) {
-                            was_added = true;
-                            log(&format!("the key manager added {}", to_hex(&pubkey)));
-                            Status::Imported
-                        } else {
-                            Status::Duplicate
+                Ok((_, Unsealed::PostQuantum(_))) => Status::Error(
+                    "a post-quantum key comes only when the program starts".to_string(),
+                ),
+                Ok((pubkey, Unsealed::Bls(secret))) => {
+                    match self.store(&pubkey, text, &one.password) {
+                        Err(reason) => Status::Error(reason),
+                        Ok((keystore, password)) => {
+                            let place = Place::Local {
+                                secret,
+                                keystore: Some(keystore),
+                                password: Some(password),
+                                derivation_path: one.keystore.path.clone(),
+                            };
+                            if keys.add(pubkey, place) {
+                                was_added = true;
+                                log(&format!("the key manager added {}", to_hex(&pubkey)));
+                                Status::Imported
+                            } else {
+                                Status::Duplicate
+                            }
                         }
                     }
-                },
+                }
             });
         }
         if was_added {
@@ -405,7 +410,10 @@ impl Manager<'_> {
                     }
                     Err(reason) => Status::Error(format!("its keystore is still there: {reason}")),
                 },
-                Some(Place::Remote(_)) => Status::Error("it isn't a local key".to_string()),
+                Some(_) => Status::Error("it isn't a local key".to_string()),
+                None if board.keys.has(pubkey) && key_in(pubkey).is_some() => Status::Error(
+                    "it is a post-quantum key, which signs on until the program ends".to_string(),
+                ),
                 None if board.keys.has(pubkey) => {
                     Status::Error("it is a remote key, which signs on".to_string())
                 }

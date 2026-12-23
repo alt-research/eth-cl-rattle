@@ -95,7 +95,11 @@ fn listen(board: &Board, place: usize) -> Result<(), String> {
                 Event::Head(head) => {
                     let epoch = board.chain.epoch_of(head.slot);
                     facts.head = Some(head);
-                    if facts.duties.take_head(&head, epoch) {
+                    // Izar draws the duties of its first epoch from the last head before it.
+                    let spec = &board.chain.spec;
+                    let is_last = spec.fork_at(epoch) < Fork::Izar
+                        && spec.fork_at(epoch.saturating_add(1)) >= Fork::Izar;
+                    if facts.duties.take_head(&head, epoch) || is_last {
                         facts.is_stale = true;
                     }
                 }
