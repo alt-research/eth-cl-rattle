@@ -19,7 +19,7 @@ use crate::news::News;
 use crate::node::{NO_ROOT, Node, add_data, log, payload_records};
 use crate::proving::which_are_proved;
 use crate::queue::Queue;
-use crate::saver::{After, Columns, Job as SaveJob, Saving};
+use crate::saver::{After, Job as SaveJob, Saving};
 use crate::serve::Library;
 use crate::server::Server;
 use crate::slashing::{Link, exchange};
@@ -39,7 +39,7 @@ use sidecars::{
     is_column_whole,
 };
 use std::sync::Arc;
-use store::{Kind, Name, Record};
+use store::{Kind, Name};
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::{DataColumnSidecar, SignedProposerPreferences};
 use types::{
@@ -1041,23 +1041,23 @@ impl<'a> Chain<'a> {
             slot: whole.slot,
             root: *root,
         };
-        if let Some(saving) = &mut self.saving {
-            saving.give(SaveJob {
-                records: vec![Record::envelope(place.slot, place.root, whole.ssz)],
-                columns: Some(Columns {
-                    place,
-                    columns: whole.columns,
-                }),
+        let records = match payload_records(&place, whole.ssz, whole.columns) {
+            Ok(records) => records,
+            Err(reason) => {
+                self.trouble = Some(reason);
+                return;
+            }
+        };
+        match &mut self.saving {
+            Some(saving) => saving.give(SaveJob {
+                records,
                 removals: Vec::new(),
                 after: After::Payload(place),
-            });
-            return;
-        }
-        let saved = payload_records(&place, whole.ssz, whole.columns)
-            .and_then(|records| self.node.database.save(&records));
-        match saved {
-            Ok(()) => self.payload_saved(root),
-            Err(trouble) => self.trouble = Some(trouble),
+            }),
+            None => match self.node.database.save(&records) {
+                Ok(()) => self.payload_saved(root),
+                Err(trouble) => self.trouble = Some(trouble),
+            },
         }
     }
 
@@ -1071,26 +1071,25 @@ impl<'a> Chain<'a> {
             slot: early.slot,
             root: *root,
         };
-        if early.columns.is_empty() {
+        let mut records = Vec::new();
+        if let Err(reason) = add_data(&mut records, true, &place, early.columns) {
+            self.trouble = Some(reason);
             return;
         }
-        if let Some(saving) = &mut self.saving {
-            saving.give(SaveJob {
-                records: Vec::new(),
-                columns: Some(Columns {
-                    place,
-                    columns: early.columns,
-                }),
+        if records.is_empty() {
+            return;
+        }
+        match &mut self.saving {
+            Some(saving) => saving.give(SaveJob {
+                records,
                 removals: Vec::new(),
                 after: After::Columns,
-            });
-            return;
-        }
-        let mut records = Vec::new();
-        let saved = add_data(&mut records, true, &place, early.columns)
-            .and_then(|()| self.node.database.save(&records));
-        if let Err(trouble) = saved {
-            self.trouble = Some(trouble);
+            }),
+            None => {
+                if let Err(trouble) = self.node.database.save(&records) {
+                    self.trouble = Some(trouble);
+                }
+            }
         }
     }
 
@@ -1116,7 +1115,6 @@ impl<'a> Chain<'a> {
         match &mut self.saving {
             Some(saving) => saving.give(SaveJob {
                 records: Vec::new(),
-                columns: None,
                 removals: vec![name],
                 after: After::Removal,
             }),
@@ -1167,7 +1165,6 @@ impl<'a> Chain<'a> {
             self.node.pointers = None;
             saving.give(SaveJob {
                 records: vec![record],
-                columns: None,
                 removals: Vec::new(),
                 after: After::Pointers,
             });
@@ -1833,16 +1830,9 @@ impl<'a> Chain<'a> {
         let numbers: Vec<u64> = columns.iter().map(|(column, _)| *column).collect();
         match &mut self.saving {
             Some(saving) => {
-                // Columns are hashed on the other thread. Blobs from before Fulu aren't.
-                let (records, columns) = if self.node.spec_at(place.slot).has(Fork::Fulu) {
-                    let records = self.node.block_records(block, Vec::new())?;
-                    (records, Some(Columns { place, columns }))
-                } else {
-                    (self.node.block_records(block, columns)?, None)
-                };
+                let records = self.node.block_records(block, columns)?;
                 saving.give(SaveJob {
                     records,
-                    columns,
                     removals: Vec::new(),
                     after: After::Block(place, numbers),
                 });

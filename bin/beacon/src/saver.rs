@@ -1,7 +1,6 @@
 // A thread that writes new blocks, payloads with their columns, and the pointers to the head. A
 // file is synced before it counts, which takes a while when the disk is busy, and the chain's
-// thread goes on meanwhile. The columns of a block become one record here, too, since that hashes
-// each of them, megabytes in all.
+// thread goes on meanwhile.
 //
 // The jobs are written in the order in which they are handed over. Only once a job is done does
 // the chain's thread tell the database of its records, and say that a block or a payload is
@@ -37,16 +36,8 @@ pub enum After {
     Removal,
 }
 
-/// The columns of a block, to be made into one record.
-pub struct Columns {
-    pub place: Place,
-    pub columns: Vec<(u64, Vec<u8>)>,
-}
-
 pub struct Job {
     pub records: Vec<Record>,
-    /// They are written with the records, if there are any.
-    pub columns: Option<Columns>,
     /// Then these go.
     pub removals: Vec<Name>,
     pub after: After,
@@ -122,28 +113,14 @@ impl Saver {
             }
             for job in jobs {
                 let Job {
-                    mut records,
-                    columns,
+                    records,
                     removals,
                     after,
                 } = job;
-                let mut trouble = None;
-                if let Some(Columns { place, columns }) = columns
-                    && !columns.is_empty()
-                {
-                    match Record::columns(place.slot, place.root, columns) {
-                        Some(record) => records.push(record),
-                        None => {
-                            trouble = Some("a block has two columns with one number".to_string())
-                        }
-                    }
-                }
-                if trouble.is_none() {
-                    trouble = match self.files.write(&records) {
-                        Ok(()) => self.files.remove(&removals).err(),
-                        Err(trouble) => Some(trouble),
-                    };
-                }
+                let trouble = match self.files.write(&records) {
+                    Ok(()) => self.files.remove(&removals).err(),
+                    Err(trouble) => Some(trouble),
+                };
                 self.done.put(Saved {
                     records,
                     removals,
