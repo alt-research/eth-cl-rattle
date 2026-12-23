@@ -271,7 +271,7 @@ impl Proposer {
             *place = byte;
         }
         let wish = Wish {
-            randao_reveal: key.sign(&message).to_bytes(),
+            reveal: types::Reveal::Signature(key.sign(&message).to_bytes()),
             graffiti,
             eth1_data: None,
             deposits: Vec::new(),

@@ -387,7 +387,7 @@ impl Chain<'_> {
         let epoch = slot / 8;
         let randao = self.sign(0, &epoch, DOMAIN_RANDAO, slot);
         let new = self
-            .api(|api| api.new_block(slot, &randao, &[9; 32], wishes))
+            .api(|api| api.new_block(slot, types::Reveal::Signature(randao), &[9; 32], wishes))
             .unwrap();
         assert!(new.fork == Fork::Gloas && new.blobs.len() == 1);
         assert_eq!(new.payload_value[31], 5);

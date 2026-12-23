@@ -651,3 +651,12 @@ container! {
         core_entry_balance: u64 [from Izar];
     }
 }
+
+/// What a proposer reveals for the chain's randomness.
+#[derive(Clone, PartialEq)]
+pub enum Reveal {
+    /// Its signature of the epoch, until Izar.
+    Signature(Signature),
+    /// The secret that it chose for the slot long ago, with the proof of that. From Izar on.
+    Secret(VrfProof),
+}

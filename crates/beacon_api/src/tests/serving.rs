@@ -8,7 +8,7 @@ use types::builder::{BlindedBeaconBlock, SignedBlindedBeaconBlock, SignedValidat
 use types::network::*;
 use types::{
     Address, Attestation, AttestationData, BeaconBlock, Bits, Capacity, ExecutionPayloadEnvelope,
-    FAR_FUTURE, Fork, PayloadAttestation, PayloadAttestationData, Pubkey, Root, Seq, Shape,
+    FAR_FUTURE, Fork, PayloadAttestation, PayloadAttestationData, Pubkey, Reveal, Root, Seq, Shape,
     Signature, SignedBeaconBlock, SignedVoluntaryExit, Spec, Ssz, Validator, encode,
 };
 
@@ -132,13 +132,17 @@ impl Validating for Small {
     fn new_block(
         &mut self,
         slot: u64,
-        randao: &Signature,
+        reveal: Reveal,
         graffiti: &Root,
         wishes: &Wishes,
     ) -> Result<NewBlock, Refusal> {
+        let last = match &reveal {
+            Reveal::Signature(signature) => signature[95],
+            Reveal::Secret(proof) => proof[32][39],
+        };
         self.hears(format!(
-            "new block {slot} {} {} {} {}",
-            randao[95], graffiti[0], wishes.boost_factor, wishes.min_bid
+            "new block {slot} {last} {} {} {}",
+            graffiti[0], wishes.boost_factor, wishes.min_bid
         ))?;
         let s = &self.spec;
         // The largest boost factor gets a builder's payload, where there are builders.

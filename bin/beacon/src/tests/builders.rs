@@ -371,7 +371,8 @@ fn ask(chain: &mut Chain, made: &Arc<Mutex<Made>>, slot: u64, way: Way, boost: u
         boost_factor: boost,
         ..Wishes::none()
     };
-    let new = chain.api(|api| api.new_block(slot, &randao, &[9; 32], &wishes));
+    let new =
+        chain.api(|api| api.new_block(slot, types::Reveal::Signature(randao), &[9; 32], &wishes));
     new.unwrap()
 }
 
@@ -556,7 +557,14 @@ fn builders_bid_for_payloads() {
     assert!(matches!(lost, Err(Refusal::Failed(_))), "{lost:?}");
     made.lock().unwrap().way = Way::Good;
     let randao = sign(&chain, index, &0u64, DOMAIN_RANDAO);
-    let refused = chain.api(|api| api.new_block(2, &randao, &[9; 32], &Wishes::none()));
+    let refused = chain.api(|api| {
+        api.new_block(
+            2,
+            types::Reveal::Signature(randao),
+            &[9; 32],
+            &Wishes::none(),
+        )
+    });
     assert!(matches!(refused, Err(Refusal::Bad(_))));
     let signature = sign(&chain, index, &local.block, DOMAIN_BEACON_PROPOSER);
     let contents = SignedContents {

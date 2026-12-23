@@ -40,7 +40,7 @@ use types::network::{
 };
 use types::{
     Address, Attestation, BeaconState, ExecutionPayload, ExecutionPayloadEnvelope,
-    ExecutionRequests, Fork, Root, Seq, Signature, Spec, Ssz,
+    ExecutionRequests, Fork, Reveal, Root, Seq, Spec, Ssz,
 };
 
 /// For how many slots before a vote its subnet is joined, so that others know it by then.
@@ -649,7 +649,7 @@ impl Desk {
         &mut self,
         node: &mut Node,
         slot: u64,
-        randao: &Signature,
+        reveal: Reveal,
         graffiti: &Root,
         wishes: &Wishes,
     ) -> Result<NewBlock, Refusal> {
@@ -747,7 +747,7 @@ impl Desk {
         let mut step = Step::new(&ready.s, &mut ready.applied, shared);
         let contents = self.pools.choose(&mut step).map_err(failed)?;
         let wish = Wish {
-            randao_reveal: *randao,
+            reveal,
             graffiti: *graffiti,
             eth1_data: None,
             deposits: Vec::new(),

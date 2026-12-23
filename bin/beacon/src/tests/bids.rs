@@ -356,7 +356,9 @@ fn ask_block(chain: &mut Chain, slot: u64, randao: &Signature, wishes: Wishes) -
     let mut wishes = wishes;
     let began = milliseconds();
     loop {
-        match chain.api(|api| api.new_block(slot, randao, &[9; 32], &wishes)) {
+        match chain
+            .api(|api| api.new_block(slot, types::Reveal::Signature(*randao), &[9; 32], &wishes))
+        {
             Err(Refusal::Later(ticket)) => {
                 wishes.ticket = Some(ticket);
                 assert!(
@@ -556,7 +558,8 @@ fn builders_are_asked_for_bids() {
         ticket: Some(12_345),
         ..Wishes::none()
     };
-    let new = chain.api(|api| api.new_block(slot, &randao, &[9; 32], &wishes));
+    let new =
+        chain.api(|api| api.new_block(slot, types::Reveal::Signature(randao), &[9; 32], &wishes));
     assert!(new.unwrap().builder_url.is_none());
     for builder in &builders.hostile {
         assert_eq!(builder.made.lock().unwrap().asked.len(), 1);

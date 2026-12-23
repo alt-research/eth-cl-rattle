@@ -43,7 +43,7 @@ fn names(folder: &str) -> Vec<String> {
 /// A block's parts, as the validator, the pools and an execution client would give them.
 fn parts(body: &BeaconBlockBody) -> (Wish, Contents, BuiltPayload) {
     let wish = Wish {
-        randao_reveal: body.randao_reveal,
+        reveal: types::Reveal::Signature(body.randao_reveal),
         graffiti: body.graffiti,
         eth1_data: Some(body.eth1_data),
         deposits: body.deposits.to_vec(),

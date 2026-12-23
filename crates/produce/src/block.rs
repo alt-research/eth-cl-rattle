@@ -4,20 +4,21 @@
 use engine::{BuiltPayload, PayloadAttributes};
 use pools::Contents;
 use transition::constants::{DOMAIN_RANDAO, INFINITY_SIGNATURE, SELF_BUILD};
-use transition::{Outcome, Shared, Step, ensure, has_whole_transactions};
+use transition::{Outcome, Shared, Step, ensure, has_whole_transactions, is_vrf_proof};
 use types::builder::blind;
 use types::{
     Address, BeaconBlock, BeaconState, Deposit, Eth1Data, ExecutionPayloadBid,
-    ExecutionPayloadEnvelope, ExecutionPayloadHeader, ExecutionRequests, Fork, Root, Seq,
-    Signature, SignedExecutionPayloadBid, Spec, Ssz,
+    ExecutionPayloadEnvelope, ExecutionPayloadHeader, ExecutionRequests, Fork, PqSignature, Reveal,
+    Root, Seq, SignedExecutionPayloadBid, Spec, Ssz,
 };
 
 /// What the proposer has to say, and what isn't in the pools.
 #[derive(Clone)]
 pub struct Wish {
     /// With the signature at infinity, the block is made without a check of this. Nobody would
-    /// accept it, but it shows what a block would be like.
-    pub randao_reveal: Signature,
+    /// accept it, but it shows what a block would be like. From Izar on, nothing stands for
+    /// that.
+    pub reveal: Reveal,
     pub graffiti: Root,
     /// The vote on the deposit contract. `None` repeats what the state has, which is
     /// all that is needed once deposits come from the execution layer (EIP-6110).
@@ -161,7 +162,10 @@ fn assemble(
     block.proposer_index = proposer;
     block.parent_root = state.latest_block_header.root(s);
     let body = &mut block.body;
-    body.randao_reveal = wish.randao_reveal;
+    match &wish.reveal {
+        Reveal::Signature(signature) => body.randao_reveal = *signature,
+        Reveal::Secret(proof) => body.vrf_reveal = proof.clone(),
+    }
     body.eth1_data = match wish.eth1_data {
         Some(vote) => vote,
         None => state.eth1_data,
@@ -184,8 +188,13 @@ fn assemble(
         } else if let Some(built) = built {
             body.signed_execution_payload_bid = SignedExecutionPayloadBid {
                 message: own_bid(s, block.slot, &block.parent_root, built),
-                signature: INFINITY_SIGNATURE,
-                pq_signature: Seq::new(Vec::new()),
+                signature: if s.has(Fork::Izar) {
+                    [0; 96]
+                } else {
+                    INFINITY_SIGNATURE
+                },
+                // Zeros, from Izar on.
+                pq_signature: PqSignature::zero(s),
             };
         }
     } else if let Some(built) = built {
@@ -286,15 +295,25 @@ pub(crate) fn make(
     let mut step = Step::new(s, &mut looked_at, shared);
     let proposer = step.proposer()?;
     // Nothing is left to try if this is wrong, so it's better to say it at once.
-    let pubkey = step.validator(proposer)?.pubkey;
-    let epoch = step.current_epoch();
-    let message = step.message(&epoch, DOMAIN_RANDAO, epoch);
-    let is_sample = wish.randao_reveal == INFINITY_SIGNATURE;
-    let is_revealed = is_sample
-        || step
-            .expect_signature(&[pubkey], &message, &wish.randao_reveal)
-            .is_ok()
-            && step.settle().is_ok();
+    let mut is_sample = false;
+    let is_revealed = match &wish.reveal {
+        Reveal::Signature(_) if s.has(Fork::Izar) => false,
+        Reveal::Signature(signature) => {
+            is_sample = *signature == INFINITY_SIGNATURE;
+            let pubkey = step.validator(proposer)?.pubkey;
+            let epoch = step.current_epoch();
+            let message = step.message(&epoch, DOMAIN_RANDAO, epoch);
+            is_sample
+                || step
+                    .expect_signature(&[pubkey], &message, signature)
+                    .is_ok()
+                    && step.settle().is_ok()
+        }
+        Reveal::Secret(proof) => {
+            s.has(Fork::Izar)
+                && is_vrf_proof(&step.validator(proposer)?.vrf_root, state.slot, proof)
+        }
+    };
     ensure(is_revealed, "the RANDAO reveal is wrong")?;
     if s.has(Fork::Gloas)
         && let Some(requests) = &wish.parent_requests

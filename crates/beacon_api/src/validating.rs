@@ -9,7 +9,7 @@ use types::network::{SignedAggregateAndProof, SignedContributionAndProof, Single
 use types::network::{SyncCommitteeContribution, SyncCommitteeMessage};
 use types::{
     Address, Attestation, AttestationData, BeaconBlock, ExecutionPayloadEnvelope, Fork,
-    PayloadAttestation, PayloadAttestationData, Pubkey, Root, Signature, SignedBeaconBlock,
+    PayloadAttestation, PayloadAttestationData, Pubkey, Reveal, Root, SignedBeaconBlock,
     SignedExecutionPayloadBid, SignedExecutionPayloadEnvelope, SignedVoluntaryExit,
 };
 
@@ -280,7 +280,7 @@ pub trait Validating {
     fn new_block(
         &mut self,
         _slot: u64,
-        _randao: &Signature,
+        _reveal: Reveal,
         _graffiti: &Root,
         _wishes: &Wishes,
     ) -> Result<NewBlock, Refusal> {

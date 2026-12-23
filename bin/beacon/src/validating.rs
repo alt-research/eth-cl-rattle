@@ -29,8 +29,8 @@ use types::builder::{
 use types::network::{DataColumnSidecar, SignedProposerPreferences, SyncCommitteeContribution};
 use types::{
     Address, Attestation, AttestationData, Checkpoint, ExecutionPayloadEnvelope, Fork,
-    PayloadAttestation, PayloadAttestationData, Pubkey, Root, Signature, SignedBeaconBlock, Spec,
-    Ssz, encode,
+    PayloadAttestation, PayloadAttestationData, Pubkey, Reveal, Root, SignedBeaconBlock, Spec, Ssz,
+    encode,
 };
 
 fn failed(reason: &str) -> Refusal {
@@ -557,7 +557,7 @@ impl Validating for Api<'_, '_> {
     fn new_block(
         &mut self,
         slot: u64,
-        randao: &Signature,
+        reveal: Reveal,
         graffiti: &Root,
         wishes: &Wishes,
     ) -> Result<NewBlock, Refusal> {
@@ -574,7 +574,7 @@ impl Validating for Api<'_, '_> {
             return Err(bad("it isn't time for the block of this slot"));
         }
         self.desk
-            .new_block(self.node, slot, randao, graffiti, wishes)
+            .new_block(self.node, slot, reveal, graffiti, wishes)
     }
 
     /// Hands a signed blinded block to the builder. From Fulu on, the builder publishes the

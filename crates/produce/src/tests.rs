@@ -12,6 +12,8 @@ use transition::{Shared, Step, signing};
 use types::network::{PayloadAttestationMessage, SingleAttestation, SyncCommitteeMessage};
 use types::*;
 
+mod izar;
+
 const COUNT: u64 = 64;
 const ETH: u64 = 1_000_000_000;
 const FEES_TO: Address = [0xfe; 20];
@@ -157,7 +159,11 @@ impl Network {
             None
         };
         let wish = Wish {
-            randao_reveal: self.keys[proposer].sign(&message).to_bytes(),
+            reveal: if s.has(Fork::Izar) {
+                izar::reveal(proposer as u64, state.slot)
+            } else {
+                Reveal::Signature(self.keys[proposer].sign(&message).to_bytes())
+            },
             graffiti: *b"made by the pools of the network",
             eth1_data: None,
             deposits: Vec::new(),
@@ -170,13 +176,13 @@ impl Network {
         let step = Step::new(s, state, &mut self.shared);
         let epoch = step.current_epoch();
         let message = step.message(&block, DOMAIN_BEACON_PROPOSER, epoch);
-        SignedBeaconBlock {
-            signature: self.keys[block.proposer_index as usize]
-                .sign(&message)
-                .to_bytes(),
-            message: block,
-            pq_signature: types::Seq::new(Vec::new()),
+        let mut signed = SignedBeaconBlock::zero(s);
+        if !s.has(Fork::Izar) {
+            let key = &self.keys[block.proposer_index as usize];
+            signed.signature = key.sign(&message).to_bytes();
         }
+        signed.message = block;
+        signed
     }
 
     /// Makes the next block from the pools, and gives it to a node that knows nothing
@@ -263,7 +269,7 @@ impl Network {
             signature: self.keys[header.proposer_index as usize]
                 .sign(&message)
                 .to_bytes(),
-            pq_signature: types::Seq::new(Vec::new()),
+            pq_signature: PqSignature::zero(&self.s),
         };
         step.expect_envelope_signature(&signed).unwrap();
         step.settle().unwrap();
@@ -338,9 +344,9 @@ impl Network {
                         attester_index: *member,
                         data,
                         signature,
-                        pq_signature: types::Seq::new(Vec::new()),
+                        pq_signature: PqSignature::zero(&self.s),
                     };
-                    self.pools.attestations.add_single(&mut step, &vote)
+                    self.pools.add_vote(&mut step, &vote)
                 } else {
                     let mut vote = Attestation::zero(&self.s);
                     vote.aggregation_bits = Bits::zeros(members.len());
@@ -358,7 +364,7 @@ impl Network {
             committees as usize
         };
         self.expected += self.last;
-        if !self.s.has(Fork::Altair) {
+        if !self.s.has(Fork::Altair) || self.s.has(Fork::Izar) {
             return;
         }
         let message = step.message(&head, DOMAIN_SYNC_COMMITTEE, epoch);
@@ -532,14 +538,14 @@ fn bad_contents_cost_no_block() {
 
     // Without a good reveal or payload there is no block.
     let mut other = wish.clone();
-    other.randao_reveal = good.signature;
+    other.reveal = Reveal::Signature(good.signature);
     let refused = |made: transition::Outcome<Produced>| made.err().unwrap().0;
     let reason = refused(make(&s, &other, &contents, built.as_ref()));
     assert_eq!(reason, "the RANDAO reveal is wrong");
     // Without any there is, for a client that only wants to see it.
-    other.randao_reveal = transition::constants::INFINITY_SIGNATURE;
+    other.reveal = Reveal::Signature(INFINITY_SIGNATURE);
     let made = make(&s, &other, &contents, built.as_ref()).ok().unwrap();
-    assert_eq!(made.block.body.randao_reveal, other.randao_reveal);
+    assert_eq!(made.block.body.randao_reveal, INFINITY_SIGNATURE);
     assert_eq!(made.block.body.attestations.len(), 1);
     let mut late = built.clone().unwrap();
     late.payload.timestamp += 1;
