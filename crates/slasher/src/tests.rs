@@ -891,6 +891,92 @@ fn files_come_back_as_they_were_written() {
     assert!(files::read_headers(config, &content) == headers);
 }
 
+/// The same vote or header as from Izar on, with signatures of the new kind.
+fn renewed(vote: &IndexedAttestation) -> IndexedAttestation {
+    let signatures = vote.attesting_indices.iter();
+    IndexedAttestation {
+        signature: [0; 96],
+        pq_signatures: Seq::new(
+            signatures
+                .map(|index| Seq::new(vec![*index as u8; 2264]))
+                .collect(),
+        ),
+        ..vote.clone()
+    }
+}
+
+#[test]
+fn files_hold_both_kinds_of_signatures() {
+    let mut noise = Noise(7);
+    let config = Config::new(32);
+    let mut votes = Vec::new();
+    for (at, vote) in votes_of(&mut noise, 9, 50, 5).iter().enumerate() {
+        let vote = if at % 3 == 1 {
+            renewed(vote)
+        } else {
+            vote.clone()
+        };
+        votes.push((at as u32, vote));
+    }
+    let content = files::votes_content(config, &votes);
+    assert!(files::read_votes(config, &content) == votes);
+    votes.push((99, renewed(&votes[0].1)));
+    let content = files::votes_content(config, &votes);
+    let cut = files::read_votes(config, &content[..content.len() - 1]);
+    assert!(cut[..] == votes[..votes.len() - 1]);
+    let mut headers = headers_of(&mut noise, 12, 32);
+    for header in headers.iter_mut().step_by(2) {
+        header.signature = [0; 96];
+        header.pq_signature = Seq::new(vec![header.message.slot as u8; 2264]);
+    }
+    let content = files::headers_content(config, &headers);
+    assert!(files::read_headers(config, &content) == headers);
+    headers.reverse();
+    let content = files::headers_content(config, &headers);
+    assert!(files::read_headers(config, &content) == headers);
+}
+
+#[test]
+fn from_izar_on_everyone_can_be_reported_again() {
+    let mut noise = Noise(8);
+    let config = Config::new(32);
+    let mut disk = Disk::default();
+    let mut slasher = start(config, &disk);
+    let mut steps = Noise(9);
+    let old = |block, target| data(target * 32, 0, block, 1, target);
+    let mut findings = |votes: &[IndexedAttestation]| {
+        for vote in votes {
+            slasher.take_vote(vote.clone());
+        }
+        let mut found = Vec::new();
+        let outcome = drive(&mut slasher, &mut disk, 9, &mut steps, &mut false);
+        let Ok(all) = outcome else { panic!() };
+        for finding in all {
+            if let Finding::Attester(_, slashing) = finding {
+                found.push(slashing);
+            }
+        }
+        found
+    };
+    // Validator 5 votes twice with the old kind, and validator 6 once.
+    let mut first = vote(vec![5, 6], old(1, 3), &mut noise);
+    let second = vote(vec![5], old(2, 3), &mut noise);
+    assert_eq!(findings(&[first.clone(), second]).len(), 1);
+    // It isn't named twice for the same kind.
+    assert!(findings(&[vote(vec![5], old(3, 3), &mut noise)]).is_empty());
+    // A vote of the new kind doesn't go together with one of the old kind.
+    first.data = old(4, 3);
+    first.attesting_indices = Seq::new(vec![6]);
+    assert!(findings(&[renewed(&first)]).is_empty());
+    // Two of the new kind do, also for who was named before.
+    let one = renewed(&vote(vec![5, 6], old(1, 4), &mut noise));
+    let other = renewed(&vote(vec![5, 6], old(2, 4), &mut noise));
+    let found = findings(&[one.clone(), other.clone()]);
+    assert_eq!(found.len(), 1);
+    let both = [&found[0].attestation_1, &found[0].attestation_2];
+    assert!(both.contains(&&one) && both.contains(&&other));
+}
+
 #[test]
 fn cells_hold_what_was_put_in() {
     for (span, round, data) in [(1, 0, 0), (65535, 65535, u32::MAX), (7, 3, 12345)] {

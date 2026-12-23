@@ -152,7 +152,9 @@ fn read_list<T: Ssz, C: types::Capacity>(
 /// then their SSZ, for each kind that has any, in the order of the kinds.
 pub fn read_requests(s: &Spec, values: &[Json]) -> Option<ExecutionRequests> {
     let mut requests = ExecutionRequests::zero(s);
-    let kinds: u8 = if s.has(Fork::Heze) {
+    let kinds: u8 = if s.has(Fork::Izar) {
+        9
+    } else if s.has(Fork::Heze) {
         7
     } else if s.has(Fork::Gloas) {
         5
@@ -174,7 +176,9 @@ pub fn read_requests(s: &Spec, values: &[Json]) -> Option<ExecutionRequests> {
             3 => read_list(s, rest, &mut requests.builder_deposits)?,
             4 => read_list(s, rest, &mut requests.builder_exits)?,
             5 => read_list(s, rest, &mut requests.validator_pq_registrations)?,
-            _ => read_list(s, rest, &mut requests.builder_pq_registrations)?,
+            6 => read_list(s, rest, &mut requests.builder_pq_registrations)?,
+            7 => read_list(s, rest, &mut requests.voluntary_exits)?,
+            _ => read_list(s, rest, &mut requests.sweep_thresholds)?,
         }
     }
     Some(requests)

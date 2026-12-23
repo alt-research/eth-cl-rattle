@@ -1,6 +1,8 @@
 use crate::*;
 use json::{Json, parse};
-use types::{Fork, NewPayloadRequest, Spec, Ssz, Withdrawal};
+use types::{
+    Fork, NewPayloadRequest, SetSweepThresholdRequest, Spec, Ssz, VoluntaryExitRequest, Withdrawal,
+};
 
 /// Python's `hmac` and `base64` give the same token.
 #[test]
@@ -364,6 +366,34 @@ fn bad_payloads() {
     assert!(!requests(&["0x01"]));
     assert!(!requests(&["0x07"]));
     assert!(!requests(&[&format!("0x01{}", "11".repeat(75))]));
+}
+
+/// Izar adds exits and thresholds, which come after all others.
+#[test]
+fn requests_of_izar() {
+    let read = |fork: Fork, items: &[String]| {
+        let items: Vec<Json> = items.iter().map(|item| Json::Text(item.clone())).collect();
+        read_requests(&Spec::mainnet(fork), &items)
+    };
+    let s = Spec::mainnet(Fork::Izar);
+    let exit = format!(
+        "0x07{}",
+        "33".repeat(VoluntaryExitRequest::fixed_size(&s).unwrap())
+    );
+    let threshold = format!(
+        "0x08{}",
+        "44".repeat(SetSweepThresholdRequest::fixed_size(&s).unwrap())
+    );
+    let items = [exit.clone(), threshold.clone()];
+    let requests = read(Fork::Izar, &items).unwrap();
+    assert_eq!(requests.voluntary_exits.len(), 1);
+    assert_eq!(requests.sweep_thresholds.len(), 1);
+    let list = transition::requests_list(&s, &requests);
+    let back: Vec<String> = list.iter().map(|bytes| json::to_hex(bytes)).collect();
+    assert_eq!(back, items);
+    assert!(read(Fork::Heze, &[exit.clone()]).is_none());
+    assert!(read(Fork::Izar, &[threshold, exit]).is_none());
+    assert!(read(Fork::Izar, &["0x09".to_string()]).is_none());
 }
 
 fn attributes() -> PayloadAttributes {
