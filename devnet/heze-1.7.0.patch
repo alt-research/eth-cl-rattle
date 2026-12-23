@@ -1,0 +1,85 @@
+diff --git a/crates/transition/src/builders.rs b/crates/transition/src/builders.rs
+index c5b2707..6a4199c 100644
+--- a/crates/transition/src/builders.rs
++++ b/crates/transition/src/builders.rs
+@@ -204,6 +204,9 @@ impl<'a> Step<'a> {
+         }
+         let epoch = self.builder_exit_epoch()?;
+         self.state.builders.edit(place)?.withdrawable_epoch = epoch;
++        if self.s.has(Fork::Heze) {
++            self.remove_builder_registration(&request.pubkey)?;
++        }
+         Ok(())
+     }
+ 
+diff --git a/crates/transition/src/exits.rs b/crates/transition/src/exits.rs
+index a2fa069..4080360 100644
+--- a/crates/transition/src/exits.rs
++++ b/crates/transition/src/exits.rs
+@@ -153,6 +153,9 @@ impl<'a> Step<'a> {
+         let validator = self.state.validators.edit(place)?;
+         validator.exit_epoch = epoch;
+         validator.withdrawable_epoch = withdrawable_epoch;
++        if self.s.has(Fork::Heze) {
++            self.remove_validator_registration(place as u64)?;
++        }
+         Ok(())
+     }
+ 
+diff --git a/crates/transition/src/registrations.rs b/crates/transition/src/registrations.rs
+index 3f38270..7a833ad 100644
+--- a/crates/transition/src/registrations.rs
++++ b/crates/transition/src/registrations.rs
+@@ -37,6 +37,27 @@ impl<'a> Step<'a> {
+         None
+     }
+ 
++    /// Removes a registration. The last one takes its place.
++    pub(crate) fn remove_validator_registration(&mut self, index: u64) -> Outcome {
++        if let Some(i) = self.validator_registration(index)
++            && let Some(last) = self.state.validator_pq_registrations.pop()
++            && i < self.state.validator_pq_registrations.len()
++        {
++            self.state.validator_pq_registrations.set(i, last)?;
++        }
++        Ok(())
++    }
++
++    pub(crate) fn remove_builder_registration(&mut self, pubkey: &Pubkey) -> Outcome {
++        if let Some(i) = self.builder_registration(pubkey)
++            && let Some(last) = self.state.builder_pq_registrations.pop()
++            && i < self.state.builder_pq_registrations.len()
++        {
++            self.state.builder_pq_registrations.set(i, last)?;
++        }
++        Ok(())
++    }
++
+     /// Whether another validator registered the same key.
+     fn is_key_taken(&self, request: &ValidatorPqRegistrationRequest, index: u64) -> bool {
+         for page in self.state.validator_pq_registrations.pages() {
+@@ -95,7 +116,6 @@ impl<'a> Step<'a> {
+             if target == place
+                 || request.sweep_threshold != 0
+                 || !is_active(taker, self.current_epoch())
+-                || taker.exit_epoch != FAR_FUTURE
+                 || !self.has_own_key(target as u64)
+             {
+                 return Ok(());
+diff --git a/crates/types/src/spec.rs b/crates/types/src/spec.rs
+index 26453db..62adb3f 100644
+--- a/crates/types/src/spec.rs
++++ b/crates/types/src/spec.rs
+@@ -44,10 +44,9 @@ impl Fork {
+         }
+     }
+ 
+-    /// Whether attesters can be slashed. In Gloas and Heze, they can't, so that one broken key
+-    /// can't slash many of them (EIP-8560).
++    /// Whether attesters can be slashed. Before v1.7.1 of the specs, they can in all forks.
+     pub fn slashes_attesters(&self) -> bool {
+-        *self < Fork::Gloas || *self >= Fork::Izar
++        true
+     }
+ 
+     pub fn from_name(name: &str) -> Option<Fork> {
