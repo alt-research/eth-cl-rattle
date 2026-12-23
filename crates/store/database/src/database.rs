@@ -1,6 +1,7 @@
 // What a node calls.
 
 use crate::folder::{Files, Folder};
+use std::sync::Arc;
 use store::{
     Found, History, Index, Keep, KeyPair, Kind, Name, Part, Place, Pointers, Record, Recovery,
     Root, removals, writes,
@@ -12,6 +13,9 @@ const KEY_FILES: usize = 16;
 pub struct Database {
     folder: Folder,
     index: Index,
+    /// What another thread is still writing, the oldest first. It can be read, but doesn't count
+    /// as written.
+    coming: Vec<Arc<Vec<Record>>>,
 }
 
 /// What was found at the start.
@@ -54,6 +58,7 @@ impl Database {
             database: Database {
                 folder,
                 index: recovered.index,
+                coming: Vec::new(),
             },
             found: recovered.found,
             blocks: recovered.blocks,
@@ -100,6 +105,18 @@ impl Database {
         Ok(())
     }
 
+    /// A record of a block that another thread is still writing.
+    fn coming(&self, kind: Kind, block: &Root) -> Option<&Record> {
+        for records in &self.coming {
+            for record in records.iter() {
+                if record.name.kind == kind && record.name.root == *block {
+                    return Some(record);
+                }
+            }
+        }
+        None
+    }
+
     /// The content of a record. `None` if it isn't there, or not whole.
     fn content(&self, name: Option<Name>) -> Result<Option<Vec<u8>>, String> {
         let Some(name) = name else {
@@ -116,11 +133,17 @@ impl Database {
 
     /// A signed block in SSZ, by the block's root.
     pub fn block(&self, root: &Root) -> Result<Option<Vec<u8>>, String> {
+        if let Some(record) = self.coming(Kind::Block, root) {
+            return Ok(Some(record.content.clone()));
+        }
         self.content(self.index.block(root))
     }
 
     /// The signed payload envelope of a block, in SSZ.
     pub fn envelope(&self, block: &Root) -> Result<Option<Vec<u8>>, String> {
+        if let Some(record) = self.coming(Kind::Envelope, block) {
+            return Ok(Some(record.content.clone()));
+        }
         self.content(self.index.envelope(block))
     }
 
@@ -131,6 +154,12 @@ impl Database {
 
     /// A data column of a block, in SSZ.
     pub fn column(&self, block: &Root, column: u64) -> Result<Option<Vec<u8>>, String> {
+        if let Some(record) = self.coming_column(block, column) {
+            return Ok(match record.name.kind {
+                Kind::Columns => record.one_column(column).map(|ssz| ssz.to_vec()),
+                _ => Some(record.content.clone()),
+            });
+        }
         let Some(name) = self.index.column(block, column) else {
             return Ok(None);
         };
@@ -148,6 +177,62 @@ impl Database {
             Some(bytes) if part.is_whole(&bytes) => Ok(Some(bytes)),
             _ => Ok(None),
         }
+    }
+
+    fn coming_column(&self, block: &Root, column: u64) -> Option<&Record> {
+        for records in &self.coming {
+            for record in records.iter() {
+                if record.name.has_column(block, column) {
+                    return Some(record);
+                }
+            }
+        }
+        None
+    }
+
+    /// The slot of a block, if it can be read. The next two are for its payload and columns.
+    pub fn slot_of_block(&self, root: &Root) -> Option<u64> {
+        let name = match self.coming(Kind::Block, root) {
+            Some(record) => Some(record.name),
+            None => self.index.block(root),
+        };
+        Some(name?.slot)
+    }
+
+    pub fn slot_of_envelope(&self, block: &Root) -> Option<u64> {
+        let name = match self.coming(Kind::Envelope, block) {
+            Some(record) => Some(record.name),
+            None => self.index.envelope(block),
+        };
+        Some(name?.slot)
+    }
+
+    pub fn slot_of_column(&self, block: &Root, column: u64) -> Option<u64> {
+        let name = match self.coming_column(block, column) {
+            Some(record) => Some(record.name),
+            None => self.index.column(block, column),
+        };
+        Some(name?.slot)
+    }
+
+    /// The blocks that can be read from one slot up to another, in the order of their slots.
+    pub fn blocks_between(&self, first: u64, last: u64) -> Vec<Place> {
+        let mut places = self.index.blocks_between(first, last);
+        for records in &self.coming {
+            for record in records.iter() {
+                let Name {
+                    kind, slot, root, ..
+                } = record.name;
+                let is_new = kind == Kind::Block
+                    && (first..=last).contains(&slot)
+                    && !places.iter().any(|place| place.root == root);
+                if is_new {
+                    places.push(Place { slot, root });
+                }
+            }
+        }
+        places.sort_by_key(|place| place.slot);
+        places
     }
 
     /// What a light client gets to know of a block.
@@ -170,6 +255,13 @@ impl Database {
         self.folder.files()
     }
 
+    /// Notes records that another thread is going to write, with `Files`. Blocks, payloads and
+    /// columns among them can be read from now on, but nothing counts as written until
+    /// `learn_records` is told of the same records.
+    pub fn expect(&mut self, records: &Arc<Vec<Record>>) {
+        self.coming.push(Arc::clone(records));
+    }
+
     /// Notes records that another thread wrote, with `Files`.
     pub fn learn(&mut self, names: &[Name]) {
         for name in names {
@@ -183,6 +275,9 @@ impl Database {
         for record in records {
             self.index.add_record(record);
         }
+        let first = records.first().map(|record| record.name);
+        self.coming
+            .retain(|coming| coming.first().map(|record| record.name) != first);
     }
 
     /// Notes that another thread removed records, with `Files`.

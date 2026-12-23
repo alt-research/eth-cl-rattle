@@ -609,16 +609,15 @@ impl Pool {
         }
     }
 
-    /// A payload that passed its checks and now has all of its columns, to be saved. It is
-    /// only given once.
+    /// A payload that passed its checks and now has all of its columns, to be announced and
+    /// saved. It is only given once.
     pub fn save_payload(&mut self, root: &Root) -> Option<WholePayload> {
         self.shelf.save(root)
     }
 
-    /// A payload was saved, and can be announced if it wasn't. That is only said once. Gives
-    /// its slot.
-    pub fn announce_payload(&mut self, root: &Root) -> Option<u64> {
-        self.shelf.announce(root)
+    /// A payload was saved, so that it can be added once it is judged.
+    pub fn payload_saved(&mut self, root: &Root) {
+        self.shelf.note_saved(root);
     }
 
     /// The oldest payload that passed its checks and that the execution client should look

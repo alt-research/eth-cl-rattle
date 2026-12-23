@@ -1,6 +1,7 @@
 use super::*;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use store::{Checkpoint, History, Keep, Kind, Name, Place, Pointers, Record, Root};
 
 const NETWORK: Root = [9; 32];
@@ -291,6 +292,66 @@ fn a_history_of_older_blocks_comes_back() {
     drop(database);
     let again = Database::open(&scratch.0, NETWORK).unwrap();
     assert_eq!(again.database.index().history(), Some(history(6)));
+}
+
+/// Records that are on their way to the disk can be read, but don't count as written yet.
+#[test]
+fn what_is_still_written_can_be_read() {
+    let scratch = Scratch::new("coming");
+    let mut database = Database::open(&scratch.0, NETWORK).unwrap().database;
+    fill(&mut database);
+    let files = database.files();
+    let mut all = Vec::new();
+    for slot in [22u8, 21] {
+        all.push(Arc::new(vec![
+            Record::block([slot; 32], block(slot)).unwrap(),
+            Record::envelope(slot as u64, [slot; 32], vec![slot; 70]),
+            columns(slot),
+        ]));
+    }
+    for (records, slot) in all.iter().zip([22u8, 21]) {
+        let root = [slot; 32];
+        assert_eq!(database.slot_of_block(&root), None);
+        assert_eq!(database.slot_of_envelope(&root), None);
+        assert_eq!(database.slot_of_column(&root, 3), None);
+        assert_eq!(database.block(&root).unwrap(), None);
+        database.expect(records);
+    }
+    let look = |database: &Database| {
+        for slot in [20u8, 21, 22] {
+            let (at, root) = (Some(slot as u64), [slot; 32]);
+            assert_eq!(database.slot_of_block(&root), at);
+            assert_eq!(database.slot_of_envelope(&root), at);
+            assert_eq!(database.slot_of_column(&root, 3), at);
+            assert_eq!(database.slot_of_column(&root, 4), None);
+            assert_eq!(database.block(&root).unwrap(), Some(block(slot)));
+            assert_eq!(database.envelope(&root).unwrap(), Some(vec![slot; 70]));
+            assert_eq!(database.column(&root, 3).unwrap(), Some(vec![slot; 80]));
+            let other = (slot % 2 == 1).then(|| vec![slot; 90]);
+            assert_eq!(database.column(&root, 5).unwrap(), other);
+            assert_eq!(database.column(&root, 4).unwrap(), None);
+        }
+        let places = [at(19), at(20), at(21), at(22)];
+        assert_eq!(database.blocks_between(19, 30), places);
+        assert_eq!(database.blocks_between(20, 21), places[1..3]);
+    };
+    look(&database);
+    assert_eq!(database.index().block(&[21; 32]), None);
+    assert!(database.point(pointers(0, 21)).is_err());
+
+    // One counts while the other is on its way, but it has no use for pointers without the
+    // block before it.
+    files.write(&all[0]).unwrap();
+    database.learn_records(&all[0]);
+    look(&database);
+    assert!(database.point(pointers(0, 22)).is_err());
+    files.write(&all[1]).unwrap();
+    database.learn_records(&all[1]);
+    look(&database);
+    database.point(pointers(0, 22)).unwrap();
+    // From now on they are read from the disk.
+    files.remove(&[all[0][0].name]).unwrap();
+    assert_eq!(database.block(&[22; 32]).unwrap(), None);
 }
 
 /// Another thread writes and removes records, and the database hears of them afterwards. A

@@ -422,12 +422,12 @@ impl World {
                     assert!(self.pool.next_to_execute(&is_known, self.now).is_none());
                     self.pool.end_execution(&root, true, 0);
                 }
-                // Those with all their columns are saved, and then announced.
+                // Those with all their columns are saved.
                 for root in known.iter() {
                     if let Some(whole) = self.pool.save_payload(root) {
                         assert_eq!(whole.columns.len(), self.needs.len());
                         assert!(self.pool.save_payload(root).is_none());
-                        assert_eq!(self.pool.announce_payload(root), Some(whole.slot));
+                        self.pool.payload_saved(root);
                     }
                 }
                 while let Some(ready) = self.pool.take_ready_payload(&is_known, self.now) {
@@ -669,7 +669,6 @@ fn payloads_come_after_their_blocks() {
     assert!(pool.unchecked_payloads(&all).is_empty());
     assert!(pool.take_ready_payload(&all, 100).is_none());
     assert!(pool.save_payload(&root(11, 0)).is_none());
-    assert_eq!(pool.announce_payload(&root(11, 0)), None);
     // The execution client can look at it before its columns are here. Without an answer,
     // it is handed over again later.
     assert!(pool.next_to_execute(&known, 100).is_none());
@@ -687,15 +686,14 @@ fn payloads_come_after_their_blocks() {
     assert!(pool.next_to_execute(&all, 300).is_none());
     assert!(pool.take_ready_payload(&all, 300).is_none());
     pool.take_column(&root(11, 0), 2, vec![2]);
-    // Then it is saved, once, and once it is saved, it can be said to be here, once. Only
-    // then can it be added.
-    assert_eq!(pool.announce_payload(&root(11, 0)), None);
+    // Then it is saved, once, and only once it is saved can it be added.
+    pool.payload_saved(&root(11, 0));
+    assert!(pool.take_ready_payload(&all, 300).is_none());
     let whole = pool.save_payload(&root(11, 0)).unwrap();
     assert!(whole.slot == 11 && whole.ssz == [11] && whole.columns == [(2, vec![2])]);
     assert!(pool.save_payload(&root(11, 0)).is_none());
     assert!(pool.take_ready_payload(&all, 300).is_none());
-    assert_eq!(pool.announce_payload(&root(11, 0)), Some(11));
-    assert_eq!(pool.announce_payload(&root(11, 0)), None);
+    pool.payload_saved(&root(11, 0));
     assert!(pool.take_ready_payload(&known, 300).is_none());
     let ready = pool.take_ready_payload(&all, 300).unwrap();
     assert!(ready.root == root(11, 0) && ready.slot == 11 && ready.ssz == [11]);
@@ -726,7 +724,7 @@ fn payloads_come_after_their_blocks() {
     pool.end_execution(&root(11, 0), true, 0);
     assert!(pool.take_ready_payload(&all, 2100).is_none());
     assert!(pool.save_payload(&root(11, 0)).is_some());
-    assert_eq!(pool.announce_payload(&root(11, 0)), Some(11));
+    pool.payload_saved(&root(11, 0));
     assert!(pool.take_ready_payload(&all, 2100).is_some());
     pool.forget_payload(&root(11, 0));
     assert_eq!(pool.payload_count(), 2);
@@ -775,7 +773,7 @@ fn payloads_that_come_before_their_blocks() {
     pool.start_execution(&root(11, 0));
     pool.end_execution(&root(11, 0), true, 0);
     assert!(pool.save_payload(&root(11, 0)).is_some());
-    assert_eq!(pool.announce_payload(&root(11, 0)), Some(11));
+    pool.payload_saved(&root(11, 0));
     let ready = pool.take_ready_payload(&known, 0).unwrap();
     assert!(ready.ssz == payload(3) && ready.from == 2);
     pool.forget_payload(&root(11, 0));
@@ -943,7 +941,7 @@ fn the_oldest_payloads_and_columns_come_first() {
 fn prepare(pool: &mut Pool, root: &Root) {
     pool.check_payload(root);
     if pool.save_payload(root).is_some() {
-        pool.announce_payload(root);
+        pool.payload_saved(root);
         pool.end_execution(root, true, 0);
     }
 }

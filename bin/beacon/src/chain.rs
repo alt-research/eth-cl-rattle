@@ -587,6 +587,14 @@ impl<'a> Chain<'a> {
         }
     }
 
+    /// The same for what can't wait until the server has its turn.
+    fn publish_now(&mut self, event: &beacon_api::Event) {
+        if let Some(front) = &mut self.front {
+            front.server.publish(event);
+            front.server.send_events(milliseconds());
+        }
+    }
+
     /// Takes in news, for a while at most.
     fn hear(&mut self) -> Result<(), String> {
         let is_alone = self.events.is_alone();
@@ -612,7 +620,8 @@ impl<'a> Chain<'a> {
         let most = MOST_AT_ONCE.saturating_mul(threads).min(MOST_COLUMNS);
         let columns = self.news.next_columns(most.max(MOST_AT_ONCE));
         self.judge_columns(columns);
-        // Some votes and one of the others have their turn, however much else there is.
+        // Some votes and one of the others have their turn, however much else there is. A block
+        // or a payload that comes meanwhile is next.
         loop {
             let votes = self.news.next_votes(MOST_SIGNATURES);
             self.judge_votes(votes);
@@ -622,11 +631,13 @@ impl<'a> Chain<'a> {
             {
                 self.take(event)?;
                 count = count.saturating_add(1);
-                if milliseconds() >= end {
+                self.news.add(self.events.take());
+                if self.news.has_urgent() || milliseconds() >= end {
                     break;
                 }
             }
-            if milliseconds() >= end || self.news.has_only_urgent() {
+            let is_over = self.news.has_urgent() || self.news.has_only_urgent();
+            if is_over || milliseconds() >= end {
                 break;
             }
         }
@@ -1042,9 +1053,9 @@ impl<'a> Chain<'a> {
         self.announce(root);
     }
 
-    /// Saves a payload and all its columns once they are here, before the execution client
-    /// has looked at it, and then says that they are. Validators vote on just that
-    /// (`validator.md`), and only on payloads that passed the checks of the gossip.
+    /// Says that a payload and all its columns are here once they are, before the execution
+    /// client has looked at it, and saves them. Validators vote on just that (`validator.md`),
+    /// and only on payloads that passed the checks of the gossip. The event goes out at once.
     fn announce(&mut self, root: &Root) {
         let Some(whole) = self.pool.save_payload(root) else {
             return;
@@ -1061,28 +1072,26 @@ impl<'a> Chain<'a> {
             }
         };
         match &mut self.saving {
-            Some(saving) => saving.give(SaveJob {
-                records,
-                removals: Vec::new(),
-                after: After::Payload(place),
-            }),
+            Some(saving) => {
+                let records = Arc::new(records);
+                self.node.database.expect(&records);
+                saving.give(SaveJob {
+                    records,
+                    removals: Vec::new(),
+                    after: After::Payload(place),
+                });
+            }
             None => match self.node.database.save(&records) {
-                Ok(()) => self.payload_saved(root),
-                Err(trouble) => self.trouble = Some(trouble),
+                Ok(()) => self.pool.payload_saved(root),
+                Err(trouble) => {
+                    self.trouble = Some(trouble);
+                    return;
+                }
             },
         }
-    }
-
-    /// Says that a payload and its columns are here, now that they are saved. The event goes
-    /// out at once.
-    fn payload_saved(&mut self, root: &Root) {
-        if let Some(slot) = self.pool.announce_payload(root) {
-            self.desk.see_blobs(slot, root);
-            self.publish(&beacon_api::Event::execution_payload_available(slot, root));
-            if let Some(front) = &mut self.front {
-                front.server.send_events(milliseconds());
-            }
-        }
+        self.desk.see_blobs(place.slot, root);
+        let event = beacon_api::Event::execution_payload_available(place.slot, root);
+        self.publish_now(&event);
     }
 
     /// Removes the envelope of a payload that is invalid, once it is saved, if it is.
@@ -1094,7 +1103,7 @@ impl<'a> Chain<'a> {
         let name = Name::of_block(Kind::Envelope, entry.slot, *root);
         match &mut self.saving {
             Some(saving) => saving.give(SaveJob {
-                records: Vec::new(),
+                records: Arc::new(Vec::new()),
                 removals: vec![name],
                 after: After::Removal,
             }),
@@ -1107,7 +1116,7 @@ impl<'a> Chain<'a> {
     }
 
     /// Tells the database of what the other thread saved, in the order in which it was
-    /// given, and says that it is here. Stops if something couldn't be saved.
+    /// given. Stops if something couldn't be saved.
     fn take_saved(&mut self) -> Result<(), String> {
         let Some(saving) = &mut self.saving else {
             return Ok(());
@@ -1120,9 +1129,8 @@ impl<'a> Chain<'a> {
             }
             database.forget(&saved.removals);
             match saved.after {
-                After::Block(place, columns) => self.publish_block(place, &columns),
-                After::Payload(place) => self.payload_saved(&place.root),
-                After::Pointers | After::Removal => {}
+                After::Payload(place) => self.pool.payload_saved(&place.root),
+                After::Block | After::Pointers | After::Removal => {}
             }
         }
         Ok(())
@@ -1144,7 +1152,7 @@ impl<'a> Chain<'a> {
         if let Ok(record) = self.node.database.index().point(pointers) {
             self.node.pointers = None;
             saving.give(SaveJob {
-                records: vec![record],
+                records: Arc::new(vec![record]),
                 removals: Vec::new(),
                 after: After::Pointers,
             });
@@ -1344,7 +1352,7 @@ impl<'a> Chain<'a> {
     fn use_vote(&mut self, s: &Spec, vote: Vote) {
         if let Vote::Payload(message) = &vote {
             // It was checked, so it counts.
-            let _ = self.node.store.on_payload_attestation_message(message);
+            let _ = self.node.store.on_checked_payload_vote(message);
         }
         let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
         match vote {
@@ -1814,38 +1822,37 @@ impl<'a> Chain<'a> {
         Ok(())
     }
 
-    /// Saves a block that was added, with its columns, and then says that they are here.
+    /// Says that a block that was added is here, with its columns, and saves them.
     fn save_block(&mut self, block: Block, columns: Vec<(u64, Vec<u8>)>) -> Result<(), String> {
         let place = block.place;
         let numbers: Vec<u64> = columns.iter().map(|(column, _)| *column).collect();
         match &mut self.saving {
             Some(saving) => {
-                let records = self.node.block_records(block, columns)?;
+                let records = Arc::new(self.node.block_records(block, columns)?);
+                self.node.database.expect(&records);
                 saving.give(SaveJob {
                     records,
                     removals: Vec::new(),
-                    after: After::Block(place, numbers),
+                    after: After::Block,
                 });
-                Ok(())
             }
-            None => {
-                self.publish_block(place, &numbers);
-                self.node.save(block, columns)
-            }
+            None => self.node.save(block, columns)?,
         }
+        self.publish_block(place, &numbers);
+        Ok(())
     }
 
-    /// Tells the Beacon API's clients of a block and the columns that came with it.
+    /// Tells the Beacon API's clients of a block and the columns that came with it, at once.
     fn publish_block(&mut self, place: Place, columns: &[u64]) {
         let Place { slot, root } = place;
         let found = self.node.store.find(&root);
         let is_optimistic = found.is_some_and(|found| self.node.store.is_optimistic(found));
-        self.publish(&beacon_api::Event::block(slot, &root, None, is_optimistic));
         for column in columns {
             self.publish(&beacon_api::Event::data_column_sidecar(
                 slot, &root, *column,
             ));
         }
+        self.publish_now(&beacon_api::Event::block(slot, &root, None, is_optimistic));
     }
 
     /// Adds the payload of a block that is in the chain, once the execution client has

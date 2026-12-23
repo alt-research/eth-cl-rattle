@@ -2,20 +2,22 @@
 // file is synced before it counts, which takes a while when the disk is busy, and the chain's
 // thread goes on meanwhile.
 //
-// The jobs are written in the order in which they are handed over. Only once a job is done does
-// the chain's thread tell the database of its records, and say that a block or a payload is
-// here. So what was announced outlasts a crash. Pointers are only written once the database
-// knows all that they name, and one at a time, since each takes the next number.
+// The chain's thread announces a block or a payload when it hands it over, and the database
+// gives it to whoever asks before it is on the disk. The jobs are written in the order in which
+// they are handed over, and pointers only once the database was told that all that they name
+// is written, one at a time, since each takes the next number. So a crash can lose the newest
+// blocks and payloads, which other nodes have, but what is found after it fits together.
 //
-// This learns from Prysm, which writes a payload's envelope before it says that the payload is
-// there, and removes it if the execution client finds it invalid; from Lighthouse, which writes
-// a block with its columns before it announces them; and from Teku, whose storage has a thread
-// of its own.
+// This learns from Lodestar, which announces a payload before it writes it; from Prysm, which
+// removes a payload's envelope if the execution client finds it invalid; from Lighthouse, which
+// has the newest blocks and columns in memory for those who ask; and from Teku, whose storage
+// has a thread of its own.
 
 use crate::clock::pause;
 use crate::queue::Queue;
 use database::Files;
 use follow::Place;
+use std::sync::Arc;
 use store::{Name, Record};
 
 /// How long the thread rests if there is nothing to do, in milliseconds.
@@ -23,9 +25,9 @@ const REST: u64 = 1;
 
 /// What the chain does once a job is written.
 pub enum After {
-    /// Announces a block, and the columns that came with it.
-    Block(Place, Vec<u64>),
-    /// Says that a payload and its columns are here.
+    /// Nothing: a block can be added before it is saved.
+    Block,
+    /// Lets the payload of this block be added.
     Payload(Place),
     Pointers,
     /// Nothing: the job removed a payload that is invalid.
@@ -33,7 +35,7 @@ pub enum After {
 }
 
 pub struct Job {
-    pub records: Vec<Record>,
+    pub records: Arc<Vec<Record>>,
     /// Then these go.
     pub removals: Vec<Name>,
     pub after: After,
@@ -41,7 +43,7 @@ pub struct Job {
 
 /// A job that was done, or why it failed.
 pub struct Saved {
-    pub records: Vec<Record>,
+    pub records: Arc<Vec<Record>>,
     pub removals: Vec<Name>,
     pub after: After,
     pub trouble: Option<String>,

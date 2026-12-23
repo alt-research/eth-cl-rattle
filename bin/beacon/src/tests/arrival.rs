@@ -22,6 +22,7 @@ use peers::Pool;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use types::{FAR_FUTURE, FORKS, Fork, Root, Spec, encode};
 
@@ -58,6 +59,8 @@ struct Feed<'a, 'b> {
     port: u16,
     /// Where the node's data is.
     folder: &'a Path,
+    /// Whether the disk takes what the node saves.
+    disk: &'a AtomicBool,
     count: u8,
 }
 
@@ -167,8 +170,14 @@ impl Feed<'_, '_> {
 
     /// Asks the node's Beacon API something small. Gives when the answer came.
     fn ask(&self) -> u64 {
+        assert!(self.has("/eth/v1/node/version"));
+        milliseconds()
+    }
+
+    /// Whether the node's Beacon API has something.
+    fn has(&self, path: &str) -> bool {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        let request = "GET /eth/v1/node/version HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
         stream.write_all(request.as_bytes()).unwrap();
         let mut answer = Vec::new();
         let mut buffer = vec![0; 4096];
@@ -177,8 +186,7 @@ impl Feed<'_, '_> {
             assert!(count > 0);
             answer.extend_from_slice(&buffer[..count]);
         }
-        assert!(answer.starts_with(b"HTTP/1.1 200"));
-        milliseconds()
+        answer.starts_with(b"HTTP/1.1 200")
     }
 }
 
@@ -294,6 +302,25 @@ fn with_maker(spec: &Spec, folder: &Path, times: Genesis, act: impl FnOnce(&mut 
 /// messages. It stops once `feed` is over. Gives the folder with its data, and the network's
 /// genesis.
 fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf, Genesis) {
+    run_with(name, mood, true, feed)
+}
+
+/// Lets the disk take what the node saves once this goes.
+struct Freed<'a>(&'a AtomicBool);
+
+impl Drop for Freed<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The same. If the disk isn't there, the node can't save anything until `feed` says that it is.
+fn run_with(
+    name: &str,
+    mood: Mood,
+    has_disk: bool,
+    feed: impl FnOnce(&mut Feed) + Send,
+) -> (PathBuf, Genesis) {
     let spec = rules();
     let folder = std::env::temp_dir().join(format!("arrival-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
@@ -360,6 +387,7 @@ fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf,
         orders.other_end(),
     );
     let heard = Mutex::new(Vec::new());
+    let disk = AtomicBool::new(has_disk);
     std::thread::scope(|scope| {
         if let Some((fetcher, fetching)) = fetcher {
             chain.set_fetching(Some(fetching));
@@ -373,10 +401,18 @@ fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf,
             scope.spawn(move || executor.run());
         }
         chain.set_saving(Some(saving));
-        scope.spawn(move || saver.run());
+        let disk = &disk;
+        scope.spawn(move || {
+            while !disk.load(Ordering::SeqCst) {
+                pause(5);
+            }
+            saver.run();
+        });
         scope.spawn(|| listen(port, &heard));
         let (heard, client, folder) = (&heard, &client, &folder);
         scope.spawn(move || {
+            // Also if `feed` fails, so that the test ends.
+            let _end = Freed(disk);
             with_maker(&rules(), folder, times, |maker| {
                 let mut fed = Feed {
                     maker,
@@ -385,6 +421,7 @@ fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf,
                     client,
                     port,
                     folder,
+                    disk,
                     count: 0,
                 };
                 feed(&mut fed);
@@ -429,6 +466,43 @@ fn reopen(folder: &Path, times: Genesis, act: impl FnOnce(&mut crate::node::Node
     let mut node = open(&settings, times, Origin::Folder).unwrap();
     node.tick();
     act(&mut node);
+}
+
+/// The disk takes nothing for a while. The node says that a block and its payload are here all
+/// the same, and has them for whoever asks. It adds the payload once it is saved.
+#[test]
+fn a_slow_disk_holds_up_no_news() {
+    let mut root = None;
+    let (folder, times) = run_with("disk", Mood::Well, false, |feed| {
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        feed.send(Topic::Block, &made.block);
+        feed.send(Topic::Payload, &made.payload);
+        feed.send_columns(&made);
+        let available = feed.wait_for("execution_payload_available", &made.root, 2000);
+        assert!(feed.when("block", &made.root).unwrap() <= available.unwrap());
+        let hash = json::to_hex(&made.root);
+        for path in [
+            format!("/eth/v2/beacon/blocks/{hash}"),
+            format!("/eth/v2/beacon/blocks/{slot}"),
+            format!("/eth/v1/beacon/execution_payload_envelopes/{hash}"),
+        ] {
+            assert!(feed.has(&path), "{path}");
+        }
+        pause(300);
+        assert!(feed.when("execution_payload", &made.root).is_none());
+        let kept = feed.folder.join("data/blocks");
+        assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 0);
+        feed.disk.store(true, Ordering::SeqCst);
+        let added = feed.wait_for("execution_payload", &made.root, 2000);
+        assert!(added.is_some());
+        root = Some(made.root);
+    });
+    reopen(&folder, times, |node| {
+        assert_eq!(Some(node.head), root);
+        assert!(node.database.envelope(&node.head).unwrap().is_some());
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// The execution client looks at the payload while its columns are still on their way, and
@@ -606,46 +680,46 @@ fn a_block_waits_for_the_payload_before_it() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// What the node said is here outlasts a kill: it saves a block before it tells of it, and a
-/// payload with its columns before it says that the payload is there, while the execution
-/// client is still looking at it. A copy of the folder at those times is what a kill would
-/// leave.
+/// A kill right after the news of a block and its payload can lose them, since the disk is slower
+/// than the news. The node then starts from what it had before. What it has added outlasts a kill:
+/// it saves a payload with its columns before it adds it. A copy of the folder at those times is
+/// what a kill would leave.
 #[test]
-fn a_kill_after_a_payload_was_announced() {
+fn a_kill_before_and_after_a_payload_is_saved() {
     let killed = |name: &str| {
         let folder = std::env::temp_dir().join(format!("arrival-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         folder
     };
-    let (after_block, after_payload) = (killed("after-block"), killed("after-payload"));
+    let (after_news, after_adding) = (killed("after-news"), killed("after-adding"));
     let mut root = None;
-    let (folder, times) = run("kill", Mood::Slow(1500), |feed| {
+    let (folder, times) = run_with("kill", Mood::Slow(300), false, |feed| {
         let slot = feed.next_slot();
         let made = feed.make(slot);
         feed.send(Topic::Block, &made.block);
-        assert!(feed.wait_for("block", &made.root, 2000).is_some());
-        feed.copy_data(&after_block);
         feed.send(Topic::Payload, &made.payload);
         feed.send_columns(&made);
-        assert!(
-            feed.wait_for("execution_payload_available", &made.root, 2000)
-                .is_some()
-        );
-        feed.copy_data(&after_payload);
-        assert!(feed.handed().is_empty());
+        let available = feed.wait_for("execution_payload_available", &made.root, 2000);
+        assert!(available.is_some());
+        feed.copy_data(&after_news);
+        pause(600);
+        assert_eq!(feed.handed().len(), 1);
         assert!(feed.when("execution_payload", &made.root).is_none());
-        assert!(
-            feed.wait_for("execution_payload", &made.root, 3000)
-                .is_some()
-        );
+        feed.disk.store(true, Ordering::SeqCst);
+        let added = feed.wait_for("execution_payload", &made.root, 3000);
+        assert!(added.is_some());
+        feed.copy_data(&after_adding);
         root = Some(made.root);
     });
     let root = root.unwrap();
-    reopen(&after_block, times, |node| {
-        assert!(node.database.block(&root).unwrap().is_some());
-        assert!(node.store.find(&root).is_some());
+    reopen(&after_news, times, |node| {
+        assert_eq!(node.head, node.anchor.root);
+        assert!(node.store.find(&root).is_none());
+        assert!(node.database.block(&root).unwrap().is_none());
+        assert!(node.database.envelope(&root).unwrap().is_none());
     });
-    reopen(&after_payload, times, |node| {
+    reopen(&after_adding, times, |node| {
+        assert!(node.database.block(&root).unwrap().is_some());
         assert!(node.database.envelope(&root).unwrap().is_some());
         for column in KEPT {
             assert!(node.database.column(&root, column).unwrap().is_some());
@@ -653,7 +727,7 @@ fn a_kill_after_a_payload_was_announced() {
         let place = node.store.find(&root).unwrap();
         assert!(node.store.has_payload(place));
     });
-    for folder in [folder, after_block, after_payload] {
+    for folder in [folder, after_news, after_adding] {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

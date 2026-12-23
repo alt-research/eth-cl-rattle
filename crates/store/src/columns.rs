@@ -128,6 +128,18 @@ pub(crate) fn check_columns(name: &Name, content: &[u8]) -> Result<(), Fault> {
 }
 
 impl Record {
+    /// One of the columns in a record of several.
+    pub fn one_column(&self, column: u64) -> Option<&[u8]> {
+        let (_, part) = parts(self.name.columns, &self.content)
+            .ok()?
+            .into_iter()
+            .find(|(number, _)| *number == column)?;
+        // The offsets count from the start of the file.
+        let first = part.offset.saturating_sub(HEAD as u64);
+        let end = first.saturating_add(part.size);
+        self.content.get(first as usize..end as usize)
+    }
+
     /// Data columns in SSZ with their numbers, all of one block, with its slot and root.
     /// `None` if there are none, if one is there twice, or if there can't be such a column.
     pub fn columns(slot: u64, block: Root, mut columns: Vec<(u64, Vec<u8>)>) -> Option<Record> {

@@ -1,9 +1,9 @@
 // The payloads that wait for something. From Gloas on, a payload comes in an envelope of its
 // own, after its block, and its columns are looked for with it. Once it has passed its checks
 // and its block is in the chain, the execution client can look at it. Once it has passed its
-// checks and all its columns are here, it is saved, and then announced. It is ready once it
-// is announced and the execution client has answered. A builder can also keep a payload back, so other
-// nodes are only asked for one that a block builds on, or that is late.
+// checks and all its columns are here, it is announced and saved. It is ready once it is saved
+// and the execution client has answered. A builder can also keep a payload back, so other nodes
+// are only asked for one that a block builds on, or that is late.
 
 use types::Root;
 
@@ -92,10 +92,9 @@ struct Parcel {
     payload: Option<(u64, Vec<u8>)>,
     /// Whether the payload passed the checks of the gossip, or as many when it came by request.
     is_checked: bool,
-    /// Whether the payload and its columns are being saved, and whether the node has said
-    /// that they are here, which it does once they are saved.
+    /// Whether the payload and its columns are being saved, and whether they are saved.
     is_saving: bool,
-    is_announced: bool,
+    is_saved: bool,
     /// Whether the execution client looks at the payload, and whether it has answered.
     is_running: bool,
     is_executed: bool,
@@ -117,7 +116,7 @@ impl Parcel {
             payload: None,
             is_checked: false,
             is_saving: false,
-            is_announced: false,
+            is_saved: false,
             is_running: false,
             is_executed: false,
             missing: Vec::new(),
@@ -360,15 +359,11 @@ impl Shelf {
         })
     }
 
-    /// A payload that is being saved is saved now. Gives its slot, for the node to say that
-    /// it is here, unless it was said before or the payload is gone.
-    pub fn announce(&mut self, root: &Root) -> Option<u64> {
-        let parcel = self.find(root)?;
-        if !parcel.is_saving || parcel.is_announced {
-            return None;
+    /// A payload that is being saved is saved now, unless it was refused meanwhile.
+    pub fn note_saved(&mut self, root: &Root) {
+        if let Some(parcel) = self.find(root) {
+            parcel.is_saved = parcel.is_saving;
         }
-        parcel.is_announced = true;
-        Some(parcel.slot)
     }
 
     /// The oldest payload that passed its checks and that the execution client should look
@@ -443,7 +438,7 @@ impl Shelf {
                 && parcel.payload.is_some()
                 && parcel.is_checked
                 && parcel.is_executed
-                && parcel.is_announced
+                && parcel.is_saved
                 && parcel.missing.is_empty()
                 && parcel.ready_at <= now
                 && is_known(&parcel.root)
@@ -480,7 +475,7 @@ impl Shelf {
             parcel.is_checked = false;
             parcel.is_executed = false;
             parcel.is_saving = false;
-            parcel.is_announced = false;
+            parcel.is_saved = false;
             let search = &mut parcel.for_payload;
             search.tried.push(ready.from);
             search.due = search.due.min(now);

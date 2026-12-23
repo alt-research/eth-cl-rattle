@@ -112,7 +112,7 @@ impl Api<'_, '_> {
                 found.push(block);
             }
         }
-        for place in self.node.database.index().blocks_between(slot, slot) {
+        for place in self.node.database.blocks_between(slot, slot) {
             if store.find(&place.root).is_none() {
                 found.push(Self::old_place(place.root, slot));
             }
@@ -519,10 +519,10 @@ impl Told {
         };
         let is_optimistic = store.is_optimistic(place);
         let state = node.state_root_of(&entry.root).unwrap_or(NO_ROOT);
-        // A head that another thread is still saving is told of once it is saved.
-        let is_saved =
-            entry.root == node.anchor.root || node.database.index().block(&entry.root).is_some();
-        if entry.root != self.head && is_saved {
+        // Whoever hears of a head can ask for its block.
+        let is_here =
+            entry.root == node.anchor.root || node.database.slot_of_block(&entry.root).is_some();
+        if entry.root != self.head && is_here {
             let per_epoch = node.settings.spec.slots_per_epoch;
             let epoch = entry.slot.checked_div(per_epoch).unwrap_or(0);
             let old_epoch = self.slot.checked_div(per_epoch).unwrap_or(0);
