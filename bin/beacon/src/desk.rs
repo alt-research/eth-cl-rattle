@@ -13,6 +13,7 @@ use crate::builders::Builders;
 use crate::clock::{milliseconds, pause};
 use crate::direct::Direct;
 use crate::node::{Node, log};
+use crate::splitter::Splitting;
 use beacon_api::{NewBlock, Refusal, SyncWish, Wishes};
 use builder::{
     BID_MS, Breaker, BuilderUrl, Choice, Expected, Wei, beats_local, bid_total, check_bid, choose,
@@ -168,6 +169,8 @@ pub struct Desk {
     /// The same for payloads.
     pub payloads: Vec<OwnPayload>,
     drafts: Vec<Draft>,
+    /// The thread that makes the columns of these blocks and payloads, if there is one.
+    pub splitting: Option<Splitting>,
     arrivals: Table<Root, Arrival>,
     /// By the slot and the root that they depend on.
     preferences: Table<(u64, Root), SignedProposerPreferences>,
@@ -202,6 +205,7 @@ impl Desk {
             blocks: Vec::new(),
             payloads: Vec::new(),
             drafts: Vec::new(),
+            splitting: None,
             arrivals: Table::new(),
             preferences: Table::new(),
             looked: None,
@@ -796,6 +800,12 @@ impl Desk {
             .map_err(failed)?;
         let root = made.block.root(&ready.s);
         self.made = Some(root);
+        if let Some(splitting) = &self.splitting
+            && !built.blobs.blobs.is_empty()
+        {
+            // There is time for it until the block is signed.
+            splitting.begin(root, &built.blobs.blobs);
+        }
         if let Some(envelope) = &made.envelope {
             let hash = block_hash(
                 &ready.s,

@@ -23,6 +23,7 @@ use crate::saver::{After, Job as SaveJob, Saving};
 use crate::serve::Library;
 use crate::server::Server;
 use crate::slashing::{Link, exchange};
+use crate::splitter::{Columns, Splitting};
 use crate::votes::Vote;
 use crate::writer::Writer;
 use beacon_api::{Identity, Peer};
@@ -346,6 +347,10 @@ impl<'a> Chain<'a> {
         self.fetching = fetching;
     }
 
+    pub fn set_splitting(&mut self, splitting: Option<Splitting>) {
+        self.desk.splitting = splitting;
+    }
+
     pub fn set_archive(&mut self, archive: Option<Archive>) {
         self.archive = archive;
     }
@@ -595,9 +600,25 @@ impl<'a> Chain<'a> {
         }
     }
 
+    /// Uses the columns of own blocks and payloads that the splitter has published.
+    fn use_own_columns(&mut self) {
+        let Some(splitting) = &self.desk.splitting else {
+            return;
+        };
+        for Columns { root, kept } in splitting.take() {
+            for (column, ssz) in kept {
+                if self.pool.needs_column(&root, column) {
+                    self.pool.take_column(&root, column, ssz);
+                }
+            }
+            self.announce(&root);
+        }
+    }
+
     /// Takes in news, for a while at most.
     fn hear(&mut self) -> Result<(), String> {
         let is_alone = self.events.is_alone();
+        self.use_own_columns();
         self.use_blobs();
         self.news.add(self.events.take());
         if self.news.is_empty() {

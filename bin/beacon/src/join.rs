@@ -21,6 +21,7 @@ use crate::saver::Saver;
 use crate::secure::server_config;
 use crate::server::Server;
 use crate::source::Source;
+use crate::splitter::Splitter;
 use crate::threads::both;
 use beacon_api::{Identity, MetaData};
 use enr::Record;
@@ -461,6 +462,8 @@ fn join_with(
         None => (None, None),
     };
     let (saver, saving) = Saver::new(node.database.files());
+    let threads = node.settings.threads;
+    let (splitter, splitting) = Splitter::new(Arc::clone(&setup), threads, orders.other_end());
     let (archive, worker) = match place.archive {
         Some(layers) => {
             let (archive, worker) = Archive::new(&mut node, layers);
@@ -487,6 +490,7 @@ fn join_with(
     chain.set_fetching(fetching);
     chain.set_executing(executing);
     chain.set_saving(Some(saving));
+    chain.set_splitting(Some(splitting));
     chain.set_archive(archive);
     let writer = chain.take_backfill_writer();
     chain.set_slashing(slashing);
@@ -563,7 +567,12 @@ fn join_with(
                                                         writer.run();
                                                     }
                                                 },
-                                                move || run_couriers(direct_couriers),
+                                                move || {
+                                                    both(
+                                                        move || splitter.run(),
+                                                        move || run_couriers(direct_couriers),
+                                                    )
+                                                },
                                             )
                                         },
                                     )

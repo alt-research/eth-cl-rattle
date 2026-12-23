@@ -5,6 +5,7 @@ use crate::clock::milliseconds;
 use crate::desk::{Own, OwnPayload, head_node, start_of};
 use crate::network::Order;
 use crate::node::{NO_ROOT, log};
+use crate::splitter::{Split, publish_columns};
 use beacon_api::{
     BlockDuty, CommitteeWish, Duties, Handed, Level, NewBlock, PayloadDuty, Refusal, SignedBlinded,
     SignedContents, SignedEnvelope, SyncDuty, SyncWish, Validating, VoteDuty, Wishes,
@@ -18,7 +19,7 @@ use keystore::{
     attester_duties, dependent_root, proposer_dependent_root, proposer_duties, ptc_dependent_root,
     ptc_duties, sync_duties,
 };
-use produce::{column_sidecars, is_bundle_proved, late_column_sidecars, unblind};
+use produce::{is_bundle_proved, unblind};
 use transition::constants::{SELF_BUILD, SYNC_COMMITTEE_SUBNET_COUNT};
 use transition::math::remainder;
 use transition::{Invalid, Outcome, Step};
@@ -26,10 +27,10 @@ use types::builder::{
     BuilderPreferences, BuilderPreferencesEntry, BuilderPreferencesRequest,
     SignedValidatorRegistration,
 };
-use types::network::{DataColumnSidecar, SignedProposerPreferences, SyncCommitteeContribution};
+use types::network::{SignedProposerPreferences, SyncCommitteeContribution};
 use types::{
     Address, Attestation, AttestationData, Checkpoint, ExecutionPayloadEnvelope, Fork,
-    PayloadAttestation, PayloadAttestationData, Pubkey, Reveal, Root, SignedBeaconBlock, Spec, Ssz,
+    PayloadAttestation, PayloadAttestationData, Pubkey, Reveal, Root, SignedBeaconBlock, Ssz,
     encode,
 };
 
@@ -135,32 +136,16 @@ impl Api<'_, '_> {
         self.orders.put(Order::Publish { topic, epoch, data });
     }
 
-    /// Publishes the columns of a block or of its payload. Gives those that this node keeps.
-    fn publish_columns(
-        &self,
-        s: &Spec,
-        epoch: u64,
-        sidecars: &[DataColumnSidecar],
-    ) -> Vec<(u64, Vec<u8>)> {
-        let mut kept = Vec::new();
-        for sidecar in sidecars {
-            let subnet = remainder(sidecar.index, s.data_column_sidecar_subnet_count);
-            let ssz = encode(s, sidecar);
-            if self.columns.contains(&sidecar.index) {
-                kept.push((sidecar.index, ssz.clone()));
-            }
-            self.publish(Topic::Column(subnet), epoch, ssz);
+    /// Publishes the columns of a block or of its payload. Gives those that this node keeps,
+    /// unless the splitter's thread does it, which hands them to the chain later.
+    fn publish_columns(&self, split: Split) -> Result<Vec<(u64, Vec<u8>)>, Refusal> {
+        if let Some(splitting) = &self.desk.splitting {
+            splitting.publish(split);
+            return Ok(Vec::new());
         }
-        kept
-    }
-
-    fn cells(&self, blobs: &[Vec<u8>]) -> Result<Vec<Vec<Vec<u8>>>, Refusal> {
-        let mut cells = Vec::new();
-        for blob in blobs {
-            let of_blob = self.setup.compute_cells(blob);
-            cells.push(of_blob.map_err(|_| failed("a blob has no cells"))?);
-        }
-        Ok(cells)
+        let threads = self.node.settings.threads;
+        publish_columns(self.setup, threads, self.orders, split, None)
+            .ok_or_else(|| failed("the blobs have no columns"))
     }
 
     fn proposer_of(&self, root: &Root) -> Option<u64> {
@@ -475,11 +460,22 @@ impl Validating for Api<'_, '_> {
         // It goes first, since the columns take longer.
         self.publish(Topic::Payload, epoch, ssz.clone());
         self.desk.see_payload(slot, &root, milliseconds());
-        let cells = self.cells(&bundle.blobs)?;
-        let sidecars = late_column_sidecars(&s, slot, &root, &cells, &bundle.proofs)
-            .ok_or_else(|| failed("the blobs have no columns"))?;
-        let columns = self.publish_columns(&s, epoch, &sidecars);
-        self.desk.see_blobs(slot, &root);
+        if bundle.blobs.is_empty() || self.desk.splitting.is_none() {
+            // If not, this is noted once the splitter has made the columns.
+            self.desk.see_blobs(slot, &root);
+        }
+        let columns = if bundle.blobs.is_empty() {
+            Vec::new()
+        } else {
+            self.publish_columns(Split {
+                s,
+                epoch,
+                place: Place { slot, root },
+                signed: None,
+                bundle,
+                kept: self.columns.to_vec(),
+            })?
+        };
         self.desk.payloads.push(OwnPayload {
             slot,
             root,
@@ -886,21 +882,23 @@ impl Validating for Api<'_, '_> {
         // The block goes first, since the columns take longer.
         self.publish(Topic::Block, epoch, ssz.clone());
         // From Gloas on, the columns come with the payload.
-        let kept = if s.has(Fork::Fulu) && !s.has(Fork::Gloas) {
-            let cells = self.cells(&bundle.blobs)?;
-            let sidecars = column_sidecars(&s, &signed, &cells, &bundle.proofs)
-                .ok_or_else(|| failed("the blobs have no columns"))?;
-            self.publish_columns(&s, epoch, &sidecars)
+        let place = Place { slot, root };
+        let has_columns = s.has(Fork::Fulu) && !s.has(Fork::Gloas);
+        let kept = if has_columns && !bundle.blobs.is_empty() {
+            self.publish_columns(Split {
+                s,
+                epoch,
+                place,
+                signed: Some(signed.clone()),
+                bundle,
+                kept: self.columns.to_vec(),
+            })?
         } else {
             Vec::new()
         };
         self.desk.published = Some(root);
         self.desk.blocks.push(Own {
-            block: Block {
-                place: Place { slot, root },
-                signed,
-                ssz,
-            },
+            block: Block { place, signed, ssz },
             columns: kept,
         });
         Ok(true)

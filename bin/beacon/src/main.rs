@@ -31,6 +31,7 @@ mod serve;
 mod server;
 mod slashing;
 mod source;
+mod splitter;
 mod state_diff;
 mod trusted;
 mod validating;
