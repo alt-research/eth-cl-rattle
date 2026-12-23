@@ -14,4 +14,5 @@ config = { path = "../../crates/config" }
 light = { path = "../../crates/light" }
 transition = { path = "../../crates/transition" }
 types = { path = "../../crates/types" }
+vrf = { path = "../../crates/vrf" }
 xmss = { path = "../../crates/xmss" }

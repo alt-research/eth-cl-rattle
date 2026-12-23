@@ -573,6 +573,7 @@ dependencies = [
  "light",
  "transition",
  "types",
+ "vrf",
  "xmss",
 ]
 
@@ -763,7 +764,16 @@ dependencies = [
  "table",
  "transition",
  "types",
+ "vrf",
+ "xmss",
  "yaml",
+]
+
+[[package]]
+name = "vrf"
+version = "0.1.0"
+dependencies = [
+ "hashes",
 ]
 
 [[package]]

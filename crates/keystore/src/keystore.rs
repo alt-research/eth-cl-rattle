@@ -123,10 +123,23 @@ impl Keystore {
         derivation: Derivation,
         random: &Random,
     ) -> Result<Keystore, BadKeystore> {
+        let key = SecretKey::from_bytes(secret).ok_or(BadKeystore::Key)?;
+        let pubkey = key.public_key().to_bytes();
+        Keystore::seal_bytes(secret, &pubkey, password, path, derivation, random)
+    }
+
+    /// Puts any secret under a password, with the public key that it names.
+    pub(crate) fn seal_bytes(
+        secret: &[u8],
+        pubkey: &Pubkey,
+        password: &str,
+        path: &str,
+        derivation: Derivation,
+        random: &Random,
+    ) -> Result<Keystore, BadKeystore> {
         if normalize(password).is_empty() {
             return Err(BadKeystore::Password);
         }
-        let key = SecretKey::from_bytes(secret).ok_or(BadKeystore::Key)?;
         let (cipher_key, check_key) = derivation.key(password)?;
         let message = aes128_ctr(&cipher_key, &random.start, secret);
         Ok(Keystore {
@@ -134,7 +147,7 @@ impl Keystore {
             checksum: checksum(&check_key, &message),
             start: random.start,
             message,
-            pubkey: Some(key.public_key().to_bytes()),
+            pubkey: Some(*pubkey),
             path: String::from(path),
             uuid: uuid_text(&random.uuid),
             description: None,

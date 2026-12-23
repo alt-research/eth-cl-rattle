@@ -17,6 +17,7 @@ pub mod journal;
 pub mod keymanager;
 pub mod leaves;
 pub mod per_key;
+pub mod post_quantum;
 mod read;
 pub mod remote;
 pub mod selections;
@@ -26,5 +27,7 @@ pub mod signing;
 mod exit_tests;
 #[cfg(test)]
 mod leaf_tests;
+#[cfg(test)]
+mod pq_tests;
 #[cfg(test)]
 mod tests;

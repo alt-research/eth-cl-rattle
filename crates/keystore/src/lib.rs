@@ -13,6 +13,7 @@ mod keystore;
 mod nfkd_tables;
 mod password;
 mod path;
+mod post_quantum;
 mod scrypt;
 
 pub use aes::aes128_ctr;
@@ -26,6 +27,7 @@ pub use hmac::{Hmac, hkdf_expand, hkdf_extract, hmac_sha256, pbkdf2};
 pub use keystore::{BadKeystore, Derivation, Keystore, Random, USUAL_COST, USUAL_ROUNDS};
 pub use password::normalize;
 pub use path::Path;
+pub use post_quantum::{PqSecrets, is_pq, pq_name};
 pub use scrypt::{Cost, scrypt};
 
 #[cfg(test)]

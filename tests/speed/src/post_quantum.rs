@@ -71,3 +71,40 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     println!("{:<52} {:>9.3} ms", "checking one", checked * 1e3);
     Ok(())
 }
+
+/// How long a VRF tree takes to make, on one thread, and a proof from it:
+///
+///     speed vrf
+///
+/// A whole tree has 65,536 parts of 65,536 slots, which are independent of each other.
+pub fn run_vrf() -> Result<(), String> {
+    let seed = [7; 32];
+    let start = Instant::now();
+    vrf::part(&seed, vrf::DEPTH, 0).ok_or("no part")?;
+    let one = seconds(start);
+    println!(
+        "{:<52} {:>9.1} ms",
+        "a part of a VRF tree, 65,536 slots",
+        one * 1e3
+    );
+    let whole = one * vrf::parts(vrf::DEPTH) as f64;
+    println!(
+        "{:<52} {:>9.1} minutes, or {:.1} on 32 threads",
+        "so a whole tree, 2^32 slots",
+        whole / 60.0,
+        whole / 60.0 / 32.0
+    );
+    let tree = vrf::Tree::generate(&seed, vrf::PART + 2).ok_or("no tree")?;
+    let start = Instant::now();
+    let count = 20;
+    for slot in 0..count {
+        tree.proof(slot * 13_001).ok_or("no proof")?;
+    }
+    let proved = seconds(start) / count as f64;
+    println!(
+        "{:<52} {:>9.1} ms",
+        "a proof, with its part made again",
+        proved * 1e3
+    );
+    Ok(())
+}

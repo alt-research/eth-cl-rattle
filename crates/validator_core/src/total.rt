@@ -20,6 +20,7 @@ pub mod journal;
 pub mod keymanager;
 pub mod leaves;
 pub mod per_key;
+pub mod post_quantum;
 mod read;
 pub mod remote;
 pub mod selections;

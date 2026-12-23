@@ -440,3 +440,61 @@ fn passwords() {
     let parts = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{116e}";
     assert_eq!(normalize("\u{d55c}\u{ad6c}"), parts.as_bytes());
 }
+
+/// Made-up secrets of a test, never those of a real key.
+fn pq_secrets() -> PqSecrets {
+    PqSecrets {
+        key_seed: [0x31; 32],
+        vrf_seed: [0x32; 32],
+        public_key: [0x33; 40],
+        vrf_root: [0x34; 40],
+    }
+}
+
+#[test]
+fn post_quantum_keys_are_sealed_and_opened() {
+    let random = Random {
+        salt: [1; 32],
+        start: [0xff; 16],
+        uuid: [0xab; 16],
+    };
+    let pbkdf2 = Derivation::Pbkdf2 {
+        rounds: 2,
+        salt: vec![5; 32],
+    };
+    let secrets = pq_secrets();
+    let cost = Cost { n: 16, r: 8, p: 1 };
+    let stores = [
+        Keystore::seal_pq(&secrets, "pass word", cost, &random).unwrap(),
+        Keystore::seal_pq_with(&secrets, "pass word", pbkdf2, &random).unwrap(),
+    ];
+    for store in stores {
+        let name = pq_name(&secrets.public_key);
+        assert!(is_pq(&name) && store.pubkey == Some(name));
+        let text = store.to_json();
+        assert!(text.contains("leanXMSS"));
+        let again = Keystore::from_json(text.as_bytes()).unwrap();
+        assert_eq!(again, store);
+        assert!(again.open_pq("pass word").unwrap() == secrets);
+        assert_eq!(again.open_pq("pass").err(), Some(BadKeystore::Password));
+        // It isn't a BLS key, and holds only what the checksum covers.
+        assert_eq!(again.open_key("pass word"), Err(BadKeystore::Key));
+        let mut other = again.clone();
+        other.pubkey = Some(pq_name(&[0x35; 40]));
+        assert_eq!(other.open_pq("pass word").err(), Some(BadKeystore::Key));
+        other.pubkey = None;
+        assert_eq!(other.open_pq("pass word").err(), Some(BadKeystore::Key));
+        let mut changed = again.clone();
+        changed.message[70] ^= 1;
+        assert_eq!(
+            changed.open_pq("pass word").err(),
+            Some(BadKeystore::Password)
+        );
+    }
+    // A BLS keystore holds no post-quantum keys.
+    let secret = key_at(&bytes(SEED), &Path::signing(0)).unwrap();
+    let path = Path::signing(0).text();
+    let bls = Keystore::seal(&secret, "pass word", &path, cost, &random).unwrap();
+    assert!(!is_pq(&bls.pubkey.unwrap()));
+    assert_eq!(bls.open_pq("pass word").err(), Some(BadKeystore::Key));
+}

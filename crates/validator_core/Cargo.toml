@@ -18,6 +18,8 @@ slashing_protection = { path = "../slashing_protection" }
 table = { path = "../table" }
 transition = { path = "../transition" }
 types = { path = "../types" }
+vrf = { path = "../vrf" }
+xmss = { path = "../xmss" }
 yaml = { path = "../yaml" }
 
 [dev-dependencies]
