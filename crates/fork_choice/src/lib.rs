@@ -6,6 +6,7 @@
 // From Gloas on, a block and its payload come apart, so the choice is also
 // whether the payload was there.
 
+mod ahead;
 mod attestations;
 mod blocks;
 mod checkpoints;

@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# b0e0b5cdff1d0e3b52d642aa91bfbe5fc74a29693b88d5bd94e0ab420da3ddf0
+# 823af18322b41b5ce538366cbaa76178a316a5076afd0989628acf3c0c3fc2fb
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 9dea945d5a7cfce9c66b125b1eeea6890e73de2d7797a52229cb6e569878f479
-# 0bf319450ef2f6c6a987178d5b0a768a777ef010d280bb588516c71b959a0af4
-# 65c3768bb361c3eea664158d66b7372e22a485547c33de1d397bf7f742a92025
-# 28cf80f691bab9dbb6e2dfcea75b8ac0c24ac73f73f0675d36c98e1ea8b848a6
+# f175b7c4d2fa72ef6e21938419f7a4b36084ecb41acbc440ca705c2a9a4f9ae0
+# 60c04da59563cfce72db220cfc2bdf1cfcadbb748e9a3725dd008385f96095f0
+# 24fa5b99d09ef711b9bb41a9bac92ad8a1b86c091c163ed55ee6b81179662603
+# dd411d238a5e61e1a1f4d6ac5e5e6f5b61caaafbe7218848a0b31fa193e900a7
 ```
 
 ## The vectors
@@ -147,7 +147,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 324 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 326 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Fifteen more changes look alike but do no harm, since another check
@@ -155,18 +155,19 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 324 | 324 | 0 |
+| Faults | 326 | 326 | 0 |
 | Harmless | 15 | 0 | 15 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 339 changes: 324 refused, 15 accepted, 0 not as expected
+# 341 changes: 326 refused, 15 accepted, 0 not as expected
 ```
 
 The complete list was run on December 23, 2026 (UTC), on the sources of 2b397ac, in eight parts
-at once in folders of their own. Only `peers`, `link`, `beacon` and `validator` have changed since. So
-the 109 changes to the first three were run again, two of them new, on the sources of 6a98b01, and the 14
-to files that changed after that on the sources named above.
+at once in folders of their own. Only `json`, `store`, `fork_choice`, `peers`, `beacon` and
+`commands.rs` of `validator` have changed since. So the 134 changes to the first five, four of them new,
+were run again on the sources named above, and the one to `commands.rs` on those of v0.1.0, where that
+file is the same.
 
 Five of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -1610,6 +1611,22 @@ their proofs. So this node's blocks were those that the six other clients had to
 It takes two thirds of the validators to make a block final. With 60 percent, a mistake in our node alone
 couldn't have done that, which is why it wasn't more.
 
+**Again with a node that announces before it saves,** c0e9161, on the evening of the same day. A second
+Teku took Prysm's place, and our nodes were built by Cargo with the
+[patch for v1.7.0](../devnet/heze-1.7.0.patch), so without proofs:
+
+- **The chain:** a block in 243 of the slots 1 to 244, 213 of them in Heze, 152 of them ours. All ten nodes
+  and execution clients had the same one, and used all payloads, with 28,413 transactions and 2,317 blobs.
+  Epoch 28 was final. The missing block, that of slot 9, was one of ethlambda's validators.
+- **Votes of ours that are missing:** 66 of 8,963 were never sent, in 7 slots, since our node didn't answer
+  its validator client in time. Each time it had a block of its own with 15 to 20 blobs, and computed their
+  columns on the same thread as the answers, which took 2.0 to 2.9 s. In these slots, the 98,184 official
+  tests ran on the same machine, on all of its 32 vCPUs, as in 189 of the 244. In the others it took up to
+  1.7 s, and no vote was missing. The other clients missed none. v0.1.0 computes the columns in the same
+  way, and wasn't run under such a load.
+- **Memory:** 114 to 162 MiB for each of our nodes, 241 for Nimbus, 623 for ethlambda, 891 for Lighthouse,
+  933 and 1,063 for Teku and 2,302 for Lodestar.
+
 ### With a slasher, an archive and builders
 
 Two networks on December 23, 2026 (UTC), with the rules of `hegota-devnet-1` and a Cargo build of
@@ -1729,6 +1746,110 @@ median and as the time that nine of ten blocks had, in networks of
 tools/time_payloads.py 420 cl-1=$(kurtosis port print times cl-1-ethlambda-ethrex http) NAME=URL...
 ```
 
+### A payload sooner, step by step
+
+On December 23, 2026, each step below ran in networks of
+[`hegota-clients.yaml`](../devnet/hegota-clients.yaml) on one machine with 32 cores (AMD EPYC 7B12):
+ethlambda, Lighthouse, Teku, Lodestar, Prysm, Nimbus and four of this node, with ethrex, eth-rattle,
+Besu, Reth and Nethermind, in Gloas from genesis and in Heze from slot 32, with about 13 blobs in
+each block. Each run was a network of its own, timed for the 64 slots from slot 8. Our four nodes
+were Cargo builds of the version, in place of the image `eth-cl-rattle:hegota`. For each payload, a
+node's time to say that it was there (`execution_payload_available`) and to have it in its fork
+choice (`execution_payload`) is taken in two ways: minus the median of Teku, Lodestar and Prysm in
+the same slot, and minus the node's own `block` event. In seconds, the median over our four nodes
+for each run, then the worst 5 % of all runs of the version together:
+
+| Version | Available, behind | Available, after the block | In fork choice, behind | In fork choice, after the block |
+|---|---|---|---|---|
+| main, 9f04381 | 0.14, 0.15; 0.35 | 0.42, 0.37; 0.88 | 0.10, 0.09; 0.30 | 0.42, 0.37; 0.88 |
+| A, 60919db | 0.01; 0.13 | 0.21; 0.74 | 0.10; 0.35 | 0.38; 0.86 |
+| B, c69b829 | 0.03; 0.14 | 0.25; 0.86 | 0.10; 0.30 | 0.39; 1.00 |
+| C, 771b4c2 | 0.13; 0.32 | 0.33; 0.79 | 0.11; 0.32 | 0.35; 0.80 |
+| D, 31a23a2 | 0.09, 0.10; 0.28 | 0.31, 0.30; 0.78 | 0.07, 0.08; 0.27 | 0.34, 0.34; 0.82 |
+| E, 30b37ce | 0.10, 0.09; 0.27 | 0.30, 0.29; 0.72 | 0.08, 0.06; 0.29 | 0.33, 0.31; 0.80 |
+| F, 5193bb4 | 0.09, 0.08; 0.28 | 0.30, 0.32; 0.71 | 0.07, 0.07; 0.29 | 0.34, 0.35; 0.79 |
+| G, ad13ace | 0.13, 0.10; 0.29 | 0.31, 0.31; 0.71 | 0.09, 0.08; 0.30 | 0.34, 0.34; 0.82 |
+| H, c0ae43e | 0.08, 0.11; 0.29 | 0.30, 0.30; 0.77 | 0.05, 0.06; 0.29 | 0.34, 0.34; 0.83 |
+| H without E | 0.11, 0.10; 0.27 | 0.29, 0.29; 0.77 | 0.06, 0.06; 0.27 | 0.31, 0.31; 0.80 |
+| D and I, daa4cb0 | 0.07, 0.08; 0.28 | 0.29, 0.29; 0.77 | 0.06, 0.08; 0.30 | 0.34, 0.34; 0.81 |
+
+From main to the end of the branch, our nodes said that a payload was there 0.06 to 0.08 s sooner
+beside Teku, Lodestar and Prysm, and 0.08 to 0.13 s sooner after their own blocks. The median of
+our four nodes went from 0.60 to 0.50 s after the start of the slot, and that of Teku, Lodestar and
+Prysm was 0.42 and 0.38 s in the same runs. They had it in their fork choice 0.01 to 0.04 s sooner
+beside the others, and 0.03 to 0.08 s after their own blocks.
+
+- **What each does:** A says that a payload is there once it passed the checks of the gossip and its
+  columns are here, before the execution client answers, as the payload committee needs no more. B
+  hands payloads to the execution client on a thread of its own. C writes new blocks, payloads and
+  the pointers to the head on a thread of its own, and says that a payload is there only once the
+  envelope and the columns are on disk, so that what was announced outlasts a kill: that took back
+  what A won, and is [no longer so](#announced-before-it-is-saved). D hands a payload to the
+  execution client as soon as it passed its checks or its block was added, instead of at the end of
+  the loop's turn. I (b3b88ae) reads the digits of `engine_getBlobsV2`'s answer many at a time. Both
+  runs with it were 0.01 to 0.02 s ahead of both runs of D alone, about as much as runs differ, and
+  it saves 12 ms of each answer, as below.
+- **Dropped,** since none was ahead of D by more than two runs of one version differ: E wrote a
+  payload's columns as soon as all were there, but in these networks the payload always came first.
+  F took blocks, payloads and the execution client's blobs between batches of votes. G made the
+  columns into a record on the saver's thread, and the payload's envelope then waited behind it. H
+  hashed them there on up to 8 threads. Their commits are reverted on the branch.
+- **Where the rest goes,** in builds that logged each step, medians of two of our nodes: asking the
+  execution client for the blobs, which begins as the block comes, took 81 to 98 ms, making the
+  cells and columns of them 70 to 78 ms, and the chain's thread took them 19 to 39 ms later. Making
+  the columns into one record, which hashes each, took 70 and 27 ms on the chain's thread (in E,
+  which does that as D does). Writing the columns took 18 and 11 ms, the envelope 7 and 8, and the
+  chain's thread knew 21 and 22 ms later that they were written. Without the other nodes, on an idle
+  machine of the same kind, the cells of 13 blobs take 37.5 ms on one thread and 4.4 ms on 13, so in
+  the network the ten nodes that make cells at the same moment slow each other down. The answer of
+  `engine_getBlobsV2` with 13 blobs has 3.6 MB of JSON. Reading it took 18 to 19 ms there before I,
+  and 6.8 ms after (14.2 and 3.5 ms on a laptop).
+- **On main,** a node said `execution_payload_available` only once the payload was in its fork
+  choice, and nothing of `execution_payload`, so both are that time.
+- **Votes and blocks:** in every run, all votes of the payload committee counted and were for the
+  payload, all votes and sync messages counted in full, and no block was missing.
+- **CPU and memory** of our nodes didn't change: 36 to 45 % of one core on average, and at most
+  17 to 47 MiB each.
+- **Runs differ:** two runs of one version had medians up to 0.03 s apart behind the others, and
+  up to 0.05 s after their own blocks, so compare more than one run.
+
+```sh
+tools/time_payloads.py --save times.json 384 NAME=URL...
+tools/compare_payloads.py 6 8 71 cl-03-teku-besu,cl-04-lodestar-reth,cl-05-prysm-nethermind times.json
+```
+
+`time_payloads.py` starts at slot 8 here, with each NAME the service's name in the enclave and URL
+its Beacon API, as `kurtosis port print ENCLAVE NAME http` gives it.
+
+### Announced before it is saved
+
+A node of c91ad36, with a line in its log for each step, followed the public `hegota-devnet-0` for 27
+slots on December 23, 2026. Half of its blocks took it more than 77 ms from their arrival until it said
+that they were there, and half of its payloads more than 51 ms after their last piece.
+Three things took most of that, and are changed since:
+
+- **The disk.** It wrote and synced a block or a payload before it announced it, which took 31 ms for
+  half of the payloads and more than 84 ms for one in ten. Now it announces them when the thread that
+  writes them gets them, and whoever asks gets them from memory until they are on the disk.
+- **Signatures checked twice.** The votes of the payload committee and the payloads had passed the
+  gossip's checks, but fork choice checked their signatures once more. For a vote that was most of
+  4.7 ms, on the chain's thread.
+- **Older blocks.** Checking the columns of older blocks took 6 to 8 ms for each message, and several
+  went one after the other. Now a block or a payload that comes meanwhile is next.
+
+With these changes, and on another machine, half of the blocks took more than 17 ms and half of the
+payloads more than 8 ms, over 74 slots. [Below](#beside-five-clients-on-a-public-devnet) are the two
+versions side by side.
+
+**What this gives up:** before, what a node had announced outlasted a kill. Now a kill can lose the
+newest block or payload that it had announced, if it wasn't on the disk yet. The node then starts from
+what it has and gets the rest from others. A payload is still in fork choice, with the event
+`execution_payload`, only once it is on the disk, and the pointers to the head name only what is
+there. `a_kill_before_and_after_a_payload_is_saved`, in
+[arrival.rs](../bin/beacon/src/tests/arrival.rs), kills a node at both moments, and
+`a_slow_disk_holds_up_no_news` has a disk that doesn't write at all for a while. Blocks that wait to
+be written are in memory, so a node adds no more while 32 or more jobs aren't done.
+
 ### Beside five clients on a public devnet
 
 On December 23, 2026 (UTC), this node, ethlambda, Lighthouse, Teku, Lodestar and Nimbus followed the
@@ -1773,7 +1894,7 @@ In seconds after the start of the slot, as the median and as the time that nine 
 | Teku | 19, 19 | 1,348, 1,420 |
 | Lodestar | 20, 21 | 1,626, 1,649 |
 
-- **It is still the last of the six:** by the medians, it has a block 35 to 70 ms after the others, and
+- **It was the last of the six in these hours:** by the medians, it has a block 35 to 70 ms after the others, and
   a payload 50 to 210 ms after. It takes the least memory. It took the most CPU in the first hour, and
   the most after ethlambda in the second.
 - **Older blocks:** it still fetched them in the first hour, but not in the second. That took CPU, but
@@ -1786,6 +1907,33 @@ In seconds after the start of the slot, as the median and as the time that nine 
   version that it names.
 - **Builds:** ours were built by Cargo with both patches for this devnet's
   [older rules](NETWORKS.md#public-networks), so they have no proofs.
+
+**An hour with the new version,** 8dfb302, from 18:56 UTC on the same day, beside 6a98b01 and the five
+others, over the same 285 blocks. The times are as above:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB |
+|---|---|---|---|---|
+| This node, 8dfb302 | 0.17 / 0.63 | 0.53 / 0.96 | 29 | 247 |
+| This node, 6a98b01 | 0.57 / 0.98 | 0.87 / 1.42 | 27 | 138 |
+| Lighthouse | 0.18 / 0.63 | 0.53 / 0.90 | 12 | 859 |
+| ethlambda | 0.17 / 0.63 | 0.54 / 0.86 | 49 | 377 |
+| Teku | 0.19 / 0.66 | 0.55 / 1.06 | 10 | 1,504 |
+| Lodestar | 0.17 / 0.64 | 0.55 / 0.94 | 22 | 1,677 |
+| Nimbus | 0.17 / 0.63 | 0.64 / 0.97 | 5 | 307 |
+
+- **It is level with the others now:** slot by slot, it had a block as early as the median of the five,
+  and a payload 31 ms before it. For one slot in ten, it was more than 26 ms later with the block, and
+  more than 113 ms with the payload.
+- **CPU:** it still takes more than all others but ethlambda. Most of that is threads that look for work
+  every few milliseconds.
+- **Memory:** the new version had just started again from its own folder and applied 991 saved blocks,
+  and kept the memory that it needed for this. The version before it, c91ad36, gets to the same 330 MB
+  after such a start, while 6a98b01 had run for five hours.
+- **6a98b01 was much slower in this hour** than in the two above, 0.57 instead of 0.22 and 0.25 s for
+  blocks, and we don't know why. So how much the changes save should be read from the times of the steps,
+  and not from this table.
+- **Builds:** as above, without proofs. The version named at the top adds to 8dfb302 only that no more
+  blocks are added while many wait to be written.
 
 ```sh
 tools/side_by_side.py FOLDER sync OUT.json
@@ -2156,6 +2304,8 @@ has a README with the commands and the details.
 - **The files that a user gives**, such as a network's settings. They weren't fuzzed. That
   they can't stop the program is proved, but not that odd settings are read as meant.
 - **The next forks' final rules.** Heze and [Izar](#izar) are drafts, and Gloas isn't live on mainnet yet.
+- **A busy machine.** With many blobs in its own blocks, a node there can answer its validators
+  [too late](#with-most-of-the-validators).
 - **[ethlambda and Prysm](#over-quic) dialing it over QUIC**, and Lodestar dialing it over
   [IPv6](#over-ipv6).
 - **Real home routers.** The port mapping was only tried with [a made-up one](#behind-a-home-router).

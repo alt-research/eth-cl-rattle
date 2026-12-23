@@ -68,9 +68,9 @@ impl Library<'_, '_> {
             }
             Request::BlobsByRoot(ids) => {
                 for id in ids.iter() {
-                    if let Some(name) = self.node.database.index().block(&id.block_root) {
+                    if let Some(slot) = self.node.database.slot_of_block(&id.block_root) {
                         let place = Place {
-                            slot: name.slot,
+                            slot,
                             root: id.block_root,
                         };
                         self.put_blobs(&place, Some(id.index), &mut chunks)?;
@@ -154,7 +154,7 @@ impl Library<'_, '_> {
         }
         let last = first.saturating_add(count - 1);
         let store = &self.node.store;
-        for place in self.node.database.index().blocks_between(first, last) {
+        for place in self.node.database.blocks_between(first, last) {
             // Those that the fork choice has forgotten are final.
             if store.find(&place.root).is_none() || self.node.is_in_chain(&place.root) {
                 places.push(place);
@@ -181,10 +181,10 @@ impl Library<'_, '_> {
     }
 
     fn payload(&self, root: &Root) -> Result<Option<SignedExecutionPayloadEnvelope>, String> {
-        let Some(name) = self.node.database.index().envelope(root) else {
+        let Some(slot) = self.node.database.slot_of_envelope(root) else {
             return Ok(None);
         };
-        let s = self.node.spec_at(name.slot);
+        let s = self.node.spec_at(slot);
         Ok(match self.node.database.envelope(root)? {
             Some(ssz) => parse_envelope(&s, &ssz, "").ok(),
             None => None,
@@ -273,10 +273,10 @@ impl Library<'_, '_> {
             if chunks.is_full() || !wanted.iter().any(|other| other == column) {
                 continue;
             }
-            let Some(name) = self.node.database.index().column(root, *column) else {
+            let Some(slot) = self.node.database.slot_of_column(root, *column) else {
                 continue;
             };
-            let s = self.node.spec_at(name.slot);
+            let s = self.node.spec_at(slot);
             if s.has(Fork::Fulu)
                 && let Some(ssz) = self.node.database.column(root, *column)?
                 && let Ok(sidecar) = DataColumnSidecar::read(&s, &ssz)

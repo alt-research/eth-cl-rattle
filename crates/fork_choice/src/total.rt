@@ -5,6 +5,7 @@
 #![total]
 #![targets("x86_64-linux")]
 
+mod ahead;
 mod attestations;
 mod blocks;
 mod checkpoints;

@@ -136,6 +136,16 @@ impl Server {
         }
     }
 
+    /// Sends the events that wait, without reading or answering anything, so that they need
+    /// not wait for the next round.
+    pub fn send_events(&mut self, now: u64) {
+        for client in &mut self.clients {
+            if client.talk.has_events() && !client.is_shut && !client.is_gone {
+                client.send(now);
+            }
+        }
+    }
+
     fn add(&mut self, stream: TcpStream, secure: Option<Box<Secure>>, talk: Talk, now: u64) {
         self.clients.push(Client {
             stream,
@@ -343,16 +353,7 @@ impl Client {
             }
         }
         self.talk.serve(node, metrics);
-        let waiting = self.talk.to_send();
-        if !waiting.is_empty() {
-            match self.stream.write(waiting) {
-                Ok(count) => {
-                    self.talk.sent(count);
-                    self.written = now;
-                }
-                Err(error) => self.is_gone |= !is_only_early(error.kind()),
-            }
-        }
+        self.write(now);
         if self.talk.is_over() && !self.is_shut {
             // Closing at once could throw away what the client hasn't read yet.
             self.is_shut = true;
@@ -412,6 +413,50 @@ impl Client {
             self.talk.receive(&plain);
         }
         self.talk.serve(node, metrics);
+        if !self.seal() {
+            return;
+        }
+        let Some(secure) = self.secure.as_mut() else {
+            return;
+        };
+        if self.talk.is_over() && !self.is_shut && self.talk.to_send().is_empty() {
+            // close_notify goes after the answer. Closing at once could throw away what
+            // the client hasn't read yet.
+            secure.session.close();
+            self.is_shut = true;
+            self.written = now;
+        }
+        self.write_sealed(now);
+        let Some(secure) = self.secure.as_mut() else {
+            return;
+        };
+        if self.is_shut && !secure.is_down && secure.waiting().is_empty() {
+            secure.is_down = true;
+            self.is_gone |= self.stream.shutdown(Shutdown::Write).is_err();
+            return;
+        }
+        self.wait(now);
+    }
+
+    /// Writes to the socket what waits, as far as it takes it now.
+    fn write(&mut self, now: u64) {
+        let waiting = self.talk.to_send();
+        if !waiting.is_empty() {
+            match self.stream.write(waiting) {
+                Ok(count) => {
+                    self.talk.sent(count);
+                    self.written = now;
+                }
+                Err(error) => self.is_gone |= !is_only_early(error.kind()),
+            }
+        }
+    }
+
+    /// With TLS, hands the session what waits. Gives whether the client is still there.
+    fn seal(&mut self) -> bool {
+        let Some(secure) = self.secure.as_mut() else {
+            return true;
+        };
         let waiting = self.talk.to_send();
         if !waiting.is_empty() && secure.session.is_ready() && secure.waiting().len() < MOST_SEALED
         {
@@ -422,17 +467,18 @@ impl Client {
                 .is_err()
             {
                 self.is_gone = true;
-                return;
+                return false;
             }
             self.talk.sent(count);
         }
-        if self.talk.is_over() && !self.is_shut && self.talk.to_send().is_empty() {
-            // close_notify goes after the answer. Closing at once could throw away what
-            // the client hasn't read yet.
-            secure.session.close();
-            self.is_shut = true;
-            self.written = now;
-        }
+        true
+    }
+
+    /// Then writes to the socket what the session has sealed.
+    fn write_sealed(&mut self, now: u64) {
+        let Some(secure) = self.secure.as_mut() else {
+            return;
+        };
         secure.take();
         let waiting = secure.waiting();
         if !waiting.is_empty() {
@@ -444,12 +490,15 @@ impl Client {
                 Err(error) => self.is_gone |= !is_only_early(error.kind()),
             }
         }
-        if self.is_shut && !secure.is_down && secure.waiting().is_empty() {
-            secure.is_down = true;
-            self.is_gone |= self.stream.shutdown(Shutdown::Write).is_err();
-            return;
+    }
+
+    /// Sends what waits, and nothing else.
+    fn send(&mut self, now: u64) {
+        if self.secure.is_none() {
+            self.write(now);
+        } else if self.seal() {
+            self.write_sealed(now);
         }
-        self.wait(now);
     }
 
     /// Ends a client that takes too long, and keeps a stream of events alive.

@@ -1,6 +1,8 @@
 // The names of the files. All that a listing has to say about a record is in its name:
 // blocks/000004627609-<block root>.block, for example.
 
+use crate::columns::bit_of;
+
 /// The root of a block, or of what else has one.
 pub type Root = [u8; 32];
 
@@ -206,6 +208,16 @@ impl Name {
             number: index,
             columns: 0,
         }
+    }
+
+    /// Whether the record has a column of a block, alone or with others.
+    pub fn has_column(&self, block: &Root, column: u64) -> bool {
+        self.root == *block
+            && match self.kind {
+                Kind::Columns => self.columns & bit_of(column) != 0,
+                Kind::Column => self.number == column,
+                _ => false,
+            }
     }
 
     /// The name of a file of the slasher with two numbers: cells or votes.

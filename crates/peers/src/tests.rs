@@ -408,14 +408,33 @@ impl World {
             loop {
                 let known = self.known.clone();
                 let is_known = |root: &Root| known.contains(root);
+                // Those that came by request are checked first.
+                for (root, _, ssz) in self.pool.unchecked_payloads(&is_known) {
+                    if ssz[0] == 1 {
+                        self.pool.refuse_unchecked(&root, self.now);
+                    } else {
+                        self.pool.check_payload(&root);
+                    }
+                }
+                // The execution client judges them, before their columns are all here.
+                while let Some((root, _)) = self.pool.next_to_execute(&is_known, self.now) {
+                    self.pool.start_execution(&root);
+                    assert!(self.pool.next_to_execute(&is_known, self.now).is_none());
+                    self.pool.end_execution(&root, true, 0);
+                }
+                // Those with all their columns are saved.
+                for root in known.iter() {
+                    if let Some(whole) = self.pool.save_payload(root) {
+                        assert_eq!(whole.columns.len(), self.needs.len());
+                        assert!(self.pool.save_payload(root).is_none());
+                        self.pool.payload_saved(root);
+                    }
+                }
                 while let Some(ready) = self.pool.take_ready_payload(&is_known, self.now) {
                     assert_eq!(ready.columns.len(), self.needs.len());
-                    if ready.ssz[0] == 1 {
-                        self.pool.refuse_payload(ready, self.now);
-                    } else {
-                        self.payloads.insert(ready.root);
-                        self.pool.forget_payload(&ready.root);
-                    }
+                    assert!(ready.ssz[0] != 1);
+                    self.payloads.insert(ready.root);
+                    self.pool.forget_payload(&ready.root);
                 }
                 let payloads = self.payloads.clone();
                 let is_next = |block: &BeaconBlock| {
@@ -641,18 +660,49 @@ fn payloads_come_after_their_blocks() {
         pool.end(ask.number, true, 100);
     }
     assert_eq!(payloads, 1);
-    // It waits for its column and for its block.
+    // It waits for its checks, its column and its block.
     let all = |_: &Root| true;
+    assert!(pool.unchecked_payloads(&known).is_empty());
+    assert_eq!(pool.unchecked_payloads(&all), [(root(11, 0), 11, vec![11])]);
     assert!(pool.take_ready_payload(&all, 100).is_none());
+    pool.check_payload(&root(11, 0));
+    assert!(pool.unchecked_payloads(&all).is_empty());
+    assert!(pool.take_ready_payload(&all, 100).is_none());
+    assert!(pool.save_payload(&root(11, 0)).is_none());
+    // The execution client can look at it before its columns are here. Without an answer,
+    // it is handed over again later.
+    assert!(pool.next_to_execute(&known, 100).is_none());
+    assert_eq!(
+        pool.next_to_execute(&all, 100),
+        Some((root(11, 0), vec![11]))
+    );
+    pool.start_execution(&root(11, 0));
+    assert!(pool.next_to_execute(&all, 100).is_none());
+    pool.end_execution(&root(11, 0), false, 300);
+    assert!(pool.next_to_execute(&all, 299).is_none());
+    assert!(pool.next_to_execute(&all, 300).is_some());
+    pool.start_execution(&root(11, 0));
+    pool.end_execution(&root(11, 0), true, 0);
+    assert!(pool.next_to_execute(&all, 300).is_none());
+    assert!(pool.take_ready_payload(&all, 300).is_none());
     pool.take_column(&root(11, 0), 2, vec![2]);
-    assert!(pool.take_ready_payload(&known, 100).is_none());
-    let ready = pool.take_ready_payload(&all, 100).unwrap();
+    // Then it is saved, once, and only once it is saved can it be added.
+    pool.payload_saved(&root(11, 0));
+    assert!(pool.take_ready_payload(&all, 300).is_none());
+    let whole = pool.save_payload(&root(11, 0)).unwrap();
+    assert!(whole.slot == 11 && whole.ssz == [11] && whole.columns == [(2, vec![2])]);
+    assert!(pool.save_payload(&root(11, 0)).is_none());
+    assert!(pool.take_ready_payload(&all, 300).is_none());
+    pool.payload_saved(&root(11, 0));
+    assert!(pool.take_ready_payload(&known, 300).is_none());
+    let ready = pool.take_ready_payload(&all, 300).unwrap();
     assert!(ready.root == root(11, 0) && ready.slot == 11 && ready.ssz == [11]);
     assert_eq!(ready.columns, [(2, vec![2])]);
     pool.put_payload_back(ready, 2100);
     assert!(pool.take_ready_payload(&all, 2099).is_none());
     let ready = pool.take_ready_payload(&all, 2100).unwrap();
-    // The wrong one is asked for again, from another node, but its columns stay.
+    // The wrong one is asked for again, from another node, but its columns stay. The next
+    // one has to be judged anew.
     let first = ready.from;
     pool.refuse_payload(ready, 2100);
     assert_eq!(pool.take_blames(), [(first, Blame::BadBlock)]);
@@ -661,6 +711,20 @@ fn payloads_come_after_their_blocks() {
     assert!(matches!(asks[0].request, Request::PayloadsByRoot(_)));
     pool.take_asked_payload(asks[0].number, &root(11, 0), 11, vec![11], 2100);
     pool.end(asks[0].number, true, 2100);
+    assert!(pool.take_ready_payload(&all, 2100).is_none());
+    // So is one that turns out to be wrong once it's checked, and one that passed the checks
+    // of the gossip takes its place.
+    let second = asks[0].peer;
+    pool.refuse_unchecked(&root(11, 0), 2100);
+    assert_eq!(pool.take_blames(), [(second, Blame::BadBlock)]);
+    assert!(pool.unchecked_payloads(&all).is_empty());
+    assert!(pool.take_payload(&root(11, 0), 11, 3, vec![11], true, 2100));
+    assert!(pool.take_ready_payload(&all, 2100).is_none());
+    pool.start_execution(&root(11, 0));
+    pool.end_execution(&root(11, 0), true, 0);
+    assert!(pool.take_ready_payload(&all, 2100).is_none());
+    assert!(pool.save_payload(&root(11, 0)).is_some());
+    pool.payload_saved(&root(11, 0));
     assert!(pool.take_ready_payload(&all, 2100).is_some());
     pool.forget_payload(&root(11, 0));
     assert_eq!(pool.payload_count(), 2);
@@ -705,6 +769,11 @@ fn payloads_that_come_before_their_blocks() {
     assert!(pool.take_ready_payload(&known, 0).is_none());
     pool.expect_payload(root(11, 0), 11, Vec::new());
     assert!(pool.take_payload(&root(11, 0), 11, 2, payload(3), true, 0));
+    assert!(pool.unchecked_payloads(&known).is_empty());
+    pool.start_execution(&root(11, 0));
+    pool.end_execution(&root(11, 0), true, 0);
+    assert!(pool.save_payload(&root(11, 0)).is_some());
+    pool.payload_saved(&root(11, 0));
     let ready = pool.take_ready_payload(&known, 0).unwrap();
     assert!(ready.ssz == payload(3) && ready.from == 2);
     pool.forget_payload(&root(11, 0));
@@ -868,6 +937,15 @@ fn the_oldest_payloads_and_columns_come_first() {
     assert_eq!(columns, [&all[..8], &all[8..]]);
 }
 
+/// Lets a payload that came pass its checks, and saves and executes it.
+fn prepare(pool: &mut Pool, root: &Root) {
+    pool.check_payload(root);
+    if pool.save_payload(root).is_some() {
+        pool.payload_saved(root);
+        pool.end_execution(root, true, 0);
+    }
+}
+
 /// Has payloads fetched from nodes that take so long for a request, until all are here or
 /// it's too late. Gives when that was, and how many requests each node got.
 fn fetch_payloads(count: u64, times: &[u64]) -> (u64, Vec<u64>) {
@@ -893,6 +971,7 @@ fn fetch_payloads(count: u64, times: &[u64]) -> (u64, Vec<u64>) {
             for root in &roots {
                 let slot = u64::from_le_bytes(root[..8].try_into().unwrap());
                 pool.take_asked_payload(number, root, slot, vec![1], now);
+                prepare(&mut pool, root);
             }
             pool.end(number, true, now);
         }
@@ -957,6 +1036,7 @@ fn whoever_has_nothing_is_not_the_quickest() {
                 asked.push((slot, ask.peer));
                 if ask.peer == 2 {
                     pool.take_asked_payload(ask.number, &root(slot, 0), slot, vec![1], time + 300);
+                    prepare(&mut pool, &root(slot, 0));
                     pool.end(ask.number, true, time + 300);
                 } else {
                     pool.end(ask.number, true, time);

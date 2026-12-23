@@ -268,6 +268,10 @@ FAULTS = [
     ("beacon", "keys.rs", "an overflow", [("found = found.saturating_add(batch.len());", "found += batch.len();")]),
     ("bls", "signatures.rs", "a copy of another length", [
         ("let (x, y) = out.split_at_mut(48);", "let (x, y) = out.split_at_mut(47);")]),
+    ("store", "columns.rs", "an overflow", [
+        ("let end = first.saturating_add(part.size);", "let end = first + part.size;")]),
+    ("store", "columns.rs", "a slice past the end", [
+        ("self.content.get(first as usize..end as usize)", "Some(&self.content[first as usize..end as usize])")]),
     ("store", "era.rs", "a slice past the end", [
         ("rest.split_at_checked(length)?", "rest.split_at(length)")]),
     ("store", "era.rs", "a loop without an end", [

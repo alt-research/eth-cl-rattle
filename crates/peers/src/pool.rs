@@ -10,7 +10,7 @@
 // fork, only makes more requests necessary.
 
 use crate::pace::{Kind, Pace};
-use crate::shelf::{ReadyPayload, Shelf};
+use crate::shelf::{ReadyPayload, Shelf, WholePayload};
 use follow::Block;
 use reqresp::{BlocksByRange, ColumnIds, Request, StatusV2};
 use types::network::{BlobIdentifier, DataColumnsByRootIdentifier};
@@ -585,6 +585,59 @@ impl Pool {
     pub fn refuse_payload(&mut self, ready: ReadyPayload, now: u64) {
         self.blames.push((ready.from, Blame::BadBlock));
         self.shelf.refuse(ready, now);
+    }
+
+    /// Notes that a payload that came by request passed the checks.
+    pub fn check_payload(&mut self, root: &Root) {
+        self.shelf.check(root);
+    }
+
+    /// The payloads that came by request and still have to be checked, with their slots and
+    /// envelopes. Their blocks are those that `is_known` knows.
+    pub fn unchecked_payloads(
+        &self,
+        is_known: &impl Fn(&Root) -> bool,
+    ) -> Vec<(Root, u64, Vec<u8>)> {
+        self.shelf.unchecked(is_known)
+    }
+
+    /// A payload that came by request isn't that of its block, so whoever sent it is to
+    /// blame, and others are asked.
+    pub fn refuse_unchecked(&mut self, root: &Root, now: u64) {
+        if let Some(from) = self.shelf.refuse_unchecked(root, now) {
+            self.blames.push((from, Blame::BadBlock));
+        }
+    }
+
+    /// A payload that passed its checks and now has all of its columns, to be announced and
+    /// saved. It is only given once.
+    pub fn save_payload(&mut self, root: &Root) -> Option<WholePayload> {
+        self.shelf.save(root)
+    }
+
+    /// A payload was saved, so that it can be added once it is judged.
+    pub fn payload_saved(&mut self, root: &Root) {
+        self.shelf.note_saved(root);
+    }
+
+    /// The oldest payload that passed its checks and that the execution client should look
+    /// at now, with its envelope.
+    pub fn next_to_execute(
+        &self,
+        is_known: &impl Fn(&Root) -> bool,
+        now: u64,
+    ) -> Option<(Root, Vec<u8>)> {
+        self.shelf.next_to_execute(is_known, now)
+    }
+
+    pub fn start_execution(&mut self, root: &Root) {
+        self.shelf.start_execution(root);
+    }
+
+    /// The execution client has judged a payload, or else it is handed over again from
+    /// `again` on.
+    pub fn end_execution(&mut self, root: &Root, is_judged: bool, again: u64) {
+        self.shelf.end_execution(root, is_judged, again);
     }
 
     /// A payload is in the chain, or never can be.

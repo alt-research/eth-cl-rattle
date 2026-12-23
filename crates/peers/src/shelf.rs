@@ -1,7 +1,9 @@
 // The payloads that wait for something. From Gloas on, a payload comes in an envelope of its
-// own, after its block, and its columns are looked for with it. It is ready once its block is
-// in the chain and all its columns are here. A builder can also keep a payload back, so other
-// nodes are only asked for one that a block builds on, or that is late.
+// own, after its block, and its columns are looked for with it. Once it has passed its checks
+// and its block is in the chain, the execution client can look at it. Once it has passed its
+// checks and all its columns are here, it is announced and saved. It is ready once it is saved
+// and the execution client has answered. A builder can also keep a payload back, so other nodes
+// are only asked for one that a block builds on, or that is late.
 
 use types::Root;
 
@@ -28,6 +30,14 @@ pub struct ReadyPayload {
     /// The signed envelope.
     pub ssz: Vec<u8>,
     /// The numbers of its columns, and their SSZ.
+    pub columns: Vec<(u64, Vec<u8>)>,
+}
+
+/// A payload with all its columns, to be saved.
+pub struct WholePayload {
+    pub slot: u64,
+    /// The signed envelope.
+    pub ssz: Vec<u8>,
     pub columns: Vec<(u64, Vec<u8>)>,
 }
 
@@ -80,6 +90,14 @@ struct Parcel {
     is_expected: bool,
     /// Who sent the payload, and its envelope.
     payload: Option<(u64, Vec<u8>)>,
+    /// Whether the payload passed the checks of the gossip, or as many when it came by request.
+    is_checked: bool,
+    /// Whether the payload and its columns are being saved, and whether they are saved.
+    is_saving: bool,
+    is_saved: bool,
+    /// Whether the execution client looks at the payload, and whether it has answered.
+    is_running: bool,
+    is_executed: bool,
     missing: Vec<u64>,
     columns: Vec<(u64, Vec<u8>)>,
     is_needed: bool,
@@ -96,6 +114,11 @@ impl Parcel {
             slot,
             is_expected: false,
             payload: None,
+            is_checked: false,
+            is_saving: false,
+            is_saved: false,
+            is_running: false,
+            is_executed: false,
             missing: Vec::new(),
             columns: Vec::new(),
             is_needed: false,
@@ -248,6 +271,7 @@ impl Shelf {
             return false;
         }
         parcel.payload = Some((from, ssz));
+        parcel.is_checked = is_checked;
         // Its columns are on their way, too.
         let search = &mut parcel.for_columns;
         if search.due > now {
@@ -276,6 +300,118 @@ impl Shelf {
         was_missing
     }
 
+    /// Notes that a payload that came by request passed the checks.
+    pub fn check(&mut self, root: &Root) {
+        if let Some(parcel) = self.find(root)
+            && parcel.payload.is_some()
+        {
+            parcel.is_checked = true;
+        }
+    }
+
+    /// The payloads that came by request and weren't checked yet, with their envelopes, if
+    /// `is_known` knows their blocks.
+    pub fn unchecked(&self, is_known: &impl Fn(&Root) -> bool) -> Vec<(Root, u64, Vec<u8>)> {
+        let mut found = Vec::new();
+        for parcel in &self.parcels {
+            if let Some((_, ssz)) = &parcel.payload
+                && !parcel.is_checked
+                && parcel.is_expected
+                && is_known(&parcel.root)
+            {
+                found.push((parcel.root, parcel.slot, ssz.clone()));
+            }
+        }
+        found
+    }
+
+    /// A payload that came by request isn't that of its block. Gives who sent it, and lets
+    /// others be asked.
+    pub fn refuse_unchecked(&mut self, root: &Root, now: u64) -> Option<u64> {
+        let parcel = self.find(root)?;
+        if parcel.is_checked {
+            return None;
+        }
+        let (from, _) = parcel.payload.take()?;
+        let search = &mut parcel.for_payload;
+        search.tried.push(from);
+        search.due = search.due.min(now);
+        Some(from)
+    }
+
+    /// A payload that passed its checks and has all its columns, if it isn't saved yet. From
+    /// now on it counts as being saved.
+    pub fn save(&mut self, root: &Root) -> Option<WholePayload> {
+        let parcel = self.find(root)?;
+        let is_whole = parcel.is_expected
+            && parcel.payload.is_some()
+            && parcel.is_checked
+            && parcel.missing.is_empty();
+        if !is_whole || parcel.is_saving {
+            return None;
+        }
+        let (_, ssz) = parcel.payload.as_ref()?;
+        parcel.is_saving = true;
+        Some(WholePayload {
+            slot: parcel.slot,
+            ssz: ssz.clone(),
+            columns: parcel.columns.clone(),
+        })
+    }
+
+    /// A payload that is being saved is saved now, unless it was refused meanwhile.
+    pub fn note_saved(&mut self, root: &Root) {
+        if let Some(parcel) = self.find(root) {
+            parcel.is_saved = parcel.is_saving;
+        }
+    }
+
+    /// The oldest payload that passed its checks and that the execution client should look
+    /// at now, with its envelope. `is_known` says which blocks are in the chain.
+    pub fn next_to_execute(
+        &self,
+        is_known: &impl Fn(&Root) -> bool,
+        now: u64,
+    ) -> Option<(Root, Vec<u8>)> {
+        let mut best: Option<&Parcel> = None;
+        for parcel in &self.parcels {
+            let is_older = best.is_none_or(|best| parcel.slot < best.slot);
+            if is_older
+                && parcel.is_expected
+                && parcel.payload.is_some()
+                && parcel.is_checked
+                && !parcel.is_running
+                && !parcel.is_executed
+                && parcel.ready_at <= now
+                && is_known(&parcel.root)
+            {
+                best = Some(parcel);
+            }
+        }
+        let best = best?;
+        let (_, ssz) = best.payload.as_ref()?;
+        Some((best.root, ssz.clone()))
+    }
+
+    /// The execution client looks at a payload now.
+    pub fn start_execution(&mut self, root: &Root) {
+        if let Some(parcel) = self.find(root) {
+            parcel.is_running = true;
+        }
+    }
+
+    /// The execution client has judged a payload, or it had no answer, so that the payload
+    /// is handed to it again from `again` on.
+    pub fn end_execution(&mut self, root: &Root, is_judged: bool, again: u64) {
+        if let Some(parcel) = self.find(root) {
+            parcel.is_running = false;
+            parcel.is_executed = is_judged;
+            if !is_judged {
+                parcel.ready_at = again;
+            }
+        }
+    }
+
     /// Whether the block was seen, and nothing is missing of the columns that it promised.
     pub fn has_columns(&self, root: &Root) -> bool {
         self.get(root)
@@ -287,8 +423,8 @@ impl Shelf {
             .is_some_and(|parcel| parcel.missing.contains(&index))
     }
 
-    /// The oldest payload that can be added now. `is_known` says which blocks are in the
-    /// chain.
+    /// The oldest payload that the execution client has judged and that can be added now.
+    /// `is_known` says which blocks are in the chain.
     pub fn take_ready(
         &mut self,
         is_known: &impl Fn(&Root) -> bool,
@@ -300,6 +436,9 @@ impl Shelf {
             if is_older
                 && parcel.is_expected
                 && parcel.payload.is_some()
+                && parcel.is_checked
+                && parcel.is_executed
+                && parcel.is_saved
                 && parcel.missing.is_empty()
                 && parcel.ready_at <= now
                 && is_known(&parcel.root)
@@ -333,6 +472,10 @@ impl Shelf {
     pub fn refuse(&mut self, ready: ReadyPayload, now: u64) {
         if let Some(parcel) = self.find(&ready.root) {
             parcel.columns = ready.columns;
+            parcel.is_checked = false;
+            parcel.is_executed = false;
+            parcel.is_saving = false;
+            parcel.is_saved = false;
             let search = &mut parcel.for_payload;
             search.tried.push(ready.from);
             search.due = search.due.min(now);

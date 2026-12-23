@@ -106,6 +106,21 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Building on the parent of a block that came late and got few votes | The consensus specs, and Lighthouse, Prysm and Teku |
 | Not telling the execution client of such a block while the next proposer works through this node, but no longer than until the next slot's re-org cutoff | Lighthouse, up to Fulu |
 
+For a payload from Gloas on, in [chain.rs](../bin/beacon/src/chain.rs),
+[executor.rs](../bin/beacon/src/executor.rs), [saver.rs](../bin/beacon/src/saver.rs) and the
+[shelf](../crates/peers/src/shelf.rs) of `peers`. On December 23, 2026, the order of this work in
+Lighthouse, Teku, Lodestar, Grandine, Nimbus, Prysm and ethlambda was read; the code here is
+written anew.
+
+| Idea | Where it is known from |
+|---|---|
+| Saying that a payload is there once it passed the checks of the gossip and its columns are here, before the execution client has answered, since the payload committee votes on just that | The consensus specs (`validator.md`), Teku, Lodestar, Grandine, Prysm |
+| Handing a payload to the execution client on a thread of its own as soon as it passed its checks and its block is in the chain, while its columns are still on their way | Teku, Lighthouse, Prysm |
+| Announcing a payload before it is written, and adding no more blocks while many wait to be written | Lodestar |
+| Giving the newest blocks and columns from memory to those who ask | Lighthouse |
+| Removing the envelope if the execution client finds it invalid | Prysm |
+| Writing new blocks and payloads on a thread of their own, while the chain goes on | Teku |
+
 For the blocks from before the first state, in [backfill.rs](../crates/peers/src/backfill.rs)
 of `peers` and [backfill.rs](../bin/beacon/src/backfill.rs) of `beacon`. On December 22, 2026,
 the backfill of Lighthouse, Prysm, Teku, Nimbus, Lodestar and Grandine was read again; the

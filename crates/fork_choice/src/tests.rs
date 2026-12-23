@@ -3,6 +3,7 @@
 use crate::Store;
 use crate::confirmation::View;
 use crate::store::PayloadVote;
+use transition::{Shared, Step};
 use types::{
     Aside, Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
     Checkpoint, Extra, FAR_FUTURE, Fork, PqSignature, Root, Seq, Spec, Ssz, Validator,
@@ -295,4 +296,32 @@ fn a_narrow_majority_does_not_keep_a_payload() {
         assert!(seats - against > seats / 2);
         assert_eq!(store.should_extend_payload(0), is_kept, "{against}");
     }
+}
+
+/// What the next epoch starts with is made once, and is the same as if a block made it.
+#[test]
+fn the_next_epoch_is_ready_before_its_first_block() {
+    let s = spec(1);
+    let start = s.slots_per_epoch;
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, start - 1);
+    let (fork, now) = store.state_before(0, start).unwrap();
+    assert_eq!((fork, now.slot), (Fork::Heze, 0));
+
+    assert!(store.prepare_epoch().unwrap());
+    assert!(!store.prepare_epoch().unwrap());
+    let (fork, mut ready) = store.state_before(0, start).unwrap();
+    assert_eq!((fork, ready.slot), (Fork::Izar, start));
+    let mut expected = now.clone();
+    let mut shared = Shared::new();
+    let mut step = Step::new(&s.at(Fork::Heze), &mut expected, &mut shared);
+    step.process_slots(start).unwrap();
+    assert!(ready == expected);
+    let mut step = Step::new(&s.at(Fork::Izar), &mut ready, &mut shared);
+    let root = step.state_root();
+    assert_eq!(root, expected.root(&s.at(Fork::Izar)));
+
+    // A block in the old epoch still goes on from the state before, a later one from this.
+    assert_eq!(store.state_before(0, start - 1).unwrap().1.slot, 0);
+    assert_eq!(store.state_before(0, start + 3).unwrap().1.slot, start);
 }

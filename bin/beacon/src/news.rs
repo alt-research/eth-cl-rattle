@@ -74,6 +74,11 @@ impl News {
         self.urgent.is_empty() && self.columns.is_empty() && self.has_only_urgent()
     }
 
+    /// Whether there is a block or a payload.
+    pub fn has_urgent(&self) -> bool {
+        !self.urgent.is_empty()
+    }
+
     /// The next block or payload.
     pub fn next_urgent(&mut self) -> Option<Event> {
         self.urgent.next()
