@@ -34,8 +34,9 @@ they don't have, are no part of the specs, and nothing here makes them.
 
 Whole trees made from their seeds, on 16 threads of a Xeon at 2.2 GHz with 32 cores, whose
 load average was 90 to 160 from other jobs, took 19 and 26 minutes. On the same machine at the
-same time, py-lean-pq, which makes a tree on one thread, took 0.173 s for one part, which is
-some 3 hours for a whole tree.
+same time, py-lean-pq, which makes a tree on one thread, took 0.173 s for one part. Later, with
+less load on the machine, it took 1 hour 50 minutes and 1 hour 24 minutes for the same two
+trees.
 
 ## What is tested
 
@@ -45,6 +46,9 @@ some 3 hours for a whole tree.
   is the node of height 12, and a changed proof, or one for another slot, does not lead to
   the root.
 - A tree from its parts and one from its cache are the tree that was made whole.
+- Whole trees, of the seeds of 32 bytes of 1 and of the bytes 0 to 31, have the same roots as
+  py-lean-pq 0.26.0 makes from them, the same caches to the byte, and the same proofs at 10
+  slots from 0 to 2^32 - 1.
 - Each proof that a block carries in `validator_core`'s tests opens with
   `transition::is_vrf_proof`.
 
