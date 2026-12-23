@@ -1768,6 +1768,12 @@ impl<'a> Chain<'a> {
             if self.node.is_engine_away() {
                 break;
             }
+            // Blocks that aren't saved yet stay in memory, so there mustn't be too many.
+            if let Some(saving) = &self.saving
+                && saving.is_behind()
+            {
+                break;
+            }
             let is_next = |block: &BeaconBlock| {
                 is_known(&block.parent_root) && self.node.payload_before(block).is_none()
             };

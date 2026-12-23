@@ -8,7 +8,8 @@
 // is written, one at a time, since each takes the next number. So a crash can lose the newest
 // blocks and payloads, which other nodes have, but what is found after it fits together.
 //
-// This learns from Lodestar, which announces a payload before it writes it; from Prysm, which
+// This learns from Lodestar, which announces a payload before it writes it, and adds no more
+// blocks while many wait to be written; from Prysm, which
 // removes a payload's envelope if the execution client finds it invalid; from Lighthouse, which
 // has the newest blocks and columns in memory for those who ask; and from Teku, whose storage
 // has a thread of its own.
@@ -22,6 +23,10 @@ use store::{Name, Record};
 
 /// How long the thread rests if there is nothing to do, in milliseconds.
 const REST: u64 = 1;
+
+/// With so many jobs that aren't done, no more blocks are added. They are in memory until
+/// then, and a node that is catching up would fill it if the disk is slow.
+const MOST_WAITING: usize = 32;
 
 /// What the chain does once a job is written.
 pub enum After {
@@ -53,6 +58,8 @@ pub struct Saved {
 pub struct Saving {
     jobs: Queue<Job>,
     done: Queue<Saved>,
+    /// How many jobs aren't done.
+    waiting: usize,
     /// Whether pointers are being written.
     pub is_pointing: bool,
 }
@@ -62,13 +69,20 @@ impl Saving {
         if let After::Pointers = job.after {
             self.is_pointing = true;
         }
+        self.waiting = self.waiting.saturating_add(1);
         self.jobs.put(job);
+    }
+
+    /// Whether the disk has so much left to do that new blocks have to wait.
+    pub fn is_behind(&self) -> bool {
+        self.waiting >= MOST_WAITING
     }
 
     /// The jobs that are done, in their order.
     pub fn take(&mut self) -> Vec<Saved> {
         let done = self.done.take();
         for saved in &done {
+            self.waiting = self.waiting.saturating_sub(1);
             if let After::Pointers = saved.after {
                 self.is_pointing = false;
             }
@@ -88,6 +102,7 @@ impl Saver {
         let saving = Saving {
             jobs: Queue::new(),
             done: Queue::new(),
+            waiting: 0,
             is_pointing: false,
         };
         let saver = Saver {

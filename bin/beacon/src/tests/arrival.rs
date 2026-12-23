@@ -11,9 +11,10 @@ use crate::desk::Desk;
 use crate::network::{Event, Order};
 use crate::node::{Origin, Settings, open};
 use crate::queue::Queue;
-use crate::saver::Saver;
+use crate::saver::{After, Job, Saver};
 use crate::server::Server;
 use beacon_api::{Identity, Level, MetaData, Validating};
+use database::Database;
 use follow::Genesis;
 use gossip::{Seen, Topic};
 use json::Json;
@@ -24,6 +25,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use store::Record;
 use types::{FAR_FUTURE, FORKS, Fork, Root, Spec, encode};
 
 /// The columns that the node keeps.
@@ -750,6 +752,43 @@ fn an_invalid_payload_before_its_columns() {
                 .is_none()
         );
         assert!(feed.when("execution_payload", &made.root).is_none());
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// While the disk has too much left to do, a node that catches up adds no more blocks.
+#[test]
+fn unsaved_blocks_are_limited() {
+    let folder = std::env::temp_dir().join(format!("arrival-limit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let database = Database::open(folder.to_str().unwrap(), [1; 32])
+        .unwrap()
+        .database;
+    let (saver, mut saving) = Saver::new(database.files());
+    let mut given = 0u8;
+    while !saving.is_behind() {
+        given += 1;
+        assert!(given < 100);
+        let record = Record::envelope(given as u64, [given; 32], vec![given; 70]);
+        saving.give(Job {
+            records: Arc::new(vec![record]),
+            removals: Vec::new(),
+            after: After::Block,
+        });
+    }
+    std::thread::scope(|scope| {
+        scope.spawn(|| saver.run());
+        let mut done = 0;
+        for _ in 0..500 {
+            done += saving.take().len();
+            if done == given as usize {
+                break;
+            }
+            pause(10);
+        }
+        assert_eq!(done, given as usize);
+        assert!(!saving.is_behind());
+        drop(saving);
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }
