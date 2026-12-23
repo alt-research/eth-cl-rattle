@@ -1151,6 +1151,21 @@ impl<'a> Chain<'a> {
     /// passed their checks, without waiting for their columns. Without another thread for
     /// that, this one asks.
     fn execute(&mut self) {
+        self.take_executed();
+        self.start_executions();
+    }
+
+    /// Hands the execution client payloads at once, if another thread does that, rather than
+    /// after the other news of this turn: for one that passed its checks, or whose block was
+    /// added.
+    fn execute_now(&mut self) {
+        if self.executing.is_some() {
+            self.start_executions();
+        }
+    }
+
+    /// Takes what the execution client said of payloads.
+    fn take_executed(&mut self) {
         let mut invalid = Vec::new();
         if let Some(executing) = &mut self.executing {
             for done in executing.done.take() {
@@ -1177,6 +1192,11 @@ impl<'a> Chain<'a> {
         let pool = &self.pool;
         self.judged
             .retain(|judged| pool.expects_payload(&judged.root));
+    }
+
+    /// Hands the execution client the oldest payloads that passed their checks, as many as
+    /// may be with it at once.
+    fn start_executions(&mut self) {
         let most = match &self.executing {
             Some(executing) => MOST_RUNNING.saturating_sub(executing.running.len()),
             None => BATCH,
@@ -1248,6 +1268,7 @@ impl<'a> Chain<'a> {
             self.pool
                 .take_payload(&root, slot, from, data, is_checked, now);
             self.announce(&root);
+            self.execute_now();
         }
         result
     }
@@ -1736,7 +1757,10 @@ impl<'a> Chain<'a> {
         } = ready;
         let Place { slot, root } = block.place;
         let Err(reason) = added else {
-            return self.save_block(block, columns);
+            self.save_block(block, columns)?;
+            // Its payload may have come before it.
+            self.execute_now();
+            return Ok(());
         };
         let flaw = if !self.node.payloads.complaint.is_empty() {
             Flaw::Payload
