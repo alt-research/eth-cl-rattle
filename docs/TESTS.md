@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 786c2634c0268932bb1fa6091da94bd55f2915f55fd39af4b0c86c9478421983
+# d4ebdd383a592f5d09c6bc655d5ff81a9e7eb899b74206d4cc7f958122f8918e
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
 # 9dea945d5a7cfce9c66b125b1eeea6890e73de2d7797a52229cb6e569878f479
-# 7dd14df9cf594e3e89c22b0a62d771d4d4a4f9f58326e8a311178d5fa727e4ab
+# f2a627bde507ea6609d715798e48054f0697810bbab2ed74b27d585b42711978
 # 28cf80f691bab9dbb6e2dfcea75b8ac0c24ac73f73f0675d36c98e1ea8b848a6
 ```
 
@@ -146,7 +146,7 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 320 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 322 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
 each, and to name the place. Fifteen more changes look alike but do no harm, since another check
@@ -154,16 +154,16 @@ makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 320 | 320 | 0 |
+| Faults | 322 | 322 | 0 |
 | Harmless | 15 | 0 | 15 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 335 changes: 320 refused, 15 accepted, 0 not as expected
+# 337 changes: 322 refused, 15 accepted, 0 not as expected
 ```
 
 The complete list was run on December 23, 2026 (UTC), on the sources named above, in eight parts
-at once in folders of their own, on two machines.
+at once in folders of their own.
 
 Five of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -1586,6 +1586,24 @@ says how to start the first two.
 What wasn't tried on a live network: registrations of post-quantum keys, frame transactions, and
 an honest bid of an outside builder in Heze. The official tests cover the consensus rules for registrations.
 
+### With most of the validators
+
+On December 23, 2026 (UTC), [`hegota-clients.yaml`](../devnet/hegota-clients.yaml) ran with 288 of its
+480 validators, 60 percent, on our four nodes: `validator_count: 72` for each of them and 32 for each of
+the six others, all of ours with our own validator client. The programs were those named at the top, with
+their proofs. So this node's blocks were those that the six other clients had to build on.
+
+- **The chain:** a block in each of slots 1 to 173, 142 of them in Heze, and the same one at all ten nodes
+  and execution clients. All payloads were used, with 19,944 transactions and 2,024 blobs. Epoch 19 was
+  final in slot 173.
+- **Whose blocks:** 109 were ours, 63 percent. The others were Prysm's (19), Lodestar's (13), Nimbus' (10),
+  ethlambda's and Teku's (9 each) and Lighthouse's (4).
+- **Memory:** 207 to 243 MiB for each of our nodes, 257 for Prysm, 273 for Nimbus, 527 for ethlambda, 805
+  for Lighthouse, 1,015 for Teku and 2,158 for Lodestar. That is one look at `docker stats` at the end.
+
+It takes two thirds of the validators to make a block final. With 60 percent, a mistake in our node alone
+couldn't have done that, which is why it wasn't more.
+
 ### With a slasher, an archive and builders
 
 Two networks on December 23, 2026 (UTC), with the rules of `hegota-devnet-1` and a Cargo build of
@@ -1753,7 +1771,29 @@ that were on the disk, and in the end the two caches were, byte for byte, those 
 stopped. [The README](../crates/xmss/README.md#how-fast) of `xmss` has the times: a whole
 key would take one core of an M1 Pro about 82 hours.
 
-Not tried: any network with Izar, with our nodes or others, and a whole key of 2^32 signatures.
+Not tried: a whole key of 2^32 signatures, and any other consensus client, since none has Izar yet.
+
+### A network with Izar
+
+On December 23, 2026, [a private network](NETWORKS.md#izar) of four of our nodes and validator clients
+went from Heze to Izar at slot 80, over eth-rattle (twice), ethrex and Nethermind, with 32
+validators each and the specs' minimal preset. It is only a test of our program with itself: no other
+consensus client has checked these blocks. The keys had 2^12 signatures.
+
+- **Registering.** The contract took 126 of 126 registrations within 31 seconds, in blocks that all
+  three execution clients found valid. Two validators had been left without a new key.
+- **The fork.** All 112 slots until the end had a block, 33 of them with Izar's rules, and all four
+  nodes and execution clients had the same ones. Finality went on: epoch 12 was final in slot 112.
+- **The two without a key** left at epoch 10, as the specs want. The other 126 stayed.
+- **The validator clients** signed 131 rounds of votes and 112 of votes on payloads with the new keys
+  in these 33 slots, without an error in their logs.
+- **What it took.** Between 79 and 110 MB of memory for each node, and 21 to 29 % of a processor.
+
+In the first try, all four nodes stopped at slot 80. The store read a block's slot and parent at fixed
+places of its file, which are right only as long as signatures have 96 bytes. The official tests don't
+use the store, so none had shown it. Now it reads where the block starts, and
+`blocks_of_all_forks_are_known_by_their_bytes` in
+[serve.rs](../bin/beacon/src/tests/serve.rs) saves and reads a block of each fork.
 
 ### What Izar costs before it
 

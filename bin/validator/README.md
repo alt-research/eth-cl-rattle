@@ -76,8 +76,8 @@ is put back.
 ## Post-quantum keys
 
 From Izar on, validators sign with leanXMSS, whose signatures are made of hashes. Until then they
-need their BLS keys, so a validator has both. No network has run this yet, and leanXMSS is still
-being audited.
+need their BLS keys, so a validator has both. Only [a private network](../../docs/TESTS.md#a-network-with-izar)
+of our own has run this, and leanXMSS is still being audited.
 
 ```sh
 validator make-key --data-dir data --validators-dir keys --secrets-dir secrets NAME
@@ -89,8 +89,16 @@ validator make-key --data-dir data --validators-dir keys --secrets-dir secrets N
   and two caches, `NAME.xmss-cache` and `NAME.vrf-cache`. The caches aren't secret, and `make-key` makes
   them again if they are lost. `run` has to be stopped for a moment then, since the new key is counted
   in the data folder.
-- **To register the key** ([EIP-8483](https://eips.ethereum.org/EIPS/eip-8483)), the validator's
-  withdrawal address sends the 80 bytes that the program prints. It doesn't send them itself.
+- **To register the key** ([EIP-8483](https://github.com/ethereum/EIPs/blob/113fd3392a07ea82caefceed53ace32b2ae64f8f/EIPS/eip-8483.md)),
+  `make-registration` prints what the validator's withdrawal address has to send to the contract, with a
+  fee: the validator's BLS key, the new key, and a signature that shows that whoever registers it has
+  it. That takes one of the key's leaves. The program doesn't send it itself. `--chain-id` is that of
+  the execution layer.
+
+  ```sh
+  validator make-registration --data-dir data --validators-dir keys --secrets-dir secrets \
+      --chain-id N NAME 0xVALIDATOR
+  ```
 - **For test networks**, `--height N` makes a smaller key with 2^N signatures and secrets for the first
   slots only.
 

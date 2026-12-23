@@ -15,7 +15,7 @@ use std::fs;
 use std::io::{Write, stderr, stdout};
 use std::process::ExitCode;
 use std::time::Instant;
-use store::{Checkpoint, Keep, Place, Pointers, Record, Root};
+use store::{Checkpoint, Keep, Place, Pointers, Record, Root, block_place};
 use types::{SignedBeaconBlock, Spec, Ssz};
 
 /// How far the anchor is behind the head, and how far it moves at once.
@@ -118,7 +118,7 @@ fn blocks_of(chain: &str) -> Result<Vec<Block>, String> {
     let mut blocks = Vec::new();
     for file in list(&format!("{chain}/blocks")) {
         let ssz = read(&format!("{chain}/blocks/{file}"))?;
-        let slot = number_at(&ssz, 100).ok_or_else(|| format!("{file} is too short"))?;
+        let (slot, _) = block_place(&ssz).ok_or_else(|| format!("{file} is too short"))?;
         let root = root_of(&spec, slot, &ssz)?;
         let state = format!("0x{}.ssz", hex(&root));
         let columns = match fs::read(format!("{chain}/columns/{file}")) {
@@ -141,7 +141,7 @@ fn blocks_of(chain: &str) -> Result<Vec<Block>, String> {
 /// The state before all blocks: that of the parent of the first one.
 fn first_state(chain: &str, blocks: &[Block]) -> Result<(Root, Vec<u8>), String> {
     let first = blocks.first().ok_or("there are no blocks")?;
-    let parent = root_at(&first.ssz, 116).ok_or("a block is too short")?;
+    let (_, parent) = block_place(&first.ssz).ok_or("a block is too short")?;
     if let Ok(state) = fs::read(format!("{chain}/states/0x{}.ssz", hex(&parent))) {
         if number_at(&state, 40).is_some_and(|slot| slot < first.place.slot) {
             return Ok((parent, state));
@@ -236,9 +236,8 @@ fn run(chain: &str, folder: &str) -> Result<(), String> {
             let start = Instant::now();
             // The anchor's block isn't among the saved ones. An empty one stands for it.
             let mut stand_in = vec![0; 148];
-            if let Some(slot) = stand_in.get_mut(100..108) {
-                slot.copy_from_slice(&place.slot.to_le_bytes());
-            }
+            stand_in.splice(..4, 100u32.to_le_bytes());
+            stand_in.splice(100..108, place.slot.to_le_bytes());
             let block = Record::block(first, stand_in).ok_or("no block")?;
             database.save(&[record, block])?;
             let pointers = Pointers {

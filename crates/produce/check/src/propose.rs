@@ -5,7 +5,7 @@
 // execution client of its own, and publishes its blocks through the other client.
 
 use crate::network::{Beacon, Engine, Head, now};
-use crate::remake::{Done, advance, times};
+use crate::remake::{Done, advance, slot_of, times};
 use bls::SecretKey;
 use engine::BuiltPayload;
 use keystore::Path;
@@ -118,9 +118,7 @@ impl Proposer {
         let mut next = *root;
         while self.find(&next).is_none() {
             let bytes = self.beacon.block(&next)?;
-            let mut slot = [0; 8];
-            slot.copy_from_slice(bytes.get(100..108).ok_or("a block is too short")?);
-            let slot = u64::from_le_bytes(slot);
+            let slot = slot_of(&bytes).ok_or("a block is too short")?;
             let s = self
                 .base
                 .at(self.base.fork_at(slot / self.base.slots_per_epoch));

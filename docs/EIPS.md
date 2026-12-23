@@ -33,7 +33,7 @@ are evidence, and not a proof, that an EIP is done right.
 | Gloas | [8560](https://eips.ethereum.org/EIPS/eip-8560) | No slashings of attesters until Izar | `slashes_attesters` in [spec.rs](../crates/types/src/spec.rs), for blocks, gossip and the making of blocks |
 | Heze | [8015](https://github.com/ethereum/EIPs/blob/0ebff04bf89b696d51ebf2ff9d029940ef3ed693/EIPS/eip-8015.md) | No more `eth1_data` and deposits in blocks | `process_epoch` in [epoch.rs](../crates/transition/src/epoch.rs), [upgrade.rs](../crates/transition/src/upgrade.rs) |
 | Heze | [8365](https://github.com/ethereum/EIPs/blob/718595d75a86eafcf6f005c2b79e23ef941381e5/EIPS/eip-8365.md) | No new validators without a withdrawal address | `apply_pending_deposit` in [deposits.rs](../crates/transition/src/deposits.rs) |
-| Heze | [8483](https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md) | Registering keys for after quantum computers | [registrations.rs](../crates/transition/src/registrations.rs) |
+| Heze | [8483](https://github.com/ethereum/EIPs/blob/113fd3392a07ea82caefceed53ace32b2ae64f8f/EIPS/eip-8483.md) | Registering keys for after quantum computers | [registrations.rs](../crates/transition/src/registrations.rs) |
 
 What is here is as in v1.7.2 of the specs. They plan Gloas for mainnet at epoch 505,600, on
 January 26, 2027. Heze has no date, and its EIPs are drafts that can still change.

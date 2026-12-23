@@ -5,6 +5,7 @@ use crate::counter::Counter;
 use crate::files::{folder_of, save};
 use crate::keeper::{Keeper, Start};
 use crate::making::{self, Wish};
+use crate::registering;
 use crate::running::{self, Settings};
 use crate::secure;
 use json::hex;
@@ -38,6 +39,8 @@ const USAGE: &str =
        validator export --data-dir FOLDER FILE
        validator make-key --data-dir FOLDER --validators-dir FOLDER --secrets-dir FOLDER
                      [--threads N] [--height N] NAME
+       validator make-registration --data-dir FOLDER --validators-dir FOLDER
+                     --secrets-dir FOLDER --chain-id N [--sweep-threshold ETH] NAME VALIDATOR
        validator export-leaves --data-dir FOLDER FILE
        validator exit --help
 
@@ -99,11 +102,17 @@ combines from the shares. It can't be used with --enable-doppelganger-protection
 From Izar on, validators sign with post-quantum keys. `make-key` makes one as NAME.json in
 --validators-dir, with a password of its own in --secrets-dir. That takes a core about a
 hundred hours, so it uses all of them. It can be stopped, and goes on when it runs again. In
-the end it counts the key in --data-dir, for which `run` has to be stopped for a moment, and
-says what registers the key. Beside the keystore are two caches: if they are lost,
+the end it counts the key in --data-dir, for which `run` has to be stopped for a moment.
+Beside the keystore are two caches: if they are lost,
 `make-key` makes them again. Start `run` anew to use the key: until Izar, the validators sign
 with their BLS keys, so keep both. With --height N, below 32, the key has only 2^N signatures
 and secrets for the first slots, which is made faster, but is of use only in test networks.
+
+`make-registration` prints what registers the key NAME for the validator with the BLS public
+key VALIDATOR: its withdrawal address has to send that to the contract of EIP-8483 before
+Izar, early enough to be final then. --chain-id is the one of the execution layer. The key
+signs it, so `run` has to be stopped for a moment here, too. From Izar on, a balance above
+--sweep-threshold is paid out, if one is given.
 
 Such a key may sign only once with each of its 2^32 leaves. Which ones are used is in
 --data-dir too, on the disk before a signature leaves, and `run` doesn't start if this is
@@ -144,6 +153,8 @@ struct Options {
     min_bid: Option<String>,
     distributed: bool,
     height: Option<u32>,
+    chain_id: Option<u64>,
+    sweep_threshold: u16,
     paths: Vec<String>,
 }
 
@@ -221,6 +232,8 @@ fn options() -> Result<Options, String> {
         min_bid: None,
         distributed: false,
         height: None,
+        chain_id: None,
+        sweep_threshold: 0,
         paths: Vec::new(),
     };
     let mut arguments = arguments()?.into_iter();
@@ -296,6 +309,18 @@ fn options() -> Result<Options, String> {
                 options.height = match value.map(|text| text.parse()) {
                     Some(Ok(height)) => Some(height),
                     _ => return Err("--height needs a whole number".to_string()),
+                };
+                continue;
+            }
+            "--chain-id" => {
+                options.chain_id = Some(positive(joined.or_else(|| arguments.next()), &argument)?);
+                continue;
+            }
+            "--sweep-threshold" => {
+                let threshold = positive(joined.or_else(|| arguments.next()), &argument)?;
+                options.sweep_threshold = match u16::try_from(threshold) {
+                    Ok(threshold) => threshold,
+                    Err(_) => return Err("--sweep-threshold is too large".to_string()),
                 };
                 continue;
             }
@@ -564,6 +589,29 @@ fn make_key(options: &Options) -> Result<(), String> {
     })
 }
 
+fn make_registration(options: &Options) -> Result<(), String> {
+    let [name, validator] = options.paths.as_slice() else {
+        return Err(format!(
+            "make-registration needs the name of a key and a validator's public key\n\n{USAGE}"
+        ));
+    };
+    let Some(validator) = fixed(validator) else {
+        return Err(format!("{validator} isn't a public key"));
+    };
+    let Some(chain_id) = options.chain_id else {
+        return Err(format!("--chain-id is missing\n\n{USAGE}"));
+    };
+    registering::register(&registering::Wish {
+        keystores: needed(&options.keystores, "--validators-dir")?,
+        passwords: needed(&options.passwords, "--secrets-dir")?,
+        data: needed(&options.folder, "--data-dir")?,
+        name,
+        validator,
+        chain_id,
+        sweep_threshold: options.sweep_threshold,
+    })
+}
+
 /// Does what the arguments say.
 pub fn main() -> ExitCode {
     let is_exit = matches!(arguments().as_deref(), Ok([first, ..]) if first == "exit");
@@ -590,6 +638,7 @@ fn others() -> Result<(), String> {
             "import" => import(&options),
             "export" => export(&options),
             "make-key" => make_key(&options),
+            "make-registration" => make_registration(&options),
             "export-leaves" => export_leaves(&options),
             "" => Err(USAGE.to_string()),
             other => Err(format!("there is no command {other}\n\n{USAGE}")),

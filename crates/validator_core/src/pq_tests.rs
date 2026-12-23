@@ -3,7 +3,9 @@
 use crate::answers::BlockDuty;
 use crate::checks::{Contents, check_block};
 use crate::leaves::{LEAVES, Leaf, Leaves, Origin};
-use crate::post_quantum::{Seeds, Signer, Unopened, Unsigned, message, open_keys, reveal};
+use crate::post_quantum::{
+    Seeds, Signer, Unopened, Unsigned, message, open_keys, registration, registration_root, reveal,
+};
 use crate::signing::{Chain, Message, Seal};
 use hashes::sha256;
 use std::collections::HashMap;
@@ -298,4 +300,32 @@ fn each_fork_has_its_own_keys() {
         assert!(!chain.is_for(true, asked.message()));
         assert!(chain.is_for(false, asked.message()));
     }
+}
+
+/// The request in the contract's own test: its signature is of what we sign, and ours looks the
+/// same.
+#[test]
+fn registrations_are_the_contracts() {
+    let text = include_str!("registration.txt");
+    let parts: Vec<Vec<u8>> = text
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(bytes)
+        .collect();
+    let [validator, key, vrf_root, threshold, signature] = parts.as_slice() else {
+        panic!("other parts");
+    };
+    let (validator, key) = (
+        validator.as_slice().try_into().unwrap(),
+        key.as_slice().try_into().unwrap(),
+    );
+    let vrf_root = vrf_root.as_slice().try_into().unwrap();
+    let signed = |chain| message(&registration_root(chain, &validator, &key));
+    assert!(xmss::verify(&key, &signed(31337), signature));
+    assert!(!xmss::verify(&key, &signed(1), signature));
+    let threshold = u16::from_le_bytes(threshold.as_slice().try_into().unwrap());
+    let seal = Seal::post_quantum(types::Seq::new(signature.clone()));
+    let request = registration(&validator, &key, &vrf_root, threshold, &seal);
+    assert_eq!(request.len(), 2394);
+    assert_eq!(request, parts.concat());
 }

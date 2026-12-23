@@ -68,7 +68,7 @@ pub enum Place {
 /// A validator's post-quantum key, and its tree of secrets for RANDAO.
 pub struct PostQuantum {
     public_key: PqPubkey,
-    signer: Mutex<Signer>,
+    pub signer: Mutex<Signer>,
     secrets: vrf::Tree,
 }
 
@@ -360,7 +360,7 @@ pub fn cache_path(keystore: &str, cache: &str) -> String {
 
 /// Opens a post-quantum key with the caches beside its keystore. `next` is the leaf where it
 /// signs next.
-fn load(keystore: &str, secrets: &PqSecrets, next: u64) -> Result<PostQuantum, String> {
+pub fn load(keystore: &str, secrets: &PqSecrets, next: u64) -> Result<PostQuantum, String> {
     let (key_path, vrf_path) = (
         cache_path(keystore, KEY_CACHE),
         cache_path(keystore, VRF_CACHE),

@@ -17,6 +17,7 @@ into them.
 | The rules of the framing format, in `crates/snappy` | [google/snappy](https://github.com/google/snappy), `framing_format.txt` | BSD-3-Clause |
 | Known checksums, in `crates/snappy/tests` | [RFC 3720](https://www.rfc-editor.org/rfc/rfc3720), B.4 | The [IETF Trust's terms](https://trustee.ietf.org/license-info/) |
 | The examples of `SignedBuilderRequestAuth`, `BuilderPreferences` and `BuilderPreferencesRequest` in JSON and SSZ, and the table of default auth data, in `crates/builder/src/tests.rs` | The [builder specs](https://github.com/ethereum/builder-specs/tree/441cb56362034022ca50d5f38104f004af250171), `examples/gloas` and `specs/gloas/validator.md` | CC0 |
+| A registration of a post-quantum key, `crates/validator_core/src/registration.txt`, for a test | [sys-asm](https://github.com/ethereum/sys-asm), the tests of the contracts of EIP-8483 | MIT |
 | 46 calls of the Engine API, `crates/engine/src/fixtures.jsonl`, for its tests | The [execution specs](https://github.com/ethereum/execution-specs), release tests-hegota-devnet@v0.1.0 | CC0 |
 
 `crates/bls/tools/constants.py` derives the other constants of the curve from its

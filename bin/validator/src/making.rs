@@ -226,7 +226,7 @@ fn seal(secrets: &PqSecrets, password: &str) -> Result<Keystore, String> {
 }
 
 /// Reads a keystore, if there is one.
-fn read(path: &str) -> Result<Option<(Vec<u8>, Keystore)>, String> {
+pub fn read(path: &str) -> Result<Option<(Vec<u8>, Keystore)>, String> {
     match fs::read(path) {
         Ok(text) => {
             let keystore =
@@ -370,14 +370,11 @@ pub fn make(wish: &Wish) -> Result<(), String> {
         remove(wish.keystores, &path(UNFINISHED))?;
     }
     remove(wish.keystores, &path(PARTS))?;
-    let data = [made.public_key, made.vrf_root].concat();
     let text = format!(
         "{} has the key {}\n\
-         To register it (EIP-8483), the validator's withdrawal address sends these 80 bytes as \
-         pq_data:\n{}\n",
+         To register it for a validator (EIP-8483), run `validator make-registration`\n",
         path("json"),
         json::to_hex(&made.public_key),
-        json::to_hex(&data)
     );
     stdout()
         .write_all(text.as_bytes())

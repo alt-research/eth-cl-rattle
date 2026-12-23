@@ -30,7 +30,8 @@ fn state(slot: u64) -> Vec<u8> {
 }
 
 fn block(slot: u8) -> Vec<u8> {
-    let mut ssz = vec![1; 100];
+    let mut ssz = vec![100, 0, 0, 0];
+    ssz.resize(100, 1);
     ssz.extend_from_slice(&(slot as u64).to_le_bytes());
     ssz.extend_from_slice(&[2; 8]);
     ssz.extend_from_slice(&[slot - 1; 32]);

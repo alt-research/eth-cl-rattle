@@ -97,9 +97,8 @@ impl Api<'_, '_> {
             return Some(Self::old_place(*root, 0));
         }
         let ssz = self.node.database.block(root).ok()??;
-        // Its slot comes after an offset and a signature.
-        let slot = ssz.get(100..108)?.first_chunk::<8>()?;
-        Some(Self::old_place(*root, u64::from_le_bytes(*slot)))
+        let (slot, _) = store::block_place(&ssz)?;
+        Some(Self::old_place(*root, slot))
     }
 
     fn all_at(&self, slot: u64) -> Vec<BlockPlace> {

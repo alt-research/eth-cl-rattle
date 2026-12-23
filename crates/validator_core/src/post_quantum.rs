@@ -6,7 +6,8 @@
 
 use crate::leaves::Leaf;
 use crate::signing::Seal;
-use types::{PqPubkey, Reveal, Root, Seq};
+use hashes::keccak::keccak256;
+use types::{PqPubkey, Pubkey, Reveal, Root, Seq};
 
 /// Why nothing was signed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -23,6 +24,40 @@ pub fn message(root: &Root) -> [u8; xmss::MESSAGE] {
     let mut message = [0; xmss::MESSAGE];
     message[..32].copy_from_slice(root);
     message
+}
+
+/// What a key signs so that it can be registered for a validator (EIP-8483), to show that who
+/// registers it has it: `m0` of `VerifyProofOfPossession`, which binds it to the validator and
+/// the chain.
+pub fn registration_root(chain_id: u64, validator: &Pubkey, key: &PqPubkey) -> Root {
+    let domain = keccak256(b"leanXMSS registration proof of possession v1");
+    let mut chain = [0; 32];
+    chain[24..].copy_from_slice(&chain_id.to_be_bytes());
+    let mut bytes = Vec::with_capacity(152);
+    bytes.extend_from_slice(&domain);
+    bytes.extend_from_slice(&chain);
+    bytes.extend_from_slice(validator);
+    bytes.extend_from_slice(key);
+    keccak256(&bytes)
+}
+
+/// What the validator's withdrawal address sends to the contract of EIP-8483 to register a key
+/// and the root of a tree of secrets: 2,394 bytes, with the signature of `registration_root`.
+/// Above the threshold, in ETH, the balance is paid out (EIP-8148); zero is the usual one.
+pub fn registration(
+    validator: &Pubkey,
+    key: &PqPubkey,
+    vrf_root: &vrf::Node,
+    sweep_threshold: u16,
+    proof: &Seal,
+) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(2394);
+    bytes.extend_from_slice(validator);
+    bytes.extend_from_slice(key);
+    bytes.extend_from_slice(vrf_root);
+    bytes.extend_from_slice(&sweep_threshold.to_le_bytes());
+    bytes.extend_from_slice(proof.bytes());
+    bytes
 }
 
 /// The RANDAO reveal of a block at a slot: the secret of the slot, and its leaf's path to the

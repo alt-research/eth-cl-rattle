@@ -63,10 +63,14 @@ pub(crate) fn number_at(bytes: &[u8], place: usize) -> Option<u64> {
     Some(u64::from_le_bytes(*number))
 }
 
-/// In a signed block of any fork, the slot comes after an offset and the signature. The
-/// proposer and the parent's root follow.
-const BLOCK_SLOT: usize = 4 + 96;
-const BLOCK_PARENT: usize = BLOCK_SLOT + 8 + 8;
+/// The slot and the parent's root of a signed block in SSZ, of any fork. It starts with the
+/// place of the block, after the signature, whose size differs from Izar on. In the block, the
+/// slot comes first, then the proposer, and then the parent's root.
+pub fn block_place(ssz: &[u8]) -> Option<(u64, Root)> {
+    let (start, _) = ssz.split_first_chunk::<4>()?;
+    let block = ssz.get(u32::from_le_bytes(*start) as usize..)?;
+    Some((number_at(block, 0)?, root_at(block, 16)?))
+}
 
 /// In a state of any fork, the root of the genesis validators comes after the time of the
 /// genesis, and then the slot.
@@ -81,8 +85,7 @@ pub(crate) fn network_of(state: &[u8]) -> Option<Root> {
 impl Record {
     /// A signed block in SSZ, with the root of the block. `None` if it's too short to be one.
     pub fn block(root: Root, ssz: Vec<u8>) -> Option<Record> {
-        let slot = number_at(&ssz, BLOCK_SLOT)?;
-        let parent = root_at(&ssz, BLOCK_PARENT)?;
+        let (slot, parent) = block_place(&ssz)?;
         Some(Record {
             name: Name::of_block(Kind::Block, slot, root),
             parent,

@@ -1,0 +1,59 @@
+# A private network that goes on to Izar at epoch 10. Only this node knows Izar, so all nodes are
+# ours, with three execution clients that have the rules of hegota-devnet-1: Izar changes
+# nothing that they have to do. The package knows neither Izar nor eth-rattle: see
+# docs/NETWORKS.md. The validators' keys are registered with tools/register_keys.py, by the
+# withdrawal address, which is one of the package's own test accounts.
+
+participants:
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:izar-net
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:izar-net
+    supernode: true
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:izar-net
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:izar-net
+  - el_type: ethrex
+    el_image: ethpandaops/ethrex:hegota-devnet-1
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:izar-net
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:izar-net
+  - el_type: nethermind
+    el_image: ethpandaops/nethermind:hegota-devnet-1
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:izar-net
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:izar-net
+    # Two validators that never get a new key, and so have to leave at the fork
+    vc_extra_env_vars:
+      WITHOUT_KEY: "2"
+
+network_params:
+  preset: minimal
+  gloas_fork_epoch: 0
+  heze_fork_epoch: 1
+  num_validator_keys_per_node: 32
+  withdrawal_type: "0x01"
+  withdrawal_address: "0x65D08a056c17Ae13370565B04cF77D2AfA1cB9FA"
+  genesis_delay: 180
+
+ethereum_genesis_generator_params:
+  image: ethpandaops/ethereum-genesis-generator:6.2.15
+
+additional_services:
+  - spamoor
+
+spamoor_params:
+  spammers:
+    - scenario: eoatx
+      config:
+        throughput: 20
+    - scenario: blob-combined
+      config:
+        throughput: 2
