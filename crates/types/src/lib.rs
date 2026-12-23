@@ -14,12 +14,14 @@ pub mod builder;
 pub mod light;
 pub mod network;
 pub mod shape;
+pub mod validator;
 
 pub use beacon::*;
 pub use codec::{Fault, Ssz, encode};
 pub use compare::Difference;
 pub use lists::{Bits, Capacity, Memo, Seq, Shape, Tracked};
 pub use spec::{FORKS, Fork, Presence, Spec};
+pub use validator::{Aside, EarlyValidator, Extra, PqValidator, Validator};
 
 pub type Root = [u8; 32];
 pub type Pubkey = [u8; 48];

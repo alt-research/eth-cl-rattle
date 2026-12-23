@@ -3,9 +3,9 @@
 use crate::constants::GENESIS_EPOCH;
 use crate::{Shared, Step};
 use types::{
-    Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState, Bits,
-    FAR_FUTURE, FORKS, Fork, IndexedAttestation, Memo, PendingAttestation, PqSignature,
-    ProposerSlashing, Seq, Spec, Ssz, SyncCommittee, Validator,
+    Aside, Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
+    Bits, Extra, FAR_FUTURE, FORKS, Fork, IndexedAttestation, Memo, PendingAttestation,
+    PqSignature, ProposerSlashing, Seq, Spec, Ssz, SyncCommittee, Validator,
 };
 
 const COUNT: usize = 64;
@@ -33,16 +33,14 @@ pub(super) fn state(s: &Spec) -> BeaconState {
             pubkey: [index as u8 + 1; 48],
             withdrawal_credentials: [1; 32],
             effective_balance: BALANCE - (index as u64 % 3) * s.effective_balance_increment,
-            slashed: index == 20,
             activation_eligibility_epoch: 0,
             activation_epoch: 0,
             exit_epoch: if index == 21 { 1 } else { FAR_FUTURE },
             withdrawable_epoch: FAR_FUTURE,
-            version: 0,
-            pq_pubkey: [0; 40],
-            vrf_root: [0; 40],
-            execution_address: [0; 20],
-            max_effective_balance: 0,
+            aside: Aside::new(&Extra {
+                slashed: index == 20,
+                ..Aside::default().get()
+            }),
         });
         state.balances.push(BALANCE);
         if s.has(Fork::Altair) {

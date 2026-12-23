@@ -141,7 +141,7 @@ fn put_identity(
     out: &mut Vec<u8>,
 ) {
     let key: &[u8] = if s.has(Fork::Izar) {
-        &validator.pq_pubkey
+        &validator.pq_pubkey()
     } else {
         &validator.pubkey
     };

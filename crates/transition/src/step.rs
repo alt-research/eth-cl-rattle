@@ -106,7 +106,7 @@ impl<'a> Step<'a> {
     ) -> Outcome {
         let validator = self.validator(index)?;
         if self.s.has(Fork::Izar) {
-            let key = validator.pq_pubkey;
+            let key = validator.pq_pubkey();
             self.expect_pq_signature(&key, message, pq_signature);
             return Ok(());
         }

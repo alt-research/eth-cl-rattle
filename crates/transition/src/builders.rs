@@ -256,7 +256,7 @@ impl<'a> Step<'a> {
         let index = signed.message.builder_index;
         let (pubkey, key) = if index == SELF_BUILD {
             let proposer = self.validator(self.state.latest_block_header.proposer_index)?;
-            (proposer.pubkey, proposer.pq_pubkey)
+            (proposer.pubkey, proposer.pq_pubkey())
         } else {
             let builder = self.builder(index)?;
             (builder.pubkey, builder.pq_pubkey)

@@ -41,16 +41,11 @@ fn network(fork: Fork) -> (Spec, BeaconState, Shared) {
             pubkey: key(i).public_key().to_bytes(),
             withdrawal_credentials: [0; 32],
             effective_balance: 32 * ETH,
-            slashed: false,
             activation_eligibility_epoch: 0,
             activation_epoch: 0,
             exit_epoch: FAR_FUTURE,
             withdrawable_epoch: FAR_FUTURE,
-            version: 0,
-            pq_pubkey: [0; 40],
-            vrf_root: [0; 40],
-            execution_address: [0; 20],
-            max_effective_balance: 0,
+            aside: Aside::default(),
         });
         state.balances.push(32 * ETH);
         state.previous_epoch_participation.push(0);
@@ -789,7 +784,10 @@ fn from_izar_on_votes_go_in_one_by_one() {
 
     // A validator with another key now has to sign again.
     let place = late.attester_index as usize;
-    step.state.validators.get_mut(place).unwrap().pq_pubkey = [9; 40];
+    step.state.validators.get_mut(place).unwrap().aside = Aside::new(&Extra {
+        pq_pubkey: [9; 40],
+        ..Aside::default().get()
+    });
     assert!(votes.choose(&mut step, 128).unwrap().is_empty());
     // Votes stay for this epoch and the last one.
     votes.prune(31, s.slots_per_epoch);

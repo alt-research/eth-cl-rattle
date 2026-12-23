@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 891572aa0a1e265c45a506326bcc825585bcbcebbe718c86ba38418e8b70a801
+# f8b5011bfb72b730deb1504a93bacc3f33b463b0965a85d0becb17461be6ba45
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/tests/speed/speed
-# c4c1703ffe99e852c2cb1096fe66520c968e642c578346dd65159a0ff58e4195
-# 5617e0562beddc9ba5ec6122041a394e4cde0204a69c6adc790d201eb8f4e992
-# a70af73fa1c216d6892b44568b0d8d02df44d0bea0618c6bef69529632c1a642
+# ee7da499a26a406d4ee6d0db5e32d840bb97b1b308b91c597a636fb06b7de3ad
+# a3417c1f6474c0042808078e86bfbb5e38348e5ba537947562e5c9c5018a9b56
+# 752273a60918290eb1792b2167dbb097f83678b9101c570591e105a7e675e009
 ```
 
 ## The vectors
@@ -1704,6 +1704,50 @@ median and as the time that nine of ten blocks had, in networks of
 tools/time_payloads.py 420 cl-1=$(kurtosis port print times cl-1-ethlambda-ethrex http) NAME=URL...
 ```
 
+## Izar
+
+Izar is the draft of the fork after Heze. v1.7.1 of the specs has no tests for it. So we made
+some with the specs' own generator, at
+[`4ea152e`](https://github.com/ethereum/consensus-specs/tree/4ea152e4b6a4a4d1d3e5bcfc51796f38a10497b4),
+for the minimal preset. In a checkout of the specs, this takes about 100 minutes with ten
+processes:
+
+```sh
+uv run pytest -n 10 --dist=worksteal --fork=izar --preset=minimal --reftests \
+    --reftests-output=OUT tests/core/pyspec/eth_consensus_specs
+bazel-bin/tests/conformance/conformance consensus OUT minimal/izar
+```
+
+All 8,185 cases pass, with the program built with proofs:
+
+| Suite | Passed |
+|---|---|
+| `ssz_static` | 6,857 |
+| `operations` | 411 |
+| `epoch_processing` | 159 |
+| `sanity`, `finality`, `random` | 102 |
+| `rewards` | 46 |
+| `fork`, `transition` | 66 |
+| `fork_choice` | 96 |
+| `fast_confirmation` | 196 |
+| `networking` | 252 |
+
+- **Altered**, as [above](#altered-tests): of every 20th case, 630 were changed, and all of
+  them failed. The same 630 without the change passed.
+- **What these cases don't notice:** we broke twelve rules of Izar's fork choice on purpose, one
+  at a time, and seven of those got past all cases. Tests of our own in
+  [fork choice](../crates/fork_choice/src/tests.rs) now find them. Of 21 broken rules for gossip,
+  each is found by a case or by a test of [our own](../crates/gossip/src/tests/izar.rs).
+- **Signatures and secrets of proposers** were also checked against some that the library behind the
+  specs made ([signatures.txt](../crates/xmss/src/signatures.txt)).
+- **Heze before Izar:** the specs' next version keeps the registered keys of validators who leave,
+  and v1.7.1 drops them. The cases for the step to Izar want the new rule, and those of v1.7.1 for Heze the
+  old one. The code asks whether the network goes on to Izar, and
+  [a test](../crates/transition/src/tests/registrations.rs) covers both.
+
+Not tried: the mainnet preset, whose cases weren't made, and any network with Izar. The validator
+client can't sign for it yet.
+
 ## Over QUIC
 
 On December 22, 2026 (UTC), in the private network of [`devnet/quic.yaml`](../devnet/quic.yaml):
@@ -1956,7 +2000,7 @@ has a README with the commands and the details.
   client or validators.
 - **The files that a user gives**, such as a network's settings. They weren't fuzzed. That
   they can't stop the program is proved, but not that odd settings are read as meant.
-- **The next forks' final rules.** Heze is a draft, and Gloas isn't live on mainnet yet.
+- **The next forks' final rules.** Heze and [Izar](#izar) are drafts, and Gloas isn't live on mainnet yet.
 - **[ethlambda and Prysm](#over-quic) dialing it over QUIC**, and Lodestar dialing it over
   [IPv6](#over-ipv6).
 - **Real home routers.** The port mapping was only tried with [a made-up one](#behind-a-home-router).

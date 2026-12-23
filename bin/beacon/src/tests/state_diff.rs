@@ -4,7 +4,7 @@
 
 use super::explorer::{genesis, spec};
 use crate::state_diff::{apply, diff};
-use types::{BeaconState, Eth1Data, Fork, PendingDeposit, Spec, Ssz, Validator, encode};
+use types::{Aside, BeaconState, Eth1Data, Fork, PendingDeposit, Spec, Ssz, Validator, encode};
 
 fn deposit(seed: u8) -> PendingDeposit {
     PendingDeposit {
@@ -39,16 +39,11 @@ fn two_states(s: &Spec) -> (BeaconState, BeaconState) {
             pubkey: [seed; 48],
             withdrawal_credentials: [seed; 32],
             effective_balance: 32_000_000_000,
-            slashed: false,
             activation_eligibility_epoch: 3,
             activation_epoch: 5,
             exit_epoch: u64::MAX,
             withdrawable_epoch: u64::MAX,
-            version: 0,
-            pq_pubkey: [0; 40],
-            vrf_root: [0; 40],
-            execution_address: [0; 20],
-            max_effective_balance: 0,
+            aside: Aside::default(),
         });
         new.balances.push(32_000_000_000);
         new.inactivity_scores.push(0);

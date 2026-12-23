@@ -311,7 +311,11 @@ pub(crate) fn make(
         }
         Reveal::Secret(proof) => {
             s.has(Fork::Izar)
-                && is_vrf_proof(&step.validator(proposer)?.vrf_root, state.slot, proof)
+                && is_vrf_proof(
+                    &step.validator(proposer)?.aside.get().vrf_root,
+                    state.slot,
+                    proof,
+                )
         }
     };
     ensure(is_revealed, "the RANDAO reveal is wrong")?;

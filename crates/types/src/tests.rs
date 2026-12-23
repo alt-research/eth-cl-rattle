@@ -41,7 +41,7 @@ fn stops_after_a_few_elements() {
     let mut right = left.clone();
     right.pop();
     for validator in &mut right {
-        validator.slashed = true;
+        validator.set_slashed();
     }
     let left: Vec<&Validator> = left.iter().collect();
     let right: Vec<&Validator> = right.iter().collect();
@@ -51,6 +51,12 @@ fn stops_after_a_few_elements() {
     assert_eq!(places[1], "validators[1].slashed: 0 1");
     assert_eq!(places[MOST], "validators, elements that differ: 29 29");
     assert_eq!(places[MOST + 1], "validators, length: 30 29");
+}
+
+/// One byte more, and the pages of a list of them take up a quarter more memory.
+#[test]
+fn a_validator_fills_two_cache_lines() {
+    assert_eq!(size_of::<Validator>(), 128);
 }
 
 /// Changes a list again and again, and compares it with a plain one, which hashes

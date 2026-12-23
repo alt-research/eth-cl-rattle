@@ -14,7 +14,7 @@ use crate::validators::{
     withdrawal_address,
 };
 use types::{
-    Address, ConsolidationRequest, DepositRequest, FAR_FUTURE, Fork, PendingDeposit,
+    Address, Aside, ConsolidationRequest, DepositRequest, FAR_FUTURE, Fork, PendingDeposit,
     PendingPartialWithdrawal, Pubkey, SetSweepThresholdRequest, VoluntaryExitRequest,
     WithdrawalRequest, key_in,
 };
@@ -156,7 +156,7 @@ impl<'a> Step<'a> {
             *self.state.balances.at(source)?,
             *self.state.balances.at(target)?,
         )?;
-        let most = self.state.validators.at(target)?.max_effective_balance;
+        let most = self.state.validators.at(target)?.max_effective_balance();
         Ok(sum <= add(most, self.s.effective_balance_increment)?)
     }
 
@@ -196,7 +196,10 @@ impl<'a> Step<'a> {
         {
             return Ok(());
         }
-        self.state.validators.edit(place)?.max_effective_balance = threshold;
+        let validator = self.state.validators.edit(place)?;
+        let mut part = validator.aside.get();
+        part.max_effective_balance = threshold;
+        validator.aside = Aside::new(&part);
         Ok(())
     }
 

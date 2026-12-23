@@ -5,10 +5,30 @@ use crate::reading::{FromJson, Misread};
 use crate::text::Object;
 use crate::values::ToJson;
 use json::Json;
-use types::Spec;
 use types::beacon::*;
 use types::light::*;
 use types::network::*;
+use types::{EarlyValidator, Fork, PqValidator, Spec, Validator};
+
+impl ToJson for Validator {
+    fn put_json(&self, s: &Spec, out: &mut Vec<u8>) {
+        if s.has(Fork::Izar) {
+            self.post_quantum().put_json(s, out);
+        } else {
+            self.early().put_json(s, out);
+        }
+    }
+}
+
+impl FromJson for Validator {
+    fn from_json(s: &Spec, value: &Json) -> Result<Validator, Misread> {
+        if s.has(Fork::Izar) {
+            Ok(Validator::from(PqValidator::from_json(s, value)?))
+        } else {
+            Ok(Validator::from(EarlyValidator::from_json(s, value)?))
+        }
+    }
+}
 
 members! {
     ForkRecord {
@@ -20,14 +40,22 @@ members! {
         epoch;
         root;
     }
-    Validator {
-        pubkey [replaced in Izar];
-        withdrawal_credentials [replaced in Izar];
-        version [from Izar];
-        pq_pubkey named pubkey [from Izar];
-        vrf_root [from Izar];
-        execution_address [from Izar];
-        max_effective_balance [from Izar];
+    EarlyValidator {
+        pubkey;
+        withdrawal_credentials;
+        effective_balance;
+        slashed;
+        activation_eligibility_epoch;
+        activation_epoch;
+        exit_epoch;
+        withdrawable_epoch;
+    }
+    PqValidator {
+        version;
+        pq_pubkey named pubkey;
+        vrf_root;
+        execution_address;
+        max_effective_balance;
         effective_balance;
         slashed;
         activation_eligibility_epoch;

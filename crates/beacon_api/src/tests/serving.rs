@@ -7,9 +7,10 @@ use json::Json;
 use types::builder::{BlindedBeaconBlock, SignedBlindedBeaconBlock, SignedValidatorRegistration};
 use types::network::*;
 use types::{
-    Address, Attestation, AttestationData, BeaconBlock, Bits, Capacity, ExecutionPayloadEnvelope,
-    FAR_FUTURE, Fork, PayloadAttestation, PayloadAttestationData, Pubkey, Reveal, Root, Seq, Shape,
-    Signature, SignedBeaconBlock, SignedVoluntaryExit, Spec, Ssz, Validator, encode,
+    Address, Aside, Attestation, AttestationData, BeaconBlock, Bits, Capacity,
+    ExecutionPayloadEnvelope, Extra, FAR_FUTURE, Fork, PayloadAttestation, PayloadAttestationData,
+    Pubkey, Reveal, Root, Seq, Shape, Signature, SignedBeaconBlock, SignedVoluntaryExit, Spec, Ssz,
+    Validator, encode,
 };
 
 pub const SSZ: &str = "application/octet-stream";
@@ -1397,16 +1398,14 @@ pub fn crowded() -> Small {
             pubkey,
             withdrawal_credentials: [1; 32],
             effective_balance: 32,
-            slashed: kind.4,
             activation_eligibility_epoch: kind.0,
             activation_epoch: kind.1,
             exit_epoch: kind.2,
             withdrawable_epoch: kind.3,
-            version: 0,
-            pq_pubkey: [0; 40],
-            vrf_root: [0; 40],
-            execution_address: [0; 20],
-            max_effective_balance: 0,
+            aside: Aside::new(&Extra {
+                slashed: kind.4,
+                ..Aside::default().get()
+            }),
         });
         balances.push(kind.5);
     }

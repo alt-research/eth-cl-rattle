@@ -8,8 +8,8 @@ use crate::step::Step;
 use crate::validators::{address_of, has_execution_credentials, max_effective_balance};
 use table::{Set, Table};
 use types::{
-    BeaconState, BuilderPendingPayment, FAR_FUTURE, Fork, PendingDeposit, PqPubkey, Ptc, Pubkey,
-    Seq, Ssz, ValidatorPqRegistration, as_pubkey, key_in,
+    Aside, BeaconState, BuilderPendingPayment, Extra, FAR_FUTURE, Fork, PendingDeposit, PqPubkey,
+    Ptc, Pubkey, Seq, Ssz, ValidatorPqRegistration, as_pubkey, key_in,
 };
 
 impl<'a> Step<'a> {
@@ -143,12 +143,19 @@ impl<'a> Step<'a> {
         let heze = self.s.at(Fork::Heze);
         let mut validators = self.state.validators.to_vec();
         for validator in &mut validators {
-            if has_execution_credentials(&heze, validator) {
-                validator.execution_address = address_of(&validator.withdrawal_credentials);
-            }
-            validator.max_effective_balance = max_effective_balance(&heze, validator);
-            validator.pq_pubkey = legacy_key(&validator.pubkey);
-            validator.vrf_root = legacy_vrf_root(&validator.pubkey);
+            let execution_address = if has_execution_credentials(&heze, validator) {
+                address_of(&validator.withdrawal_credentials)
+            } else {
+                [0; 20]
+            };
+            validator.aside = Aside::new(&Extra {
+                slashed: validator.slashed(),
+                version: 0,
+                pq_pubkey: legacy_key(&validator.pubkey),
+                vrf_root: legacy_vrf_root(&validator.pubkey),
+                execution_address,
+                max_effective_balance: max_effective_balance(&heze, validator),
+            });
             validator.pubkey = [0; 48];
             validator.withdrawal_credentials = [0; 32];
         }
@@ -161,25 +168,24 @@ impl<'a> Step<'a> {
             let Some(validator) = validators.get_mut(index as usize) else {
                 return Err(Invalid::SHORT);
             };
+            let mut part = validator.aside.get();
             let mut key = [0; 40];
             key.copy_from_slice(&registration.pq_data[..40]);
             if let Some(mark) = has_key.get_mut(index as usize) {
-                *mark = key != validator.pq_pubkey;
+                *mark = key != part.pq_pubkey;
             }
-            validator.pq_pubkey = key;
-            validator
-                .vrf_root
-                .copy_from_slice(&registration.pq_data[40..]);
+            part.pq_pubkey = key;
+            part.vrf_root.copy_from_slice(&registration.pq_data[40..]);
             let increment = self.s.effective_balance_increment;
             let threshold = multiply(registration.sweep_threshold as u64, increment)?;
             if threshold >= self.s.min_activation_balance
                 && threshold <= self.s.max_effective_balance_izar
             {
-                validator.max_effective_balance = threshold;
+                part.max_effective_balance = threshold;
             }
-            validator.max_effective_balance = validator
-                .max_effective_balance
-                .max(validator.effective_balance);
+            part.max_effective_balance =
+                part.max_effective_balance.max(validator.effective_balance);
+            validator.aside = Aside::new(&part);
         }
         self.state.validators.replace(validators);
         Ok(has_key)
@@ -224,14 +230,14 @@ impl<'a> Step<'a> {
             let giver = self.state.validators.at(source_place)?;
             let taker = self.state.validators.at(target_place)?;
             if giver.activation_epoch > epoch
-                || giver.slashed
+                || giver.slashed()
                 || taker.exit_epoch != FAR_FUTURE
                 || has_key.get(target_place) != Some(&true)
             {
                 continue;
             }
             let room = taker
-                .max_effective_balance
+                .max_effective_balance()
                 .saturating_sub(*self.state.balances.at(target_place)?);
             let kept = match locked.get(&source) {
                 Some(amount) => *amount,
@@ -251,7 +257,7 @@ impl<'a> Step<'a> {
         let mut kept: Vec<PendingDeposit> = Vec::new();
         for mut deposit in self.state.pending_deposits.to_vec() {
             if let Some(place) = depositors.get(&deposit.pubkey) {
-                deposit.pubkey = as_pubkey(&self.state.validators.at(*place)?.pq_pubkey);
+                deposit.pubkey = as_pubkey(&self.state.validators.at(*place)?.pq_pubkey());
             } else if key_in(&deposit.pubkey).is_some() {
                 // It named a new kind of key too early.
                 continue;
@@ -276,7 +282,7 @@ impl<'a> Step<'a> {
             }
             let validator = self.state.validators.at(place)?;
             // Those who were slashed are still to be punished, on time.
-            if validator.slashed || validator.withdrawable_epoch < epoch {
+            if validator.slashed() || validator.withdrawable_epoch < epoch {
                 continue;
             }
             let validator = self.state.validators.edit(place)?;

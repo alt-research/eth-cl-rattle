@@ -1048,7 +1048,7 @@ fn check_signatures<'b>(
             if step.s.has(Fork::Izar) {
                 // The keys from before are gone. Their blocks still have the right roots.
                 if s.has(Fork::Izar) {
-                    let key = validator.pq_pubkey;
+                    let key = validator.pq_pubkey();
                     step.expect_pq_signature(&key, &message, &signed.pq_signature);
                 }
                 continue;
@@ -1309,7 +1309,7 @@ fn is_signed_envelope(
         }
         let (pubkey, key) = if index == SELF_BUILD {
             match step.validator(proposer) {
-                Ok(validator) => (validator.pubkey, validator.pq_pubkey),
+                Ok(validator) => (validator.pubkey, validator.pq_pubkey()),
                 Err(_) => return false,
             }
         } else {

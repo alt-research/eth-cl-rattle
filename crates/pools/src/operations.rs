@@ -34,7 +34,7 @@ impl Default for Operations {
 
 /// Whether a validator can be slashed now or later on.
 fn can_be_slashed(validator: &Validator, epoch: u64) -> bool {
-    !validator.slashed && epoch < validator.withdrawable_epoch
+    !validator.slashed() && epoch < validator.withdrawable_epoch
 }
 
 /// The validators who signed both attestations. Their lists are in order.

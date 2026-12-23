@@ -85,7 +85,7 @@ impl<'a> Step<'a> {
             "a block has another parent",
         )?;
         ensure(
-            !self.validator(block.proposer_index)?.slashed,
+            !self.validator(block.proposer_index)?.slashed(),
             "a block's proposer is slashed",
         )?;
         self.state.latest_block_header = BeaconBlockHeader {
@@ -104,7 +104,7 @@ impl<'a> Step<'a> {
         let proposer = self.proposer()?;
         if self.s.has(Fork::Izar) {
             // The proposer reveals a secret that it chose long ago, so it can't try others.
-            let root = &self.validator(proposer)?.vrf_root;
+            let root = &self.validator(proposer)?.aside.get().vrf_root;
             ensure(
                 is_vrf_proof(root, self.state.slot, &body.vrf_reveal),
                 "a proposer revealed the wrong secret",

@@ -114,7 +114,7 @@ fn many_keys_at_once() {
 fn keys_in_batches() {
     use crate::{KeyBatch, Shared};
     use bls::{PublicKey, SecretKey};
-    use types::{Tracked, Validator};
+    use types::{Aside, Tracked, Validator};
 
     let mut validators = Vec::new();
     for number in 1..=40u8 {
@@ -128,16 +128,11 @@ fn keys_in_batches() {
                 .to_bytes(),
             withdrawal_credentials: [0; 32],
             effective_balance: 32_000_000_000,
-            slashed: false,
             activation_eligibility_epoch: 0,
             activation_epoch: if number == 9 { 11 } else { 0 },
             exit_epoch: if number % 4 == 0 { 5 } else { u64::MAX },
             withdrawable_epoch: u64::MAX,
-            version: 0,
-            pq_pubkey: [0; 40],
-            vrf_root: [0; 40],
-            execution_address: [0; 20],
-            max_effective_balance: 0,
+            aside: Aside::default(),
         });
     }
     validators[2].pubkey = [0xff; 48];
@@ -169,7 +164,7 @@ fn keys_in_batches() {
 fn saved_keys_come_back() {
     use crate::{KeyBatch, Shared};
     use bls::{PublicKey, SecretKey};
-    use types::Tracked;
+    use types::{Aside, Tracked};
 
     let mut pubkeys = Vec::new();
     for number in 1..=12u8 {
@@ -201,16 +196,11 @@ fn saved_keys_come_back() {
             pubkey: *pubkey,
             withdrawal_credentials: [0; 32],
             effective_balance: 32_000_000_000,
-            slashed: false,
             activation_eligibility_epoch: 0,
             activation_epoch: 0,
             exit_epoch: u64::MAX,
             withdrawable_epoch: u64::MAX,
-            version: 0,
-            pq_pubkey: [0; 40],
-            vrf_root: [0; 40],
-            execution_address: [0; 20],
-            max_effective_balance: 0,
+            aside: Aside::default(),
         });
     }
     let list = Tracked::new(validators);

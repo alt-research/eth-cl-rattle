@@ -18,10 +18,10 @@ use store::Record;
 use transition::{Shared, Step};
 use types::network::DataColumnSidecar;
 use types::{
-    Attestation, AttestationData, AttesterSlashing, BeaconBlock, BeaconBlockBody, BeaconState,
-    Bits, Checkpoint, FAR_FUTURE, FORKS, Fork, IndexedAttestation, Memo, ProposerSlashing, Root,
-    Seq, SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadEnvelope, Spec, Ssz,
-    SyncCommittee, Validator, encode,
+    Aside, Attestation, AttestationData, AttesterSlashing, BeaconBlock, BeaconBlockBody,
+    BeaconState, Bits, Checkpoint, FAR_FUTURE, FORKS, Fork, IndexedAttestation, Memo,
+    ProposerSlashing, Root, Seq, SignedBeaconBlock, SignedBlsToExecutionChange,
+    SignedExecutionPayloadEnvelope, Spec, Ssz, SyncCommittee, Validator, encode,
 };
 
 const COUNT: u64 = 64;
@@ -53,16 +53,11 @@ pub fn genesis(s: &Spec, slots: u64) -> BeaconState {
             pubkey: [index as u8 + 1; 48],
             withdrawal_credentials: [1; 32],
             effective_balance: 32_000_000_000,
-            slashed: false,
             activation_eligibility_epoch: 0,
             activation_epoch: 0,
             exit_epoch: FAR_FUTURE,
             withdrawable_epoch: FAR_FUTURE,
-            version: 0,
-            pq_pubkey: [0; 40],
-            vrf_root: [0; 40],
-            execution_address: [0; 20],
-            max_effective_balance: 0,
+            aside: Aside::default(),
         });
         state.balances.push(32_000_000_000);
         state.previous_epoch_participation.push(0);

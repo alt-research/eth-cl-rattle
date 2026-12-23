@@ -6,8 +6,9 @@ use crate::contents::{EnvelopeContents, LateBlockContents};
 use crate::*;
 use types::network::*;
 use types::{
-    BeaconBlock, ExecutionPayloadEnvelope, Fork, PayloadAttestation, PayloadAttestationData, Seq,
-    SignedExecutionPayloadBid, SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
+    Aside, BeaconBlock, ExecutionPayloadEnvelope, Extra, Fork, PayloadAttestation,
+    PayloadAttestationData, Seq, SignedExecutionPayloadBid, SignedExecutionPayloadEnvelope, Spec,
+    Ssz, encode,
 };
 
 const BUILDERS: &str = r#"{"min_bid":"0","builder_boost_factor":"100","builders":[]}"#;
@@ -510,8 +511,11 @@ fn from_izar_on_keys_and_reveals_are_new() {
     let s = node.spec.clone();
     for number in 0..3u8 {
         let mut validator = types::Validator::zero(&s);
-        validator.pq_pubkey = [number + 1; 40];
-        validator.vrf_root = [9; 40];
+        validator.aside = Aside::new(&Extra {
+            pq_pubkey: [number + 1; 40],
+            vrf_root: [9; 40],
+            ..Aside::default().get()
+        });
         node.state.validators.push(validator);
         node.state.balances.push(number as u64);
     }

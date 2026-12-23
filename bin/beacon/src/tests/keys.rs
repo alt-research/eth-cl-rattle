@@ -5,7 +5,7 @@ use crate::keys::learn_keys;
 use bls::{PublicKey, SecretKey};
 use database::Database;
 use transition::Shared;
-use types::{Tracked, Validator, Validators};
+use types::{Aside, Tracked, Validator, Validators};
 
 fn validators(count: u64) -> Vec<Validator> {
     let mut validators = Vec::new();
@@ -19,17 +19,12 @@ fn validators(count: u64) -> Vec<Validator> {
                 .to_bytes(),
             withdrawal_credentials: [0; 32],
             effective_balance: 32_000_000_000,
-            slashed: false,
             activation_eligibility_epoch: 0,
             activation_epoch: 0,
             // One in five has left, and isn't needed.
             exit_epoch: if index % 5 == 4 { 3 } else { u64::MAX },
             withdrawable_epoch: u64::MAX,
-            version: 0,
-            pq_pubkey: [0; 40],
-            vrf_root: [0; 40],
-            execution_address: [0; 20],
-            max_effective_balance: 0,
+            aside: Aside::default(),
         });
     }
     validators

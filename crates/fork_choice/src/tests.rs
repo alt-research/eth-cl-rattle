@@ -4,8 +4,8 @@ use crate::Store;
 use crate::confirmation::View;
 use crate::store::PayloadVote;
 use types::{
-    Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
-    Checkpoint, FAR_FUTURE, Fork, PqSignature, Root, Seq, Spec, Ssz, Validator,
+    Aside, Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
+    Checkpoint, Extra, FAR_FUTURE, Fork, PqSignature, Root, Seq, Spec, Ssz, Validator,
     ValidatorPqRegistration,
 };
 
@@ -34,16 +34,14 @@ fn store(s: &Spec, change: impl Fn(&mut BeaconState)) -> Store {
             pubkey: [index as u8 + 1; 48],
             withdrawal_credentials: [1; 32],
             effective_balance: BALANCE,
-            slashed: false,
             activation_eligibility_epoch: 0,
             activation_epoch: 0,
             exit_epoch: FAR_FUTURE,
             withdrawable_epoch: FAR_FUTURE,
-            version: 0,
-            pq_pubkey: [index as u8 + 1; 40],
-            vrf_root: [0; 40],
-            execution_address: [0; 20],
-            max_effective_balance: 0,
+            aside: Aside::new(&Extra {
+                pq_pubkey: [index as u8 + 1; 40],
+                ..Aside::default().get()
+            }),
         });
         state.balances.push(BALANCE);
         state.previous_epoch_participation.push(0);
@@ -240,7 +238,7 @@ fn who_signed_twice_counts_for_the_block_even_if_slashed() {
             orbit_candidate_count: COUNT - CORE,
         }]);
         for index in 0..COUNT as usize {
-            state.validators.get_mut(index).unwrap().slashed = true;
+            state.validators.get_mut(index).unwrap().set_slashed();
         }
     });
     let scores = store.justified_scores().unwrap();

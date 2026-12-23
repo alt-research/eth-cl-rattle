@@ -4,7 +4,7 @@ use crate::{Gate, LightSent, Refusal, Seen, Topic, has_most_signers};
 use fork_choice::Store;
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::{
-    AttesterSlashing, BeaconBlock, BeaconState, FAR_FUTURE, Fork, Seq, SignedBeaconBlock,
+    Aside, AttesterSlashing, BeaconBlock, BeaconState, FAR_FUTURE, Fork, Seq, SignedBeaconBlock,
     SignedVoluntaryExit, Spec, Ssz, Validator, VoluntaryExit,
 };
 
@@ -199,16 +199,11 @@ fn store_with_exit(exit_epoch: u64) -> Store {
         pubkey: [0; 48],
         withdrawal_credentials: [0; 32],
         effective_balance: 32_000_000_000,
-        slashed: false,
         activation_eligibility_epoch: 0,
         activation_epoch: 0,
         exit_epoch,
         withdrawable_epoch: FAR_FUTURE,
-        version: 0,
-        pq_pubkey: [0; 40],
-        vrf_root: [0; 40],
-        execution_address: [0; 20],
-        max_effective_balance: 0,
+        aside: Aside::default(),
     });
     state.balances.push(32_000_000_000);
     let mut block = BeaconBlock::zero(&altair);

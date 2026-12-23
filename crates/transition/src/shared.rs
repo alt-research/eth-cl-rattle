@@ -242,14 +242,14 @@ impl Shared {
     pub fn pq_place(&mut self, validators: &Validators, key: &PqPubkey) -> Option<usize> {
         if let Some(place) = self.pq_places.get(key)
             && let Some(validator) = validators.get(*place)
-            && validator.pq_pubkey == *key
+            && validator.pq_pubkey() == *key
         {
             return Some(*place);
         }
         let mut i = 0usize;
         for page in validators.pages() {
             for validator in page.iter() {
-                if validator.pq_pubkey == *key {
+                if validator.pq_pubkey() == *key {
                     self.pq_places.insert(*key, i);
                     return Some(i);
                 }

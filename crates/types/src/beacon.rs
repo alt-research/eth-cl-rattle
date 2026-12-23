@@ -2,7 +2,7 @@
 
 use crate::container;
 use crate::lists::{Bits, Memo, Seq, Tracked};
-use crate::{Address, PqPubkey, PqSignature, Pubkey, Root, Signature, VrfProof, shape};
+use crate::{Address, PqPubkey, PqSignature, Pubkey, Root, Signature, Validator, VrfProof, shape};
 
 container! {
     #[derive(Copy)]
@@ -32,26 +32,6 @@ container! {
     Checkpoint {
         epoch: u64;
         root: Root;
-    }
-}
-
-container! {
-    Validator progressive from Izar {
-        pubkey: Pubkey [replaced in Izar];
-        withdrawal_credentials: Root [replaced in Izar];
-        version: u8 [from Izar];
-        pq_pubkey: PqPubkey [from Izar];
-        /// The root of a tree of secrets, one for each slot.
-        vrf_root: PqPubkey [from Izar];
-        /// Zero if withdrawals had no address before Izar.
-        execution_address: Address [from Izar];
-        max_effective_balance: u64 [from Izar];
-        effective_balance: u64;
-        slashed: bool;
-        activation_eligibility_epoch: u64;
-        activation_epoch: u64;
-        exit_epoch: u64;
-        withdrawable_epoch: u64;
     }
 }
 
@@ -677,17 +657,6 @@ pub fn key_in(pubkey: &Pubkey) -> Option<PqPubkey> {
     let mut key = [0; 40];
     key.copy_from_slice(&pubkey[8..]);
     Some(key)
-}
-
-impl Validator {
-    /// Its key of either kind.
-    pub fn any_key(&self, s: &crate::Spec) -> Pubkey {
-        if s.has(crate::Fork::Izar) {
-            as_pubkey(&self.pq_pubkey)
-        } else {
-            self.pubkey
-        }
-    }
 }
 
 impl Builder {

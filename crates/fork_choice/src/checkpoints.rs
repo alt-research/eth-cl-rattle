@@ -17,7 +17,7 @@ pub(crate) fn voting_balances(step: &Step, with_slashed: bool) -> Vec<u64> {
             for index in set.core.iter() {
                 let place = *index as usize;
                 if let Some(validator) = validators.get(place)
-                    && (with_slashed || !validator.slashed)
+                    && (with_slashed || !validator.slashed())
                     && let Some(balance) = balances.get_mut(place)
                 {
                     *balance = validator.effective_balance;
@@ -30,7 +30,7 @@ pub(crate) fn voting_balances(step: &Step, with_slashed: bool) -> Vec<u64> {
     for page in validators.pages() {
         for validator in page.iter() {
             balances.push(
-                if is_active(validator, epoch) && (with_slashed || !validator.slashed) {
+                if is_active(validator, epoch) && (with_slashed || !validator.slashed()) {
                     validator.effective_balance
                 } else {
                     0

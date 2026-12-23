@@ -160,7 +160,7 @@ impl<'a> Step<'a> {
     fn is_eligible(&self, validator: &Validator) -> bool {
         let previous = self.previous_epoch();
         is_active(validator, previous)
-            || validator.slashed && previous.saturating_add(1) < validator.withdrawable_epoch
+            || validator.slashed() && previous.saturating_add(1) < validator.withdrawable_epoch
     }
 
     /// Goes through the validators once. This holds until one of them changes, or the
@@ -180,7 +180,7 @@ impl<'a> Step<'a> {
                 if self.is_eligible(validator) {
                     kind |= ELIGIBLE;
                 }
-                if !validator.slashed {
+                if !validator.slashed() {
                     if is_active(validator, previous) {
                         kind |= IN_PREVIOUS | PREVIOUS_CORE;
                     }
@@ -220,10 +220,10 @@ impl<'a> Step<'a> {
         let mut is_slashed = Vec::with_capacity(count);
         for page in self.state.validators.pages() {
             for validator in page.iter() {
-                let is_punished = validator.slashed && next < validator.withdrawable_epoch;
+                let is_punished = validator.slashed() && next < validator.withdrawable_epoch;
                 kinds.push(if is_punished { ELIGIBLE } else { 0 });
                 effective_balances.push(validator.effective_balance);
-                is_slashed.push(validator.slashed);
+                is_slashed.push(validator.slashed());
             }
         }
         let previous = self.attesting_set(previous_epoch)?;
@@ -332,7 +332,7 @@ impl<'a> Step<'a> {
                 let member = committee[k] as usize;
                 let has_attested = attestation.aggregation_bits.get(k);
                 k += 1;
-                if !has_attested || self.state.validators.at(member)?.slashed {
+                if !has_attested || self.state.validators.at(member)?.slashed() {
                     continue;
                 }
                 mark(&mut attesters.source, member, true);

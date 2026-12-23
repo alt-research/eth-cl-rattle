@@ -101,7 +101,7 @@ impl<'a> Step<'a> {
         let slashed = multiply(sum, multiplier)?.min(total);
         let increment = self.s.effective_balance_increment;
         let per_increment = divide(slashed, divide(total, increment));
-        for i in self.places_of(|it| it.slashed && it.withdrawable_epoch == target) {
+        for i in self.places_of(|it| it.slashed() && it.withdrawable_epoch == target) {
             let validator = self.state.validators.at(i)?;
             let increments = divide(validator.effective_balance, increment);
             let penalty = if self.s.has(Fork::Electra) {
@@ -124,7 +124,7 @@ impl<'a> Step<'a> {
             let source = self.place(consolidation.source_index)?;
             let target = self.place(consolidation.target_index)?;
             let validator = self.state.validators.at(source)?;
-            if !validator.slashed {
+            if !validator.slashed() {
                 if validator.withdrawable_epoch > next_epoch {
                     break;
                 }

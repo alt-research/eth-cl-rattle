@@ -338,7 +338,7 @@ impl<'a> Step<'a> {
         )?;
         let message = self.message(data, DOMAIN_BEACON_ATTESTER, data.target.epoch);
         for (index, signature) in indices.iter().zip(signatures) {
-            let key = self.validator(*index)?.pq_pubkey;
+            let key = self.validator(*index)?.pq_pubkey();
             self.expect_pq_signature(&key, &message, signature);
         }
         Ok(())

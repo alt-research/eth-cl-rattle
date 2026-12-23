@@ -132,7 +132,7 @@ impl SignedVotes {
             i = i.saturating_add(1);
         }
         ensure(place < members.len(), "an attester isn't in the committee")?;
-        let key = step.validator(vote.attester_index)?.pq_pubkey;
+        let key = step.validator(vote.attester_index)?.pq_pubkey();
         let root = data.root(&step.s);
         if !self.entries.contains(&root) {
             let Some(decision) = step.decision_root(data.target.epoch) else {
@@ -237,7 +237,7 @@ impl SignedVotes {
                 if flags & !*known == 0 || !is_member(&committees, *attester, vote) {
                     continue;
                 }
-                if step.validator(*attester)?.pq_pubkey != vote.key {
+                if step.validator(*attester)?.pq_pubkey() != vote.key {
                     continue;
                 }
                 if step.is_in_orbit(data.target.epoch, *attester)? {

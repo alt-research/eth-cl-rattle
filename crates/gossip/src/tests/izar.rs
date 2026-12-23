@@ -8,9 +8,9 @@ use types::network::{
     SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
 };
 use types::{
-    Attestation, AttesterSlashing, BeaconBlock, BeaconState, FAR_FUTURE, Fork, PqSignature, Seq,
-    SignedBeaconBlock, SignedBeaconBlockHeader, SignedBlsToExecutionChange, SignedVoluntaryExit,
-    Spec, Ssz, Validator, ValidatorPqRegistration,
+    Aside, Attestation, AttesterSlashing, BeaconBlock, BeaconState, FAR_FUTURE, Fork, PqSignature,
+    Seq, SignedBeaconBlock, SignedBeaconBlockHeader, SignedBlsToExecutionChange,
+    SignedVoluntaryExit, Spec, Ssz, Validator, ValidatorPqRegistration,
 };
 
 const COUNT: u64 = 64;
@@ -32,16 +32,11 @@ fn store_before_izar() -> Store {
             pubkey: [index as u8 + 1; 48],
             withdrawal_credentials: [1; 32],
             effective_balance: 32_000_000_000,
-            slashed: false,
             activation_eligibility_epoch: 0,
             activation_epoch: 0,
             exit_epoch: FAR_FUTURE,
             withdrawable_epoch: FAR_FUTURE,
-            version: 0,
-            pq_pubkey: [0; 40],
-            vrf_root: [0; 40],
-            execution_address: [0; 20],
-            max_effective_balance: 0,
+            aside: Aside::default(),
         });
         state.balances.push(32_000_000_000);
         state.previous_epoch_participation.push(0);

@@ -204,13 +204,13 @@ fn status(validator: &Validator, balance: u64, epoch: u64) -> &'static str {
     } else if validator.exit_epoch > epoch {
         if validator.exit_epoch == FAR_FUTURE {
             "active_ongoing"
-        } else if validator.slashed {
+        } else if validator.slashed() {
             "active_slashed"
         } else {
             "active_exiting"
         }
     } else if validator.withdrawable_epoch > epoch {
-        if validator.slashed {
+        if validator.slashed() {
             "exited_slashed"
         } else {
             "exited_unslashed"

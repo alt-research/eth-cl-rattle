@@ -190,7 +190,7 @@ fn attesters_are_slashed_again() {
     assert_eq!(net.seen[seen..], ["attester slashing", "attestation"]);
     let validators = net.state.validators.to_vec();
     let slashed: Vec<usize> = (0..validators.len())
-        .filter(|place| validators[*place].slashed)
+        .filter(|place| validators[*place].slashed())
         .collect();
     assert_eq!(slashed, [8, 21]);
     net.vote();
