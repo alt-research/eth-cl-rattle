@@ -26,3 +26,4 @@ mod serve;
 mod slashing;
 mod state_diff;
 mod trusted;
+mod version;

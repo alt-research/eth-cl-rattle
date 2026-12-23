@@ -9,6 +9,7 @@ mod manager;
 mod remote;
 mod secure;
 
+use crate::commands::VERSION;
 use crate::keeper::{Keeper, Start};
 use slashing_protection::Root;
 use std::fs;
@@ -18,6 +19,12 @@ use std::time::{Duration, Instant};
 use validator_core::signing::{Promise, Saying};
 
 const NETWORK: Root = [7; 32];
+
+#[test]
+fn the_version_is_the_release() {
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(VERSION, format!("eth-cl-rattle/v{version}/x86_64-linux"));
+}
 
 /// An empty folder of its own for each test.
 fn folder(name: &str) -> String {

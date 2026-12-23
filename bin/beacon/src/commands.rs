@@ -1,5 +1,6 @@
 // The commands of `beacon`.
 
+use crate::api::VERSION;
 use crate::archive::{EXPONENTS, Layers};
 use crate::connection::LONG_MS;
 use crate::execution::{Engine, Trouble, word};
@@ -55,6 +56,7 @@ const USAGE: &str = "usage: beacon state [--config FILE] STATE
                     [--slasher-history-length EPOCHS] [--slasher-chunk-size EPOCHS]
                     [--slasher-validator-chunk-size N] [--slasher-update-period SECONDS]
                     [--slasher-slot-offset SECONDS]]
+       beacon --version
 
 `state` says what a state holds. `blocks` applies blocks in order to the state
 before them, and checks each one, but not what its transactions do unless
@@ -541,6 +543,10 @@ pub fn learn_keys(step: &mut Step, threads: usize, blocks: usize) {
 }
 
 pub(crate) fn run(arguments: Vec<String>) -> Result<bool, String> {
+    if matches!(arguments.as_slice(), [only] if only == "--version") {
+        print(&format!("{VERSION}\n"))?;
+        return Ok(true);
+    }
     let options = options(arguments)?;
     if options.payload_dir.is_some() && options.command != "blocks" {
         return Err("--payload-dir is only for blocks".to_string());

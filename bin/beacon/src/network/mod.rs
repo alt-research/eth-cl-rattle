@@ -2,7 +2,7 @@
 // gossip on, and answers what doesn't need the chain, so that others don't give this node
 // up while the chain waits for the execution client.
 
-mod call;
+pub mod call;
 mod clock;
 mod dialers;
 pub mod discover;

@@ -12,7 +12,7 @@ use std::net::{IpAddr, SocketAddr, TcpStream};
 use types::{Root, Spec};
 
 /// What this node calls itself.
-const AGENT: &str = "eth-cl-rattle/0.1.0";
+pub const AGENT: &str = "eth-cl-rattle/0.1.0";
 
 /// How many times the buffer is filled before others have their turn.
 const READS: usize = 8;
