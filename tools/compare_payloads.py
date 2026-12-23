@@ -11,7 +11,8 @@ node said that a payload was there (`execution_payload_available`) and had it in
 reports older blocks when it catches up.
 Then, for each node that isn't one of REFERENCES (names, with commas between them), the same of
 its time minus the median of those nodes in the same slot. Runs differ in when the blocks come, so
-that is what to compare between runs.
+that is what to compare between runs. Last, for each node, the time from its own `block` event to
+each of the two, which doesn't depend on how fast the other nodes were in that run.
 """
 
 import json
@@ -75,6 +76,12 @@ def main():
                     continue
                 late = [t - ahead[slot] for slot, t in times[name][topic].items() if slot in ahead]
                 print(f"    {name:32} {figures(late)}")
+        for topic in TOPICS:
+            print(f"  {topic}, minus the node's own block")
+            for name in sorted(times):
+                blocks = times[name].get("block", {})
+                after = [t - blocks[slot] for slot, t in times[name][topic].items() if slot in blocks]
+                print(f"    {name:32} {figures(after)}")
 
 
 if __name__ == "__main__":
