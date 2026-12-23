@@ -20,6 +20,7 @@ mod nodes;
 mod payload_committee;
 mod planning;
 mod proposing;
+mod registering;
 mod running;
 mod secure;
 mod sync_committee;

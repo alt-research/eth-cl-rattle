@@ -7,6 +7,7 @@ use crate::counter::Counter;
 use crate::keeper::{Keeper, Start};
 use crate::keys::{KEY_CACHE, Keys, VRF_CACHE};
 use crate::making::{Wish, make};
+use crate::registering;
 use crate::running::{Settings, Signer, run};
 use bls::SecretKey;
 use json::{Json, to_hex};
@@ -22,7 +23,7 @@ use types::{
 use validator_core::bodies;
 use validator_core::leaves::Leaves;
 use validator_core::per_key::Defaults;
-use validator_core::post_quantum::message;
+use validator_core::post_quantum::{message, registration_root};
 use validator_core::signing::Chain;
 
 /// The first epoch of Izar is the one after that in which the program starts.
@@ -635,6 +636,58 @@ fn a_key_is_made_in_parts() {
     drop(open());
     let counter = Counter::open(&data, &NETWORK, &[public_key]).unwrap();
     assert!(counter.next(&public_key) > Some(0));
+    fs::remove_dir_all(&base).unwrap();
+}
+
+/// Each registration takes a leaf of its own, which the disk has as used before anyone sees it.
+#[test]
+fn a_registration_takes_a_leaf() {
+    let base = folder("registered");
+    let (keys, passwords) = (format!("{base}/keys"), format!("{base}/passwords"));
+    let data = format!("{base}/data");
+    let (key, tree) = write_keys(&keys, &passwords, "new", 9);
+    let request = |name: &str, chain_id: u64| {
+        registering::request(&registering::Wish {
+            keystores: &keys,
+            passwords: &passwords,
+            data: &data,
+            name,
+            validator: [3; 48],
+            chain_id,
+            sweep_threshold: 0x1234,
+        })
+    };
+    let failed = |name: &str, reason: &str| {
+        let error = request(name, 5).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    };
+    failed("other", "isn't there");
+    failed("new", "No such file");
+    let (keeper, _) = Keeper::open(&data, Some(&NETWORK), Start::OldOrNew).unwrap();
+    drop(keeper);
+    // A key that nobody has counted may have signed anywhere.
+    let error = request("new", 5).unwrap_err();
+    assert!(error.contains("leaves"), "{error}");
+    count(&data, &[key]);
+
+    let mut used = Vec::new();
+    for chain_id in [5, 5, 6] {
+        let made = request("new", chain_id).unwrap();
+        let (start, proof) = made.split_at(130);
+        let known = [&[3; 48][..], &key, &tree.root(), &[0x34, 0x12]].concat();
+        assert_eq!(start, known);
+        let signed = message(&registration_root(chain_id, &[3; 48], &key));
+        assert!(xmss::verify(&key, &signed, proof));
+        used.push(u64::from(xmss::leaf_of(proof).unwrap()));
+        let counter = Counter::open(&data, &NETWORK, &[key]).unwrap();
+        assert!(counter.next(&key) > used.last().copied());
+    }
+    assert!(used[0] < used[1] && used[1] < used[2], "{used:?}");
+
+    // While `run` has the folder, there is none.
+    let keeper = open_soon(&data);
+    assert!(request("new", 5).is_err());
+    drop(keeper);
     fs::remove_dir_all(&base).unwrap();
 }
 
