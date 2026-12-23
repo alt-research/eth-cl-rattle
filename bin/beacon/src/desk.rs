@@ -590,8 +590,10 @@ impl Desk {
         } else {
             Some(ExecutionRequests::zero(&store.s.at(Fork::Gloas)))
         };
-        let mut state = entry.state().clone();
-        let s = store.s.at(entry.fork);
+        let (fork, mut state) = store
+            .state_before(place, slot)
+            .map_err(|invalid| invalid.0.to_string())?;
+        let s = store.s.at(fork);
         let mut step = Step::new(&s, &mut state, &mut store.shared);
         if step.state.slot < slot {
             step.process_slots(slot).map_err(|e| e.0.to_string())?;

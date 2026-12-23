@@ -73,6 +73,10 @@ const BATCH: usize = 32;
 /// For how long they are added at most before the Beacon API has its turn, in milliseconds.
 const BATCH_TIME: u64 = 500;
 
+/// When the state of the next epoch is made, in hundredths of a percent of the slot before.
+/// Then that slot's block, payload and votes are here, and there is time left.
+const PREPARE_AT: u64 = 8500;
+
 /// How often the network is told what this node has, in milliseconds.
 const STATUS_TIME: u64 = 1000;
 
@@ -202,6 +206,8 @@ pub struct Chain<'a> {
     subnet_peers: Vec<(Topic, usize)>,
     /// The epoch and the number of validators for which the custody was last counted.
     custody_counted: (u64, usize),
+    /// The last head for which the next epoch's state was made.
+    prepared: Root,
     archive: Option<Archive>,
 }
 
@@ -313,6 +319,7 @@ impl<'a> Chain<'a> {
             backfill,
             subnet_peers: Vec::new(),
             custody_counted: (u64::MAX, 0),
+            prepared: [0; 32],
             archive: None,
         }
     }
@@ -385,6 +392,7 @@ impl<'a> Chain<'a> {
             self.show();
             self.publish_light(now);
             self.serve_validators();
+            self.prepare_epoch();
             self.send_made();
             if let Some(link) = &mut self.slashing {
                 let (seen, node, desk) = (&mut self.seen, &mut self.node, &mut self.desk);
@@ -532,6 +540,25 @@ impl<'a> Chain<'a> {
         // It notes them in the folder's beginning too, on the thread that writes for it.
         self.backfill.keep_columns(self.columns.clone(), next);
         self.earliest = self.backfill.earliest(&self.node);
+    }
+
+    /// Late in the last slot of an epoch, makes the state that the next one starts with, so
+    /// that its first block doesn't have to wait for that.
+    fn prepare_epoch(&mut self) {
+        let store = &self.node.store;
+        let next = store.current_slot().saturating_add(1);
+        let is_last = next.checked_rem(self.node.settings.spec.slots_per_epoch) == Some(0);
+        if !is_last
+            || !self.follows
+            || self.prepared == self.node.head
+            || store.time_into_slot_ms() < store.moment_ms(PREPARE_AT)
+        {
+            return;
+        }
+        self.prepared = self.node.head;
+        if let Err(invalid) = self.node.store.prepare_epoch() {
+            log(&format!("The next epoch isn't prepared: {}", invalid.0));
+        }
     }
 
     /// Sends new updates for light clients to other nodes, once this node follows the

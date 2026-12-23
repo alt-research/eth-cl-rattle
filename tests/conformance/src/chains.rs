@@ -118,6 +118,8 @@ impl<'a> Chain<'a> {
             return self.check(checks).map(Ok);
         }
         if let Some(time) = step.get("tick") {
+            // As a node does late in an epoch. It may not change what comes of any block.
+            let _ = self.store.prepare_epoch();
             self.store.on_tick(number(time)?.saturating_mul(1000));
             return Ok(Ok(()));
         }

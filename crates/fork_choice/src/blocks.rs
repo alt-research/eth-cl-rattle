@@ -128,8 +128,8 @@ impl Store {
             && before.state.latest_execution_payload_header == ExecutionPayloadHeader::zero(&s)
             && block.body.execution_payload != ExecutionPayload::zero(&s);
 
-        let mut state = before.state.clone();
-        let mut step = Step::new(&self.s.at(before.fork), &mut state, &mut self.shared);
+        let (from, mut state) = self.state_before(parent, block.slot)?;
+        let mut step = Step::new(&self.s.at(from), &mut state, &mut self.shared);
         step.apply(signed)?;
         let request = step.payload_request.take();
         if is_merge {
