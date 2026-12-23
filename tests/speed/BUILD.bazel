@@ -10,6 +10,7 @@ rattle_binary(
         "//crates/light",
         "//crates/transition",
         "//crates/types",
+        "//crates/xmss",
         "@rattle//library/std",
     ],
 )

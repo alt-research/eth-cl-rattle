@@ -573,6 +573,7 @@ dependencies = [
  "light",
  "transition",
  "types",
+ "xmss",
 ]
 
 [[package]]
