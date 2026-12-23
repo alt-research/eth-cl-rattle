@@ -11,6 +11,7 @@ use crate::chain::{Chain, Front};
 use crate::connection::Reach;
 use crate::direct::{Courier, Direct};
 use crate::files;
+use crate::network::mapping::{Mapper, Ports, stop_on_signal};
 use crate::network::{
     self, Clock, Dialer, Queues, Random, custody_columns, custody_name, run_with,
 };
@@ -28,7 +29,7 @@ use kzg::Setup;
 use p2p_address::SecretKey;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Arc;
 use types::Root;
@@ -45,7 +46,13 @@ pub struct Place<'a> {
     pub udp: u16,
     /// The UDP port of QUIC, unless it is off.
     pub quic: Option<u16>,
-    pub ip: Option<IpAddr>,
+    /// Where to listen, `::` for all addresses of both families, and where others reach
+    /// this node, if the user says.
+    pub listen: IpAddr,
+    pub ip: Option<Ipv4Addr>,
+    pub ip6: Option<Ipv6Addr>,
+    /// Whether to ask the router to map the ports.
+    pub maps_ports: bool,
     pub bootnodes: Vec<Record>,
     pub target: usize,
     /// How many custody groups to keep, if that is more than what every node has to check.
@@ -192,19 +199,27 @@ fn saved_groups(folder: &str) -> u64 {
 /// How others know this node, but for its record.
 fn identity(
     peer: &str,
-    ip: Option<IpAddr>,
+    ips: (Option<Ipv4Addr>, Option<Ipv6Addr>),
     ports: (u16, u16, Option<u16>),
     groups: u64,
 ) -> Identity {
     let (tcp, udp, quic) = ports;
     let mut p2p_addresses = Vec::new();
     let mut discovery_addresses = Vec::new();
-    if let Some(ip) = ip {
-        p2p_addresses.push(format!("/ip4/{ip}/tcp/{tcp}/p2p/{peer}"));
+    let (ip4, ip6) = ips;
+    let mut known = Vec::new();
+    if let Some(ip) = ip4 {
+        known.push(("ip4", IpAddr::V4(ip)));
+    }
+    if let Some(ip) = ip6 {
+        known.push(("ip6", IpAddr::V6(ip)));
+    }
+    for (family, ip) in known {
+        p2p_addresses.push(format!("/{family}/{ip}/tcp/{tcp}/p2p/{peer}"));
         if let Some(quic) = quic {
-            p2p_addresses.push(format!("/ip4/{ip}/udp/{quic}/quic-v1/p2p/{peer}"));
+            p2p_addresses.push(format!("/{family}/{ip}/udp/{quic}/quic-v1/p2p/{peer}"));
         }
-        discovery_addresses.push(format!("/ip4/{ip}/udp/{udp}/p2p/{peer}"));
+        discovery_addresses.push(format!("/{family}/{ip}/udp/{udp}/p2p/{peer}"));
     }
     Identity {
         peer_id: peer.to_string(),
@@ -223,6 +238,51 @@ fn identity(
 
 /// Follows the chain until something is wrong with this node.
 pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool, String> {
+    let mapper = if place.maps_ports {
+        Some(Mapper::new(Ports {
+            tcp: place.tcp,
+            udp: place.udp,
+            quic: place.quic,
+        }))
+    } else {
+        None
+    };
+    // Before any other thread starts: then SIGINT and SIGTERM wait to be read, and the
+    // router's mappings can be taken away before the end. From then on a thread has to read
+    // them, or nothing could stop a node that waits for its first state.
+    let signals = match &mapper {
+        Some(_) => crate::signals::watch(),
+        None => None,
+    };
+    let ending = mapper.as_ref().map(Mapper::ending);
+    let (Some(signals), Some(ending)) = (signals, ending) else {
+        return join_with(settings, url, place, mapper);
+    };
+    // The thread that waits for a signal waits for good, so the program ends here.
+    let (_, outcome) = both(
+        move || stop_on_signal(signals, ending),
+        move || -> Result<bool, String> {
+            // As `main` would, which isn't reached.
+            let code = match join_with(settings, url, place, mapper) {
+                Ok(true) => 0,
+                Ok(false) => 1,
+                Err(error) => {
+                    let _ = std::io::stderr().write_all(format!("{error}\n").as_bytes());
+                    1
+                }
+            };
+            std::process::exit(code)
+        },
+    );
+    outcome
+}
+
+fn join_with(
+    settings: &Settings,
+    url: Option<&str>,
+    place: Place,
+    mapper: Option<Mapper>,
+) -> Result<bool, String> {
     let text = read_text(place.setup).ok_or_else(|| format!("{} can't be read", place.setup))?;
     let setup = Setup::from_json_text(&text, true)
         .map_err(|_| format!("{} isn't a setup for KZG proofs", place.setup))?;
@@ -317,7 +377,7 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
             peers: Vec::new(),
             identity: identity(
                 &peer.text(),
-                place.ip,
+                (place.ip, place.ip6),
                 (place.tcp, place.udp, place.quic),
                 groups,
             ),
@@ -337,6 +397,7 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
             done: dialed.other_end(),
         });
     }
+    let outside = mapper.as_ref().map(|mapper| mapper.outside.other_end());
     let network = network::Settings {
         // A record has to have a higher number than those before it.
         sequence: crate::clock::milliseconds(),
@@ -345,10 +406,13 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         tcp: place.tcp,
         udp: place.udp,
         quic: place.quic,
+        listen: place.listen,
         ip: place.ip,
+        ip6: place.ip6,
         bootnodes: place.bootnodes,
         target: place.target,
         groups,
+        outside,
     };
     let queues = Queues {
         orders: orders.other_end(),
@@ -435,9 +499,18 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
                         move || {
                             both(
                                 move || {
-                                    if let Some((fast, slow)) = couriers {
-                                        both(move || fast.run(), move || slow.run());
-                                    }
+                                    both(
+                                        move || {
+                                            if let Some((fast, slow)) = couriers {
+                                                both(move || fast.run(), move || slow.run());
+                                            }
+                                        },
+                                        move || {
+                                            if let Some(mapper) = mapper {
+                                                mapper.run();
+                                            }
+                                        },
+                                    )
                                 },
                                 move || {
                                     both(

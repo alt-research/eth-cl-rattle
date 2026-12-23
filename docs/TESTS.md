@@ -145,20 +145,20 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 271 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 298 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
-each, and to name the place. Thirteen more changes look alike but do no harm, since another check
+each, and to name the place. Fifteen more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 271 | 271 | 0 |
-| Harmless | 13 | 0 | 13 |
+| Faults | 298 | 298 | 0 |
+| Harmless | 15 | 0 | 15 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 284 changes: 271 refused, 13 accepted, 0 not as expected
+# 313 changes: 298 refused, 15 accepted, 0 not as expected
 ```
 
 The complete list, which had 254 changes then, was run on December 22, 2026 (UTC), on the sources of
@@ -1733,6 +1733,77 @@ peers were those that it dialed. It had 64 peers, its most, from 13:48 on. Over 
 whole run, 66 % of them were over QUIC, and so the rest over TCP. In each quarter of an hour that
 share was between 59 and 76 %, and it rose over the second hour.
 
+## Behind a home router
+
+`cargo test --release -p beacon -- mapping` runs a made-up router on 127.0.0.1 that answers
+searches, descriptions and SOAP over UPnP, and NAT-PMP. The node maps its three ports over UPnP
+with leases of an hour, and takes them away when it stops. A router that wants leases for good
+gets them, and one that speaks only NAT-PMP gives other ports outside, which the node then uses.
+Four routers that lie or stall are each left within 12 seconds: one whose description is at
+another address, one that sends a byte every 100 ms, one that never stops sending, and one that
+sends what isn't XML. `cargo test --release -p portmap` reads answers that are cut off or too
+long.
+
+On December 22, 2026 (UTC), the `beacon` that Rattle had built and proved ran in a container
+beside [`tools/fake_router.py`](../tools/fake_router.py), on a network of Docker without a way
+out (`--internal`). The node's default route went to the router, and it had the genesis of an
+older private network, with `--ignore-ws-check` and no execution client:
+
+```sh
+docker network create --internal --subnet 172.31.250.0/24 NET
+docker run -d --network NET --ip 172.31.250.2 -v $PWD:/w IMAGE_WITH_PYTHON \
+    python3 -u /w/tools/fake_router.py 172.31.250.2 [OPTIONS]
+docker run -d --network NET --ip 172.31.250.3 --cap-add NET_ADMIN -v $PWD:/w alpine:3.24 sh -c \
+    'ip route add default via 172.31.250.2 && exec /w/beacon node --network /w/net ...'
+docker stop -t 20 CONTAINER
+```
+
+| Router | What the node did |
+|---|---|
+| UPnP | Searched, read the description, asked for the address outside, and mapped TCP 9001, UDP 9000 and UDP 9001 with leases of 3,600 s. Its record changed to have the address outside. SIGTERM: three DeletePortMapping, and the program ended with 0 after 0.46 s. |
+| NAT-PMP alone, `--lifetime 30` | Found no UPnP after 3 s, then got the address outside and ports 39001, 39000 and 39001, which its record then had. It renewed them after 57 and 117 s with the same ports, and on SIGTERM asked for lifetime 0 for each. |
+| Only leases for good, `--only-permanent` | Each mapping was refused with 725 and asked again with lease 0, and all were taken away at the end. |
+| A description elsewhere, `--location-host` | The node didn't follow it, asked nothing else, and logged that no router maps ports. |
+| Any, with `--disable-upnp` | The router got nothing at all. |
+
+With `--disable-upnp`, the node doesn't catch SIGTERM, as before, so as the first process of a
+container it doesn't end before Docker kills it.
+
+## Over IPv6
+
+On December 22, 2026 (UTC), in the private network of [`devnet/ipv6.yaml`](../devnet/ipv6.yaml):
+Lighthouse v8.4.0-rc.2 and Lodestar v2.0.0, each with geth, and two of our nodes with eth-rattle,
+with the mainnet preset, Fulu from the start, and spamoor's transactions and blobs.
+[`devnet/ipv6.sh`](../devnet/ipv6.sh) put the four on a network of IPv6 alone, `fd42:6::/64`,
+without a way out, and started a third of our nodes there, which had no IPv4 at all, from the
+genesis and without an execution client. The `beacon` was built and proved by Rattle 3237c14 on
+the sources of this change. [NETWORKS.md](NETWORKS.md#over-ipv6) says how to start it.
+
+- **Records.** All four in the package had `ip`, `ip6`, `tcp6`, `udp6` and `quic6`. Ours said that
+  they listen and dial over both families, though the machine had no route to the internet over
+  IPv6, since `--discovery.advertise-ip` gave an address of IPv6.
+- **Over QUIC**, for its first 13 minutes: the node with IPv6 alone found all four by discv5 over
+  IPv6, dialed each over QUIC on IPv6, and followed the head with them, as close as the others.
+  Each of the four had it as a peer over IPv6, and each other over IPv4. After six minutes its
+  socket had read 11,922 datagrams and lost none.
+- **Over TCP**, with `--disable-quic`, for a minute and a half: started again from the genesis, the
+  node with IPv6 alone had the head of slot 74, the newest, 45 seconds later, from blocks by range
+  over TCP on IPv6. It dialed Lighthouse and Lodestar, and our two nodes dialed it, over TCP on
+  IPv6, since its record had only `ip6`.
+- **Beyond the target**, with `--discovery.target-peers 1`, started again: it dialed all four over
+  QUIC and then said goodbye to one of them with "too many peers", which didn't come back in the
+  next eleven minutes. It kept
+  three, since each of its subnets of columns had no more. Eleven minutes after it had started from
+  the genesis, it had epoch 2 as final and 3 as justified, as Lighthouse did.
+- **Dialed by others**: started once more with the same key and no bootnodes, so it knew nobody
+  and others had its old record. Lighthouse dialed it over QUIC on IPv6 from that record's
+  `quic6`, and then it found and dialed Lodestar and our two nodes. Lodestar wasn't seen dialing
+  it.
+- **The receive buffer**: with `net.core.rmem_max` at 4 MiB there, our nodes gave no warning, so
+  Linux gave each socket of QUIC at least 7 MiB. Over the half hour, our two nodes in the package read about
+  400,000 datagrams over IPv4 and 12,000 over IPv6 each, and lost none for want of room. This is a
+  smaller network than [over QUIC](#over-quic), so it isn't a comparison.
+
 ## Mainnet
 
 On December 22, 2026, `beacon node` followed mainnet from a recent final state, on Fulu, with an
@@ -1846,8 +1917,10 @@ has a README with the commands and the details.
 - **The files that a user gives**, such as a network's settings. They weren't fuzzed. That
   they can't stop the program is proved, but not that odd settings are read as meant.
 - **The next forks' final rules.** Heze is a draft, and Gloas isn't live on mainnet yet.
-- **QUIC over IPv6**, which this node doesn't speak yet, and [ethlambda and Prysm](#over-quic)
-  dialing it over QUIC.
+- **[ethlambda and Prysm](#over-quic) dialing it over QUIC**, and Lodestar dialing it over
+  [IPv6](#over-ipv6).
+- **Real home routers.** The port mapping was only tried with [a made-up one](#behind-a-home-router).
+- **Pruning among many nodes.** It was seen only in [a network of five](#over-ipv6).
 
 ## Other tests
 

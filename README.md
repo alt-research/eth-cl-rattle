@@ -49,7 +49,7 @@ it builds.
 | Claim | Basis |
 |---|---|
 | No run has undefined behavior, whatever its input | **Proved** by Rattle, for whole programs |
-| No message, block or file makes it panic or run forever | **Proved**, for [all 33 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
+| No message, block or file makes it panic or run forever | **Proved**, for [all 34 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
 | It follows Ethereum's rules | **Tested** with all 88,511 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
 
 ## Features
@@ -184,7 +184,7 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Blobs, data columns, custody | Checks, proofs and recovery |
 | ✅ | Slashing protection, deposit tree | EIP-3076 and EIP-4881 |
 | ✅ | Hashes of payloads | Checked here. What the transactions do is up to an execution client. |
-| ✅ | Networking: discv5, and libp2p over TCP and QUIC | `beacon node`, with yamux and mplex over TCP. It dials over QUIC first when a node's record has `quic`, and over TCP after. It has [spoken QUIC](docs/TESTS.md#over-quic) with Lighthouse, Prysm, Teku, Nimbus, Lodestar, Grandine and ethlambda, and with all of them but Prysm while TCP was refused. Two thirds of its peers on Hoodi were over QUIC. |
+| ✅ | Networking: discv5, and libp2p over TCP and QUIC | `beacon node`, with yamux and mplex over TCP. It dials over QUIC first when a node's record has `quic`, and over TCP after. It has [spoken QUIC](docs/TESTS.md#over-quic) with Lighthouse, Prysm, Teku, Nimbus, Lodestar, Grandine and ethlambda, and with all of them but Prysm while TCP was refused. Two thirds of its peers on Hoodi were over QUIC. It listens over IPv4 and IPv6, and has [spoken IPv6](docs/TESTS.md#over-ipv6) with Lighthouse and Lodestar. It asks home routers to map its ports, with UPnP or NAT-PMP. |
 | ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads, blobs and columns by range and by root |
 | 🟡 | Sync | `beacon node` gets blocks, payloads, blobs and columns from other nodes, also those from before its first state, as far back as the specs want them kept. `beacon follow` gets blocks and payloads from one node's Beacon API, also those from before its first state, but no blobs or columns. |
 | ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits, Gloas's payloads and more are checked, used and passed on |
@@ -211,8 +211,8 @@ before:
 - [ ] **Sync.** Left to do: blobs by gossip.
   A node that keeps all 128 groups added about three blocks a second before its columns were
   proved on several threads. That hasn't been measured again.
-- [ ] **Networking.** Left to do: UPnP, QUIC over IPv6, keeping the nodes of rare subnets when
-  there are too many, and runs of days on public networks.
+- [ ] **Networking.** Left to do: runs of days on public networks, PCP and pinholes for IPv6 in
+  home routers, and discv5's votes on the node's address counted for each family apart.
 - [ ] **Slasher.** Left to do: a private network at Gloas, and a run with as many validators
   as mainnet's, whose cells would take 32 GiB.
 - [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
@@ -225,7 +225,7 @@ before:
 | Code | Property | Tool | Caveats |
 |---|---|---|---|
 | `beacon`, `validator`, `conformance` and `speed`, with all crates and library code in them | No undefined behavior, for any input | Rattle, at commit [`3237c1496`][commit] | Trust, Resources, Build |
-| The 32 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
+| The 34 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
 | `beacon` and `validator` | Neither panics, whatever the arguments and files, on any thread | The same | Trust, Resources, Build |
 | `crates/store/database`, which reads and writes the files | It never panics, whatever is in them | The same | Trust, Resources, Time, Build |
 
@@ -244,7 +244,7 @@ Caveats:
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 271 faults were put into the code, one at a time, and
+control, 298 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.
@@ -471,6 +471,7 @@ standard library, discv5-rattle, libp2p-rattle, quic-rattle and tls-rattle.
 | [`crates/reqresp`](crates/reqresp) | Requests to other nodes and their answers, as bytes, and how long they have to wait |
 | [`crates/link`](crates/link) | A connection with another node: the streams on it, and what they are for |
 | [`crates/peers`](crates/peers) | The other nodes: their scores, whom to dial, and whom to ask for which block or column |
+| [`crates/portmap`](crates/portmap) | What a home router is asked and answers, over UPnP and NAT-PMP, to pass the node's ports on |
 | [`crates/store`](crates/store) | The database: its files, the order of writing, recovery after a crash, pruning, and era files |
 | [`crates/keystore`](crates/keystore) | Validators' keystores, keys from a seed, and duties |
 | [`crates/validator_core`](crates/validator_core) | What a validator client does and when, and the journal of what it signed |

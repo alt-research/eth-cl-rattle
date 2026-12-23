@@ -595,6 +595,27 @@ FAULTS = [
     ("beacon", "desk.rs", "an overflow", [("let deadline = now.saturating_add(BID_MS);", "let deadline = now + BID_MS;")]),
     ("beacon_api", "posts.rs", "a slice past the end", [
         ("let bytes = request.body.get(start..start.checked_add(8)?)?;", "let bytes = &request.body[start..start + 8];")]),
+    # port mapping, IPv6, the receive buffer and pruning
+    ("portmap", "address.rs", "a slice past the end", [("let scheme = url.get(..7)?;", "let scheme = &url[..7];")]),
+    ("portmap", "xml.rs", "a slice past the end", [("let local = name.get(start..)?;", "let local = &name[start + 1..];")]),
+    ("portmap", "pmp.rs", "a slice past the end", [
+        ("match bytes.get(at..).and_then(|rest| rest.first_chunk::<4>()) {", "match bytes[at..].first_chunk::<4>() {")]),
+    ("portmap", "route.rs", "an index past the end", [
+        ("let [destination, gateway, flags, _, _, metric, mask] = fields.as_slice() else {\n            continue;\n        };",
+         "let (destination, gateway, flags, metric, mask) =\n            (&fields[0], &fields[1], &fields[2], &fields[5], &fields[6]);")]),
+    ("portmap", "lease.rs", "an overflow", [("now.saturating_add(seconds.saturating_mul(1000))", "now + seconds * 1000")]),
+    ("beacon", "network/mapping.rs", "an overflow", [("        wait = wait.saturating_mul(2);\n", "        wait *= 2;\n")]),
+    ("beacon", "network/mapping.rs", "a slice past the end", [
+        ("let Some(location) = ssdp::location(buffer.get(..count).unwrap_or(&[])) else {",
+         "let Some(location) = ssdp::location(&buffer[..count + 1]) else {")]),
+    ("beacon", "network/listen.rs", "an underflow", [
+        ("    if size >= BUFFER {\n        return None;\n    }", "    if size == BUFFER {\n        return None;\n    }"),
+        ("        size / 1024\n", "        (BUFFER - size) / 1024\n")]),
+    ("beacon", "never_panics.rt", "a slice past the end", [
+        ("let size = value.first_chunk::<4>()?;", "let size = value[usize::from(length[0])..].first_chunk::<4>()?;")]),
+    ("beacon", "network/prune.rs", "an index past the end", [
+        ("let is_out = is_gone.get(place).copied().unwrap_or(true)", "let is_out = is_gone[place + 1]")]),
+    ("beacon", "network/prune.rs", "an overflow", [("                    shared = shared.saturating_add(1);", "                    shared += 1;")]),
 ]
 
 HARMLESS = [

@@ -13,7 +13,7 @@ mod search;
 mod shelf;
 
 pub use backfill::{Backfill, Bid, DataKind, Done, Link, Needs, Windows};
-pub use book::{Book, Contact, Fault};
+pub use book::{Book, Contact, Elsewhere, Fault};
 pub use judge::{is_ahead, judge};
 pub use search::{LOOKUPS, Search};
 pub use pool::{Ask, Blame, Flaw, Pool, Ready};

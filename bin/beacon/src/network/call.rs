@@ -1,5 +1,6 @@
 // A connection with another node: its socket, and what was said on it.
 
+use crate::network::listen;
 use crate::network::subnets::Joined;
 use link::{Link, News, Side};
 use noise::Entropy;
@@ -130,7 +131,7 @@ impl Call {
     ) -> Option<Call> {
         socket.set_nonblocking(true).ok()?;
         socket.set_nodelay(true).ok()?;
-        let other = socket.peer_addr().ok()?;
+        let other = listen::canonical(socket.peer_addr().ok()?);
         let address = multiaddr(other.ip(), other.port(), false);
         let link = Link::new(s, side, key, entropy, address.clone(), AGENT)?;
         let wire = Wire::Tcp {
