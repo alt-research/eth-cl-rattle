@@ -1,7 +1,7 @@
 // A thread that writes new blocks, payloads with their columns, and the pointers to the head. A
 // file is synced before it counts, which takes a while when the disk is busy, and the chain's
 // thread goes on meanwhile. The columns of a block become one record here, too, since that hashes
-// each of them, megabytes in all, on several threads.
+// each of them, megabytes in all.
 //
 // The jobs are written in the order in which they are handed over. Only once a job is done does
 // the chain's thread tell the database of its records, and say that a block or a payload is
@@ -17,19 +17,12 @@
 
 use crate::clock::pause;
 use crate::queue::Queue;
-use crate::threads::both;
 use database::Files;
 use follow::Place;
-use hashes::sha256;
 use store::{Name, Record};
 
 /// How long the thread rests if there is nothing to do, in milliseconds.
 const REST: u64 = 1;
-
-/// With fewer columns than this for a thread, hashing them elsewhere saves too little. With
-/// 128 columns of a dozen blobs, 8 threads took 2.6 ms on an idle machine of 32 cores, and 32
-/// took 4.9 ms.
-const FEWEST_COLUMNS: usize = 16;
 
 /// What the chain does once a job is written.
 pub enum After {
@@ -99,12 +92,10 @@ pub struct Saver {
     files: Files,
     jobs: Queue<Job>,
     done: Queue<Saved>,
-    /// How many threads may hash columns at once.
-    threads: usize,
 }
 
 impl Saver {
-    pub fn new(files: Files, threads: usize) -> (Saver, Saving) {
+    pub fn new(files: Files) -> (Saver, Saving) {
         let saving = Saving {
             jobs: Queue::new(),
             done: Queue::new(),
@@ -114,7 +105,6 @@ impl Saver {
             files,
             jobs: saving.jobs.other_end(),
             done: saving.done.other_end(),
-            threads,
         };
         (saver, saving)
     }
@@ -141,12 +131,7 @@ impl Saver {
                 if let Some(Columns { place, columns }) = columns
                     && !columns.is_empty()
                 {
-                    let sums = sums(&columns, self.threads);
-                    let mut summed = Vec::with_capacity(columns.len());
-                    for ((column, ssz), sum) in columns.into_iter().zip(sums) {
-                        summed.push((column, sum, ssz));
-                    }
-                    match Record::summed_columns(place.slot, place.root, summed) {
+                    match Record::columns(place.slot, place.root, columns) {
                         Some(record) => records.push(record),
                         None => {
                             trouble = Some("a block has two columns with one number".to_string())
@@ -168,25 +153,4 @@ impl Saver {
             }
         }
     }
-}
-
-/// The SHA-256 of each column's SSZ, in their order, on up to `threads` threads.
-pub fn sums(columns: &[(u64, Vec<u8>)], threads: usize) -> Vec<[u8; 32]> {
-    let half = columns.len() / 2;
-    if threads >= 2
-        && half >= FEWEST_COLUMNS
-        && let (Some(left), Some(right)) = (columns.get(..half), columns.get(half..))
-    {
-        let (mut all, more) = both(
-            || sums(left, threads / 2),
-            || sums(right, threads - threads / 2),
-        );
-        all.extend_from_slice(&more);
-        return all;
-    }
-    let mut all = Vec::with_capacity(columns.len());
-    for (_, ssz) in columns {
-        all.push(sha256(ssz));
-    }
-    all
 }

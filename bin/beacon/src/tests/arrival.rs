@@ -11,7 +11,7 @@ use crate::desk::Desk;
 use crate::network::{Event, Order};
 use crate::node::{Origin, Settings, open};
 use crate::queue::Queue;
-use crate::saver::{Saver, sums};
+use crate::saver::Saver;
 use crate::server::Server;
 use beacon_api::{Identity, Level, MetaData, Validating};
 use follow::Genesis;
@@ -348,7 +348,7 @@ fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf,
     let watcher = node.watcher();
     let fetcher = node.fetcher(&setup);
     let executor = node.executor();
-    let (saver, saving) = Saver::new(node.database.files(), node.settings.threads);
+    let (saver, saving) = Saver::new(node.database.files());
     let (events, orders) = (Queue::new(), Queue::new());
     let mut chain = Chain::new(
         node,
@@ -724,25 +724,4 @@ fn columns_are_saved_before_their_payload() {
     for folder in [folder, early] {
         std::fs::remove_dir_all(&folder).unwrap();
     }
-}
-
-#[test]
-fn columns_hashed_on_threads_have_the_sums_of_one() {
-    let columns: Vec<(u64, Vec<u8>)> = (0..37u64)
-        .map(|column| {
-            (
-                column * 3 % 128,
-                vec![column as u8; 1000 + column as usize * 7],
-            )
-        })
-        .collect();
-    let one = sums(&columns, 1);
-    assert_eq!(one.len(), columns.len());
-    for (sum, (_, ssz)) in one.iter().zip(&columns) {
-        assert_eq!(*sum, hashes::sha256(ssz));
-    }
-    for threads in [2, 3, 8, 32, 1000] {
-        assert_eq!(sums(&columns, threads), one, "{threads} threads");
-    }
-    assert!(sums(&[], 8).is_empty());
 }

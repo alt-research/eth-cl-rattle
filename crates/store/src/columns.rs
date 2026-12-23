@@ -130,25 +130,11 @@ pub(crate) fn check_columns(name: &Name, content: &[u8]) -> Result<(), Fault> {
 impl Record {
     /// Data columns in SSZ with their numbers, all of one block, with its slot and root.
     /// `None` if there are none, if one is there twice, or if there can't be such a column.
-    pub fn columns(slot: u64, block: Root, columns: Vec<(u64, Vec<u8>)>) -> Option<Record> {
-        let mut summed = Vec::with_capacity(columns.len());
-        for (column, ssz) in columns {
-            summed.push((column, sha256(&ssz), ssz));
-        }
-        Record::summed_columns(slot, block, summed)
-    }
-
-    /// The same, with the SHA-256 of each column's SSZ, which is what takes long. A column
-    /// whose sum isn't that of its SSZ can't be read.
-    pub fn summed_columns(
-        slot: u64,
-        block: Root,
-        mut columns: Vec<(u64, [u8; 32], Vec<u8>)>,
-    ) -> Option<Record> {
-        columns.sort_by_key(|(column, _, _)| *column);
+    pub fn columns(slot: u64, block: Root, mut columns: Vec<(u64, Vec<u8>)>) -> Option<Record> {
+        columns.sort_by_key(|(column, _)| *column);
         let mut mask = 0;
         let mut size = 0usize;
-        for (column, _, ssz) in &columns {
+        for (column, ssz) in &columns {
             let bit = bit_of(*column);
             if bit == 0 || mask & bit != 0 {
                 return None;
@@ -161,11 +147,11 @@ impl Record {
         }
         let mut content = Vec::with_capacity(size.saturating_add(table_size(mask)));
         content.extend_from_slice(&mask.to_le_bytes());
-        for (_, sum, ssz) in &columns {
+        for (_, ssz) in &columns {
             content.extend_from_slice(&(ssz.len() as u64).to_le_bytes());
-            content.extend_from_slice(sum);
+            content.extend_from_slice(&sha256(ssz));
         }
-        for (_, _, ssz) in &columns {
+        for (_, ssz) in &columns {
             content.extend_from_slice(ssz);
         }
         let mut name = Name::of_block(Kind::Columns, slot, block);
