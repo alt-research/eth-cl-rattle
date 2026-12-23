@@ -1772,12 +1772,14 @@ real ones, on 8 threads. These are the medians:
 | 63 blocks of Hoodi | 16.5 s | 16.6 s |
 | Memory for them, at most | 773 MB | 774 MB |
 
-The same programs also ran in a private network without Izar, with the clients of
+The programs named [at the top](#tests) also ran in a private network without Izar, with the clients of
 [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml) on December 23, 2026 (UTC): four of
 our nodes beside ethlambda, Lighthouse, Teku, Lodestar, Prysm and Nimbus, and eth-rattle, ethrex,
-Besu, Reth and Nethermind below them. We looked at slots 49 to 250, all of them in Heze. Each had a
+Besu, Reth and Nethermind below them. Two of our nodes had our validator client, and the others
+Lighthouse's and Teku's. We looked at slots 1 to 225, with Heze from slot 32 on. Each had a
 block, all ten nodes and all execution clients had the same ones, and each payload was used, with
-24,716 transactions and 2,630 blobs in all.
+27,379 transactions and 2,893 blobs in all. In epochs 6 to 25, all votes, sync messages, blocks and
+votes on payloads that were due came into the chain, for the validators of each of the ten nodes.
 
 ## Over QUIC
 
