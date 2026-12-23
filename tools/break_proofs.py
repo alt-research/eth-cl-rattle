@@ -376,7 +376,7 @@ FAULTS = [
     ("link", "link.rs", "an overflow", [
         ("self.held_bytes = self.held_bytes.saturating_add(rpc.len());", "self.held_bytes += rpc.len();")]),
     ("beacon", "network/udp.rs", "a slice past the end", [
-        ("batch.push((buffer.get(..size).unwrap_or(&[]).to_vec(), from));", "batch.push((buffer[..size].to_vec(), from));")]),
+        ("buffer.get(..size).unwrap_or(&[]).to_vec()", "buffer[..size].to_vec()")]),
     ("beacon", "network/mod.rs", "an overflow", [
         ("handshakes = handshakes.saturating_add(1);", "handshakes += 1;")]),
     ("beacon", "network/mod.rs", "an overflow", [
@@ -388,8 +388,8 @@ FAULTS = [
         ("""        .max(spec.samples_per_slot)
         .min(spec.number_of_custody_groups);""",
          "        .clamp(spec.samples_per_slot, spec.number_of_custody_groups);")]),
-    ("beacon", "network/discover.rs", "a slice past the end", [
-        ("self.buffer.get(..length).unwrap_or(&[]).to_vec()", "self.buffer[..length].to_vec()")]),
+    ("beacon", "network/udp.rs", "a slice past the end", [
+        ("bytes.get(..CID_LENGTH).unwrap_or(&[])", "&bytes[..CID_LENGTH]")]),
     ("beacon", "api.rs", "an index past the end", [
         ("let entry = store.entries.get(place)?;", "let entry = &store.entries[place];")]),
     ("beacon", "api.rs", "an overflow", [
@@ -669,6 +669,41 @@ FAULTS = [
     ("slasher", "files.rs", "a slice past the end", [
         ("let signature = bytes.get(..NEW_SIZE)?;", "let signature = &bytes[..NEW_SIZE];")]),
     ("pools", "signed_votes.rs", "an overflow", [("length = length.saturating_add(*size);", "length += *size;")]),
+    ("bls", "fp.rs", "a shift by too much", [("let mut left = 16u32;", "let mut left = 17u32;")]),
+    ("bls", "fp.rs", "an index past the end", [
+        ("        while i < 16 {\n            table[i] = table[i - 1].loose_mul(self);",
+         "        while i <= 16 {\n            table[i] = table[i - 1].loose_mul(self);")]),
+    ("ssz", "tree.rs", "a loop without an end", [
+        ("        height += 1;\n        size = size.saturating_mul(2);", "        size = size.saturating_mul(2);")]),
+    ("ssz", "tree.rs", "a loop without an end", [
+        ("        if next <= place {\n            break;\n        }\n        spans.push(Span {", "        spans.push(Span {")]),
+    ("ssz", "tree.rs", "a shift by too much", [
+        ("while start < count && depth < 62 {", "while start < count {")]),
+    ("ssz", "tree.rs", "a shift by too much", [
+        ("    if height >= 62 {\n        return None;\n    }\n    let width", "    let width")]),
+    ("ssz", "tree.rs", "an index past the end", [
+        ("while taken < rest.len() && rest[taken].start < end {", "while taken <= rest.len() && rest[taken].start < end {")]),
+    ("types", "lists.rs", "a loop without an end", [
+        ("                if next <= place {\n                    break;\n                }\n                roots_of(",
+         "                roots_of(")]),
+    ("types", "lists.rs", "an overflow", [
+        ("self.items.run(place.saturating_mul(per), per)", "self.items.run(place * per, per)")]),
+    ("cores", "trees.rs", "a division by zero", [
+        ("match list.chunks_to_hash(s).checked_div(fewest) {", "match Some(list.chunks_to_hash(s) / fewest) {")]),
+    ("cores", "trees.rs", "an overflow", [
+        ("first = first.saturating_add(span.count);", "first += span.count;")]),
+    ("beacon", "splitter.rs", "a division by zero", [
+        ("remainder(sidecar.index, s.data_column_sidecar_subnet_count)", "sidecar.index % s.data_column_sidecar_subnet_count")]),
+    ("beacon", "splitter.rs", "an index past the end", [
+        ("        if self.early.len() >= MOST_EARLY && !self.early.is_empty() {\n            self.early.remove(0);\n        }\n",
+         "        self.early.remove(0);\n")]),
+    ("beacon", "pipe.rs", "an underflow", [
+        ("self.most.saturating_sub(sending.waiting)", "(self.most - sending.waiting)")]),
+    ("beacon", "pipe.rs", "an overflow", [
+        ("sending.waiting = sending.waiting.saturating_add(count);", "sending.waiting += count;")]),
+    ("beacon", "queue.rs", "an overflow", [
+        ("ringing.rings = ringing.rings.wrapping_add(1);", "ringing.rings += 1;")]),
+    ("beacon", "queue.rs", "an overflow", [("[first, second.saturating_add(1)]", "[first, second + 1]")]),
 ]
 
 HARMLESS = [
