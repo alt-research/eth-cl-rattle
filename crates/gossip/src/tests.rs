@@ -8,6 +8,8 @@ use types::{
     SignedVoluntaryExit, Spec, Ssz, Validator, VoluntaryExit,
 };
 
+mod izar;
+
 #[test]
 fn names_are_read_back() {
     let digest = [0x6a, 0x95, 0xa1, 0x09];

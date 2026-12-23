@@ -70,7 +70,7 @@ impl<'a> Gate<'a> {
     }
 
     /// Who should propose the block of a slot that builds on this one.
-    fn proposer_after(&mut self, parent: usize, slot: u64) -> Verdict<u64> {
+    pub(crate) fn proposer_after(&mut self, parent: usize, slot: u64) -> Verdict<u64> {
         // Izar draws them again when it starts.
         let is_drawn_again =
             self.is_izar(self.store.epoch_of(slot)) && self.entry(parent)?.fork < Fork::Izar;

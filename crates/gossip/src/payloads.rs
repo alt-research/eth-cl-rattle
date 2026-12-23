@@ -132,6 +132,11 @@ impl<'a> Gate<'a> {
         )?;
         let note = Note::PayloadVote((data.slot, index));
         self.expect_new(&note)?;
+        let epoch = self.store.epoch_of(data.slot);
+        or_ignore(
+            self.is_izar(epoch) == self.is_izar_now(),
+            "a payload attestation is from the other side of Izar's start",
+        )?;
         or_ignore(
             self.is_now(data.slot),
             "a payload attestation isn't for this slot",
@@ -141,16 +146,11 @@ impl<'a> Gate<'a> {
             self.entry(place)?.slot == data.slot,
             "a payload attestation isn't for its slot's block",
         )?;
-        let epoch = self.store.epoch_of(data.slot);
         let claim = Claim {
             message: self.message(data, DOMAIN_PTC_ATTESTER, epoch),
             signature: &signed.signature,
             pq_signature: &signed.pq_signature,
         };
-        or_ignore(
-            self.is_izar(epoch) == self.is_izar_now(),
-            "a payload attestation is from the other side of Izar's start",
-        )?;
         self.at_head(|step| {
             or_reject(
                 should(step.ptc(data.slot))?.contains(&index),
