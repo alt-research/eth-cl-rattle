@@ -7,6 +7,7 @@ use crate::backfill::kept_epochs;
 use crate::clock::{milliseconds, pause};
 use crate::commands::{check_payload_hash, print};
 use crate::execution::{Engine, Trouble, Watcher, word};
+use crate::executor::{Executing, Executor};
 use crate::fetcher::{Fetcher, Fetching};
 use crate::files::{parse_block, parse_envelope, parse_state, read};
 use crate::keys::learn_keys;
@@ -27,8 +28,8 @@ use store::{Keep, Pointers, Record};
 use transition::{Invalid, Shared, Step};
 use types::network::PowBlock;
 use types::{
-    BeaconBlock, BeaconState, Checkpoint, Fork, NewPayloadRequest, Root, SignedBeaconBlock, Spec,
-    Ssz, encode,
+    BeaconBlock, BeaconState, Checkpoint, ExecutionRequests, Fork, NewPayloadRequest, Root,
+    SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
 };
 
 /// The first wait after an error, and the longest one.
@@ -221,15 +222,16 @@ impl Payloads {
     }
 }
 
-impl Execution for Payloads {
-    /// If there is no answer, `lacks_answer` says so afterwards, too.
-    fn new_payload(&mut self, s: &Spec, request: &NewPayloadRequest) -> Option<Verdict> {
+impl Payloads {
+    /// What the execution client's answer about a payload says. `None` if it has none, and
+    /// `lacks_answer` says so afterwards, too.
+    pub fn judge(
+        &mut self,
+        answer: Result<Option<engine::PayloadStatus>, Trouble>,
+    ) -> Option<Verdict> {
         self.complaint = String::new();
         self.lacks_answer = false;
-        let Some(engine) = &mut self.engine else {
-            return Some(Verdict::Unknown);
-        };
-        match engine.new_payload(s, request) {
+        match answer {
             Ok(Some(status)) => {
                 self.succeed();
                 let verdict = verdict(&status);
@@ -245,6 +247,19 @@ impl Execution for Payloads {
                 None
             }
         }
+    }
+}
+
+impl Execution for Payloads {
+    /// If there is no answer, `lacks_answer` says so afterwards, too.
+    fn new_payload(&mut self, s: &Spec, request: &NewPayloadRequest) -> Option<Verdict> {
+        let Some(engine) = &mut self.engine else {
+            self.complaint = String::new();
+            self.lacks_answer = false;
+            return Some(Verdict::Unknown);
+        };
+        let answer = engine.new_payload(s, request);
+        self.judge(answer)
     }
 
     /// The merge is long past in all networks that can be followed.
@@ -300,6 +315,10 @@ pub struct Node<'a> {
     trusted: Option<Checkpoint>,
     /// The headers and votes of added blocks, for a slasher, if one runs.
     pub for_slasher: Option<Vec<gossip::Signed>>,
+    /// Whether another thread writes the pointers to the head. Then they wait here, until the
+    /// database knows all that they name.
+    pub points_later: bool,
+    pub pointers: Option<Pointers>,
 }
 
 /// Opens the folder, and goes on from what is in it. If that is nothing, the first state
@@ -419,6 +438,8 @@ pub fn open_with<'a>(
         light,
         trusted: settings.trusted,
         for_slasher: None,
+        points_later: false,
+        pointers: None,
     };
     if let Some(entry) = node.store.entries.first() {
         let state = entry.state();
@@ -461,6 +482,18 @@ pub fn add_data(
         records.push(record);
     }
     Ok(())
+}
+
+/// The records of a payload, from Gloas on: its columns, and then its envelope.
+pub fn payload_records(
+    block: &follow::Place,
+    ssz: Vec<u8>,
+    columns: Vec<(u64, Vec<u8>)>,
+) -> Result<Vec<Record>, String> {
+    let mut records = Vec::new();
+    add_data(&mut records, true, block, columns)?;
+    records.push(Record::envelope(block.slot, block.root, ssz));
+    Ok(records)
 }
 
 /// A final state as the fork choice starts from it: at the first slot of an epoch. If that was
@@ -640,6 +673,13 @@ impl Node<'_> {
         Some(watcher)
     }
 
+    /// Lets another thread hand payloads to the execution client. `None` if there is no such
+    /// client.
+    pub fn executor(&self) -> Option<(Executor, Executing)> {
+        let engine = self.payloads.engine.as_ref()?.twin();
+        Some(Executor::new(engine))
+    }
+
     /// Lets another thread get blobs from the execution client. `None` if there is no such
     /// client.
     pub fn fetcher(&self, setup: &Arc<Setup>) -> Option<(Fetcher, Fetching)> {
@@ -738,15 +778,11 @@ impl Node<'_> {
         let Some(entry) = entry.and_then(|place| self.store.entries.get(place)) else {
             return Ok(());
         };
-        let slot = entry.slot;
-        let mut records = Vec::new();
-        add_data(
-            &mut records,
-            true,
-            &follow::Place { slot, root: *block },
-            columns,
-        )?;
-        records.push(Record::envelope(slot, *block, ssz));
+        let place = follow::Place {
+            slot: entry.slot,
+            root: *block,
+        };
+        let records = payload_records(&place, ssz, columns)?;
         self.database.save(&records)
     }
 
@@ -759,13 +795,12 @@ impl Node<'_> {
         Ok(())
     }
 
-    /// Checks the payload of a block that is known, and adds it. Gives whether it is added.
-    /// If not, the execution client has no answer, and the payload can be added later.
-    pub fn try_to_add_payload(&mut self, block: &Root, ssz: &[u8]) -> Result<bool, String> {
-        self.payloads.complaint = String::new();
-        if self.is_engine_away() {
-            return Ok(false);
-        }
+    /// Reads the payload of a block that is known, and checks its hash. Gives the envelope.
+    fn read_payload(
+        &self,
+        block: &Root,
+        ssz: &[u8],
+    ) -> Result<SignedExecutionPayloadEnvelope, String> {
         let entry = self.store.find(block);
         let Some(entry) = entry.and_then(|place| self.store.entries.get(place)) else {
             return Err("its block isn't known".to_string());
@@ -781,6 +816,62 @@ impl Node<'_> {
         if block_hash(&s, payload, &parent, requests) != payload.block_hash {
             return Err("it doesn't have the hash that it says".to_string());
         }
+        Ok(signed)
+    }
+
+    /// Checks all of the payload of a block that is known but what only the execution client
+    /// can say, as the gossip does for one that comes by gossip. The error says what is wrong.
+    pub fn check_payload(&mut self, block: &Root, ssz: &[u8]) -> Result<(), String> {
+        let signed = self.read_payload(block, ssz)?;
+        match self.store.check_envelope(&signed) {
+            Ok(_) => Ok(()),
+            Err(invalid) => Err(invalid.0.to_string()),
+        }
+    }
+
+    /// What the execution client is to be asked about the payload of a block that is known,
+    /// with the rules of its fork. The error says what is wrong with the payload.
+    pub fn payload_request(
+        &mut self,
+        block: &Root,
+        ssz: &[u8],
+    ) -> Result<(Spec, NewPayloadRequest), String> {
+        let signed = self.read_payload(block, ssz)?;
+        let (place, request) = self
+            .store
+            .check_envelope(&signed)
+            .map_err(|invalid| invalid.0.to_string())?;
+        let Some(entry) = self.store.entries.get(place) else {
+            return Err("its block isn't known".to_string());
+        };
+        Ok((self.settings.spec.at(entry.fork), request))
+    }
+
+    /// Adds the payload of a block, which `payload_request` has checked, with what the
+    /// execution client said of it. Its columns have to be here, unless it is invalid. The
+    /// error says why it isn't added.
+    pub fn add_judged_payload(
+        &mut self,
+        block: &Root,
+        requests: ExecutionRequests,
+        verdict: Verdict,
+    ) -> Result<(), String> {
+        let Some(place) = self.store.find(block) else {
+            return Err("its block isn't known".to_string());
+        };
+        self.store
+            .on_payload_verdict(place, requests, verdict)
+            .map_err(|invalid| self.payloads.explain(&invalid))
+    }
+
+    /// Checks the payload of a block that is known, and adds it. Gives whether it is added.
+    /// If not, the execution client has no answer, and the payload can be added later.
+    pub fn try_to_add_payload(&mut self, block: &Root, ssz: &[u8]) -> Result<bool, String> {
+        self.payloads.complaint = String::new();
+        if self.is_engine_away() {
+            return Ok(false);
+        }
+        let signed = self.read_payload(block, ssz)?;
         self.payloads.lacks_answer = false;
         let store = &mut self.store;
         match store.on_execution_payload_envelope(&signed, true, &mut self.payloads) {
@@ -834,6 +925,17 @@ impl Node<'_> {
 
     /// Saves a block that was added, with its columns, or before Fulu its blobs.
     pub fn save(&mut self, block: Block, columns: Vec<(u64, Vec<u8>)>) -> Result<(), String> {
+        let records = self.block_records(block, columns)?;
+        self.database.save(&records)
+    }
+
+    /// The records of a block, with its columns, or before Fulu its blobs. The block goes
+    /// last, so that once it is there, they are, too.
+    pub fn block_records(
+        &self,
+        block: Block,
+        columns: Vec<(u64, Vec<u8>)>,
+    ) -> Result<Vec<Record>, String> {
         let follow::Place { slot, root } = block.place;
         let Some(record) = Record::block(root, block.ssz) else {
             return Err("a block is too short".to_string());
@@ -842,7 +944,7 @@ impl Node<'_> {
         let mut records = Vec::new();
         add_data(&mut records, has_columns, &block.place, columns)?;
         records.push(record);
-        self.database.save(&records)
+        Ok(records)
     }
 
     /// Tells the execution client from now on which columns this node keeps.
@@ -1052,7 +1154,7 @@ impl Node<'_> {
             self.move_anchor()?;
         }
         let (justified, finalized) = (self.store.justified, self.store.finalized);
-        self.database.point(Pointers {
+        let pointers = Pointers {
             network: self.genesis.validators_root,
             anchor: self.anchor,
             head,
@@ -1064,7 +1166,13 @@ impl Node<'_> {
                 epoch: finalized.epoch,
                 root: finalized.root,
             },
-        })?;
+        };
+        if self.points_later {
+            // Pruning below goes by the pointers on the disk, so it keeps what these need.
+            self.pointers = Some(pointers);
+        } else {
+            self.database.point(pointers)?;
+        }
         let payload = match self.payloads.engine {
             _ if !is_full && self.store.has_payload(place) => "payload left out",
             _ if !is_full => "payload not here",

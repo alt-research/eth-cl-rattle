@@ -78,3 +78,57 @@ fn hexadecimal() {
     assert_eq!(hex("0x1g"), None);
     assert_eq!(to_hex(&[0, 0xf1]), "0x00f1");
 }
+
+/// What `hex` did before it read many digits at once.
+fn one_by_one(text: &str) -> Option<Vec<u8>> {
+    let digits = text
+        .strip_prefix("0x")
+        .or(text.strip_prefix("0X"))
+        .unwrap_or(text);
+    let digits: Vec<u8> = digits
+        .chars()
+        .map(|digit| digit.to_digit(16).map(|value| value as u8))
+        .collect::<Option<_>>()?;
+    let mut out = Vec::new();
+    let mut rest = &digits[..];
+    if digits.len() % 2 == 1 {
+        out.push(digits[0]);
+        rest = &digits[1..];
+    }
+    for pair in rest.chunks(2) {
+        out.push(pair[0] << 4 | pair[1]);
+    }
+    Some(out)
+}
+
+#[test]
+fn hexadecimal_digits_anywhere() {
+    for byte in 0..=255u8 {
+        let other = char::from(byte);
+        for text in [
+            format!("0x{other}0"),
+            format!("0x0{other}"),
+            format!("{other}"),
+            format!("{other}12"),
+            format!("12{other}"),
+            format!("0x{other}{other}"),
+        ] {
+            assert_eq!(hex(&text), one_by_one(&text), "{text:?}");
+        }
+    }
+    let long: String = (0..4099)
+        .map(|i| ['0', '7', 'a', 'F', 'c', '9'][i % 6])
+        .collect();
+    for size in [0, 1, 2, 3, 64, 65, 4098, 4099] {
+        let text = format!("0x{}", &long[..size]);
+        assert_eq!(hex(&text), one_by_one(&text));
+        assert_eq!(hex(&text).map(|bytes| bytes.len()), Some(size.div_ceil(2)));
+        for wrong in [0, size / 2, size.saturating_sub(1)] {
+            if wrong < size {
+                let mut spoiled = text.clone().into_bytes();
+                spoiled[2 + wrong] = b'x';
+                assert_eq!(hex(&String::from_utf8(spoiled).unwrap()), None);
+            }
+        }
+    }
+}

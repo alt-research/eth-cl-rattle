@@ -185,6 +185,19 @@ impl Database {
         }
     }
 
+    /// Notes that another thread removed records, with `Files`.
+    pub fn forget(&mut self, names: &[Name]) {
+        self.index.remove_all(names);
+    }
+
+    /// Removes the payload of a block, which turned out to be invalid.
+    pub fn remove_envelope(&mut self, block: &Root) -> Result<(), String> {
+        match self.index.envelope(block) {
+            Some(name) => self.remove(&[name]),
+            None => Ok(()),
+        }
+    }
+
     /// From now on, it keeps an archive: all final blocks, diffs, and the oldest state of
     /// each window of so many slots.
     pub fn keep_archive(&mut self, window: u64) {

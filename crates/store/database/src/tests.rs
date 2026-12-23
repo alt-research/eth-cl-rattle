@@ -1,7 +1,7 @@
 use super::*;
 use std::fs;
 use std::path::Path;
-use store::{Checkpoint, History, Keep, Place, Pointers, Record, Root};
+use store::{Checkpoint, History, Keep, Kind, Name, Place, Pointers, Record, Root};
 
 const NETWORK: Root = [9; 32];
 
@@ -291,4 +291,43 @@ fn a_history_of_older_blocks_comes_back() {
     drop(database);
     let again = Database::open(&scratch.0, NETWORK).unwrap();
     assert_eq!(again.database.index().history(), Some(history(6)));
+}
+
+/// Another thread writes and removes records, and the database hears of them afterwards. A
+/// payload that turned out invalid goes, and stays gone after a restart.
+#[test]
+fn another_thread_writes_and_removes() {
+    let scratch = Scratch::new("thread");
+    let mut database = Database::open(&scratch.0, NETWORK).unwrap().database;
+    fill(&mut database);
+    let files = database.files();
+    let records = [
+        Record::block([21; 32], block(21)).unwrap(),
+        Record::envelope(21, [21; 32], vec![21; 70]),
+    ];
+    files.write(&records).unwrap();
+    // Until it hears of the block, pointers to it can't be written.
+    assert!(database.point(pointers(0, 21)).is_err());
+    database.learn_records(&records);
+    database.point(pointers(0, 21)).unwrap();
+    assert_eq!(database.envelope(&[21; 32]).unwrap(), Some(vec![21; 70]));
+    let names = [
+        records[1].name,
+        Name::of_block(Kind::Envelope, 22, [22; 32]),
+    ];
+    files.remove(&names).unwrap();
+    database.forget(&names);
+    assert_eq!(database.envelope(&[21; 32]).unwrap(), None);
+    database.remove_envelope(&[20; 32]).unwrap();
+    database.remove_envelope(&[20; 32]).unwrap();
+    assert_eq!(database.envelope(&[20; 32]).unwrap(), None);
+    drop((database, files));
+
+    let again = Database::open(&scratch.0, NETWORK).unwrap();
+    assert_eq!(again.found.unwrap().pointers, pointers(0, 21));
+    let database = again.database;
+    assert_eq!(database.block(&[21; 32]).unwrap(), Some(block(21)));
+    assert_eq!(database.envelope(&[21; 32]).unwrap(), None);
+    assert_eq!(database.envelope(&[20; 32]).unwrap(), None);
+    assert_eq!(database.envelope(&[19; 32]).unwrap(), Some(vec![19; 70]));
 }

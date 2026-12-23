@@ -10,14 +10,16 @@ use crate::archive::Archive;
 use crate::backfill::Backfiller;
 use crate::clock::{milliseconds, pause, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
+use crate::executor::Executing;
 use crate::fetcher::{Fetching, Find, Wish};
 use crate::files::parse_block;
 use crate::join::save_groups;
 use crate::network::{Event, Order};
 use crate::news::News;
-use crate::node::{NO_ROOT, Node, log};
+use crate::node::{NO_ROOT, Node, log, payload_records};
 use crate::proving::which_are_proved;
 use crate::queue::Queue;
+use crate::saver::{After, Job as SaveJob, Saving};
 use crate::serve::Library;
 use crate::server::Server;
 use crate::slashing::{Link, exchange};
@@ -25,7 +27,7 @@ use crate::votes::Vote;
 use crate::writer::Writer;
 use beacon_api::{Identity, Peer};
 use follow::{Block, Place};
-use fork_choice::Verdict as PayloadVerdict;
+use fork_choice::{Execution, Verdict as PayloadVerdict};
 use gossip::{Gate, Refusal, Seen, Topic, which_are_signed};
 use gossipsub::{MessageId, Verdict};
 use json::{Json, to_hex};
@@ -37,11 +39,12 @@ use sidecars::{
     is_column_whole,
 };
 use std::sync::Arc;
+use store::{Kind, Name};
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::{DataColumnSidecar, SignedProposerPreferences};
 use types::{
-    Attestation, AttesterSlashing, BeaconBlock, Fork, ProposerSlashing, Pubkey, Root,
-    SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadBid,
+    Attestation, AttesterSlashing, BeaconBlock, ExecutionRequests, Fork, ProposerSlashing, Pubkey,
+    Root, SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadBid,
     SignedExecutionPayloadEnvelope, SignedVoluntaryExit, Spec, Ssz, encode,
 };
 
@@ -76,6 +79,10 @@ const STATUS_TIME: u64 = 1000;
 /// When a block is tried again about which the execution client had no answer, in
 /// milliseconds.
 const RETRY_TIME: u64 = 2000;
+
+/// So many payloads can be with the execution client at a time, one after the other, so that
+/// it needn't wait for the chain's thread between them.
+const MOST_RUNNING: usize = 4;
 
 /// How long after a payload is due other nodes are asked for it, in milliseconds.
 const LATE: u64 = 1500;
@@ -121,6 +128,13 @@ struct GossipedColumn {
     data: Vec<u8>,
 }
 
+/// What the execution client said of a payload that waits for its columns.
+struct Judged {
+    root: Root,
+    requests: ExecutionRequests,
+    verdict: PayloadVerdict,
+}
+
 /// A column that was made here of the execution client's blobs, and that no other node has sent
 /// yet.
 struct Made {
@@ -151,6 +165,15 @@ pub struct Chain<'a> {
     setup: Arc<Setup>,
     /// Gets blobs from the execution client, if there is one.
     fetching: Option<Fetching>,
+    /// Hands payloads to the execution client on another thread. Without one, this thread
+    /// does.
+    executing: Option<Executing>,
+    judged: Vec<Judged>,
+    /// Saves new blocks, payloads and the pointers to the head on another thread. Without
+    /// one, this thread does.
+    saving: Option<Saving>,
+    /// Why this thread has to stop, if something couldn't be saved.
+    trouble: Option<String>,
     /// Gives the slasher what it compares, and takes what it finds, if it runs.
     slashing: Option<Link>,
     /// Those that are still to be sent, and when.
@@ -180,6 +203,40 @@ pub struct Chain<'a> {
     /// The epoch and the number of validators for which the custody was last counted.
     custody_counted: (u64, usize),
     archive: Option<Archive>,
+}
+
+/// Notes what the execution client said of a payload, which passed its checks. An invalid one
+/// is never added, so fork choice hears of it at once. The others wait for their columns. If
+/// there is no answer, the payload is handed over again later. Gives whether it can still be
+/// valid.
+fn take_verdict(
+    node: &mut Node,
+    pool: &mut Pool,
+    judged: &mut Vec<Judged>,
+    root: Root,
+    requests: ExecutionRequests,
+    verdict: Option<PayloadVerdict>,
+) -> bool {
+    let Some(verdict) = verdict else {
+        pool.end_execution(&root, false, milliseconds().saturating_add(RETRY_TIME));
+        return true;
+    };
+    if let PayloadVerdict::Invalid(_) = verdict {
+        if let Err(reason) = node.add_judged_payload(&root, requests, verdict) {
+            log(&format!("{} has no valid payload: {reason}", to_hex(&root)));
+        }
+        // It is what the block promised, so there can't be another one.
+        pool.forget_payload(&root);
+        return false;
+    }
+    pool.end_execution(&root, true, 0);
+    judged.retain(|other| other.root != root);
+    judged.push(Judged {
+        root,
+        requests,
+        verdict,
+    });
+    true
 }
 
 fn verdict(result: &Result<(), Refusal>) -> Verdict {
@@ -235,6 +292,10 @@ impl<'a> Chain<'a> {
             desk,
             setup,
             fetching: None,
+            executing: None,
+            judged: Vec::new(),
+            saving: None,
+            trouble: None,
             slashing: None,
             made: Vec::new(),
             next_made: 0,
@@ -265,6 +326,15 @@ impl<'a> Chain<'a> {
         self.desk.direct = direct;
     }
 
+    pub fn set_executing(&mut self, executing: Option<Executing>) {
+        self.executing = executing;
+    }
+
+    pub fn set_saving(&mut self, saving: Option<Saving>) {
+        self.node.points_later = saving.is_some();
+        self.saving = saving;
+    }
+
     pub fn set_fetching(&mut self, fetching: Option<Fetching>) {
         self.fetching = fetching;
     }
@@ -290,13 +360,20 @@ impl<'a> Chain<'a> {
     pub fn run(mut self) -> Result<bool, String> {
         loop {
             self.hear()?;
+            self.take_saved()?;
+            if let Some(trouble) = self.trouble.take() {
+                return Err(trouble);
+            }
             let now = milliseconds();
             self.node.tick();
             self.start_slot()?;
             if self.node.finds_engine() || self.node.has_held_enough() {
                 self.node.settle()?;
             }
+            self.check_asked();
+            self.execute();
             self.add_ready()?;
+            self.give_pointers();
             self.ask(now);
             let may_ask = self.follows && !self.pool.is_busy();
             self.backfill
@@ -397,6 +474,7 @@ impl<'a> Chain<'a> {
                 }
                 self.pool
                     .take_payload(&root, slot, 0, ssz, true, milliseconds());
+                self.announce(&root);
             }
         }
         if self.follows {
@@ -835,6 +913,7 @@ impl<'a> Chain<'a> {
             self.orders
                 .put(Order::Verdict(message.id, verdict(&result)));
         }
+        self.announce(&root);
     }
 
     /// The slot and the root of a column's block.
@@ -933,6 +1012,232 @@ impl<'a> Chain<'a> {
                     .take_column(root, sidecar.index, encode(&s, sidecar));
             }
         }
+        self.announce(root);
+    }
+
+    /// Saves a payload and all its columns once they are here, before the execution client
+    /// has looked at it, and then says that they are. Validators vote on just that
+    /// (`validator.md`), and only on payloads that passed the checks of the gossip.
+    fn announce(&mut self, root: &Root) {
+        let Some(whole) = self.pool.save_payload(root) else {
+            return;
+        };
+        let place = Place {
+            slot: whole.slot,
+            root: *root,
+        };
+        let records = match payload_records(&place, whole.ssz, whole.columns) {
+            Ok(records) => records,
+            Err(reason) => {
+                self.trouble = Some(reason);
+                return;
+            }
+        };
+        match &mut self.saving {
+            Some(saving) => saving.give(SaveJob {
+                records,
+                removals: Vec::new(),
+                after: After::Payload(place),
+            }),
+            None => match self.node.database.save(&records) {
+                Ok(()) => self.payload_saved(root),
+                Err(trouble) => self.trouble = Some(trouble),
+            },
+        }
+    }
+
+    /// Says that a payload and its columns are here, now that they are saved. The event goes
+    /// out at once.
+    fn payload_saved(&mut self, root: &Root) {
+        if let Some(slot) = self.pool.announce_payload(root) {
+            self.desk.see_blobs(slot, root);
+            self.publish(&beacon_api::Event::execution_payload_available(slot, root));
+            if let Some(front) = &mut self.front {
+                front.server.send_events(milliseconds());
+            }
+        }
+    }
+
+    /// Removes the envelope of a payload that is invalid, once it is saved, if it is.
+    fn remove_payload(&mut self, root: &Root) {
+        let store = &self.node.store;
+        let Some(entry) = store.find(root).and_then(|place| store.entries.get(place)) else {
+            return;
+        };
+        let name = Name::of_block(Kind::Envelope, entry.slot, *root);
+        match &mut self.saving {
+            Some(saving) => saving.give(SaveJob {
+                records: Vec::new(),
+                removals: vec![name],
+                after: After::Removal,
+            }),
+            None => {
+                if let Err(trouble) = self.node.database.remove_envelope(root) {
+                    self.trouble = Some(trouble);
+                }
+            }
+        }
+    }
+
+    /// Tells the database of what the other thread saved, in the order in which it was
+    /// given, and says that it is here. Stops if something couldn't be saved.
+    fn take_saved(&mut self) -> Result<(), String> {
+        let Some(saving) = &mut self.saving else {
+            return Ok(());
+        };
+        for saved in saving.take() {
+            let database = &mut self.node.database;
+            database.learn_records(&saved.records);
+            if let Some(trouble) = saved.trouble {
+                return Err(trouble);
+            }
+            database.forget(&saved.removals);
+            match saved.after {
+                After::Block(place, columns) => self.publish_block(place, &columns),
+                After::Payload(place) => self.payload_saved(&place.root),
+                After::Pointers | After::Removal => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the other thread the newest pointers to the head, once the database knows all
+    /// that they name, and those before are written.
+    fn give_pointers(&mut self) {
+        let Some(saving) = &mut self.saving else {
+            return;
+        };
+        let Some(pointers) = self.node.pointers else {
+            return;
+        };
+        if saving.is_pointing {
+            return;
+        }
+        // Until then, the block of the head may still be on its way to the disk.
+        if let Ok(record) = self.node.database.index().point(pointers) {
+            self.node.pointers = None;
+            saving.give(SaveJob {
+                records: vec![record],
+                removals: Vec::new(),
+                after: After::Pointers,
+            });
+        }
+    }
+
+    /// Checks the payloads that came by request, or before their blocks, once their blocks
+    /// are here, as the gossip checks those that come by gossip.
+    fn check_asked(&mut self) {
+        let store = &self.node.store;
+        let is_known = |root: &Root| store.find(root).is_some();
+        for (root, slot, ssz) in self.pool.unchecked_payloads(&is_known) {
+            match self.node.check_payload(&root, &ssz) {
+                Ok(()) => {
+                    self.pool.check_payload(&root);
+                    self.desk.see_payload(slot, &root, milliseconds());
+                    self.announce(&root);
+                }
+                Err(reason) => {
+                    log(&format!(
+                        "{slot} {} came with a wrong payload: {reason}",
+                        to_hex(&root)
+                    ));
+                    self.pool.refuse_unchecked(&root, milliseconds());
+                }
+            }
+        }
+    }
+
+    /// Takes what the execution client said of payloads, and hands it the oldest ones that
+    /// passed their checks, without waiting for their columns. Without another thread for
+    /// that, this one asks.
+    fn execute(&mut self) {
+        self.take_executed();
+        self.start_executions();
+    }
+
+    /// Hands the execution client payloads at once, if another thread does that, rather than
+    /// after the other news of this turn: for one that passed its checks, or whose block was
+    /// added.
+    fn execute_now(&mut self) {
+        if self.executing.is_some() {
+            self.start_executions();
+        }
+    }
+
+    /// Takes what the execution client said of payloads.
+    fn take_executed(&mut self) {
+        let mut invalid = Vec::new();
+        if let Some(executing) = &mut self.executing {
+            for done in executing.done.take() {
+                let Some(requests) = executing.end(&done.root) else {
+                    continue;
+                };
+                let verdict = self.node.payloads.judge(done.answer);
+                let is_valid = take_verdict(
+                    &mut self.node,
+                    &mut self.pool,
+                    &mut self.judged,
+                    done.root,
+                    requests,
+                    verdict,
+                );
+                if !is_valid {
+                    invalid.push(done.root);
+                }
+            }
+        }
+        for root in invalid {
+            self.remove_payload(&root);
+        }
+        let pool = &self.pool;
+        self.judged
+            .retain(|judged| pool.expects_payload(&judged.root));
+    }
+
+    /// Hands the execution client the oldest payloads that passed their checks, as many as
+    /// may be with it at once.
+    fn start_executions(&mut self) {
+        let most = match &self.executing {
+            Some(executing) => MOST_RUNNING.saturating_sub(executing.running.len()),
+            None => BATCH,
+        };
+        for _ in 0..most {
+            if self.node.is_engine_away() {
+                return;
+            }
+            let store = &self.node.store;
+            let is_known = |root: &Root| store.find(root).is_some();
+            let Some((root, ssz)) = self.pool.next_to_execute(&is_known, milliseconds()) else {
+                return;
+            };
+            let (s, request) = match self.node.payload_request(&root, &ssz) {
+                Ok(asked) => asked,
+                Err(reason) => {
+                    log(&format!("{} has a wrong payload: {reason}", to_hex(&root)));
+                    self.pool.refuse_unchecked(&root, milliseconds());
+                    continue;
+                }
+            };
+            self.pool.start_execution(&root);
+            match &mut self.executing {
+                Some(executing) => executing.start(root, s, request),
+                None => {
+                    let requests = request.execution_requests.clone();
+                    let verdict = self.node.payloads.new_payload(&s, &request);
+                    let is_valid = take_verdict(
+                        &mut self.node,
+                        &mut self.pool,
+                        &mut self.judged,
+                        root,
+                        requests,
+                        verdict,
+                    );
+                    if !is_valid {
+                        self.remove_payload(&root);
+                    }
+                }
+            }
+        }
     }
 
     /// A payload in its envelope. It can come before its block.
@@ -947,6 +1252,13 @@ impl<'a> Chain<'a> {
         if is_checked {
             self.expect(&root);
             self.desk.see_payload(slot, &root, milliseconds());
+            let (builder, hash) = (
+                signed.message.builder_index,
+                signed.message.payload.block_hash,
+            );
+            self.publish(&beacon_api::Event::execution_payload(
+                slot, builder, &hash, &root, None,
+            ));
         }
         let is_early = matches!(result, Err(Refusal::Ignore(_)))
             && self.node.store.find(&root).is_none()
@@ -955,6 +1267,8 @@ impl<'a> Chain<'a> {
             let now = milliseconds();
             self.pool
                 .take_payload(&root, slot, from, data, is_checked, now);
+            self.announce(&root);
+            self.execute_now();
         }
         result
     }
@@ -1156,6 +1470,7 @@ impl<'a> Chain<'a> {
                     ssz,
                 });
             }
+            self.announce(&place.root);
             // Other nodes that have made the same ones hopefully begin with others.
             let now = milliseconds();
             let start = (now as usize).checked_rem(made.len()).unwrap_or(0);
@@ -1341,6 +1656,7 @@ impl<'a> Chain<'a> {
                     let ssz = encode(&s, sidecar);
                     self.pool.take_column(&unproved.root, sidecar.index, ssz);
                 }
+                self.announce(&unproved.root);
             } else {
                 self.orders.put(Order::Blame(unproved.from, Fault::Wrong));
             }
@@ -1408,13 +1724,14 @@ impl<'a> Chain<'a> {
         while count < BATCH && milliseconds() < end {
             let store = &self.node.store;
             let is_known = |root: &Root| store.find(root).is_some();
-            if self.node.is_engine_away() {
-                break;
-            }
+            // A payload was judged already.
             if let Some(ready) = self.pool.take_ready_payload(&is_known, milliseconds()) {
                 self.add_payload(ready)?;
                 count = count.saturating_add(1);
                 continue;
+            }
+            if self.node.is_engine_away() {
+                break;
             }
             let is_next = |block: &BeaconBlock| {
                 is_known(&block.parent_root) && self.node.payload_before(block).is_none()
@@ -1450,15 +1767,10 @@ impl<'a> Chain<'a> {
         } = ready;
         let Place { slot, root } = block.place;
         let Err(reason) = added else {
-            let place = self.node.store.find(&root);
-            let is_optimistic = place.is_some_and(|place| self.node.store.is_optimistic(place));
-            self.publish(&beacon_api::Event::block(slot, &root, None, is_optimistic));
-            for (column, _) in &columns {
-                self.publish(&beacon_api::Event::data_column_sidecar(
-                    slot, &root, *column,
-                ));
-            }
-            return self.node.save(block, columns);
+            self.save_block(block, columns)?;
+            // Its payload may have come before it.
+            self.execute_now();
+            return Ok(());
         };
         let flaw = if !self.node.payloads.complaint.is_empty() {
             Flaw::Payload
@@ -1475,33 +1787,88 @@ impl<'a> Chain<'a> {
         Ok(())
     }
 
-    /// Adds the payload of a block that is in the chain, or refuses it.
+    /// Saves a block that was added, with its columns, and then says that they are here.
+    fn save_block(&mut self, block: Block, columns: Vec<(u64, Vec<u8>)>) -> Result<(), String> {
+        let place = block.place;
+        let numbers: Vec<u64> = columns.iter().map(|(column, _)| *column).collect();
+        match &mut self.saving {
+            Some(saving) => {
+                let records = self.node.block_records(block, columns)?;
+                saving.give(SaveJob {
+                    records,
+                    removals: Vec::new(),
+                    after: After::Block(place, numbers),
+                });
+                Ok(())
+            }
+            None => {
+                self.publish_block(place, &numbers);
+                self.node.save(block, columns)
+            }
+        }
+    }
+
+    /// Tells the Beacon API's clients of a block and the columns that came with it.
+    fn publish_block(&mut self, place: Place, columns: &[u64]) {
+        let Place { slot, root } = place;
+        let found = self.node.store.find(&root);
+        let is_optimistic = found.is_some_and(|found| self.node.store.is_optimistic(found));
+        self.publish(&beacon_api::Event::block(slot, &root, None, is_optimistic));
+        for column in columns {
+            self.publish(&beacon_api::Event::data_column_sidecar(
+                slot, &root, *column,
+            ));
+        }
+    }
+
+    /// Adds the payload of a block that is in the chain, once the execution client has
+    /// judged it, and it and its columns are saved.
     fn add_payload(&mut self, ready: ReadyPayload) -> Result<(), String> {
         let (root, slot) = (ready.root, ready.slot);
-        let name = to_hex(&root);
-        let reason = match self.node.try_to_add_payload(&root, &ready.ssz) {
-            Ok(false) => {
-                let later = milliseconds().saturating_add(RETRY_TIME);
-                self.pool.put_payload_back(ready, later);
-                return Ok(());
-            }
-            Ok(true) => {
-                self.pool.forget_payload(&root);
-                self.desk.see_payload(slot, &root, milliseconds());
-                self.desk.see_blobs(slot, &root);
-                self.publish(&beacon_api::Event::execution_payload_available(slot, &root));
-                return self.node.save_payload(&root, ready.ssz, ready.columns);
-            }
-            Err(reason) => reason,
+        let Some(at) = self.judged.iter().position(|judged| judged.root == root) else {
+            // What was said of it is lost, so it is judged again.
+            let now = milliseconds();
+            self.pool.put_payload_back(ready, now);
+            self.pool.end_execution(&root, false, now);
+            return Ok(());
         };
-        log(&format!("{slot} {name} has no valid payload: {reason}"));
-        if self.node.payloads.complaint.is_empty() {
-            self.pool.refuse_payload(ready, milliseconds());
-        } else {
-            // It is what the block promised, so there can't be another one.
-            self.pool.forget_payload(&root);
+        if at >= self.judged.len() {
+            return Ok(());
         }
+        let Judged {
+            requests, verdict, ..
+        } = self.judged.swap_remove(at);
+        self.pool.forget_payload(&root);
+        if let Err(reason) = self.node.add_judged_payload(&root, requests, verdict) {
+            log(&format!(
+                "{slot} {} has no payload: {reason}",
+                to_hex(&root)
+            ));
+            return Ok(());
+        }
+        self.publish_imported(slot, &root);
         Ok(())
+    }
+
+    /// Tells the Beacon API's clients that a payload is in fork choice now.
+    fn publish_imported(&mut self, slot: u64, root: &Root) {
+        let store = &self.node.store;
+        let Some(place) = store.find(root) else {
+            return;
+        };
+        let Some(entry) = store.entries.get(place) else {
+            return;
+        };
+        let bid = &entry.state().latest_execution_payload_bid;
+        let (builder, hash) = (bid.builder_index, bid.block_hash);
+        let is_optimistic = store.is_optimistic(place);
+        self.publish(&beacon_api::Event::execution_payload(
+            slot,
+            builder,
+            &hash,
+            root,
+            Some(is_optimistic),
+        ));
     }
 
     /// Looks for payloads that have to be here: those that waiting blocks build on, and that

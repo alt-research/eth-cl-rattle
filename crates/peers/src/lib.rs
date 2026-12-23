@@ -16,7 +16,7 @@ pub use book::{Book, Contact, Elsewhere, Fault};
 pub use judge::{is_ahead, judge};
 pub use pool::{Ask, Blame, Flaw, Pool, Ready};
 pub use search::{LOOKUPS, Search};
-pub use shelf::ReadyPayload;
+pub use shelf::{ReadyPayload, WholePayload};
 
 #[cfg(test)]
 mod tests;

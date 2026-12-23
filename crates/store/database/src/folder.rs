@@ -3,7 +3,7 @@
 use crate::disk::sync;
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-use store::{Action, FOLDERS, Name, Record, SLASHER_FOLDERS, is_unfinished, writes};
+use store::{Action, FOLDERS, Name, Record, SLASHER_FOLDERS, is_unfinished, removals, writes};
 
 /// While it's locked, no other program that asks can use the folder.
 const LOCK: &str = "lock";
@@ -152,6 +152,14 @@ impl Files {
     /// Writes records as the database does. When this returns, they outlast a crash.
     pub fn write(&self, records: &[Record]) -> Result<(), String> {
         for action in writes(records) {
+            perform(&self.path, &action)?;
+        }
+        Ok(())
+    }
+
+    /// Removes records as the database does, for the database to forget afterwards.
+    pub fn remove(&self, names: &[Name]) -> Result<(), String> {
+        for action in removals(names) {
             perform(&self.path, &action)?;
         }
         Ok(())

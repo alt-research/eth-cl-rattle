@@ -1726,6 +1726,80 @@ median and as the time that nine of ten blocks had, in networks of
 tools/time_payloads.py 420 cl-1=$(kurtosis port print times cl-1-ethlambda-ethrex http) NAME=URL...
 ```
 
+### A payload sooner, step by step
+
+On December 23, 2026, each step below ran in networks of
+[`hegota-clients.yaml`](../devnet/hegota-clients.yaml) on one machine with 32 cores (AMD EPYC 7B12):
+ethlambda, Lighthouse, Teku, Lodestar, Prysm, Nimbus and four of this node, with ethrex, eth-rattle,
+Besu, Reth and Nethermind, in Gloas from genesis and in Heze from slot 32, with about 13 blobs in
+each block. Each run was a network of its own, timed for the 64 slots from slot 8. Our four nodes
+were Cargo builds of the version, in place of the image `eth-cl-rattle:hegota`. For each payload, a
+node's time to say that it was there (`execution_payload_available`) and to have it in its fork
+choice (`execution_payload`) is taken in two ways: minus the median of Teku, Lodestar and Prysm in
+the same slot, and minus the node's own `block` event. In seconds, the median over our four nodes
+for each run, then the worst 5 % of all runs of the version together:
+
+| Version | Available, behind | Available, after the block | In fork choice, behind | In fork choice, after the block |
+|---|---|---|---|---|
+| main, 9f04381 | 0.14, 0.15; 0.35 | 0.42, 0.37; 0.88 | 0.10, 0.09; 0.30 | 0.42, 0.37; 0.88 |
+| A, 60919db | 0.01; 0.13 | 0.21; 0.74 | 0.10; 0.35 | 0.38; 0.86 |
+| B, c69b829 | 0.03; 0.14 | 0.25; 0.86 | 0.10; 0.30 | 0.39; 1.00 |
+| C, 771b4c2 | 0.13; 0.32 | 0.33; 0.79 | 0.11; 0.32 | 0.35; 0.80 |
+| D, 31a23a2 | 0.09, 0.10; 0.28 | 0.31, 0.30; 0.78 | 0.07, 0.08; 0.27 | 0.34, 0.34; 0.82 |
+| E, 30b37ce | 0.10, 0.09; 0.27 | 0.30, 0.29; 0.72 | 0.08, 0.06; 0.29 | 0.33, 0.31; 0.80 |
+| F, 5193bb4 | 0.09, 0.08; 0.28 | 0.30, 0.32; 0.71 | 0.07, 0.07; 0.29 | 0.34, 0.35; 0.79 |
+| G, ad13ace | 0.13, 0.10; 0.29 | 0.31, 0.31; 0.71 | 0.09, 0.08; 0.30 | 0.34, 0.34; 0.82 |
+| H, c0ae43e | 0.08, 0.11; 0.29 | 0.30, 0.30; 0.77 | 0.05, 0.06; 0.29 | 0.34, 0.34; 0.83 |
+| H without E | 0.11, 0.10; 0.27 | 0.29, 0.29; 0.77 | 0.06, 0.06; 0.27 | 0.31, 0.31; 0.80 |
+| D and I, daa4cb0 | 0.07, 0.08; 0.28 | 0.29, 0.29; 0.77 | 0.06, 0.08; 0.30 | 0.34, 0.34; 0.81 |
+
+From main to the end of the branch, our nodes said that a payload was there 0.06 to 0.08 s sooner
+beside Teku, Lodestar and Prysm, and 0.08 to 0.13 s sooner after their own blocks. The median of
+our four nodes went from 0.60 to 0.50 s after the start of the slot, and that of Teku, Lodestar and
+Prysm was 0.42 and 0.38 s in the same runs. They had it in their fork choice 0.01 to 0.04 s sooner
+beside the others, and 0.03 to 0.08 s after their own blocks.
+
+- **What each does:** A says that a payload is there once it passed the checks of the gossip and its
+  columns are here, before the execution client answers, as the payload committee needs no more. B
+  hands payloads to the execution client on a thread of its own. C writes new blocks, payloads and
+  the pointers to the head on a thread of its own, and says that a payload is there only once the
+  envelope and the columns are on disk, so that what was announced outlasts a kill: that took back
+  what A won. D hands a payload to the execution client as soon as it passed its checks or its block
+  was added, instead of at the end of the loop's turn. I (b3b88ae) reads the digits of
+  `engine_getBlobsV2`'s answer many at a time. Both runs with it were 0.01 to 0.02 s ahead of both
+  runs of D alone, about as much as runs differ, and it saves 12 ms of each answer, as below.
+- **Dropped,** since none was ahead of D by more than two runs of one version differ: E wrote a
+  payload's columns as soon as all were there, but in these networks the payload always came first.
+  F took blocks, payloads and the execution client's blobs between batches of votes. G made the
+  columns into a record on the saver's thread, and the payload's envelope then waited behind it. H
+  hashed them there on up to 8 threads. Their commits are reverted on the branch.
+- **Where the rest goes,** in builds that logged each step, medians of two of our nodes: asking the
+  execution client for the blobs, which begins as the block comes, took 81 to 98 ms, making the
+  cells and columns of them 70 to 78 ms, and the chain's thread took them 19 to 39 ms later. Making
+  the columns into one record, which hashes each, took 70 and 27 ms on the chain's thread (in E,
+  which does that as D does). Writing the columns took 18 and 11 ms, the envelope 7 and 8, and the
+  chain's thread knew 21 and 22 ms later that they were written. Without the other nodes, on an idle
+  machine of the same kind, the cells of 13 blobs take 37.5 ms on one thread and 4.4 ms on 13, so in
+  the network the ten nodes that make cells at the same moment slow each other down. The answer of
+  `engine_getBlobsV2` with 13 blobs has 3.6 MB of JSON. Reading it took 18 to 19 ms there before I,
+  and 6.8 ms after (14.2 and 3.5 ms on a laptop).
+- **On main,** a node said `execution_payload_available` only once the payload was in its fork
+  choice, and nothing of `execution_payload`, so both are that time.
+- **Votes and blocks:** in every run, all votes of the payload committee counted and were for the
+  payload, all votes and sync messages counted in full, and no block was missing.
+- **CPU and memory** of our nodes didn't change: 36 to 45 % of one core on average, and at most
+  17 to 47 MiB each.
+- **Runs differ:** two runs of one version had medians up to 0.03 s apart behind the others, and
+  up to 0.05 s after their own blocks, so compare more than one run.
+
+```sh
+tools/time_payloads.py --save times.json 384 NAME=URL...
+tools/compare_payloads.py 6 8 71 cl-03-teku-besu,cl-04-lodestar-reth,cl-05-prysm-nethermind times.json
+```
+
+`time_payloads.py` starts at slot 8 here, with each NAME the service's name in the enclave and URL
+its Beacon API, as `kurtosis port print ENCLAVE NAME http` gives it.
+
 ### Beside five clients on a public devnet
 
 On December 23, 2026 (UTC), this node, ethlambda, Lighthouse, Teku, Lodestar and Nimbus followed the
