@@ -1,10 +1,10 @@
 // What all checks share: the verdicts, and what the node knows when a message comes.
 
 use crate::Seen;
-use bls::SignatureSet;
+use crate::signed::Signatures;
 use fork_choice::{Entry, Store};
 use transition::{Invalid, Outcome, Step, signing};
-use types::{Root, Signature, Ssz};
+use types::{Fork, PqSignature, Root, Signature, Ssz};
 
 /// Why a message isn't passed on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,6 +59,24 @@ pub(crate) fn should<T>(outcome: Outcome<T>) -> Verdict<T> {
     }
 }
 
+/// A message, and what is said to be a validator's signature. Which of the two counts depends
+/// on the fork.
+pub(crate) struct Claim<'b> {
+    pub message: Root,
+    pub signature: &'b Signature,
+    pub pq_signature: &'b PqSignature,
+}
+
+/// Notes that a validator has to have signed a message. A state has the keys either from
+/// before Izar or from then on, and says nothing about signatures with the others.
+pub(crate) fn expect_claim(step: &mut Step, index: u64, is_izar: bool, claim: &Claim) -> Verdict {
+    or_ignore(
+        step.s.has(Fork::Izar) == is_izar,
+        "a message is from the other side of Izar's start",
+    )?;
+    must(step.expect_signed_by(index, &claim.message, claim.signature, claim.pq_signature))
+}
+
 /// Checks messages that come at one moment.
 pub struct Gate<'a> {
     pub store: &'a mut Store,
@@ -91,7 +109,17 @@ impl<'a> Gate<'a> {
     /// Looks at the state after the head.
     pub fn at_head<T>(&mut self, look: impl FnOnce(&mut Step) -> Verdict<T>) -> Verdict<T> {
         let head = self.head()?;
-        should(self.store.at_block(head.place, look))?
+        should(self.store.at_block_now(head.place, look))?
+    }
+
+    /// Whether the rules of Izar hold in an epoch.
+    pub(crate) fn is_izar(&self, epoch: u64) -> bool {
+        epoch >= self.store.s.start_of(Fork::Izar)
+    }
+
+    /// The same for the epoch that is now.
+    pub(crate) fn is_izar_now(&self) -> bool {
+        self.is_izar(self.store.current_epoch())
     }
 
     /// What is signed for an object in some epoch. The fork is the one that is
@@ -104,13 +132,11 @@ impl<'a> Gate<'a> {
         signing::signing_root(&s, object, &domain)
     }
 
-    /// Checks that a validator signed all of these messages.
-    pub(crate) fn check_signer(&mut self, index: u64, signed: &[(Root, Signature)]) -> Verdict {
+    /// Checks that a validator signed a message of some epoch.
+    pub(crate) fn check_signer(&mut self, index: u64, epoch: u64, claim: &Claim) -> Verdict {
+        let is_izar = self.is_izar(epoch);
         self.at_head(|step| {
-            let pubkey = [must(step.validator(index))?.pubkey];
-            for (message, signature) in signed.iter() {
-                must(step.expect_signature(&pubkey, message, signature))?;
-            }
+            expect_claim(step, index, is_izar, claim)?;
             must(step.settle())
         })
     }
@@ -119,13 +145,13 @@ impl<'a> Gate<'a> {
     pub(crate) fn signature_of(
         &mut self,
         index: u64,
-        message: &Root,
-        signature: &Signature,
-    ) -> Verdict<Vec<SignatureSet>> {
+        epoch: u64,
+        claim: &Claim,
+    ) -> Verdict<Signatures> {
+        let is_izar = self.is_izar(epoch);
         self.at_head(|step| {
-            let pubkey = [must(step.validator(index))?.pubkey];
-            must(step.expect_signature(&pubkey, message, signature))?;
-            Ok(step.take_signatures())
+            expect_claim(step, index, is_izar, claim)?;
+            Ok(Signatures::take(step))
         })
     }
 

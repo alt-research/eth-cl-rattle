@@ -67,7 +67,7 @@ pub(crate) fn key_in(pubkey: &Pubkey) -> Option<PqPubkey> {
 }
 
 /// The other way around.
-pub(crate) fn as_pubkey(key: &PqPubkey) -> Pubkey {
+pub fn as_pubkey(key: &PqPubkey) -> Pubkey {
     let mut pubkey = [0; 48];
     pubkey[8..].copy_from_slice(key);
     pubkey

@@ -39,12 +39,13 @@ mod upgrade;
 mod validators;
 mod withdrawals;
 
+pub use block::{has_few_signatures, slashing_signatures};
 pub use committees::Committees;
 pub use genesis::{genesis_state, is_valid_genesis_state};
 pub use income::BlockRewards;
 pub use math::{Invalid, Outcome, ensure};
 pub use payload::{has_whole_transactions, requests_list, versioned_hash};
-pub use post_quantum::{PqCheck, is_vrf_proof, legacy_key, legacy_vrf_root};
+pub use post_quantum::{PqCheck, as_pubkey, is_vrf_proof, legacy_key, legacy_vrf_root};
 pub use rewards::{AttestationRewards, Deltas, IdealReward};
 pub use shared::{KeyBatch, Shared};
 pub use step::Step;

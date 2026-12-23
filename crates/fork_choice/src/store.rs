@@ -304,6 +304,27 @@ impl Store {
         Ok(look(&mut Step::new(&s, &mut entry.state, &mut self.shared)))
     }
 
+    /// Looks at the state after a block as messages of now are checked with it. Izar changes
+    /// all keys, so once it has started, a state from before is first moved on to it. That
+    /// isn't done for a chain that is far behind.
+    pub fn at_block_now<T>(
+        &mut self,
+        place: usize,
+        look: impl FnOnce(&mut Step) -> T,
+    ) -> Outcome<T> {
+        let start = self.s.start_of(Fork::Izar);
+        let entry = self.entry(place)?;
+        if entry.fork >= Fork::Izar || self.current_epoch() < start {
+            return self.at_block(place, look);
+        }
+        let checkpoint = Checkpoint {
+            epoch: start,
+            root: entry.root,
+        };
+        ensure(self.counts_core(), "the chain isn't known up to Izar")?;
+        self.at_checkpoint(&checkpoint, look)
+    }
+
     /// Where the state of a checkpoint is. Makes it if it isn't there yet.
     pub(crate) fn checkpoint_state(&mut self, checkpoint: &Checkpoint) -> Outcome<usize> {
         let mut i = 0;

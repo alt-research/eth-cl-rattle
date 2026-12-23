@@ -8,8 +8,30 @@ use crate::post_quantum::{is_vrf_proof, mix_in};
 use crate::step::Step;
 use hashes::sha256;
 use types::{
-    BeaconBlock, BeaconBlockBody, BeaconBlockHeader, Eth1Data, Fork, SignedBeaconBlock, Ssz,
+    AttesterSlashing, BeaconBlock, BeaconBlockBody, BeaconBlockHeader, Eth1Data, Fork,
+    SignedBeaconBlock, Spec, Ssz,
 };
+
+/// Whether a block has no more signatures of attesters than it may have, from Izar on. They
+/// are large, and aren't put together.
+pub fn has_few_signatures(s: &Spec, body: &BeaconBlockBody) -> bool {
+    let mut slashing: u64 = 0;
+    for it in body.attester_slashings.iter() {
+        slashing = slashing.saturating_add(slashing_signatures(it));
+    }
+    let mut all = slashing;
+    for attestation in body.attestations.iter() {
+        all = all.saturating_add(attestation.aggregation_bits.count() as u64);
+    }
+    all <= s.max_attestation_signatures_per_block
+        && slashing <= s.max_attester_slashing_signatures_per_block
+}
+
+/// How many signatures the two attestations have that exclude each other, from Izar on.
+pub fn slashing_signatures(slashing: &AttesterSlashing) -> u64 {
+    let first = slashing.attestation_1.attesting_indices.len() as u64;
+    first.saturating_add(slashing.attestation_2.attesting_indices.len() as u64)
+}
 
 impl<'a> Step<'a> {
     /// Notes that the proposer has to have signed the block.
@@ -137,23 +159,6 @@ impl<'a> Step<'a> {
             .min(self.s.max_deposits)
     }
 
-    /// Whether a block has no more signatures of attesters than it may have, from Izar on. They
-    /// are large, and aren't put together.
-    pub fn has_few_signatures(&self, body: &BeaconBlockBody) -> bool {
-        let mut slashing: u64 = 0;
-        for it in body.attester_slashings.iter() {
-            for attestation in [&it.attestation_1, &it.attestation_2] {
-                slashing = slashing.saturating_add(attestation.attesting_indices.len() as u64);
-            }
-        }
-        let mut all = slashing;
-        for attestation in body.attestations.iter() {
-            all = all.saturating_add(attestation.aggregation_bits.count() as u64);
-        }
-        all <= self.s.max_attestation_signatures_per_block
-            && slashing <= self.s.max_attester_slashing_signatures_per_block
-    }
-
     /// Whether few enough of the votes in a block are from the orbit, which has less to say.
     fn has_few_from_orbit(&mut self, body: &BeaconBlockBody) -> Outcome<bool> {
         let mut count: u64 = 0;
@@ -172,7 +177,7 @@ impl<'a> Step<'a> {
     pub fn process_operations(&mut self, body: &BeaconBlockBody, parent_slot: u64) -> Outcome {
         let is_izar = self.s.has(Fork::Izar);
         ensure(
-            !is_izar || self.has_few_signatures(body),
+            !is_izar || has_few_signatures(&self.s, body),
             "a block has too many signatures",
         )?;
         ensure(

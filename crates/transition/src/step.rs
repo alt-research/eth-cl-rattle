@@ -97,7 +97,7 @@ impl<'a> Step<'a> {
 
     /// Notes that a validator has to have signed a message. Which of the signatures counts
     /// depends on the fork.
-    pub(crate) fn expect_signed_by(
+    pub fn expect_signed_by(
         &mut self,
         index: u64,
         message: &Root,

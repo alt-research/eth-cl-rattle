@@ -1,8 +1,8 @@
 // Votes of validators for blocks, alone and put together.
 
-use crate::gate::{Gate, Refusal, Verdict, must, or_ignore, or_reject, should};
+use crate::gate::{Claim, Gate, Refusal, Verdict, must, or_ignore, or_reject, should};
 use crate::seen::{Votes, chosen};
-use crate::signed::{Note, Unsettled};
+use crate::signed::{Note, Signatures, Unsettled};
 use hashes::{low_word, sha256};
 use transition::Step;
 use transition::constants::{
@@ -12,7 +12,8 @@ use transition::constants::{
 use transition::math::{divide, remainder};
 use types::network::{SignedAggregateAndProof, SingleAttestation};
 use types::{
-    Attestation, AttestationData, Fork, IndexedAttestation, Pubkey, Root, Seq, Signature, Spec, Ssz,
+    Attestation, AttestationData, Fork, IndexedAttestation, PqSignature, Pubkey, Root, Seq,
+    Signature, Spec, Ssz,
 };
 
 /// A vote as a slasher takes it.
@@ -20,13 +21,14 @@ fn indexed(
     mut attesters: Vec<u64>,
     data: &AttestationData,
     signature: &Signature,
+    pq_signatures: Vec<PqSignature>,
 ) -> IndexedAttestation {
     attesters.sort_unstable();
     IndexedAttestation {
         attesting_indices: Seq::new(attesters),
         data: *data,
         signature: *signature,
-        pq_signatures: Seq::new(Vec::new()),
+        pq_signatures: Seq::new(pq_signatures),
     }
 }
 
@@ -63,10 +65,23 @@ impl<'a> Gate<'a> {
             self.is_time_for_attestation(s, data.slot),
             "an attestation comes at the wrong time",
         )?;
+        or_ignore(
+            self.is_izar(data.target.epoch) == self.is_izar_now(),
+            "an attestation is from the other side of Izar's start",
+        )?;
         or_reject(
             data.target.epoch == self.store.epoch_of(data.slot),
             "an attestation's slot isn't in its epoch",
         )?;
+        if s.has(Fork::Izar) {
+            // A state has the attesters of three epochs, the one before its own first.
+            let head = self.head()?.place;
+            let newest = self.store.epoch_of(self.entry(head)?.state().slot);
+            or_ignore(
+                data.target.epoch.saturating_add(1) >= newest,
+                "an epoch's attesters aren't known any more",
+            )?;
+        }
         let place = self.known(&data.beacon_block_root)?;
         or_reject(
             self.store.has_checkpoint(place, &data.target),
@@ -101,10 +116,8 @@ impl<'a> Gate<'a> {
         index: u64,
         subnet: u64,
     ) -> Verdict<Vec<u64>> {
-        let (slots, subnets) = (
-            self.store.s.slots_per_epoch,
-            self.store.s.attestation_subnet_count,
-        );
+        let slots = self.store.s.slots_per_epoch;
+        let subnets = self.rules_at(data.slot).attestation_subnets();
         self.at_duties(data.target.epoch, |step| {
             let (members, per_slot) = committee(step, data.slot, index)?;
             let before = per_slot.saturating_mul(remainder(data.slot, slots));
@@ -122,6 +135,7 @@ impl<'a> Gate<'a> {
         data: &AttestationData,
         attester: u64,
         signature: &Signature,
+        pq_signature: &PqSignature,
     ) -> Verdict<Unsettled> {
         let note = Note::Vote((data.target.epoch, attester));
         // A second vote of a validator for a target is refused, but a slasher wants it if
@@ -131,13 +145,27 @@ impl<'a> Gate<'a> {
         {
             return Err(refusal);
         }
-        let message = self.message(data, DOMAIN_BEACON_ATTESTER, data.target.epoch);
-        let sets = self.signature_of(attester, &message, signature)?;
+        let epoch = data.target.epoch;
+        let claim = Claim {
+            message: self.message(data, DOMAIN_BEACON_ATTESTER, epoch),
+            signature,
+            pq_signature,
+        };
+        let signatures = self.signature_of(attester, epoch, &claim)?;
         let mut vote = None;
         if self.seen.is_watched() {
-            vote = Some(indexed(vec![attester], data, signature));
+            let pq_signatures = if self.is_izar(epoch) {
+                vec![pq_signature.clone()]
+            } else {
+                Vec::new()
+            };
+            vote = Some(indexed(vec![attester], data, signature, pq_signatures));
         }
-        Ok(Unsettled { sets, note, vote })
+        Ok(Unsettled {
+            signatures,
+            note,
+            vote,
+        })
     }
 
     /// `beacon_attestation_{subnet}` until Deneb
@@ -162,7 +190,10 @@ impl<'a> Gate<'a> {
             "an attestation's bits don't fit its committee",
         )?;
         match chosen(&members, bits).as_slice() {
-            [attester] => self.vote_unsettled(data, *attester, &attestation.signature),
+            [attester] => {
+                let none = PqSignature::zero(&s);
+                self.vote_unsettled(data, *attester, &attestation.signature, &none)
+            }
             _ => Err(Refusal::Reject("an attestation isn't from one validator")),
         }
     }
@@ -187,7 +218,12 @@ impl<'a> Gate<'a> {
             members.contains(&attestation.attester_index),
             "an attester isn't in the committee",
         )?;
-        self.vote_unsettled(data, attestation.attester_index, &attestation.signature)
+        self.vote_unsettled(
+            data,
+            attestation.attester_index,
+            &attestation.signature,
+            &attestation.pq_signature,
+        )
     }
 
     /// `beacon_aggregate_and_proof`
@@ -202,6 +238,10 @@ impl<'a> Gate<'a> {
         let aggregate = &proof.aggregate;
         let data = &aggregate.data;
         let s = self.rules_at(data.slot);
+        or_ignore(
+            !self.is_izar(data.target.epoch) && !self.is_izar_now(),
+            "votes aren't put together from Izar on",
+        )?;
         or_ignore(
             self.is_time_for_attestation(&s, data.slot),
             "an aggregate comes at the wrong time",
@@ -234,7 +274,7 @@ impl<'a> Gate<'a> {
             self.message(proof, DOMAIN_AGGREGATE_AND_PROOF, epoch),
             self.message(data, DOMAIN_BEACON_ATTESTER, epoch),
         ];
-        let sets = self.at_duties(epoch, |step| {
+        let (signatures, attesters) = self.at_duties(epoch, |step| {
             let (members, _) = committee(step, data.slot, index)?;
             or_reject(
                 bits.len() == members.len(),
@@ -260,13 +300,16 @@ impl<'a> Gate<'a> {
             must(step.expect_signature(&key, &messages[0], &proof.selection_proof))?;
             must(step.expect_signature(&key, &messages[1], &signed.signature))?;
             must(step.expect_signature(&pubkeys, &messages[2], &aggregate.signature))?;
-            Ok((step.take_signatures(), attesters))
+            Ok((Signatures::take(step), attesters))
         })?;
-        let (sets, attesters) = sets;
         let mut vote = None;
         if self.seen.is_watched() {
-            vote = Some(indexed(attesters, data, &aggregate.signature));
+            vote = Some(indexed(attesters, data, &aggregate.signature, Vec::new()));
         }
-        Ok(Unsettled { sets, note, vote })
+        Ok(Unsettled {
+            signatures,
+            note,
+            vote,
+        })
     }
 }

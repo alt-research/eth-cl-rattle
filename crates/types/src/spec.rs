@@ -413,6 +413,15 @@ impl Spec {
         self.fork >= fork
     }
 
+    /// How many subnets the votes of a slot are spread over.
+    pub fn attestation_subnets(&self) -> u64 {
+        if self.has(Fork::Izar) {
+            self.attestation_subnet_count_izar
+        } else {
+            self.attestation_subnet_count
+        }
+    }
+
     /// The members of a payload timeliness committee.
     pub fn ptc_seats(&self) -> u64 {
         if self.has(Fork::Izar) {

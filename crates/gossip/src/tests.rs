@@ -279,11 +279,11 @@ fn attester_slashings_end_with_gloas() {
         ),
         (
             47_500,
-            Refusal::Ignore("attesters can't be slashed from Gloas on"),
+            Refusal::Ignore("attesters can't be slashed from Gloas until Izar"),
         ),
         (
             99_000,
-            Refusal::Ignore("attesters can't be slashed from Gloas on"),
+            Refusal::Ignore("attesters can't be slashed from Gloas until Izar"),
         ),
     ] {
         let mut gate = Gate::new(&mut store, &mut seen, time);
