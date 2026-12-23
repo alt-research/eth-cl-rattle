@@ -97,12 +97,15 @@ recursion ends, and a few lemmas.
   whose numbers are impossible, and `beacon` asks it. No other made-up state can stop the
   program, but what comes out for it means nothing. A state with the right root can't be
   made up.
-- **There are few threads.** Some decompress public keys before the first block. In `beacon
-  node`, one more has the sockets and eight dial other nodes, and they hand each other
-  messages under locks. The proof that it never panics covers all of them, but not that no
-  message gets lost or waits for long. Nothing is
-  proved to end there, as for all of `beacon`, and Rattle's proofs of ending assume that no
-  thread is starved. The crates start no threads.
+- **Nothing is proved about how threads work together.** Some decompress public keys before the
+  first block, and `crates/cores` shares the hashing of a new state among some. In `beacon
+  node`, the chain, the network, the disk, the execution client and other work have threads of
+  their own, eight more dial other nodes, and each connection over TCP has two. They hand each
+  other messages under locks, and sleep until some come. The proof that it never panics covers
+  all of them, but not that no message gets lost or waits for long: that a thread is woken is
+  only tested, and each also looks again by itself after a second at most, or after a minute if
+  all it does is ask the router. Nothing is proved to end there, as for all of `beacon`, and
+  Rattle's proofs of ending assume that no thread is starved.
 - **Payloads.** Their hashes are checked. Whether their transactions are right is up to an
   execution client. `beacon` asks one only with `--execution-endpoint`, and then takes
   its word: nothing is proved or checked about the answer, except that reading it can't
