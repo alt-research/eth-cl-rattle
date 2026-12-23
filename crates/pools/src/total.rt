@@ -10,13 +10,15 @@ mod bids;
 mod contents;
 mod operations;
 mod payloads;
+mod signed_votes;
 mod sync;
 mod votes;
 
 pub use attestations::Attestations;
 pub use bids::Bids;
 pub use contents::{Contents, Pools};
-pub use operations::Operations;
+pub use operations::{Operations, parts_of};
 pub use payloads::PayloadAttestations;
+pub use signed_votes::SignedVotes;
 pub use sync::SyncSignatures;
 pub use votes::{Choice, Group};

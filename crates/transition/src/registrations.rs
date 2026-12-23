@@ -1,4 +1,5 @@
-// Registrations of post-quantum keys, from Heze on.
+// Registrations of post-quantum keys in Heze. On networks that go on to Izar, those of
+// validators and builders that leave stay, so that nobody else can take their keys.
 
 use crate::edit::Edit;
 use crate::math::Outcome;
@@ -111,9 +112,11 @@ impl<'a> Step<'a> {
             let Some(target) = self.find(&pubkey) else {
                 return Ok(());
             };
+            let taker = self.state.validators.at(target)?;
             if target == place
                 || request.sweep_threshold != 0
-                || !is_active(self.state.validators.at(target)?, self.current_epoch())
+                || !is_active(taker, self.current_epoch())
+                || self.s.keeps_registrations() && taker.exit_epoch != FAR_FUTURE
                 || !self.has_own_key(target as u64)
             {
                 return Ok(());

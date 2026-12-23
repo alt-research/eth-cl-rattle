@@ -14,3 +14,4 @@ hashes = { path = "../hashes" }
 ssz = { path = "../ssz" }
 table = { path = "../table" }
 types = { path = "../types" }
+xmss = { path = "../xmss" }

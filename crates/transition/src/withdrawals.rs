@@ -5,7 +5,7 @@ use crate::constants::BUILDER_INDEX_FLAG;
 use crate::edit::Edit;
 use crate::math::{Invalid, Outcome, add, ensure, remainder, rest, subtract};
 use crate::step::Step;
-use crate::validators::{address_of, has_execution_credentials, max_effective_balance};
+use crate::validators::{has_execution_credentials, max_effective_balance, withdrawal_address};
 use types::{Address, ExecutionPayload, FAR_FUTURE, Fork, Seq, Withdrawal};
 
 /// The withdrawals of a block, and how many entries of each queue they used up.
@@ -116,7 +116,7 @@ impl<'a> Step<'a> {
                 && validator.effective_balance >= least
                 && balance > least
             {
-                let address = address_of(&validator.withdrawal_credentials);
+                let address = withdrawal_address(&self.s, validator);
                 expected.push(index, address, request.amount.min(balance - least))?;
             }
             done += 1;
@@ -160,12 +160,12 @@ impl<'a> Step<'a> {
             let balance = *self.state.balances.at(index as usize)?;
             let balance = subtract(balance, expected.withdrawn(index)?)?;
             if has_execution_credentials(&self.s, validator) {
-                let credentials = &validator.withdrawal_credentials;
-                let most = max_effective_balance(&self.s, credentials);
+                let address = withdrawal_address(&self.s, validator);
+                let most = max_effective_balance(&self.s, validator);
                 if validator.withdrawable_epoch <= epoch && balance > 0 {
-                    expected.push(index, address_of(credentials), balance)?;
+                    expected.push(index, address, balance)?;
                 } else if validator.effective_balance == most && balance > most {
-                    expected.push(index, address_of(credentials), balance - most)?;
+                    expected.push(index, address, balance - most)?;
                 }
             }
             index = remainder(index.saturating_add(1), count);

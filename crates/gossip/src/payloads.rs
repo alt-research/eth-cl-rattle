@@ -1,7 +1,7 @@
 // Payloads that come apart from their blocks, what builders bid to make them,
 // what proposers want from builders, and who saw them in time (EIP-7732).
 
-use crate::gate::{Gate, Verdict, must, or_ignore, or_known, or_reject, should};
+use crate::gate::{Claim, Gate, Verdict, must, or_ignore, or_known, or_reject, should};
 use crate::signed::{Note, Unsettled};
 use payload_hash::block_hash;
 use transition::constants::{
@@ -132,6 +132,11 @@ impl<'a> Gate<'a> {
         )?;
         let note = Note::PayloadVote((data.slot, index));
         self.expect_new(&note)?;
+        let epoch = self.store.epoch_of(data.slot);
+        or_ignore(
+            self.is_izar(epoch) == self.is_izar_now(),
+            "a payload attestation is from the other side of Izar's start",
+        )?;
         or_ignore(
             self.is_now(data.slot),
             "a payload attestation isn't for this slot",
@@ -141,16 +146,20 @@ impl<'a> Gate<'a> {
             self.entry(place)?.slot == data.slot,
             "a payload attestation isn't for its slot's block",
         )?;
-        let message = self.message(data, DOMAIN_PTC_ATTESTER, self.store.epoch_of(data.slot));
+        let claim = Claim {
+            message: self.message(data, DOMAIN_PTC_ATTESTER, epoch),
+            signature: &signed.signature,
+            pq_signature: &signed.pq_signature,
+        };
         self.at_head(|step| {
             or_reject(
                 should(step.ptc(data.slot))?.contains(&index),
                 "a validator isn't in the payload committee",
             )
         })?;
-        let sets = self.signature_of(index, &message, &signed.signature)?;
+        let signatures = self.signature_of(index, epoch, &claim)?;
         Ok(Unsettled {
-            sets,
+            signatures,
             note,
             vote: None,
         })
@@ -169,6 +178,11 @@ impl<'a> Gate<'a> {
         or_ignore(self.is_gloas(slot), "there are no builders yet")?;
         or_ignore(!self.has_started(slot), "a proposer's slot has started")?;
         let epoch = self.store.epoch_of(slot);
+        // Izar draws the proposers of its first epoch when it starts, so nobody knows them.
+        or_ignore(
+            epoch == 0 || epoch != self.store.s.start_of(Fork::Izar),
+            "a proposer's slot is in the first epoch of Izar",
+        )?;
         let lookahead = self.store.s.min_seed_lookahead;
         let first = self.start_of(epoch.saturating_sub(lookahead));
         or_ignore(
@@ -194,8 +208,12 @@ impl<'a> Gate<'a> {
             proposer == preferences.validator_index,
             "a validator doesn't propose in the slot",
         )?;
-        let message = self.message(preferences, DOMAIN_PROPOSER_PREFERENCES, epoch);
-        self.check_signer(proposer, &[(message, signed.signature)])?;
+        let claim = Claim {
+            message: self.message(preferences, DOMAIN_PROPOSER_PREFERENCES, epoch),
+            signature: &signed.signature,
+            pq_signature: &signed.pq_signature,
+        };
+        self.check_signer(proposer, epoch, &claim)?;
         self.seen.preferences.insert(key, preferences.clone());
         Ok(())
     }
@@ -303,10 +321,10 @@ impl<'a> Gate<'a> {
                 "a builder isn't for payloads",
             )?;
             or_reject(step.is_active_builder(builder), "a builder isn't active")?;
+            let key = builder.any_key(&step.s);
             for request in exits.iter() {
                 or_ignore(
-                    request.pubkey != builder.pubkey
-                        || request.source_address != builder.execution_address,
+                    request.pubkey != key || request.source_address != builder.execution_address,
                     "a builder is about to leave",
                 )?;
             }

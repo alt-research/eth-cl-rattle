@@ -4,6 +4,7 @@
 use crate::gate::{Gate, Verdict, or_known, or_reject};
 use crate::seen::{Signed, Votes, has_all, note};
 use bls::{SignatureSet, verify_batch};
+use transition::{PqCheck, Step};
 use types::{IndexedAttestation, Root};
 
 /// How many messages are checked again together if one of all is wrong.
@@ -18,18 +19,45 @@ pub(crate) enum Note {
     Contribution((u64, u64, u64), (u64, Root, u64), Votes),
 }
 
+/// What still has to be checked of a message.
+pub(crate) struct Signatures {
+    sets: Vec<SignatureSet>,
+    /// Those from Izar on.
+    checks: Vec<PqCheck>,
+}
+
+impl Signatures {
+    pub(crate) fn take(step: &mut Step) -> Signatures {
+        Signatures {
+            sets: step.take_signatures(),
+            checks: step.take_pq_checks(),
+        }
+    }
+
+    /// Whether those from Izar on are right. Nothing is gained from checking them together.
+    fn are_checks_right(&self) -> bool {
+        for check in &self.checks {
+            if !check.is_right() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// A message with which nothing is wrong, except maybe its signatures.
 pub struct Unsettled {
-    pub(crate) sets: Vec<SignatureSet>,
+    pub(crate) signatures: Signatures,
     pub(crate) note: Note,
     /// The vote as a slasher takes it, if one watches.
     pub(crate) vote: Option<IndexedAttestation>,
 }
 
+/// Whether all signatures from before Izar are right.
 fn are_signed(messages: &[Unsettled]) -> bool {
     let mut sets = Vec::new();
     for message in messages {
-        for set in &message.sets {
+        for set in &message.signatures.sets {
             sets.push(*set);
         }
     }
@@ -43,7 +71,11 @@ pub fn which_are_signed(messages: &[Unsettled]) -> Vec<bool> {
     for group in messages.chunks(GROUP) {
         let is_right = is_all_right || are_signed(group);
         for message in group.chunks(1) {
-            out.push(is_right || are_signed(message));
+            let mut is_signed = is_right || are_signed(message);
+            for message in message {
+                is_signed = is_signed && message.signatures.are_checks_right();
+            }
+            out.push(is_signed);
         }
     }
     out
@@ -78,7 +110,8 @@ impl<'a> Gate<'a> {
 
     /// Both parts for one message.
     pub(crate) fn settle_alone(&mut self, message: Unsettled) -> Verdict {
-        let is_signed = verify_batch(&message.sets);
+        let signatures = &message.signatures;
+        let is_signed = verify_batch(&signatures.sets) && signatures.are_checks_right();
         self.settle(message, is_signed)
     }
 

@@ -7,6 +7,9 @@ into them.
 | What | From | License |
 |---|---|---|
 | The rules, in all crates | [Consensus specs](https://github.com/ethereum/consensus-specs/tree/v1.7.1) v1.7.1 and [EIPs](https://github.com/ethereum/EIPs) | CC0 |
+| The rules of Izar | The same specs, at [`4ea152e`](https://github.com/ethereum/consensus-specs/tree/4ea152e4b6a4a4d1d3e5bcfc51796f38a10497b4) | CC0 |
+| The rules of leanXMSS, in `crates/xmss` | [lean-xmss](https://github.com/ethereum/lean-xmss) | Apache-2.0 |
+| Keys and signatures for tests, `crates/xmss/src/signatures.txt` | Made with [py-lean-pq](https://github.com/leanEthereum/leanVM/tree/main/bindings/python) 0.26.0, which the consensus specs use | MIT or Apache-2.0 |
 | The rules of cells and KZG proofs, in `crates/kzg` | The same, and the [cryptography specs](https://github.com/ethereum/cryptography-specs) | CC0 |
 | The trusted setup, `crates/kzg/trusted_setup_4096.json`, unchanged | The [KZG ceremony](https://github.com/ethereum/kzg-ceremony), as in the consensus specs | CC0 |
 | The map to the curve's second group and its isogeny, in `crates/bls` | [RFC 9380](https://www.rfc-editor.org/rfc/rfc9380), sections 8.8 and E.3 | The [IETF Trust's terms](https://trustee.ietf.org/license-info/) |

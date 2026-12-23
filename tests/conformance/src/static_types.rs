@@ -14,6 +14,9 @@ pub fn run(case: &Case) -> Result<(), String> {
         "Attestations" => check::<Seq<Attestation, shape::Attestations>>(case, &s),
         "AttesterSlashing" => check::<AttesterSlashing>(case, &s),
         "AttesterSlashings" => check::<Seq<AttesterSlashing, shape::AttesterSlashings>>(case, &s),
+        "AttestingSet" => check::<AttestingSet>(case, &s),
+        "AttestingSetIndices" => check::<Seq<u64, shape::AttestingSetIndices>>(case, &s),
+        "AttestingSets" => check::<Seq<AttestingSet, shape::AttestingSets>>(case, &s),
         "AttestingIndices" => check::<Seq<u64, shape::AttestingIndices>>(case, &s),
         "BLSToExecutionChange" => check::<BlsToExecutionChange>(case, &s),
         "BLSToExecutionChanges" => {
@@ -98,6 +101,10 @@ pub fn run(case: &Case) -> Result<(), String> {
         "ProposerPreferences" => check::<network::ProposerPreferences>(case, &s),
         "ProposerSlashing" => check::<ProposerSlashing>(case, &s),
         "ProposerSlashings" => check::<Seq<ProposerSlashing, shape::ProposerSlashings>>(case, &s),
+        "SetSweepThresholdRequest" => check::<SetSweepThresholdRequest>(case, &s),
+        "SweepThresholdRequests" => {
+            check::<Seq<SetSweepThresholdRequest, shape::SweepThresholdRequests>>(case, &s)
+        }
         "SignedAggregateAndProof" => check::<network::SignedAggregateAndProof>(case, &s),
         "SignedBLSToExecutionChange" => check::<SignedBlsToExecutionChange>(case, &s),
         "SignedBeaconBlock" => check::<SignedBeaconBlock>(case, &s),
@@ -122,6 +129,13 @@ pub fn run(case: &Case) -> Result<(), String> {
             check::<Seq<ValidatorPqRegistrationRequest, shape::ValidatorPqRequests>>(case, &s)
         }
         "VoluntaryExit" => check::<VoluntaryExit>(case, &s),
+        "VRFProof" => check::<VrfProof>(case, &s),
+        "VoluntaryExitRequest" => check::<VoluntaryExitRequest>(case, &s),
+        "VoluntaryExitRequests" => {
+            check::<Seq<VoluntaryExitRequest, shape::VoluntaryExitRequests>>(case, &s)
+        }
+        "XMSSSignature" => check::<PqSignature>(case, &s),
+        "XMSSSignatures" => check::<Seq<PqSignature, shape::PqSignatures>>(case, &s),
         "VoluntaryExits" => check::<Seq<SignedVoluntaryExit, shape::VoluntaryExits>>(case, &s),
         "Withdrawal" => check::<Withdrawal>(case, &s),
         "WithdrawalRequest" => check::<WithdrawalRequest>(case, &s),

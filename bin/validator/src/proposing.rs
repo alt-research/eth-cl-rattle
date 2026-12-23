@@ -308,6 +308,7 @@ fn propose_bid(
     let signed = SignedBeaconBlock {
         message: block,
         signature,
+        pq_signature: types::Seq::new(Vec::new()),
     };
     let body = encode(s, &signed);
     // The node hands the block to the builder that it asked for the bid.

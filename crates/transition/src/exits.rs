@@ -153,7 +153,7 @@ impl<'a> Step<'a> {
         let validator = self.state.validators.edit(place)?;
         validator.exit_epoch = epoch;
         validator.withdrawable_epoch = withdrawable_epoch;
-        if self.s.has(Fork::Heze) {
+        if self.s.has(Fork::Heze) && !self.s.keeps_registrations() {
             self.remove_validator_registration(place as u64)?;
         }
         Ok(())
@@ -188,7 +188,7 @@ impl<'a> Step<'a> {
         self.initiate_exit(place)?;
         let vector = self.s.epochs_per_slashings_vector;
         let validator = self.state.validators.edit(place)?;
-        validator.slashed = true;
+        validator.set_slashed();
         validator.withdrawable_epoch = validator.withdrawable_epoch.max(add(epoch, vector)?);
         let balance = validator.effective_balance;
         let entry = remainder(epoch, vector) as usize;

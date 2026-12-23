@@ -38,7 +38,7 @@ fn wanted<N: Node>(node: &N, body: &Json) -> Result<Option<Vec<u64>>, Response> 
     }
     // The head knows all validators.
     let place = find_state(node, "head")?;
-    let places = look_at(node, &place, |_, state| Ok(places(state, &who)))?;
+    let places = look_at(node, &place, |s, state| Ok(places(s, state, &who)))?;
     let mut indices = Vec::with_capacity(places.len());
     for place in places {
         indices.push(place as u64);

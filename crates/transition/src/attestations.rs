@@ -1,16 +1,18 @@
 // Attestations: votes of committees for blocks and checkpoints.
 
 use crate::constants::{
-    DOMAIN_BEACON_ATTESTER, DOMAIN_PTC_ATTESTER, FLAG_WEIGHTS, PROPOSER_WEIGHT, TIMELY_HEAD,
-    TIMELY_SOURCE, TIMELY_TARGET, WEIGHT_DENOMINATOR,
+    DOMAIN_BEACON_ATTESTER, DOMAIN_PTC_ATTESTER, PROPOSER_WEIGHT, TIMELY_HEAD, TIMELY_SOURCE,
+    TIMELY_TARGET, WEIGHT_DENOMINATOR,
 };
 use crate::edit::Edit;
-use crate::math::{Invalid, Outcome, add, divide, ensure, multiply, remainder, square_root};
+use crate::math::{Invalid, Outcome, add, divide, ensure, multiply, remainder, scale, square_root};
+use crate::orbit::has;
 use crate::step::Step;
 use bls::{KeySum, PublicKey, SignatureSet};
+use types::network::PayloadAttestationMessage;
 use types::{
     Attestation, AttestationData, Bits, Fork, IndexedAttestation, PayloadAttestation,
-    PayloadAttestationData, PendingAttestation, Ptc, Seq, Signature, shape,
+    PayloadAttestationData, PendingAttestation, PqSignature, Ptc, Seq, Signature, shape,
 };
 
 /// How the keys of one committee's signers get added up.
@@ -153,7 +155,8 @@ impl<'a> Step<'a> {
     fn kept_committees(&self, slot: u64) -> Option<usize> {
         let epoch = divide(slot, self.s.slots_per_epoch);
         let decision = self.decision_root(epoch)?;
-        self.shared.find_committees(epoch, &decision)
+        self.shared
+            .find_committees(epoch, &decision, self.s.has(Fork::Izar))
     }
 
     /// The public keys of validators. `None` if one of them is no valid point.
@@ -243,6 +246,10 @@ impl<'a> Step<'a> {
         attestation: &Attestation,
         attesters: &[u64],
     ) -> Outcome {
+        if self.s.has(Fork::Izar) {
+            let signatures = &attestation.pq_signatures;
+            return self.expect_pq_attesters(attesters, &attestation.data, signatures);
+        }
         if !self.s.checks_signatures {
             return Ok(());
         }
@@ -318,6 +325,25 @@ impl<'a> Step<'a> {
         }
     }
 
+    /// The same from Izar on, when each attester's own signature is there.
+    pub fn expect_pq_attesters(
+        &mut self,
+        indices: &[u64],
+        data: &AttestationData,
+        signatures: &[PqSignature],
+    ) -> Outcome {
+        ensure(
+            signatures.len() == indices.len(),
+            "an attestation doesn't have a signature of each attester",
+        )?;
+        let message = self.message(data, DOMAIN_BEACON_ATTESTER, data.target.epoch);
+        for (index, signature) in indices.iter().zip(signatures) {
+            let key = self.validator(*index)?.pq_pubkey();
+            self.expect_pq_signature(&key, &message, signature);
+        }
+        Ok(())
+    }
+
     /// Notes that some validators have to have signed attestation data.
     pub(crate) fn expect_attesters(
         &mut self,
@@ -342,6 +368,10 @@ impl<'a> Step<'a> {
             i += 1;
         }
         ensure(!indices.is_empty(), "an attestation has no attesters")?;
+        if self.s.has(Fork::Izar) {
+            let signatures = &attestation.pq_signatures;
+            return self.expect_pq_attesters(indices, &attestation.data, signatures);
+        }
         self.expect_attesters(indices, &attestation.data, &attestation.signature)
     }
 
@@ -472,6 +502,14 @@ impl<'a> Step<'a> {
             && self.is_for_same_slot(data)?;
         let mut builder_weight = 0;
         let mut numerator = 0;
+        let weights = self.flag_weights();
+        // From Izar on, votes of the orbit bring more, since it is seldom a validator's turn.
+        let (orbit, candidates) = if self.s.has(Fork::Izar) {
+            let set = self.attesting_set(data.target.epoch)?;
+            (set.orbit.to_vec(), set.orbit_candidate_count)
+        } else {
+            (Vec::new(), 0)
+        };
         for attester in attesters {
             let place = *attester as usize;
             let old = if is_current {
@@ -485,7 +523,7 @@ impl<'a> Step<'a> {
             while flag < 3 {
                 if flags[flag] && old >> flag & 1 == 0 {
                     new |= 1 << flag;
-                    weight = weight.saturating_add(FLAG_WEIGHTS[flag]);
+                    weight = weight.saturating_add(weights[flag]);
                 }
                 flag += 1;
             }
@@ -493,7 +531,11 @@ impl<'a> Step<'a> {
                 continue;
             }
             let balance = self.state.validators.at(place)?.effective_balance;
-            let reward = multiply(self.base_reward(balance)?, weight)?;
+            let mut base_reward = self.base_reward(balance)?;
+            if has(&orbit, *attester) {
+                base_reward = scale(base_reward, candidates, orbit.len() as u64)?;
+            }
+            let reward = multiply(base_reward, weight)?;
             numerator = add(numerator, reward)?;
             if old == 0 {
                 builder_weight = add(builder_weight, balance)?;
@@ -550,6 +592,18 @@ impl<'a> Step<'a> {
         self.expect_signature(&pubkeys, &message, signature)
     }
 
+    /// The same for the message of one member, which is all there is from Izar on.
+    pub fn expect_payload_vote(&mut self, message: &PayloadAttestationMessage) -> Outcome {
+        let data = &message.data;
+        let signed = self.message(data, DOMAIN_PTC_ATTESTER, self.epoch_of(data.slot));
+        self.expect_signed_by(
+            message.validator_index,
+            &signed,
+            &message.signature,
+            &message.pq_signature,
+        )
+    }
+
     pub fn process_payload_attestation(&mut self, attestation: &PayloadAttestation) -> Outcome {
         let data = &attestation.data;
         ensure(
@@ -589,6 +643,7 @@ impl<'a> Step<'a> {
             attesting_indices: Seq::new(attesters),
             data: attestation.data,
             signature: attestation.signature,
+            pq_signatures: attestation.pq_signatures.clone(),
         })
     }
 }

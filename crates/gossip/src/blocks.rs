@@ -1,10 +1,12 @@
 // Blocks, and the headers of blocks that sidecars have with them.
 
-use crate::gate::{Gate, Refusal, Verdict, must, or_ignore, or_reject, should};
+use crate::gate::{
+    Claim, Gate, Refusal, Verdict, expect_claim, must, or_ignore, or_reject, should,
+};
 use crate::seen::{Advanced, Signed};
 use fork_choice::PayloadStatus;
-use transition::Step;
 use transition::constants::DOMAIN_BEACON_PROPOSER;
+use transition::{Step, has_few_signatures};
 use types::{
     BeaconBlock, BeaconBlockHeader, Fork, Root, SignedBeaconBlock, SignedBeaconBlockHeader, Ssz,
 };
@@ -51,21 +53,32 @@ impl<'a> Gate<'a> {
         look: impl FnOnce(&mut Step) -> Verdict<T>,
     ) -> Verdict<T> {
         let head = self.head()?.place;
-        if should(
-            self.store
-                .at_block(head, |step| step.knows_committees(epoch)),
-        )? {
-            return should(self.store.at_block(head, look))?;
+        let is_new = self.is_izar(epoch);
+        if self.entry(head)?.fork >= Fork::Izar || !is_new {
+            let knows = self
+                .store
+                .at_block(head, |step| step.knows_committees(epoch));
+            if should(knows)? {
+                return should(self.store.at_block(head, look))?;
+            }
+        }
+        if is_new {
+            return self.at_later_slot(head, self.start_of(epoch), look);
         }
         let now = self.start_of(self.store.epoch_of(self.slot()));
         self.at_later_slot(head, now, look)
     }
 
     /// Who should propose the block of a slot that builds on this one.
-    fn proposer_after(&mut self, parent: usize, slot: u64) -> Verdict<u64> {
-        let known = self.store.at_block(parent, |step| step.proposer_at(slot));
-        if let Ok(Ok(proposer)) = known {
-            return Ok(proposer);
+    pub(crate) fn proposer_after(&mut self, parent: usize, slot: u64) -> Verdict<u64> {
+        // Izar draws them again when it starts.
+        let is_drawn_again =
+            self.is_izar(self.store.epoch_of(slot)) && self.entry(parent)?.fork < Fork::Izar;
+        if !is_drawn_again {
+            let known = self.store.at_block(parent, |step| step.proposer_at(slot));
+            if let Ok(Ok(proposer)) = known {
+                return Ok(proposer);
+            }
         }
         self.at_later_slot(parent, slot, |step| must(step.proposer_at(slot)))
     }
@@ -75,8 +88,12 @@ impl<'a> Gate<'a> {
     pub fn is_signed(&mut self, signed: &SignedBeaconBlock) -> bool {
         let block = &signed.message;
         let epoch = self.store.epoch_of(block.slot);
-        let message = self.message(block, DOMAIN_BEACON_PROPOSER, epoch);
-        self.check_signer(block.proposer_index, &[(message, signed.signature)])
+        let claim = Claim {
+            message: self.message(block, DOMAIN_BEACON_PROPOSER, epoch),
+            signature: &signed.signature,
+            pq_signature: &signed.pq_signature,
+        };
+        self.check_signer(block.proposer_index, epoch, &claim)
             .is_ok()
     }
 
@@ -107,18 +124,32 @@ impl<'a> Gate<'a> {
         let root = header.root(&self.store.s);
         if let Some(known) = self.seen.headers.get(&root)
             && known.signature == signed.signature
+            && known.pq_signature == signed.pq_signature
         {
             return Ok(parent);
         }
         let epoch = self.store.epoch_of(header.slot);
-        let message = self.message(header, DOMAIN_BEACON_PROPOSER, epoch);
-        self.check_signer(header.proposer_index, &[(message, signed.signature)])?;
+        let claim = Claim {
+            message: self.message(header, DOMAIN_BEACON_PROPOSER, epoch),
+            signature: &signed.signature,
+            pq_signature: &signed.pq_signature,
+        };
+        if self.is_izar_now() && !self.is_izar(epoch) {
+            // The head no longer has the keys from before Izar, but the parent does.
+            let checked = self.store.at_block(parent, |step| {
+                expect_claim(step, header.proposer_index, false, &claim)?;
+                must(step.settle())
+            });
+            should(checked)??;
+        } else {
+            self.check_signer(header.proposer_index, epoch, &claim)?;
+        }
         or_reject(
             self.proposer_after(parent, header.slot)? == header.proposer_index,
             "a block is from the wrong proposer",
         )?;
-        self.seen.headers.insert(root, *signed);
-        self.seen.note_signed(Signed::Header(*signed));
+        self.seen.headers.insert(root, signed.clone());
+        self.seen.note_signed(Signed::Header(signed.clone()));
         Ok(parent)
     }
 
@@ -137,6 +168,7 @@ impl<'a> Gate<'a> {
                 body_root: block.body.root(&s),
             },
             signature: signed.signature,
+            pq_signature: signed.pq_signature.clone(),
         }
     }
 
@@ -232,6 +264,10 @@ impl<'a> Gate<'a> {
         )?;
         self.check_age(block.slot)?;
         let s = self.store.s.at(fork);
+        or_reject(
+            fork < Fork::Izar || has_few_signatures(&s, &block.body),
+            "a block has too many signatures",
+        )?;
         let bid = &block.body.signed_execution_payload_bid.message;
         if fork < Fork::Gloas {
             self.check_parent_payload(block, fork)?;

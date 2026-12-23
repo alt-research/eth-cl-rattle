@@ -5,7 +5,7 @@ use crate::beacon::{
 };
 use crate::container;
 use crate::lists::{Bits, Seq};
-use crate::{Address, Pubkey, Root, Signature, shape};
+use crate::{Address, PqSignature, Pubkey, Root, Signature, shape};
 
 container! {
     Eth1Block {
@@ -45,7 +45,8 @@ container! {
         committee_index: u64;
         attester_index: u64;
         data: AttestationData;
-        signature: Signature;
+        signature: Signature [replaced in Izar];
+        pq_signature: PqSignature [from Izar];
     }
 }
 
@@ -175,7 +176,8 @@ container! {
     PayloadAttestationMessage {
         validator_index: u64;
         data: PayloadAttestationData;
-        signature: Signature;
+        signature: Signature [replaced in Izar];
+        pq_signature: PqSignature [from Izar];
     }
 }
 
@@ -192,6 +194,7 @@ container! {
 container! {
     SignedProposerPreferences {
         message: ProposerPreferences;
-        signature: Signature;
+        signature: Signature [replaced in Izar];
+        pq_signature: PqSignature [from Izar];
     }
 }

@@ -222,11 +222,11 @@ fn state(s: &Spec, epoch: u64) -> BeaconState {
             pubkey: key(i).public_key().to_bytes(),
             withdrawal_credentials: [0; 32],
             effective_balance: 32 * ETH,
-            slashed: false,
             activation_eligibility_epoch: 0,
             activation_epoch: 0,
             exit_epoch: FAR_FUTURE,
             withdrawable_epoch: FAR_FUTURE,
+            aside: Aside::default(),
         });
         state.balances.push(32 * ETH);
     }

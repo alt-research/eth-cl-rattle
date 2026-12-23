@@ -104,10 +104,19 @@ impl<'a> Step<'a> {
                 "a missing payload can't have requests",
             );
         }
-        // Heze added requests, which older payloads don't have.
-        let is_older =
-            self.s.has(Fork::Heze) && self.epoch_of(parent.slot) < self.s.start_of(Fork::Heze);
-        let root = if is_older {
+        // Heze and Izar added requests, which older payloads don't have.
+        let parent_epoch = self.epoch_of(parent.slot);
+        let root = if self.s.has(Fork::Izar) {
+            if parent_epoch < self.s.start_of(Fork::Izar) {
+                ensure(
+                    requests.voluntary_exits.is_empty() && requests.sweep_thresholds.is_empty(),
+                    "an older payload can't have new requests",
+                )?;
+                requests.root(&self.s.at(Fork::Heze))
+            } else {
+                requests.root(&self.s)
+            }
+        } else if self.s.has(Fork::Heze) && parent_epoch < self.s.start_of(Fork::Heze) {
             ensure(
                 requests.validator_pq_registrations.is_empty()
                     && requests.builder_pq_registrations.is_empty(),
@@ -169,6 +178,15 @@ impl<'a> Step<'a> {
         for request in requests.builder_exits.iter() {
             self.process_builder_exit_request(request)?;
         }
+        if self.s.has(Fork::Izar) {
+            for request in requests.voluntary_exits.iter() {
+                self.process_voluntary_exit_request(request)?;
+            }
+            for request in requests.sweep_thresholds.iter() {
+                self.process_sweep_threshold_request(request)?;
+            }
+            return Ok(());
+        }
         for request in requests.validator_pq_registrations.iter() {
             self.process_validator_pq_registration(request)?;
         }
@@ -190,6 +208,8 @@ pub fn requests_list(s: &types::Spec, requests: &ExecutionRequests) -> Vec<Vec<u
     put_requests(s, 4, &requests.builder_exits, &mut list);
     put_requests(s, 5, &requests.validator_pq_registrations, &mut list);
     put_requests(s, 6, &requests.builder_pq_registrations, &mut list);
+    put_requests(s, 7, &requests.voluntary_exits, &mut list);
+    put_requests(s, 8, &requests.sweep_thresholds, &mut list);
     list
 }
 

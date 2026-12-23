@@ -148,6 +148,16 @@ macro_rules! read_member {
     };
 }
 
+/// The name that a field has in JSON, which is its own unless another one is given.
+macro_rules! shown {
+    ($field:ident) => {
+        stringify!($field)
+    };
+    ($field:ident, $name:ident) => {
+        stringify!($name)
+    };
+}
+
 /// How many members an object has.
 #[cfg(test)]
 pub(crate) fn count_members(text: &[u8]) -> usize {
@@ -169,9 +179,12 @@ pub(crate) fn count_fields(active: &[u8]) -> usize {
 
 /// Says how containers look in JSON: their members, in order, with the forks
 /// that have them. All fields have to be named, or it doesn't compile, and a
-/// test compares the forks with those in `types`.
+/// test compares the forks with those in `types`. A field that replaced another one in some
+/// fork is `named` as that one.
 macro_rules! members {
-    ($($name:ident { $($field:ident $(as $how:ident)? $([$($when:tt)*])?;)* })*) => {
+    ($($name:ident {
+        $($field:ident $(named $shown:ident)? $(as $how:ident)? $([$($when:tt)*])?;)*
+    })*) => {
         $(
             impl ToJson for $name {
                 fn put_json(&self, s: &Spec, out: &mut Vec<u8>) {
@@ -179,7 +192,7 @@ macro_rules! members {
                     let $name { $($field,)* } = self;
                     $(
                         if types::presence!(s $(, $($when)*)?) == types::Presence::Here {
-                            object.name(out, stringify!($field));
+                            object.name(out, shown!($field $(, $shown)?));
                             put_member!(*$field, s, out $(, $how)?);
                         }
                     )*
@@ -193,7 +206,8 @@ macro_rules! members {
                     $(
                         if types::presence!(s $(, $($when)*)?) == types::Presence::Here {
                             let place = &mut found.$field;
-                            read_member!(s, value, stringify!($field), place $(, $how)?)?;
+                            let name = shown!($field $(, $shown)?);
+                            read_member!(s, value, name, place $(, $how)?)?;
                         }
                     )*
                     Ok(found)

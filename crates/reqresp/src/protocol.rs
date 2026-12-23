@@ -11,6 +11,8 @@ pub enum Protocol {
     Ping,
     MetaDataV2,
     MetaDataV3,
+    /// From Izar on, without the subnets of the sync committee.
+    MetaDataV4,
     BlocksByRange,
     BlocksByRoot,
     BlocksByHead,
@@ -28,13 +30,17 @@ pub enum Protocol {
     LightOptimistic,
 }
 
-pub const PROTOCOLS: [Protocol; 19] = [
+/// How many there are.
+pub const COUNT: usize = 20;
+
+pub const PROTOCOLS: [Protocol; COUNT] = [
     Protocol::StatusV1,
     Protocol::StatusV2,
     Protocol::Goodbye,
     Protocol::Ping,
     Protocol::MetaDataV2,
     Protocol::MetaDataV3,
+    Protocol::MetaDataV4,
     Protocol::BlocksByRange,
     Protocol::BlocksByRoot,
     Protocol::BlocksByHead,
@@ -65,6 +71,7 @@ impl Protocol {
             Protocol::Ping => "/eth2/beacon_chain/req/ping/1/ssz_snappy",
             Protocol::MetaDataV2 => "/eth2/beacon_chain/req/metadata/2/ssz_snappy",
             Protocol::MetaDataV3 => "/eth2/beacon_chain/req/metadata/3/ssz_snappy",
+            Protocol::MetaDataV4 => "/eth2/beacon_chain/req/metadata/4/ssz_snappy",
             Protocol::BlocksByRange => "/eth2/beacon_chain/req/beacon_blocks_by_range/2/ssz_snappy",
             Protocol::BlocksByRoot => "/eth2/beacon_chain/req/beacon_blocks_by_root/2/ssz_snappy",
             Protocol::BlocksByHead => "/eth2/beacon_chain/req/beacon_blocks_by_head/1/ssz_snappy",
@@ -118,6 +125,8 @@ impl Protocol {
             // Both are new in Fulu. But Nimbus asks for no others in the forks before, and
             // leaves a node that doesn't have them.
             Protocol::StatusV2 | Protocol::MetaDataV3 => true,
+            // Nor does it harm to have the next one early, or the last one for longer.
+            Protocol::MetaDataV4 => true,
             Protocol::StatusV1 => fork < Fork::Gloas,
             Protocol::MetaDataV2 => fork >= Fork::Altair && fork < Fork::Gloas,
             Protocol::BlobsByRange | Protocol::BlobsByRoot => {
@@ -130,7 +139,7 @@ impl Protocol {
             Protocol::LightBootstrap
             | Protocol::LightUpdates
             | Protocol::LightFinality
-            | Protocol::LightOptimistic => fork >= Fork::Altair,
+            | Protocol::LightOptimistic => fork >= Fork::Altair && fork < Fork::Izar,
         }
     }
 
@@ -144,6 +153,7 @@ impl Protocol {
                 | Protocol::Ping
                 | Protocol::MetaDataV2
                 | Protocol::MetaDataV3
+                | Protocol::MetaDataV4
         )
     }
 }

@@ -11,5 +11,6 @@ rattle_library(
         "//crates/ssz",
         "//crates/table",
         "//crates/types",
+        "//crates/xmss",
     ],
 )

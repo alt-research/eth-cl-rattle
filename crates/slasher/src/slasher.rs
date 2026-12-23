@@ -190,12 +190,19 @@ pub struct Slasher {
     headers: Vec<SignedBeaconBlockHeader>,
     suspects: Vec<Suspect>,
     held: Vec<IndexedAttestation>,
-    /// Validators that it found something against.
-    reported: Set<u64>,
-    reported_proposers: Set<u64>,
+    /// Validators that it found something against, and with which kind of signature. No block
+    /// can have what was found against someone before Izar with the old kind, so it isn't
+    /// enough from Izar on.
+    reported: Set<(u64, u64)>,
+    reported_proposers: Set<(u64, u64)>,
     counts: Counts,
     /// Steps in a row in which votes waited for files.
     delays: u64,
+}
+
+/// Tells the signatures from Izar on from those before.
+fn kind_of(vote: &IndexedAttestation) -> u64 {
+    !vote.pq_signatures.is_empty() as u64
 }
 
 /// Whether a vote has a validator. Its indices go up.
@@ -709,13 +716,15 @@ impl Slasher {
         }
         match self.proposals.get(&(slot, proposer)) {
             Some(first) => {
-                if first.message != header.message && !self.reported_proposers.contains(&proposer) {
+                let kind = !header.pq_signature.is_empty() as u64;
+                let is_known = self.reported_proposers.contains(&(proposer, kind));
+                if first.message != header.message && !is_known {
                     let slashing = ProposerSlashing {
-                        signed_header_1: *first,
+                        signed_header_1: first.clone(),
                         signed_header_2: header,
                     };
                     findings.push(Finding::Proposer(slashing));
-                    self.reported_proposers.insert(proposer, ());
+                    self.reported_proposers.insert((proposer, kind), ());
                     self.counts.double_proposals = self.counts.double_proposals.saturating_add(1);
                 }
             }
@@ -739,6 +748,7 @@ impl Slasher {
         };
         let span = target.saturating_sub(source).saturating_add(1);
         let held = self.held.len();
+        let kind = kind_of(vote);
         let mut found = Vec::new();
         let mut recorded = false;
         for validator in vote.attesting_indices.iter() {
@@ -746,7 +756,7 @@ impl Slasher {
             let Some(own) = self.cell(validator, target) else {
                 continue;
             };
-            if !self.reported.contains(&validator)
+            if !self.reported.contains(&(validator, kind))
                 && let Some((epoch, data, way)) =
                     self.compare(validator, source, target, number, own)
             {
@@ -834,7 +844,8 @@ impl Slasher {
     fn resolve(&mut self, findings: &mut Vec<Finding>) {
         let suspects = std::mem::take(&mut self.suspects);
         for suspect in suspects {
-            if self.reported.contains(&suspect.validator) {
+            let kind = self.held.get(suspect.held).map_or(0, kind_of);
+            if self.reported.contains(&(suspect.validator, kind)) {
                 continue;
             }
             if !self.is_read(suspect.target) {
@@ -846,7 +857,7 @@ impl Slasher {
             };
             for index in slashing.attestation_1.attesting_indices.iter() {
                 if contains(&slashing.attestation_2, *index) {
-                    self.reported.insert(*index, ());
+                    self.reported.insert((*index, kind), ());
                 }
             }
             let count = match suspect.way {
@@ -863,6 +874,7 @@ impl Slasher {
     }
 
     /// The slashing of a conflict, if the kept vote is there and the two votes are slashable.
+    /// No block can have two votes with signatures of different kinds together.
     fn slashing(&self, suspect: &Suspect) -> Option<AttesterSlashing> {
         let new = self.held.get(suspect.held)?;
         let kept = self
@@ -874,6 +886,7 @@ impl Slasher {
         };
         let validator = suspect.validator;
         let is_slashable = is_slashable_data(&first.data, &second.data)
+            && kind_of(first) == kind_of(second)
             && contains(first, validator)
             && contains(second, validator);
         if !is_slashable {
@@ -911,7 +924,7 @@ impl Slasher {
             let mut headers = Vec::new();
             for ((slot, _), header) in self.proposals.entries() {
                 if slot.checked_div(config.slots) == Some(*epoch) {
-                    headers.push(*header);
+                    headers.push(header.clone());
                 }
             }
             if *epoch >= start && !headers.is_empty() {

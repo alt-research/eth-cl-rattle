@@ -67,6 +67,9 @@ impl<'a> Step<'a> {
             self.process_attestation(attestation, parent_slot)?;
         }
         rewards.attestations = self.balance(proposer)?.saturating_sub(before);
+        if self.s.has(Fork::Izar) {
+            return Ok(rewards);
+        }
         let (_, for_each) = self.sync_rewards()?;
         let count = self.state.current_sync_committee.pubkeys.len();
         for i in 0..count {
@@ -85,8 +88,8 @@ impl<'a> Step<'a> {
         aggregate: &SyncAggregate,
     ) -> Outcome<Vec<(u64, u64, bool)>> {
         ensure(
-            self.s.has(Fork::Altair),
-            "there is no sync committee in Phase 0",
+            self.s.has(Fork::Altair) && !self.s.has(Fork::Izar),
+            "there is no sync committee in this fork",
         )?;
         let (reward, _) = self.sync_rewards()?;
         let committee = self.state.current_sync_committee.pubkeys.to_vec();

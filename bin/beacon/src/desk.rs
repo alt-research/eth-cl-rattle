@@ -40,7 +40,7 @@ use types::network::{
 };
 use types::{
     Address, Attestation, BeaconState, ExecutionPayload, ExecutionPayloadEnvelope,
-    ExecutionRequests, Fork, Root, Seq, Signature, Spec, Ssz,
+    ExecutionRequests, Fork, Reveal, Root, Seq, Spec, Ssz,
 };
 
 /// For how many slots before a vote its subnet is joined, so that others know it by then.
@@ -324,9 +324,9 @@ impl Desk {
 
     pub fn keep_vote(&mut self, gate: &mut Gate, vote: &SingleAttestation) {
         if self.is_open {
-            let votes = &mut self.pools.attestations;
+            let pools = &mut self.pools;
             let _ = gate.at_duties(vote.data.target.epoch, |step| {
-                Ok(votes.add_single(step, vote).is_ok())
+                Ok(pools.add_vote(step, vote).is_ok())
             });
         }
     }
@@ -649,7 +649,7 @@ impl Desk {
         &mut self,
         node: &mut Node,
         slot: u64,
-        randao: &Signature,
+        reveal: Reveal,
         graffiti: &Root,
         wishes: &Wishes,
     ) -> Result<NewBlock, Refusal> {
@@ -747,7 +747,7 @@ impl Desk {
         let mut step = Step::new(&ready.s, &mut ready.applied, shared);
         let contents = self.pools.choose(&mut step).map_err(failed)?;
         let wish = Wish {
-            randao_reveal: *randao,
+            reveal,
             graffiti: *graffiti,
             eth1_data: None,
             deposits: Vec::new(),
@@ -855,6 +855,10 @@ impl Desk {
         }
         // One that was asked before, but whose bids another request has taken over.
         if wishes.ticket.is_some() || wishes.builders.is_empty() || !ready.s.has(Fork::Gloas) {
+            return None;
+        }
+        // From Izar on, they can't tell the validator by its signature any more.
+        if ready.s.has(Fork::Izar) {
             return None;
         }
         let errand = ready.errand.as_ref()?;

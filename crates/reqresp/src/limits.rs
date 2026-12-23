@@ -2,8 +2,8 @@
 
 use crate::messages::{
     BlocksByHead, BlocksByRange, ColumnsByRange, LightUpdatesByRange, MetaDataV2, MetaDataV3,
-    RequestedBlobs, RequestedBlocks, RequestedColumns, RequestedPayloads, SlotRange, StatusV1,
-    StatusV2,
+    MetaDataV4, RequestedBlobs, RequestedBlocks, RequestedColumns, RequestedPayloads, SlotRange,
+    StatusV1, StatusV2,
 };
 use crate::protocol::Protocol;
 use types::light::{
@@ -74,6 +74,7 @@ pub fn request_limits(s: &Spec, protocol: Protocol) -> Limits {
         Protocol::Goodbye | Protocol::Ping => fixed::<u64>(s),
         Protocol::MetaDataV2
         | Protocol::MetaDataV3
+        | Protocol::MetaDataV4
         | Protocol::LightFinality
         | Protocol::LightOptimistic => Limits::exactly(0),
         Protocol::LightBootstrap => Limits::exactly(root),
@@ -110,6 +111,7 @@ pub fn answer_limits(s: &Spec, protocol: Protocol) -> Option<Limits> {
         Protocol::Goodbye | Protocol::Ping => fixed::<u64>(s),
         Protocol::MetaDataV2 => fixed::<MetaDataV2>(s),
         Protocol::MetaDataV3 => fixed::<MetaDataV3>(s),
+        Protocol::MetaDataV4 => fixed::<MetaDataV4>(s),
         Protocol::BlocksByRange | Protocol::BlocksByRoot | Protocol::BlocksByHead => Limits {
             least: shortest::<SignedBeaconBlock>(s),
             most: longest_block(s),
@@ -146,7 +148,7 @@ pub fn answer_limits(s: &Spec, protocol: Protocol) -> Option<Limits> {
 /// What light clients get. Its headers have the extra data of a payload, which can be as
 /// long as the Engine API lets it be, from Capella on until Gloas.
 fn light<T: Ssz>(s: &Spec) -> Option<Limits> {
-    if !s.has(Fork::Altair) {
+    if !s.has(Fork::Altair) || s.has(Fork::Izar) {
         return None;
     }
     let least = shortest::<T>(s);

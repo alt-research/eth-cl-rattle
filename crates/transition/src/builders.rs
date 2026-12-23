@@ -6,12 +6,13 @@ use crate::constants::{
 };
 use crate::edit::Edit;
 use crate::math::{Outcome, add, ensure, remainder};
+use crate::post_quantum::deposit_key;
 use crate::step::Step;
 use crate::validators::address_of;
 use types::{
     Address, Builder, BuilderDepositRequest, BuilderExitRequest, BuilderPendingPayment,
-    BuilderPendingWithdrawal, FAR_FUTURE, Fork, Pubkey, SignedExecutionPayloadBid,
-    SignedExecutionPayloadEnvelope,
+    BuilderPendingWithdrawal, FAR_FUTURE, Fork, PqPubkey, PqSignature, Pubkey,
+    SignedExecutionPayloadBid, SignedExecutionPayloadEnvelope, Ssz, key_in,
 };
 
 impl<'a> Step<'a> {
@@ -20,6 +21,20 @@ impl<'a> Step<'a> {
         for page in self.state.builders.pages() {
             for builder in page.iter() {
                 if builder.pubkey == *pubkey {
+                    return Some(i);
+                }
+                i = i.saturating_add(1);
+            }
+        }
+        None
+    }
+
+    /// The same from Izar on.
+    fn find_pq_builder(&self, key: &PqPubkey) -> Option<usize> {
+        let mut i = 0usize;
+        for page in self.state.builders.pages() {
+            for builder in page.iter() {
+                if builder.pq_pubkey == *key {
                     return Some(i);
                 }
                 i = i.saturating_add(1);
@@ -68,17 +83,20 @@ impl<'a> Step<'a> {
         Ok(self.builder(index)?.balance >= add(bound, amount)?)
     }
 
-    /// Puts a new builder in the place of one that has left, or at the end.
+    /// Puts a new builder in the place of one that has left, or at the end. Only one of the
+    /// two keys counts, depending on the fork.
     pub(crate) fn add_builder(
         &mut self,
         pubkey: &Pubkey,
+        pq_pubkey: &PqPubkey,
         execution_address: &Address,
         amount: u64,
         slot: u64,
-    ) -> Outcome {
+    ) -> Outcome<usize> {
         let epoch = self.current_epoch();
         let builder = Builder {
             pubkey: *pubkey,
+            pq_pubkey: *pq_pubkey,
             version: PAYLOAD_BUILDER_VERSION,
             execution_address: *execution_address,
             balance: amount,
@@ -90,29 +108,24 @@ impl<'a> Step<'a> {
         while i < count {
             let old = self.state.builders.at(i)?;
             if old.withdrawable_epoch <= epoch && old.balance == 0 {
-                return self.state.builders.set(i, builder);
+                self.state.builders.set(i, builder)?;
+                return Ok(i);
             }
             i += 1;
         }
         self.state.builders.push(builder);
-        Ok(())
+        Ok(count)
     }
 
     pub fn process_builder_deposit_request(&mut self, request: &BuilderDepositRequest) -> Outcome {
         if request.withdrawal_credentials[0] != BUILDER_WITHDRAWAL {
             return Ok(());
         }
+        if self.s.has(Fork::Izar) {
+            return self.process_pq_builder_deposit(request);
+        }
         if let Some(place) = self.find_builder(&request.pubkey) {
-            let epoch = add(
-                self.current_epoch(),
-                self.s.min_builder_withdrawability_delay,
-            )?;
-            let builder = self.state.builders.edit(place)?;
-            if builder.withdrawable_epoch != FAR_FUTURE && builder.balance == 0 {
-                builder.withdrawable_epoch = epoch;
-            }
-            builder.balance = add(builder.balance, request.amount)?;
-            return Ok(());
+            return self.top_up_builder(place, request.amount);
         }
         if self.is_deposit_signed(
             &request.pubkey,
@@ -122,13 +135,64 @@ impl<'a> Step<'a> {
             true,
         ) {
             let address = address_of(&request.withdrawal_credentials);
-            self.add_builder(&request.pubkey, &address, request.amount, self.state.slot)?;
+            self.add_builder(
+                &request.pubkey,
+                &[0; 40],
+                &address,
+                request.amount,
+                self.state.slot,
+            )?;
         }
         Ok(())
     }
 
+    /// The first epoch in which a builder gets its balance back that leaves now.
+    fn builder_exit_epoch(&self) -> Outcome<u64> {
+        let delay = self.s.min_builder_withdrawability_delay;
+        add(self.current_epoch(), delay)
+    }
+
+    fn top_up_builder(&mut self, place: usize, amount: u64) -> Outcome {
+        let epoch = self.builder_exit_epoch()?;
+        let builder = self.state.builders.edit(place)?;
+        if builder.withdrawable_epoch != FAR_FUTURE && builder.balance == 0 {
+            builder.withdrawable_epoch = epoch;
+        }
+        builder.balance = add(builder.balance, amount)?;
+        Ok(())
+    }
+
+    /// A builder's deposit from Izar on. Nothing has to be signed. One with a BLS key only
+    /// makes a builder that leaves at once, and can't add to that of someone else, who could
+    /// have taken its key.
+    fn process_pq_builder_deposit(&mut self, request: &BuilderDepositRequest) -> Outcome {
+        let is_legacy = key_in(&request.pubkey).is_none();
+        let key = deposit_key(&request.pubkey, &request.withdrawal_credentials);
+        let address = address_of(&request.withdrawal_credentials);
+        if let Some(place) = self.find_pq_builder(&key) {
+            if is_legacy && self.state.builders.at(place)?.execution_address != address {
+                return Ok(());
+            }
+            return self.top_up_builder(place, request.amount);
+        }
+        let slot = self.state.slot;
+        let place = self.add_builder(&[0; 48], &key, &address, request.amount, slot)?;
+        if is_legacy {
+            let epoch = self.builder_exit_epoch()?;
+            self.state.builders.edit(place)?.withdrawable_epoch = epoch;
+        }
+        Ok(())
+    }
+
+    fn find_named_builder(&self, pubkey: &Pubkey) -> Option<usize> {
+        if self.s.has(Fork::Izar) {
+            return self.find_pq_builder(&key_in(pubkey)?);
+        }
+        self.find_builder(pubkey)
+    }
+
     pub fn process_builder_exit_request(&mut self, request: &BuilderExitRequest) -> Outcome {
-        let Some(place) = self.find_builder(&request.pubkey) else {
+        let Some(place) = self.find_named_builder(&request.pubkey) else {
             return Ok(());
         };
         let builder = self.state.builders.at(place)?;
@@ -138,12 +202,9 @@ impl<'a> Step<'a> {
         {
             return Ok(());
         }
-        let epoch = add(
-            self.current_epoch(),
-            self.s.min_builder_withdrawability_delay,
-        )?;
+        let epoch = self.builder_exit_epoch()?;
         self.state.builders.edit(place)?.withdrawable_epoch = epoch;
-        if self.s.has(Fork::Heze) {
+        if self.s.has(Fork::Heze) && !self.s.keeps_registrations() {
             self.remove_builder_registration(&request.pubkey)?;
         }
         Ok(())
@@ -177,8 +238,13 @@ impl<'a> Step<'a> {
 
     /// Notes that a builder has to have signed its bid.
     pub fn expect_bid_signature(&mut self, signed: &SignedExecutionPayloadBid) -> Outcome {
-        let pubkey = self.builder(signed.message.builder_index)?.pubkey;
+        let builder = self.builder(signed.message.builder_index)?;
+        let (pubkey, key) = (builder.pubkey, builder.pq_pubkey);
         let message = self.message(&signed.message, DOMAIN_BEACON_BUILDER, self.current_epoch());
+        if self.s.has(Fork::Izar) {
+            self.expect_pq_signature(&key, &message, &signed.pq_signature);
+            return Ok(());
+        }
         self.expect_signature(&[pubkey], &message, &signed.signature)
     }
 
@@ -188,13 +254,18 @@ impl<'a> Step<'a> {
         signed: &SignedExecutionPayloadEnvelope,
     ) -> Outcome {
         let index = signed.message.builder_index;
-        let pubkey = if index == SELF_BUILD {
-            self.validator(self.state.latest_block_header.proposer_index)?
-                .pubkey
+        let (pubkey, key) = if index == SELF_BUILD {
+            let proposer = self.validator(self.state.latest_block_header.proposer_index)?;
+            (proposer.pubkey, proposer.pq_pubkey())
         } else {
-            self.builder(index)?.pubkey
+            let builder = self.builder(index)?;
+            (builder.pubkey, builder.pq_pubkey)
         };
         let message = self.message(&signed.message, DOMAIN_BEACON_BUILDER, self.current_epoch());
+        if self.s.has(Fork::Izar) {
+            self.expect_pq_signature(&key, &message, &signed.pq_signature);
+            return Ok(());
+        }
         self.expect_signature(&[pubkey], &message, &signed.signature)
     }
 
@@ -203,10 +274,12 @@ impl<'a> Step<'a> {
         let bid = &signed.message;
         if bid.builder_index == SELF_BUILD {
             ensure(bid.value == 0, "a proposer can't pay itself")?;
-            ensure(
-                signed.signature == INFINITY_SIGNATURE,
-                "a proposer's own bid isn't signed",
-            )?;
+            let is_unsigned = if self.s.has(Fork::Izar) {
+                signed.pq_signature == PqSignature::zero(&self.s)
+            } else {
+                signed.signature == INFINITY_SIGNATURE
+            };
+            ensure(is_unsigned, "a proposer's own bid isn't signed")?;
         } else {
             let builder = self.builder(bid.builder_index)?;
             ensure(self.is_active_builder(builder), "a builder isn't active")?;

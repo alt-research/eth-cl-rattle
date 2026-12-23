@@ -12,9 +12,10 @@ pub enum Fork {
     Fulu,
     Gloas,
     Heze,
+    Izar,
 }
 
-pub const FORKS: [Fork; 9] = [
+pub const FORKS: [Fork; 10] = [
     Fork::Phase0,
     Fork::Altair,
     Fork::Bellatrix,
@@ -24,6 +25,7 @@ pub const FORKS: [Fork; 9] = [
     Fork::Fulu,
     Fork::Gloas,
     Fork::Heze,
+    Fork::Izar,
 ];
 
 impl Fork {
@@ -38,13 +40,14 @@ impl Fork {
             Fork::Fulu => "fulu",
             Fork::Gloas => "gloas",
             Fork::Heze => "heze",
+            Fork::Izar => "izar",
         }
     }
 
-    /// Whether attesters can be slashed. From Gloas on, they can't until Izar, the fork after
-    /// Heze, so that one broken key can't slash many of them (EIP-8560).
+    /// Whether attesters can be slashed. In Gloas and Heze, they can't, so that one broken key
+    /// can't slash many of them (EIP-8560).
     pub fn slashes_attesters(&self) -> bool {
-        *self < Fork::Gloas
+        *self < Fork::Gloas || *self >= Fork::Izar
     }
 
     pub fn from_name(name: &str) -> Option<Fork> {
@@ -90,9 +93,9 @@ macro_rules! settings {
             pub fork: Fork,
             $(pub $name: u64,)*
             /// The version of each fork, in the order of `FORKS`.
-            pub versions: [[u8; 4]; 9],
+            pub versions: [[u8; 4]; 10],
             /// The first epoch of each fork.
-            pub epochs: [u64; 9],
+            pub epochs: [u64; 10],
             /// Epochs from which other numbers of blobs are allowed.
             pub blob_schedule: Vec<(u64, u64)>,
             /// Epochs from which other gas limits are the target.
@@ -241,6 +244,18 @@ settings! {
     // Heze
     max_validator_pq_registration_requests_per_payload: 1024, 1024;
     max_builder_pq_registration_requests_per_payload: 1024, 1024;
+    // Izar
+    ptc_size_izar: 32, 8;
+    attesting_set_epochs: 3, 3;
+    attesting_set_limit: 16_384, 16_384;
+    max_effective_balance_izar: 8_192_000_000_000, 8_192_000_000_000;
+    max_attestations_izar: 16, 16;
+    max_attestation_signatures_per_block: 1024, 128;
+    max_attester_slashing_signatures_per_block: 128, 64;
+    max_orbit_attestation_signatures_per_block: 128, 16;
+    max_attester_slashings_izar: 64, 32;
+    max_voluntary_exit_requests_per_payload: 16, 16;
+    max_set_sweep_threshold_requests_per_payload: 16, 16;
     // Configuration
     terminal_block_hash_activation_epoch: u64::MAX, u64::MAX;
     min_genesis_active_validator_count: 16_384, 64;
@@ -303,9 +318,14 @@ settings! {
     min_epochs_for_data_column_sidecars_requests: 4096, 4096;
     max_request_payloads: 128, 128;
     min_transaction_gas: 4096, 4096;
+    unregistered_validator_withdrawability_delay: 16_384, 16_384;
+    core_size: 7168, 7168;
+    orbit_size: 1024, 1024;
+    attestation_subnet_count_izar: 1, 1;
+    subnets_per_node_izar: 1, 1;
 }
 
-const MAINNET_EPOCHS: [u64; 9] = [
+const MAINNET_EPOCHS: [u64; 10] = [
     0,
     74_240,
     144_896,
@@ -315,10 +335,12 @@ const MAINNET_EPOCHS: [u64; 9] = [
     411_392,
     505_600,
     u64::MAX,
+    u64::MAX,
 ];
 
-const MINIMAL_EPOCHS: [u64; 9] = [
+const MINIMAL_EPOCHS: [u64; 10] = [
     0,
+    u64::MAX,
     u64::MAX,
     u64::MAX,
     u64::MAX,
@@ -352,10 +374,10 @@ const MINIMAL_DEPOSIT_CONTRACT: [u8; 20] = [
 ];
 
 /// Fork versions, whose first byte counts the forks.
-fn versions(last: u8) -> [[u8; 4]; 9] {
-    let mut versions = [[0, 0, 0, last]; 9];
+fn versions(last: u8) -> [[u8; 4]; 10] {
+    let mut versions = [[0, 0, 0, last]; 10];
     let mut i = 0;
-    while i < 9 {
+    while i < 10 {
         versions[i][0] = i as u8;
         i += 1;
     }
@@ -379,6 +401,12 @@ impl Spec {
         }
     }
 
+    /// Whether the registrations of post-quantum keys outlast those who made them. The consensus
+    /// specs want this from v1.7.2 on, for Izar. Networks without Izar still go by v1.7.1.
+    pub fn keeps_registrations(&self) -> bool {
+        self.start_of(Fork::Izar) != crate::FAR_FUTURE
+    }
+
     /// The same network under the rules of another fork.
     pub fn at(&self, fork: Fork) -> Spec {
         let mut spec = self.clone();
@@ -389,6 +417,33 @@ impl Spec {
     /// Whether the rules of a fork apply.
     pub fn has(&self, fork: Fork) -> bool {
         self.fork >= fork
+    }
+
+    /// How many subnets the votes of a slot are spread over.
+    pub fn attestation_subnets(&self) -> u64 {
+        if self.has(Fork::Izar) {
+            self.attestation_subnet_count_izar
+        } else {
+            self.attestation_subnet_count
+        }
+    }
+
+    /// How many of them each node stays in.
+    pub fn subnets_of_node(&self) -> u64 {
+        if self.has(Fork::Izar) {
+            self.subnets_per_node_izar
+        } else {
+            self.subnets_per_node
+        }
+    }
+
+    /// The members of a payload timeliness committee.
+    pub fn ptc_seats(&self) -> u64 {
+        if self.has(Fork::Izar) {
+            self.ptc_size_izar
+        } else {
+            self.ptc_size
+        }
     }
 
     /// The fork that is active in an epoch.
@@ -418,6 +473,15 @@ impl Spec {
                 }
             }
             _ => Presence::Here,
+        }
+    }
+
+    /// As `presence`, for a field that another one replaces in its place.
+    pub fn presence_until_replaced(&self, from: Fork, until: Fork) -> Presence {
+        if self.fork < from || self.fork >= until {
+            Presence::Never
+        } else {
+            Presence::Here
         }
     }
 

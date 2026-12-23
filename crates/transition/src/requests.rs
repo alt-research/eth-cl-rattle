@@ -7,14 +7,16 @@ use crate::constants::{
     UNSET_DEPOSIT_REQUESTS_START,
 };
 use crate::edit::Edit;
-use crate::math::{Outcome, add};
+use crate::math::{Outcome, add, remainder};
 use crate::step::Step;
 use crate::validators::{
     address_of, has_eth1_credentials, has_execution_credentials, is_active, is_compounding,
+    withdrawal_address,
 };
 use types::{
-    ConsolidationRequest, DepositRequest, FAR_FUTURE, Fork, PendingDeposit,
-    PendingPartialWithdrawal, WithdrawalRequest,
+    Address, Aside, ConsolidationRequest, DepositRequest, FAR_FUTURE, Fork, PendingDeposit,
+    PendingPartialWithdrawal, Pubkey, SetSweepThresholdRequest, VoluntaryExitRequest,
+    WithdrawalRequest, key_in,
 };
 
 impl<'a> Step<'a> {
@@ -37,6 +39,10 @@ impl<'a> Step<'a> {
         {
             self.state.deposit_requests_start_index = request.index;
         }
+        // From Izar on, a deposit with an old key is lost.
+        if self.s.has(Fork::Izar) && key_in(&request.pubkey).is_none() {
+            return;
+        }
         self.state.pending_deposits.push(PendingDeposit {
             pubkey: request.pubkey,
             withdrawal_credentials: request.withdrawal_credentials,
@@ -44,6 +50,21 @@ impl<'a> Step<'a> {
             signature: request.signature,
             slot: self.state.slot,
         });
+    }
+
+    /// The validator that a request names. From Izar on, that takes a new kind of key.
+    fn find_named(&mut self, pubkey: &Pubkey) -> Option<usize> {
+        if self.s.has(Fork::Izar) {
+            return self.find_pq(&key_in(pubkey)?);
+        }
+        self.find(pubkey)
+    }
+
+    /// Whether the execution layer's account that a request came from owns a validator.
+    fn is_owner(&self, place: usize, source: &Address) -> Outcome<bool> {
+        let validator = self.state.validators.at(place)?;
+        Ok(withdrawal_address(&self.s, validator) == *source
+            && (self.s.has(Fork::Izar) || has_execution_credentials(&self.s, validator)))
     }
 
     /// Whether a validator is active and not about to leave.
@@ -68,12 +89,13 @@ impl<'a> Step<'a> {
         if waiting == self.s.pending_partial_withdrawals_limit && !is_full_exit {
             return Ok(());
         }
-        let Some(place) = self.find(&request.validator_pubkey) else {
+        let Some(place) = self.find_named(&request.validator_pubkey) else {
             return Ok(());
         };
         let validator = self.state.validators.at(place)?;
-        if !has_execution_credentials(&self.s, validator)
-            || address_of(&validator.withdrawal_credentials) != request.source_address
+        let can_split = self.s.has(Fork::Izar) || is_compounding(&validator.withdrawal_credentials);
+        let effective_balance = validator.effective_balance;
+        if !self.is_owner(place, &request.source_address)?
             || !self.is_staying(place)?
             || !self.has_served(place)?
         {
@@ -89,10 +111,7 @@ impl<'a> Step<'a> {
         let balance = *self.state.balances.at(place)?;
         let least = self.s.min_activation_balance;
         let bound = add(least, pending)?;
-        if is_compounding(&validator.withdrawal_credentials)
-            && validator.effective_balance >= least
-            && balance > bound
-        {
+        if can_split && effective_balance >= least && balance > bound {
             let amount = balance.saturating_sub(bound).min(request.amount);
             let epoch = self.queue_exit(amount)?;
             let withdrawable_epoch = add(epoch, self.s.min_validator_withdrawability_delay)?;
@@ -131,7 +150,88 @@ impl<'a> Step<'a> {
         Ok(())
     }
 
+    /// From Izar on, the target needs room for the source's balance.
+    fn has_room(&self, source: usize, target: usize) -> Outcome<bool> {
+        let sum = add(
+            *self.state.balances.at(source)?,
+            *self.state.balances.at(target)?,
+        )?;
+        let most = self.state.validators.at(target)?.max_effective_balance();
+        Ok(sum <= add(most, self.s.effective_balance_increment)?)
+    }
+
+    /// Whether a validator can leave because it, or its owner, wants to.
+    fn can_leave(&self, place: usize) -> Outcome<bool> {
+        Ok(self.is_staying(place)?
+            && self.has_served(place)?
+            && self.pending_withdrawal(place as u64)? == 0)
+    }
+
+    /// The wish of a validator to leave, from Izar on.
+    pub fn process_voluntary_exit_request(&mut self, request: &VoluntaryExitRequest) -> Outcome {
+        if let Some(place) = self.find_pq(&request.pubkey)
+            && self.can_leave(place)?
+        {
+            self.initiate_exit(place)?;
+        }
+        Ok(())
+    }
+
+    /// Sets how much of a validator's balance counts at most, and with that when the rest is
+    /// withdrawn (EIP-8148). It can't be used to withdraw at once.
+    pub fn process_sweep_threshold_request(
+        &mut self,
+        request: &SetSweepThresholdRequest,
+    ) -> Outcome {
+        let threshold = request.threshold;
+        let Some(place) = self.find_pq(&request.validator_pubkey) else {
+            return Ok(());
+        };
+        if !self.is_owner(place, &request.source_address)?
+            || self.state.validators.at(place)?.exit_epoch != FAR_FUTURE
+            || threshold < *self.state.balances.at(place)?
+            || remainder(threshold, self.s.effective_balance_increment) != 0
+            || threshold < self.s.min_activation_balance
+            || threshold > self.s.max_effective_balance_izar
+        {
+            return Ok(());
+        }
+        let validator = self.state.validators.edit(place)?;
+        let mut part = validator.aside.get();
+        part.max_effective_balance = threshold;
+        validator.aside = Aside::new(&part);
+        Ok(())
+    }
+
+    /// The same as `process_consolidation_request`, from Izar on.
+    fn process_pq_consolidation_request(&mut self, request: &ConsolidationRequest) -> Outcome {
+        let waiting = self.state.pending_consolidations.len() as u64;
+        if request.source_pubkey == request.target_pubkey
+            || waiting == self.s.pending_consolidations_limit
+            || self.consolidation_churn() <= self.s.min_activation_balance
+        {
+            return Ok(());
+        }
+        let Some(source) = self.find_named(&request.source_pubkey) else {
+            return Ok(());
+        };
+        let Some(target) = self.find_named(&request.target_pubkey) else {
+            return Ok(());
+        };
+        if !self.is_owner(source, &request.source_address)?
+            || !self.has_room(source, target)?
+            || !self.is_staying(target)?
+            || !self.can_leave(source)?
+        {
+            return Ok(());
+        }
+        self.initiate_consolidation(source, target)
+    }
+
     pub fn process_consolidation_request(&mut self, request: &ConsolidationRequest) -> Outcome {
+        if self.s.has(Fork::Izar) {
+            return self.process_pq_consolidation_request(request);
+        }
         let Some(source) = self.find(&request.source_pubkey) else {
             return Ok(());
         };

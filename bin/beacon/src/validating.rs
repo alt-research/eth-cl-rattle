@@ -29,8 +29,8 @@ use types::builder::{
 use types::network::{DataColumnSidecar, SignedProposerPreferences, SyncCommitteeContribution};
 use types::{
     Address, Attestation, AttestationData, Checkpoint, ExecutionPayloadEnvelope, Fork,
-    PayloadAttestation, PayloadAttestationData, Pubkey, Root, Signature, SignedBeaconBlock, Spec,
-    Ssz, encode,
+    PayloadAttestation, PayloadAttestationData, Pubkey, Reveal, Root, SignedBeaconBlock, Spec, Ssz,
+    encode,
 };
 
 fn failed(reason: &str) -> Refusal {
@@ -85,7 +85,7 @@ fn vote_subnet(step: &mut Step, slot: u64, committee: u64) -> Verdict<u64> {
     let epoch = step.epoch_of(slot);
     let per_slot = known(step.committees(epoch))?.per_slot;
     let before = per_slot.saturating_mul(remainder(slot, step.s.slots_per_epoch));
-    let subnets = step.s.attestation_subnet_count;
+    let subnets = step.s.at(step.s.fork_at(epoch)).attestation_subnets();
     Ok(remainder(before.saturating_add(committee), subnets))
 }
 
@@ -557,7 +557,7 @@ impl Validating for Api<'_, '_> {
     fn new_block(
         &mut self,
         slot: u64,
-        randao: &Signature,
+        reveal: Reveal,
         graffiti: &Root,
         wishes: &Wishes,
     ) -> Result<NewBlock, Refusal> {
@@ -574,7 +574,7 @@ impl Validating for Api<'_, '_> {
             return Err(bad("it isn't time for the block of this slot"));
         }
         self.desk
-            .new_block(self.node, slot, randao, graffiti, wishes)
+            .new_block(self.node, slot, reveal, graffiti, wishes)
     }
 
     /// Hands a signed blinded block to the builder. From Fulu on, the builder publishes the
@@ -739,6 +739,11 @@ impl Validating for Api<'_, '_> {
                 }
                 if !s.has(Fork::Gloas) {
                     return Err(format!("slot {slot} is before Gloas"));
+                }
+                if s.has(Fork::Izar) {
+                    return Err(format!(
+                        "from Izar on, builders aren't asked for slot {slot}"
+                    ));
                 }
                 let proposer = proposers.iter().find(|(known, _)| *known == slot);
                 match proposer {
@@ -1011,7 +1016,7 @@ impl Validating for Api<'_, '_> {
                 let before = wish.committees_at_slot.saturating_mul(place);
                 let subnet = remainder(
                     before.saturating_add(wish.committee_index),
-                    s.attestation_subnet_count,
+                    self.node.spec_at(wish.slot).attestation_subnets(),
                 );
                 self.desk.need_votes(wish.slot, subnet);
             }

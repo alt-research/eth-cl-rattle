@@ -3,33 +3,56 @@
 use crate::store::{Balances, Store};
 use transition::math::divide;
 use transition::{Outcome, Step, is_active};
-use types::Checkpoint;
+use types::{Checkpoint, Fork};
 
-/// How much each validator of a state counts. Slashed ones don't.
-pub(crate) fn voting_balances(step: &Step) -> Vec<u64> {
+/// How much each validator of a state counts, with or without the slashed ones. From Izar on,
+/// only the core counts.
+pub(crate) fn voting_balances(step: &Step, with_slashed: bool) -> Vec<u64> {
     let epoch = step.current_epoch();
     let validators = &step.state.validators;
+    if step.s.has(Fork::Izar) {
+        let mut balances = vec![0; validators.len()];
+        // Without the core, nobody counts.
+        if let Ok(set) = step.attesting_set(epoch) {
+            for index in set.core.iter() {
+                let place = *index as usize;
+                if let Some(validator) = validators.get(place)
+                    && (with_slashed || !validator.slashed())
+                    && let Some(balance) = balances.get_mut(place)
+                {
+                    *balance = validator.effective_balance;
+                }
+            }
+        }
+        return balances;
+    }
     let mut balances = Vec::with_capacity(validators.len());
     for page in validators.pages() {
         for validator in page.iter() {
-            balances.push(if is_active(validator, epoch) && !validator.slashed {
-                validator.effective_balance
-            } else {
-                0
-            });
+            balances.push(
+                if is_active(validator, epoch) && (with_slashed || !validator.slashed()) {
+                    validator.effective_balance
+                } else {
+                    0
+                },
+            );
         }
     }
     balances
 }
 
-/// What a slot's committees have on average.
-pub(crate) fn balance_per_slot(step: &Step, balances: &[u64]) -> u64 {
+/// All balances together, which count as one increment at least.
+pub(crate) fn sum_of(step: &Step, balances: &[u64]) -> u64 {
     let mut sum: u64 = 0;
     for balance in balances {
         sum = sum.saturating_add(*balance);
     }
-    let sum = sum.max(step.s.effective_balance_increment);
-    divide(sum, step.s.slots_per_epoch)
+    sum.max(step.s.effective_balance_increment)
+}
+
+/// What a slot's committees have on average.
+pub(crate) fn balance_per_slot(step: &Step, balances: &[u64]) -> u64 {
+    divide(sum_of(step, balances), step.s.slots_per_epoch)
 }
 
 /// A part of what a slot's committees have.
@@ -38,16 +61,37 @@ pub(crate) fn percent_of(per_slot: u64, percent: u64) -> u64 {
 }
 
 impl Store {
+    /// Whether only votes from Izar on count, and only those of the core. A node that is far
+    /// behind still counts as the chain did then.
+    pub(crate) fn counts_core(&self) -> bool {
+        let start = self.s.start_of(Fork::Izar);
+        self.current_epoch() >= start && self.epoch_of(self.newest_slot).saturating_add(2) >= start
+    }
+
+    /// The checkpoint whose state says who counts. The core is only known from Izar on, so
+    /// older ones are looked at as if nothing had happened until then.
+    pub(crate) fn counted(&self, checkpoint: &Checkpoint) -> Checkpoint {
+        let start = self.s.start_of(Fork::Izar);
+        if checkpoint.epoch < start && self.counts_core() {
+            Checkpoint {
+                epoch: start,
+                root: checkpoint.root,
+            }
+        } else {
+            *checkpoint
+        }
+    }
+
     /// How much validators count now.
     pub(crate) fn balances(&mut self) -> Outcome<&Balances> {
-        let checkpoint = self.justified;
+        let checkpoint = self.counted(&self.justified);
         let is_known = match &self.balances {
             Some(balances) => balances.checkpoint == checkpoint,
             None => false,
         };
         if !is_known {
             let (each, per_slot) = self.at_checkpoint(&checkpoint, |step| {
-                let balances = voting_balances(step);
+                let balances = voting_balances(step, false);
                 let per_slot = balance_per_slot(step, &balances);
                 (balances, per_slot)
             })?;

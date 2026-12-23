@@ -7,7 +7,7 @@ use crate::text::{Object, put_number, put_wide_digits};
 use crate::uri::Target;
 use crate::validating::{Duties, NewBlock, Refusal, Validating, Wishes};
 use crate::values::ToJson;
-use types::{Fork, Pubkey, Root, Signature, Spec, Ssz};
+use types::{Fork, Pubkey, Reveal, Root, Signature, Spec, Ssz, VrfProof};
 
 /// An answer, or the error to answer with. Both are sent in the same way.
 pub(crate) type Answered = Result<Response, Response>;
@@ -135,7 +135,7 @@ fn duties<T>(duties: &Duties<T>, has_root: bool, put: impl Fn(&T, &mut Vec<u8>))
 /// Starts a duty with who has it.
 fn open_duty(out: &mut Vec<u8>, pubkey: &Pubkey, index: u64) -> Object {
     let mut object = Object::open(out);
-    object.hex(out, "pubkey", pubkey);
+    object.key(out, pubkey);
     object.number(out, "validator_index", index);
     object
 }
@@ -348,8 +348,9 @@ const NO_SIGNATURE: Signature = {
 };
 
 /// The randao reveal in the query. Whether it's the proposer's isn't checked here. The signature
-/// at infinity says that there is none, which the client has to mean.
-fn randao(target: &Target) -> Result<Signature, Response> {
+/// at infinity says that there is none, which the client has to mean. From Izar on, the reveal
+/// is a proof, which is longer.
+fn randao(s: &Spec, target: &Target) -> Result<Reveal, Response> {
     let Some(text) = target.value("randao_reveal") else {
         return Err(missing("randao_reveal"));
     };
@@ -364,9 +365,19 @@ fn randao(target: &Target) -> Result<Signature, Response> {
                 Some(_) if !is_none => Err(bad(
                     "With skip_randao_verification, randao_reveal has to be the point at infinity",
                 )),
-                _ => Ok(signature),
+                _ => Ok(Reveal::Signature(signature)),
             };
         }
+    }
+    let proof = json::hex(text).and_then(|bytes| {
+        let s = s.at(Fork::Izar);
+        VrfProof::read(&s, &bytes).ok()
+    });
+    if let Some(proof) = proof {
+        return match target.value("skip_randao_verification") {
+            None => Ok(Reveal::Secret(proof)),
+            Some(_) => Err(bad("randao_reveal can't be skipped from Izar on")),
+        };
     }
     Err(bad("Invalid randao_reveal"))
 }
@@ -375,11 +386,12 @@ fn randao(target: &Target) -> Result<Signature, Response> {
 /// its body.
 fn ask_block<N: Validating>(
     node: &mut N,
+    s: &Spec,
     slot: u64,
     target: &Target,
     wishes: Option<Wishes>,
 ) -> Result<NewBlock, Response> {
-    let randao = randao(target)?;
+    let reveal = randao(s, target)?;
     let graffiti = match target.value("graffiti") {
         Some(_) => asked_root(target, "graffiti")?,
         None => [0; 32],
@@ -391,7 +403,7 @@ fn ask_block<N: Validating>(
             ..Wishes::none()
         },
     };
-    node.new_block(slot, &randao, &graffiti, &wishes)
+    node.new_block(slot, reveal, &graffiti, &wishes)
         .map_err(refused)
 }
 
@@ -434,7 +446,7 @@ pub(crate) fn late_block<N: Validating>(
         None => return Err(missing("include_payload")),
     };
     let s = late_spec(s, slot)?;
-    let new = ask_block(node, slot, target, Some(wishes))?;
+    let new = ask_block(node, &s, slot, target, Some(wishes))?;
     let digits = wei_digits(&new.payload_value);
     let builder_url = new.builder_url.clone();
     // A builder's payload is the builder's to publish.
@@ -504,7 +516,7 @@ pub(crate) fn new_block<N: Validating>(
     if late_spec(s, slot).is_ok() {
         return Err(bad("blocks since Gloas are made with version 4"));
     }
-    let new = ask_block(node, slot, target, None)?;
+    let new = ask_block(node, s, slot, target, None)?;
     let fork = new.fork;
     let s = s.at(fork);
     let digits = wei_digits(&new.payload_value);

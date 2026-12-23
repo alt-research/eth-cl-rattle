@@ -2,7 +2,7 @@
 
 use crate::constants::{GENESIS_EPOCH, TIMELY_TARGET};
 use crate::math::{Outcome, add, multiply};
-use crate::rewards::Brief;
+use crate::rewards::{Brief, CURRENT_CORE, PREVIOUS_CORE};
 use crate::step::Step;
 use types::{Checkpoint, Fork};
 
@@ -18,15 +18,16 @@ impl<'a> Step<'a> {
                 self.balance_of(&current.target),
             ));
         }
+        // From Izar on, only the core counts, which `brief` takes care of.
         let flag = TIMELY_TARGET as u32;
         Ok((
-            self.participating_balance(brief, flag, true)?,
-            self.participating_balance(brief, flag, false)?,
+            self.participating_balance(brief, flag, PREVIOUS_CORE)?,
+            self.participating_balance(brief, flag, CURRENT_CORE)?,
         ))
     }
 
     pub fn process_justification_and_finalization(&mut self) -> Outcome {
-        let brief = self.brief();
+        let brief = self.brief()?;
         self.justify(&brief)
     }
 
@@ -36,7 +37,10 @@ impl<'a> Step<'a> {
         if self.current_epoch() <= GENESIS_EPOCH + 1 {
             return Ok(());
         }
-        let total = self.active().balance;
+        let total = match &brief.sets {
+            Some(sets) => sets.core_balance,
+            None => self.active().balance,
+        };
         let (previous_balance, current_balance) = self.target_balances(brief)?;
         let previous = self.previous_epoch();
         let current = self.current_epoch();

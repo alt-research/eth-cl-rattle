@@ -1045,6 +1045,14 @@ fn check_signatures<'b>(
             let Ok(validator) = step.validator(block.proposer_index) else {
                 return false;
             };
+            if step.s.has(Fork::Izar) {
+                // The keys from before are gone. Their blocks still have the right roots.
+                if s.has(Fork::Izar) {
+                    let key = validator.pq_pubkey();
+                    step.expect_pq_signature(&key, &message, &signed.pq_signature);
+                }
+                continue;
+            }
             let pubkey = [validator.pubkey];
             if step
                 .expect_signature(&pubkey, &message, &signed.signature)
@@ -1295,20 +1303,28 @@ fn is_signed_envelope(
     let s = spec.at(fork);
     let index = signed.message.builder_index;
     let outcome = node.store.at_block(head, |step: &mut Step| {
-        let pubkey = if index == SELF_BUILD {
+        if step.s.has(Fork::Izar) && !s.has(Fork::Izar) {
+            // The state no longer has the keys from before.
+            return true;
+        }
+        let (pubkey, key) = if index == SELF_BUILD {
             match step.validator(proposer) {
-                Ok(validator) => validator.pubkey,
+                Ok(validator) => (validator.pubkey, validator.pq_pubkey()),
                 Err(_) => return false,
             }
         } else {
             match step.builder(index) {
-                Ok(builder) if builder.deposit_epoch < epoch => builder.pubkey,
+                Ok(builder) if builder.deposit_epoch < epoch => (builder.pubkey, builder.pq_pubkey),
                 Ok(_) => return true,
                 Err(_) => return true,
             }
         };
         let domain = signing::domain(&s, DOMAIN_BEACON_BUILDER, s.version_of(fork), genesis_root);
         let message = signing::signing_root(&s, &signed.message, &domain);
+        if s.has(Fork::Izar) {
+            step.expect_pq_signature(&key, &message, &signed.pq_signature);
+            return step.settle().is_ok();
+        }
         step.expect_signature(&[pubkey], &message, &signed.signature)
             .is_ok()
             && step.settle().is_ok()

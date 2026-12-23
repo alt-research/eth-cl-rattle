@@ -717,6 +717,7 @@ dependencies = [
  "ssz",
  "table",
  "types",
+ "xmss",
 ]
 
 [[package]]
@@ -768,6 +769,13 @@ dependencies = [
 name = "x25519"
 version = "0.1.0"
 source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=9b53203615abbc38ba9a11ba11617dfcac3a2acb#9b53203615abbc38ba9a11ba11617dfcac3a2acb"
+
+[[package]]
+name = "xmss"
+version = "0.1.0"
+dependencies = [
+ "hashes",
+]
 
 [[package]]
 name = "yaml"

@@ -127,6 +127,7 @@ fn vote(
                         attester_index: duty.validator_index,
                         data,
                         signature,
+                        pq_signature: types::Seq::new(Vec::new()),
                     });
                 }
             }

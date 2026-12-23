@@ -12,7 +12,7 @@ from Rattle.transition.crate.given use
     deposits-impl-Step-a-process_pending_deposits-given,
     epoch-impl-Step-a-process_builder_pending_payments-given, exits-impl-Step-a-cancel_payments-given,
     genesis-genesis_state-given, justification-impl-Step-a-justify-given,
-    math-square_root-given,
+    math-square_root-given, orbit-has-given,
     registry-impl-Step-a-process_pending_consolidations-given,
     registry-impl-Step-a-process_registry_updates-given, registry-impl-Step-a-process_slashings-given,
     rewards-impl-Step-a-attesters_of-given, rewards-impl-Step-a-component_deltas-given, rewards-impl-Step-a-flag_deltas-given,
@@ -30,6 +30,12 @@ from Rattle.transition.crate.given use
     withdrawals-impl-Step-a-add_partial_withdrawals-given, withdrawals-impl-Step-a-sweep_builders-given,
     withdrawals-impl-Step-a-sweep_validators-given
 from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub orbit-has {𝓁} : orbit-has-given {𝓁, _}
+orbit-has = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
 
 abbrev pub deposits-impl-Step-a-process_pending_deposits {𝓁} : deposits-impl-Step-a-process_pending_deposits-given {𝓁, _}
 deposits-impl-Step-a-process_pending_deposits = record {
@@ -182,7 +188,6 @@ block-impl-Step-a-process_randao = record {
 
 abbrev pub committees-impl-Step-a-find_proposers {𝓁} : committees-impl-Step-a-find_proposers-given {𝓁, _}
 committees-impl-Step-a-find_proposers = record {
-  loop-candidate = λ now. ⊤;
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. now.self.s.slots_per_epoch - now.i;
 }

@@ -12,15 +12,35 @@
 // Headers of one epoch, 208 bytes each: slot, proposer, the roots of the parent, the state
 // and the body, and the signature.
 //
+// From Izar on, everyone signs in the new way. Then a mark is where the signature was, and the
+// new signatures come after a vote's indices, in the same order, or after the header.
+//
 // Progress: the number of the last writing whose votes are all in the cells on the disk,
 // and the epoch when it was written.
 
 use crate::config::{Config, number};
 use hashes::sha256;
 use types::{
-    AttestationData, BeaconBlockHeader, Checkpoint, IndexedAttestation, Root, Seq,
-    SignedBeaconBlockHeader,
+    AttestationData, BeaconBlockHeader, Checkpoint, IndexedAttestation, PqSignature, Root, Seq,
+    Signature, SignedBeaconBlockHeader,
 };
+
+/// How long a signature of the new kind is.
+const NEW_SIZE: usize = 2264;
+
+/// Stands for a signature of the old kind where there are new ones. A real one never starts
+/// like this.
+const MARK: Signature = {
+    let mut mark = [0; 96];
+    mark[0] = 1;
+    mark
+};
+
+fn new_signature(bytes: &[u8]) -> Option<(PqSignature, &[u8])> {
+    let signature = bytes.get(..NEW_SIZE)?;
+    let rest = bytes.get(NEW_SIZE..)?;
+    Some((Seq::new(signature.to_vec()), rest))
+}
 
 pub(crate) fn write_data(out: &mut Vec<u8>, data: &AttestationData) {
     out.extend_from_slice(&data.slot.to_le_bytes());
@@ -69,10 +89,14 @@ fn data(bytes: &[u8]) -> Option<(AttestationData, &[u8])> {
 pub(crate) fn write_vote(out: &mut Vec<u8>, number: u32, vote: &IndexedAttestation) {
     out.extend_from_slice(&number.to_le_bytes());
     write_data(out, &vote.data);
-    out.extend_from_slice(&vote.signature);
+    let is_new = !vote.pq_signatures.is_empty();
+    out.extend_from_slice(if is_new { &MARK } else { &vote.signature });
     out.extend_from_slice(&(vote.attesting_indices.len() as u64).to_le_bytes());
     for index in vote.attesting_indices.iter() {
         out.extend_from_slice(&index.to_le_bytes());
+    }
+    for signature in vote.pq_signatures.iter() {
+        out.extend_from_slice(signature);
     }
 }
 
@@ -90,10 +114,21 @@ fn vote(bytes: &[u8]) -> Option<((u32, IndexedAttestation), &[u8])> {
         indices.push(index);
         rest = after;
     }
+    let mut signature = *signature;
+    let mut signatures = Vec::new();
+    if signature == MARK {
+        signature = [0; 96];
+        for _ in 0..count {
+            let (one, after) = new_signature(rest)?;
+            signatures.push(one);
+            rest = after;
+        }
+    }
     let vote = IndexedAttestation {
         attesting_indices: Seq::new(indices),
         data,
-        signature: *signature,
+        signature,
+        pq_signatures: Seq::new(signatures),
     };
     Some(((u32::from_le_bytes(*key), vote), rest))
 }
@@ -139,7 +174,12 @@ fn write_header(out: &mut Vec<u8>, header: &SignedBeaconBlockHeader) {
     out.extend_from_slice(&message.parent_root);
     out.extend_from_slice(&message.state_root);
     out.extend_from_slice(&message.body_root);
-    out.extend_from_slice(&header.signature);
+    if header.pq_signature.is_empty() {
+        out.extend_from_slice(&header.signature);
+    } else {
+        out.extend_from_slice(&MARK);
+        out.extend_from_slice(&header.pq_signature);
+    }
 }
 
 fn header(bytes: &[u8]) -> Option<(SignedBeaconBlockHeader, &[u8])> {
@@ -148,7 +188,13 @@ fn header(bytes: &[u8]) -> Option<(SignedBeaconBlockHeader, &[u8])> {
     let (parent_root, rest) = root(rest)?;
     let (state_root, rest) = root(rest)?;
     let (body_root, rest) = root(rest)?;
-    let (signature, rest) = rest.split_first_chunk::<96>()?;
+    let (signature, mut rest) = rest.split_first_chunk::<96>()?;
+    let mut signature = *signature;
+    let mut pq_signature = Seq::new(Vec::new());
+    if signature == MARK {
+        signature = [0; 96];
+        (pq_signature, rest) = new_signature(rest)?;
+    }
     let message = BeaconBlockHeader {
         slot,
         proposer_index,
@@ -158,7 +204,8 @@ fn header(bytes: &[u8]) -> Option<(SignedBeaconBlockHeader, &[u8])> {
     };
     let header = SignedBeaconBlockHeader {
         message,
-        signature: *signature,
+        signature,
+        pq_signature,
     };
     Some((header, rest))
 }

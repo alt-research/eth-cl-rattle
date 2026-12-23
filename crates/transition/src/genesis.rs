@@ -52,7 +52,7 @@ pub fn genesis_state(
     while i < count {
         let balance = *step.state.balances.at(i)?;
         let validator = step.state.validators.edit(i)?;
-        let effective = effective_balance(s, &validator.withdrawal_credentials, balance);
+        let effective = effective_balance(s, validator, balance);
         validator.effective_balance = effective;
         if effective == s.max_effective_balance {
             validator.activation_eligibility_epoch = GENESIS_EPOCH;

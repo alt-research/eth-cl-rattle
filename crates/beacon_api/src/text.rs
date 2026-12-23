@@ -1,5 +1,7 @@
 // Writing JSON straight into bytes, without a tree of values in between.
 
+use types::{Pubkey, key_in};
+
 const DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 /// The digit of a number below 16.
@@ -167,6 +169,14 @@ impl Object {
     pub(crate) fn hex(&mut self, out: &mut Vec<u8>, name: &str, value: &[u8]) {
         self.name(out, name);
         put_hex(out, value);
+    }
+
+    /// A public key of either kind.
+    pub(crate) fn key(&mut self, out: &mut Vec<u8>, key: &Pubkey) {
+        match key_in(key) {
+            Some(key) => self.hex(out, "pubkey", &key),
+            None => self.hex(out, "pubkey", key),
+        }
     }
 
     pub(crate) fn bool(&mut self, out: &mut Vec<u8>, name: &str, value: bool) {

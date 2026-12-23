@@ -2,7 +2,7 @@
 // weak-subjectivity.md of each fork.
 
 use crate::{Shared, Step};
-use types::{BeaconState, FAR_FUTURE, Fork, Spec, Ssz, Validator};
+use types::{Aside, BeaconState, FAR_FUTURE, Fork, Spec, Ssz, Validator};
 
 const ETH: u64 = 1_000_000_000;
 
@@ -14,11 +14,11 @@ fn period(fork: Fork, count: u64, balance: u64) -> u64 {
             pubkey: [1; 48],
             withdrawal_credentials: [1; 32],
             effective_balance: balance * ETH,
-            slashed: false,
             activation_eligibility_epoch: 0,
             activation_epoch: 0,
             exit_epoch: FAR_FUTURE,
             withdrawable_epoch: FAR_FUTURE,
+            aside: Aside::default(),
         });
     }
     Step::new(&s, &mut state, &mut Shared::new()).weak_subjectivity_period()

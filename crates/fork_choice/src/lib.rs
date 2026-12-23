@@ -16,6 +16,8 @@ mod payloads;
 mod proposer;
 mod prune;
 mod store;
+#[cfg(test)]
+mod tests;
 mod tree;
 
 pub use confirmation::FastConfirmation;

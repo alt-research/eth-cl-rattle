@@ -1,4 +1,4 @@
-// Attestations: who voted for what, and which votes a block gains the most by.
+// Attestations until Izar: who voted for what, and which votes a block gains the most by.
 
 use crate::votes::{Choice, Group};
 use bls::Signature;
@@ -11,7 +11,7 @@ use types::{Attestation, AttestationData, Bits, Fork, Root, Spec, Ssz, shape};
 
 /// How many different votes are kept for a slot. Honest validators have few
 /// reasons to disagree, so this is far more than what is needed.
-const MOST_DATA_PER_SLOT: usize = 256;
+pub(crate) const MOST_DATA_PER_SLOT: usize = 256;
 
 type Votes = Group<shape::AggregationBits>;
 type Votable = Choice<shape::AggregationBits>;
@@ -34,14 +34,14 @@ pub struct Attestations {
 
 /// Which flags every validator has, as they will be after the votes that are
 /// chosen so far.
-struct Credited {
+pub(crate) struct Credited {
     epoch: u64,
     current: Vec<u8>,
     previous: Vec<u8>,
 }
 
 impl Credited {
-    fn of(&mut self, epoch: u64) -> &mut Vec<u8> {
+    pub(crate) fn of(&mut self, epoch: u64) -> &mut Vec<u8> {
         if epoch == self.epoch {
             &mut self.current
         } else {
@@ -100,9 +100,9 @@ fn together(s: &Spec, data: &AttestationData, index: u64, group: &Votes) -> Opti
 }
 
 /// The flags that new votes for this data earn in a block for the state's slot, as
-/// bits. `None` if the block can't have them.
-fn flags_for(step: &Step, entry: &Entry) -> Option<u8> {
-    let data = &entry.data;
+/// bits. `None` if the block can't have them, also because another block than
+/// `decision` decided who is in which committee.
+pub(crate) fn flags_for(step: &Step, data: &AttestationData, decision: &Root) -> Option<u8> {
     let epoch = data.target.epoch;
     let is_near = epoch == step.current_epoch() || epoch == step.previous_epoch();
     let earliest = data
@@ -120,7 +120,7 @@ fn flags_for(step: &Step, entry: &Entry) -> Option<u8> {
     if step.s.has(Fork::Electra) && !step.s.has(Fork::Gloas) && data.index != 0 {
         return None;
     }
-    if step.decision_root(epoch) != Some(entry.decision) {
+    if step.decision_root(epoch) != Some(*decision) {
         return None;
     }
     let parent_slot = step.state.latest_block_header.slot;
@@ -154,7 +154,7 @@ fn weight_of(flags: u8) -> u64 {
 }
 
 /// The flags that validators have already in the state.
-fn credited(step: &mut Step) -> Outcome<Credited> {
+pub(crate) fn credited(step: &mut Step) -> Outcome<Credited> {
     let epoch = step.current_epoch();
     if step.s.has(Fork::Altair) {
         return Ok(Credited {
@@ -450,7 +450,7 @@ impl Attestations {
         let mut credited = credited(step)?;
         let mut candidates: Vec<Candidate> = Vec::new();
         for (_, entry) in self.entries.entries() {
-            let Some(flags) = flags_for(step, entry) else {
+            let Some(flags) = flags_for(step, &entry.data, &entry.decision) else {
                 continue;
             };
             // From Electra on one attestation has the votes of all committees.

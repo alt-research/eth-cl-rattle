@@ -88,7 +88,8 @@ impl<'a> Nodes<'a> {
     ) -> Result<T, String> {
         loop {
             let order = self.board.order();
-            let mut has_hope = false;
+            // Just after the start, no node was looked at yet, which soon changes.
+            let mut has_hope = order.is_empty();
             let mut left = order.len();
             let mut last = "there is no node".to_string();
             for place in order {

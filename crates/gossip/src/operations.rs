@@ -2,6 +2,7 @@
 // broke the rules, and withdrawal addresses.
 
 use crate::gate::{Gate, Verdict, must, or_ignore, or_known, or_reject};
+use transition::slashing_signatures;
 use types::{
     AttesterSlashing, FAR_FUTURE, Fork, ProposerSlashing, SignedBlsToExecutionChange,
     SignedVoluntaryExit,
@@ -21,6 +22,10 @@ fn is_increasing(list: &[u64]) -> bool {
 impl<'a> Gate<'a> {
     /// `voluntary_exit`
     pub fn voluntary_exit(&mut self, signed: &SignedVoluntaryExit) -> Verdict {
+        or_ignore(
+            !self.is_izar_now(),
+            "exits come from the execution layer from Izar on",
+        )?;
         let index = signed.message.validator_index;
         if self.seen.exits.contains(&index) {
             // Its exit may come again until a block has it. Afterwards the validator is leaving,
@@ -68,12 +73,21 @@ impl<'a> Gate<'a> {
         Ok(())
     }
 
-    /// `attester_slashing`. From Gloas on, none is of use, see `Fork::slashes_attesters`.
+    /// `attester_slashing`. From Gloas until Izar, none is of use, see
+    /// `Fork::slashes_attesters`.
     pub fn attester_slashing(&mut self, slashing: &AttesterSlashing) -> Verdict {
         let gloas = self.store.s.start_of(Fork::Gloas);
+        let izar = self.store.s.start_of(Fork::Izar);
+        let is_izar = !self.is_future(self.start_of(izar));
         or_ignore(
-            self.is_future(self.start_of(gloas)),
-            "attesters can't be slashed from Gloas on",
+            is_izar || self.is_future(self.start_of(gloas)),
+            "attesters can't be slashed from Gloas until Izar",
+        )?;
+        or_reject(
+            !is_izar
+                || slashing_signatures(slashing)
+                    <= self.store.s.max_attester_slashing_signatures_per_block,
+            "a proof against attesters has too many signatures",
         )?;
         let ones = &slashing.attestation_1.attesting_indices[..];
         let others = &slashing.attestation_2.attesting_indices[..];
@@ -110,6 +124,10 @@ impl<'a> Gate<'a> {
 
     /// `bls_to_execution_change`
     pub fn credentials_change(&mut self, signed: &SignedBlsToExecutionChange) -> Verdict {
+        or_ignore(
+            !self.is_izar_now(),
+            "withdrawal addresses can't be set from Izar on",
+        )?;
         let index = signed.message.validator_index;
         or_known(
             !self.seen.credentials_changes.contains(&index),

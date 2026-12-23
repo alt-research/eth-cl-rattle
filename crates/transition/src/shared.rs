@@ -7,7 +7,7 @@ use crate::math::{Invalid, Outcome, ensure};
 use crate::validators::is_active;
 use bls::{PublicKey, SignatureSet};
 use table::Table;
-use types::{Pubkey, Root, Signature, Validators};
+use types::{PqPubkey, Pubkey, Root, Signature, Validators};
 
 /// How many epochs' committees are kept.
 const COMMITTEES_KEPT: usize = 8;
@@ -23,6 +23,7 @@ pub struct Shared {
     /// it is used, so it may be out of date.
     key_places: Vec<u32>,
     places: Table<Pubkey, usize>,
+    pq_places: Table<PqPubkey, usize>,
     pub(crate) committees: Vec<Committees>,
 }
 
@@ -89,6 +90,7 @@ impl Shared {
             keys: Table::new(),
             key_places: Vec::new(),
             places: Table::new(),
+            pq_places: Table::new(),
             committees: Vec::new(),
         }
     }
@@ -151,12 +153,15 @@ impl Shared {
     }
 
     /// The public keys of the validators that are active at an epoch, and
-    /// that aren't decompressed yet.
+    /// that aren't decompressed yet. From Izar on, validators have none of this kind.
     pub fn new_keys(&self, validators: &Validators, epoch: u64) -> Vec<Pubkey> {
         let mut new = Vec::new();
         for page in validators.pages() {
             for validator in page.iter() {
-                if is_active(validator, epoch) && self.keys.get(&validator.pubkey).is_none() {
+                if is_active(validator, epoch)
+                    && validator.pubkey != [0; 48]
+                    && self.keys.get(&validator.pubkey).is_none()
+                {
                     new.push(validator.pubkey);
                 }
             }
@@ -233,7 +238,28 @@ impl Shared {
         None
     }
 
-    /// The same, if it was found before and is still right.
+    /// The index of the validator with a key from Izar on.
+    pub fn pq_place(&mut self, validators: &Validators, key: &PqPubkey) -> Option<usize> {
+        if let Some(place) = self.pq_places.get(key)
+            && let Some(validator) = validators.get(*place)
+            && validator.pq_pubkey() == *key
+        {
+            return Some(*place);
+        }
+        let mut i = 0usize;
+        for page in validators.pages() {
+            for validator in page.iter() {
+                if validator.pq_pubkey() == *key {
+                    self.pq_places.insert(*key, i);
+                    return Some(i);
+                }
+                i = i.saturating_add(1);
+            }
+        }
+        None
+    }
+
+    /// The same as `place`, if it was found before and is still right.
     fn known_place(&self, validators: &Validators, pubkey: &Pubkey) -> Option<usize> {
         let place = *self.places.get(pubkey)?;
         if validators.get(place)?.pubkey == *pubkey {
@@ -277,12 +303,21 @@ impl Shared {
         Ok(places)
     }
 
-    /// The committees of an epoch, by the last block that decided them.
-    pub(crate) fn find_committees(&self, epoch: u64, decision: &Root) -> Option<usize> {
+    /// The committees of an epoch, by the last block that decided them, and by whether they
+    /// are made of an attesting set.
+    pub(crate) fn find_committees(
+        &self,
+        epoch: u64,
+        decision: &Root,
+        is_set: bool,
+    ) -> Option<usize> {
         let committees = &self.committees[..];
         let mut i = 0;
         while i < committees.len() {
-            if committees[i].epoch == epoch && committees[i].decision == *decision {
+            if committees[i].epoch == epoch
+                && committees[i].decision == *decision
+                && committees[i].is_set == is_set
+            {
                 return Some(i);
             }
             i += 1;

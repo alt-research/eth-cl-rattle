@@ -136,6 +136,8 @@ pub struct Card {
     pub fork: ForkId,
     pub next_digest: [u8; 4],
     pub subnets: Subnets,
+    /// Whether there are sync committees.
+    pub has_sync: bool,
     pub groups: u64,
     /// Where others reach this node, if that is known: over IPv4 from the user, and over
     /// IPv6 from the user or by this machine's address.
@@ -161,7 +163,11 @@ impl Card {
         builder.set(b"eth2", &self.fork.write());
         builder.set(b"nfd", &self.next_digest);
         builder.set(b"attnets", &self.subnets.votes.to_le_bytes());
-        builder.set(b"syncnets", &[self.subnets.sync]);
+        if self.has_sync {
+            builder.set(b"syncnets", &[self.subnets.sync]);
+        } else {
+            builder.remove(b"syncnets");
+        }
         builder.set_number(b"cgc", self.groups);
         builder.set_number(b"tcp", outside.tcp.unwrap_or(self.tcp) as u64);
         if let Some(quic) = self.quic {

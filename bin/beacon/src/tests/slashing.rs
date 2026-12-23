@@ -22,6 +22,7 @@ fn vote(indices: Vec<u64>, block: u8, source: u64, target: u64) -> IndexedAttest
             },
         },
         signature: [block; 96],
+        pq_signatures: types::Seq::new(Vec::new()),
     }
 }
 

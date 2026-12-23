@@ -3,10 +3,10 @@
 // validators are dishonest. That takes about a slot, and finality takes two
 // epochs.
 
-use crate::checkpoints::{balance_per_slot, percent_of, voting_balances};
+use crate::checkpoints::{balance_per_slot, percent_of, sum_of, voting_balances};
 use crate::store::Store;
 use crate::tree::{Node, Scores, pending, score_of};
-use transition::{Invalid, Outcome, Step, is_active};
+use transition::{Invalid, Outcome, Step};
 use types::{Checkpoint, Fork, Root};
 
 /// The assumed part of dishonest validators, in percent.
@@ -24,8 +24,9 @@ pub struct FastConfirmation {
 }
 
 /// The validators of a state, by what they count.
-struct Source {
-    /// Effective balances of active validators.
+pub(crate) struct Source {
+    /// Effective balances of active validators. From Izar on, only the core counts as active
+    /// here.
     active: Vec<u64>,
     /// The same without slashed ones.
     voting: Vec<u64>,
@@ -35,7 +36,7 @@ struct Source {
 
 /// All that a decision needs, so that it's only computed once. Nothing in the
 /// store changes meanwhile.
-struct View<'a> {
+pub(crate) struct View<'a> {
     store: &'a mut Store,
     head: usize,
     current_slot: u64,
@@ -51,23 +52,13 @@ impl Source {
     }
 
     fn new(step: &mut Step) -> Source {
-        let epoch = step.current_epoch();
-        let mut active = Vec::with_capacity(step.state.validators.len());
-        for page in step.state.validators.pages() {
-            for validator in page.iter() {
-                active.push(if is_active(validator, epoch) {
-                    validator.effective_balance
-                } else {
-                    0
-                });
-            }
-        }
-        let voting = voting_balances(step);
+        let active = voting_balances(step, true);
+        let voting = voting_balances(step, false);
         Source {
-            active,
             per_slot: balance_per_slot(step, &voting),
+            total_active: sum_of(step, &active),
+            active,
             voting,
-            total_active: step.total_active_balance(),
         }
     }
 }
@@ -103,13 +94,7 @@ impl FastConfirmation {
             self.previous_observed = self.current_observed;
             self.current_observed = self.previous_greatest_unrealized;
         }
-        let mut view = View {
-            current_epoch: store.epoch_of(current_slot),
-            current_slot,
-            head,
-            store,
-            committees: Vec::new(),
-        };
+        let mut view = View::new(store, head);
         let confirmed = self.latest_confirmed(&mut view)?;
         self.confirmed_root = view.store.entry(confirmed)?.root;
         Ok(())
@@ -271,6 +256,17 @@ impl FastConfirmation {
 }
 
 impl<'a> View<'a> {
+    pub(crate) fn new(store: &'a mut Store, head: usize) -> View<'a> {
+        let current_slot = store.current_slot();
+        View {
+            current_epoch: store.epoch_of(current_slot),
+            current_slot,
+            head,
+            store,
+            committees: Vec::new(),
+        }
+    }
+
     fn find(&self, root: &Root) -> Outcome<usize> {
         match self.store.find(root) {
             Some(place) => Ok(place),
@@ -301,8 +297,9 @@ impl<'a> View<'a> {
         Ok(self.store.entry(place)?.unrealized_justified.epoch)
     }
 
-    fn source(&mut self, checkpoint: &Checkpoint) -> Outcome<Source> {
-        self.store.at_checkpoint(checkpoint, Source::new)
+    pub(crate) fn source(&mut self, checkpoint: &Checkpoint) -> Outcome<Source> {
+        let checkpoint = self.store.counted(checkpoint);
+        self.store.at_checkpoint(&checkpoint, Source::new)
     }
 
     /// The blocks after `start` up to `end`. None if `start` isn't in the
@@ -331,7 +328,7 @@ impl<'a> View<'a> {
     }
 
     /// All who attest in some slots, once each.
-    fn members(&mut self, start: u64, end: u64) -> Outcome<Vec<usize>> {
+    pub(crate) fn members(&mut self, start: u64, end: u64) -> Outcome<Vec<usize>> {
         let mut is_member: Vec<bool> = Vec::new();
         let mut members = Vec::new();
         for slot in start..end.saturating_add(1) {
@@ -364,23 +361,52 @@ impl<'a> View<'a> {
             }
             i += 1;
         }
-        let committee = self
-            .store
-            .at_block(self.head, |step| step.slot_committee(slot))??;
+        let committee = if self.store.counts_core() {
+            self.committee_then(slot)?
+        } else {
+            self.store
+                .at_block(self.head, |step| step.slot_committee(slot))??
+        };
         let place = self.committees.len();
         self.committees.push((slot, committee));
         Ok(place)
     }
 
+    /// The committee of a slot from Izar on. A state only has those of three epochs, so it is
+    /// asked of the last block up to that slot.
+    fn committee_then(&mut self, slot: u64) -> Outcome<Vec<u64>> {
+        let Some(node) = self.store.ancestor(pending(self.head), slot) else {
+            return Err(unknown_block());
+        };
+        let entry = self.store.entry(node.place)?;
+        let (root, known) = (entry.root, self.store.epoch_of(entry.state.slot));
+        let epoch = self.store.epoch_of(slot);
+        if known < epoch {
+            let checkpoint = Checkpoint { epoch, root };
+            return self
+                .store
+                .at_checkpoint(&checkpoint, |step| step.slot_committee(slot))?;
+        }
+        self.store
+            .at_block(node.place, |step| step.slot_committee(slot))?
+    }
+
     /// The balance of all who attest from one slot to another.
-    fn committee_weight(&mut self, source: &Source, start: u64, end: u64) -> Outcome<u64> {
+    pub(crate) fn committee_weight(
+        &mut self,
+        source: &Source,
+        start: u64,
+        end: u64,
+    ) -> Outcome<u64> {
         if start > end {
             return Ok(0);
         }
-        // A whole epoch has everyone.
+        // A whole epoch has everyone, until there is an orbit as well.
         let slots = self.store.s.slots_per_epoch;
         let last = start.saturating_add(slots).saturating_sub(1);
-        if self.store.epoch_of(last) < self.store.epoch_of(end.saturating_add(1)) {
+        if !self.store.counts_core()
+            && self.store.epoch_of(last) < self.store.epoch_of(end.saturating_add(1))
+        {
             return Ok(source.total_active);
         }
         let mut weight: u64 = 0;

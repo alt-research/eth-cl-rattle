@@ -18,10 +18,10 @@ use store::Record;
 use transition::{Shared, Step};
 use types::network::DataColumnSidecar;
 use types::{
-    Attestation, AttestationData, AttesterSlashing, BeaconBlock, BeaconBlockBody, BeaconState,
-    Bits, Checkpoint, FAR_FUTURE, FORKS, Fork, IndexedAttestation, Memo, ProposerSlashing, Root,
-    Seq, SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadEnvelope, Spec, Ssz,
-    SyncCommittee, Validator, encode,
+    Aside, Attestation, AttestationData, AttesterSlashing, BeaconBlock, BeaconBlockBody,
+    BeaconState, Bits, Checkpoint, FAR_FUTURE, FORKS, Fork, IndexedAttestation, Memo,
+    ProposerSlashing, Root, Seq, SignedBeaconBlock, SignedBlsToExecutionChange,
+    SignedExecutionPayloadEnvelope, Spec, Ssz, SyncCommittee, Validator, encode,
 };
 
 const COUNT: u64 = 64;
@@ -53,11 +53,11 @@ pub fn genesis(s: &Spec, slots: u64) -> BeaconState {
             pubkey: [index as u8 + 1; 48],
             withdrawal_credentials: [1; 32],
             effective_balance: 32_000_000_000,
-            slashed: false,
             activation_eligibility_epoch: 0,
             activation_epoch: 0,
             exit_epoch: FAR_FUTURE,
             withdrawable_epoch: FAR_FUTURE,
+            aside: Aside::default(),
         });
         state.balances.push(32_000_000_000);
         state.previous_epoch_participation.push(0);
@@ -609,6 +609,7 @@ fn operations_are_checked_kept_and_published() {
                 attesting_indices: Seq::new(vec![7, 8]),
                 data: AttestationData::zero(&s),
                 signature: [0; 96],
+                pq_signatures: types::Seq::new(Vec::new()),
             };
         }
         let wrong_attester = attester.clone();

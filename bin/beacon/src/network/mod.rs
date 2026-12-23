@@ -29,7 +29,7 @@ use discover::{Finder, LATER, SOME_TIME, SOON, contact};
 use discv5_secp256k1::expand;
 use enr::{Record, node_id};
 use gossip::Topic;
-use gossipsub::{Gossipsub, Verdict};
+use gossipsub::{Gossipsub, TopicConfig, Verdict};
 use link::{Link, News, Reason, Side};
 use listen::Families;
 use mapping::Outside;
@@ -39,8 +39,7 @@ use peers::{Ask, Book, Contact, Elsewhere, Fault, Search, judge};
 use place::Place;
 use quic::{Accepted, Route};
 use reqresp::{
-    Answer, Chunk, Code, MetaDataV2, Protocol, Request, StatusV1, StatusV2, goodbye, write_answer,
-    write_error,
+    Answer, Chunk, Code, Protocol, Request, StatusV1, StatusV2, goodbye, write_answer, write_error,
 };
 use rules::{Beacon, pack, rating, topics, unpack};
 use sidecars::{columns_of_group, custody_groups};
@@ -1034,7 +1033,11 @@ impl Network {
     fn change_subnets(&mut self) {
         let subnets = Subnets {
             votes: long_lived(&self.s, &self.name, self.epoch),
-            sync: self.needed.sync,
+            sync: if self.s.has(Fork::Izar) {
+                0
+            } else {
+                self.needed.sync
+            },
             columns: 0,
         };
         if self.place.change(subnets) {
@@ -1182,7 +1185,11 @@ impl Network {
     }
 
     fn join_topics(&mut self, now: u64) {
-        let mut names = Vec::new();
+        let clock = gossipsub::Clock {
+            slot: self.s.slot_duration_ms,
+            slots_per_epoch: self.s.slots_per_epoch,
+        };
+        let mut names: Vec<(Vec<u8>, TopicConfig)> = Vec::new();
         if self.follows {
             for epoch in [
                 self.epoch,
@@ -1192,32 +1199,24 @@ impl Network {
                 let fork = self.clock.spec.fork_at(epoch);
                 let subnets = self.s.data_column_sidecar_subnet_count;
                 let digest = self.clock.digest(epoch);
-                let mut all = topics(fork, &self.columns, subnets);
-                for topic in self.place.subnets.with(self.needed).topics() {
-                    all.push(topic);
-                }
-                for topic in all {
+                let joined = self.place.subnets.with(self.needed);
+                let s = self.clock.spec.at(fork);
+                for topic in topics(fork, &self.columns, subnets, joined) {
                     let name = topic.name(digest);
-                    if !names.contains(&name) {
-                        names.push(name);
+                    if !names.iter().any(|(known, _)| *known == name) {
+                        names.push((name, rating(&s, topic, &clock)));
                     }
                 }
             }
         }
         for name in self.gossip.subscriptions() {
-            if !names.contains(&name) {
+            if !names.iter().any(|(wanted, _)| *wanted == name) {
                 self.gossip.unsubscribe(&name, now);
             }
         }
-        let clock = gossipsub::Clock {
-            slot: self.s.slot_duration_ms,
-            slots_per_epoch: self.s.slots_per_epoch,
-        };
-        for name in names {
-            if !self.gossip.is_subscribed(&name)
-                && let Some((_, topic)) = Topic::read(&name)
-            {
-                self.gossip.subscribe(&name, rating(topic, &clock), now);
+        for (name, rating) in names {
+            if !self.gossip.is_subscribed(&name) {
+                self.gossip.subscribe(&name, rating, now);
             }
         }
     }
@@ -1290,6 +1289,9 @@ impl Network {
 
     fn ask_metadata(&mut self, place: usize, now: u64) {
         let mut versions = Vec::new();
+        if self.s.has(Fork::Izar) {
+            versions.push(Request::MetaDataV4);
+        }
         // A node may know already how many columns it will keep.
         if self.clock.spec.fork_at(u64::MAX - 1) >= Fork::Fulu {
             versions.push(Request::MetaDataV3);
@@ -1402,13 +1404,10 @@ impl Network {
                 Answer::Ping(number) => self.compare_metadata(place, number, now),
                 Answer::MetaDataV2(data) => call.metadata = Some(data.seq_number),
                 Answer::MetaDataV3(data) => {
-                    call.metadata = Some(data.seq_number);
-                    call.knows_groups = true;
-                    let most = self.s.number_of_custody_groups;
-                    call.groups = data
-                        .custody_group_count
-                        .clamp(self.s.custody_requirement.min(most), most);
-                    self.tell_status(place);
+                    self.note_metadata(place, data.seq_number, data.custody_group_count)
+                }
+                Answer::MetaDataV4(data) => {
+                    self.note_metadata(place, data.seq_number, data.custody_group_count)
                 }
                 answer => {
                     if let Purpose::Chain(number) = purpose {
@@ -1490,6 +1489,17 @@ impl Network {
         }
     }
 
+    /// Notes how many custody groups another node keeps.
+    fn note_metadata(&mut self, place: usize, sequence: u64, groups: u64) {
+        if let Some(call) = self.calls.get_mut(place) {
+            call.metadata = Some(sequence);
+            call.knows_groups = true;
+            let most = self.s.number_of_custody_groups;
+            call.groups = groups.clamp(self.s.custody_requirement.min(most), most);
+        }
+        self.tell_status(place);
+    }
+
     fn compare_metadata(&mut self, place: usize, number: u64, now: u64) {
         let is_newer = match self.calls.get(place) {
             Some(call) => call.metadata.is_none_or(|known| number > known),
@@ -1508,15 +1518,9 @@ impl Network {
             Request::StatusV1(_) => Answer::StatusV1(old_status(&ours)),
             Request::StatusV2(_) => Answer::StatusV2(ours),
             Request::Ping(_) => Answer::Ping(self.place.sequence),
-            Request::MetaDataV2 => {
-                let metadata = self.place.answer();
-                Answer::MetaDataV2(MetaDataV2 {
-                    seq_number: metadata.seq_number,
-                    attnets: metadata.attnets,
-                    syncnets: metadata.syncnets,
-                })
-            }
+            Request::MetaDataV2 => Answer::MetaDataV2(self.place.old_answer()),
             Request::MetaDataV3 => Answer::MetaDataV3(self.place.answer()),
+            Request::MetaDataV4 => Answer::MetaDataV4(self.place.new_answer()),
             Request::Goodbye(code) => {
                 if let Some(call) = self.calls.get_mut(place) {
                     if let (Some(name), Some(meaning)) = (&call.name, meaning(*code)) {

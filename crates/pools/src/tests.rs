@@ -41,11 +41,11 @@ fn network(fork: Fork) -> (Spec, BeaconState, Shared) {
             pubkey: key(i).public_key().to_bytes(),
             withdrawal_credentials: [0; 32],
             effective_balance: 32 * ETH,
-            slashed: false,
             activation_eligibility_epoch: 0,
             activation_epoch: 0,
             exit_epoch: FAR_FUTURE,
             withdrawable_epoch: FAR_FUTURE,
+            aside: Aside::default(),
         });
         state.balances.push(32 * ETH);
         state.previous_epoch_participation.push(0);
@@ -60,6 +60,52 @@ fn network(fork: Fork) -> (Spec, BeaconState, Shared) {
     step.state.next_sync_committee = Memo::new(committee);
     step.process_slots(11).unwrap();
     (s, state, shared)
+}
+
+/// A network of 64 validators that all vote in each epoch, 8 of them as the orbit, after Izar
+/// started with epoch 1. It is in slot 19, the fourth of epoch 2. Each slot has two committees
+/// of four.
+fn izar_network() -> (Spec, BeaconState, Shared) {
+    let mut s = Spec::minimal(Fork::Heze);
+    s.epochs = [0; 10];
+    s.epochs[Fork::Izar.index()] = 1;
+    s.core_size = 56;
+    s.orbit_size = 8;
+    s.checks_signatures = false;
+    let (_, mut state, _) = network(Fork::Heze);
+    state.slot = 0;
+    state.latest_block_header = BeaconBlockHeader::zero(&s);
+    for i in 0..64 {
+        state.validators.get_mut(i).unwrap().withdrawal_credentials = [1; 32];
+        state
+            .validator_pq_registrations
+            .push(ValidatorPqRegistration {
+                validator_index: i as u64,
+                pq_data: [i as u8 + 1; 80],
+                target_index: i as u64,
+                sweep_threshold: 0,
+                slot: 0,
+            });
+    }
+    let mut shared = Shared::new();
+    let heze = s.at(Fork::Heze);
+    let mut step = Step::new(&heze, &mut state, &mut shared);
+    step.process_slots(19).unwrap();
+    assert_eq!(step.s.fork, Fork::Izar);
+    (s.at(Fork::Izar), state, shared)
+}
+
+/// A signature that can be told from others.
+fn pq_signature(number: u64) -> PqSignature {
+    Seq::new(vec![number as u8 + 1; 2264])
+}
+
+/// The vote of a member of a committee, from Izar on.
+fn pq_single(step: &mut Step, slot: u64, index: u64, place: usize) -> SingleAttestation {
+    let mut vote = single(step, slot, index, place);
+    vote.signature = [0; 96];
+    vote.pq_signature = pq_signature(vote.attester_index);
+    vote
 }
 
 /// The vote for the chain of the state in a slot.
@@ -84,6 +130,7 @@ fn single(step: &mut Step, slot: u64, index: u64, place: usize) -> SingleAttesta
         attester_index: step.committee(slot, index).unwrap()[place],
         data: data(step, slot),
         signature: signature(place as u64).to_bytes(),
+        pq_signature: types::Seq::new(Vec::new()),
     }
 }
 
@@ -584,6 +631,7 @@ fn payload_attestations() {
                 blob_data_available: is_available,
             },
             signature: signature(validator_index).to_bytes(),
+            pq_signature: types::Seq::new(Vec::new()),
         };
     let mut pools = Pools::new();
     let pool = &mut pools.payloads;
@@ -678,4 +726,233 @@ fn attesters_are_not_slashed_from_gloas_on() {
         assert_eq!(contents.attester_slashings.len(), count, "{fork:?}");
         assert_eq!(contents.proposer_slashings.len(), 1, "{fork:?}");
     }
+}
+
+/// Who voted, by the signatures of an attestation, and by its bits.
+fn voters(step: &mut Step, attestation: &Attestation) -> Vec<u64> {
+    let voters = step.attesters(attestation).unwrap();
+    let signatures: Vec<PqSignature> = voters.iter().map(|index| pq_signature(*index)).collect();
+    assert!(attestation.pq_signatures == Seq::new(signatures));
+    assert_eq!(attestation.signature, [0; 96]);
+    voters
+}
+
+#[test]
+fn from_izar_on_votes_go_in_one_by_one() {
+    let (s, mut state, mut shared) = izar_network();
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    let mut votes = SignedVotes::new();
+    assert!(votes.is_empty());
+    // They come in any order, of all committees.
+    for (index, place) in [(1, 2), (0, 3), (1, 0), (0, 0), (0, 1)] {
+        let vote = pq_single(&mut step, 18, index, place);
+        assert!(votes.add(&mut step, &vote).unwrap());
+        assert!(!votes.add(&mut step, &vote).unwrap());
+    }
+    let mut stranger = pq_single(&mut step, 18, 0, 2);
+    stranger.committee_index = 1;
+    assert!(votes.add(&mut step, &stranger).is_err());
+    assert_eq!(votes.len(), 1);
+
+    let chosen = votes.choose(&mut step, 128).unwrap();
+    assert_eq!(chosen.len(), 1);
+    assert_eq!(text(&chosen[0].aggregation_bits), "11011010");
+    assert!(chosen[0].committee_bits.get(0) && chosen[0].committee_bits.get(1));
+    let mut expected = Vec::new();
+    for (index, place) in [(0, 0), (0, 1), (0, 3), (1, 0), (1, 2)] {
+        expected.push(step.committee(18, index).unwrap()[place]);
+    }
+    expected.sort();
+    assert_eq!(voters(&mut step, &chosen[0]), expected);
+    // Those of one committee, and of a slot without any.
+    let some = votes.list(&s, Some(18), Some(1));
+    assert_eq!(some.len(), 1);
+    assert_eq!(text(&some[0].aggregation_bits), "1010");
+    assert!(!some[0].committee_bits.get(0) && some[0].committee_bits.get(1));
+    voters(&mut step, &some[0]);
+    assert!(votes.list(&s, Some(17), None).is_empty());
+    assert!(votes.list(&s, None, Some(2)).is_empty());
+
+    // What is in the chain isn't taken again.
+    let parent_slot = step.state.latest_block_header.slot;
+    step.process_attestation(&chosen[0], parent_slot).unwrap();
+    assert!(votes.choose(&mut step, 128).unwrap().is_empty());
+    let late = pq_single(&mut step, 18, 1, 3);
+    votes.add(&mut step, &late).unwrap();
+    let chosen = votes.choose(&mut step, 128).unwrap();
+    assert_eq!(voters(&mut step, &chosen[0]), [late.attester_index]);
+
+    // A validator with another key now has to sign again.
+    let place = late.attester_index as usize;
+    step.state.validators.get_mut(place).unwrap().aside = Aside::new(&Extra {
+        pq_pubkey: [9; 40],
+        ..Aside::default().get()
+    });
+    assert!(votes.choose(&mut step, 128).unwrap().is_empty());
+    // Votes stay for this epoch and the last one.
+    votes.prune(31, s.slots_per_epoch);
+    assert!(!votes.is_empty());
+    votes.prune(32, s.slots_per_epoch);
+    assert!(votes.is_empty());
+}
+
+#[test]
+fn from_izar_on_a_block_has_room_for_so_many_signatures() {
+    let (mut s, mut state, mut shared) = izar_network();
+    s.max_orbit_attestation_signatures_per_block = 64;
+    let mut votes = SignedVotes::new();
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    // All of the last epoch and this one, but in the slot before only one committee.
+    let mut other = Vec::new();
+    for slot in 8..19 {
+        for index in 0..2 {
+            for place in 0..4 {
+                let mut vote = pq_single(&mut step, slot, index, place);
+                if slot == 18 && index == 1 {
+                    continue;
+                }
+                if slot == 17 && index == 1 {
+                    // They think that another block is the head.
+                    vote.data.beacon_block_root = [1; 32];
+                    if place == 3 {
+                        continue;
+                    }
+                    other.push(vote.attester_index);
+                }
+                assert!(votes.add(&mut step, &vote).unwrap());
+            }
+        }
+    }
+    other.sort();
+    // The slot before comes first, then those in time for the source, then the last epoch. The
+    // square root of 8 slots is 2, and slot 16 is too old for that.
+    let chosen = votes.choose(&mut step, 1000).unwrap();
+    let slots: Vec<u64> = chosen.iter().map(|it| it.data.slot).collect();
+    assert_eq!(slots, [18, 17, 17, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    // More voted for the first of slot 17.
+    assert_eq!(voters(&mut step, &chosen[1]).len(), 4);
+    assert_eq!(voters(&mut step, &chosen[2]), other);
+    // Only so many signatures, attestations, and votes of the orbit.
+    let chosen = votes.choose(&mut step, 9).unwrap();
+    let counts: Vec<usize> = chosen.iter().map(|it| it.pq_signatures.len()).collect();
+    assert_eq!(counts, [4, 4, 1]);
+    let few = Spec {
+        max_attestations_izar: 2,
+        ..s.clone()
+    };
+    let mut step = Step::new(&few, &mut state, &mut shared);
+    assert_eq!(votes.choose(&mut step, 1000).unwrap().len(), 2);
+    let few = Spec {
+        max_orbit_attestation_signatures_per_block: 3,
+        ..s.clone()
+    };
+    let mut step = Step::new(&few, &mut state, &mut shared);
+    let chosen = votes.choose(&mut step, 1000).unwrap();
+    let (mut orbit, mut all) = (0, 0);
+    for attestation in &chosen {
+        let epoch = attestation.data.target.epoch;
+        for voter in voters(&mut step, attestation) {
+            all += 1;
+            if step.attesting_set(epoch).unwrap().orbit.contains(&voter) {
+                orbit += 1;
+            }
+        }
+    }
+    // Everyone else is still there: 64 and 19 votes, without the orbit's.
+    assert_eq!(orbit, 3);
+    assert!(all > 60, "{all}");
+    let mut step = Step::new(&few, &mut state, &mut shared);
+    for attestation in &chosen {
+        step.process_attestation(attestation, 0).unwrap();
+    }
+}
+
+/// What a slashing has for some validators, each with its own signature.
+fn pq_vote_slashing(first: &[u64], second: &[u64]) -> AttesterSlashing {
+    let mut slashing = vote_slashing(first, second);
+    let signed = |indices: &[u64]| -> Vec<PqSignature> {
+        indices.iter().map(|index| pq_signature(*index)).collect()
+    };
+    slashing.attestation_1.signature = [0; 96];
+    slashing.attestation_2.signature = [0; 96];
+    slashing.attestation_1.pq_signatures = Seq::new(signed(first));
+    slashing.attestation_2.pq_signatures = Seq::new(signed(second));
+    slashing
+}
+
+#[test]
+fn from_izar_on_slashings_are_only_of_those_who_broke_the_rules() {
+    let (s, mut state, mut shared) = izar_network();
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    let everyone: Vec<u64> = (0..64).collect();
+    // One of them has 32 names in both, the most that a block of this network has room for.
+    let large = pq_vote_slashing(&everyone[..40], &everyone[4..]);
+    let parts = parts_of(&s, &large);
+    assert!(
+        parts
+            == [
+                pq_vote_slashing(&everyone[4..36], &everyone[4..36]),
+                pq_vote_slashing(&everyone[36..40], &everyone[36..40]),
+            ]
+    );
+    let before = s.at(Fork::Heze);
+    assert!(parts_of(&before, &large) == [large.clone()]);
+    assert!(parts_of(&s, &pq_vote_slashing(&[1, 2], &[3, 4])).is_empty());
+
+    let mut pools = Pools::new();
+    for (first, second) in [
+        (&everyone[..3], &everyone[1..4]),
+        (&everyone[2..40], &everyone[..]),
+    ] {
+        let slashing = pq_vote_slashing(first, second);
+        assert!(pools.operations.add_attester_slashing(&slashing));
+    }
+    assert!(pools.operations.add_exit(&exit(50)));
+    for place in 0..4 {
+        for index in 0..2 {
+            let vote = pq_single(&mut step, 18, index, place);
+            assert!(pools.add_vote(&mut step, &vote).unwrap());
+        }
+    }
+    // The larger one fills the block, so nobody can be slashed by the other one.
+    let contents = pools.choose(&mut step).unwrap();
+    let names = &everyone[2..34];
+    assert!(contents.attester_slashings == [pq_vote_slashing(names, names)]);
+    // Slashings and votes share the room.
+    assert_eq!(contents.attestations[0].pq_signatures.len(), 8);
+    assert!(contents.voluntary_exits.is_empty());
+    assert!(contents.payload_attestations.is_empty());
+    assert!(pools.list_votes(&s, None, None) == contents.attestations);
+    let tight = Spec {
+        max_attestation_signatures_per_block: 69,
+        ..s.clone()
+    };
+    let mut step = Step::new(&tight, &mut state, &mut shared);
+    let contents = pools.choose(&mut step).unwrap();
+    assert_eq!(contents.attestations[0].pq_signatures.len(), 5);
+    // With room for one more, the other one comes in too, for whom the first one didn't name.
+    let wide = Spec {
+        max_attester_slashing_signatures_per_block: 80,
+        ..s.clone()
+    };
+    let mut step = Step::new(&wide, &mut state, &mut shared);
+    let contents = pools.choose(&mut step).unwrap();
+    assert!(
+        contents.attester_slashings
+            == [
+                pq_vote_slashing(&everyone[2..40], &everyone[2..40]),
+                pq_vote_slashing(&[1], &[1]),
+            ]
+    );
+
+    // These signatures are made up.
+    let strict = Spec {
+        checks_signatures: true,
+        ..s.clone()
+    };
+    let mut step = Step::new(&strict, &mut state, &mut shared);
+    let mut contents = contents;
+    assert!(!contents.attestations.is_empty());
+    contents.keep_signed(&mut step);
+    assert!(contents == Contents::empty(&strict));
 }

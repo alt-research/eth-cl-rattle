@@ -6,7 +6,7 @@ use gossip::Topic;
 use gossipsub::{Clock, MessageId, Rules, TopicConfig};
 use hashes::sha256;
 use snappy::{compress, decompress};
-use types::Fork;
+use types::{Fork, Spec};
 
 /// `MAX_PAYLOAD_SIZE` of the consensus specs.
 const MOST: usize = 10 * 1024 * 1024;
@@ -82,18 +82,27 @@ impl Rules for Beacon {
     }
 }
 
-/// The topics that this node joins under the rules of an epoch.
-pub fn topics(fork: Fork, columns: &[u64], subnets: u64) -> Vec<Topic> {
+/// The topics that this node joins under the rules of an epoch, for its columns and the
+/// subnets that it is in.
+pub fn topics(fork: Fork, columns: &[u64], count: u64, subnets: Subnets) -> Vec<Topic> {
     let mut topics = vec![
         Topic::Block,
-        Topic::Aggregate,
-        Topic::Exit,
         Topic::ProposerSlashing,
         Topic::AttesterSlashing,
-        Topic::CredentialsChange,
-        Topic::Contribution,
     ];
-    if fork >= Fork::Altair {
+    if fork < Fork::Izar {
+        topics.push(Topic::Aggregate);
+        topics.push(Topic::Exit);
+        topics.push(Topic::CredentialsChange);
+        topics.push(Topic::Contribution);
+        for topic in subnets.topics() {
+            topics.push(topic);
+        }
+    } else {
+        // Every node gets all votes. There are no sync committees and no light clients.
+        topics.push(Topic::Vote(0));
+    }
+    if fork >= Fork::Altair && fork < Fork::Izar {
         topics.push(Topic::LightFinality);
         topics.push(Topic::LightOptimistic);
     }
@@ -105,7 +114,7 @@ pub fn topics(fork: Fork, columns: &[u64], subnets: u64) -> Vec<Topic> {
     }
     if fork >= Fork::Fulu {
         for column in columns {
-            let topic = Topic::Column(column.checked_rem(subnets).unwrap_or(0));
+            let topic = Topic::Column(column.checked_rem(count).unwrap_or(0));
             if !topics.contains(&topic) {
                 topics.push(topic);
             }
@@ -115,14 +124,22 @@ pub fn topics(fork: Fork, columns: &[u64], subnets: u64) -> Vec<Topic> {
 }
 
 /// What the messages on a topic are worth. Those that break the rules cost the same
-/// everywhere, whatever the weight.
-pub fn rating(topic: Topic, clock: &Clock) -> TopicConfig {
+/// everywhere, whatever the weight. `s` has the rules that the topic is for.
+pub fn rating(s: &Spec, topic: Topic, clock: &Clock) -> TopicConfig {
     match topic {
         Topic::Block => TopicConfig::beacon_block(clock),
         // All 64 subnets together have the weight 1, as in Lighthouse, Teku and Prysm. Once
         // there are enough validators, each has a committee of 128 or more in every slot.
         // With fewer, its messages come in bursts, so they count for some epochs.
-        Topic::Vote(_) => TopicConfig::ethereum(clock, 1.0 / 64.0, 128.0, 4.0),
+        Topic::Vote(_) if !s.has(Fork::Izar) => {
+            TopicConfig::ethereum(clock, 1.0 / 64.0, 128.0, 4.0)
+        }
+        // The one subnet has as many votes in every slot, from the core and the orbit.
+        Topic::Vote(_) => {
+            let voters = s.core_size.saturating_add(s.orbit_size);
+            let per_slot = voters.checked_div(s.slots_per_epoch).unwrap_or(0);
+            TopicConfig::ethereum(clock, 1.0, per_slot as f64, 1.0)
+        }
         // A quarter of the sync committee, in every slot. Prysm gives all four 0.4.
         Topic::SyncMessage(_) => TopicConfig::ethereum(clock, 0.1, 128.0, 1.0),
         // These have little influence but for messages that break the rules.

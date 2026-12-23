@@ -29,5 +29,5 @@ answers-impl-AnswerReader-feed = record {
 abbrev pub protocol-impl-Protocol-from_id {𝓁} : protocol-impl-Protocol-from_id-given {𝓁, _}
 protocol-impl-Protocol-from_id = record {
   loop-i = λ now. ⊤;
-  loop-i-measure = λ now. 19 - now.i;
+  loop-i-measure = λ now. 20 - now.i;
 }

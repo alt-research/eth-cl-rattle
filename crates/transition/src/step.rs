@@ -3,17 +3,22 @@
 use crate::constants::INFINITY_SIGNATURE;
 use crate::edit::Edit;
 use crate::math::{Invalid, Outcome, add, divide, ensure, remainder, square_root};
+use crate::post_quantum::PqCheck;
 use crate::shared::Shared;
 use crate::signing;
 use bls::SignatureSet;
 use hashes::{Hasher, sha256};
-use types::{BeaconState, NewPayloadRequest, Pubkey, Root, Signature, Spec, Ssz, Validator};
+use types::{
+    BeaconState, Fork, NewPayloadRequest, PqPubkey, PqSignature, Pubkey, Root, Signature, Spec,
+    Ssz, Validator,
+};
 
-/// The balance and number of the active validators.
+/// The balance and number of the active validators. From Izar on, only those count here who
+/// attest in the epoch, except for the root.
 #[derive(Clone, Copy)]
 pub(crate) struct Active {
     pub balance: u64,
-    /// The square root of the balance, by which rewards get smaller.
+    /// The square root of all active balance, by which rewards get smaller.
     pub root: u64,
     pub count: u64,
 }
@@ -32,6 +37,8 @@ pub struct Step<'a> {
     /// Electra.
     pub(crate) exit_queue: Option<(u64, u64)>,
     signatures: Vec<SignatureSet>,
+    /// The same from Izar on.
+    pq_checks: Vec<PqCheck>,
     /// The payload that the execution layer still has to check, before Gloas.
     pub payload_request: Option<NewPayloadRequest>,
 }
@@ -47,6 +54,7 @@ impl<'a> Step<'a> {
             proposer: None,
             exit_queue: None,
             signatures: Vec::new(),
+            pq_checks: Vec::new(),
             payload_request: None,
         }
     }
@@ -62,13 +70,48 @@ impl<'a> Step<'a> {
     pub fn settle(&mut self) -> Outcome {
         let is_valid = self.signatures.is_empty() || bls::verify_batch(&self.signatures);
         self.signatures.clear();
-        ensure(is_valid, "a signature is wrong")
+        ensure(is_valid, "a signature is wrong")?;
+        for check in self.take_pq_checks() {
+            ensure(check.is_right(), "a signature is wrong")?;
+        }
+        Ok(())
     }
 
     /// Gives all signatures since the last time instead, for a caller that checks them together
     /// with others.
     pub fn take_signatures(&mut self) -> Vec<SignatureSet> {
         std::mem::take(&mut self.signatures)
+    }
+
+    /// The same for those from Izar on.
+    pub fn take_pq_checks(&mut self) -> Vec<PqCheck> {
+        std::mem::take(&mut self.pq_checks)
+    }
+
+    /// Notes that a message has to be signed with a key, from Izar on.
+    pub fn expect_pq_signature(&mut self, key: &PqPubkey, message: &Root, signature: &PqSignature) {
+        if self.s.checks_signatures {
+            self.pq_checks.push(PqCheck::new(key, message, signature));
+        }
+    }
+
+    /// Notes that a validator has to have signed a message. Which of the signatures counts
+    /// depends on the fork.
+    pub fn expect_signed_by(
+        &mut self,
+        index: u64,
+        message: &Root,
+        signature: &Signature,
+        pq_signature: &PqSignature,
+    ) -> Outcome {
+        let validator = self.validator(index)?;
+        if self.s.has(Fork::Izar) {
+            let key = validator.pq_pubkey();
+            self.expect_pq_signature(&key, message, pq_signature);
+            return Ok(());
+        }
+        let pubkey = validator.pubkey;
+        self.expect_signature(&[pubkey], message, signature)
     }
 
     /// Notes that a message has to be signed by all of these validators.
@@ -222,6 +265,11 @@ impl<'a> Step<'a> {
         self.shared.place(&self.state.validators, pubkey)
     }
 
+    /// The same from Izar on.
+    pub fn find_pq(&mut self, key: &PqPubkey) -> Option<usize> {
+        self.shared.pq_place(&self.state.validators, key)
+    }
+
     pub(crate) fn increase_balance(&mut self, place: usize, amount: u64) -> Outcome {
         let balance = add(*self.state.balances.at(place)?, amount)?;
         self.state.balances.set(place, balance)
@@ -251,11 +299,20 @@ impl<'a> Step<'a> {
             }
         }
         let balance = self.at_least_one_increment(balance);
-        let active = Active {
+        let mut active = Active {
             balance,
             root: square_root(balance),
             count,
         };
+        if self.s.has(Fork::Izar) {
+            // A state without the epoch's set is refused where its members matter.
+            let members = self.attesters_in(epoch).unwrap_or_default();
+            active.balance = match self.balance_of_indices(&members) {
+                Ok(balance) => balance,
+                Err(_) => self.at_least_one_increment(0),
+            };
+            active.count = members.len() as u64;
+        }
         self.active = Some(active);
         active
     }

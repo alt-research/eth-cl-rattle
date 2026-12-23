@@ -162,6 +162,7 @@ fn add_builders(chain: &mut Chain) {
                     balance: 100_000_000_000,
                     deposit_epoch: 0,
                     withdrawable_epoch: FAR_FUTURE,
+                    pq_pubkey: [0; 40],
                 });
             }
             let checkpoint = Checkpoint {
@@ -355,7 +356,9 @@ fn ask_block(chain: &mut Chain, slot: u64, randao: &Signature, wishes: Wishes) -
     let mut wishes = wishes;
     let began = milliseconds();
     loop {
-        match chain.api(|api| api.new_block(slot, randao, &[9; 32], &wishes)) {
+        match chain
+            .api(|api| api.new_block(slot, types::Reveal::Signature(*randao), &[9; 32], &wishes))
+        {
             Err(Refusal::Later(ticket)) => {
                 wishes.ticket = Some(ticket);
                 assert!(
@@ -473,6 +476,7 @@ fn builders_are_asked_for_bids() {
     let signed = SignedBeaconBlock {
         message: block,
         signature,
+        pq_signature: types::Seq::new(Vec::new()),
     };
     let address = http::Address::parse("http://127.0.0.1", 5052).unwrap();
     let path = "/eth/v2/beacon/blocks?broadcast_validation=consensus_and_equivocation";
@@ -554,7 +558,8 @@ fn builders_are_asked_for_bids() {
         ticket: Some(12_345),
         ..Wishes::none()
     };
-    let new = chain.api(|api| api.new_block(slot, &randao, &[9; 32], &wishes));
+    let new =
+        chain.api(|api| api.new_block(slot, types::Reveal::Signature(randao), &[9; 32], &wishes));
     assert!(new.unwrap().builder_url.is_none());
     for builder in &builders.hostile {
         assert_eq!(builder.made.lock().unwrap().asked.len(), 1);

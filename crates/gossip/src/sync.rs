@@ -1,9 +1,9 @@
 // Signatures of the sync committee, alone and put together.
 
 use crate::attestations::is_picked;
-use crate::gate::{Gate, Verdict, must, or_ignore, or_reject};
+use crate::gate::{Claim, Gate, Verdict, must, or_ignore, or_reject};
 use crate::seen::{Votes, chosen};
-use crate::signed::{Note, Unsettled};
+use crate::signed::{Note, Signatures, Unsettled};
 use transition::constants::{
     DOMAIN_CONTRIBUTION_AND_PROOF, DOMAIN_SYNC_COMMITTEE, DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
     SYNC_COMMITTEE_SUBNET_COUNT, TARGET_AGGREGATORS_PER_SYNC_SUBCOMMITTEE,
@@ -11,7 +11,7 @@ use transition::constants::{
 use types::network::{
     SignedContributionAndProof, SyncAggregatorSelectionData, SyncCommitteeMessage,
 };
-use types::{Pubkey, Root};
+use types::{PqSignature, Pubkey, Root, Ssz};
 
 impl<'a> Gate<'a> {
     /// The part of the sync committee that belongs to a subnet.
@@ -19,6 +19,10 @@ impl<'a> Gate<'a> {
         or_reject(
             subnet < SYNC_COMMITTEE_SUBNET_COUNT,
             "there is no such subcommittee",
+        )?;
+        or_ignore(
+            !self.is_izar_now() && !self.is_izar(self.store.epoch_of(slot)),
+            "there are no sync committees from Izar on",
         )?;
         self.at_head(|step| {
             let pubkeys = &step.sync_committee_of(slot).pubkeys;
@@ -55,10 +59,14 @@ impl<'a> Gate<'a> {
             "a validator isn't in the subcommittee",
         )?;
         let epoch = self.store.epoch_of(signed.slot);
-        let message = self.message(&signed.beacon_block_root, DOMAIN_SYNC_COMMITTEE, epoch);
-        let sets = self.signature_of(index, &message, &signed.signature)?;
+        let claim = Claim {
+            message: self.message(&signed.beacon_block_root, DOMAIN_SYNC_COMMITTEE, epoch),
+            signature: &signed.signature,
+            pq_signature: &PqSignature::zero(&self.store.s),
+        };
+        let signatures = self.signature_of(index, epoch, &claim)?;
         Ok(Unsettled {
-            sets,
+            signatures,
             note,
             vote: None,
         })
@@ -113,7 +121,7 @@ impl<'a> Gate<'a> {
                 epoch,
             ),
         ];
-        let sets = self.at_head(|step| {
+        let signatures = self.at_head(|step| {
             let key = [must(step.validator(proof.aggregator_index))?.pubkey];
             or_reject(
                 members.contains(&key[0]),
@@ -123,10 +131,10 @@ impl<'a> Gate<'a> {
             must(step.expect_signature(&key, &messages[0], &proof.selection_proof))?;
             must(step.expect_signature(&key, &messages[1], &signed.signature))?;
             must(step.expect_signature(&signers, &messages[2], &contribution.signature))?;
-            Ok(step.take_signatures())
+            Ok(Signatures::take(step))
         })?;
         Ok(Unsettled {
-            sets,
+            signatures,
             note,
             vote: None,
         })

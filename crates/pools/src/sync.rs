@@ -6,7 +6,7 @@ use table::Table;
 use transition::constants::{INFINITY_SIGNATURE, SYNC_COMMITTEE_SUBNET_COUNT};
 use transition::{Invalid, Outcome, Step, ensure};
 use types::network::{SyncCommitteeContribution, SyncCommitteeMessage};
-use types::{Root, Spec, Ssz, SyncAggregate, shape};
+use types::{Fork, Root, Spec, Ssz, SyncAggregate, shape};
 
 /// For how many blocks and parts of the committee signatures of a slot are kept.
 const MOST_GROUPS_PER_SLOT: usize = 1024;
@@ -184,9 +184,11 @@ impl SyncSignatures {
     }
 }
 
-/// What a block says if nobody signed.
+/// What a block says if nobody signed. From Izar on, it says nothing of this.
 pub(crate) fn none(s: &Spec) -> SyncAggregate {
     let mut aggregate = SyncAggregate::zero(s);
-    aggregate.sync_committee_signature = INFINITY_SIGNATURE;
+    if !s.has(Fork::Izar) {
+        aggregate.sync_committee_signature = INFINITY_SIGNATURE;
+    }
     aggregate
 }

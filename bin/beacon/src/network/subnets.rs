@@ -122,7 +122,7 @@ impl Subnets {
 /// each has some nodes at any time: `compute_subscribed_subnets` of the consensus specs. Its
 /// name decides, so others can tell which ones they are.
 pub fn long_lived(s: &Spec, name: &Root, epoch: u64) -> u64 {
-    let count = s.attestation_subnet_count;
+    let count = s.attestation_subnets();
     let period = s.epochs_per_subnet_subscription;
     // The name is a large number, the first byte first.
     let mut offset = 0u64;
@@ -150,7 +150,7 @@ pub fn long_lived(s: &Spec, name: &Root, epoch: u64) -> u64 {
     }
     let first = Shuffle::new(seed, prefixes, s.shuffle_round_count).at(prefix);
     let mut votes = 0;
-    for index in 0..s.subnets_per_node.min(count) {
+    for index in 0..s.subnets_of_node().min(count) {
         let subnet = first.saturating_add(index).checked_rem(count);
         votes |= Subnets::of(Topic::Vote(subnet.unwrap_or(0))).votes;
     }

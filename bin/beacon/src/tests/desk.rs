@@ -7,7 +7,7 @@ use crate::validating::justified_at;
 use beacon_api::SyncWish;
 use follow::Genesis;
 use gossip::{Gate, Seen};
-use types::{BeaconState, Checkpoint, FORKS, Fork, Spec, Ssz, Validator, encode};
+use types::{Aside, BeaconState, Checkpoint, FORKS, Fork, Spec, Ssz, Validator, encode};
 
 #[test]
 fn subnets_are_joined_in_time_and_left_after_their_slot() {
@@ -98,11 +98,11 @@ pub fn with_gloas(
             pubkey: [index; 48],
             withdrawal_credentials: [1; 32],
             effective_balance: 32_000_000_000,
-            slashed: false,
             activation_eligibility_epoch: 0,
             activation_epoch: 0,
             exit_epoch: types::FAR_FUTURE,
             withdrawable_epoch: types::FAR_FUTURE,
+            aside: Aside::default(),
         });
         state.balances.push(32_000_000_000);
         state.previous_epoch_participation.push(0);

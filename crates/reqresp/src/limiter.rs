@@ -5,7 +5,7 @@
 // Each method has a quota: so much in so much time. It works like a bucket that a request
 // drains and that fills up steadily. All that has to be kept of it is when it will be full.
 
-use crate::protocol::{PROTOCOLS, Protocol};
+use crate::protocol::{COUNT, PROTOCOLS, Protocol};
 
 const SECOND: u64 = 1_000_000_000;
 
@@ -21,7 +21,7 @@ pub fn quota(protocol: Protocol) -> (u64, u64) {
         Protocol::StatusV1 | Protocol::StatusV2 => (5, 15 * SECOND),
         Protocol::Goodbye => (1, 10 * SECOND),
         Protocol::Ping => (2, 10 * SECOND),
-        Protocol::MetaDataV2 | Protocol::MetaDataV3 => (2, 5 * SECOND),
+        Protocol::MetaDataV2 | Protocol::MetaDataV3 | Protocol::MetaDataV4 => (2, 5 * SECOND),
         Protocol::BlocksByRange | Protocol::BlocksByRoot | Protocol::BlocksByHead => {
             (128, 10 * SECOND)
         }
@@ -44,8 +44,8 @@ pub struct Limiter {
     /// How many times the quotas there is room for.
     share: u64,
     /// When each bucket will be full, in the order of `PROTOCOLS`.
-    full_at: [u64; 19],
-    open: [u64; 19],
+    full_at: [u64; COUNT],
+    open: [u64; COUNT],
 }
 
 impl Limiter {
@@ -58,8 +58,8 @@ impl Limiter {
     pub fn shared(share: u64) -> Limiter {
         Limiter {
             share: share.max(1),
-            full_at: [0; 19],
-            open: [0; 19],
+            full_at: [0; COUNT],
+            open: [0; COUNT],
         }
     }
 

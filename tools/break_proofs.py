@@ -435,7 +435,9 @@ FAULTS = [
     ("pools", "votes.rs", "an index past the end", [
         ("            if place >= kept.len() {\n                return false;\n            }\n", "")]),
     ("pools", "votes.rs", "an overflow", [("i = i.saturating_add(1);", "i += 1 << 62;")]),
-    ("pools", "contents.rs", "an underflow", [("if s.has(Fork::Altair) && slot > 0 {", "if s.has(Fork::Altair) {")]),
+    ("pools", "contents.rs", "an underflow", [
+        ("if s.has(Fork::Altair) && !s.has(Fork::Izar) && slot > 0 {",
+         "if s.has(Fork::Altair) && !s.has(Fork::Izar) {")]),
     ("pools", "attestations.rs", "an overflow", [
         ("tries.saturating_mul(most as usize)", "tries * most as usize")]),
     ("pools", "attestations.rs", "an index past the end", [
@@ -616,6 +618,22 @@ FAULTS = [
     ("beacon", "network/prune.rs", "an index past the end", [
         ("let is_out = is_gone.get(place).copied().unwrap_or(true)", "let is_out = is_gone[place + 1]")]),
     ("beacon", "network/prune.rs", "an overflow", [("                    shared = shared.saturating_add(1);", "                    shared += 1;")]),
+    ("xmss", "hash.rs", "a slice past the end", [
+        ("    if message.len() < START {\n        return;\n    }\n", "")]),
+    ("xmss", "hash.rs", "a loop without an end", [("        at += 1;\n", "")]),
+    ("xmss", "verify.rs", "an index past the end", [
+        ("    while i < CHAINS {\n        // Two bits", "    while i <= CHAINS {\n        // Two bits")]),
+    ("xmss", "verify.rs", "a loop without an end", [("        height += 1;\n", "")]),
+    ("xmss", "verify.rs", "an overflow", [("at.saturating_add(NODE)", "at + NODE")]),
+    ("hashes", "keccak.rs", "an index past the end", [("while i < N && i < RATE {", "while i < N {")]),
+    ("transition", "orbit.rs", "a slice past the end", [("&rest[middle + 1..]", "&rest[middle + 2..]")]),
+    ("transition", "orbit.rs", "a loop without an end", [("&rest[..middle]", "&rest[..middle + 1]")]),
+    ("transition", "post_quantum.rs", "an index past the end", [
+        ("    let Some((secret, path)) = proof.split_first() else {\n        return false;\n    };\n",
+         "    let (secret, path) = (&proof[0], &proof[1..]);\n")]),
+    ("slasher", "files.rs", "a slice past the end", [
+        ("let signature = bytes.get(..NEW_SIZE)?;", "let signature = &bytes[..NEW_SIZE];")]),
+    ("pools", "signed_votes.rs", "an overflow", [("length = length.saturating_add(*size);", "length += *size;")]),
 ]
 
 HARMLESS = [

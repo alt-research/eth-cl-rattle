@@ -7,9 +7,10 @@ use json::Json;
 use types::builder::{BlindedBeaconBlock, SignedBlindedBeaconBlock, SignedValidatorRegistration};
 use types::network::*;
 use types::{
-    Address, Attestation, AttestationData, BeaconBlock, Bits, Capacity, ExecutionPayloadEnvelope,
-    FAR_FUTURE, Fork, PayloadAttestation, PayloadAttestationData, Pubkey, Root, Seq, Shape,
-    Signature, SignedBeaconBlock, SignedVoluntaryExit, Spec, Ssz, Validator, encode,
+    Address, Aside, Attestation, AttestationData, BeaconBlock, Bits, Capacity,
+    ExecutionPayloadEnvelope, Extra, FAR_FUTURE, Fork, PayloadAttestation, PayloadAttestationData,
+    Pubkey, Reveal, Root, Seq, Shape, Signature, SignedBeaconBlock, SignedVoluntaryExit, Spec, Ssz,
+    Validator, encode,
 };
 
 pub const SSZ: &str = "application/octet-stream";
@@ -66,8 +67,12 @@ impl Validating for Small {
         self.hears(format!("votes {epoch} {indices:?}"))?;
         let mut list = Vec::new();
         for index in indices {
+            let mut pubkey = [0xa; 48];
+            if self.spec.has(Fork::Izar) {
+                pubkey[..8].fill(0);
+            }
             list.push(VoteDuty {
-                pubkey: [0xa; 48],
+                pubkey,
                 validator_index: *index,
                 committee_index: 1,
                 committee_length: 2,
@@ -132,13 +137,17 @@ impl Validating for Small {
     fn new_block(
         &mut self,
         slot: u64,
-        randao: &Signature,
+        reveal: Reveal,
         graffiti: &Root,
         wishes: &Wishes,
     ) -> Result<NewBlock, Refusal> {
+        let last = match &reveal {
+            Reveal::Signature(signature) => signature[95],
+            Reveal::Secret(proof) => proof[32][39],
+        };
         self.hears(format!(
-            "new block {slot} {} {} {} {}",
-            randao[95], graffiti[0], wishes.boost_factor, wishes.min_bid
+            "new block {slot} {last} {} {} {}",
+            graffiti[0], wishes.boost_factor, wishes.min_bid
         ))?;
         let s = &self.spec;
         // The largest boost factor gets a builder's payload, where there are builders.
@@ -344,12 +353,23 @@ fn data() -> AttestationData {
 }
 
 pub fn attestation(s: &Spec) -> Attestation {
-    Attestation {
+    let mut attestation = Attestation {
         aggregation_bits: bits(s, 13),
         data: data(),
-        signature: [4; 96],
+        signature: [0; 96],
         committee_bits: bits(s, 0),
+        pq_signatures: Seq::new(Vec::new()),
+    };
+    if s.has(Fork::Izar) {
+        attestation.pq_signatures.push(pq_signature(4));
+    } else {
+        attestation.signature = [4; 96];
     }
+    attestation
+}
+
+fn pq_signature(byte: u8) -> types::PqSignature {
+    Seq::new(vec![byte; 2264])
 }
 
 fn vote(index: u64) -> SingleAttestation {
@@ -358,6 +378,7 @@ fn vote(index: u64) -> SingleAttestation {
         attester_index: index,
         data: data(),
         signature: [5; 96],
+        pq_signature: Seq::new(Vec::new()),
     }
 }
 
@@ -411,7 +432,11 @@ pub fn exit() -> SignedVoluntaryExit {
 /// A block with something in each of its lists, as far as its fork has them.
 pub fn signed_block(s: &Spec) -> SignedBeaconBlock {
     let mut signed = SignedBeaconBlock::zero(s);
-    signed.signature = [0xb; 96];
+    if s.has(Fork::Izar) {
+        signed.pq_signature = pq_signature(0xb);
+    } else {
+        signed.signature = [0xb; 96];
+    }
     let block = &mut signed.message;
     block.slot = 8;
     block.proposer_index = 9;
@@ -419,8 +444,10 @@ pub fn signed_block(s: &Spec) -> SignedBeaconBlock {
     body.graffiti = [0xc; 32];
     body.proposer_slashings.push(Ssz::zero(s));
     body.attestations.push(attestation(s));
-    body.voluntary_exits.push(exit());
-    if s.has(Fork::Altair) {
+    if !s.has(Fork::Izar) {
+        body.voluntary_exits.push(exit());
+    }
+    if s.has(Fork::Altair) && !s.has(Fork::Izar) {
         body.sync_aggregate.sync_committee_bits = bits(s, 0);
     }
     if s.fork < Fork::Electra {
@@ -557,7 +584,11 @@ pub fn round_trip<T: ToJson + FromJson + Ssz>(s: &Spec, value: &T) {
 fn there_and_back() {
     for fork in types::FORKS {
         for s in [Spec::minimal(fork), Spec::mainnet(fork)] {
-            round_trip(&s, &vote(1));
+            let mut vote = vote(1);
+            if fork == Fork::Izar {
+                vote.pq_signature = pq_signature(5);
+            }
+            round_trip(&s, &vote);
             round_trip(&s, &aggregate(&s));
             round_trip(&s, &sync_message(1));
             round_trip(&s, &contribution(&s));
@@ -1367,11 +1398,14 @@ pub fn crowded() -> Small {
             pubkey,
             withdrawal_credentials: [1; 32],
             effective_balance: 32,
-            slashed: kind.4,
             activation_eligibility_epoch: kind.0,
             activation_epoch: kind.1,
             exit_epoch: kind.2,
             withdrawable_epoch: kind.3,
+            aside: Aside::new(&Extra {
+                slashed: kind.4,
+                ..Aside::default().get()
+            }),
         });
         balances.push(kind.5);
     }

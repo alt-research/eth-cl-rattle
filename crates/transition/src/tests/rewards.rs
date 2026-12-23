@@ -3,16 +3,18 @@
 use crate::constants::GENESIS_EPOCH;
 use crate::{Shared, Step};
 use types::{
-    Attestation, AttestationData, AttesterSlashing, BeaconBlock, BeaconState, Bits, FAR_FUTURE,
-    FORKS, Fork, IndexedAttestation, Memo, PendingAttestation, ProposerSlashing, Seq, Spec, Ssz,
-    SyncCommittee, Validator,
+    Aside, Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
+    Bits, Extra, FAR_FUTURE, FORKS, Fork, IndexedAttestation, Memo, PendingAttestation,
+    PqSignature, ProposerSlashing, Seq, Spec, Ssz, SyncCommittee, Validator,
 };
 
 const COUNT: usize = 64;
 const BALANCE: u64 = 32_000_000_000;
+/// The first validator that is in the orbit, from Izar on.
+const ORBIT_START: u64 = 56;
 
 /// All forks up to one have started.
-fn spec(fork: Fork) -> Spec {
+pub(super) fn spec(fork: Fork) -> Spec {
     let mut spec = Spec::minimal(fork);
     for i in 0..=fork.index() {
         spec.epochs[i] = 0;
@@ -23,7 +25,7 @@ fn spec(fork: Fork) -> Spec {
 
 /// The end of the third epoch. Of the previous one, some validators missed some duties, one
 /// is slashed and one has left. All block roots are zero.
-fn state(s: &Spec) -> BeaconState {
+pub(super) fn state(s: &Spec) -> BeaconState {
     let mut state = BeaconState::zero(s);
     state.slot = 3 * s.slots_per_epoch - 1;
     for index in 0..COUNT {
@@ -31,11 +33,14 @@ fn state(s: &Spec) -> BeaconState {
             pubkey: [index as u8 + 1; 48],
             withdrawal_credentials: [1; 32],
             effective_balance: BALANCE - (index as u64 % 3) * s.effective_balance_increment,
-            slashed: index == 20,
             activation_eligibility_epoch: 0,
             activation_epoch: 0,
             exit_epoch: if index == 21 { 1 } else { FAR_FUTURE },
             withdrawable_epoch: FAR_FUTURE,
+            aside: Aside::new(&Extra {
+                slashed: index == 20,
+                ..Aside::default().get()
+            }),
         });
         state.balances.push(BALANCE);
         if s.has(Fork::Altair) {
@@ -50,7 +55,33 @@ fn state(s: &Spec) -> BeaconState {
             state.inactivity_scores.push(index as u64 % 2);
         }
     }
+    if s.has(Fork::Izar) {
+        state.attesting_sets = Seq::new(attesting_sets());
+    }
     state
+}
+
+/// From Izar on, the first ones are the core of each epoch and the last ones its orbit. Who
+/// has left is in neither.
+fn attesting_sets() -> Vec<AttestingSet> {
+    let mut core = Vec::new();
+    for index in 0..ORBIT_START {
+        if index != 21 {
+            core.push(index);
+        }
+    }
+    let orbit: Vec<u64> = (ORBIT_START..COUNT as u64).collect();
+    // The epochs 3, 1 and 2, each in its place.
+    let mut sets = Vec::new();
+    for epoch in [3, 1, 2] {
+        sets.push(AttestingSet {
+            epoch,
+            core: Seq::new(core.clone()),
+            orbit: Seq::new(orbit.clone()),
+            orbit_candidate_count: 2 * orbit.len() as u64,
+        });
+    }
+    sets
 }
 
 /// The signed part of the difference between two balances.
@@ -151,11 +182,21 @@ fn the_ideal_is_what_the_best_ones_get() {
             Vec::new()
         };
         let shown = step.attestation_rewards().unwrap();
-        let most = if fork >= Fork::Electra { 2048 } else { 32 };
+        let most = match fork {
+            Fork::Izar => 8192,
+            _ if fork >= Fork::Electra => 2048,
+            _ => 32,
+        };
         assert_eq!(shown.ideal.len(), most);
         let mut count = 0;
         for i in 12..COUNT {
             if i == 20 || i == 21 || away.contains(&(i as u64)) {
+                continue;
+            }
+            if fork >= Fork::Izar && i as u64 >= ORBIT_START {
+                // Who is only sometimes drawn gets more for it.
+                let core = shown.parts[1].rewards[i - 9];
+                assert!(shown.parts[1].rewards[i] > core, "{i}");
                 continue;
             }
             count += 1;
@@ -194,6 +235,12 @@ fn proposer_slashing(s: &Spec, index: u64) -> ProposerSlashing {
     slashing
 }
 
+/// One for each attester, from Izar on. Nobody looks at what is in them.
+fn pq_signatures(s: &Spec, count: usize) -> Vec<PqSignature> {
+    let count = if s.has(Fork::Izar) { count } else { 0 };
+    vec![PqSignature::zero(s); count]
+}
+
 fn attester_slashing(s: &Spec, indices: &[u64]) -> AttesterSlashing {
     let mut slashing = AttesterSlashing::zero(s);
     for attestation in [&mut slashing.attestation_1, &mut slashing.attestation_2] {
@@ -203,6 +250,7 @@ fn attester_slashing(s: &Spec, indices: &[u64]) -> AttesterSlashing {
             attesting_indices: Seq::new(indices.to_vec()),
             data,
             signature: [0; 96],
+            pq_signatures: Seq::new(pq_signatures(s, indices.len())),
         };
     }
     slashing.attestation_2.data.beacon_block_root = [1; 32];
@@ -227,6 +275,7 @@ fn block(step: &mut Step) -> BeaconBlock {
     }
     attestation.data.slot = slot;
     attestation.data.target.epoch = slot / s.slots_per_epoch;
+    attestation.pq_signatures = Seq::new(pq_signatures(&s, members.len()));
     // The second one brings nothing new.
     block.body.attestations = Seq::new(vec![attestation.clone(), attestation]);
     // The parent's payload didn't come.
@@ -303,9 +352,12 @@ fn a_block_brings_its_proposer_what_its_parts_pay() {
         assert_eq!(gain, without_sync);
 
         let mut step = Step::new(&s, &mut paid, &mut shared);
-        let list = step
-            .sync_committee_rewards(&block.body.sync_aggregate)
-            .unwrap();
+        let list = step.sync_committee_rewards(&block.body.sync_aggregate);
+        if fork >= Fork::Izar {
+            assert!(list.is_err() && shown.sync_aggregate == 0);
+            continue;
+        }
+        let list = list.unwrap();
         assert_eq!(list.len() as u64, s.sync_committee_size);
         let middle = paid.clone();
         let mut step = Step::new(&s, &mut paid, &mut shared);

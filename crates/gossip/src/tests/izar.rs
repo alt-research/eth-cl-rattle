@@ -1,0 +1,302 @@
+// The start of Izar, when the head is still from before it. The official tests start after it.
+
+use crate::gate::{Claim, Gate, Refusal};
+use crate::seen::Seen;
+use fork_choice::Store;
+use types::network::{
+    PayloadAttestationMessage, SignedAggregateAndProof, SignedContributionAndProof,
+    SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
+};
+use types::{
+    Aside, Attestation, AttesterSlashing, BeaconBlock, BeaconState, FAR_FUTURE, Fork, PqSignature,
+    Seq, SignedBeaconBlock, SignedBeaconBlockHeader, SignedBlsToExecutionChange,
+    SignedVoluntaryExit, Spec, Ssz, Validator, ValidatorPqRegistration,
+};
+
+const COUNT: u64 = 64;
+/// Who proposes all blocks as far as the first state knows.
+const EARLY_PROPOSER: u64 = 63;
+
+/// A chain with only its first block, and Izar from epoch 1 on.
+fn store_before_izar() -> Store {
+    let mut s = Spec::minimal(Fork::Heze);
+    s.epochs = [0; 10];
+    s.epochs[Fork::Izar as usize] = 1;
+    s.core_size = 40;
+    s.orbit_size = 8;
+    s.checks_signatures = false;
+    s.fork = Fork::Heze;
+    let mut state = BeaconState::zero(&s);
+    for index in 0..COUNT {
+        state.validators.push(Validator {
+            pubkey: [index as u8 + 1; 48],
+            withdrawal_credentials: [1; 32],
+            effective_balance: 32_000_000_000,
+            activation_eligibility_epoch: 0,
+            activation_epoch: 0,
+            exit_epoch: FAR_FUTURE,
+            withdrawable_epoch: FAR_FUTURE,
+            aside: Aside::default(),
+        });
+        state.balances.push(32_000_000_000);
+        state.previous_epoch_participation.push(0);
+        state.current_epoch_participation.push(0);
+        state.inactivity_scores.push(0);
+        state
+            .validator_pq_registrations
+            .push(ValidatorPqRegistration {
+                validator_index: index,
+                pq_data: [index as u8 + 1; 80],
+                target_index: index,
+                sweep_threshold: 0,
+                slot: 0,
+            });
+    }
+    for proposer in state.proposer_lookahead.iter_mut() {
+        *proposer = EARLY_PROPOSER;
+    }
+    let mut block = BeaconBlock::zero(&s);
+    block.state_root = state.root(&s);
+    Store::new(&s, state, &block).unwrap()
+}
+
+/// Asks at the start of a slot.
+fn at_slot<T>(store: &mut Store, seen: &mut Seen, slot: u64, ask: impl Fn(&mut Gate) -> T) -> T {
+    let time = store.genesis_time_ms + slot * store.s.slot_duration_ms;
+    store.on_tick(time);
+    ask(&mut Gate::new(store, seen, time))
+}
+
+#[test]
+fn signatures_are_checked_with_the_keys_of_their_epoch() {
+    let mut store = store_before_izar();
+    let mut seen = Seen::default();
+    let slots = store.s.slots_per_epoch;
+    let none = PqSignature::zero(&store.s.at(Fork::Izar));
+    let other_side = Err(Refusal::Ignore(
+        "a message is from the other side of Izar's start",
+    ));
+    for (slot, epoch, expected) in [
+        (slots - 1, 0, Ok(())),
+        // The first block of Izar can come a little early, but no message comes much earlier.
+        (slots - 1, 1, Ok(())),
+        (slots - 1, 2, other_side),
+        (slots, 0, other_side),
+        (slots, 1, Ok(())),
+    ] {
+        let verdict = at_slot(&mut store, &mut seen, slot, |gate| {
+            let claim = Claim {
+                message: [0; 32],
+                signature: &[0; 96],
+                pq_signature: &none,
+            };
+            gate.check_signer(3, epoch, &claim)
+        });
+        assert_eq!(verdict, expected, "slot {slot}, epoch {epoch}");
+    }
+}
+
+#[test]
+fn duties_are_those_of_the_epoch() {
+    let mut store = store_before_izar();
+    let mut seen = Seen::default();
+    let slots = store.s.slots_per_epoch;
+    for (epoch, fork) in [(0, Fork::Heze), (1, Fork::Izar)] {
+        let found = at_slot(&mut store, &mut seen, slots, |gate| {
+            gate.at_duties(epoch, |step| Ok(step.s.fork))
+        });
+        assert_eq!(found, Ok(fork));
+    }
+}
+
+#[test]
+fn izar_draws_its_first_proposers_again() {
+    let mut store = store_before_izar();
+    let mut seen = Seen::default();
+    let slots = store.s.slots_per_epoch;
+    let last = at_slot(&mut store, &mut seen, slots, |gate| {
+        gate.proposer_after(0, slots - 1)
+    });
+    assert_eq!(last, Ok(EARLY_PROPOSER));
+    let mut drawn = Vec::new();
+    for slot in slots..2 * slots {
+        let proposer = at_slot(&mut store, &mut seen, slot, |gate| {
+            gate.proposer_after(0, slot)
+        });
+        drawn.push(proposer.unwrap());
+    }
+    assert!(drawn.iter().any(|it| *it != EARLY_PROPOSER), "{drawn:?}");
+}
+
+#[test]
+fn votes_end_with_the_last_epoch_before_izar() {
+    let mut store = store_before_izar();
+    let mut seen = Seen::default();
+    let slots = store.s.slots_per_epoch;
+    let heze = store.s.at(Fork::Heze);
+    let root = store.entries[0].root;
+
+    let mut vote = SingleAttestation::zero(&heze);
+    vote.data.slot = slots - 1;
+    vote.data.beacon_block_root = root;
+    vote.data.target.root = root;
+    let mut payload_vote = PayloadAttestationMessage::zero(&heze);
+    payload_vote.data.slot = slots - 1;
+    let mut aggregate = SignedAggregateAndProof::zero(&heze);
+    aggregate.message.aggregate = Attestation::zero(&heze);
+    aggregate.message.aggregate.data = vote.data;
+    let mut sync_message = SyncCommitteeMessage::zero(&heze);
+    sync_message.slot = slots - 1;
+    let mut contribution = SignedContributionAndProof::zero(&heze);
+    contribution.message.contribution.slot = slots - 1;
+    let bits = &mut contribution.message.contribution.aggregation_bits;
+    bits.set(0, true);
+    let exit = SignedVoluntaryExit::zero(&heze);
+    let change = SignedBlsToExecutionChange::zero(&heze);
+
+    let ask = |gate: &mut Gate| {
+        [
+            gate.single_attestation(&vote, 0),
+            gate.payload_attestation(&payload_vote),
+            gate.aggregate(&aggregate),
+            gate.sync_message(&sync_message, 0),
+            gate.contribution(&contribution),
+            gate.voluntary_exit(&exit),
+            gate.credentials_change(&change),
+        ]
+    };
+    let ends = [
+        "an attestation is from the other side of Izar's start",
+        "a payload attestation is from the other side of Izar's start",
+        "votes aren't put together from Izar on",
+        "there are no sync committees from Izar on",
+        "there are no sync committees from Izar on",
+        "exits come from the execution layer from Izar on",
+        "withdrawal addresses can't be set from Izar on",
+    ];
+    // Something else may be wrong with them before.
+    let before = at_slot(&mut store, &mut seen, slots - 1, ask);
+    let after = at_slot(&mut store, &mut seen, slots, ask);
+    for i in 0..ends.len() {
+        assert_ne!(before[i], Err(Refusal::Ignore(ends[i])), "{i}");
+        assert_eq!(after[i], Err(Refusal::Ignore(ends[i])), "{i}");
+    }
+}
+
+#[test]
+fn nobody_knows_the_proposers_of_izars_first_epoch() {
+    let mut store = store_before_izar();
+    let mut seen = Seen::default();
+    let slots = store.s.slots_per_epoch;
+    let mut signed = SignedProposerPreferences::zero(&store.s);
+    signed.message.dependent_root = store.entries[0].root;
+    let unknown = Err(Refusal::Ignore(
+        "a proposer's slot is in the first epoch of Izar",
+    ));
+    for (slot, is_refused) in [
+        (slots - 1, false),
+        (slots, true),
+        (2 * slots - 1, true),
+        (2 * slots, false),
+    ] {
+        signed.message.proposal_slot = slot;
+        let verdict = at_slot(&mut store, &mut seen, slots - 2, |gate| {
+            gate.proposer_preferences(&signed)
+        });
+        assert_eq!(verdict == unknown, is_refused, "{slot}: {verdict:?}");
+    }
+}
+
+#[test]
+fn a_late_header_is_checked_with_its_parents_keys() {
+    let mut store = store_before_izar();
+    let mut seen = Seen::default();
+    let slots = store.s.slots_per_epoch;
+    let mut signed = SignedBeaconBlockHeader::zero(&store.s);
+    signed.message.slot = slots - 1;
+    signed.message.proposer_index = EARLY_PROPOSER;
+    signed.message.parent_root = store.entries[0].root;
+    let verdict = at_slot(&mut store, &mut seen, slots, |gate| {
+        gate.check_header(&signed)
+    });
+    assert_eq!(verdict, Ok(0));
+}
+
+#[test]
+fn a_known_header_with_another_signature_is_checked_again() {
+    let mut store = store_before_izar();
+    let mut seen = Seen::default();
+    let slots = store.s.slots_per_epoch;
+    let izar = store.s.at(Fork::Izar);
+    let mut signed = SignedBeaconBlockHeader::zero(&izar);
+    signed.message.slot = slots;
+    signed.message.parent_root = store.entries[0].root;
+    signed.message.proposer_index = at_slot(&mut store, &mut seen, slots, |gate| {
+        gate.proposer_after(0, slots)
+    })
+    .unwrap();
+    let check = |gate: &mut Gate| gate.check_header(&signed);
+    assert_eq!(at_slot(&mut store, &mut seen, slots, check), Ok(0));
+
+    // From here on, signatures count. This one is no signature, but it is known.
+    store.s.checks_signatures = true;
+    assert_eq!(at_slot(&mut store, &mut seen, slots, check), Ok(0));
+    let mut other = signed.clone();
+    other.pq_signature = Seq::new(vec![1; signed.pq_signature.len()]);
+    let verdict = at_slot(&mut store, &mut seen, slots, |gate| {
+        gate.check_header(&other)
+    });
+    assert_eq!(verdict, Err(Refusal::Reject("a signature is wrong")));
+}
+
+#[test]
+fn attesters_can_be_slashed_again_with_few_signatures() {
+    let mut store = store_before_izar();
+    let mut seen = Seen::default();
+    let slots = store.s.slots_per_epoch;
+    let izar = store.s.at(Fork::Izar);
+    let most = izar.max_attester_slashing_signatures_per_block;
+    let slashing = |signatures: u64| {
+        let mut slashing = AttesterSlashing::zero(&izar);
+        slashing.attestation_1.attesting_indices = Seq::new((0..signatures - 1).collect());
+        slashing.attestation_2.attesting_indices = Seq::new(vec![0]);
+        slashing
+    };
+    let off = Err(Refusal::Ignore(
+        "attesters can't be slashed from Gloas until Izar",
+    ));
+    let many = Err(Refusal::Reject(
+        "a proof against attesters has too many signatures",
+    ));
+    // The clocks of others can be half a second ahead, which is less than a slot.
+    let before = at_slot(&mut store, &mut seen, slots - 1, |gate| {
+        gate.attester_slashing(&slashing(most + 1))
+    });
+    assert_eq!(before, off);
+    for (count, is_refused) in [(most, false), (most + 1, true)] {
+        let after = at_slot(&mut store, &mut seen, slots, |gate| {
+            gate.attester_slashing(&slashing(count))
+        });
+        assert_ne!(after, off);
+        assert_eq!(after == many, is_refused, "{count}: {after:?}");
+    }
+
+    // The same bound holds for a block, also if its parent isn't known.
+    let mut signed = SignedBeaconBlock::zero(&izar);
+    signed.message.slot = slots;
+    signed.message.parent_root = [1; 32];
+    for (count, expected) in [
+        (most, None),
+        (
+            most + 1,
+            Some(Refusal::Reject("a block has too many signatures")),
+        ),
+    ] {
+        signed.message.body.attester_slashings = Seq::new(vec![slashing(count)]);
+        let verdict = at_slot(&mut store, &mut seen, slots, |gate| gate.block(&signed));
+        match expected {
+            Some(refusal) => assert_eq!(verdict, Err(refusal)),
+            None => assert!(matches!(verdict, Err(Refusal::Ignore(_))), "{verdict:?}"),
+        }
+    }
+}
