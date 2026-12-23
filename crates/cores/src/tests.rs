@@ -10,6 +10,11 @@ fn spec() -> Spec {
     Spec::mainnet(Fork::Fulu)
 }
 
+/// One where the state's lists have binary trees, and one where they are progressive.
+fn specs() -> [Spec; 2] {
+    [spec(), Spec::mainnet(Fork::Gloas)]
+}
+
 /// Something that looks random.
 fn mix(i: u64) -> u64 {
     i.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(17) ^ i
@@ -38,12 +43,21 @@ fn validator(i: u64) -> Validator {
     }
 }
 
-/// Lengths around the places where trees and pages change shape.
+/// Lengths around the places where trees and pages change shape: powers of two, and where
+/// a progressive tree's subtrees begin, for one, four and 32 items in a chunk.
 fn lengths(most: usize) -> Vec<usize> {
     let mut lengths: Vec<usize> = (0..70).collect();
     for power in 7..=17 {
         for delta in [-1i64, 0, 1] {
             lengths.push(((1i64 << power) + delta) as usize);
+        }
+    }
+    for k in 2..=9 {
+        let start = ((1i64 << (2 * k)) - 1) / 3;
+        for per in [1, 4, 32] {
+            for delta in [-1i64, 0, 1] {
+                lengths.push((start * per + delta) as usize);
+            }
         }
     }
     lengths.extend([100, 1000, 3000, 10_000, 33_333, 100_000]);
@@ -121,37 +135,41 @@ where
 
 #[test]
 fn numbers_have_the_same_root_on_any_number_of_threads() {
-    let s = spec();
-    for length in lengths(100_000) {
-        let items: Vec<u64> = (0..length as u64).map(mix).collect();
-        check::<u64, Registry>(&s, &items, numbers, |i| mix(i) ^ 1);
+    for s in specs() {
+        for length in lengths(100_000) {
+            let items: Vec<u64> = (0..length as u64).map(mix).collect();
+            check::<u64, Registry>(&s, &items, numbers, |i| mix(i) ^ 1);
+        }
     }
 }
 
 #[test]
 fn bytes_have_the_same_root_on_any_number_of_threads() {
-    let s = spec();
-    for length in lengths(100_000) {
-        let items: Vec<u8> = (0..length as u64).map(|i| mix(i) as u8 & 7).collect();
-        check::<u8, Registry>(&s, &items, flags, |i| (i % 8) as u8);
+    for s in specs() {
+        for length in lengths(100_000) {
+            let items: Vec<u8> = (0..length as u64).map(|i| mix(i) as u8 & 7).collect();
+            check::<u8, Registry>(&s, &items, flags, |i| (i % 8) as u8);
+        }
     }
 }
 
 #[test]
 fn roots_have_the_same_root_on_any_number_of_threads() {
-    let s = spec();
-    for length in lengths(33_333) {
-        let items: Vec<Root> = (0..length as u64).map(root_of).collect();
-        check::<Root, HistoricalRoots>(&s, &items, old_roots, |i| root_of(i + 7));
+    for s in specs() {
+        for length in lengths(33_333) {
+            let items: Vec<Root> = (0..length as u64).map(root_of).collect();
+            check::<Root, HistoricalRoots>(&s, &items, old_roots, |i| root_of(i + 7));
+        }
     }
 }
 
 #[test]
 fn validators_have_the_same_root_on_any_number_of_threads() {
-    let s = spec();
-    for length in lengths(10_000) {
-        let items: Vec<Validator> = (0..length as u64).map(validator).collect();
-        check::<Validator, Registry>(&s, &items, validators, |i| validator(i + 3));
+    for s in specs() {
+        for length in lengths(10_000) {
+            let items: Vec<Validator> = (0..length as u64).map(validator).collect();
+            check::<Validator, Registry>(&s, &items, validators, |i| validator(i + 3));
+        }
     }
 }
 

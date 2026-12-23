@@ -25,6 +25,10 @@ use types::{
 /// hashing them.
 pub const FEWEST_CHUNKS: usize = 1024;
 
+/// The spans for each thread. A thread with one span more than another works that much
+/// longer, so more of them keep the threads closer to even.
+const SPANS_PER_THREAD: usize = 8;
+
 /// Makes the trees of a state's lists anew on up to `threads` threads where they have to be
 /// made anew, and brings the rest up to date as `refresh` does. Each list in turn has all
 /// threads. The root is the same as without threads. With one, this is `refresh`.
@@ -56,19 +60,47 @@ pub fn refresh_state(s: &Spec, state: &mut BeaconState, threads: usize) {
     state.refresh(s);
 }
 
+/// Where to cut spans in two for two groups of threads, and how many threads the first
+/// group gets: half of them, with the first spans that hold at least as large a share of
+/// the chunks. Each group gets at least one span.
+fn halves(spans: &[Span], threads: usize) -> (usize, usize) {
+    let share = threads / 2;
+    let mut total = 0usize;
+    for span in spans {
+        total = total.saturating_add(span.count);
+    }
+    let mut cut = 0usize;
+    let mut first = 0usize;
+    while cut.saturating_add(1) < spans.len()
+        && first.saturating_mul(threads) < total.saturating_mul(share)
+    {
+        if let Some(span) = spans.get(cut) {
+            first = first.saturating_add(span.count);
+        }
+        cut = cut.saturating_add(1);
+    }
+    (cut.max(1), share)
+}
+
 /// For each type of list, a function that makes its tree anew on up to `threads` threads,
 /// with at least `fewest` chunks for each, if it has to be made anew and has enough chunks
 /// for more than one thread. Otherwise it brings the tree up to date on this thread. Beside
 /// it is the function that works out the parts of the tree above some spans, in their
-/// order, where each half of the spans gets half of the threads.
+/// order, with the spans and threads cut in two by `halves` as long as there are both.
 macro_rules! on_threads {
     ($($name:ident, $parts:ident: $item:ty, $capacity:ty;)*) => { $(
         pub fn $name(s: &Spec, list: &mut Tracked<$item, $capacity>, threads: usize, fewest: usize) {
-            let wanted = match list.chunks_to_hash(s).checked_div(fewest) {
+            let using = match list.chunks_to_hash(s).checked_div(fewest) {
                 Some(most) => threads.min(most),
                 None => threads,
             };
-            list.refresh_in_parts(s, wanted, |list, spans| $parts(s, list, spans, threads));
+            // One span leaves it all to `refresh`.
+            let wanted = if using >= 2 {
+                using.saturating_mul(SPANS_PER_THREAD)
+            } else {
+                1
+            };
+            list.refresh_in_parts(s, wanted, |list, spans| $parts(s, list, spans, using));
         }
 
         fn $parts(
@@ -77,15 +109,14 @@ macro_rules! on_threads {
             spans: &[Span],
             threads: usize,
         ) -> Vec<Part> {
-            let half = spans.len() / 2;
+            let (cut, share) = halves(spans, threads);
             if threads >= 2
-                && half > 0
-                && let (Some(left), Some(right)) = (spans.get(..half), spans.get(half..))
+                && spans.len() >= 2
+                && let (Some(left), Some(right)) = (spans.get(..cut), spans.get(cut..))
             {
-                let share = threads / 2;
                 let (mut parts, more) = both(
                     || $parts(s, list, left, share),
-                    || $parts(s, list, right, threads - share),
+                    || $parts(s, list, right, threads.saturating_sub(share)),
                 );
                 parts.extend(more);
                 return parts;

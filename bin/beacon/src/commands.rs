@@ -26,11 +26,11 @@ use types::{
     encode,
 };
 
-const USAGE: &str = "usage: beacon state [--config FILE] STATE
+const USAGE: &str = "usage: beacon state [--config FILE] [--threads N] STATE
        beacon blocks [--config FILE] [--out FILE] [--threads N]
                      [--execution-endpoint URL --execution-jwt-secret FILE]
                      [--payload-dir FOLDER] STATE BLOCK...
-       beacon diff [--config FILE] STATE STATE
+       beacon diff [--config FILE] [--threads N] STATE STATE
        beacon follow [--config FILE] --checkpoint-sync-url URL --data-dir FOLDER
                      [--checkpoint-sync-tls-certs FILE]
                      [--start finalized|genesis] [--threads N]

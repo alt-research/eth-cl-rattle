@@ -11,7 +11,7 @@ use ssz::merkle::{
 };
 use ssz::pages::Pages;
 use ssz::parts::{patch_offset, reserve_offset, write_bit_list};
-use ssz::tree::{Form, Nodes, Part, Span, Tree, binary, spans};
+use ssz::tree::{Form, Nodes, Part, Span, Tree, binary, progressive_spans, spans};
 use ssz_read::{
     OFFSET, Offsets, check_bit_vector, list_count, list_offsets, read_bit_list, vector_offsets,
 };
@@ -404,15 +404,10 @@ pub struct Tracked<T, C> {
 struct Chunks<'a, T> {
     s: &'a Spec,
     items: &'a Pages<T>,
-    /// All of them, if they were worked out together.
-    known: Vec<Root>,
 }
 
 impl<T: Ssz> Nodes for Chunks<'_, T> {
     fn node(&self, place: usize) -> Root {
-        if let Some(root) = self.known.get(place) {
-            return *root;
-        }
         let per = per_chunk::<T>();
         chunk(self.s, self.items.run(place.saturating_mul(per), per))
     }
@@ -560,12 +555,13 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
         self.is_all_stale || self.tree.form() != Self::form(s)
     }
 
-    /// How many chunks `refresh` would hash to make the tree of a binary form anew, and zero
-    /// if it only has to bring the tree up to date or the form is another.
+    /// How many chunks `refresh` would hash to make the tree anew, and zero if it only has
+    /// to bring the tree up to date.
     pub fn chunks_to_hash(&self, s: &Spec) -> usize {
-        match Self::form(s) {
-            Form::Binary(_) if self.is_new_tree(s) => self.count_chunks(),
-            _ => 0,
+        if self.is_new_tree(s) {
+            self.count_chunks()
+        } else {
+            0
         }
     }
 
@@ -610,9 +606,10 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
         wanted: usize,
         work_out: impl FnOnce(&Tracked<T, C>, &[Span]) -> Vec<Part>,
     ) {
-        let spans = match self.chunks_to_hash(s) {
-            0 => Vec::new(),
-            count => spans(count, wanted),
+        let spans = match (self.chunks_to_hash(s), Self::form(s)) {
+            (0, _) => Vec::new(),
+            (count, Form::Binary(_)) => spans(count, wanted),
+            (count, Form::Progressive) => progressive_spans(count, wanted),
         };
         if spans.is_empty() {
             self.refresh(s);
@@ -714,26 +711,16 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Ssz for Tracked<T, C> {
             self.is_all_stale = true;
         }
         let count = self.count_chunks();
-        if let (true, Form::Binary(depth)) = (self.is_all_stale, form) {
-            self.tree = Tree::binary_of(depth, &self.chunks_from(s, 0, count));
+        if self.is_all_stale {
+            self.tree = Tree::of_chunks(form, &self.chunks_from(s, 0, count));
             self.stale.clear();
             self.is_all_stale = false;
             return;
-        }
-        let mut known = Vec::new();
-        if self.is_all_stale {
-            self.tree = Tree::new(form);
-            if T::PACKED == 0 {
-                for page in self.items.pages() {
-                    roots_of(s, page, &mut known);
-                }
-            }
         }
         let changes = self.changes(count);
         let chunks = Chunks {
             s,
             items: &self.items,
-            known,
         };
         self.tree.update(count, &changes, &chunks);
         self.stale.clear();
