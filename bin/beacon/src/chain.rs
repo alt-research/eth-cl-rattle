@@ -602,8 +602,21 @@ impl<'a> Chain<'a> {
             if milliseconds() >= end || self.news.has_only_urgent() {
                 break;
             }
+            self.catch_up()?;
         }
         Ok(())
+    }
+
+    /// Between batches of votes, takes what can't wait until the next round: blocks and
+    /// payloads that came meanwhile, the columns that the execution client had, and what the
+    /// other thread has saved, so that it is announced.
+    fn catch_up(&mut self) -> Result<(), String> {
+        self.news.add(self.events.take());
+        while let Some(event) = self.news.next_urgent() {
+            self.take(event)?;
+        }
+        self.use_blobs();
+        self.take_saved()
     }
 
     fn take(&mut self, event: Event) -> Result<(), String> {
