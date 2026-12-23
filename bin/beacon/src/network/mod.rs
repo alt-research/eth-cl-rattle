@@ -572,10 +572,10 @@ impl Network {
             }
             self.clean(now);
             if is_idle {
+                let now = milliseconds();
                 let due = self.next_due(now, next_beat.min(next_second));
-                if due > now {
-                    self.bell.listen(due.saturating_sub(now));
-                }
+                // At least 1 ms, so that a timer that stays due can't keep the thread busy.
+                self.bell.listen(due.saturating_sub(now).max(1));
             }
         }
     }
