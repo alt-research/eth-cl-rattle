@@ -388,8 +388,8 @@ FAULTS = [
         ("""        .max(spec.samples_per_slot)
         .min(spec.number_of_custody_groups);""",
          "        .clamp(spec.samples_per_slot, spec.number_of_custody_groups);")]),
-    ("beacon", "network/udp.rs", "a slice past the end", [
-        ("bytes.get(..CID_LENGTH).unwrap_or(&[])", "&bytes[..CID_LENGTH]")]),
+    ("beacon", "pipe.rs", "an underflow in what waits to be written", [
+        ("sending.waiting = sending.waiting.saturating_sub(bytes.len());", "sending.waiting -= bytes.len();")]),
     ("beacon", "api.rs", "an index past the end", [
         ("let entry = store.entries.get(place)?;", "let entry = &store.entries[place];")]),
     ("beacon", "api.rs", "an overflow", [
@@ -703,8 +703,9 @@ FAULTS = [
          "        self.early.remove(0);\n")]),
     ("beacon", "pipe.rs", "an underflow", [
         ("self.most.saturating_sub(sending.waiting)", "(self.most - sending.waiting)")]),
-    ("beacon", "pipe.rs", "an overflow", [
-        ("sending.waiting = sending.waiting.saturating_add(count);", "sending.waiting += count;")]),
+    ("beacon", "pipe.rs", "a slice past the end", [
+        ("        while let Some(rest) = bytes.get(written..)\n            && !rest.is_empty()\n        {\n",
+         "        while written != bytes.len() {\n            let rest = &bytes[written..];\n")]),
     ("beacon", "queue.rs", "an overflow", [
         ("ringing.rings = ringing.rings.wrapping_add(1);", "ringing.rings += 1;")]),
     ("beacon", "queue.rs", "an overflow", [("[first, second.saturating_add(1)]", "[first, second + 1]")]),
@@ -740,6 +741,10 @@ HARMLESS = [
         ("let wait = HEADER_MS.min(latest.saturating_sub(now));", "let wait = HEADER_MS.min(latest - now);")]),
     ("builder", "direct.rs", "no more than 8 groups were let through", [
         ("let start = 8usize.saturating_sub(back.len());", "let start = 8 - back.len();")]),
+    ("beacon", "network/udp.rs", "there are always 32 random bytes", [
+        ("bytes.get(..CID_LENGTH).unwrap_or(&[])", "&bytes[..CID_LENGTH]")]),
+    ("beacon", "pipe.rs", "no more is added than there is room for", [
+        ("sending.waiting = sending.waiting.saturating_add(count);", "sending.waiting += count;")]),
 ]
 
 

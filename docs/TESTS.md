@@ -150,17 +150,17 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 345 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
-each, and to name the place. Fifteen more changes look alike but do no harm, since another check
+each, and to name the place. Seventeen more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
 | Faults | 345 | 345 | 0 |
-| Harmless | 15 | 0 | 15 |
+| Harmless | 17 | 0 | 17 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 360 changes: 345 refused, 15 accepted, 0 not as expected
+# 362 changes: 345 refused, 17 accepted, 0 not as expected
 ```
 
 The complete list was run on December 23, 2026 (UTC), on the sources of 2b397ac, in eight parts
@@ -169,7 +169,7 @@ at once in folders of their own. Only `json`, `store`, `fork_choice`, `peers`, `
 were run again on the sources named above, and the one to `commands.rs` on those of v0.1.0, where that
 file is the same.
 
-Five of the harmless ones were on the list of faults at first, until the proofs accepted them.
+Seven of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
 ## Fuzzing
 
@@ -1636,13 +1636,35 @@ Teku took Prysm's place, and our nodes were built by Cargo with the
   and execution clients had the same one, and used all payloads, with 28,413 transactions and 2,317 blobs.
   Epoch 28 was final. The missing block, that of slot 9, was one of ethlambda's validators.
 - **Votes of ours that are missing:** 66 of 8,963 were never sent, in 7 slots, since our node didn't answer
-  its validator client in time. Each time it had a block of its own with 15 to 20 blobs, and computed their
-  columns on the same thread as the answers, which took 2.0 to 2.9 s. In these slots, the 98,184 official
+  its validator client in time. Each time it had a block of its own with 15 to 20 blobs, and was busy with
+  them on the same thread as the answers for 2.0 to 2.9 s. In these slots, the 98,184 official
   tests ran on the same machine, on all of its 32 vCPUs, as in 189 of the 244. In the others it took up to
-  1.7 s, and no vote was missing. The other clients missed none. v0.1.0 computes the columns in the same
-  way, and wasn't run under such a load.
+  1.7 s, and no vote was missing. The other clients missed none. v0.1.0 does the same work on that
+  thread, and wasn't run under such a load.
 - **Memory:** 114 to 162 MiB for each of our nodes, 241 for Nimbus, 623 for ethlambda, 891 for Lighthouse,
   933 and 1,063 for Teku and 2,302 for Lodestar.
+
+**Twice more with own blobs off that thread,** on the same evening, with the same clients and built in
+the same way. After 70 slots, the official tests ran twice on the same machine:
+
+| Our nodes | Slots | Blocks, ours | Votes of ours, missed | Own payload after its block, 13 to 21 blobs: quiet | Under load |
+|---|---|---|---|---|---|
+| c5705a2: a thread of its own makes the columns | 255 | 255, 144 | 9,123, 21 | 742 ms / 1,002 | 1,176 / 1,854 |
+| 1335678: and own blobs aren't proved again | 237 | 236, 146 | 8,740, 0 | 39 ms / 217 | 58 / 191 |
+
+- **What was left to fix after the first:** the 21 votes were in two slots, with 19 and 12 blobs. A
+  validator client sends the blobs back with the signed payload, and the node proved all of them again,
+  though it had just got them from its own execution client. Now it compares them with those that it gave
+  out, and proves only others, on all of its threads.
+- **The times** are those that our validator client logs, as the median and the time that nine of ten had,
+  over 20 to 36 payloads each.
+- **The chain:** all ten nodes and execution clients had the same blocks at the end, and used all payloads,
+  with 2,446 and 2,345 blobs. The missing block of the second run, that of slot 95, was due from another
+  client. That run went on without a load, and by slot 404 none of 14,579 votes of ours was missed. In its
+  epochs 1 to 26, 99.4 to 99.7 percent of our validators' votes were for the right
+  head, and 98.5 and 99.4 percent of the others'.
+- **Memory:** 133 to 167 MiB for each of our nodes at the end of the second run, 270 for Nimbus, 670 for
+  ethlambda, 993 and 1,575 for Teku, 1,174 for Lighthouse and 2,176 for Lodestar.
 
 ### With a slasher, an archive and builders
 
@@ -2407,8 +2429,6 @@ has a README with the commands and the details.
 - **The files that a user gives**, such as a network's settings. They weren't fuzzed. That
   they can't stop the program is proved, but not that odd settings are read as meant.
 - **The next forks' final rules.** Heze and [Izar](#izar) are drafts, and Gloas isn't live on mainnet yet.
-- **A busy machine.** With many blobs in its own blocks, a node there can answer its validators
-  [too late](#with-most-of-the-validators).
 - **[ethlambda and Prysm](#over-quic) dialing it over QUIC**, and Lodestar dialing it over
   [IPv6](#over-ipv6).
 - **Real home routers.** The port mapping was only tried with [a made-up one](#behind-a-home-router).
