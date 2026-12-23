@@ -1,0 +1,25 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.xmss.crate.given use hash-walk-given, verify-digits-given, verify-verify-given
+from RattleGenerated.Prelude use ℕ, ⊤, ◌-◌
+
+abbrev pub hash-walk {𝓁} : hash-walk-given {𝓁, _}
+hash-walk = record {
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. 3 - now.at;
+}
+
+abbrev pub verify-digits {𝓁} : verify-digits-given {𝓁, _}
+verify-digits = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 80 - now.i;
+}
+
+abbrev pub verify-verify {𝓁} : verify-verify-given {𝓁, _}
+verify-verify = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 80 - now.i;
+  loop-height = λ now. ⊤;
+  loop-height-measure = λ now. 32 - now.height;
+}
