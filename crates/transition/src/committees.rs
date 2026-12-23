@@ -4,6 +4,7 @@ use crate::constants::{DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER, DOMAIN_PT
 use crate::math::{Invalid, Outcome, add, at, divide, ensure, multiply, remainder};
 use crate::shuffle::{Randomness, Shuffle};
 use crate::step::Step;
+use crate::validators::largest_balance;
 use bls::KeySum;
 use types::{Fork, Ptc, Root, Spec};
 
@@ -19,9 +20,11 @@ pub struct Committees {
     pub epoch: u64,
     /// The last block that had a say in them.
     pub(crate) decision: Root,
+    /// Whether they are made of an attesting set, as from Izar on.
+    pub(crate) is_set: bool,
     /// How many there are in each slot.
     pub per_slot: u64,
-    /// All active validators, in their shuffled order.
+    /// Everyone who attests in the epoch, in their shuffled order.
     members: Vec<u64>,
     /// The sum of each committee's public keys, once someone added them up.
     /// The decision's block commits to the validators, and so to their keys.
@@ -85,9 +88,14 @@ impl<'a> Step<'a> {
     /// The root of the last block before the epoch's randomness was fixed. States
     /// that have the same one have the same committees in that epoch.
     pub fn decision_root(&self, epoch: u64) -> Option<Root> {
-        let first = self
-            .start_of(epoch.saturating_sub(self.s.min_seed_lookahead))
-            .ok()?;
+        // Izar draws the duties of its first epoch anew when it starts.
+        let is_drawn_late = self.s.has(Fork::Izar) && epoch == self.s.start_of(Fork::Izar);
+        let lookahead = if is_drawn_late {
+            0
+        } else {
+            self.s.min_seed_lookahead
+        };
+        let first = self.start_of(epoch.saturating_sub(lookahead)).ok()?;
         if first == 0 {
             return Some(self.state.genesis_validators_root);
         }
@@ -100,7 +108,7 @@ impl<'a> Step<'a> {
     }
 
     pub(crate) fn shuffle_committees(&self, epoch: u64, decision: Root) -> Outcome<Committees> {
-        let mut members = self.active_indices(epoch);
+        let mut members = self.attesters_in(epoch)?;
         let count = members.len() as u64;
         if count > 0 {
             let seed = self.seed(epoch, DOMAIN_BEACON_ATTESTER)?;
@@ -111,6 +119,7 @@ impl<'a> Step<'a> {
         Ok(Committees {
             epoch,
             decision,
+            is_set: self.s.has(Fork::Izar),
             per_slot: per_slot.min(self.s.max_committees_per_slot).max(1),
             members,
             key_sums: Vec::new(),
@@ -122,7 +131,8 @@ impl<'a> Step<'a> {
         let Some(decision) = self.decision_root(epoch) else {
             return Err(Invalid("the committees aren't known"));
         };
-        let place = match self.shared.find_committees(epoch, &decision) {
+        let is_set = self.s.has(Fork::Izar);
+        let place = match self.shared.find_committees(epoch, &decision, is_set) {
             Some(place) => place,
             None => {
                 let committees = self.shuffle_committees(epoch, decision)?;
@@ -168,7 +178,7 @@ impl<'a> Step<'a> {
             let candidate = *at(candidates, order.at(remainder(i, total)) as usize)?;
             let balance = self.validator(candidate)?.effective_balance;
             let is_selected = if is_fine {
-                let most = self.s.max_effective_balance_electra;
+                let most = largest_balance(&self.s);
                 multiply(balance, 0xffff)? >= multiply(most, randomness.pair(i))?
             } else {
                 let most = self.s.max_effective_balance;
@@ -220,16 +230,11 @@ impl<'a> Step<'a> {
 
     /// The proposers of an epoch whose randomness is fixed.
     pub(crate) fn find_proposers(&self, epoch: u64) -> Outcome<Vec<u64>> {
-        let mut candidates = self.active_indices(epoch);
-        if self.s.has(Fork::Gloas) {
-            let mut kept = Vec::with_capacity(candidates.len());
-            for candidate in &candidates {
-                if !self.validator(*candidate)?.slashed {
-                    kept.push(*candidate);
-                }
-            }
-            candidates = kept;
-        }
+        let candidates = if self.s.has(Fork::Gloas) {
+            self.candidates(epoch)
+        } else {
+            self.active_indices(epoch)
+        };
         let seed = self.seed(epoch, DOMAIN_BEACON_PROPOSER)?;
         let start = self.start_of(epoch)?;
         let mut proposers = Vec::new();
@@ -248,6 +253,11 @@ impl<'a> Step<'a> {
         let committees = self.shuffle_committees(epoch, [0; 32])?;
         let seed = self.seed(epoch, DOMAIN_PTC_ATTESTER)?;
         let start = self.start_of(epoch)?;
+        let size = if self.s.has(Fork::Izar) {
+            self.s.ptc_size_izar
+        } else {
+            self.s.ptc_size
+        };
         let mut ptcs = Vec::new();
         let mut i = 0;
         while i < self.s.slots_per_epoch {
@@ -259,7 +269,7 @@ impl<'a> Step<'a> {
                 index += 1;
             }
             let seed = self.slot_seed(&seed, slot);
-            let members = self.select(&candidates, &seed, self.s.ptc_size, false)?;
+            let members = self.select(&candidates, &seed, size, false)?;
             ptcs.push(Ptc::new(members));
             i += 1;
         }

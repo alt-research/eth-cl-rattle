@@ -27,6 +27,7 @@ pub const DOMAIN_BEACON_BUILDER: [u8; 4] = [0x0b, 0, 0, 0];
 pub const DOMAIN_PTC_ATTESTER: [u8; 4] = [0x0c, 0, 0, 0];
 pub const DOMAIN_PROPOSER_PREFERENCES: [u8; 4] = [0x0d, 0, 0, 0];
 pub const DOMAIN_BUILDER_DEPOSIT: [u8; 4] = [0x0e, 0, 0, 0];
+pub const DOMAIN_ORBIT: [u8; 4] = [0x12, 0, 0, 0];
 
 /// The flags of a validator's participation in an epoch, by their bits.
 pub const TIMELY_SOURCE: usize = 0;
@@ -35,6 +36,8 @@ pub const TIMELY_HEAD: usize = 2;
 
 /// What each flag is worth, of `WEIGHT_DENOMINATOR`.
 pub const FLAG_WEIGHTS: [u64; 3] = [14, 26, 14];
+/// From Izar on, which has no sync committees.
+pub const FLAG_WEIGHTS_IZAR: [u64; 3] = [15, 26, 15];
 pub const SYNC_REWARD_WEIGHT: u64 = 2;
 pub const PROPOSER_WEIGHT: u64 = 8;
 pub const WEIGHT_DENOMINATOR: u64 = 64;

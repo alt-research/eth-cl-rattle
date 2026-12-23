@@ -157,8 +157,7 @@ impl<'a> Step<'a> {
                 let balance = *at(&balances, i)?;
                 let old = validator.effective_balance;
                 if add(balance, down)? < old || add(old, up)? < balance {
-                    let new =
-                        effective_balance(&self.s, &validator.withdrawal_credentials, balance);
+                    let new = effective_balance(&self.s, validator, balance);
                     if new != old {
                         changes.push((i, new));
                     }

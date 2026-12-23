@@ -2,6 +2,7 @@
 
 use crate::math::{Outcome, divide, ensure};
 use crate::step::Step;
+use crate::validators::largest_balance;
 use types::{BeaconState, Fork, Spec};
 
 /// How much less than a third of the stake may have to misbehave before a start from an old
@@ -24,11 +25,7 @@ pub fn check_state(s: &Spec, state: &BeaconState) -> Outcome {
             && state.inactivity_scores.len() == count;
     }
     ensure(same, "a state's lists don't have the same length")?;
-    let most = if s.has(Fork::Electra) {
-        s.max_effective_balance_electra
-    } else {
-        s.max_effective_balance
-    };
+    let most = largest_balance(s);
     for page in state.validators.pages() {
         for validator in page.iter() {
             ensure(
@@ -64,7 +61,17 @@ impl<'a> Step<'a> {
             self.activation_churn()
                 .saturating_add(self.consolidation_churn())
         };
-        let balance = self.active().balance.saturating_mul(SAFETY_DECAY);
+        let mut churn = churn;
+        let mut balance = self.active().balance;
+        if self.s.has(Fork::Izar) {
+            // Only the core makes epochs final, and it changes slowly.
+            churn = churn.saturating_add(divide(self.exit_churn(), 3));
+            balance = match self.attesting_set(self.current_epoch()) {
+                Ok(set) => self.balance_of_indices(&set.core).unwrap_or(0),
+                Err(_) => 0,
+            };
+        }
+        let balance = balance.saturating_mul(SAFETY_DECAY);
         least.saturating_add(divide(balance, churn.saturating_mul(200)))
     }
 

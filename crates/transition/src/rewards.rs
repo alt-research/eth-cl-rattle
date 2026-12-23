@@ -1,13 +1,13 @@
 // Rewards and penalties for what validators did in the previous epoch.
 
 use crate::constants::{
-    BASE_REWARDS_PER_EPOCH, FLAG_WEIGHTS, GENESIS_EPOCH, TIMELY_HEAD, TIMELY_TARGET,
-    WEIGHT_DENOMINATOR,
+    BASE_REWARDS_PER_EPOCH, FLAG_WEIGHTS, FLAG_WEIGHTS_IZAR, GENESIS_EPOCH, TIMELY_HEAD,
+    TIMELY_TARGET, WEIGHT_DENOMINATOR,
 };
 use crate::edit::Edit;
 use crate::math::{Invalid, Outcome, add, at, divide, ensure, multiply, scale, subtract};
 use crate::step::Step;
-use crate::validators::is_active;
+use crate::validators::{is_active, largest_balance};
 use types::{Fork, Validator};
 
 /// What each validator gains and loses.
@@ -40,23 +40,40 @@ pub(crate) struct Attesters {
 /// What the steps at the end of an epoch need to know of each validator, kept small.
 /// The list of validators is too large to go through for each of them.
 pub(crate) struct Brief {
-    /// `ELIGIBLE`, `IN_PREVIOUS` and `IN_CURRENT`, added up.
+    /// `ELIGIBLE` and all that follow, added up.
     kinds: Vec<u8>,
     effective_balances: Vec<u64>,
     /// Who did which duty in the previous and in the current epoch, from Altair on.
     previous: Vec<u8>,
     current: Vec<u8>,
+    /// From Izar on.
+    pub sets: Option<Sets>,
+}
+
+/// What the steps at the end of an epoch need to know of the attesting sets.
+pub(crate) struct Sets {
+    /// The balance of the previous epoch's set.
+    previous_balance: u64,
+    /// That of the current epoch's core.
+    pub core_balance: u64,
+    /// How many the previous epoch's orbit was drawn from, and how many it has.
+    candidates: u64,
+    orbit: u64,
 }
 
 /// The validator can get rewards and penalties for the previous epoch.
 const ELIGIBLE: u8 = 1;
 /// It was active in the previous epoch, and isn't slashed.
 const IN_PREVIOUS: u8 = 2;
-/// The same for the current epoch.
-const IN_CURRENT: u8 = 4;
+/// Its votes for the previous epoch and for the current one can make epochs final. Until Izar,
+/// those of all active validators can.
+pub(crate) const PREVIOUS_CORE: u8 = 4;
+pub(crate) const CURRENT_CORE: u8 = 8;
+/// It was in the previous epoch's orbit, and isn't slashed.
+const IN_ORBIT: u8 = 16;
 
-/// How many ideal rewards there are at most. Electra has 2048 effective balances.
-const MOST_IDEALS: u64 = 1 << 12;
+/// How many ideal rewards there are at most. Izar has 8192 effective balances.
+const MOST_IDEALS: u64 = 1 << 13;
 
 fn mark(members: &mut [bool], i: usize, holds: bool) {
     if let Some(member) = members.get_mut(i) {
@@ -148,7 +165,10 @@ impl<'a> Step<'a> {
 
     /// Goes through the validators once. This holds until one of them changes, or the
     /// epoch does.
-    pub(crate) fn brief(&self) -> Brief {
+    pub(crate) fn brief(&self) -> Outcome<Brief> {
+        if self.s.has(Fork::Izar) {
+            return self.brief_of_sets();
+        }
         let previous = self.previous_epoch();
         let current = self.current_epoch();
         let count = self.state.validators.len();
@@ -162,52 +182,97 @@ impl<'a> Step<'a> {
                 }
                 if !validator.slashed {
                     if is_active(validator, previous) {
-                        kind |= IN_PREVIOUS;
+                        kind |= IN_PREVIOUS | PREVIOUS_CORE;
                     }
                     if is_active(validator, current) {
-                        kind |= IN_CURRENT;
+                        kind |= CURRENT_CORE;
                     }
                 }
                 kinds.push(kind);
                 effective_balances.push(validator.effective_balance);
             }
         }
+        Ok(self.brief_from(kinds, effective_balances, None))
+    }
+
+    fn brief_from(
+        &self,
+        kinds: Vec<u8>,
+        effective_balances: Vec<u64>,
+        sets: Option<Sets>,
+    ) -> Brief {
         Brief {
             kinds,
             effective_balances,
             previous: self.state.previous_epoch_participation.to_vec(),
             current: self.state.current_epoch_participation.to_vec(),
+            sets,
         }
     }
 
-    /// Whether a validator did its duty, and wasn't slashed.
-    fn has_participated(
-        &self,
-        brief: &Brief,
-        i: usize,
-        flag: u32,
-        in_previous: bool,
-    ) -> Outcome<bool> {
-        let (kind, participation) = if in_previous {
-            (IN_PREVIOUS, &brief.previous)
+    /// The same from Izar on, when only those count who were chosen to attest.
+    fn brief_of_sets(&self) -> Outcome<Brief> {
+        let previous_epoch = self.previous_epoch();
+        let next = previous_epoch.saturating_add(1);
+        let count = self.state.validators.len();
+        let mut kinds = Vec::with_capacity(count);
+        let mut effective_balances = Vec::with_capacity(count);
+        let mut is_slashed = Vec::with_capacity(count);
+        for page in self.state.validators.pages() {
+            for validator in page.iter() {
+                let is_punished = validator.slashed && next < validator.withdrawable_epoch;
+                kinds.push(if is_punished { ELIGIBLE } else { 0 });
+                effective_balances.push(validator.effective_balance);
+                is_slashed.push(validator.slashed);
+            }
+        }
+        let previous = self.attesting_set(previous_epoch)?;
+        let current = self.attesting_set(self.current_epoch())?;
+        // Who is slashed only loses, whatever it was chosen for.
+        for (members, always, unslashed) in [
+            (&previous.core, ELIGIBLE, IN_PREVIOUS | PREVIOUS_CORE),
+            (&previous.orbit, ELIGIBLE, IN_PREVIOUS | IN_ORBIT),
+            (&current.core, 0, CURRENT_CORE),
+        ] {
+            for index in members.iter() {
+                let place = self.place(*index)?;
+                let kind = if *at(&is_slashed, place)? {
+                    always
+                } else {
+                    always | unslashed
+                };
+                if let Some(kinds) = kinds.get_mut(place) {
+                    *kinds |= kind;
+                }
+            }
+        }
+        let sets = Sets {
+            previous_balance: self.balance_of_indices(&self.attesters_in(previous_epoch)?)?,
+            core_balance: self.balance_of_indices(&current.core)?,
+            candidates: previous.orbit_candidate_count,
+            orbit: previous.orbit.len() as u64,
+        };
+        Ok(self.brief_from(kinds, effective_balances, Some(sets)))
+    }
+
+    /// Whether a validator of some kind did its duty, and wasn't slashed. The kind is one that
+    /// says in which epoch it had the duty.
+    fn has_participated(&self, brief: &Brief, i: usize, flag: u32, kind: u8) -> Outcome<bool> {
+        let participation = if kind == CURRENT_CORE {
+            &brief.current
         } else {
-            (IN_CURRENT, &brief.current)
+            &brief.previous
         };
         Ok(*at(&brief.kinds, i)? & kind != 0 && at(participation, i)?.wrapping_shr(flag) & 1 == 1)
     }
 
-    /// The balance of those who did their duty.
-    pub(crate) fn participating_balance(
-        &self,
-        brief: &Brief,
-        flag: u32,
-        in_previous: bool,
-    ) -> Outcome<u64> {
+    /// The balance of those of some kind who did their duty.
+    pub(crate) fn participating_balance(&self, brief: &Brief, flag: u32, kind: u8) -> Outcome<u64> {
         let count = brief.kinds.len();
         let mut balance: u64 = 0;
         let mut i = 0;
         while i < count {
-            if self.has_participated(brief, i, flag, in_previous)? {
+            if self.has_participated(brief, i, flag, kind)? {
                 balance = balance.saturating_add(*at(&brief.effective_balances, i)?);
             }
             i += 1;
@@ -373,13 +438,27 @@ impl<'a> Step<'a> {
         Ok(deltas)
     }
 
+    /// What each flag is worth.
+    pub(crate) fn flag_weights(&self) -> [u64; 3] {
+        if self.s.has(Fork::Izar) {
+            FLAG_WEIGHTS_IZAR
+        } else {
+            FLAG_WEIGHTS
+        }
+    }
+
     /// The duty of one flag, from Altair on.
     fn duty(&mut self, brief: &Brief, flag: u32) -> Outcome<Duty> {
         let increment = self.s.effective_balance_increment;
-        let active = divide(self.active().balance, increment);
+        let balance = match &brief.sets {
+            Some(sets) => sets.previous_balance,
+            None => self.active().balance,
+        };
+        let active = divide(balance, increment);
+        let participating = self.participating_balance(brief, flag, IN_PREVIOUS)?;
         Ok(Duty {
-            weight: *at(&FLAG_WEIGHTS, flag as usize)?,
-            participating: divide(self.participating_balance(brief, flag, true)?, increment),
+            weight: *at(&self.flag_weights(), flag as usize)?,
+            participating: divide(participating, increment),
             most: multiply(active, WEIGHT_DENOMINATOR)?,
             is_leaking: self.is_leaking(),
         })
@@ -401,10 +480,21 @@ impl<'a> Step<'a> {
                     _ => multiply(self.base_reward(balance)?, duty.weight)?,
                 };
                 last = Some((balance, share));
-                if self.has_participated(brief, i, flag, true)? {
-                    put(&mut deltas.rewards, i, duty.reward(share)?);
+                // Who is seldom drawn gets and loses more when it is.
+                let mut candidates = 1;
+                let mut seats = 1;
+                if let Some(sets) = &brief.sets
+                    && *at(&brief.kinds, i)? & IN_ORBIT != 0
+                {
+                    candidates = sets.candidates;
+                    seats = sets.orbit;
+                }
+                if self.has_participated(brief, i, flag, IN_PREVIOUS)? {
+                    let reward = scale(duty.reward(share)?, candidates, seats)?;
+                    put(&mut deltas.rewards, i, reward);
                 } else if flag as usize != TIMELY_HEAD {
-                    put(&mut deltas.penalties, i, share / WEIGHT_DENOMINATOR);
+                    let penalty = scale(share / WEIGHT_DENOMINATOR, candidates, seats)?;
+                    put(&mut deltas.penalties, i, penalty);
                 }
             }
             i += 1;
@@ -424,7 +514,7 @@ impl<'a> Step<'a> {
         let mut i = 0;
         while i < count {
             if *at(&brief.kinds, i)? & ELIGIBLE != 0
-                && !self.has_participated(brief, i, TIMELY_TARGET as u32, true)?
+                && !self.has_participated(brief, i, TIMELY_TARGET as u32, IN_PREVIOUS)?
             {
                 let score = *self.state.inactivity_scores.at(i)?;
                 let balance = *at(&brief.effective_balances, i)?;
@@ -439,7 +529,7 @@ impl<'a> Step<'a> {
     /// All parts of the rewards, in the order in which they count: source,
     /// target, head, inclusion (only before Altair), and inactivity.
     pub fn reward_parts(&mut self) -> Outcome<Vec<Deltas>> {
-        let brief = self.brief();
+        let brief = self.brief()?;
         self.reward_parts_of(&brief)
     }
 
@@ -461,11 +551,7 @@ impl<'a> Step<'a> {
     fn ideal_rewards(&mut self, duties: &[Duty; 3]) -> Outcome<Vec<IdealReward>> {
         let has_flags = self.s.has(Fork::Altair);
         let increment = self.s.effective_balance_increment;
-        let most = if self.s.has(Fork::Electra) {
-            self.s.max_effective_balance_electra
-        } else {
-            self.s.max_effective_balance
-        };
+        let most = largest_balance(&self.s);
         let steps = divide(most, increment).min(MOST_IDEALS);
         let mut list = Vec::new();
         for step in 1..steps.saturating_add(1) {
@@ -500,7 +586,7 @@ impl<'a> Step<'a> {
             self.current_epoch() > GENESIS_EPOCH,
             "nobody had a duty before the first epoch",
         )?;
-        let brief = self.brief();
+        let brief = self.brief()?;
         self.justify(&brief)?;
         let mut is_eligible = Vec::with_capacity(brief.kinds.len());
         for kind in &brief.kinds {
@@ -546,7 +632,7 @@ impl<'a> Step<'a> {
     }
 
     pub fn process_rewards_and_penalties(&mut self) -> Outcome {
-        let brief = self.brief();
+        let brief = self.brief()?;
         self.reward(&brief)
     }
 
@@ -587,7 +673,7 @@ impl<'a> Step<'a> {
 
     /// Counts how long validators have been offline while nothing was final.
     pub fn process_inactivity_updates(&mut self) -> Outcome {
-        let brief = self.brief();
+        let brief = self.brief()?;
         self.update_inactivity(&brief)
     }
 
@@ -602,7 +688,9 @@ impl<'a> Step<'a> {
         while i < count {
             if *at(&brief.kinds, i)? & ELIGIBLE != 0 {
                 let old = *self.state.inactivity_scores.at(i)?;
-                let mut score = if self.has_participated(brief, i, TIMELY_TARGET as u32, true)? {
+                let has_target =
+                    self.has_participated(brief, i, TIMELY_TARGET as u32, IN_PREVIOUS)?;
+                let mut score = if has_target {
                     old.saturating_sub(1)
                 } else {
                     add(old, self.s.inactivity_score_bias)?

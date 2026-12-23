@@ -13,7 +13,7 @@ impl<'a> Step<'a> {
     pub fn process_epoch(&mut self) -> Outcome {
         let s = self.s.clone();
         // None of these three steps changes a validator.
-        let brief = self.brief();
+        let brief = self.brief()?;
         self.justify(&brief)?;
         if s.has(Fork::Altair) {
             self.update_inactivity(&brief)?;
@@ -38,12 +38,17 @@ impl<'a> Step<'a> {
         self.process_historical_update();
         if s.has(Fork::Altair) {
             self.process_participation_flag_updates();
-            self.process_sync_committee_updates()?;
+            if !s.has(Fork::Izar) {
+                self.process_sync_committee_updates()?;
+            }
         } else {
             self.process_participation_record_updates();
         }
         if s.has(Fork::Fulu) {
             self.process_proposer_lookahead()?;
+        }
+        if s.has(Fork::Izar) {
+            self.process_attesting_set_update()?;
         }
         if s.has(Fork::Gloas) {
             self.process_ptc_window()?;
@@ -123,7 +128,7 @@ impl<'a> Step<'a> {
     }
 
     /// The first epoch whose duties aren't known yet.
-    fn epoch_to_fix(&self) -> u64 {
+    pub(crate) fn epoch_to_fix(&self) -> u64 {
         self.current_epoch()
             .saturating_add(self.s.min_seed_lookahead)
             .saturating_add(1)
@@ -149,13 +154,18 @@ impl<'a> Step<'a> {
         Ok(())
     }
 
+    /// How much balance has to attest to a block before its builder has to pay anyway.
+    pub(crate) fn builder_quorum(&mut self) -> Outcome<u64> {
+        let (part, whole) = BUILDER_PAYMENT_THRESHOLD;
+        let per_slot = divide(self.active().balance, self.s.slots_per_epoch);
+        scale(per_slot, part, whole)
+    }
+
     /// Builders of the previous epoch have to pay if enough attesters saw
     /// their blocks, even if their payloads didn't come.
     pub fn process_builder_pending_payments(&mut self) -> Outcome {
         let slots = self.s.slots_per_epoch as usize;
-        let (part, whole) = BUILDER_PAYMENT_THRESHOLD;
-        let per_slot = divide(self.active().balance, self.s.slots_per_epoch);
-        let quorum = scale(per_slot, part, whole)?;
+        let quorum = self.builder_quorum()?;
         let old = self.state.builder_pending_payments.to_vec();
         let mut payments = Vec::with_capacity(old.len());
         let mut i = 0;

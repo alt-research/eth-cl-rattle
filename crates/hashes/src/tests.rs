@@ -1,6 +1,7 @@
 // The crate's small tests. They are apart from the code, because all of that is proved
 // never to panic, and a test that fails has to.
 
+use crate::keccak::{keccak256, shake256};
 use crate::sha256::{Hasher, PADDING, schedule, sha256, sha256_pair};
 
 fn hex(bytes: &[u8]) -> String {
@@ -108,4 +109,41 @@ fn hmac() {
         }
         assert_eq!(text, expected);
     }
+}
+
+#[test]
+fn shake_and_keccak() {
+    // Made by Python's hashlib, for lengths around that of a block.
+    let expected = [
+        (
+            0,
+            "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762fd75dc4ddd8c0f200",
+        ),
+        (
+            3,
+            "43a0b197b976835b9874524272a43a8ecbf2891579772b66e9c32f767014a6d00b03c51dfb29e779",
+        ),
+        (
+            135,
+            "0213fc98352f009fafdf8ee1ea36391485a85aa6f6c07a5cd81266d21eb17f9af3e3a6aa4a5e0379",
+        ),
+        (
+            136,
+            "c00f43811e5b4a38e14e3c06d8a5ce34115a19cd604ce5bac6c3823b76046d5c6b149f173bef3089",
+        ),
+        (
+            137,
+            "3c983983487bcbe74feba53b35bb1e05812379cb4116d9761f78d2ce3177866edc88e750bfaf43bd",
+        ),
+        (
+            300,
+            "685d9873233fd4c7ce4bb15d7b947c9841f0e5cc18847a4ef07769ccb13022be75ab878b1c49a037",
+        ),
+    ];
+    for (length, hash) in expected {
+        let data: Vec<u8> = (0..length).map(|i: u32| (i * 7 + 3) as u8).collect();
+        assert_eq!(hex(&shake256::<40>(&data)), hash, "{length}");
+    }
+    let empty = "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470";
+    assert_eq!(hex(&keccak256(b"")), empty);
 }

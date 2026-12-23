@@ -1,5 +1,5 @@
-// Keccak-256, the hash function of the execution layer. It differs from SHA3-256
-// only in how a message is padded.
+// Keccak-256, the hash function of the execution layer, and SHAKE256. They and SHA3-256
+// differ only in how a message is padded, and in how much they give.
 
 /// How many bytes are mixed in at a time.
 const RATE: usize = 136;
@@ -83,6 +83,16 @@ fn absorb(lanes: &mut [u64; 25], block: &[u8]) {
 }
 
 pub fn keccak256(data: &[u8]) -> [u8; 32] {
+    digest(data, 1)
+}
+
+/// The first bytes of what SHAKE256 gives, up to 136 of them.
+pub fn shake256<const N: usize>(data: &[u8]) -> [u8; N] {
+    digest(data, 0x1f)
+}
+
+/// `ending` is the first byte after the message.
+fn digest<const N: usize>(data: &[u8], ending: u64) -> [u8; N] {
     let mut lanes = [0; 25];
     let mut rest = data;
     while rest.len() >= RATE {
@@ -92,12 +102,12 @@ pub fn keccak256(data: &[u8]) -> [u8; 32] {
     }
     absorb(&mut lanes, rest);
     let end = rest.len();
-    lanes[end / 8] ^= 1 << (8 * (end % 8));
+    lanes[end / 8] ^= ending << (8 * (end % 8));
     lanes[RATE / 8 - 1] ^= 1 << 63;
     permute(&mut lanes);
-    let mut hash = [0; 32];
+    let mut hash = [0; N];
     let mut i = 0;
-    while i < 32 {
+    while i < N && i < RATE {
         hash[i] = (lanes[i / 8] >> (8 * (i % 8))) as u8;
         i += 1;
     }

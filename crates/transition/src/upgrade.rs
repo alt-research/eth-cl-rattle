@@ -14,6 +14,12 @@ impl<'a> Step<'a> {
     /// Makes a state of the next fork out of one of the fork before.
     pub fn upgrade(&mut self, fork: Fork) -> Outcome {
         ensure(self.s.fork.next() == Some(fork), "forks can't be left out")?;
+        let quorum = if fork == Fork::Izar {
+            // By the rules of the fork before.
+            self.builder_quorum()?
+        } else {
+            0
+        };
         self.s = self.s.at(fork);
         self.forget();
         self.state.fork = ForkRecord {
@@ -39,6 +45,7 @@ impl<'a> Step<'a> {
                 self.state.deposit_requests_start_index = 0;
                 Ok(())
             }
+            Fork::Izar => self.upgrade_to_izar(quorum),
             // The new fields of Capella and Deneb start with zeros.
             _ => Ok(()),
         }
@@ -196,7 +203,13 @@ impl<'a> Step<'a> {
                 builder.balance = add(builder.balance, deposit.amount)?;
             } else if self.is_pending_deposit_signed(deposit) {
                 let address = address_of(&deposit.withdrawal_credentials);
-                self.add_builder(&deposit.pubkey, &address, deposit.amount, deposit.slot)?;
+                self.add_builder(
+                    &deposit.pubkey,
+                    &[0; 40],
+                    &address,
+                    deposit.amount,
+                    deposit.slot,
+                )?;
             } else if self.find(&deposit.pubkey).is_some()
                 || self.is_pending_validator(&kept, deposit)
             {

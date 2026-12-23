@@ -3,6 +3,8 @@
 use crate::constants::{DOMAIN_BEACON_PROPOSER, DOMAIN_RANDAO};
 use crate::edit::Edit;
 use crate::math::{Outcome, ensure, remainder};
+use crate::orbit::has;
+use crate::post_quantum::{is_vrf_proof, mix_in};
 use crate::step::Step;
 use hashes::sha256;
 use types::{
@@ -12,10 +14,10 @@ use types::{
 impl<'a> Step<'a> {
     /// Notes that the proposer has to have signed the block.
     pub fn expect_block_signature(&mut self, signed: &SignedBeaconBlock) -> Outcome {
-        let pubkey = self.validator(signed.message.proposer_index)?.pubkey;
+        let index = signed.message.proposer_index;
         let epoch = self.current_epoch();
         let message = self.message(&signed.message, DOMAIN_BEACON_PROPOSER, epoch);
-        self.expect_signature(&[pubkey], &message, &signed.signature)
+        self.expect_signed_by(index, &message, &signed.signature, &signed.pq_signature)
     }
 
     /// Applies a block for the state's slot.
@@ -40,7 +42,7 @@ impl<'a> Step<'a> {
             self.process_eth1_data(&body.eth1_data);
         }
         self.process_operations(body, parent_slot)?;
-        if self.s.has(Fork::Altair) {
+        if self.s.has(Fork::Altair) && !self.s.has(Fork::Izar) {
             self.process_sync_aggregate(&body.sync_aggregate)?;
         }
         Ok(())
@@ -78,6 +80,17 @@ impl<'a> Step<'a> {
     pub fn process_randao(&mut self, body: &BeaconBlockBody) -> Outcome {
         let epoch = self.current_epoch();
         let proposer = self.proposer()?;
+        if self.s.has(Fork::Izar) {
+            // The proposer reveals a secret that it chose long ago, so it can't try others.
+            let root = &self.validator(proposer)?.vrf_root;
+            ensure(
+                is_vrf_proof(root, self.state.slot, &body.vrf_reveal),
+                "a proposer revealed the wrong secret",
+            )?;
+            let mix = mix_in(&self.randao_mix(epoch)?, &body.vrf_reveal);
+            let place = remainder(epoch, self.s.epochs_per_historical_vector) as usize;
+            return self.state.randao_mixes.set(place, mix);
+        }
         let pubkey = self.validator(proposer)?.pubkey;
         let message = self.message(&epoch, DOMAIN_RANDAO, epoch);
         self.expect_signature(&[pubkey], &message, &body.randao_reveal)?;
@@ -124,7 +137,44 @@ impl<'a> Step<'a> {
             .min(self.s.max_deposits)
     }
 
+    /// Whether a block has no more signatures of attesters than it may have, from Izar on. They
+    /// are large, and aren't put together.
+    pub fn has_few_signatures(&self, body: &BeaconBlockBody) -> bool {
+        let mut slashing: u64 = 0;
+        for it in body.attester_slashings.iter() {
+            for attestation in [&it.attestation_1, &it.attestation_2] {
+                slashing = slashing.saturating_add(attestation.attesting_indices.len() as u64);
+            }
+        }
+        let mut all = slashing;
+        for attestation in body.attestations.iter() {
+            all = all.saturating_add(attestation.aggregation_bits.count() as u64);
+        }
+        all <= self.s.max_attestation_signatures_per_block
+            && slashing <= self.s.max_attester_slashing_signatures_per_block
+    }
+
+    /// Whether few enough of the votes in a block are from the orbit, which has less to say.
+    fn has_few_from_orbit(&mut self, body: &BeaconBlockBody) -> Outcome<bool> {
+        let mut count: u64 = 0;
+        for attestation in body.attestations.iter() {
+            let attesters = self.attesters(attestation)?;
+            let orbit = &self.attesting_set(attestation.data.target.epoch)?.orbit;
+            for attester in attesters {
+                if has(orbit, attester) {
+                    count = count.saturating_add(1);
+                }
+            }
+        }
+        Ok(count <= self.s.max_orbit_attestation_signatures_per_block)
+    }
+
     pub fn process_operations(&mut self, body: &BeaconBlockBody, parent_slot: u64) -> Outcome {
+        let is_izar = self.s.has(Fork::Izar);
+        ensure(
+            !is_izar || self.has_few_signatures(body),
+            "a block has too many signatures",
+        )?;
         ensure(
             body.deposits.len() as u64 == self.expected_deposits(),
             "a block has the wrong number of deposits",
@@ -138,6 +188,10 @@ impl<'a> Step<'a> {
         for attestation in body.attestations.iter() {
             self.process_attestation(attestation, parent_slot)?;
         }
+        ensure(
+            !is_izar || self.has_few_from_orbit(body)?,
+            "a block has too many votes from the orbit",
+        )?;
         for deposit in body.deposits.iter() {
             self.process_deposit(deposit)?;
         }

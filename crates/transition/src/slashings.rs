@@ -36,13 +36,13 @@ impl<'a> Step<'a> {
             is_slashable(validator, self.current_epoch()),
             "a proposer can't be slashed",
         )?;
-        let pubkey = [validator.pubkey];
+        let index = first.message.proposer_index;
         let epoch = self.epoch_of(first.message.slot);
         let domain = self.domain(DOMAIN_BEACON_PROPOSER, epoch);
         let message = signing::signing_root(&self.s, &first.message, &domain);
-        self.expect_signature(&pubkey, &message, &first.signature)?;
+        self.expect_signed_by(index, &message, &first.signature, &first.pq_signature)?;
         let message = signing::signing_root(&self.s, &second.message, &domain);
-        self.expect_signature(&pubkey, &message, &second.signature)?;
+        self.expect_signed_by(index, &message, &second.signature, &second.pq_signature)?;
         Ok(place)
     }
 

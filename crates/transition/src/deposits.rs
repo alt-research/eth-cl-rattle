@@ -5,12 +5,14 @@ use crate::constants::{
 };
 use crate::edit::Edit;
 use crate::math::{Outcome, add, ensure, rest};
+use crate::post_quantum::{deposit_key, deposit_vrf_root, key_in};
 use crate::signing;
 use crate::step::Step;
-use crate::validators::new_validator;
+use crate::validators::{new_pq_validator, new_validator};
 use ssz::proof::is_valid_branch;
 use types::{
     Deposit, DepositMessage, FAR_FUTURE, Fork, PendingDeposit, Pubkey, Root, Signature, Ssz,
+    Validator,
 };
 
 impl<'a> Step<'a> {
@@ -45,6 +47,10 @@ impl<'a> Step<'a> {
 
     pub(crate) fn add_validator(&mut self, pubkey: &Pubkey, credentials: &Root, amount: u64) {
         let validator = new_validator(&self.s, pubkey, credentials, amount);
+        self.register(validator, amount);
+    }
+
+    fn register(&mut self, validator: Validator, amount: u64) {
         self.state.validators.push(validator);
         self.state.balances.push(amount);
         if self.s.has(Fork::Altair) {
@@ -99,14 +105,26 @@ impl<'a> Step<'a> {
         Ok(())
     }
 
+    /// The validator that a deposit in the queue is for.
+    fn find_depositor(&mut self, deposit: &PendingDeposit) -> Option<usize> {
+        if self.s.has(Fork::Izar) {
+            let key = deposit_key(&deposit.pubkey, &deposit.withdrawal_credentials);
+            return self.find_pq(&key);
+        }
+        self.find(&deposit.pubkey)
+    }
+
     /// Gives a deposit that waited to its validator.
     fn apply_pending_deposit(&mut self, deposit: &PendingDeposit) -> Outcome {
-        if let Some(place) = self.find(&deposit.pubkey) {
+        if let Some(place) = self.find_depositor(deposit) {
             return self.increase_balance(place, deposit.amount);
         }
         // EIP-8365 lets nobody new in without a withdrawal address.
         if self.s.has(Fork::Heze) && deposit.withdrawal_credentials[0] == BLS_WITHDRAWAL {
             return Ok(());
+        }
+        if self.s.has(Fork::Izar) {
+            return self.let_in(deposit);
         }
         if self.is_deposit_signed(
             &deposit.pubkey,
@@ -121,6 +139,22 @@ impl<'a> Step<'a> {
                 deposit.amount,
             );
         }
+        Ok(())
+    }
+
+    /// Makes a validator of a deposit, from Izar on. Nothing has to be signed. A deposit with a
+    /// BLS key is from before Izar, and its validator can only leave.
+    fn let_in(&mut self, deposit: &PendingDeposit) -> Outcome {
+        let credentials = &deposit.withdrawal_credentials;
+        let key = deposit_key(&deposit.pubkey, credentials);
+        let vrf_root = deposit_vrf_root(deposit);
+        let mut validator = new_pq_validator(&self.s, &key, &vrf_root, credentials, deposit.amount);
+        if key_in(&deposit.pubkey).is_none() {
+            let epoch = self.current_epoch();
+            validator.exit_epoch = epoch;
+            validator.withdrawable_epoch = add(epoch, self.s.min_validator_withdrawability_delay)?;
+        }
+        self.register(validator, deposit.amount);
         Ok(())
     }
 
@@ -145,7 +179,7 @@ impl<'a> Step<'a> {
             if waits_for_bridge && deposit.slot > GENESIS_SLOT || deposit.slot > finalized_slot {
                 break;
             }
-            let (is_exited, is_withdrawn) = match self.find(&deposit.pubkey) {
+            let (is_exited, is_withdrawn) = match self.find_depositor(deposit) {
                 Some(place) => {
                     let validator = self.state.validators.at(place)?;
                     (
