@@ -246,9 +246,10 @@ before:
 | Code | Property | Tool | Caveats |
 |---|---|---|---|
 | `beacon`, `validator`, `conformance` and `speed`, with all crates and library code in them | No undefined behavior, for any input | Rattle, at commit [`3237c1496`][commit] | Trust, Resources, Build |
-| The 36 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
+| 36 of the 37 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
 | `beacon` and `validator` | Neither panics, whatever the arguments and files, on any thread | The same | Trust, Resources, Build |
 | `crates/store/database`, which reads and writes the files | It never panics, whatever is in them | The same | Trust, Resources, Time, Build |
+| `crates/cores`, the 37th, which hashes a new state on several threads | It never panics, on any thread | The same | Trust, Resources, Build |
 
 Caveats:
 
@@ -258,14 +259,16 @@ Caveats:
 - **Time**: each function ends, but the proofs don't say how soon.
 - **Build**: this is about executables that Bazel built with proofs. One that Cargo
   built has none.
-- **Threads**: the crates start none. `beacon blocks` does, to decompress public keys
-  before the first block, through the fork and join of Rattle's library. So its proof covers
-  them, and safe code has no data races. `--threads 1` leaves them out.
+- **Threads**: of the crates, only `crates/cores` starts them, to hash the lists of a state
+  that was just read. `beacon blocks` starts them too, to decompress public keys before the
+  first block, and `--threads 1` leaves both out. `beacon node` has one for each of its parts
+  and two for each connection over TCP. All start through Rattle's library, so the proofs cover
+  them, and safe code has no data races.
 
 **What is not proved** is that any result is right. No contracts have been written for the
 state transition, fork choice or the cryptography. Rattle finds most of the proofs by itself.
 The crates only add the invariants of their loops and a few lemmas, in `proofs/`. As a
-control, 326 faults were put into the code, one at a time, and
+control, 345 faults were put into the code, one at a time, and
 [the proofs refused each](docs/TESTS.md#broken-code).
 [SOUNDNESS.md](SOUNDNESS.md) goes through the scope, the assumptions and the risks, and
 Rattle's [threat model][threat] applies to all of this too.
@@ -354,8 +357,15 @@ Public keys that are new are decompressed many at once. Each still needs its own
 root, but whether they are all in the right group is checked for all of them together, with
 128 sums over random halves of the keys. That takes 16 additions for a key, where the check
 of one key by itself takes over a hundred doublings. It made a block's 250,000 keys take
-8.6 s, where they took 21.6 s. v0.1.0 takes 9.3 s, and the older program still takes 8.5 s on
-the same machine, so a later change has made this slower.
+8.6 s, where they took 21.6 s. In v0.1.0 they took 9.3 s: each product then ended in a
+choice without jumps, which keeps signing free of jumps that depend on the key. Square roots
+are powers, and their products now leave out that last step, since a product of values
+below twice the modulus stays below it. Only the result is reduced, with the same steps for
+every key, and the keys take 8.4 s.
+
+Nothing else in this table has changed since v0.1.0. In eight runs of each version, in turns
+on the same core, the medians were 208 ms before and 198 ms now for a block whose committees
+are new, 172 and 168 ms for the end of an epoch, and 9.5 and 8.5 s for the keys.
 
 ### Real blocks
 
@@ -377,10 +387,17 @@ says otherwise:
 The last two rows are medians. Before the keys were checked together, Hoodi's first 32
 blocks took 100 s.
 
-The threads do one thing. Before the first of four or more blocks, `beacon blocks` splits
-the public keys of the active validators among them, and each decompresses its part.
-Applying a block is still the work of one thread, so the last two rows stay as they are.
-The machine has 32 threads on 16 cores.
+The threads do two things. After `beacon` reads a state, it hashes the state's lists on
+them, as [below](#the-root-of-a-state-that-was-just-read). Before the first of four or more
+blocks, `beacon blocks` splits the public keys of the active validators among them, and each
+decompresses its part. Applying a block is still the work of one thread, so the last two
+rows stay as they are. The machine has 32 threads on 16 cores.
+
+The rows above were measured before the state was hashed on threads, and before square
+roots took fewer steps. Later, on the same machine, Hoodi's blocks took 40.2 s with both and
+32 threads, where v0.1.0 took 42.6 s, and the first 32 of them 8.4 s, where they took
+11.0 s. On one thread they took 72.7 s, and 76.9 s with v0.1.0. The medians of the blocks
+after the first 32 were the same for both.
 
 Twelve blocks of each network also went through Lighthouse 8.3.3, with its caches built,
 and the states after each block are the same, byte for byte. These are medians:
@@ -425,9 +442,9 @@ of a run:
 - **From cold.** Decompressing a public key and checking it takes this program 37 µs on that
   machine when there are many, most of it for the square root. A node pays it once for each
   validator.
-- **Threads.** This program uses them only to decompress public keys ahead, as above, and
-  not in any step of these tables. Lighthouse hashes a whole state on all cores, and with
-  32 of them it is 20 times as fast there as this program.
+- **Threads.** No step of these tables uses them in this program. It hashes a state that it
+  just read on all cores, as the next table shows, and decompresses public keys ahead on
+  them, as above.
 - **Not the same trade.** Lighthouse keeps its state as a tree, so that a node can hold many
   states that share memory. That can cost time in steps like these and saves it elsewhere.
   This program keeps plain lists.
@@ -437,6 +454,27 @@ of a run:
   run, which is mostly starting up.
 - **Only these steps.** The numbers say nothing about a full node, where the network, the
   database and fork choice count too.
+
+### The root of a state that was just read
+
+A node that starts from a saved state, like `beacon state`, hashes all of its lists first.
+This program does it on all cores, each long list in turn, with a part of the list for each
+thread. From Gloas on the lists have progressive trees, which are cut where their subtrees
+meet. `speed root` times only that, as Lighthouse's `lcli state-root` does, on the same
+machine as above. Each time is the best of three runs or more:
+
+| | Validators | This program, one thread | 32 threads | Lighthouse, one core | 32 cores |
+|---|---|---|---|---|---|
+| The made-up state, in Fulu | 1,000,000 | 1.54 s | 0.12 s | 1.72 s | 0.08 s |
+| Hoodi, in Gloas | 1,737,025 | 2.61 s | 0.18 s | 3.07 s | 0.14 s |
+| Sepolia, in Gloas | 2,089 | 16 ms | 12 ms | 28 ms | 10 ms |
+
+All give the same roots. Before, this program took as long on 32 cores as on one.
+Lighthouse is still faster on all cores. The 32 threads of the machine run on 16 cores, and
+on 16 threads Hoodi's root takes 0.21 s. Lighthouse's hashing picks the processor's SHA
+instructions, which this one has and Rattle's library doesn't offer yet. Its threads also
+take work from each other while a list is hashed, where this program shares a list out
+once, so some threads wait for the others.
 
 [docs/TESTS.md](docs/TESTS.md#against-other-clients) has the commands.
 

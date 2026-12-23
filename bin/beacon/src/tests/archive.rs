@@ -7,6 +7,7 @@ use super::light::with_real_keys;
 use crate::archive::{Archive, Layers, Worker};
 use crate::files::parse_block;
 use crate::node::{Node, Origin, Settings, open, open_with};
+use crate::queue::Bell;
 use crate::server::Server;
 use beacon_api::Connection;
 use follow::Genesis;
@@ -470,7 +471,7 @@ fn waiting_clients_leave_room_for_others() {
             .local_addr()
             .unwrap()
             .port();
-        let mut server = Server::new("127.0.0.1", Some(port), None, None).unwrap();
+        let mut server = Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap();
         server.most_clients = 2;
         server.most_waiting = 3;
         let client = std::thread::spawn(move || {
@@ -584,7 +585,7 @@ fn real_states_come_back() {
     use std::time::Instant;
     let variable = |name: &str| std::env::var(name).unwrap();
     let spec = config::read(&read(&variable("ARCHIVE_CONFIG")).unwrap()).unwrap();
-    let (s0, first) = read_state(&spec, &variable("ARCHIVE_STATE")).unwrap();
+    let (s0, first) = read_state(&spec, &variable("ARCHIVE_STATE"), 1).unwrap();
     let exponent: u32 = std::env::var("ARCHIVE_EXPONENT").map_or(8, |text| text.parse().unwrap());
     let path = std::env::temp_dir().join(format!("archive-real-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);

@@ -367,7 +367,12 @@ pub fn open_with<'a>(
     let mut old_head = None;
     let (state, block, anchor) = match (restart.found, origin) {
         (Some(found), _) => {
-            let (s, state) = parse_state(settings.spec, &found.state, "the saved state")?;
+            let (s, state) = parse_state(
+                settings.spec,
+                &found.state,
+                "the saved state",
+                settings.threads,
+            )?;
             let anchor = found.pointers.anchor;
             let block = saved_anchor(&database, &s, &state, &anchor)?;
             if found.is_whole {
@@ -539,7 +544,7 @@ fn genesis_anchor(
     database: &mut Database,
 ) -> Result<(BeaconState, SignedBeaconBlock, store::Place), String> {
     let bytes = read(path)?;
-    let (s, state) = parse_state(settings.spec, &bytes, path)?;
+    let (s, state) = parse_state(settings.spec, &bytes, path, settings.threads)?;
     let block = genesis_block(&s, &state).map_err(|invalid| format!("{path}: {}", invalid.0))?;
     let anchor = store::Place {
         slot: 0,
@@ -559,7 +564,8 @@ fn first_anchor(
     source: &mut Source,
     database: &mut Database,
 ) -> Result<(BeaconState, SignedBeaconBlock, store::Place), String> {
-    let (s, state, bytes) = insist(|| source.state(settings.spec, settings.start));
+    let (s, state, bytes) =
+        insist(|| source.state(settings.spec, settings.start, settings.threads));
     check_checkpoint(&s, &state, genesis.time, &genesis.validators_root)
         .map_err(|invalid| invalid.0.to_string())?;
     let root = last_block(&s, &state);
@@ -900,29 +906,61 @@ impl Node<'_> {
         let first = self.anchor.root;
         self.add_payload_again(&first)?;
         for place in places {
-            if self.store.find(&place.root).is_some() {
-                continue;
-            }
-            let Some(ssz) = self.database.block(&place.root)? else {
-                continue;
-            };
-            let (_, signed) = parse_block(self.settings.spec, &ssz, "a saved block")?;
-            // Some are of forks that lost, whose parents can be gone.
-            match self.add(&signed) {
-                Ok(()) => {
-                    added = added.saturating_add(1);
-                    self.add_payload_again(&place.root)?;
-                }
-                Err(reason) => {
-                    let root = to_hex(&place.root);
-                    log(&format!("{} {root} is left out: {reason}", place.slot));
-                }
+            if self.add_saved(place)? {
+                added = added.saturating_add(1);
             }
         }
         if !places.is_empty() {
             print(&format!("added {added} saved blocks\n"))?;
         }
         Ok(())
+    }
+
+    /// Adds a block that was saved before a restart, and its payload. Gives whether the block
+    /// is added.
+    pub fn add_saved(&mut self, place: &store::Place) -> Result<bool, String> {
+        if self.store.find(&place.root).is_some() {
+            return Ok(false);
+        }
+        let Some(ssz) = self.database.block(&place.root)? else {
+            return Ok(false);
+        };
+        let (_, signed) = parse_block(self.settings.spec, &ssz, "a saved block")?;
+        // Some are of forks that lost, whose parents can be gone.
+        if let Err(reason) = self.add(&signed) {
+            let root = to_hex(&place.root);
+            log(&format!("{} {root} is left out: {reason}", place.slot));
+            return Ok(false);
+        }
+        self.add_payload_again(&place.root)?;
+        // Otherwise, the states of all saved blocks would be in memory at once.
+        let first = self.store.entries.first();
+        if first.is_some_and(|first| first.root != self.store.finalized.root) {
+            self.check_trusted()?;
+            self.forget();
+        }
+        Ok(true)
+    }
+
+    /// Checks that the final chain has the block that the user trusts, once its epoch is final.
+    fn check_trusted(&mut self) -> Result<(), String> {
+        if let Some(trusted) = &self.trusted
+            && check_root(&self.store, trusted)?
+        {
+            self.trusted = None;
+        }
+        Ok(())
+    }
+
+    /// Drops the blocks and states that don't matter any more, now that a later block is final.
+    fn forget(&mut self) {
+        self.store.prune();
+        let roots = std::mem::take(&mut self.state_roots);
+        for (block, state) in roots {
+            if self.store.find(&block).is_some() {
+                self.state_roots.push((block, state));
+            }
+        }
     }
 
     /// Saves a block that was added, with its columns, or before Fulu its blobs.
@@ -1148,11 +1186,7 @@ impl Node<'_> {
         }
         let is_new = self.store.finalized.epoch > self.final_epoch;
         if is_new {
-            if let Some(trusted) = &self.trusted
-                && check_root(&self.store, trusted)?
-            {
-                self.trusted = None;
-            }
+            self.check_trusted()?;
             self.move_anchor()?;
         }
         let (justified, finalized) = (self.store.justified, self.store.finalized);
@@ -1193,13 +1227,7 @@ impl Node<'_> {
         ))?;
         if is_new {
             self.final_epoch = finalized.epoch;
-            self.store.prune();
-            let roots = std::mem::take(&mut self.state_roots);
-            for (block, state) in roots {
-                if self.store.find(&block).is_some() {
-                    self.state_roots.push((block, state));
-                }
-            }
+            self.forget();
             let spec = self.settings.spec;
             let epoch = self.store.current_epoch();
             let start_of = |kept| {

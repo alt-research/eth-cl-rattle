@@ -1036,6 +1036,52 @@ fn data_of_light_clients_goes_when_it_is_old() {
     assert!(index.light(&root_of(30)).is_some());
 }
 
+/// Pointers with the same block as anchor, as head, and as justified and final one.
+fn pointers_to(slot: u64) -> Pointers {
+    let place = Place {
+        slot,
+        root: root_of(slot),
+    };
+    let checkpoint = Checkpoint {
+        epoch: 0,
+        root: place.root,
+    };
+    Pointers {
+        network: [0; 32],
+        anchor: place,
+        head: place,
+        justified: checkpoint,
+        finalized: checkpoint,
+    }
+}
+
+#[test]
+fn a_new_state_waits_for_its_pointers() {
+    let mut index = Index::new();
+    let save_state = |index: &mut Index, slot: u64| {
+        let root = root_of(slot);
+        index.add_record(&Record::block(root, block_ssz(slot, &root_of(slot - 1), 60)).unwrap());
+        index.add_record(&Record::state(root, state_ssz(&root, slot)).unwrap());
+    };
+    let gone = |index: &mut Index| {
+        let names = index.prunable(&NOTHING_MORE);
+        index.remove_all(&names);
+        let states = names.iter().filter(|name| name.kind == Kind::State);
+        states.map(|name| name.slot).collect::<Vec<u64>>()
+    };
+    save_state(&mut index, 1);
+    index.add_record(&index.point(pointers_to(1)).unwrap());
+    save_state(&mut index, 2);
+    // Another thread hasn't written the pointers to the second state yet.
+    assert_eq!(gone(&mut index), []);
+    index.add_record(&index.point(pointers_to(2)).unwrap());
+    // The state before stays as well, in case the newest can't be read.
+    assert_eq!(gone(&mut index), []);
+    save_state(&mut index, 3);
+    index.add_record(&index.point(pointers_to(3)).unwrap());
+    assert_eq!(gone(&mut index), [1]);
+}
+
 /// A node with an archive, which keeps the oldest state of each window of 16 slots. Its
 /// diffs come every four slots, with what another thread writes.
 fn archive_deeds(slots: u64) -> Vec<Deed> {

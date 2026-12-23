@@ -19,11 +19,10 @@
 // This learns from Lighthouse, which has the option of the same name, and keeps diffs of
 // several layers (`--hierarchy-exponents`). Here there are two layers.
 
-use crate::clock::pause;
 use crate::files::{parse_block, parse_state};
 use crate::locks::Mutex;
 use crate::node::{Node, log};
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
 use crate::state_diff;
 use beacon_api::StatePlace;
 use database::Files;
@@ -36,8 +35,9 @@ use types::{BeaconState, Root, Spec, Ssz};
 /// `--hierarchy-exponents`, with two of them.
 pub const EXPONENTS: (u32, u32) = (8, 15);
 
-/// How long the worker waits when it has nothing to do.
-const PAUSE_MS: u64 = 50;
+/// How long the worker sleeps at most when it has nothing to do. A job, or the chain's end
+/// going away, wakes it sooner.
+const PAUSE_MS: u64 = 1000;
 
 /// Every how many slots a diff is kept, and in which windows of slots the oldest state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -115,14 +115,24 @@ pub struct Worker {
     done: Queue<Done>,
     /// The last whole state that was read, and its rules.
     whole: Option<(Name, Spec, BeaconState)>,
+    /// For the trees of a state that was read or made from a diff.
+    threads: usize,
 }
 
 impl Archive {
+    /// The answers ring the bell of the chain's thread from now on, which then wakes for them.
+    pub fn ring(&self, bell: &Bell) {
+        self.done.ring(bell);
+    }
+
     /// The archive of a node, and its worker, which has to run on a thread of its own.
     pub fn new(node: &mut Node, layers: Layers) -> (Archive, Worker) {
         node.database.keep_archive(layers.states);
         let files = node.database.files();
-        Archive::with(node.settings.spec, files, node.anchor.slot, layers)
+        let (archive, mut worker) =
+            Archive::with(node.settings.spec, files, node.anchor.slot, layers);
+        worker.threads = node.settings.threads;
+        (archive, worker)
     }
 
     /// The same for a database whose first state is of a slot.
@@ -134,6 +144,7 @@ impl Archive {
             jobs: jobs.other_end(),
             done: done.other_end(),
             whole: None,
+            threads: 1,
         };
         let archive = Archive {
             layers,
@@ -298,7 +309,7 @@ impl Worker {
                 if self.jobs.is_alone() {
                     return;
                 }
-                pause(PAUSE_MS);
+                self.jobs.wait(PAUSE_MS);
                 continue;
             }
             for job in jobs {
@@ -367,9 +378,10 @@ impl Worker {
             .files
             .read(name)?
             .ok_or("a whole state of the archive can't be read")?;
-        let (s, mut state) = parse_state(&self.spec, &record.content, "a state of the archive")?;
+        let content = &record.content;
+        let (s, mut state) = parse_state(&self.spec, content, "a state of the archive", 1)?;
         // So that the blocks after it hash only what they change, in each copy.
-        state.refresh(&s);
+        cores::refresh_state(&s, &mut state, self.threads);
         self.whole = Some((*name, s.clone(), state.clone()));
         Ok((s, state))
     }
@@ -397,7 +409,7 @@ impl Worker {
             .read(&Name::of_block(Kind::Block, name.slot, name.root))?
             .ok_or("the block of a diff can't be read")?;
         let (_, signed) = parse_block(&self.spec, &block.content, "a block of the archive")?;
-        state.refresh(&s);
+        cores::refresh_state(&s, &mut state, self.threads);
         if state.slot != name.slot || state.root(&s) != signed.message.state_root {
             return Err("a diff of the archive leads to another state".to_string());
         }

@@ -12,7 +12,8 @@ mod errand;
 
 pub use blinded::{Offer, make_blinded_block, unblind};
 pub use blobs::{
-    blob_sidecars, column_sidecars, is_bundle_proved, late_column_sidecars, signed_header,
+    blob_sidecars, column_sidecars, is_bundle_proved, late_column_sidecars, proved_cells,
+    signed_header,
 };
 pub use block::{
     Kept, Produced, Wish, make_block, make_block_with_bid, parent_hash, payload_attributes,

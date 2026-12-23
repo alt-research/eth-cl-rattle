@@ -107,7 +107,8 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Not telling the execution client of such a block while the next proposer works through this node, but no longer than until the next slot's re-org cutoff | Lighthouse, up to Fulu |
 
 For a payload from Gloas on, in [chain.rs](../bin/beacon/src/chain.rs),
-[executor.rs](../bin/beacon/src/executor.rs), [saver.rs](../bin/beacon/src/saver.rs) and the
+[executor.rs](../bin/beacon/src/executor.rs), [saver.rs](../bin/beacon/src/saver.rs),
+[splitter.rs](../bin/beacon/src/splitter.rs) and the
 [shelf](../crates/peers/src/shelf.rs) of `peers`. On December 23, 2026, the order of this work in
 Lighthouse, Teku, Lodestar, Grandine, Nimbus, Prysm and ethlambda was read; the code here is
 written anew.
@@ -120,6 +121,9 @@ written anew.
 | Giving the newest blocks and columns from memory to those who ask | Lighthouse |
 | Removing the envelope if the execution client finds it invalid | Prysm |
 | Writing new blocks and payloads on a thread of their own, while the chain goes on | Teku |
+| Making the columns of the node's own blocks and payloads beside the chain's thread | Lighthouse |
+| Computing their cells as soon as the block is built, while it is still to be signed, for all blobs at once | Prysm |
+| Using these cells when a validator client sends the blobs back with its payload, instead of starting over | Lodestar |
 
 For the blocks from before the first state, in [backfill.rs](../crates/peers/src/backfill.rs)
 of `peers` and [backfill.rs](../bin/beacon/src/backfill.rs) of `beacon`. On December 22, 2026,
@@ -184,6 +188,20 @@ For builders, in [builder](../crates/builder/src), [builders.rs](../bin/beacon/s
 | Addresses that a validator client names only on the internet, unless `--allow-private-builder-urls`; each name looked up once for a connection, and no redirects | ethlambda |
 | At most a few submissions of preferences at once, and short answers of builders | ethlambda, Teku |
 | A remote signer's `BUILDER_REQUEST_AUTH` without `fork_info` | Lighthouse, ethlambda |
+
+For the threads' waiting, in [queue.rs](../bin/beacon/src/queue.rs),
+[pipe.rs](../bin/beacon/src/pipe.rs) and the network's [mod.rs](../bin/beacon/src/network/mod.rs).
+On December 23, 2026, how Lighthouse, Nimbus and Teku wait was read: Lighthouse's beacon
+processor and tokio, Nimbus's chronos and taskpools, and Teku's executors and Netty. The code
+here is written anew.
+
+| Idea | Where it is known from |
+|---|---|
+| A thread with nothing to do sleeps until another hands it something, and doesn't look from time to time | All three |
+| A count of rings, read before the last look, so that a ring between the look and the sleep ends the sleep at once | Nimbus's taskpools (`EventCount`) |
+| One thread that waits for several queues at once, and wakes for whichever has something | Lighthouse (the beacon processor takes one stream of its channels), and the event loops of all three |
+| Sleeping until the first timer is due, and no longer | Nimbus (chronos gives `epoll` the time until its first timer), Teku (one thread for all delays) |
+| Sockets read and written beside the thread that uses what comes over them | All three, through `epoll`. Here threads block in the sockets, as Rust's library can't wait for several at once |
 
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),

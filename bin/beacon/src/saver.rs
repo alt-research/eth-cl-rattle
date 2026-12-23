@@ -14,15 +14,15 @@
 // has the newest blocks and columns in memory for those who ask; and from Teku, whose storage
 // has a thread of its own.
 
-use crate::clock::pause;
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
 use database::Files;
 use follow::Place;
 use std::sync::Arc;
 use store::{Name, Record};
 
-/// How long the thread rests if there is nothing to do, in milliseconds.
-const REST: u64 = 1;
+/// How long the thread sleeps at most while it has nothing to do, in milliseconds. A job, or
+/// the chain's end going away, wakes it sooner.
+const REST: u64 = 1000;
 
 /// With so many jobs that aren't done, no more blocks are added. They are in memory until
 /// then, and a node that is catching up would fill it if the disk is slow.
@@ -65,6 +65,11 @@ pub struct Saving {
 }
 
 impl Saving {
+    /// The answers ring the bell of the chain's thread from now on, which then wakes for them.
+    pub fn ring(&self, bell: &Bell) {
+        self.done.ring(bell);
+    }
+
     pub fn give(&mut self, job: Job) {
         if let After::Pointers = job.after {
             self.is_pointing = true;
@@ -121,7 +126,7 @@ impl Saver {
                 if self.jobs.is_alone() {
                     return;
                 }
-                pause(REST);
+                self.jobs.wait(REST);
                 continue;
             }
             for job in jobs {

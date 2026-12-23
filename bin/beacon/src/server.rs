@@ -1,10 +1,13 @@
-// The sockets of the Beacon API and of the metrics. Nothing here waits for a client. The
-// API can have TLS.
+// The sockets of the Beacon API and of the metrics. Nothing here waits for a client: threads
+// of their own take in the clients and read and write their sockets, and ring a bell when
+// something comes. The API can have TLS.
 
+use crate::pipe::{Door, Pipe};
+use crate::queue::Bell;
 use crate::secure::entropy;
 use beacon_api::{Connection, Event, Exploring, Node, Validating};
-use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::io::ErrorKind;
+use std::net::TcpListener;
 use tls::{ServerConfig, Session};
 
 /// More clients than this have to wait until others are done.
@@ -31,6 +34,11 @@ const COMMENT_SECONDS: u64 = 15;
 const MOST_REQUEST: usize = 16 * 1024;
 /// With TLS, how much of an answer is sealed before it is sent: a state can be large.
 const MOST_SEALED: usize = 1 << 18;
+/// How many clients that came may wait to be let in. The others wait in Linux.
+const MOST_ARRIVING: usize = 64;
+/// How many bytes of answers wait at most for the thread that writes to a client, about as
+/// many as Linux keeps for a socket by itself.
+const MOST_GOING: usize = 1 << 20;
 
 /// What is said to a client.
 enum Talk {
@@ -66,7 +74,7 @@ impl Secure {
 }
 
 struct Client {
-    stream: TcpStream,
+    stream: Pipe,
     /// For TLS. The talk is then in plain text.
     secure: Option<Box<Secure>>,
     talk: Talk,
@@ -79,8 +87,10 @@ struct Client {
 }
 
 pub struct Server {
-    api: Option<TcpListener>,
-    metrics: Option<TcpListener>,
+    api: Option<Door>,
+    metrics: Option<Door>,
+    /// What clients ring when they come or something comes from them.
+    bell: Bell,
     /// For the API with TLS.
     tls: Option<ServerConfig>,
     clients: Vec<Client>,
@@ -90,36 +100,36 @@ pub struct Server {
     pub(crate) most_waiting: usize,
 }
 
-fn listen(ip: &str, port: Option<u16>) -> Result<Option<TcpListener>, String> {
+fn listen(ip: &str, port: Option<u16>, bell: &Bell) -> Result<Option<Door>, String> {
     let Some(port) = port else {
         return Ok(None);
     };
     let address = format!("{ip}:{port}");
     let listener = TcpListener::bind(address.as_str()).map_err(|e| format!("{address}: {e}"))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("{address}: {e}"))?;
-    Ok(Some(listener))
+    let door = Door::open(listener, bell, MOST_ARRIVING).map_err(|e| format!("{address}: {e}"))?;
+    Ok(Some(door))
 }
 
-fn accept(listener: Option<&TcpListener>) -> Option<TcpStream> {
-    let (stream, _) = listener?.accept().ok()?;
-    stream.set_nonblocking(true).ok()?;
+fn accept(door: Option<&Door>, bell: &Bell) -> Option<Pipe> {
+    let stream = door?.take()?;
     let _ = stream.set_nodelay(true);
-    Some(stream)
+    Pipe::open(stream, bell, MOST_GOING)
 }
 
 impl Server {
-    /// `tls` gives the API TLS. The metrics have none, as in other clients.
+    /// `tls` gives the API TLS. The metrics have none, as in other clients. Clients ring
+    /// `bell` when they come or something comes from them.
     pub fn new(
         ip: &str,
         api: Option<u16>,
         metrics: Option<u16>,
         tls: Option<ServerConfig>,
+        bell: &Bell,
     ) -> Result<Server, String> {
         Ok(Server {
-            api: listen(ip, api)?,
-            metrics: listen(ip, metrics)?,
+            api: listen(ip, api, bell)?,
+            metrics: listen(ip, metrics, bell)?,
+            bell: bell.clone(),
             tls,
             clients: Vec::new(),
             buffer: vec![0; 1 << 16],
@@ -146,7 +156,15 @@ impl Server {
         }
     }
 
-    fn add(&mut self, stream: TcpStream, secure: Option<Box<Secure>>, talk: Talk, now: u64) {
+    /// Whether something came from a client that isn't read yet, though the client is read
+    /// now.
+    pub fn has_more(&self) -> bool {
+        self.clients
+            .iter()
+            .any(|client| client.stream.has_more() && client.reads())
+    }
+
+    fn add(&mut self, stream: Pipe, secure: Option<Box<Secure>>, talk: Talk, now: u64) {
         self.clients.push(Client {
             stream,
             secure,
@@ -171,7 +189,7 @@ impl Server {
             }
         }
         if self.clients.len().saturating_sub(waiting) < self.most_clients {
-            if let Some(stream) = accept(self.api.as_ref()) {
+            if let Some(stream) = accept(self.api.as_ref(), &self.bell) {
                 let secure = match &self.tls {
                     None => Some(None),
                     // Without chance, the client is turned away.
@@ -188,7 +206,7 @@ impl Server {
                     self.add(stream, secure, Talk::Api(Connection::new()), now);
                 }
             }
-            if let Some(stream) = accept(self.metrics.as_ref()) {
+            if let Some(stream) = accept(self.metrics.as_ref(), &self.bell) {
                 let talk = Talk::Metrics(Vec::new(), Vec::new(), 0);
                 self.add(stream, None, talk, now);
             }
@@ -319,6 +337,16 @@ impl Talk {
 }
 
 impl Client {
+    /// Whether `round` reads what came, as it does until the TLS session is ready, after the
+    /// last answer, and while the talk wants more.
+    fn reads(&self) -> bool {
+        let is_ready = match &self.secure {
+            Some(secure) => secure.session.is_ready(),
+            None => true,
+        };
+        !is_ready || self.is_shut || self.talk.wants_input()
+    }
+
     fn round<N: Node + Validating + Exploring>(
         &mut self,
         node: &mut N,
@@ -358,7 +386,7 @@ impl Client {
             // Closing at once could throw away what the client hasn't read yet.
             self.is_shut = true;
             self.written = now;
-            self.is_gone |= self.stream.shutdown(Shutdown::Write).is_err();
+            self.is_gone |= self.stream.shut().is_err();
             return;
         }
         self.wait(now);
@@ -432,7 +460,7 @@ impl Client {
         };
         if self.is_shut && !secure.is_down && secure.waiting().is_empty() {
             secure.is_down = true;
-            self.is_gone |= self.stream.shutdown(Shutdown::Write).is_err();
+            self.is_gone |= self.stream.shut().is_err();
             return;
         }
         self.wait(now);

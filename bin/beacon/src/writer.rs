@@ -14,15 +14,15 @@
 // beacon processor and notes the oldest after the blocks, and from Teku, whose storage
 // takes final blocks on a thread of its own.
 
-use crate::clock::pause;
 use crate::join::keep_beginning;
 use crate::node::Node;
 use crate::queue::Queue;
 use database::Files;
 use store::Record;
 
-/// How long the writer waits when it has nothing to do.
-const PAUSE_MS: u64 = 20;
+/// How long the writer sleeps at most when it has nothing to do. A job, or the chain's end
+/// going away, wakes it sooner.
+const PAUSE_MS: u64 = 1000;
 
 /// What the writer writes, in this order.
 pub struct Job {
@@ -116,7 +116,7 @@ impl Writer {
             if self.jobs.is_alone() {
                 return;
             }
-            pause(PAUSE_MS);
+            self.jobs.wait(PAUSE_MS);
         }
     }
 

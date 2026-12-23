@@ -8,10 +8,10 @@
 // takes the block and gives nothing back, the slot is lost: the proposer may not sign another
 // block for it, which would be slashable. This node then refuses any other block of the slot.
 
-use crate::clock::{milliseconds, pause};
+use crate::clock::milliseconds;
 use crate::connection::Connection;
 use crate::node::log;
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
 use builder::{Answer, Breaker, Registry, Relay, Slot, read_registered, read_status};
 use http::{Address, Tls};
 use types::builder::{SignedBlindedBeaconBlock, SignedBuilderBid, SignedValidatorRegistration};
@@ -30,8 +30,9 @@ const SUBMIT_MS: u64 = 4000;
 /// How long a builder may take to take registrations, or to say how it is.
 const SLOW_MS: u64 = 3000;
 
-/// How long the courier rests when it has nothing to do, and how often an answer is looked for.
-const REST_MS: u64 = 5;
+/// How long the courier sleeps at most when it has nothing to do. A job, or the chain's end
+/// going away, wakes it sooner.
+const REST_MS: u64 = 1000;
 
 /// Longer answers than this are refused. A payload with all its blobs and their proofs fits.
 const MOST_BODY: usize = 1 << 26;
@@ -76,7 +77,7 @@ impl Courier {
         while !self.jobs.is_alone() {
             let jobs = self.jobs.take();
             if jobs.is_empty() {
-                pause(REST_MS);
+                self.jobs.wait(REST_MS);
                 continue;
             }
             for job in jobs {
@@ -131,6 +132,11 @@ fn address_of(relay: &Relay, roots: Option<&str>) -> Address {
 }
 
 impl Builders {
+    /// The answers ring the bell of the chain's thread from now on, which then wakes for them.
+    pub fn ring(&self, bell: &Bell) {
+        self.replies.ring(bell);
+    }
+
     /// Reads the files of TLS now, so that a missing one is found at the start.
     pub fn check(&self, roots: Option<&str>) -> Result<(), String> {
         crate::secure::check(&address_of(&self.relay, roots))
@@ -225,10 +231,13 @@ impl Builders {
             {
                 return self.kept.remove(place).answer;
             }
-            if milliseconds() > until_ms {
+            let now = milliseconds();
+            if now > until_ms {
                 return Err("it took too long".to_string());
             }
-            pause(REST_MS);
+            // An answer wakes it.
+            self.replies
+                .wait(until_ms.saturating_sub(now).clamp(1, REST_MS));
         }
     }
 

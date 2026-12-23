@@ -649,6 +649,9 @@ fn validators_go_into_gloas() {
     let setup = Setup::from_json_text(text, true).unwrap();
     let blob = vec![0; 131_072];
     let commitment = setup.blob_to_kzg_commitment(&blob).unwrap();
+    let mut ones = blob.clone();
+    ones[31] = 1;
+    let wrong_proof = setup.blob_to_kzg_commitment(&ones).unwrap();
     let prover = CellProver::new(&setup);
     let (_, proofs) = prover.compute_cells_and_kzg_proofs(&setup, &blob).unwrap();
     let proofs: Vec<String> = proofs.iter().map(|proof| json::to_hex(proof)).collect();
@@ -761,6 +764,20 @@ fn validators_go_into_gloas() {
         refused,
         Err(Refusal::Bad("the blobs aren't the block's".to_string()))
     );
+    // Blobs that aren't quite those that the node gave out with the block.
+    let given = chain.desk.draft(&first).unwrap().blobs.clone();
+    let mut proofs = given.proofs.clone();
+    proofs[127] = wrong_proof;
+    for changed in [
+        (proofs, given.blobs.clone()),
+        (given.proofs.clone(), vec![ones]),
+    ] {
+        let mut other = chain.envelope(FIRST + 1, envelope.clone());
+        other.blobs = Some(changed);
+        let refused = chain.api(|api| api.take_envelope(other, Level::Gossip));
+        let reason = "the proofs of the blobs are wrong".to_string();
+        assert_eq!(refused, Err(Refusal::Bad(reason)));
+    }
     // Gossip doesn't look at everything. What a stricter check refuses doesn't count as seen.
     let mut late = envelope.clone();
     late.payload.timestamp += 1;
@@ -768,7 +785,9 @@ fn validators_go_into_gloas() {
     let refused = chain.api(|api| api.take_envelope(late, Level::Consensus));
     let reason = "a payload has the wrong time".to_string();
     assert_eq!(refused, Err(Refusal::Bad(reason)));
-    let own = chain.envelope(FIRST + 1, envelope);
+    // Validator clients send the blobs back.
+    let mut own = chain.envelope(FIRST + 1, envelope);
+    own.blobs = Some((given.proofs, given.blobs));
 
     // The proposer signs a second block. That counts only if the signature is right.
     let mut double = signed.clone();

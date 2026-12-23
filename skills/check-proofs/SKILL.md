@@ -37,9 +37,11 @@ done
 grep -rnE "proved|axioms|cc_deps" --include=BUILD.bazel bin crates tests
 grep -rnE "unsafe|extern" --include='*.rs' bin crates tests
 grep -L '^#!\[total\]' crates/*/src/total.rt
-grep -L 'root = "src/total.rt"' crates/*/BUILD.bazel
-grep -L '^#!\[never_panics\]' bin/*/src/never_panics.rt crates/store/database/src/never_panics.rt
-grep -L 'root = "src/never_panics.rt"' bin/*/BUILD.bazel crates/store/database/BUILD.bazel
+grep -L 'root = "src/total.rt"' $(ls crates/*/BUILD.bazel | grep -v crates/cores/)
+grep -L '^#!\[never_panics\]' bin/*/src/never_panics.rt crates/store/database/src/never_panics.rt \
+    crates/cores/src/never_panics.rt
+grep -L 'root = "src/never_panics.rt"' bin/*/BUILD.bazel crates/store/database/BUILD.bazel \
+    crates/cores/BUILD.bazel
 ```
 
 The build fails unless every proof checks, and ends with `Build completed successfully`.
@@ -59,7 +61,8 @@ For a result that matters, leave out old caches: `bazel --output_base=NEW_FOLDER
 - What is proved: no run of these eight executables has undefined behavior, for any
   input, as long as what Rattle trusts is right.
 - Also: the crates with `#![total]` always finish without panicking. Both `beacon` and
-  `validator` have `#![never_panics]`, as does the database.
+  `validator` have `#![never_panics]`, as do the database and `crates/cores`, which starts
+  threads to hash a new state.
 - What is not: that any result is right, that there is enough memory, that the two programs
   in `tests/` never panic, and anything that Cargo built.
 

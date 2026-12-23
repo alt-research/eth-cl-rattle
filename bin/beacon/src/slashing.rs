@@ -22,8 +22,9 @@ use types::{
 /// again in aggregates and blocks.
 const MOST_WAITING: usize = 1 << 18;
 
-/// How long the thread rests while it waits, in milliseconds.
-const REST: u64 = 50;
+/// How long the thread sleeps at most until its next round, in milliseconds, so that it soon
+/// sees when the chain's thread is gone. What comes meanwhile waits for the round.
+const REST: u64 = 1000;
 
 /// How often in a row it may read files and step before it waits for the next round.
 const MOST_ROUNDS: usize = 256;

@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 823af18322b41b5ce538366cbaa76178a316a5076afd0989628acf3c0c3fc2fb
+# c657cfa703af0eb7605a0be4bb8365dd977dd8d54232de680c8dcbe6c04f9871
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# f175b7c4d2fa72ef6e21938419f7a4b36084ecb41acbc440ca705c2a9a4f9ae0
-# 60c04da59563cfce72db220cfc2bdf1cfcadbb748e9a3725dd008385f96095f0
-# 24fa5b99d09ef711b9bb41a9bac92ad8a1b86c091c163ed55ee6b81179662603
-# dd411d238a5e61e1a1f4d6ac5e5e6f5b61caaafbe7218848a0b31fa193e900a7
+# 72230ff18477284cc58a236efe9f1a1813b711e1cd665bd7d44bd05b51cf73a0
+# 244df124aa5615a5c71302c539c807a8e4e02a088a1f929f2abb67ea05cb26b9
+# 5f1f68d1c72ddb786e07ebeffb388a7370bd3479f37e064ff47ec9b479f9d67e
+# 077d9f1fcb289e3e10aa81a070ac991161f9363e5966cfd6c9ada1b8b0b3352a
 ```
 
 ## The vectors
@@ -147,29 +147,29 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 326 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 345 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
-each, and to name the place. Fifteen more changes look alike but do no harm, since another check
+each, and to name the place. Seventeen more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 326 | 326 | 0 |
-| Harmless | 15 | 0 | 15 |
+| Faults | 345 | 345 | 0 |
+| Harmless | 17 | 0 | 17 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 341 changes: 326 refused, 15 accepted, 0 not as expected
+# 362 changes: 345 refused, 17 accepted, 0 not as expected
 ```
 
 The complete list was run on December 23, 2026 (UTC), on the sources of 2b397ac, in eight parts
-at once in folders of their own. Only `json`, `store`, `fork_choice`, `peers`, `beacon` and
-`commands.rs` of `validator` have changed since. So the 134 changes to the first five, four of them new,
-were run again on the sources named above, and the one to `commands.rs` on those of v0.1.0, where that
-file is the same.
+at once in folders of their own. What has changed since was run again, each crate on sources in which it is
+the same as in those named above: the 116 changes to `beacon` and `store` on b23bb1d, the 5 to `produce` on
+40a4114, the 43 to `bls`, `ssz`, `types` and `cores` on 2b4a846, the 28 to `json`, `fork_choice` and `peers`
+on dbda7fa, and the one to `commands.rs` of `validator` on v0.1.0.
 
-Five of the harmless ones were on the list of faults at first, until the proofs accepted them.
+Seven of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
 ## Fuzzing
 
@@ -248,6 +248,23 @@ $beacon state lh_block.ssz
 ```
 
 For Lighthouse on one core, add `--cpuset-cpus 2 -e RAYON_NUM_THREADS=1` after `--rm`.
+
+`speed` takes the root of the whole state on all the cores that it may use, as `beacon` does
+with a state that it read. So `taskset -c 2` in front of it gives the time on one core, and
+`taskset -c 0-15` on one thread of each of the machine's 16 cores. `speed root` reads a saved
+state and takes only its root, three times on one thread and three times on all, each time
+from a copy that has no trees:
+
+```sh
+taskset -c 2 ../bazel-bin/tests/speed/speed 1000000
+../bazel-bin/tests/speed/speed root hoodi/config.yaml hoodi/state.ssz
+docker run --rm -v $PWD/hoodi:/d -v $PWD/hoodi-settings:/s sigp/lcli:v8.3.3 \
+    lcli --testnet-dir /s state-root --state-path /d/state.ssz
+```
+
+`hoodi-settings` is the folder that the next section describes. The tests of `crates/cores`
+compare the roots made on 1 to 32 threads with the one made on none, for binary and
+progressive lists of many lengths, and for whole states of four forks.
 
 **They agree.** With a million validators:
 
@@ -612,6 +629,24 @@ validator has, and a file of the others has a bit flipped. All keys still come o
 the stranger's point is left out. In `crates/bls`, every flipped bit of a point or of the key's
 bytes is refused, and so are another key's point, the other root and infinity. A point outside
 G1 isn't, which is why only points that were checked come this way.
+
+**Many saved blocks.** Before b23bb1d, a start kept the states of all blocks that it applied again
+until the last of them. Now it lets go of those before a newer final block on the way. On December
+23, 2026 (UTC), both versions started twice from copies of one folder of the public `hegota-devnet-0`,
+with 1,784 blocks after the saved state, on 8 vCPUs. After 150 s, the old one took 567 and 571 MB, and
+the new one 205 MB both times. Both took 37 to 42 s for the blocks. `saved_blocks_are_let_go_once_a_later_one_is_final`,
+in [restart.rs](../bin/beacon/src/tests/restart.rs), counts the blocks that stay in memory.
+
+**A saved state that got lost.** Those 1,784 blocks were too many, since a node saves a newer final
+state every 32 epochs, or 1,024 slots, to start from. Since 771b4c2, another thread writes the pointers
+that name this state. Before it had, the node removed what no pointers on the disk name, and with it the
+new state. After that it could write no pointers any more, and didn't say so. No block was lost: the next
+start went on from the state before, and applied all blocks since. That start just took longer, the longer
+the node had run. v0.1.0 is from before 771b4c2 and doesn't have this fault. Since b23bb1d, a state that is
+newer than those that the pointers name stays. With that, the same folder, filled up to the head again, had
+the state of slot 67,360 and new pointers, and the next start applied 925 blocks, with 136 MB after 90 s.
+`a_new_state_waits_for_its_pointers` in `crates/store` and `starts_again_if_another_thread_writes_the_pointers`
+in `restart.rs` fail without the change.
 
 ## Older blocks
 
@@ -1619,13 +1654,35 @@ Teku took Prysm's place, and our nodes were built by Cargo with the
   and execution clients had the same one, and used all payloads, with 28,413 transactions and 2,317 blobs.
   Epoch 28 was final. The missing block, that of slot 9, was one of ethlambda's validators.
 - **Votes of ours that are missing:** 66 of 8,963 were never sent, in 7 slots, since our node didn't answer
-  its validator client in time. Each time it had a block of its own with 15 to 20 blobs, and computed their
-  columns on the same thread as the answers, which took 2.0 to 2.9 s. In these slots, the 98,184 official
+  its validator client in time. Each time it had a block of its own with 15 to 20 blobs, and was busy with
+  them on the same thread as the answers for 2.0 to 2.9 s. In these slots, the 98,184 official
   tests ran on the same machine, on all of its 32 vCPUs, as in 189 of the 244. In the others it took up to
-  1.7 s, and no vote was missing. The other clients missed none. v0.1.0 computes the columns in the same
-  way, and wasn't run under such a load.
+  1.7 s, and no vote was missing. The other clients missed none. v0.1.0 does the same work on that
+  thread, and wasn't run under such a load.
 - **Memory:** 114 to 162 MiB for each of our nodes, 241 for Nimbus, 623 for ethlambda, 891 for Lighthouse,
   933 and 1,063 for Teku and 2,302 for Lodestar.
+
+**Twice more with own blobs off that thread,** on the same evening, with the same clients and built in
+the same way. After 70 slots, the official tests ran twice on the same machine:
+
+| Our nodes | Slots | Blocks, ours | Votes of ours, missed | Own payload after its block, 13 to 21 blobs: quiet | Under load |
+|---|---|---|---|---|---|
+| c5705a2: a thread of its own makes the columns | 255 | 255, 144 | 9,123, 21 | 742 ms / 1,002 | 1,176 / 1,854 |
+| 1335678: and own blobs aren't proved again | 237 | 236, 146 | 8,740, 0 | 39 ms / 217 | 58 / 191 |
+
+- **What was left to fix after the first:** the 21 votes were in two slots, with 19 and 12 blobs. A
+  validator client sends the blobs back with the signed payload, and the node proved all of them again,
+  though it had just got them from its own execution client. Now it compares them with those that it gave
+  out, and proves only others, on all of its threads.
+- **The times** are those that our validator client logs, as the median and the time that nine of ten had,
+  over 20 to 36 payloads each.
+- **The chain:** all ten nodes and execution clients had the same blocks at the end, and used all payloads,
+  with 2,446 and 2,345 blobs. The missing block of the second run, that of slot 95, was due from another
+  client. That run went on without a load, and by slot 404 none of 14,579 votes of ours was missed. In its
+  epochs 1 to 26, 99.4 to 99.7 percent of our validators' votes were for the right
+  head, and 98.5 and 99.4 percent of the others'.
+- **Memory:** 133 to 167 MiB for each of our nodes at the end of the second run, 270 for Nimbus, 670 for
+  ethlambda, 993 and 1,575 for Teku, 1,174 for Lighthouse and 2,176 for Lodestar.
 
 ### With a slasher, an archive and builders
 
@@ -1927,18 +1984,145 @@ others, over the same 285 blocks. The times are as above:
 - **CPU:** it still takes more than all others but ethlambda. Most of that is threads that look for work
   every few milliseconds.
 - **Memory:** the new version had just started again from its own folder and applied 991 saved blocks,
-  and kept the memory that it needed for this. The version before it, c91ad36, gets to the same 330 MB
-  after such a start, while 6a98b01 had run for five hours.
+  and kept the memory that it needed for this. [Since b23bb1d](#starting-again), a start needs much less.
 - **6a98b01 was much slower in this hour** than in the two above, 0.57 instead of 0.22 and 0.25 s for
   blocks, and we don't know why. So how much the changes save should be read from the times of the steps,
   and not from this table.
-- **Builds:** as above, without proofs. The version named at the top adds to 8dfb302 only that no more
-  blocks are added while many wait to be written.
+- **Builds:** as above, without proofs.
+
+**An hour with [threads that sleep](#threads-that-sleep-until-there-is-work)**, 2b4a846, from 21:11 UTC,
+beside the same others, over 282 blocks that all had:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB |
+|---|---|---|---|---|
+| This node, 2b4a846 | 0.17 / 0.63 | 0.61 / 0.99 | 7 | 452 |
+| This node, 6a98b01 | 0.57 / 0.98 | 0.98 / 1.50 | 30 | 138 |
+| Lighthouse | 0.18 / 0.64 | 0.57 / 0.98 | 15 | 950 |
+| ethlambda | 0.17 / 0.63 | 0.54 / 0.98 | 50 | 364 |
+| Teku | 0.18 / 0.65 | 0.56 / 1.03 | 11 | 1,547 |
+| Lodestar | 0.17 / 0.64 | 0.56 / 1.00 | 23 | 1,640 |
+| Nimbus | 0.17 / 0.65 | 0.59 / 1.05 | 5 | 307 |
+
+- **CPU:** 6.7 %, where 8dfb302 took 28.6 % in the hour before. Of the others, only Nimbus takes less, with 5.4 %.
+- **Blocks:** 5 ms before the median of the five others, slot by slot, and more than 15 ms after it for one
+  slot in ten.
+- **Payloads were later than those of the others:** 25 ms after their median, slot by slot, and more than
+  149 ms for one slot in ten. In the first 100 slots it was about 30 ms ahead, and in the last 100 about
+  75 ms behind.
+- **Memory:** it had applied 1,290 saved blocks at its start. That it kept so much is
+  [fixed since](#starting-again).
+
+**An hour with a line in the log for each step**, to see where that delay comes from. This was 6325e9c with
+those lines, from 22:26 UTC, over 278 blocks that all had. It had applied 424 saved blocks at its start:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB |
+|---|---|---|---|---|
+| This node, 6325e9c | 0.17 / 0.63 | 0.55 / 0.92 | 7 | 181 |
+| This node, 6a98b01 | 0.46 / 0.97 | 0.98 / 1.47 | 29 | 140 |
+| Lighthouse | 0.18 / 0.64 | 0.59 / 0.88 | 13 | 990 |
+| ethlambda | 0.17 / 0.64 | 0.57 / 0.94 | 47 | 432 |
+| Teku | 0.19 / 0.67 | 0.55 / 1.04 | 11 | 1,566 |
+| Lodestar | 0.18 / 0.66 | 0.57 / 0.94 | 23 | 1,664 |
+| Nimbus | 0.17 / 0.65 | 0.63 / 1.01 | 5 | 307 |
+
+- **The delay wasn't in the node:** the payload itself was nearly always the last piece to come, and half
+  of the payloads were announced within 6 ms of their last byte, nine of ten within 9 ms. So a payload that
+  is late here came late from the node's peers.
+- **It wasn't behind in this hour:** slot by slot, it had a payload 23 ms before the median of the five
+  others, and more than 30 ms after it for one slot in ten. Nothing between 2b4a846 and 6325e9c changes how
+  payloads come in, so the hour before shows how much this depends on the peers and the hour. Which of the six
+  is first by a few milliseconds says little.
 
 ```sh
 tools/side_by_side.py FOLDER sync OUT.json
 tools/side_by_side.py FOLDER start
 tools/side_by_side.py FOLDER measure 3600 OUT.json
+```
+
+### Threads that sleep until there is work
+
+In 92aec5d and before, most threads of `beacon node` looked for work every few milliseconds:
+those that take jobs from a queue slept 1 or 5 ms when it was empty, the network's thread 2 ms,
+and the sockets were tried on each pass. From 70ec3c9 on, a thread sleeps until something is put
+in its queue or comes over its socket, or until its next timer is due. On December 23, 2026
+(UTC), both versions followed the public `hegota-devnet-0` from one machine with 8 vCPUs,
+without validators, with eth-rattle as their execution client, one at a time, in the order
+below. Each run started from a copy of one folder, made once the node had all blocks back to
+slot 0, ran for 5 minutes, and was then measured for 25. Calls were counted for 120 s in the
+middle of each.
+
+| Run, at the head over about 124 slots | CPU, % of a core | Threads | Calls a second | `clock_nanosleep` | `recvfrom` | `accept4` | `futex` |
+|---|---|---|---|---|---|---|---|
+| 92aec5d | 34.7 | 50 | 13,559 | 9,954 | 2,485 | 889 | 12 |
+| 70ec3c9 | 8.5 | 64 | 824 | 0 | 125 | 12 | 438 |
+| 92aec5d, with stamps | 33.4 | 51 | 13,554 | 9,909 | 2,491 | 878 | 12 |
+| 70ec3c9, with stamps | 9.9 | 65 | 912 | 0 | 139 | 12 | 461 |
+| 70ec3c9, again | 9.3 | 64 | 832 | 0 | 133 | 12 | 436 |
+| 92aec5d, again | 31.9 | 50 | 13,674 | 9,964 | 2,527 | 892 | 10 |
+
+- **Beside the others:** 8.5 % is less than Lighthouse's 13 to 14 % and more than Nimbus's 5 %
+  [above](#beside-five-clients-on-a-public-devnet), but those were measured on another machine,
+  in other hours, so this compares only roughly.
+- **Where it went:** 33 threads of 92aec5d slept 195 times a second each, 0.46 % of a core each
+  and 15 % in all. The reader of the QUIC socket, the saver and the executor slept about 885
+  times a second each, 2.2 to 3 % each. In 70ec3c9, 61 of the 64 threads took less than 0.05 %.
+- **What is left:** the chain's thread, 5.3 % of a core, still wakes every 5 ms when nothing
+  comes, as some of what it does is due at times that only its loop knows: about 200 of the 438
+  `futex` calls a second. In a profile of it over 60 s, 59 % of its time went to the arithmetic
+  of BLS, checking signatures, and about 21 % to the steps that each of its rounds takes. So
+  waking it only when something is due would save about 1 % of a core. The network's thread
+  took 2.1 % and made 104 of the `futex` calls.
+- **More threads:** each TCP connection now has a thread that reads and one that writes, and
+  each listener one that accepts. They sleep in the kernel, with a timeout of 250 ms to see
+  whether the connection is still used: the 12 `accept4` calls a second are three listeners,
+  each looking four times a second. With the 76 connections at most that the default of
+  `--discovery.target-peers` allows, that is about 150 threads, where QUIC needs none of them.
+
+**Sooner:** in the runs with stamps, the build stamps each item as it is put in a queue and
+counts how long it waited until it was taken, in steps of a quarter of a power of two, so to
+about 10 %. Those builds are only for measuring. Over the 25 minutes, in microseconds, as the
+median, the time that nine of ten waited at most, and the mean:
+
+| Queue | 92aec5d | 70ec3c9 |
+|---|---|---|
+| Datagrams of QUIC, to the network's thread, 100 a second | 959, 1,919; 1,049 | 87, 207; 121 |
+| Orders of the chain's thread, to the network's | 959, 1,919; 1,028 | 87, 175; 102 |
+| News from the network, to the chain's thread | 3,839, 22,527; 8,540 | 1,407, 22,527; 7,706 |
+| Jobs of the saver | 575, 959; 576 | 119, 207; 125 |
+| What the saver saved, to the chain's thread | 3,839, 13,311; 5,766 | 119, 9,215; 2,680 |
+| Jobs of the executor, which hands payloads to the execution client | 575, 1,151; 549 | 119, 207; 124 |
+| What the executor did, to the chain's thread | 4,607, 13,311; 6,130 | 175, 15,359; 4,722 |
+| Wishes for blobs, to the fetcher | 2,303, 4,607; 2,470 | 143, 175; 133 |
+| Blobs that the fetcher found, to the chain's thread | 4,607, 13,311; 8,117 | 6,655, 11,263; 10,776 |
+| Datagrams of discovery, to the network's thread, 4 a second | read on each pass | 119, 207; 148 |
+
+- An item that waits for a thread that sleeps is taken within about 0.1 ms, where it waited up
+  to the length of the pause before. What waits longer waits for the chain's thread while it
+  works: nine of ten news waited 22.5 ms or less in both versions.
+- **Worse:** blobs that the fetcher found waited longer for the chain's thread, 6.7 ms against
+  4.6 by the median, over about 110 of them in each run. The fetcher now takes the wish at once,
+  so its answer likely comes while the chain's thread still works on the same block. The time
+  from a wish to its answer being used wasn't measured as a whole.
+- **Blocks and payloads**, in seconds after the start of the slot, by the median and the time
+  that nine of ten had, for the three pairs of runs in their order:
+
+  | Pair | Blocks, 92aec5d | Blocks, 70ec3c9 | Payloads there, 92aec5d | Payloads there, 70ec3c9 |
+  |---|---|---|---|---|
+  | First | 0.187 / 0.69 | 0.182 / 0.65 | 0.638 / 1.15 | 0.634 / 0.99 |
+  | With stamps | 0.190 / 0.64 | 0.171 / 0.63 | 0.514 / 0.84 | 0.503 / 0.93 |
+  | Again | 0.179 / 0.65 | 0.172 / 0.64 | 0.584 / 0.91 | 0.515 / 0.91 |
+
+  In each pair, 70ec3c9 was ahead by the median, by 5 to 19 ms for blocks and by 4 to 69 ms for
+  payloads (`execution_payload_available`), but not always by the time that nine of ten had.
+  The three runs of 92aec5d, in different slots, were up to 0.12 s apart, so three pairs don't
+  show that this is more than chance.
+- **Builds:** both were built by Cargo with both patches for this devnet's
+  [older rules](NETWORKS.md#public-networks), so they have no proofs. Built by Rattle,
+  70ec3c9 has them.
+
+```sh
+tools/node_load.py measure PID 1500 OUT.json http://127.0.0.1:PORT
+tools/node_load.py compare BEFORE.json AFTER.json
 ```
 
 ## Izar
@@ -2304,8 +2488,6 @@ has a README with the commands and the details.
 - **The files that a user gives**, such as a network's settings. They weren't fuzzed. That
   they can't stop the program is proved, but not that odd settings are read as meant.
 - **The next forks' final rules.** Heze and [Izar](#izar) are drafts, and Gloas isn't live on mainnet yet.
-- **A busy machine.** With many blobs in its own blocks, a node there can answer its validators
-  [too late](#with-most-of-the-validators).
 - **[ethlambda and Prysm](#over-quic) dialing it over QUIC**, and Lodestar dialing it over
   [IPv6](#over-ipv6).
 - **Real home routers.** The port mapping was only tried with [a made-up one](#behind-a-home-router).

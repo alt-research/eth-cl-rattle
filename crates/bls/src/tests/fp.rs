@@ -1,8 +1,8 @@
-use crate::constants::{P, P_MINUS_TWO, P_RADIX, P_RADIX_SQUARED};
+use crate::constants::{P, P_MINUS_TWO, P_RADIX, P_RADIX_SQUARED, P_ROOT};
 use crate::field::{Field, Ring};
 use crate::fp::*;
 use crate::invert::invert;
-use crate::limbs::write_limb;
+use crate::limbs::{is_at_least, write_limb};
 use crate::tests::random::Random;
 
 #[test]
@@ -50,6 +50,55 @@ fn the_largest_values_do_not_overflow() {
     assert_eq!(Fp::sum_of_products([&top; 8], [&top; 8]), sum);
     assert_eq!(Fp::sum_of_products([&loose; 2], [&loose; 2]), sum);
     assert_eq!(Fp::sum_of_products([&loose; 4], [&top; 4]), sum);
+}
+
+/// A power by multiplying, one bit at a time, with each product reduced.
+fn slow_pow(base: &Fp, exponent: &[u64]) -> Fp {
+    let mut result = Fp::ONE;
+    for bit in (0..64 * exponent.len()).rev() {
+        result = result.square();
+        if exponent[bit / 64] >> (bit % 64) & 1 == 1 {
+            result = result.mul(base);
+        }
+    }
+    result
+}
+
+#[test]
+fn loose_powers_are_the_powers() {
+    let mut random = Random::new(7);
+    let top = Fp(raw_sub(&P, &[1, 0, 0, 0, 0, 0]).0);
+    let mut bases = vec![Fp::ZERO, Fp::ONE, top, Fp([1, 0, 0, 0, 0, 0])];
+    for _ in 0..40 {
+        bases.push(random.fp());
+    }
+    let mut exponents: Vec<Vec<u64>> =
+        vec![vec![], vec![0], vec![1], vec![2, 0], vec![u64::MAX; 6]];
+    exponents.push(P_MINUS_TWO.to_vec());
+    exponents.push(P_ROOT.to_vec());
+    for _ in 0..10 {
+        let bytes = random.bytes();
+        exponents.push(
+            (0..4)
+                .map(|i| u64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().unwrap()))
+                .collect(),
+        );
+    }
+    for base in &bases {
+        for exponent in &exponents {
+            let power = base.pow(exponent);
+            assert_eq!(power, slow_pow(base, exponent));
+            // Fully reduced, as `Ring` says.
+            assert!(!is_at_least(&power.0, &P));
+        }
+    }
+    // The largest loose value, squared again and again, stays below `2 P`.
+    let twice_p = Fp(P).loose_add(&Fp(P));
+    let mut loose = top.loose_add(&top);
+    for _ in 0..1000 {
+        loose = loose.loose_mul(&loose);
+        assert!(!is_at_least(&loose.0, &twice_p.0));
+    }
 }
 
 #[test]

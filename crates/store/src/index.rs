@@ -618,10 +618,10 @@ impl Index {
     pub fn prunable(&self, keep: &Keep) -> Vec<Name> {
         let mut names = Vec::new();
         let kept = self.kept_pointers();
-        if kept.is_empty() {
+        let Some((_, newest)) = kept.first() else {
             // Without pointers, nobody knows what is needed.
             return names;
-        }
+        };
         for number in &self.pointer_files {
             if !kept.iter().any(|(kept, _)| kept == number) {
                 names.push(Name::numbered(Kind::Pointers, *number));
@@ -629,7 +629,9 @@ impl Index {
         }
         for state in &self.states {
             let is_anchor = kept.iter().any(|(_, pointers)| pointers.anchor == *state);
-            if !is_anchor && !self.is_archived(state) {
+            // The pointers that name a newer state may still be on their way to the disk.
+            let is_next = state.slot > newest.anchor.slot;
+            if !is_anchor && !is_next && !self.is_archived(state) {
                 names.push(Name::of_block(Kind::State, state.slot, state.root));
             }
         }

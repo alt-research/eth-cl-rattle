@@ -10,12 +10,14 @@ use crate::clock::{milliseconds, pause};
 use crate::desk::Desk;
 use crate::network::{Event, Order};
 use crate::node::{Origin, Settings, open};
-use crate::queue::Queue;
+use crate::proving::cells_of;
+use crate::queue::{Bell, Queue};
 use crate::saver::{After, Job, Saver};
 use crate::server::Server;
+use crate::splitter::{Split, Splitter, Splitting};
 use beacon_api::{Identity, Level, MetaData, Validating};
 use database::Database;
-use follow::Genesis;
+use follow::{Genesis, Place};
 use gossip::{Seen, Topic};
 use json::Json;
 use kzg::{CellProver, Setup};
@@ -63,6 +65,9 @@ struct Feed<'a, 'b> {
     folder: &'a Path,
     /// Whether the disk takes what the node saves.
     disk: &'a AtomicBool,
+    /// The node's thread that makes the columns of its validators' payloads.
+    splitting: Splitting,
+    setup: Arc<Setup>,
     count: u8,
 }
 
@@ -77,8 +82,8 @@ impl Feed<'_, '_> {
         next.max(FIRST + 1)
     }
 
-    /// Has the maker's validators make a block in a slot, with its payload.
-    fn make(&mut self, slot: u64) -> Made {
+    /// Waits until the maker's execution client has a payload for a slot.
+    fn wait_until(&mut self, slot: u64) {
         // Its execution client begins on the payload shortly before the slot.
         let start = self.maker.node.store.genesis_time_ms + slot * SLOT_MS;
         while milliseconds() + SLOT_MS / 5 < start {
@@ -88,6 +93,11 @@ impl Feed<'_, '_> {
         }
         self.maker.node.tick();
         self.maker.desk.prepare(&mut self.maker.node);
+    }
+
+    /// Has the maker's validators make a block in a slot, with its payload.
+    fn make(&mut self, slot: u64) -> Made {
+        self.wait_until(slot);
         let (root, signed, envelope) = self.maker.propose(slot);
         let s = self.maker.node.spec_at(slot);
         let own = self.maker.envelope(slot, envelope);
@@ -354,7 +364,7 @@ fn run_with(
         .unwrap()
         .port();
     let front = Front {
-        server: Server::new("127.0.0.1", Some(port), None, None).unwrap(),
+        server: Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap(),
         config: Json::Null,
         identity: Identity {
             peer_id: String::new(),
@@ -379,6 +389,8 @@ fn run_with(
     let executor = node.executor();
     let (saver, saving) = Saver::new(node.database.files());
     let (events, orders) = (Queue::new(), Queue::new());
+    let (splitter, splitting) = Splitter::new(Arc::clone(&setup), 2, orders.other_end());
+    let (end, made_with) = (splitting.other_end(), Arc::clone(&setup));
     let mut chain = Chain::new(
         node,
         Some(front),
@@ -403,6 +415,8 @@ fn run_with(
             scope.spawn(move || executor.run());
         }
         chain.set_saving(Some(saving));
+        chain.set_splitting(Some(splitting));
+        scope.spawn(move || splitter.run());
         let disk = &disk;
         scope.spawn(move || {
             while !disk.load(Ordering::SeqCst) {
@@ -424,6 +438,8 @@ fn run_with(
                     port,
                     folder,
                     disk,
+                    splitting: end,
+                    setup: made_with,
                     count: 0,
                 };
                 feed(&mut fed);
@@ -789,6 +805,119 @@ fn unsaved_blocks_are_limited() {
         assert_eq!(done, given as usize);
         assert!(!saving.is_behind());
         drop(saving);
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// What a node's thread has to do for a payload of its own.
+fn split(maker: &Maker, slot: u64, root: Root) -> Split {
+    Split {
+        s: maker.node.spec_at(slot),
+        epoch: maker.node.store.epoch_of(slot),
+        place: Place { slot, root },
+        signed: None,
+        bundle: maker.desk.draft(&root).unwrap().blobs.clone(),
+        cells: None,
+        kept: KEPT.to_vec(),
+    }
+}
+
+/// A node with validators publishes a payload at once, and its columns come from another thread.
+/// Meanwhile it goes on. Other nodes take these columns.
+#[test]
+fn own_columns_hold_up_no_answers() {
+    let (folder, _) = run("own", Mood::Well, |feed| {
+        let orders = feed.maker.published.other_end();
+        let (mut splitter, splitting) = Splitter::new(Arc::clone(&feed.setup), 2, orders);
+        feed.maker.desk.splitting = Some(splitting);
+        let slot = feed.next_slot();
+        feed.wait_until(slot);
+        let (root, signed, envelope) = feed.maker.propose(slot);
+        let block = encode(&feed.maker.node.spec_at(slot), &signed);
+        let own = feed.maker.envelope(slot, envelope);
+        let taken = feed.maker.api(|api| api.take_envelope(own, Level::Gossip));
+        assert_eq!(taken, Ok(true));
+        let mut payload = None;
+        for order in feed.maker.published.take() {
+            match order {
+                Order::Publish {
+                    topic: Topic::Payload,
+                    data,
+                    ..
+                } => payload = Some(data),
+                Order::Publish { topic, .. } => assert!(!matches!(topic, Topic::Column(_))),
+                _ => {}
+            }
+        }
+        let own = feed.maker.desk.payloads.pop().unwrap();
+        assert!(own.root == root && own.columns.is_empty());
+        let vote = |feed: &mut Feed| feed.maker.api(|api| api.payload_data(slot));
+        let data = vote(feed).unwrap().unwrap();
+        assert!(data.payload_present && !data.blob_data_available);
+
+        splitter.work();
+        let mut columns = Vec::new();
+        for order in feed.maker.published.take() {
+            if let Order::Publish {
+                topic: Topic::Column(subnet),
+                data,
+                ..
+            } = order
+            {
+                assert_eq!(subnet, columns.len() as u64);
+                columns.push((subnet, data));
+            }
+        }
+        assert_eq!(columns.len(), 128);
+        columns.retain(|column| KEPT.contains(&column.0));
+        let done = feed.maker.desk.splitting.as_ref().unwrap().take();
+        assert_eq!(done.len(), 1);
+        assert!(done[0].root == root && done[0].kept == columns);
+
+        let payload = payload.unwrap();
+        let made = Made {
+            root,
+            block,
+            payload,
+            columns,
+        };
+        feed.send(Topic::Block, &made.block);
+        feed.send(Topic::Payload, &made.payload);
+        feed.send_columns(&made);
+        let available = feed.wait_for("execution_payload_available", &made.root, 2000);
+        assert!(available.is_some());
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The node says that its own payload is there once its thread has made the columns.
+#[test]
+fn own_columns_come_last() {
+    let (folder, _) = run("own-last", Mood::Well, |feed| {
+        for is_early in [true, false] {
+            let slot = feed.next_slot();
+            let made = feed.make(slot);
+            feed.send(Topic::Block, &made.block);
+            feed.send(Topic::Payload, &made.payload);
+            pause(200);
+            let topic = "execution_payload_available";
+            assert!(feed.when(topic, &made.root).is_none());
+            // Cells aren't computed again if they were before the block was signed, or when the
+            // blobs were proved.
+            let mut split = split(feed.maker, slot, made.root);
+            if is_early {
+                feed.splitting.begin(made.root, &split.bundle.blobs);
+            } else {
+                split.cells = cells_of(&feed.setup, &split.bundle.blobs, 1);
+            }
+            split.bundle.blobs.clear();
+            feed.splitting.publish(split);
+            assert!(feed.wait_for(topic, &made.root, 2000).is_some());
+            assert!(
+                feed.wait_for("execution_payload", &made.root, 2000)
+                    .is_some()
+            );
+        }
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }

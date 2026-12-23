@@ -49,19 +49,20 @@ More is proved of the code that matters most:
 
 | Code | Claim | Where it is made |
 |---|---|---|
-| All 36 crates in `crates/` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
+| The 36 crates in `crates/` but `cores` | No function panics, and each one ends, whatever its input | `#![total]` in each `src/total.rt` |
 | The program `bin/beacon` | It never panics, whatever its arguments and files are | `#![never_panics]` in `src/never_panics.rt` |
 | The program `bin/validator` | The same. That it never signs twice is tested, not proved. | `#![never_panics]` in `src/never_panics.rt` |
 | `crates/store/database`, which reads and writes the files of `crates/store` | It never panics. That it ends isn't proved, since a disk may never answer. | The same |
+| `crates/cores`, which shares the hashing of a new state among threads | It never panics, on any thread. That it ends isn't proved, since it waits for threads. | The same |
 
 These files are the roots that Bazel builds from. They only list the modules, which are the
 same ones that Cargo builds. You can check that nothing is left out, which prints nothing:
 
 ```bash
 grep -L '^#!\[total\]' crates/*/src/total.rt
-grep -L 'root = "src/total.rt"' crates/*/BUILD.bazel
-grep -L '^#!\[never_panics\]' bin/{beacon,validator}/src/never_panics.rt crates/store/database/src/never_panics.rt
-grep -L 'root = "src/never_panics.rt"' bin/{beacon,validator}/BUILD.bazel crates/store/database/BUILD.bazel
+grep -L 'root = "src/total.rt"' $(ls crates/*/BUILD.bazel | grep -v crates/cores/)
+grep -L '^#!\[never_panics\]' bin/{beacon,validator}/src/never_panics.rt crates/{store/database,cores}/src/never_panics.rt
+grep -L 'root = "src/never_panics.rt"' bin/{beacon,validator}/BUILD.bazel crates/{store/database,cores}/BUILD.bazel
 ```
 
 So the checks on a message from the network, the state transition, fork choice, light clients
@@ -96,12 +97,19 @@ recursion ends, and a few lemmas.
   whose numbers are impossible, and `beacon` asks it. No other made-up state can stop the
   program, but what comes out for it means nothing. A state with the right root can't be
   made up.
-- **There are few threads.** Some decompress public keys before the first block. In `beacon
-  node`, one more has the sockets and eight dial other nodes, and they hand each other
-  messages under locks. The proof that it never panics covers all of them, but not that no
-  message gets lost or waits for long. Nothing is
-  proved to end there, as for all of `beacon`, and Rattle's proofs of ending assume that no
-  thread is starved. The crates start no threads.
+- **Nothing is proved about how threads work together.** Some decompress public keys before the
+  first block, and `crates/cores` shares the hashing of a new state among some. In `beacon
+  node`, the chain, the network, the disk, the execution client and other work have threads of
+  their own, eight more dial other nodes, and each connection over TCP has two. They hand each
+  other messages under locks, and sleep until some come. The proof that it never panics covers
+  all of them, but not that no message gets lost or waits for long: that a thread is woken is
+  only tested, and each also looks again by itself after a second at most, or after a minute if
+  all it does is ask the router. Nothing is proved to end there, as for all of `beacon`, and
+  Rattle's proofs of ending assume that no thread is starved.
+- **It ends if it gets no thread.** Rattle's library ends the program if the system refuses it a
+  new one. So there is a limit to how many others can make it start: with the default of
+  `--discovery.target-peers` it has at most 76 connections with other nodes, and the API at most
+  64 clients and 256 more that only wait for events, with two threads each if they come over TCP.
 - **Payloads.** Their hashes are checked. Whether their transactions are right is up to an
   execution client. `beacon` asks one only with `--execution-endpoint`, and then takes
   its word: nothing is proved or checked about the answer, except that reading it can't

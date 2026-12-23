@@ -8,7 +8,7 @@
 use crate::api::{Api, Told};
 use crate::archive::Archive;
 use crate::backfill::Backfiller;
-use crate::clock::{milliseconds, pause, seconds};
+use crate::clock::{milliseconds, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
 use crate::executor::Executing;
 use crate::fetcher::{Fetching, Find, Wish};
@@ -23,6 +23,7 @@ use crate::saver::{After, Job as SaveJob, Saving};
 use crate::serve::Library;
 use crate::server::Server;
 use crate::slashing::{Link, exchange};
+use crate::splitter::{Columns, Splitting};
 use crate::votes::Vote;
 use crate::writer::Writer;
 use beacon_api::{Identity, Peer};
@@ -39,7 +40,7 @@ use sidecars::{
     is_column_whole,
 };
 use std::sync::Arc;
-use store::{Kind, Name};
+use store::{Kind, Missing, Name};
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::{DataColumnSidecar, SignedProposerPreferences};
 use types::{
@@ -346,6 +347,10 @@ impl<'a> Chain<'a> {
         self.fetching = fetching;
     }
 
+    pub fn set_splitting(&mut self, splitting: Option<Splitting>) {
+        self.desk.splitting = splitting;
+    }
+
     pub fn set_archive(&mut self, archive: Option<Archive>) {
         self.archive = archive;
     }
@@ -595,16 +600,40 @@ impl<'a> Chain<'a> {
         }
     }
 
+    /// Uses the columns of own blocks and payloads that the splitter has published.
+    fn use_own_columns(&mut self) {
+        let Some(splitting) = &self.desk.splitting else {
+            return;
+        };
+        for Columns { root, kept } in splitting.take() {
+            for (column, ssz) in kept {
+                if self.pool.needs_column(&root, column) {
+                    self.pool.take_column(&root, column, ssz);
+                }
+            }
+            self.announce(&root);
+        }
+    }
+
     /// Takes in news, for a while at most.
     fn hear(&mut self) -> Result<(), String> {
         let is_alone = self.events.is_alone();
+        self.use_own_columns();
         self.use_blobs();
         self.news.add(self.events.take());
         if self.news.is_empty() {
             if is_alone {
                 return Err("the network has stopped".to_string());
             }
-            pause(REST);
+            // News from the network, the answers of other threads and the clients of the API
+            // ring this bell. Some of what clients sent may wait from before.
+            if !self
+                .front
+                .as_ref()
+                .is_some_and(|front| front.server.has_more())
+            {
+                self.events.bell().listen(REST);
+            }
             return Ok(());
         }
         let end = milliseconds().saturating_add(TURN);
@@ -1148,14 +1177,22 @@ impl<'a> Chain<'a> {
         if saving.is_pointing {
             return;
         }
-        // Until then, the block of the head may still be on its way to the disk.
-        if let Ok(record) = self.node.database.index().point(pointers) {
-            self.node.pointers = None;
-            saving.give(SaveJob {
-                records: Arc::new(vec![record]),
-                removals: Vec::new(),
-                after: After::Pointers,
-            });
+        match self.node.database.index().point(pointers) {
+            Ok(record) => {
+                self.node.pointers = None;
+                saving.give(SaveJob {
+                    records: Arc::new(vec![record]),
+                    removals: Vec::new(),
+                    after: After::Pointers,
+                });
+            }
+            // This thread saves states itself, so it won't come.
+            Err(Missing::State) => {
+                self.node.pointers = None;
+                log("The new head isn't noted on the disk, since the state to start from is gone");
+            }
+            // The block of the head may still be on its way to the disk.
+            Err(_) => {}
         }
     }
 

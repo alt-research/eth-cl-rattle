@@ -1,0 +1,241 @@
+// Trees made on several threads have to be the trees of one thread: the same root, and the
+// same roots after later changes, which only hash the paths to them.
+
+use crate::trees::{flags, numbers, old_roots, roots, validators};
+use crate::{FEWEST_CHUNKS, refresh_state};
+use types::shape::{HistoricalRoots, RandaoMixes, Registry};
+use types::{Aside, BeaconState, Capacity, Fork, Root, Spec, Ssz, Tracked, Validator};
+
+fn spec() -> Spec {
+    Spec::mainnet(Fork::Fulu)
+}
+
+/// One where the state's lists have binary trees, and one where they are progressive.
+fn specs() -> [Spec; 2] {
+    [spec(), Spec::mainnet(Fork::Gloas)]
+}
+
+/// Something that looks random.
+fn mix(i: u64) -> u64 {
+    i.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(17) ^ i
+}
+
+fn root_of(i: u64) -> Root {
+    let mut root = [0; 32];
+    for (k, word) in root.chunks_mut(8).enumerate() {
+        word.copy_from_slice(&mix(i * 4 + k as u64).to_le_bytes());
+    }
+    root
+}
+
+fn validator(i: u64) -> Validator {
+    let mut pubkey = [0; 48];
+    pubkey[..32].copy_from_slice(&root_of(i));
+    Validator {
+        pubkey,
+        withdrawal_credentials: root_of(i + 1_000_000),
+        aside: Aside::default(),
+        effective_balance: 32_000_000_000 - (i % 7) * 1_000_000_000,
+        activation_eligibility_epoch: i % 5,
+        activation_epoch: i % 11,
+        exit_epoch: if i % 13 == 0 { 99 } else { u64::MAX },
+        withdrawable_epoch: u64::MAX,
+    }
+}
+
+/// Lengths around the places where trees and pages change shape: powers of two, and where
+/// a progressive tree's subtrees begin, for one, four and 32 items in a chunk.
+fn lengths(most: usize) -> Vec<usize> {
+    let mut lengths: Vec<usize> = (0..70).collect();
+    for power in 7..=17 {
+        for delta in [-1i64, 0, 1] {
+            lengths.push(((1i64 << power) + delta) as usize);
+        }
+    }
+    for k in 2..=9 {
+        let start = ((1i64 << (2 * k)) - 1) / 3;
+        for per in [1, 4, 32] {
+            for delta in [-1i64, 0, 1] {
+                lengths.push((start * per + delta) as usize);
+            }
+        }
+    }
+    lengths.extend([100, 1000, 3000, 10_000, 33_333, 100_000]);
+    lengths.retain(|length| *length <= most);
+    lengths
+}
+
+/// The root of the items as the definition has it, without a remembered tree.
+fn plain_root<T: Ssz + Clone + PartialEq, C: Capacity>(s: &Spec, items: &[T]) -> Root {
+    Tracked::<T, C>::new(items.to_vec()).root(s)
+}
+
+/// One of the functions that make a type of list's tree on threads.
+type OnThreads<T, C> = fn(&Spec, &mut Tracked<T, C>, usize, usize);
+
+fn check<T, C>(s: &Spec, items: &[T], refresh_with: OnThreads<T, C>, change: impl Fn(u64) -> T)
+where
+    T: Ssz + Clone + PartialEq,
+    C: Capacity,
+{
+    let expected = plain_root::<T, C>(s, items);
+    let mut one = Tracked::<T, C>::new(items.to_vec());
+    refresh_with(s, &mut one, 1, 1);
+    assert_eq!(one.root(s), expected, "one thread, {} items", items.len());
+    for threads in [2, 3, 5, 8, 32] {
+        let mut many = Tracked::<T, C>::new(items.to_vec());
+        refresh_with(s, &mut many, threads, 1);
+        assert_eq!(
+            many.root(s),
+            expected,
+            "{threads} threads, {} items",
+            items.len()
+        );
+
+        // Changes to a copy, which then hashes only their paths.
+        let mut copy = many.clone();
+        let mut now = items.to_vec();
+        let count = now.len() as u64;
+        for place in [0, count / 3, count / 2 + 1, count.saturating_sub(1)] {
+            if let Some(item) = copy.get_mut(place as usize) {
+                *item = change(place);
+                now[place as usize] = change(place);
+            }
+        }
+        copy.refresh(s);
+        assert_eq!(
+            copy.root(s),
+            plain_root::<T, C>(s, &now),
+            "changed, {threads} threads"
+        );
+        for i in 0..3 {
+            copy.push(change(count + i));
+            now.push(change(count + i));
+        }
+        copy.refresh(s);
+        assert_eq!(
+            copy.root(s),
+            plain_root::<T, C>(s, &now),
+            "longer, {threads} threads"
+        );
+        for _ in 0..5 {
+            copy.pop();
+            now.pop();
+        }
+        copy.refresh(s);
+        assert_eq!(
+            copy.root(s),
+            plain_root::<T, C>(s, &now),
+            "shorter, {threads} threads"
+        );
+        // The list it was copied from is as it was.
+        assert_eq!(many.root(s), expected);
+    }
+}
+
+#[test]
+fn numbers_have_the_same_root_on_any_number_of_threads() {
+    for s in specs() {
+        for length in lengths(100_000) {
+            let items: Vec<u64> = (0..length as u64).map(mix).collect();
+            check::<u64, Registry>(&s, &items, numbers, |i| mix(i) ^ 1);
+        }
+    }
+}
+
+#[test]
+fn bytes_have_the_same_root_on_any_number_of_threads() {
+    for s in specs() {
+        for length in lengths(100_000) {
+            let items: Vec<u8> = (0..length as u64).map(|i| mix(i) as u8 & 7).collect();
+            check::<u8, Registry>(&s, &items, flags, |i| (i % 8) as u8);
+        }
+    }
+}
+
+#[test]
+fn roots_have_the_same_root_on_any_number_of_threads() {
+    for s in specs() {
+        for length in lengths(33_333) {
+            let items: Vec<Root> = (0..length as u64).map(root_of).collect();
+            check::<Root, HistoricalRoots>(&s, &items, old_roots, |i| root_of(i + 7));
+        }
+    }
+}
+
+#[test]
+fn validators_have_the_same_root_on_any_number_of_threads() {
+    for s in specs() {
+        for length in lengths(10_000) {
+            let items: Vec<Validator> = (0..length as u64).map(validator).collect();
+            check::<Validator, Registry>(&s, &items, validators, |i| validator(i + 3));
+        }
+    }
+}
+
+#[test]
+fn a_vector_has_the_same_root_on_any_number_of_threads() {
+    let s = spec();
+    let length = s.epochs_per_historical_vector as usize;
+    let items: Vec<Root> = (0..length as u64).map(root_of).collect();
+    let expected = plain_root::<Root, RandaoMixes>(&s, &items);
+    for threads in [1, 2, 7, 32] {
+        let mut mixes = Tracked::<Root, RandaoMixes>::new(items.clone());
+        roots(&s, &mut mixes, threads, 1);
+        assert_eq!(mixes.root(&s), expected);
+    }
+}
+
+/// A state with many validators, whose lists are new.
+fn state(s: &Spec, count: u64) -> BeaconState {
+    let mut state = BeaconState::zero(s);
+    state.slot = 12_345;
+    state
+        .validators
+        .replace((0..count).map(validator).collect());
+    state.balances.replace((0..count).map(mix).collect());
+    state
+        .inactivity_scores
+        .replace((0..count).map(|i| mix(i) % 100).collect());
+    state
+        .previous_epoch_participation
+        .replace((0..count).map(|i| (i % 8) as u8).collect());
+    state
+        .current_epoch_participation
+        .replace((0..count).map(|i| (i % 3) as u8).collect());
+    let mixes = (0..s.epochs_per_historical_vector).map(root_of).collect();
+    state.randao_mixes.replace(mixes);
+    state
+}
+
+#[test]
+fn a_state_has_the_same_root_on_any_number_of_threads() {
+    for fork in [Fork::Phase0, Fork::Altair, Fork::Fulu, Fork::Gloas] {
+        let s = Spec::mainnet(fork);
+        let count = 40 * FEWEST_CHUNKS as u64;
+        let plain = state(&s, count);
+        let expected = plain.root(&s);
+        for threads in [1, 2, 6, 32] {
+            let mut state = plain.clone();
+            refresh_state(&s, &mut state, threads);
+            assert_eq!(
+                state.root(&s),
+                expected,
+                "{threads} threads, {}",
+                fork.name()
+            );
+            // A block's changes, hashed on one thread.
+            let mut changed = plain.clone();
+            for i in [0, 17, count - 1] {
+                if let Some(balance) = state.balances.get_mut(i as usize) {
+                    *balance += 1;
+                }
+                if let Some(balance) = changed.balances.get_mut(i as usize) {
+                    *balance += 1;
+                }
+            }
+            state.refresh(&s);
+            assert_eq!(state.root(&s), changed.root(&s));
+        }
+    }
+}
