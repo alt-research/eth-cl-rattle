@@ -49,7 +49,7 @@ it builds.
 | Claim | Basis |
 |---|---|
 | No run has undefined behavior, whatever its input | **Proved** by Rattle, for whole programs |
-| No message, block or file makes it panic or run forever | **Proved**, for [all 32 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
+| No message, block or file makes it panic or run forever | **Proved**, for [all 33 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
 | It follows Ethereum's rules | **Tested** with all 88,511 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
 
 ## Features
@@ -188,6 +188,7 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads, blobs and columns by range and by root |
 | 🟡 | Sync | `beacon node` gets blocks, payloads, blobs and columns from other nodes, also those from before its first state, as far back as the specs want them kept. `beacon follow` gets blocks and payloads from one node's Beacon API, also those from before its first state, but no blobs or columns. |
 | ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits, Gloas's payloads and more are checked, used and passed on |
+| 🟡 | Slasher | `beacon node --slasher` finds two blocks for one slot, two votes for one target and votes that surround others, over 4096 epochs, and makes the slashings. In a [private network](docs/TESTS.md#slasher), Lighthouse, Teku and our node put them into blocks, also after the slasher's node was killed six times. |
 | ✅ | Engine API | Payloads up to Heze, and the head, safe and final blocks go to an execution client, which can also be away for a while. From Gloas on, [`beacon blocks`](docs/NETWORKS.md#with-an-execution-client) reads signed envelopes with `--payload-dir`. |
 | 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, light clients, the fork choice, and what validators need up to Heze. The validator clients of Lighthouse and Teku work with it, too, and so does Charon, the middleware of distributed validators. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. With `--archive`, `beacon node` keeps [diffs of old states](crates/store/README.md#the-files) and answers with any state since its first one. |
@@ -214,6 +215,8 @@ before:
   proved on several threads. That hasn't been measured again.
 - [ ] **Networking.** Left to do: UPnP, QUIC over IPv6, keeping the nodes of rare subnets when
   there are too many, and runs of days on public networks.
+- [ ] **Slasher.** Left to do: a private network at Gloas, and a run with as many validators
+  as mainnet's, whose cells would take 32 GiB.
 - [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
   execution client. Left to do: longer runs with one, and validators.
 
@@ -475,6 +478,7 @@ standard library, discv5-rattle, libp2p-rattle, quic-rattle and tls-rattle.
 | [`crates/validator_core`](crates/validator_core) | What a validator client does and when, and the journal of what it signed |
 | [`crates/pools`](crates/pools) | What came over the network for blocks, and the best choice of it |
 | [`crates/produce`](crates/produce) | Making blocks and the columns that go with them |
+| [`crates/slasher`](crates/slasher) | Finds what validators can be slashed for, over the weak subjectivity period |
 | [`crates/slashing_protection`](crates/slashing_protection), [`crates/deposits`](crates/deposits) | EIP-3076 and EIP-4881 |
 | [`crates/config`](crates/config), [`crates/yaml`](crates/yaml), [`crates/json`](crates/json) | Files of networks and tests |
 | [`crates/snappy`](crates/snappy), [`crates/table`](crates/table) | Unpacks messages and files, also in Snappy's frames, and a hash map |
@@ -482,6 +486,7 @@ standard library, discv5-rattle, libp2p-rattle, quic-rattle and tls-rattle.
 | [`bin/validator`](bin/validator) | The validator client |
 | [`tests/conformance`](tests/conformance) | Runs the official tests, and fuzzes with them |
 | [`tests/speed`](tests/speed) | Measures the state transition with a million validators |
+| [`tests/conflicts`](tests/conflicts) | Signs what a slasher has to find, in private networks |
 | [`tools/`](tools) | Scripts that run all suites, alter tests and break code as controls, fuzz, check a network, and build without proofs |
 | [`devnet/`](devnet) | Private networks to check, for Kurtosis |
 | [`skills/`](skills) | Instructions for coding agents |

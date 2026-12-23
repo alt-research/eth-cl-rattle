@@ -20,6 +20,7 @@ use crate::proving::which_are_proved;
 use crate::queue::Queue;
 use crate::serve::Library;
 use crate::server::Server;
+use crate::slashing::{Link, exchange};
 use crate::votes::Vote;
 use crate::writer::Writer;
 use beacon_api::{Identity, Peer};
@@ -150,6 +151,8 @@ pub struct Chain<'a> {
     setup: Arc<Setup>,
     /// Gets blobs from the execution client, if there is one.
     fetching: Option<Fetching>,
+    /// Gives the slasher what it compares, and takes what it finds, if it runs.
+    slashing: Option<Link>,
     /// Those that are still to be sent, and when.
     made: Vec<Made>,
     next_made: u64,
@@ -232,6 +235,7 @@ impl<'a> Chain<'a> {
             desk,
             setup,
             fetching: None,
+            slashing: None,
             made: Vec::new(),
             next_made: 0,
             columns,
@@ -269,6 +273,14 @@ impl<'a> Chain<'a> {
         self.backfill.take_writer()
     }
 
+    pub fn set_slashing(&mut self, slashing: Option<Link>) {
+        if slashing.is_some() {
+            self.seen.watch();
+            self.node.for_slasher = Some(Vec::new());
+        }
+        self.slashing = slashing;
+    }
+
     /// Goes on until something is wrong with this node, or the network has failed.
     pub fn run(mut self) -> Result<bool, String> {
         loop {
@@ -292,6 +304,10 @@ impl<'a> Chain<'a> {
             self.publish_light(now);
             self.serve_validators();
             self.send_made();
+            if let Some(link) = &mut self.slashing {
+                let (seen, node, desk) = (&mut self.seen, &mut self.node, &mut self.desk);
+                exchange(link, seen, node, desk, &self.orders);
+            }
             for (peer, blame) in self.pool.take_blames() {
                 let fault = match blame {
                     Blame::Withheld => Fault::Useless,
@@ -340,6 +356,7 @@ impl<'a> Chain<'a> {
                 .fetching
                 .as_ref()
                 .map(|fetching| (fetching.asked, fetching.found)),
+            slasher: self.slashing.as_ref().map(|link| link.report),
             is_syncing,
             archive: self.archive.as_ref(),
         };

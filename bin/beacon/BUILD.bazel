@@ -26,6 +26,7 @@ rattle_binary(
         "//crates/produce",
         "//crates/reqresp",
         "//crates/sidecars",
+        "//crates/slasher",
         "//crates/snappy",
         "//crates/store",
         "//crates/store/database",

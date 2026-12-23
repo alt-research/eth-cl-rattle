@@ -19,5 +19,6 @@ mod older;
 mod restart;
 mod secure;
 mod serve;
+mod slashing;
 mod state_diff;
 mod trusted;

@@ -869,6 +869,10 @@ fn only_the_names_that_it_writes_are_names() {
             Name::of_block(Kind::Light, number, root),
             Name::numbered(Kind::Period, number),
             Name::of_block(Kind::Diff, number, root),
+            Name::of_slasher(Kind::Cells, number, noise.next()),
+            Name::of_slasher(Kind::Votes, noise.next(), number),
+            Name::numbered(Kind::Proposals, number),
+            Name::numbered(Kind::Progress, number),
         ] {
             let path = name.path();
             let (folder, file) = path.split_once('/').unwrap();
@@ -888,8 +892,10 @@ fn only_the_names_that_it_writes_are_names() {
         "1-2-3-4.column",
         "1-2-3.columns",
         "é.keys",
+        "1.cells",
+        "1-2-3.votes",
     ] {
-        for folder in FOLDERS {
+        for folder in FOLDERS.into_iter().chain(SLASHER_FOLDERS) {
             assert_eq!(Name::read(folder, file), None);
         }
     }

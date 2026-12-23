@@ -2,9 +2,9 @@
 // after another, above all if the validators signed the same, as most of them do in a slot.
 
 use crate::gate::{Gate, Verdict, or_known, or_reject};
-use crate::seen::{Votes, has_all, note};
+use crate::seen::{Signed, Votes, has_all, note};
 use bls::{SignatureSet, verify_batch};
-use types::Root;
+use types::{IndexedAttestation, Root};
 
 /// How many messages are checked again together if one of all is wrong.
 const GROUP: usize = 8;
@@ -22,6 +22,8 @@ pub(crate) enum Note {
 pub struct Unsettled {
     pub(crate) sets: Vec<SignatureSet>,
     pub(crate) note: Note,
+    /// The vote as a slasher takes it, if one watches.
+    pub(crate) vote: Option<IndexedAttestation>,
 }
 
 fn are_signed(messages: &[Unsettled]) -> bool {
@@ -52,6 +54,10 @@ impl<'a> Gate<'a> {
     /// first part.
     pub fn settle(&mut self, message: Unsettled, is_signed: bool) -> Verdict {
         or_reject(is_signed, "a signature is wrong")?;
+        // Also if another vote of its validator came before: the slasher compares them.
+        if let Some(vote) = message.vote {
+            self.seen.note_signed(Signed::Vote(vote));
+        }
         self.expect_new(&message.note)?;
         let seen = &mut *self.seen;
         match message.note {

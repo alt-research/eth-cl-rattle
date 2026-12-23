@@ -176,6 +176,7 @@ impl Rest {
             peers: &[],
             subnet_peers: &[],
             blobs: None,
+            slasher: None,
             is_syncing: false,
             archive: None,
         }

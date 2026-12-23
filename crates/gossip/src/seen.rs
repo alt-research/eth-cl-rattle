@@ -3,7 +3,21 @@
 
 use table::{Key, Set, Table};
 use types::network::{PartialDataColumnHeader, ProposerPreferences};
-use types::{BeaconState, Bits, Fork, Root, SignedBeaconBlockHeader};
+use types::{BeaconState, Bits, Fork, IndexedAttestation, Root, SignedBeaconBlockHeader};
+
+/// A message whose signature is right, for a slasher.
+#[derive(Clone)]
+pub enum Signed {
+    Header(SignedBeaconBlockHeader),
+    Vote(IndexedAttestation),
+}
+
+/// How many signed messages wait for a slasher at most. Later ones are left out.
+const MOST_SIGNED: usize = 1 << 16;
+
+/// How many votes of validators that voted already for their target have their signatures
+/// checked, for a slasher, between two prunings. Without one, they are never checked.
+const MOST_KNOWN_CHECKS: u64 = 1024;
 
 /// The votes in an aggregate, eight to a byte, and how many there could be.
 #[derive(Clone)]
@@ -95,6 +109,9 @@ pub struct Seen {
     /// By the slot and the block that decided who proposes.
     pub(crate) preferences: Table<(u64, Root), ProposerPreferences>,
     pub(crate) advanced: Option<Advanced>,
+    /// What a slasher gets, if one watches.
+    pub(crate) signed: Option<Vec<Signed>>,
+    pub(crate) known_checks: u64,
 }
 
 impl Default for Seen {
@@ -152,7 +169,47 @@ impl Seen {
             bid_counts: Table::new(),
             preferences: Table::new(),
             advanced: None,
+            signed: None,
+            known_checks: 0,
         }
+    }
+
+    /// From now on, notes headers and votes whose signatures are right for a slasher, and
+    /// checks the signatures of a few votes that are known to come from validators that
+    /// voted already.
+    pub fn watch(&mut self) {
+        if self.signed.is_none() {
+            self.signed = Some(Vec::new());
+        }
+    }
+
+    pub fn is_watched(&self) -> bool {
+        self.signed.is_some()
+    }
+
+    /// What was noted for the slasher since it last took them.
+    pub fn take_signed(&mut self) -> Vec<Signed> {
+        match &mut self.signed {
+            Some(signed) => std::mem::take(signed),
+            None => Vec::new(),
+        }
+    }
+
+    pub(crate) fn note_signed(&mut self, one: Signed) {
+        if let Some(signed) = &mut self.signed
+            && signed.len() < MOST_SIGNED
+        {
+            signed.push(one);
+        }
+    }
+
+    /// Whether a vote that came too often may have its signature checked for the slasher.
+    pub(crate) fn may_check_known(&mut self) -> bool {
+        if self.signed.is_none() || self.known_checks >= MOST_KNOWN_CHECKS {
+            return false;
+        }
+        self.known_checks = self.known_checks.saturating_add(1);
+        true
     }
 
     /// Notes a block that the node couldn't import because it is invalid.
@@ -205,5 +262,6 @@ impl Seen {
         self.bid_counts.retain(|key, _| key.0.0 >= slot);
         self.preferences.retain(|key, _| key.0 >= slot);
         self.advanced = None;
+        self.known_checks = 0;
     }
 }

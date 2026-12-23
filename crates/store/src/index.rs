@@ -157,6 +157,8 @@ impl Index {
                 }
             }
             Kind::Diff => self.diffs.insert(name.root, name.slot),
+            // The slasher's files aren't in the node's folder.
+            Kind::Cells | Kind::Votes | Kind::Proposals | Kind::Progress => {}
         }
     }
 
@@ -234,6 +236,7 @@ impl Index {
                 Kind::Light => light.insert(name.root, ()),
                 Kind::Period => self.periods.retain(|number| *number != name.number),
                 Kind::Diff => diffs.insert(name.root, ()),
+                Kind::Cells | Kind::Votes | Kind::Proposals | Kind::Progress => {}
             }
         }
         if !diffs.is_empty() {

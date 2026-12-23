@@ -169,7 +169,8 @@ changed since. The sixteen for the saved keys, for the columns of older blocks, 
 old states, for the older blocks of `beacon follow`, for the clients that wait for old states and
 for the thread that writes older blocks were run on the sources of their commits, and all were
 refused. The harmless one for those clients
-was accepted.
+was accepted. The nine that came with the slasher, eight faults in `slasher` and `beacon` and one
+harmless change in `gossip`, were run on the sources of its branch: 8 refused, 1 accepted.
 
 Five of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
@@ -1358,6 +1359,78 @@ validators left:
 [NETWORKS.md](NETWORKS.md#voluntary-exits) says how to repeat this. Not tried: `validator exit`
 against Prysm's, Nimbus's, Lodestar's or Grandine's nodes, Prysm's, Nimbus's and Lodestar's exit
 commands, ethdo, and forks before Electra in a network.
+
+## Slasher
+
+`beacon node --slasher` was tested in two ways, and what it costs was measured.
+
+- **Small tests,** in `cargo test --release -p slasher` and `cargo test --release -p beacon slashing`.
+  Each history has 24 validators, with random sizes of the files (1 to 32 validators, 1 to 4 epochs,
+  and 1 to 16 epochs in all), and it starts at genesis, a little later, or where the files' rounds
+  start over. Its votes come up to three epochs late or one early, some with their validators out of
+  order, and some with sources from 12 epochs back to one after the target or for other blocks.
+  Some epochs are skipped, also by more than the window, and some proposers sign two headers for one
+  slot. Every slashing that the slasher makes has to be made of two votes or two headers that were
+  given, and they have to be slashable by the state transition's rules.
+  - In 300 histories of 30 epochs, it found the same validators as a slow checker that compares
+    every vote that it was given with every other one.
+  - In 300 more, it was started again from its files at random steps, and found the same.
+  - In 40 histories, the disk failed at each of its writes, one at a time: 22,437 crashes. After
+    each, the slasher started again from what was on the disk. It accused nobody that the slow
+    checker didn't, and it found all that the slow checker finds in the votes that were written.
+  - In 100 histories, bytes of its files were changed at random, and some files of cells were made
+    up with the right checksums. It missed some, but accused nobody falsely.
+  - Files of another setup are refused, as `beacon node` refuses them with a message.
+  - The thread of `beacon node` found a double vote, kept it over a restart, and found a surrounding
+    vote after it.
+- **A private network** of [`devnet/slasher.yaml`](../devnet/slasher.yaml), on December 22, 2026,
+  at Fulu with the minimal preset: nodes of Lighthouse (two), Teku and ours (two), with eth-rattle,
+  reth and geth, and 160 validators. Only our third node had `--slasher`. The fifth node's validator
+  client was stopped, and `tools/check_slasher.py` signed with its keys, through `tests/conflicts`.
+  The second message of each pair was sent only to the slasher's node.
+
+  | What was signed, in the order in which the slasher got it | Validator | In the block of slot, by |
+  |---|---|---|
+  | Two votes from epoch 3 to 4, for other blocks | 128 | 39, Teku |
+  | A vote from 3 to 4, and then one from 2 to 5 that surrounds it | 129 | 44, Lighthouse |
+  | A vote from 2 to 5, and then one from 3 to 4 that it surrounds | 130 | 42, Teku |
+  | Two blocks for slot 80 | 158 | 83, Teku |
+
+  The slasher's node logged each, such as "The slasher found two blocks of proposer 158 for slot 80",
+  put the slashing into its pool and sent it to the other nodes. All five nodes then had the four
+  validators slashed. Its metrics counted one of each kind, 2,664 votes and 255 blocks looked at,
+  and 467 votes kept. That network ran a build without proofs, of the sources before the last
+  changes to the slasher's loops.
+
+  A second network of the same file ran the programs built with proofs, with the `beacon` whose
+  SHA-256 hash is `780cd459c3e5d054249985c31fda25edfae42b185fe8edd911f0688cd9298565`. Its slasher
+  found validators 128, 129 and 130 the same way, and two blocks of 156 for slot 50, and all five
+  nodes had them slashed. Blocks of our fourth node, which has no slasher, took the three attester
+  slashings, and one of Lighthouse's the proposer slashing. The second block came to the slasher's
+  node after the first one had come by gossip, so its Beacon API refused it ("a proposer has made
+  another block"), but the slasher had its header. Then that node was killed with SIGKILL six
+  times, 11 to 42 seconds apart, and started again with its files. It found nothing more, and so
+  accused nobody falsely. After that, the script signed the same for validators 131, 132 and 133
+  and for 142's blocks of slot 147. The slasher found all four, and all five nodes had the eight
+  validators slashed. Our nodes' blocks took all four slashings.
+- **What it costs,** in the first network, where our third and fourth nodes are alike but for
+  `--slasher`. Their containers' cgroups were read every 30 seconds for 52 minutes, from epoch 17
+  to 81, after the slashings:
+
+  | | With the slasher | Without |
+  |---|---|---|
+  | CPU time | 371.8 s, 12.0% of a core | 365.4 s, 11.8% of a core |
+  | Anonymous memory, median and most | 13.6 and 14.1 MiB | 12.7 and 12.9 MiB |
+  | Data on disk at the end | 4,344 KiB | 2,780 KiB |
+
+  The slasher used 1.8% more CPU and about 1 MiB more memory, and its folder grew from 368 to
+  1,564 KiB, by about 18 KiB an epoch, with 160 validators. Its cells would take at most 5 MiB at
+  that size, and the votes are kept for the whole window of 4096 epochs. The execution clients
+  weren't measured.
+
+[NETWORKS.md](NETWORKS.md#slashings) says how to repeat this. Not tried: a network at Gloas, a
+slasher with as many validators as mainnet's, whose cells take 8 bytes for each validator and
+epoch (32 GiB for a million validators and 4096 epochs), and other clients' slashers beside ours.
 
 ## Builders
 

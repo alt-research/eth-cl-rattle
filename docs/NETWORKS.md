@@ -684,6 +684,38 @@ docker run -d --network kt-exits -v $PWD/w3s:/w3s consensys/web3signer:26.9.0 --
 
 [TESTS.md](TESTS.md#voluntary-exits) has the results.
 
+### Slashings
+
+[`devnet/slasher.yaml`](../devnet/slasher.yaml) has Lighthouse's and Teku's nodes and two of ours,
+at Fulu with the minimal preset. They are alike but for `--slasher` on the third, so that the
+fourth shows what the slasher costs. Their image is the one above, named `eth-cl-rattle:slasher`,
+and the package is a copy with eth-rattle, as for Hegota. The validator client of the fifth node,
+Lighthouse's, is stopped as soon as the network runs, and
+[`tools/check_slasher.py`](../tools/check_slasher.py) signs with its keys what is slashable: two
+votes for one target, a vote that surrounds an older one, one that an older one surrounds, and two
+blocks for one slot. The second message of each pair goes only to the slasher's node. The
+signatures come from [`tests/conflicts`](../tests/conflicts), which has no slashing protection. It
+and the script refuse the genesis roots and chain ids of the public networks. Make these messages
+only in a private network like this one.
+
+```sh
+kurtosis run --enclave slasher --args-file devnet/slasher.yaml PACKAGE
+kurtosis service stop slasher vc-5-geth-lighthouse      # at once
+kurtosis files download slasher 5-lighthouse-geth-128-159 validators
+kurtosis files download slasher el_cl_genesis_data genesis
+cargo build --release -p conflicts
+S=$(kurtosis port print slasher cl-3-ethlambda-eth-rattle http)
+O=$(kurtosis port print slasher cl-4-ethlambda-eth-rattle http)
+tools/check_slasher.py make target/release/conflicts genesis/config.yaml validators "$S" "$O"
+tools/check_slasher.py slashed 128-130,158 URL...       # the Beacon APIs of all nodes
+tools/check_slasher.py blocks 30 URL
+```
+
+`make` waits until an epoch is justified, since one of its votes needs a source before the honest
+one, and takes about three epochs. The last two commands say which validators each node has
+slashed, and which blocks have the slashings. The slasher's node says what it found in its log and
+in its metrics, which start with `slasher_`. [TESTS.md](TESTS.md#slasher) has the results.
+
 ### Over QUIC
 
 `beacon node` speaks libp2p over QUIC as well as over TCP, with

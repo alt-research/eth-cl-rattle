@@ -1,0 +1,49 @@
+# A private network for the slasher. Two of our nodes are alike but for --slasher, so that
+# what it costs can be measured. The validator client of the fifth node is stopped once the
+# network runs, and `tools/check_slasher.py` signs with its keys what has to be slashed:
+# two votes for one target, a vote that surrounds another, one that another surrounds, and
+# two blocks for one slot. Use only a private network like this one. See docs/NETWORKS.md.
+# The package doesn't know eth-rattle: it is added to a copy, as for Hegota.
+
+participants:
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:unstable
+    supernode: true
+  - el_type: reth
+    el_image: ethpandaops/reth:main
+    cl_type: teku
+    cl_image: ethpandaops/teku:master
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:slasher
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:slasher
+    supernode: true
+    cl_extra_params: ["--slasher"]
+  - el_type: eth-rattle
+    el_image: eth-rattle:local
+    cl_type: ethlambda
+    cl_image: eth-cl-rattle:slasher
+    vc_type: ethlambda
+    vc_image: eth-cl-rattle:slasher
+    supernode: true
+  - el_type: geth
+    el_image: ethpandaops/geth:master
+    cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:unstable
+    vc_type: lighthouse
+    vc_image: ethpandaops/lighthouse:unstable
+    use_separate_vc: true
+
+network_params:
+  preset: minimal
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 0
+  num_validator_keys_per_node: 32
+  genesis_delay: 120
+
+ethereum_genesis_generator_params:
+  image: ethpandaops/ethereum-genesis-generator:6.2.15

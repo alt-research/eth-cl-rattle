@@ -30,6 +30,17 @@ pub enum Kind {
     Columns,
     /// How the state after a block differs from an older state, which the archive keeps.
     Diff,
+    /// The slasher keeps these four in a folder of its own. A part of its table of votes,
+    /// by the number of its validators and of its epochs.
+    Cells,
+    /// The votes that the slasher kept for one target epoch since it last wrote, by the
+    /// epoch and the number of that writing.
+    Votes,
+    /// The first header that the slasher saw of each proposer and slot in an epoch, by the
+    /// epoch.
+    Proposals,
+    /// How far the slasher got, and how it was set up.
+    Progress,
 }
 
 /// One folder for each kind.
@@ -48,7 +59,10 @@ pub const FOLDERS: [&str; 12] = [
     "diffs",
 ];
 
-const KINDS: [Kind; 12] = [
+/// The folders of the slasher, which are in another folder than the node's.
+pub const SLASHER_FOLDERS: [&str; 4] = ["cells", "votes", "proposals", "progress"];
+
+const KINDS: [Kind; 16] = [
     Kind::State,
     Kind::Block,
     Kind::Envelope,
@@ -61,6 +75,10 @@ const KINDS: [Kind; 12] = [
     Kind::Period,
     Kind::Columns,
     Kind::Diff,
+    Kind::Cells,
+    Kind::Votes,
+    Kind::Proposals,
+    Kind::Progress,
 ];
 
 /// What the name of a file ends in until all of it is on the disk.
@@ -81,6 +99,10 @@ impl Kind {
             Kind::Period => "periods",
             Kind::Columns => "column_sets",
             Kind::Diff => "diffs",
+            Kind::Cells => "cells",
+            Kind::Votes => "votes",
+            Kind::Proposals => "proposals",
+            Kind::Progress => "progress",
         }
     }
 
@@ -98,6 +120,10 @@ impl Kind {
             Kind::Period => "period",
             Kind::Columns => "columns",
             Kind::Diff => "diff",
+            Kind::Cells => "cells",
+            Kind::Votes => "votes",
+            Kind::Proposals => "proposals",
+            Kind::Progress => "progress",
         }
     }
 
@@ -116,6 +142,10 @@ impl Kind {
             Kind::Period => 10,
             Kind::Columns => 11,
             Kind::Diff => 12,
+            Kind::Cells => 16,
+            Kind::Votes => 17,
+            Kind::Proposals => 18,
+            Kind::Progress => 19,
         }
     }
 }
@@ -124,11 +154,13 @@ impl Kind {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Name {
     pub kind: Kind,
-    /// The slot and the root of the block that it belongs to, or zeros.
+    /// The slot and the root of the block that it belongs to, or zeros. The slasher's cells
+    /// and votes have the first number of their names in place of the slot.
     pub slot: u64,
     pub root: Root,
     /// Which column or blob it is, or which of the pointers, keys or histories. Later ones
-    /// have higher numbers. For a period it is the period's. For all others it is zero.
+    /// have higher numbers. For a period it is the period's. For the slasher's files it is
+    /// the second number of their names, or the only one. For all others it is zero.
     pub number: u64,
     /// Which columns were saved together, with a bit for each. For all others it is zero.
     pub columns: u128,
@@ -176,6 +208,17 @@ impl Name {
         }
     }
 
+    /// The name of a file of the slasher with two numbers: cells or votes.
+    pub fn of_slasher(kind: Kind, first: u64, second: u64) -> Name {
+        Name {
+            kind,
+            slot: first,
+            root: [0; 32],
+            number: second,
+            columns: 0,
+        }
+    }
+
     /// The name of pointers, keys or a history.
     pub fn numbered(kind: Kind, number: u64) -> Name {
         Name {
@@ -206,7 +249,14 @@ impl Name {
                 to_hex(&self.root),
                 to_hex(&self.columns.to_be_bytes())
             ),
-            Kind::Pointers | Kind::Keys | Kind::History | Kind::Period => {
+            Kind::Cells => format!("{:012}-{:012}.{ending}", self.slot, self.number),
+            Kind::Votes => format!("{:012}-{:020}.{ending}", self.slot, self.number),
+            Kind::Pointers
+            | Kind::Keys
+            | Kind::History
+            | Kind::Period
+            | Kind::Proposals
+            | Kind::Progress => {
                 format!("{:020}.{ending}", self.number)
             }
         }
@@ -249,9 +299,13 @@ impl Name {
                 let root = from_hex(parts.next()?)?;
                 Name::of_columns(first, root, u128::from_be_bytes(from_hex(parts.next()?)?))
             }
-            Kind::Pointers | Kind::Keys | Kind::History | Kind::Period => {
-                Name::numbered(kind, first)
-            }
+            Kind::Cells | Kind::Votes => Name::of_slasher(kind, first, number(parts.next()?)?),
+            Kind::Pointers
+            | Kind::Keys
+            | Kind::History
+            | Kind::Period
+            | Kind::Proposals
+            | Kind::Progress => Name::numbered(kind, first),
         };
         if name.file() == file {
             Some(name)

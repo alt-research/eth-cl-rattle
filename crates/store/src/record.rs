@@ -144,6 +144,11 @@ impl Record {
         Record::plain(Name::numbered(Kind::Keys, number), content)
     }
 
+    /// One of the slasher's files, which says itself what is in it.
+    pub fn slasher(name: Name, content: Vec<u8>) -> Record {
+        Record::plain(name, content)
+    }
+
     pub(crate) fn plain(name: Name, content: Vec<u8>) -> Record {
         Record {
             name,

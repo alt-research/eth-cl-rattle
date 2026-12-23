@@ -298,6 +298,8 @@ pub struct Node<'a> {
     pub light: Option<Light>,
     /// The block that the user trusts, until it is known to be in the chain.
     trusted: Option<Checkpoint>,
+    /// The headers and votes of added blocks, for a slasher, if one runs.
+    pub for_slasher: Option<Vec<gossip::Signed>>,
 }
 
 /// Opens the folder, and goes on from what is in it. If that is nothing, the first state
@@ -416,6 +418,7 @@ pub fn open_with<'a>(
         state_roots: vec![(anchor.root, state_root)],
         light,
         trusted: settings.trusted,
+        for_slasher: None,
     };
     if let Some(entry) = node.store.entries.first() {
         let state = entry.state();
@@ -682,7 +685,12 @@ impl Node<'_> {
             }
             return Err(self.payloads.explain(&invalid));
         }
-        self.store.take_votes(&signed.message);
+        let votes = self
+            .store
+            .take_votes(&signed.message, self.for_slasher.is_some());
+        if let Some(signed_ones) = &mut self.for_slasher {
+            crate::slashing::note_block(&self.store, signed, votes, signed_ones);
+        }
         let root = signed.message.root(&s);
         if let Some(light) = &mut self.light
             && let Some(place) = self.store.find(&root)

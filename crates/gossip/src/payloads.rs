@@ -149,7 +149,11 @@ impl<'a> Gate<'a> {
             )
         })?;
         let sets = self.signature_of(index, &message, &signed.signature)?;
-        Ok(Unsettled { sets, note })
+        Ok(Unsettled {
+            sets,
+            note,
+            vote: None,
+        })
     }
 
     /// `proposer_preferences`

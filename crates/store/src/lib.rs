@@ -16,7 +16,7 @@ pub use actions::{Action, removals, writes};
 pub use columns::Part;
 pub use history::History;
 pub use index::{Index, Keep, Missing, Place};
-pub use names::{FOLDERS, Kind, Name, Root, is_unfinished};
+pub use names::{FOLDERS, Kind, Name, Root, SLASHER_FOLDERS, is_unfinished};
 pub use pointers::{Checkpoint, Pointers};
 pub use record::{Fault, KeyPair, Record};
 pub use recovery::{Found, Recovered, Recovery};
