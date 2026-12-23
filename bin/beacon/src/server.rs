@@ -9,6 +9,12 @@ use tls::{ServerConfig, Session};
 
 /// More clients than this have to wait until others are done.
 const MOST_CLIENTS: usize = 64;
+/// How many clients may wait for answers that are being made, such as old states. They don't
+/// count among the others, so that a validator client still comes in while they wait. One past
+/// them is told at once to ask again later. Lodestar's queue for making states is as long.
+const MOST_WAITING: usize = 256;
+/// What such a client is told.
+const BUSY: &str = "Other states are being made: ask again later";
 /// How many seconds a client may take for a request, or to read the next part of an
 /// answer.
 const MOST_SECONDS: u64 = 30;
@@ -17,6 +23,8 @@ const MOST_SECONDS: u64 = 30;
 const MOST_READS: usize = 64;
 /// How long a client may take to close, too, once all is said.
 const LAST_SECONDS: u64 = 2;
+/// How long a client may wait for an answer that is being made, such as an old state.
+const WAIT_SECONDS: u64 = 600;
 /// Clients that get events get at least a comment after so many seconds.
 const COMMENT_SECONDS: u64 = 15;
 /// The longest request for the metrics.
@@ -77,6 +85,9 @@ pub struct Server {
     tls: Option<ServerConfig>,
     clients: Vec<Client>,
     buffer: Vec<u8>,
+    /// `MOST_CLIENTS` and `MOST_WAITING`, which tests make smaller.
+    pub(crate) most_clients: usize,
+    pub(crate) most_waiting: usize,
 }
 
 fn listen(ip: &str, port: Option<u16>) -> Result<Option<TcpListener>, String> {
@@ -112,6 +123,8 @@ impl Server {
             tls,
             clients: Vec::new(),
             buffer: vec![0; 1 << 16],
+            most_clients: MOST_CLIENTS,
+            most_waiting: MOST_WAITING,
         })
     }
 
@@ -141,7 +154,13 @@ impl Server {
         metrics: &impl Fn(&N) -> String,
         now: u64,
     ) {
-        if self.clients.len() < MOST_CLIENTS {
+        let mut waiting = 0usize;
+        for client in &self.clients {
+            if client.talk.is_waiting() {
+                waiting = waiting.saturating_add(1);
+            }
+        }
+        if self.clients.len().saturating_sub(waiting) < self.most_clients {
             if let Some(stream) = accept(self.api.as_ref()) {
                 let secure = match &self.tls {
                     None => Some(None),
@@ -165,7 +184,18 @@ impl Server {
             }
         }
         for client in &mut self.clients {
+            let was_waiting = client.talk.is_waiting();
             client.round(node, metrics, now, &mut self.buffer);
+            let is_waiting = client.talk.is_waiting();
+            if is_waiting && !was_waiting {
+                if waiting >= self.most_waiting {
+                    client.talk.refuse_waiting();
+                } else {
+                    waiting = waiting.saturating_add(1);
+                }
+            } else if was_waiting && !is_waiting {
+                waiting = waiting.saturating_sub(1);
+            }
         }
         self.clients.retain(|client| !client.is_gone);
     }
@@ -253,6 +283,19 @@ impl Talk {
         match self {
             Talk::Api(connection) => connection.has_events(),
             Talk::Metrics(..) => false,
+        }
+    }
+
+    fn is_waiting(&self) -> bool {
+        match self {
+            Talk::Api(connection) => connection.is_waiting(),
+            Talk::Metrics(..) => false,
+        }
+    }
+
+    fn refuse_waiting(&mut self) {
+        if let Talk::Api(connection) = self {
+            connection.refuse_waiting(BUSY);
         }
     }
 }
@@ -406,6 +449,8 @@ impl Client {
         let silence = now.saturating_sub(self.written);
         if self.is_shut {
             self.is_gone |= silence > LAST_SECONDS;
+        } else if self.talk.is_waiting() {
+            self.is_gone |= silence > WAIT_SECONDS;
         } else if self.talk.has_events() && self.talk.to_send().is_empty() {
             if silence >= COMMENT_SECONDS
                 && let Talk::Api(connection) = &mut self.talk

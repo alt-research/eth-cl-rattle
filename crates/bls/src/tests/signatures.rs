@@ -177,3 +177,51 @@ fn many_keys_at_once() {
     assert_eq!(all, one_by_one(&changed));
     assert_eq!(all.iter().filter(|key| key.is_none()).count(), 202);
 }
+
+#[test]
+fn keys_come_back_from_their_coordinates() {
+    let mut random = Random::new(24);
+    let key = secret(&mut random).public_key();
+    let other = secret(&mut random).public_key();
+    let (bytes, coordinates) = (key.to_bytes(), key.to_coordinates());
+    assert_eq!(PublicKey::from_coordinates(&bytes, &coordinates), Some(key));
+    // A changed bit of either is noticed, since the point has to lie on the curve and to
+    // be compressed to the bytes.
+    for bit in 0..96 * 8 {
+        let mut changed = coordinates;
+        changed[bit / 8] ^= 1 << (bit % 8);
+        assert_eq!(
+            PublicKey::from_coordinates(&bytes, &changed),
+            None,
+            "bit {bit}"
+        );
+    }
+    for bit in 0..48 * 8 {
+        let mut changed = bytes;
+        changed[bit / 8] ^= 1 << (bit % 8);
+        assert_eq!(
+            PublicKey::from_coordinates(&changed, &coordinates),
+            None,
+            "bit {bit}"
+        );
+    }
+    // Another key's point, the other root, and infinity.
+    let minus = key.point().neg();
+    let mut negative = [0u8; 96];
+    negative[..48].copy_from_slice(&minus.x.to_bytes());
+    negative[48..].copy_from_slice(&minus.y.to_bytes());
+    for wrong in [other.to_coordinates(), negative, [0; 96]] {
+        assert_eq!(PublicKey::from_coordinates(&bytes, &wrong), None);
+    }
+    let infinity = Affine::<Fp>::infinity().to_bytes();
+    assert_eq!(PublicKey::from_coordinates(&infinity, &[0; 96]), None);
+    // A point outside G1 isn't refused, which is why only keys that passed before may
+    // come this way.
+    let wrong = outside(&mut random);
+    let point = Affine::<Fp>::from_bytes_unchecked(&wrong).unwrap();
+    let mut outer = [0u8; 96];
+    outer[..48].copy_from_slice(&point.x.to_bytes());
+    outer[48..].copy_from_slice(&point.y.to_bytes());
+    assert!(PublicKey::from_coordinates(&wrong, &outer).is_some());
+    assert_eq!(PublicKey::from_bytes(&wrong), None);
+}

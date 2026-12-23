@@ -145,29 +145,33 @@ tools/run_suites.sh bazel-bin/tests/conformance/conformance ALTERED LOGS '^(cons
 
 ## Broken code
 
-The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 255 changes to the
+The proofs could be empty, too. As a control, `tools/break_proofs.py` makes 271 changes to the
 code, one at a time, that can cause a panic or an endless loop: it takes out a check, or
 starts a loop one too far. Each crate has some, and so have `beacon` and `validator`. The build has to refuse
-each, and to name the place. Twelve more changes look alike but do no harm, since another check
+each, and to name the place. Thirteen more changes look alike but do no harm, since another check
 makes up for them, and those have to be accepted.
 
 | | Changes | Refused | Accepted |
 |---|---|---|---|
-| Faults | 255 | 255 | 0 |
-| Harmless | 12 | 0 | 12 |
+| Faults | 271 | 271 | 0 |
+| Harmless | 13 | 0 | 13 |
 
 ```sh
 tools/break_proofs.py ../eth-cl-rattle-broken
-# 267 changes: 255 refused, 12 accepted, 0 not as expected
+# 284 changes: 271 refused, 13 accepted, 0 not as expected
 ```
 
 The complete list, which had 254 changes then, was run on December 22, 2026 (UTC), on the sources of
 commit 542b1b8. After that, the changes to each crate were run again when its code had changed:
 `gossip`, `transition`, `produce` and `beacon_api` on 1003553, `engine`, `sidecars` and `beacon` on
 17eb9fa, and `store` on the sources named above, with those to the two files of `beacon` that had
-changed since.
+changed since. The sixteen for the saved keys, for the columns of older blocks, for the archive of
+old states, for the older blocks of `beacon follow`, for the clients that wait for old states and
+for the thread that writes older blocks were run on the sources of their commits, and all were
+refused. The harmless one for those clients
+was accepted.
 
-Four of the harmless ones were on the list of faults at first, until the proofs accepted them.
+Five of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
 ## Fuzzing
 
@@ -574,6 +578,40 @@ minutes and not after two hours. That change came after the run.
 
 These runs had no validators on this node. [Others](#on-our-own-node) did.
 
+## Starting again
+
+At a start, `beacon node` decompresses the public keys of the active validators of its first
+state before the first block, on all threads. It saves them, and the next start
+[takes them from the disk](../crates/store/README.md#the-files), after it has checked each
+point. On December 22, 2026, it started 24 times from copies of one folder of Hoodi: a final
+state of slot 4,637,632 with 1,089,157 active validators, and the blocks after it up to slot
+4,637,823, which it applies again. Each start had a new copy of the folder, and only the file of
+keys stayed from one start to the next. The builds were those with proofs of commit f131762 and
+of this one, on a virtual machine with 32 threads on 16 cores. These are the seconds until the
+log named the head:
+
+| Threads | Before | The first start, which saves the keys | With saved keys |
+|---|---|---|---|
+| 32 | 40.1, 40.4, 41.2 | 44.0 | 39.0, 39.3, 39.6 |
+| 4 | 47.6, 47.7, 48.4, 48.7, 50.6 | 50.2 | 39.2, 39.3, 39.8, 40.4, 41.7 |
+
+So a start with 4 threads takes 8.6 s less in the median, and one with 32 takes 1.1 s less. The
+keys took 6.5 s with 32 threads and 12.8 s with 4 the first time, which includes writing the
+file of 157 MB, and 2.0 to 2.2 s from the disk with either. Of those, the SHA-256 of the file
+and putting the keys in place take the most, each on one thread. Most of a start is applying the
+blocks again. With 4 threads, the two builds took turns, on a machine with nothing else to do.
+In an earlier series of three with each, one of the starts with saved keys took 50.3 s, while
+the machine had other work: its keys were there after 11.9 s, as in the others.
+
+[`keys.rs`](../bin/beacon/src/tests/keys.rs) of `beacon` starts four times on one folder.
+The keys come from the disk the second time, also with one thread, and when ten validators come
+along, only theirs are decompressed and saved. Then the folder gets a file with a right checksum,
+but with another key's point for one key, zeros for another, and the point of a key that no
+validator has, and a file of the others has a bit flipped. All keys still come out right, and
+the stranger's point is left out. In `crates/bls`, every flipped bit of a point or of the key's
+bytes is refused, and so are another key's point, the other root and infinity. A point outside
+G1 isn't, which is why only points that were checked come this way.
+
 ## Older blocks
 
 On December 22, 2026, `beacon node` started from the last final state of two private networks
@@ -611,6 +649,299 @@ before a node's first state with real keys, with 26 real blobs, and makes the no
 from another:
 byte for byte the same, in 12 requests at most. A copy with a bad signature or a bad proof of a
 blob is refused, the node that sent it is blamed, and the next node's copy is kept.
+
+### Columns of new custody groups
+
+On December 22, 2026, three nodes of ours joined [`backfill.yaml`](../devnet/backfill.yaml)
+from the genesis, outside Kurtosis, with 8 custody groups, and were started again with
+`--custody-group-count 128`, as [NETWORKS.md](NETWORKS.md#custody-of-validators) says. Each then
+fetched the 120 new columns of all older blocks with blobs, back to Fulu at slot 48.
+`tools/check_backfill.py` compared what they saved with Prysm, whose validators make it keep all
+128 columns:
+
+| Node | Started again at slot | Killed with `kill -9` | Blocks | Columns, byte for byte as Prysm's |
+|---|---|---|---|---|
+| A | 91 | No | 43 | 5,504 |
+| B, with the first build | 256 | 2 s and 20 s after its fill began | 187 | 23,936 |
+| C | 394 | 20 s after its fill began | 285 | 35,456 |
+
+Those of node A were also the same as those of Lighthouse, which then had
+`earliest_available_slot` 0 and `custody_group_count` 128 from it. Node B had saved nothing when it
+was killed, both times, and its third start ended the fill. Node C had saved the blocks back to slot
+222, and its next start went on from there. A block of Gloas whose payload the next block left
+out needs no columns, and none were fetched for it.
+
+The first build checked each column by itself, on the chain's thread. During its fill, node B
+fell 7 slots behind, and Lighthouse banned it when its requests by root timed out. This build
+checks the columns of a block that came in one answer together, on all threads, as the node
+does when it syncs forward. During its fill, from slot 431 to 440, node C named each head 201 to
+525 ms after the start of its slot, as in the 29 slots before (326 ms in the median). The one
+exception was the slot of its restart.
+
+**Others get them.** A new Lighthouse that keeps 64 groups, with eth-rattle as its execution
+client and node A as its only peer, started from the last final state of the other Lighthouse.
+Its backfill took 512 columns of each of epochs 6 to 9 from node A. It kept those of the 19 blocks
+of slots 72 to 90: 1,216 columns, the same as those of the other Lighthouse, and 1,140 of them of
+groups that node A got only by its fill. Then it stopped at epoch 5, before it had kept those of
+epochs 6 to 8. It asked for the blobs of Electra by range, and from Gloas on, the node no longer
+offers that method. A new Lighthouse that keeps all 128 groups got no further than epoch 16. The
+node ends an answer at 16 MiB, and 8 blocks of 128 columns with 6 blobs take about 19 MB.
+Lighthouse took the shorter answers as faults (`NotEnoughResponsesReturned`).
+
+From 20:09 on, the first Lighthouse lowered the scores of Teku and Prysm for the same fault, in
+answers to its own requests for columns, and banned both. It went on alone, on a fork from slot
+281 on, so it was compared with only up to slot 272.
+
+The unit tests in [`fill.rs`](../bin/beacon/src/tests/fill.rs) of `beacon` make 80 slots of Fulu
+with real blobs, and a node that kept 2 columns and keeps 4 now. Other nodes answer as `beacon
+node` does. In each round, the earliest slot that the node tells never goes up, and from that
+slot on, all of its columns are on the disk. In the end, it has them all, byte for byte as made.
+A node that sends a column with a wrong proof is blamed, and only that one. Nothing is asked
+while the blocks aren't final, and a node started again goes on. The planner's tests in
+[`tests_backfill.rs`](../crates/peers/src/tests_backfill.rs) ask only for columns, of blocks that
+are on the disk, from nodes that have them, and give new columns also to blocks that wait.
+
+### Beside other writers
+
+Each file of an older block is synced, and there are up to three a block. While the chain's
+thread did that, a busy disk held it up. On `hegota-devnet-0`, a node of commit 4da2ee5 with
+`devnet/heze-beta6.patch` fetched 60,064 slots of older blocks and took more than a second for 11
+small answers, up to 8.2 s. On that machine, the files of 32 blocks took 0.24 s to sync on a quiet
+disk, and 11.4 s at the median beside four programs that wrote. Now a thread of its own,
+[`writer.rs`](../bin/beacon/src/writer.rs), writes them, first the blocks with their data and then
+the history that names them. The chain's thread learns of them only once they are on the disk.
+Until then, what came waits in the plan, which holds 256 blocks at the most, so a slow disk slows
+the fetching and not the head. The columns of new custody groups and the folder's beginning go the
+same way.
+
+On December 23, 2026, two nodes joined Hoodi from the same final state at slot 4,647,744, at the
+same time and on the same disk of a virtual machine that did other work too: one of commit 9d301ec,
+before this change, and one with it. Neither had an execution client. Once both fetched older
+blocks, [`tools/disk_load.py`](../tools/disk_load.py) asked each for the sync status and the head's
+header, one after the other, each on a new connection, for 300 s. Then it did the same for 300 s
+while four threads wrote 256 MB files and synced each one, and then for 300 s more without them.
+Meanwhile it timed, every 10 s, the writing and syncing of 96 files as large as 32 blocks' with
+their payloads and columns. That took 0.23 s at the median while the disk was quiet, and 16 s beside
+the four writers, at the longest 27 s.
+
+| While the disk | Node | Small answers | Over 1 s | Head seen into its slot, median and latest | Older blocks saved |
+|---|---|---|---|---|---|
+| Is quiet | Before | 4,858: 25 ms median, 99 % in 217 ms, longest 2.1 s | 5 | 1.6 s, 5.2 s | 8.2 a second |
+| | After | 4,938: 36 ms, 181 ms, 1.6 s | 2 | 1.6 s, 5.1 s | 9.5 a second |
+| Has four writers | Before | 628: 45 ms, 15.5 s, 23.6 s | 37 | 9.4 s, 28.3 s | 1.4 a second |
+| | After | 4,020: 36 ms, 524 ms, 2.9 s | 30 | 3.0 s, 4.5 s | 6.1 a second |
+| Is quiet again | Before | 5,534: 11 ms, 195 ms, 1.5 s | 4 | 1.4 s, 3.1 s | 6.0 a second |
+| | After | 5,944: 11 ms, 160 ms, 1.2 s | 1 | 1.2 s, 3.1 s | 6.6 a second |
+
+Beside the writers, the node from before answered 628 times and the other 4,020, as each of its
+answers waited for its saves. It saw a head up to 28 s late, more than two slots, and saved older
+blocks less than a quarter as fast. With the change, small answers took as long at the median as on a quiet disk. The
+head came 1.4 s later than then, and 30 answers took more than a second, up to 2.9 s. The chain's
+thread still saves new blocks, their columns and states itself, which the slow syncs may explain,
+but that wasn't measured apart. Neither node said that something couldn't be saved.
+
+Then both were started again on their folders, with their ports swapped. Each went on from its
+history, below the first state, and the same measurement gave the same picture. Beside the
+writers, the node from before answered 622 times, 99 % in 15.7 s and at the longest in 34.8 s, and
+saw a head up to 33.4 s late (7.6 s at the median). The node with the change answered 3,976 times,
+99 % in 691 ms and at the longest in 3.4 s (27 over 1 s), and saw each head 3.1 s into its slot at
+the median and 4.8 s at the latest. It saved 6.0 older blocks a second, and the other 1.5. On a
+quiet disk, both answered in about 40 ms at the median and saw the head about 1.5 s into its
+slot. The 13,127 blocks and 13,061 payload envelopes that both had then, from slot 4,634,018 to
+4,648,027, were byte for byte the same in both folders, and the node with the change had all
+that the other had. Their columns weren't compared, since each node keeps other ones. The
+public Hoodi node refused `tools/check_backfill.py` (403), so nothing was compared with it.
+
+The unit tests in [`backfill.rs`](../bin/beacon/src/tests/backfill.rs) let the writer write
+nothing for 50 rounds. Meanwhile no block that came is known or told, and the history stays
+where it was. Once it writes, the blocks and then their history are on the disk, and the node tells
+of them only after it has heard so. After a crash before that history, a start finds the blocks on
+the disk and asks for none of them again. While the folders of blocks and blobs can't be written,
+no history is written either, and once they can, all comes again. The first version of the writer,
+which did what the code before it did after a failed write, lost the blobs of the first state's
+own block there. A writer on a thread of its own writes all, and ends once the chain's thread
+lets go of it. In [`fill.rs`](../bin/beacon/src/tests/fill.rs), columns are told only once they
+are written.
+
+### For `beacon follow`
+
+On December 22, 2026, `beacon follow` started from Teku's last final state of
+[`backfill.yaml`](../devnet/backfill.yaml), at slot 1,472, and fetched the blocks before it from
+Teku, as [NETWORKS.md](NETWORKS.md#following-a-chain) says. Within 45 s it had all of them, back
+to the genesis block. `tools/check_backfill.py --blocks-only` then compared them with Prysm and
+Teku: from slot 0 to 1,469, 1,055 blocks and 970 payload envelopes, at 415 empty slots, all byte
+for byte the same, and every payload that the next block builds on was there. The Lighthouse of
+that network had been alone on a fork since slot 281, as above, and wasn't compared. A second
+`follow` from slot 1,504 was killed with `kill -9` once it had 418 blocks on the disk. Started
+again, it went on from slot 925, where its history pointed, and had then all 1,078 blocks and 993
+envelopes, the same as Prysm's and Teku's.
+
+For public networks, [`tools/serve_blocks.py`](../tools/serve_blocks.py) served the two saved
+chains of [the samples above](#public-network-samples) over the Beacon API, from the state after
+the newest block, which `beacon blocks --out` made in 34 s on Hoodi. All blocks and envelopes
+came, byte for byte as saved:
+
+| Network | Blocks and envelopes | Active validators | Walk | Only from 40 to 80 % into a slot |
+|---|---|---|---|---|
+| Sepolia, slots 11,844,160 to 11,844,303 | 139 and 139 | 1,873 | 9.3 s | 21.3 s |
+| Hoodi, slots 4,637,536 to 4,637,653 | 111 and 111 | 1,089,157 | 10.4 s | 20.6 s |
+
+The walk is the time from the line that says that older blocks are asked for to the one that
+says that they wait, since the server has no more. Each batch of 32 blocks and their envelopes,
+fetched, checked and written with a sync of each file, took about 2 s, while the node does
+nothing else. So batches begin only from 40 to 80 % into a slot, as the head's block comes at
+its start, and that took twice as long. On Hoodi, the block of slot 4,637,600 with one bit of its signature flipped was refused
+("isn't signed by its proposer"), and the 50 blocks from slot 4,637,601 on were kept, with the
+history there. So was the envelope of slot 4,637,620 with one bit of its payload's parent hash
+flipped ("isn't the one that its bid promised"), and the 30 blocks from slot 4,637,621 on were
+kept. With its last byte flipped instead, it didn't parse.
+
+The unit tests in [`older.rs`](../bin/beacon/src/tests/older.rs) of `beacon` walk the signed
+chain of the backfill tests down to the genesis block, each block asked for once and saved byte
+for byte, with the history at the genesis. Nothing is asked in the first 40 % of a slot or its
+last 20 %. A block with another signature, another block for a root, and a block that the node
+doesn't have each stop the walk there, with all above kept. It asks again only after a minute,
+and then goes on. After a crash between saving blocks and noting them, a start goes on from the
+history and reads those blocks from the disk instead of asking for them.
+
+## Old states
+
+With `--archive`, `beacon node` keeps a whole state for each 2^15 slots and how the state
+differs from it every 2^8 slots, and makes the states in between from those and the blocks
+after them, as [the store's README](../crates/store/README.md#the-files) says. The choice came
+from real states of two public networks, on a laptop with 8 cores (Apple M1 Pro), with Cargo's
+release build and the blocks' signatures not checked again:
+
+| | Sepolia, slot 11,833,824 | Hoodi, slot 4,627,200 |
+|---|---|---|
+| Validators | 2,089 | 1,737,025, of which 1,089,117 active |
+| Whole state, SSZ | 3,545,539 bytes | 248,089,224 bytes |
+| With Snappy | 3,079,197 bytes | 150,546,110 bytes |
+| Root of the whole state, without remembered roots | | 4.3 to 4.5 s |
+| Applying the 403 blocks of 13 epochs after it | | 28.7 to 32.7 s |
+| Diff after 31 slots, from that state | 6 KB | 0.67 MB |
+| After 13 epochs | 195 KB after 14 | 3.15 MB |
+| Diff from the state of the epoch before | 60 KB | 1.24 to 1.97 MB |
+| Diff to the state of slot 4,637,632, 326 epochs later | | 5.5 MB |
+| Making a diff, applying one | 11 to 15 ms, about 1 ms | 43 to 109 ms, 52 to 137 ms |
+
+Each state made from a diff was byte for byte the one that the blocks made. So a whole state
+every 8 epochs, where the blocks after it are applied again as Teku, Prysm, Lodestar and
+Nimbus do, takes as long to make a state as a diff every 8 epochs, but 150 MB each time on
+Hoodi instead of 0.7 to 5.5 MB. Over 1,024 epochs that is 128 whole states, 19.3 GB, against one
+whole state and 128 diffs. If the diffs grow no faster than measured up to 326 epochs, those
+come to about 1 GB. The blocks are kept besides, all of them.
+
+[`archive.rs`](../bin/beacon/src/tests/archive.rs) of `beacon` runs the archive's own code on
+such data too (`real_states_come_back`, ignored unless it is asked for): the blocks are
+written as a node writes them, each counts as final once it is applied, and the archive keeps
+its diffs on its thread meanwhile. Then it makes states, and each one's root is checked against
+its block. All were right. With a diff every 2^8 slots, the times until a state was there:
+
+| Hoodi, the state of slot | Begins at | Blocks applied | Time |
+|---|---|---|---|
+| 4,627,201 | The whole state of slot 4,627,200, read before | 1 | 0.42 to 0.44 s |
+| 4,627,328 | The same | 122 | 6.9 s |
+| 4,627,455 | The same | 239 | 12.6 s |
+| 4,627,456 | Its own diff, of 2,506,867 bytes | 0 | 4.6 s |
+| 4,627,457 | The same | 1 | 5.0 s |
+| 4,627,629 | The same | 163 | 13.7 s |
+
+A state from a diff has no remembered roots, so its root, which its block names, costs a whole
+hash of 4.6 s on Hoodi. With a diff every 2^5 slots, 13 diffs of 1.66 to 2.95 MB, each state
+after a diff took 4.6 to 6.3 s, and up to 31 slots after the whole state 0.42 to 1.4 s. On
+Sepolia, with a diff every 2^8 slots, the two diffs had 60 and 183 KB, and each state took 0.06
+to 0.97 s.
+
+On December 22, 2026, a node of ours with `--archive --hierarchy-exponents 5,8` started from
+the genesis of [`backfill.yaml`](../devnet/backfill.yaml), with the minimal preset, 384
+validators, Electra, Fulu at slot 48 and Gloas at slot 80, when that network was at slot
+1,120. It fetched the blocks from Teku and Prysm, and kept a diff every 4 epochs and the whole
+states that it saved at slots 0, 264, 518, 768 and 1,024: 36 diffs of 3.9 to 12.3 KB, and
+5 states of 64 to 70 KB. [`tools/compare_states.py`](../tools/compare_states.py) then asked
+it, Prysm and Teku for every state from slot 0 to 800. All 801 were the same byte for byte in
+all three, also at the 189 slots without a block, and each root was the one that Teku gave.
+Prysm gave no root for a slot without a block, nor for slot 261, where it has blocks of two
+forks, and at six slots without a block one that isn't the root of the state that it serves.
+Ours took 0.016 to 1.57 s, 0.059 s in the median, while it followed the chain. Then it was
+killed with `kill -9` at slot 1,290 and started again with the version of this commit, and it
+still had all 36 diffs, the 5 states and the blocks. Asked again for every final state, from
+slot 0 to 1,240, it gave all 1,241 the same byte for byte as Prysm and Teku, with the root that
+Teku gave, in 0.011 to 0.21 s, 0.052 s in the median. Prysm's root differed at slot 1,127 too,
+again a slot without a block.
+
+The unit tests make a chain of real blocks with votes that becomes final, with a diff every four
+slots. Every final state comes back byte for byte. A damaged diff, and then a missing one, leads
+to the whole state before it instead, with the same states. A block of another fork in the
+database is left out, and without that, the same test fails. An old state over the Beacon API
+waits for the archive, and comes as SSZ, and so does its root, then at once. A node that starts
+again applies its blocks again and prunes, and keeps all of the archive, and all states come
+back. Started once more without `--archive`, it removes the diffs. If a start tells the database of
+the archive only after that pruning, none of the diffs are left, and the test fails. In
+[`state_diff.rs`](../bin/beacon/src/tests/state_diff.rs), a diff leads back to its state for
+changes of every kind, also in both directions and for no change. Each of its bits flipped gives
+no state, the same one, or one with another root: 2,243, 130 and 1,283 of 3,656. In `store`, a
+crash at each step of writing diffs leaves each one whole or not there, every flipped bit of one
+is noticed, an archive keeps the oldest state of each window, all blocks and its diffs, and a
+start without `--archive` removes the diffs. A node that starts again after an epoch whose first
+slot was empty, so that its saved state is of the block before, keeps its archive, also where
+Bellatrix began with that slot. It has the rules of a `config.yaml`, which begin with those of
+Phase 0, and every final state comes back, from before the start and after it.
+
+### Under load
+
+An old state can mean applying a few hundred blocks, so the archive makes one at a time, on its
+own thread, and keeps the last one that it made, which Lighthouse does too. Requests for others
+wait meanwhile. At first, a waiting request kept one of the 64 places for clients, so that
+enough of them kept all others out, a validator client among them. Now they don't count among
+those 64, as long as no more than 256 wait, as many as Lodestar's queue for making states holds.
+Past that, a request is told at once to ask again later, with status 503.
+
+On December 22 and 23, 2026 (UTC), [`devnet/archive.yaml`](../devnet/archive.yaml) had
+Lighthouse, Teku and Prysm with the mainnet preset, 192 validators and slots of 6 seconds, at
+Gloas from epoch 1 on, and a node of ours with `--archive` and its default layers, which followed
+it from the genesis. Its states had 2.8 to 3.2 MB as SSZ. On the same machine,
+[`tools/states_load.py`](../tools/states_load.py) asked each node for small things, its sync
+status and the head's header, one after the other on new connections, while threads asked for
+whole states. How far into its slot a block became the head is as the node's API told it, so
+it includes the time of the request. For ours, with 30 or 60 seconds of each:
+
+| Threads ask for | Small requests, median (99 %) | Head seen in its slot, median (latest) | States |
+|---|---|---|---|
+| Nothing | 10 ms (22 to 30 ms) | 138 to 305 ms (158 to 967 ms) | |
+| 8, states of the last 64 slots, SSZ | 72 ms (142 ms) | 349 ms (604 ms) | 3,046 in 30 s, 77 ms each at the median |
+| 8, the same as JSON | 125 ms (267 ms) | 503 ms (573 ms) | 1,581 of 6.2 MB, 143 ms |
+| 8, one final state, again and again | 72 ms (164 ms) | 374 ms (427 ms) | 3,029, 77 ms |
+| 8, final states at random, of slots 0 to 95 | 11 ms (33 ms) | 149 ms (491 ms) | 113, 2.3 s |
+| 100, the same, of slots 0 to 127, before the change | 9,106 ms (10,669 ms), 8 in 60 s | 4,278 ms (5,966 ms) | 351, 24 s |
+| 100, of slots 0 to 255, after it | 11 ms (33 ms) | 178 ms (416 ms) | 230, 45 s |
+| 250, of slots 0 to 319 | 13 ms (26 ms) | 678 ms (837 ms) | 371, 55 s |
+| 300, of slots 0 to 255 | 98 ms (269 ms) | 414 ms (679 ms) | 462, 61 s; 7,994 times told to ask again |
+
+So different old states come about four a second, each made from the genesis, or from the diff of
+slot 256, and up to 255 blocks, in about 0.27 s, and the others wait in line. The same final
+state again comes from what the archive keeps, as fast as a recent one. Each answer is still
+encoded on the chain's thread, as for recent states, which slows small requests to 72 ms at 100
+states a second. With 250 waiting, the head came later. Each round of the chain's thread asks
+again for all that wait, which may be the cost, but that wasn't measured apart. With 300, the
+44 or so that were told to ask again came back five times a second each.
+
+The same tool against the other nodes of that network, for final states at random:
+
+| | Threads | Small requests, median (99 %) | Head seen in its slot, median | Old states, each at the median |
+|---|---|---|---|---|
+| Lighthouse | 8 | 2 ms (18 ms) | 162 ms | 2; 1,175 times 404, since it keeps no old states without `--reconstruct-historic-states` |
+| Teku | 8 | 3 ms (18 ms) | 266 ms | 1,304, 97 ms |
+| Prysm | 8 | 2 ms (6 ms) | 364 ms | 1,143, 211 ms |
+| Teku | 100 | 28 ms (84 ms) | 1,020 ms | 1,519, 1,994 ms |
+| Prysm | 100 | 7 ms (49 ms) | 3,613 ms, once in 30 s | 2,043, 848 ms |
+
+Teku and Prysm make different old states about ten times as fast, several at once. Under 100
+threads, their heads came later than ours, and Prysm's was 6 slots behind the others afterwards.
+In [`archive.rs`](../bin/beacon/src/tests/archive.rs), four clients ask a server that takes two
+others, and lets three wait, for old states that never come. Three wait, the fourth is told to
+ask again, and a fifth, which asks for the version, gets its answer. Before the change, all four
+wait, and the fifth gets no place.
 
 ## Light clients
 

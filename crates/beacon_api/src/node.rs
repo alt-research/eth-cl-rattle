@@ -140,4 +140,10 @@ pub trait Node {
 
     /// The state at a place that `find_state` gave.
     fn state(&self, place: &StatePlace) -> Option<Stored<'_, BeaconState>>;
+
+    /// Whether a state that `find_state` doesn't find is being made, as an archive makes
+    /// old ones. Then the answer waits for it.
+    fn is_coming(&self, _id: &Id) -> bool {
+        false
+    }
 }

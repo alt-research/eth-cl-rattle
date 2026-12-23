@@ -76,6 +76,39 @@ impl PublicKey {
         self.point.to_bytes()
     }
 
+    /// The coordinates of the key's point, x and then y, each with the highest byte
+    /// first, so that `from_coordinates` can take them back.
+    pub fn to_coordinates(&self) -> [u8; 96] {
+        let mut out = [0u8; 96];
+        let (x, y) = out.split_at_mut(48);
+        x.copy_from_slice(&self.point.x.to_bytes());
+        y.copy_from_slice(&self.point.y.to_bytes());
+        out
+    }
+
+    /// A key from its bytes and the coordinates that `to_coordinates` gave, without the
+    /// square root that decompressing takes. The point has to be on the curve, and to be
+    /// compressed to `bytes`. Then it is the one point that `from_bytes` finds for them,
+    /// as the bytes hold x and say which of the two roots y is.
+    ///
+    /// Whether the point is in G1 isn't checked. So this is only for keys that passed
+    /// `from_bytes` before, such as those in a registry of validators: each of them came
+    /// with a deposit whose signature was checked with it.
+    pub fn from_coordinates(bytes: &[u8; 48], coordinates: &[u8; 96]) -> Option<PublicKey> {
+        let (x, _) = coordinates.split_first_chunk::<48>()?;
+        let (_, y) = coordinates.split_last_chunk::<48>()?;
+        let point = Affine {
+            x: Fp::from_bytes(x)?,
+            y: Fp::from_bytes(y)?,
+        };
+        let four = Fp::ONE.double().double();
+        let is_on_curve = point.y.square() == point.x.square().mul(&point.x).add(&four);
+        if point.is_infinity() || !is_on_curve || point.to_bytes() != *bytes {
+            return None;
+        }
+        Some(PublicKey { point })
+    }
+
     pub fn point(&self) -> &G1Affine {
         &self.point
     }

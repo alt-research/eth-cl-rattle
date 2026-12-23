@@ -688,6 +688,15 @@ fn no_state() -> Response {
     Response::error(404, "State not found")
 }
 
+/// The answer for a state that isn't here: later, if it is being made.
+fn missing_state<N: Node>(node: &N, id: &Id) -> Response {
+    if node.is_coming(id) {
+        Response::later()
+    } else {
+        no_state()
+    }
+}
+
 fn bad_state_id(id: &str) -> Response {
     Response::error(400, &format!("Invalid state ID: {id}"))
 }
@@ -697,7 +706,7 @@ fn state<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
         return bad_state_id(id);
     };
     let Some(place) = node.find_state(&id) else {
-        return no_state();
+        return missing_state(node, &id);
     };
     let Some(state) = node.state(&place) else {
         return no_state();
@@ -730,7 +739,7 @@ pub(crate) fn find_state<N: Node>(node: &N, id: &str) -> Result<StatePlace, Resp
     let Some(id) = Id::of_state(id) else {
         return Err(bad_state_id(id));
     };
-    node.find_state(&id).ok_or_else(no_state)
+    node.find_state(&id).ok_or_else(|| missing_state(node, &id))
 }
 
 /// Where the block is that a path names.

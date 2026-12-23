@@ -28,10 +28,12 @@ pub enum Kind {
     Period,
     /// Data columns of a block that were saved together.
     Columns,
+    /// How the state after a block differs from an older state, which the archive keeps.
+    Diff,
 }
 
 /// One folder for each kind.
-pub const FOLDERS: [&str; 11] = [
+pub const FOLDERS: [&str; 12] = [
     "states",
     "blocks",
     "envelopes",
@@ -43,9 +45,10 @@ pub const FOLDERS: [&str; 11] = [
     "light",
     "periods",
     "column_sets",
+    "diffs",
 ];
 
-const KINDS: [Kind; 11] = [
+const KINDS: [Kind; 12] = [
     Kind::State,
     Kind::Block,
     Kind::Envelope,
@@ -57,6 +60,7 @@ const KINDS: [Kind; 11] = [
     Kind::Light,
     Kind::Period,
     Kind::Columns,
+    Kind::Diff,
 ];
 
 /// What the name of a file ends in until all of it is on the disk.
@@ -76,6 +80,7 @@ impl Kind {
             Kind::Light => "light",
             Kind::Period => "periods",
             Kind::Columns => "column_sets",
+            Kind::Diff => "diffs",
         }
     }
 
@@ -92,6 +97,7 @@ impl Kind {
             Kind::Light => "light",
             Kind::Period => "period",
             Kind::Columns => "columns",
+            Kind::Diff => "diff",
         }
     }
 
@@ -109,6 +115,7 @@ impl Kind {
             Kind::Light => 9,
             Kind::Period => 10,
             Kind::Columns => 11,
+            Kind::Diff => 12,
         }
     }
 }
@@ -184,7 +191,7 @@ impl Name {
     fn file(&self) -> String {
         let ending = self.kind.ending();
         match self.kind {
-            Kind::State | Kind::Block | Kind::Envelope | Kind::Light => {
+            Kind::State | Kind::Block | Kind::Envelope | Kind::Light | Kind::Diff => {
                 format!("{:012}-{}.{ending}", self.slot, to_hex(&self.root))
             }
             Kind::Column | Kind::Blob => format!(
@@ -229,7 +236,7 @@ impl Name {
         let mut parts = stem.split('-');
         let first = number(parts.next()?)?;
         let name = match kind {
-            Kind::State | Kind::Block | Kind::Envelope | Kind::Light => {
+            Kind::State | Kind::Block | Kind::Envelope | Kind::Light | Kind::Diff => {
                 Name::of_block(kind, first, from_hex(parts.next()?)?)
             }
             Kind::Column | Kind::Blob => {

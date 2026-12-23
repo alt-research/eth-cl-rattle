@@ -33,6 +33,11 @@ database.save_history(&History { oldest, parent })?;   // older blocks, once the
   you can, since it then syncs each folder only once.
 - `point` refuses pointers to something that isn't there, and `save_history` a history whose
   oldest block isn't.
+- So that a thread doesn't wait for the disk, another one can write with `database.files()`,
+  in the same way. The database counts the records only once it is told of them with
+  `learn_records`, or `learn` for their names. `beacon` writes the older blocks and then their
+  history like that, one job at a time, so that the history's number (`next_number`) is still
+  the next one when the thread is done.
 - The **anchor** is the state that a restart begins with. It has to be final, but may be
   older than the finalized checkpoint. A state of Hoodi takes 235 MB, so writing one in
   each epoch would be 50 GB a day. The blocks after it are applied again.
@@ -49,6 +54,7 @@ database.save_history(&History { oldest, parent })?;   // older blocks, once the
 ```text
 beacon-db/lock
 beacon-db/states/000011841536-<block root>.state
+beacon-db/diffs/000011841792-<block root>.diff
 beacon-db/blocks/000011841537-<block root>.block
 beacon-db/envelopes/000011841537-<block root>.envelope
 beacon-db/column_sets/000011841537-<block root>-<which columns, in hex>.columns
@@ -62,7 +68,9 @@ beacon-db/history/00000000000000000070.history
 A history says how far back the blocks go from before the first state: the oldest block such
 that all after it are there, with their data, and the root of its parent, which is the next
 to fetch. It is written after the blocks that it names, so a crash leaves an older one, and
-the newest two stay. Blobs go when columns of the same slot would.
+the newest two stay. `beacon node` and `beacon follow` write the same history, so either goes on
+from the other's, but `follow` keeps no blobs or columns. Blobs go when columns of the same slot
+would.
 
 **Columns** of a block that are saved together are one file, whose name has a bit for each of
 them. So a listing says which columns are there. A table after the head has the size and the
@@ -75,8 +83,31 @@ One file is also faster. On a virtual machine's disk, saving 128 columns of 29 K
 with a file for each and 11 ms with one for all (medians of nine), since each file has to be
 synced. A node can do nothing else with its chain meanwhile.
 
+When `beacon node` keeps more custody groups than before, it fetches the new columns of older
+blocks too, back to where the specs want columns kept, and saves them in such files.
+[`backfill.rs`](../../bin/beacon/src/backfill.rs) says in which order, and when it tells others.
+
+**Keys** are the public keys that `beacon node` decompressed, with 48 bytes for each key and 96
+for its point: 157 MB for the 1,089,157 active validators of Hoodi. A start takes a point only for a key
+of its state's registry, and only if the point lies on the curve and is compressed to that
+key's bytes. Only the right point does that, and the check costs about 0.3 µs, where
+decompressing costs about 30. Whether the point is in G1 isn't checked again: only points
+that were checked are saved, and [`keys.rs`](../../bin/beacon/src/keys.rs) says why that is
+enough. A damaged file counts as missing, so its keys are decompressed again, and the point of a
+key that the registry doesn't have is left out. More than 16 files, or one that is damaged,
+become one file.
+
+**Diffs** are only there with `beacon node --archive`. One says how the state after its block
+differs from an older whole state: that state's slot (8 bytes) and its block's root (32), then
+what [`state_diff.rs`](../../bin/beacon/src/state_diff.rs) makes. The archive keeps all
+blocks, the oldest state of each window of 2^15 slots and a diff every 2^8 slots, and a state
+in between is made from the diff before it and the blocks after that. The root of each state
+on the way is checked against its block, so a damaged diff leads to the whole state before it
+instead. Older versions don't know the folder, and leave it alone. A start without
+`--archive` removes the diffs and the blocks and states that only the archive needs.
+
 Each has a head of 136 bytes, which [`record.rs`](src/record.rs) describes, and then the
-SSZ as it came. The head repeats the name and has a SHA-256 of everything, or for columns of
+SSZ as it came, or for diffs what the archive writes. The head repeats the name and has a SHA-256 of everything, or for columns of
 their table, so a file that was cut short, changed or swapped is noticed, and counts as
 missing.
 
@@ -100,6 +131,7 @@ The code is written anew. These ideas were known before:
 | A version and a head of fixed size in each file | Prysm and Lodestar, for data columns |
 | An anchor, from which the hot blocks are applied again. History is a choice. | Teku (`ANCHOR_CHECKPOINT`, `StateStorageMode`), Grandine |
 | Decompressed public keys on disk | Lighthouse, Grandine, Nimbus |
+| An archive of old states as diffs against whole states, in layers whose sizes are powers of two, with the balances apart from the rest. Here there are two layers, and the rest is a delta of the state's own making. | Lighthouse (`--archive`, `--hierarchy-exponents`) |
 | One file for the columns of a block | Prysm and Lodestar. Theirs grows when another column comes. Here each file is written once. |
 | Era files for history | Nimbus, which made the format |
 
@@ -108,8 +140,13 @@ What was left out, and why:
 - **Blocks as Snappy frames.** Nimbus stores the bytes of a response to a peer, so that
   serving a block is a copy. The content here is whatever the caller gives, so this only
   needs another kind of record once that is worth it.
-- **Differences between states**, as in Lighthouse's hierarchy. They pay off for a node
-  that answers questions about old states. This one keeps one or two.
+- **Snapshots and replay**, as Teku, Prysm, Lodestar and Nimbus keep them for old states.
+  On Hoodi, a whole state takes 150 MB with Snappy, and a diff from a state 13 epochs older 3
+  MB. So for the same time to make a state, a whole state every 8 epochs would take about 19
+  GB for each 1,024 epochs, and the diffs about 1 GB.
+  [`docs/TESTS.md`](../../docs/TESTS.md#old-states) has the numbers.
+- **More than two layers.** Lighthouse has seven. Two make a diff against a state up to
+  1,024 epochs older, which on Hoodi took 5.5 MB for 326 epochs.
 
 ## Era files
 

@@ -3,7 +3,7 @@
 use crate::disk::sync;
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-use store::{Action, FOLDERS, Name, is_unfinished};
+use store::{Action, FOLDERS, Name, Record, is_unfinished, writes};
 
 /// While it's locked, no other program that asks can use the folder.
 const LOCK: &str = "lock";
@@ -13,6 +13,12 @@ pub struct Folder {
     path: String,
     /// The lock ends when this file is closed, even if the program is killed.
     _lock: File,
+}
+
+/// The same folder, for another thread of the program that holds the lock. It reads, and
+/// writes records that the database is told of afterwards.
+pub struct Files {
+    path: String,
 }
 
 impl Folder {
@@ -67,11 +73,13 @@ impl Folder {
 
     /// The bytes of a file. `None` if there is none.
     pub fn read(&self, name: &Name) -> Result<Option<Vec<u8>>, String> {
-        let path = format!("{}/{}", self.path, name.path());
-        match fs::read(&path) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("{path}: {error}")),
+        read(&self.path, name)
+    }
+
+    /// The folder for another thread.
+    pub fn files(&self) -> Files {
+        Files {
+            path: self.path.clone(),
         }
     }
 
@@ -101,25 +109,7 @@ impl Folder {
     }
 
     pub fn perform(&self, action: &Action) -> Result<(), String> {
-        let full = |path: &str| format!("{}/{path}", self.path);
-        let (done, path) = match action {
-            Action::Create { path, bytes } => {
-                let created = File::create(full(path)).and_then(|mut file| file.write_all(bytes));
-                (created, path)
-            }
-            Action::Sync { path } | Action::SyncFolder { path } => {
-                (File::open(full(path)).and_then(|file| sync(&file)), path)
-            }
-            Action::Rename { from, to } => (fs::rename(full(from), full(to)), to),
-            Action::Remove { path } => {
-                let removed = match fs::remove_file(full(path)) {
-                    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-                    other => other,
-                };
-                (removed, path)
-            }
-        };
-        done.map_err(|error| format!("{}: {error}", full(path)))
+        perform(&self.path, action)
     }
 
     /// Does all in order, and stops at the first that fails. What comes after a failed
@@ -130,4 +120,53 @@ impl Folder {
         }
         Ok(())
     }
+}
+
+impl Files {
+    /// A record, if its file is there and whole.
+    pub fn read(&self, name: &Name) -> Result<Option<Record>, String> {
+        Ok(match read(&self.path, name)? {
+            Some(bytes) => Record::read(name, bytes).ok(),
+            None => None,
+        })
+    }
+
+    /// Writes records as the database does. When this returns, they outlast a crash.
+    pub fn write(&self, records: &[Record]) -> Result<(), String> {
+        for action in writes(records) {
+            perform(&self.path, &action)?;
+        }
+        Ok(())
+    }
+}
+
+fn read(folder: &str, name: &Name) -> Result<Option<Vec<u8>>, String> {
+    let path = format!("{folder}/{}", name.path());
+    match fs::read(&path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{path}: {error}")),
+    }
+}
+
+fn perform(folder: &str, action: &Action) -> Result<(), String> {
+    let full = |path: &str| format!("{folder}/{path}");
+    let (done, path) = match action {
+        Action::Create { path, bytes } => {
+            let created = File::create(full(path)).and_then(|mut file| file.write_all(bytes));
+            (created, path)
+        }
+        Action::Sync { path } | Action::SyncFolder { path } => {
+            (File::open(full(path)).and_then(|file| sync(&file)), path)
+        }
+        Action::Rename { from, to } => (fs::rename(full(from), full(to)), to),
+        Action::Remove { path } => {
+            let removed = match fs::remove_file(full(path)) {
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+                other => other,
+            };
+            (removed, path)
+        }
+    };
+    done.map_err(|error| format!("{}: {error}", full(path)))
 }

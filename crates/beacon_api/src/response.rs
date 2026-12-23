@@ -22,6 +22,9 @@ impl Kind {
     }
 }
 
+/// The status of an answer that has to wait. HTTP has no such status, so none is sent.
+const LATER: u16 = 0;
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Response {
     pub status: u16,
@@ -43,6 +46,16 @@ impl Response {
             fields: Vec::new(),
             body,
         }
+    }
+
+    /// No answer yet: the request is answered again later, as it is still being worked on.
+    pub(crate) fn later() -> Response {
+        Response::empty(LATER)
+    }
+
+    /// Whether the answer has to wait.
+    pub(crate) fn is_later(&self) -> bool {
+        self.status == LATER
     }
 
     /// Only a status.

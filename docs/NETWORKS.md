@@ -82,6 +82,7 @@ which its playbooks describe. With 32 vCPUs, it takes three minutes to start.
 | [`devnet/node-forks.yaml`](../devnet/node-forks.yaml) | Three clients with the minimal preset that go from Electra to Fulu, and then allow more blobs twice, for the same |
 | [`devnet/electra.yaml`](../devnet/electra.yaml) | Three clients that stay at Electra, with nine blobs in most blocks, for [older blocks](#older-blocks) and their blobs |
 | [`devnet/backfill.yaml`](../devnet/backfill.yaml) | Three clients that go from Electra to Fulu at epoch 6 and to Gloas at epoch 10, for the same with columns and payloads |
+| [`devnet/archive.yaml`](../devnet/archive.yaml) | Lighthouse, Teku and Prysm with the mainnet preset and slots of 6 seconds, from Electra to Gloas at epoch 1, for [old states under load](TESTS.md#under-load) |
 | [`devnet/builders.yaml`](../devnet/builders.yaml) | Two of this node beside Lighthouse and Teku, from Electra to Fulu, with a builder and a relay, for [builders](#with-a-builder) |
 | [`devnet/hegota.yaml`](../devnet/hegota.yaml) | Four pairs of this node and eth-rattle alone, from Gloas to Heze at epoch 4, for [Hegota](#hegota) |
 | [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml) | Six other consensus clients and four of this node, with five execution clients, for the same |
@@ -189,7 +190,10 @@ $B follow --config gen/config.yaml --start genesis --data-dir data \
 
 `--start genesis` hands every payload to the execution client, which then needs no peers.
 Without it, `follow` starts from the last final state, and the execution client has to get
-the blocks before that from its own peers. This compares the heads and what is final with
+the blocks before that from its own peers. Once it has the head, `follow` fetches the blocks
+and payloads from before that state too, walking back by the parents that blocks name, and
+checks the proposers' signatures. `tools/check_backfill.py data URL --blocks-only` compares
+them with another client's. This compares the heads and what is final with
 what other clients say:
 
 ```sh
@@ -542,6 +546,24 @@ the subnets of a peer without the fork's digest. When the peer leaves the old fo
 few epochs after a fork, Lighthouse forgets the new ones too, until the peer connects again. So
 `peers` is only to be trusted for a connection made after the fork. `columns` says whether
 the node has exactly the columns of its record, for each slot.
+
+After a higher count, the older blocks lack the columns of the new groups. Once the block from
+which the node has them all is final, and the blocks before its first state are all here, it
+fetches those columns from other nodes by range, the newest first, back to where the specs want
+columns kept. Each block gets a second file with them. The earliest slot of its status goes
+back only as they are saved, and `beginning.txt` in its folder notes it, so that a restart goes
+on from there. In [`devnet/backfill.yaml`](../devnet/backfill.yaml), with the node outside
+Kurtosis [as above](#as-a-node):
+
+```sh
+$B node ... --start genesis                      # 8 groups, until a slot after Fulu
+$B node ... --start genesis --custody-group-count 128
+# once its log says "The new columns of older blocks are here":
+tools/check_backfill.py data $(kurtosis port print backfill cl-1-lighthouse-geth http) 48 90 --columns 128
+```
+
+`--columns 128` wants that many in each block with blobs, byte for byte the same as the other
+client's. [TESTS.md](TESTS.md#columns-of-new-custody-groups) has the results.
 
 When a subnet that it needs has fewer than 3 nodes, the node looks for nodes of that subnet.
 It does up to 4 lookups at once, and if there are still too few, waits 30 seconds, then twice

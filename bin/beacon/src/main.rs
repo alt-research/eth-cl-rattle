@@ -1,6 +1,7 @@
 // Looks at states of the beacon chain, and applies blocks to them.
 
 mod api;
+mod archive;
 mod backfill;
 mod builders;
 mod chain;
@@ -13,10 +14,12 @@ mod fetcher;
 mod files;
 mod follow;
 mod join;
+mod keys;
 mod light;
 mod network;
 mod news;
 mod node;
+mod older;
 mod proving;
 mod queue;
 mod rewards;
@@ -24,9 +27,11 @@ mod secure;
 mod serve;
 mod server;
 mod source;
+mod state_diff;
 mod trusted;
 mod validating;
 mod votes;
+mod writer;
 
 #[cfg(test)]
 mod tests;

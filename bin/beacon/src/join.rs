@@ -5,13 +5,14 @@
 // connections.
 
 use crate::api::Told;
+use crate::archive::{Archive, Layers};
 use crate::builders::Builders;
 use crate::chain::{Chain, Front};
 use crate::files;
 use crate::network::{
     self, Clock, Dialer, Queues, Random, custody_columns, custody_name, run_with,
 };
-use crate::node::{Origin, Settings, insist, log, open};
+use crate::node::{Origin, Settings, insist, log, open_with};
 use crate::queue::Queue;
 use crate::secure::server_config;
 use crate::server::Server;
@@ -56,6 +57,8 @@ pub struct Place<'a> {
     pub builder_roots: Option<String>,
     /// The same for an https:// --checkpoint-sync-url.
     pub source_roots: Option<String>,
+    /// With --archive, its layers.
+    pub archive: Option<Layers>,
 }
 
 /// Where this node shows itself.
@@ -142,7 +145,10 @@ fn write_beginning(path: &str, beginning: &Beginning) -> Result<(), String> {
         text += &format!(" {column}");
     }
     text.push('\n');
-    files::write(path, text.as_bytes())
+    // A crash while writing leaves the old file, or the new one, never a part.
+    let part = format!("{path}.part");
+    files::write(&part, text.as_bytes())?;
+    std::fs::rename(&part, path).map_err(|error| format!("{path}: {error}"))
 }
 
 /// The file with the most custody groups that the node has kept for its validators. It
@@ -250,7 +256,8 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         genesis_time: genesis.time,
         genesis_validators_root: genesis.validators_root,
     };
-    let mut node = open(settings, genesis, origin)?;
+    let archive = place.archive.map(|layers| layers.states);
+    let mut node = open_with(settings, genesis, origin, archive)?;
     let own_key = format!("{}/node.key", settings.folder);
     let secret = node_key(place.key.unwrap_or(&own_key), &mut random)?;
     let peer = SecretKey::new(&secret, &random.take()?)
@@ -363,9 +370,18 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
         Some((fetcher, fetching)) => (Some(fetcher), Some(fetching)),
         None => (None, None),
     };
+    let (archive, worker) = match place.archive {
+        Some(layers) => {
+            let (archive, worker) = Archive::new(&mut node, layers);
+            (Some(archive), Some(worker))
+        }
+        None => (None, None),
+    };
     let mut chain = Chain::new(node, front, setup, columns, earliest, events, orders);
     chain.set_builders(builders);
     chain.set_fetching(fetching);
+    chain.set_archive(archive);
+    let writer = chain.take_backfill_writer();
     let (_, outcome) = both(
         move || {
             both(
@@ -387,9 +403,27 @@ pub fn join(settings: &Settings, url: Option<&str>, place: Place) -> Result<bool
                             )
                         },
                         move || {
-                            if let Some((fast, slow)) = couriers {
-                                both(move || fast.run(), move || slow.run());
-                            }
+                            both(
+                                move || {
+                                    if let Some((fast, slow)) = couriers {
+                                        both(move || fast.run(), move || slow.run());
+                                    }
+                                },
+                                move || {
+                                    both(
+                                        move || {
+                                            if let Some(worker) = worker {
+                                                worker.run();
+                                            }
+                                        },
+                                        move || {
+                                            if let Some(writer) = writer {
+                                                writer.run();
+                                            }
+                                        },
+                                    )
+                                },
+                            )
                         },
                     )
                 },

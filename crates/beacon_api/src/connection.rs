@@ -32,6 +32,8 @@ pub struct Connection {
     /// What the client wants events of, if it asked for them.
     topics: Option<Topics>,
     is_closing: bool,
+    /// A request whose answer has to wait, as for an old state that is being made.
+    waiting: Option<Request>,
 }
 
 impl Connection {
@@ -45,7 +47,13 @@ impl Connection {
             sent: 0,
             topics: None,
             is_closing: false,
+            waiting: None,
         }
+    }
+
+    /// Whether the answer to the last request has to wait.
+    pub fn is_waiting(&self) -> bool {
+        self.waiting.is_some()
     }
 
     /// Whether to read from the socket. Otherwise, the client has to take its
@@ -67,8 +75,16 @@ impl Connection {
         if !self.wants_input() || self.topics.is_some() {
             return;
         }
-        if let Some(request) = self.next_request() {
+        let next = match self.waiting.take() {
+            Some(request) => Some(request),
+            None => self.next_request(),
+        };
+        if let Some(request) = next {
             let answer = answer(node, &request);
+            if answer.response.is_later() {
+                self.waiting = Some(request);
+                return;
+            }
             let is_only_head = request.method == "HEAD";
             let has_events = answer.topics.is_some() && !is_only_head;
             let keeps_alive =
@@ -145,6 +161,19 @@ impl Connection {
         self.input.truncate(length);
         request.body = std::mem::replace(&mut self.input, rest);
         Some(request)
+    }
+
+    /// Tells the client whose request waits that the node is too busy for it now, so that it
+    /// asks again later.
+    pub fn refuse_waiting(&mut self, reason: &str) {
+        if let Some(request) = self.waiting.take() {
+            let is_only_head = request.method == "HEAD";
+            self.reply(
+                Response::error(503, reason),
+                request.keeps_alive,
+                is_only_head,
+            );
+        }
     }
 
     fn refuse(&mut self, status: u16, reason: &str) {

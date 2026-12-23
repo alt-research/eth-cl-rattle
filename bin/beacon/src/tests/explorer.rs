@@ -82,7 +82,12 @@ pub fn genesis(s: &Spec, slots: u64) -> BeaconState {
 }
 
 /// Opens a node that begins with a state.
-fn with_genesis(name: &str, spec: &Spec, state: &BeaconState, look: impl FnOnce(&mut Node)) {
+pub(super) fn with_genesis(
+    name: &str,
+    spec: &Spec,
+    state: &BeaconState,
+    look: impl FnOnce(&mut Node),
+) {
     with_client(name, spec, state, None, look);
 }
 
@@ -172,6 +177,7 @@ impl Rest {
             subnet_peers: &[],
             blobs: None,
             is_syncing: false,
+            archive: None,
         }
     }
 

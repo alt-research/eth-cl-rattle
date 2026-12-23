@@ -109,6 +109,7 @@ code here is written anew.
 | A parent that an answer leaves out is asked for by its root, which shows who left it out | Teku asks by root after an empty range, Nimbus blames a node that withheld blocks once a later one doesn't link |
 | A range that a node said was empty is asked for again, from another, once a block in it turns up | Lighthouse, Prysm |
 | The oldest block and its parent, written after the blocks, so that a crash only repeats work | Lighthouse (`AnchorInfo`), Prysm (`BackfillStatus`), Grandine |
+| Older blocks written beside the chain and not on its thread, and told of only once they are on the disk | Lighthouse (a worker of its beacon processor), Prysm (the loop of its backfill service), Teku (`onFinalizedBlocks`, which its storage answers later) |
 | A restart looks for blocks that were saved before that note | Nimbus, which finds its oldest block from the database |
 | As far back as `compute_min_epochs_for_block_requests`, which counts from now and is shorter from Gloas on | The consensus specs, Lighthouse, Prysm, Grandine |
 | Only while the head needs nothing from other nodes, and not early in a slot | Lighthouse (pauses during range sync, works at set times in a slot), Teku, Grandine |
@@ -125,6 +126,18 @@ code here is written anew.
 | Pauses between searches that find nothing, as small networks never have all subnets | Lighthouse, which tries three times |
 | The number of nodes in each subnet as `network_subnet_peer_count` | Teku |
 | Telling the execution client the columns that are kept, with the lowest bit first | Lighthouse, Prysm, Geth, Reth |
+
+For old states, in [archive.rs](../bin/beacon/src/archive.rs) and
+[state_diff.rs](../bin/beacon/src/state_diff.rs) of `beacon` and the [index](../crates/store/src/index.rs)
+of `store`. The code is written anew; the choices were measured as
+[TESTS.md](TESTS.md#old-states) says.
+
+| Idea | Where it is known from |
+|---|---|
+| Whole states and diffs at numbers of slots that are powers of 2, in `--hierarchy-exponents` | Lighthouse, with seven layers by default and two here; Prysm (`--state-diff-exponents`) and Grandine (`--state-hierarchy`) |
+| Validators compared one by one, balances and inactivity scores as differences, the rest as a delta of bytes | Lighthouse, with xdelta3 for the rest |
+| States in between made from the nearest kept one and the blocks after it | Lighthouse, Prysm, Teku, Lodestar and Nimbus, of which the last three keep only whole states |
+| `--archive` | Lighthouse, where it also makes the states from before the first one; Prysm has `--enable-archive` |
 
 For builders, in [builder](../crates/builder/src), [builders.rs](../bin/beacon/src/builders.rs)
 and [the validator client](../bin/validator/src/proposing.rs):

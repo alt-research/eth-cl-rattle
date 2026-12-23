@@ -478,3 +478,99 @@ fn the_genesis_block_is_not_asked_for_if_known() {
     assert!(world.run(100));
     assert_eq!(world.done.last().unwrap().block.place.slot, 1);
 }
+
+/// Whether a block of the chain has columns, from Fulu on.
+fn has_columns(one: &Slot) -> bool {
+    one.needs.columns
+        || one
+            .needs
+            .bid
+            .is_some_and(|bid| bid.has_blobs && one.is_revealed)
+}
+
+#[test]
+fn columns_of_blocks_on_the_disk() {
+    let mut world = World::new(300, 100, 200, 0, &[Way::Honest, Way::NoData, Way::Honest]);
+    // The node kept 40 and 120, and keeps 3 and 77 as well now.
+    let mut plan = Backfill::for_columns(COLUMNS.to_vec());
+    for peer in 1..=3 {
+        let columns = if peer == 2 {
+            Vec::new()
+        } else {
+            COLUMNS.to_vec()
+        };
+        plan.update(peer, status(400, 0), columns);
+    }
+    let chain: Vec<Slot> = world.chain.iter().rev().cloned().collect();
+    for one in &chain {
+        let missing = if has_columns(one) {
+            vec![3, 77]
+        } else {
+            Vec::new()
+        };
+        let place = Place {
+            slot: one.slot,
+            root: root(one.slot, 0),
+        };
+        let mut wanted = block(one.slot, 0, one.parent);
+        wanted.place = place;
+        plan.add_wanted(wanted, one.needs, missing);
+    }
+    world.backfill = plan;
+    world.windows.columns_from = 150;
+    let mut asks = 0;
+    for _ in 0..400 {
+        for ask in world.backfill.next(world.now, &world.windows, true) {
+            assert!(Backfill::is_for_columns(ask.number));
+            assert!(matches!(ask.request, Request::ColumnsByRange(_)));
+            asks += 1;
+            world.answer(ask);
+        }
+        world.done.extend(world.backfill.take_done());
+        if world.backfill.is_done() {
+            break;
+        }
+        world.now += 1_000;
+    }
+    assert!(world.backfill.is_done());
+    // All blocks, newest first, with the two columns that they lacked, but none out of the
+    // window.
+    assert_eq!(world.done.len(), chain.len());
+    for (done, one) in world.done.iter().zip(&chain) {
+        assert_eq!(done.block.place.slot, one.slot);
+        let mut indices: Vec<u64> = done.data.iter().map(|(index, _)| *index).collect();
+        indices.sort();
+        if has_columns(one) && one.slot >= 150 {
+            assert_eq!(indices, [3, 77], "slot {}", one.slot);
+        } else {
+            assert!(indices.is_empty(), "slot {}", one.slot);
+        }
+        assert!(done.payload.is_none());
+    }
+    assert!(asks < 40, "{asks}");
+    assert!(world.blames.is_empty());
+}
+
+#[test]
+fn blocks_that_wait_get_new_columns_too() {
+    let mut world = World::new(300, 100, 200, 0, &[Way::Honest]);
+    // Some blocks are linked and wait, or have some of their columns.
+    world.run(3);
+    world.backfill.keep_columns(vec![3, 40, 77, 120, 5]);
+    assert!(world.run(400));
+    let mut saw_five = false;
+    for done in &world.done {
+        let one = world.at(done.block.place.slot).unwrap();
+        let mut indices: Vec<u64> = done.data.iter().map(|(index, _)| *index).collect();
+        indices.sort();
+        if has_columns(one) && indices.contains(&5) {
+            assert_eq!(indices, [3, 5, 40, 77, 120], "slot {}", one.slot);
+            saw_five = true;
+        }
+    }
+    assert!(saw_five);
+    // The oldest were linked after the change.
+    let last = world.done.last().unwrap();
+    let one = world.at(last.block.place.slot).unwrap();
+    assert!(!has_columns(one) || last.data.len() == 5);
+}
