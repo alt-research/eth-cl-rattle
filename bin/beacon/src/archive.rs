@@ -115,6 +115,8 @@ pub struct Worker {
     done: Queue<Done>,
     /// The last whole state that was read, and its rules.
     whole: Option<(Name, Spec, BeaconState)>,
+    /// For the trees of a state that was read or made from a diff.
+    threads: usize,
 }
 
 impl Archive {
@@ -122,7 +124,10 @@ impl Archive {
     pub fn new(node: &mut Node, layers: Layers) -> (Archive, Worker) {
         node.database.keep_archive(layers.states);
         let files = node.database.files();
-        Archive::with(node.settings.spec, files, node.anchor.slot, layers)
+        let (archive, mut worker) =
+            Archive::with(node.settings.spec, files, node.anchor.slot, layers);
+        worker.threads = node.settings.threads;
+        (archive, worker)
     }
 
     /// The same for a database whose first state is of a slot.
@@ -134,6 +139,7 @@ impl Archive {
             jobs: jobs.other_end(),
             done: done.other_end(),
             whole: None,
+            threads: 1,
         };
         let archive = Archive {
             layers,
@@ -367,9 +373,10 @@ impl Worker {
             .files
             .read(name)?
             .ok_or("a whole state of the archive can't be read")?;
-        let (s, mut state) = parse_state(&self.spec, &record.content, "a state of the archive")?;
+        let content = &record.content;
+        let (s, mut state) = parse_state(&self.spec, content, "a state of the archive", 1)?;
         // So that the blocks after it hash only what they change, in each copy.
-        state.refresh(&s);
+        cores::refresh_state(&s, &mut state, self.threads);
         self.whole = Some((*name, s.clone(), state.clone()));
         Ok((s, state))
     }
@@ -397,7 +404,7 @@ impl Worker {
             .read(&Name::of_block(Kind::Block, name.slot, name.root))?
             .ok_or("the block of a diff can't be read")?;
         let (_, signed) = parse_block(&self.spec, &block.content, "a block of the archive")?;
-        state.refresh(&s);
+        cores::refresh_state(&s, &mut state, self.threads);
         if state.slot != name.slot || state.root(&s) != signed.message.state_root {
             return Err("a diff of the archive leads to another state".to_string());
         }

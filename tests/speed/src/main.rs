@@ -31,6 +31,7 @@ mod post_quantum;
 use std::env;
 use std::fs;
 use std::process::ExitCode;
+use std::thread::available_parallelism;
 use std::time::Instant;
 use transition::{Shared, Step};
 use types::{BeaconState, Ssz, encode};
@@ -77,9 +78,16 @@ fn run(count: u64, folder: Option<&str>) -> Result<(), String> {
     drop(bytes);
     let mut state = state;
 
-    // Nothing is known about this state yet.
+    // Nothing is known about this state yet. Its lists' trees are made on all threads that
+    // this program may use, as `beacon` does with a state that it read.
     let mut shared = Shared::new();
+    let threads = match available_parallelism() {
+        Ok(threads) => threads.get(),
+        Err(_) => 1,
+    };
+    println!("{:<52} {threads:>9}", "  (threads for it)");
     time("the root of the whole state", || {
+        cores::refresh_state(&s, &mut state, threads);
         Step::new(&s, &mut state, &mut shared).state_root()
     });
     let blocks = [

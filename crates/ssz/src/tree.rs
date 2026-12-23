@@ -3,7 +3,7 @@
 
 use crate::merkle::{Root, ZERO_ROOT, close_spine, depth_for, pad, zero_root};
 use crate::pages::Pages;
-use hashes::{sha256_pair, sha256_pairs};
+use hashes::{sha256_level, sha256_pair, sha256_pairs};
 
 /// What a tree looks like above its chunks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -104,6 +104,115 @@ impl Levels {
         }
         pad(self.top, self.levels.len(), depth)
     }
+
+    /// The levels over chunks, made anew. They are the same as those of `update` with
+    /// every chunk changed, and quicker to make, since each level is hashed in one go.
+    fn of_chunks(chunks: &[Root]) -> Levels {
+        let levels = levels_above(chunks, depth_for(chunks.len() as u64));
+        Levels {
+            top: match levels.last() {
+                Some(top) => top.node(0),
+                None => chunks.first().copied().unwrap_or(ZERO_ROOT),
+            },
+            levels,
+            size: chunks.len(),
+        }
+    }
+}
+
+/// The first `height` levels above some chunks, the parents of the chunks first. A level of
+/// one node has a parent too, with a tree of zeros beside it.
+fn levels_above(chunks: &[Root], height: usize) -> Vec<Pages<Root>> {
+    let mut levels = Vec::with_capacity(height);
+    if height == 0 {
+        return levels;
+    }
+    let mut level = Vec::with_capacity(chunks.len() / 2 + 1);
+    sha256_level(chunks, &ZERO_ROOT, &mut level);
+    let mut done = 1;
+    while done < height && done < 64 {
+        let mut above = Vec::with_capacity(level.len() / 2 + 1);
+        sha256_level(&level, &zero_root(done), &mut above);
+        levels.push(Pages::new(level, PAGE_SHIFT));
+        level = above;
+        done += 1;
+    }
+    levels.push(Pages::new(level, PAGE_SHIFT));
+    levels
+}
+
+/// Chunks of a list from a place on, which a part of its tree stands on: at most two to
+/// the power of `height` of them, from a place that is a multiple of that.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Span {
+    pub start: usize,
+    pub count: usize,
+    pub height: usize,
+}
+
+/// Spans of one height that cover `count` chunks: as few as there can be with no more than
+/// `wanted` of them, all full but the last. None if one would be enough, since then there is
+/// nothing to share out.
+pub fn spans(count: usize, wanted: usize) -> Vec<Span> {
+    let mut height = 1;
+    let mut size: usize = 2;
+    while height < 62 && size.saturating_mul(wanted) < count {
+        height += 1;
+        size = size.saturating_mul(2);
+    }
+    let mut spans = Vec::new();
+    if count <= size {
+        return spans;
+    }
+    let mut start = 0;
+    while start < count {
+        let end = start.saturating_add(size).min(count);
+        if end <= start {
+            break;
+        }
+        spans.push(Span {
+            start,
+            count: end - start,
+            height,
+        });
+        start = end;
+    }
+    spans
+}
+
+/// The lowest levels of a binary tree above the chunks of a span, which can be worked out
+/// apart from the rest, as on another thread. `Tree::of_parts` puts them together.
+pub struct Part {
+    start: usize,
+    /// How many chunks it was made of.
+    count: usize,
+    height: usize,
+    /// The parents of the chunks, theirs, and so on, `height` levels of them.
+    levels: Vec<Pages<Root>>,
+}
+
+impl Part {
+    /// The part above a span's chunks, which are given.
+    pub fn of(span: &Span, chunks: &[Root]) -> Part {
+        Part {
+            start: span.start,
+            count: chunks.len(),
+            height: span.height,
+            levels: levels_above(chunks, span.height),
+        }
+    }
+
+    /// Whether each level is as long as it has to be over the chunks.
+    fn is_whole(&self) -> bool {
+        let mut width = self.count;
+        for level in &self.levels {
+            width = width.div_ceil(2);
+            if level.len() != width {
+                return false;
+            }
+        }
+        self.levels.len() == self.height
+    }
 }
 
 /// Hashes the parents of changed nodes, and lists those in their place. There are `width`
@@ -185,6 +294,84 @@ impl Tree {
                 Form::Progressive => ZERO_ROOT,
             },
         }
+    }
+
+    /// A binary tree of the given depth, made anew over its chunks. It is the same as a new
+    /// tree after `update` with all of them.
+    pub fn binary_of(depth: usize, chunks: &[Root]) -> Tree {
+        let levels = Levels::of_chunks(chunks);
+        Tree {
+            form: Form::Binary(depth),
+            root: levels.root(depth),
+            parts: vec![levels],
+            count: chunks.len(),
+        }
+    }
+
+    /// The binary tree of `count` chunks from parts of it, which have to follow each other
+    /// from the first chunk on, each of one height and full but the last. Then it is the
+    /// same as `binary_of` with the chunks that the parts were made of. `None` if they don't
+    /// fit, or if there is only one.
+    pub fn of_parts(form: Form, count: usize, parts: Vec<Part>) -> Option<Tree> {
+        let Form::Binary(depth) = form else {
+            return None;
+        };
+        let height = parts.first()?.height;
+        if parts.len() < 2 || height == 0 || height >= 62 {
+            return None;
+        }
+        let size = 1usize.wrapping_shl(height as u32);
+        // Each part has to start where the last one ended, at a multiple of `size`.
+        let mut next = 0usize;
+        let mut end = 0usize;
+        for part in &parts {
+            if part.start != next || part.start != end || part.height != height {
+                return None;
+            }
+            if part.count == 0 || part.count > size || !part.is_whole() {
+                return None;
+            }
+            end = part.start.saturating_add(part.count);
+            next = next.saturating_add(size);
+        }
+        if end != count {
+            return None;
+        }
+        let mut levels = Vec::new();
+        for place in 0..height {
+            let mut pieces = Vec::with_capacity(parts.len());
+            for part in &parts {
+                if let Some(level) = part.levels.get(place) {
+                    pieces.push(level.clone());
+                }
+            }
+            levels.push(Pages::joined(&pieces, PAGE_SHIFT));
+        }
+        // The few levels above the parts.
+        let mut below = match levels.last() {
+            Some(level) => level.to_vec(),
+            None => Vec::new(),
+        };
+        let mut done = height;
+        while below.len() > 1 && done < 64 {
+            let mut above = Vec::with_capacity(below.len() / 2 + 1);
+            sha256_level(&below, &zero_root(done), &mut above);
+            levels.push(Pages::new(above.clone(), PAGE_SHIFT));
+            below = above;
+            done += 1;
+        }
+        let top = below.first().copied().unwrap_or(ZERO_ROOT);
+        let levels = Levels {
+            levels,
+            size: count,
+            top,
+        };
+        Some(Tree {
+            form,
+            root: levels.root(depth),
+            parts: vec![levels],
+            count,
+        })
     }
 
     pub fn form(&self) -> Form {

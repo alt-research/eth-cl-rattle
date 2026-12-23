@@ -64,7 +64,9 @@ before them, and checks each one, but not what its transactions do unless
 gets the state after the last one. Before the first of four or more blocks, the
 public keys of the active validators are decompressed on N threads, or on as
 many as the machine has cores. With --threads 1 there are no threads, and each
-key is decompressed when it is first used.
+key is decompressed when it is first used. Each command also makes the hash trees
+of a state that it reads on N threads, so that its root is quick. With --threads 1
+that waits until the root is first needed.
 With --execution-endpoint, each payload goes to the execution client through
 the Engine API. --execution-jwt-secret names their shared secret in hexadecimal.
 From Gloas on, give --payload-dir FOLDER to check signed payload envelopes in
@@ -580,7 +582,7 @@ fn state(options: &Options) -> Result<bool, String> {
         return Err("no state is given".to_string());
     }
     for path in &options.paths {
-        let (s, mut state) = read_state(&options.spec, path)?;
+        let (s, mut state) = read_state(&options.spec, path, options.threads)?;
         print(&describe(&s, &mut state))?;
     }
     Ok(true)
@@ -618,8 +620,8 @@ fn diff(options: &Options) -> Result<bool, String> {
     let [left, right] = options.paths.as_slice() else {
         return Err("two states are needed".to_string());
     };
-    let (s, left) = read_state(&options.spec, left)?;
-    let (other, right) = read_state(&options.spec, right)?;
+    let (s, left) = read_state(&options.spec, left, options.threads)?;
+    let (other, right) = read_state(&options.spec, right, options.threads)?;
     if s.fork != other.fork {
         return Err(format!(
             "one is of {}, and one of {}",
@@ -758,7 +760,7 @@ fn blocks(options: &Options) -> Result<bool, String> {
         Some((url, jwt)) => Some(Engine::connect(url, jwt, LONG_MS)?),
         None => None,
     };
-    let (s, mut state) = read_state(&options.spec, first)?;
+    let (s, mut state) = read_state(&options.spec, first, options.threads)?;
     let mut shared = Shared::new();
     let mut step = Step::new(&s, &mut state, &mut shared);
     learn_keys(&mut step, options.threads, paths.len());

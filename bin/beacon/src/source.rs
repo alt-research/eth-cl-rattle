@@ -64,17 +64,19 @@ impl Source {
         }
     }
 
-    /// A state by its name, such as `finalized`, also as it came.
+    /// A state by its name, such as `finalized`, also as it came. Its lists' trees are made on
+    /// `threads` threads, as `parse_state` says.
     pub fn state(
         &mut self,
         spec: &Spec,
         name: &str,
+        threads: usize,
     ) -> Result<(Spec, BeaconState, Vec<u8>), String> {
         let path = format!("/eth/v2/debug/beacon/states/{name}");
         let Some(bytes) = self.get(&path, SSZ)? else {
             return Err(format!("the node doesn't have the state {name}"));
         };
-        let (s, state) = parse_state(spec, &bytes, "the node's state")?;
+        let (s, state) = parse_state(spec, &bytes, "the node's state", threads)?;
         Ok((s, state, bytes))
     }
 

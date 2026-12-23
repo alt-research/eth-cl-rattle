@@ -6,7 +6,7 @@ from Rattle.types.crate.given use
     codec-impl-Ssz-for-u64-place-given, codec-impl-Ssz-for-u64-read-given, codec-impl-Ssz-for-u64-write-given,
     codec-impl-Ssz-for-u8-N-root-given, codec-impl-Ssz-for-u8-place-given, codec-impl-Ssz-for-u8-read-given,
     codec-impl-Ssz-for-u8-write-given, compare-compare_items-given, codec-impl-Leaves-tree_into-given, lists-add_chunks-given, lists-roots_of-given, lists-tops_of_trees-given,
-    lists-read_bodies-given, lists-read_fixed-given, lists-read_pages-given, lists-zero_items-given, spec-impl-Fork-from_name-given, spec-impl-Spec-fork_at-given, spec-latest-given,
+    lists-impl-Tracked-T-C-2-chunks_from-given, lists-read_bodies-given, lists-read_fixed-given, lists-read_pages-given, lists-zero_items-given, spec-impl-Fork-from_name-given, spec-impl-Spec-fork_at-given, spec-latest-given,
     spec-versions-given
 from Rattle.std.contracts use string-String-read-Hidden
 from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌≤◌
@@ -150,4 +150,13 @@ abbrev pub codec-impl-Ssz-for-u64-write {𝓁} : codec-impl-Ssz-for-u64-write-gi
 codec-impl-Ssz-for-u64-write = record {
   loop-i! = λ now. ⊤;
   loop-i!-measure = λ now. 8 - now.i!;
+}
+
+-- It goes on only while `place` grows.
+abbrev pub lists-impl-Tracked-T-C-2-chunks_from {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → lists-impl-Tracked-T-C-2-chunks_from-given {𝓁, _} g
+lists-impl-Tracked-T-C-2-chunks_from _ = record {
+  loop-place = λ now. ⊤;
+  loop-place-measure = λ now. now.end - now.place;
+  loop-place-2 = λ now. ⊤;
+  loop-place-2-measure = λ now. now.place-end - now.place;
 }

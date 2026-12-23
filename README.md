@@ -246,9 +246,10 @@ before:
 | Code | Property | Tool | Caveats |
 |---|---|---|---|
 | `beacon`, `validator`, `conformance` and `speed`, with all crates and library code in them | No undefined behavior, for any input | Rattle, at commit [`3237c1496`][commit] | Trust, Resources, Build |
-| The 36 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
+| 36 of the 37 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
 | `beacon` and `validator` | Neither panics, whatever the arguments and files, on any thread | The same | Trust, Resources, Build |
 | `crates/store/database`, which reads and writes the files | It never panics, whatever is in them | The same | Trust, Resources, Time, Build |
+| `crates/cores`, the 37th, which hashes a new state on several threads | It never panics, on any thread | The same | Trust, Resources, Build |
 
 Caveats:
 
@@ -258,8 +259,9 @@ Caveats:
 - **Time**: each function ends, but the proofs don't say how soon.
 - **Build**: this is about executables that Bazel built with proofs. One that Cargo
   built has none.
-- **Threads**: the crates start none. `beacon blocks` does, to decompress public keys
-  before the first block, through the fork and join of Rattle's library. So its proof covers
+- **Threads**: of the crates, only `crates/cores` starts them, to hash the lists of a state
+  that was just read. `beacon blocks` starts them too, to decompress public keys before the
+  first block. Both go through the fork and join of Rattle's library, so the proofs cover
   them, and safe code has no data races. `--threads 1` leaves them out.
 
 **What is not proved** is that any result is right. No contracts have been written for the

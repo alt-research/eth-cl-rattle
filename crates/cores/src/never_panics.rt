@@ -1,0 +1,16 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: none of its
+// functions panics. They start threads, so nothing here is proved to end.
+
+#![dialect(Rust)]
+#![never_panics]
+#![targets("x86_64-linux")]
+
+mod trees;
+
+pub use trees::{FEWEST_CHUNKS, refresh_state};
+
+/// Runs one closure on a new thread and one on this thread, and waits for both. `lib.rs`
+/// has a stand-in for Cargo's builds.
+mod threads {
+    pub use std::lang::rust::native::thread::join as both;
+}

@@ -7,6 +7,7 @@ rattle_binary(
     deps = [
         "//crates/bls",
         "//crates/config",
+        "//crates/cores",
         "//crates/light",
         "//crates/transition",
         "//crates/types",

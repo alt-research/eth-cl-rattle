@@ -584,7 +584,7 @@ fn real_states_come_back() {
     use std::time::Instant;
     let variable = |name: &str| std::env::var(name).unwrap();
     let spec = config::read(&read(&variable("ARCHIVE_CONFIG")).unwrap()).unwrap();
-    let (s0, first) = read_state(&spec, &variable("ARCHIVE_STATE")).unwrap();
+    let (s0, first) = read_state(&spec, &variable("ARCHIVE_STATE"), 1).unwrap();
     let exponent: u32 = std::env::var("ARCHIVE_EXPONENT").map_or(8, |text| text.parse().unwrap());
     let path = std::env::temp_dir().join(format!("archive-real-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);

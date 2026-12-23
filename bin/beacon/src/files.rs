@@ -41,10 +41,20 @@ fn parse_at<T: Ssz>(
     Ok((s, value))
 }
 
-/// A state, and the rules of its fork.
-pub fn parse_state(spec: &Spec, bytes: &[u8], name: &str) -> Result<(Spec, BeaconState), String> {
-    let (s, state) = parse_at(spec, bytes, slot_of_state(bytes), name)?;
+/// A state, and the rules of its fork. With more than one thread, the trees of its lists are
+/// made on them at once, so that its root is quick. With one, that waits until the root is
+/// first taken.
+pub fn parse_state(
+    spec: &Spec,
+    bytes: &[u8],
+    name: &str,
+    threads: usize,
+) -> Result<(Spec, BeaconState), String> {
+    let (s, mut state) = parse_at(spec, bytes, slot_of_state(bytes), name)?;
     check_state(&s, &state).map_err(|invalid| format!("{name}: {}", invalid.0))?;
+    if threads >= 2 {
+        cores::refresh_state(&s, &mut state, threads);
+    }
     Ok((s, state))
 }
 
@@ -68,8 +78,8 @@ pub fn parse_envelope(
         .map_err(|fault| format!("{name} isn't of {}: {}", s.fork.name(), fault.name()))
 }
 
-pub fn read_state(spec: &Spec, path: &str) -> Result<(Spec, BeaconState), String> {
-    parse_state(spec, &read(path)?, path)
+pub fn read_state(spec: &Spec, path: &str, threads: usize) -> Result<(Spec, BeaconState), String> {
+    parse_state(spec, &read(path)?, path, threads)
 }
 
 pub fn read_block(spec: &Spec, path: &str) -> Result<(Spec, SignedBeaconBlock), String> {
