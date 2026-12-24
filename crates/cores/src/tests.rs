@@ -3,10 +3,11 @@
 
 use crate::trees::{flags, numbers, old_roots, roots, validators};
 use crate::{
-    FEWEST_CHUNKS, FEWEST_KEYS, are_signed, check_block, find_places, refresh_state, sums_of,
+    FEWEST_CHUNKS, FEWEST_KEYS, are_signed, check_block, find_places, refresh_state, start_epoch,
+    sums_of,
 };
 use bls::{SecretKey, SignatureSet};
-use transition::{PqCheck, Shared, Unchecked};
+use transition::{PqCheck, Shared, Step, Totals, Unchecked};
 use types::shape::{HistoricalRoots, RandaoMixes, Registry};
 use types::{Aside, BeaconState, Capacity, Fork, PqSignature, Root, Spec, Ssz, Tracked, Validator};
 
@@ -240,6 +241,91 @@ fn a_state_has_the_same_root_on_any_number_of_threads() {
             }
             state.refresh(&s);
             assert_eq!(state.root(&s), changed.root(&s));
+        }
+    }
+}
+
+/// The votes of a slot change a flag in most chunks of a list, and those of a few in some.
+#[test]
+fn many_changes_give_the_same_root_on_any_number_of_threads() {
+    for fork in [Fork::Altair, Fork::Gloas] {
+        let s = Spec::mainnet(fork);
+        let count = 32 * 5 * FEWEST_CHUNKS as u64;
+        let mut before = state(&s, count);
+        before.refresh(&s);
+        for voters in [1000, 1300, 5000, count / 32, count] {
+            // Some come twice, and none in order.
+            let places: Vec<usize> = (0..voters).map(|i| (mix(i) % count) as usize).collect();
+            let vote = |state: &mut BeaconState| {
+                for place in &places {
+                    *state.current_epoch_participation.get_mut(*place).unwrap() = 7;
+                }
+                state.balances.push(5);
+                state.balances.pop();
+            };
+            let mut plain = state(&s, count);
+            vote(&mut plain);
+            let expected = plain.root(&s);
+            for threads in [0, 1, 2, 3, 16] {
+                let mut after = before.clone();
+                vote(&mut after);
+                refresh_state(&s, &mut after, threads);
+                assert_eq!(
+                    after.root(&s),
+                    expected,
+                    "{voters} voters, {threads} threads"
+                );
+                // The new tree is also right for what changes next.
+                let mut next = plain.clone();
+                for state in [&mut after, &mut next] {
+                    *state.current_epoch_participation.get_mut(33).unwrap() = 1;
+                }
+                after.refresh(&s);
+                assert_eq!(after.root(&s), next.root(&s));
+            }
+        }
+    }
+}
+
+/// Other threads find the next committees and duties, which changes nothing.
+#[test]
+fn an_epoch_starts_the_same_on_any_number_of_threads() {
+    for fork in [
+        Fork::Phase0,
+        Fork::Electra,
+        Fork::Fulu,
+        Fork::Gloas,
+        Fork::Heze,
+    ] {
+        let mut s = Spec::mainnet(fork);
+        for i in 0..=fork.index() {
+            s.epochs[i] = 0;
+        }
+        let start = 400 * s.slots_per_epoch;
+        for slot in [start - 32, start - 7, start - 1] {
+            let mut old = state(&s, 3000);
+            for i in 0..3000 {
+                let balance = 32_000_000_000 + mix(i) % 1_000_000;
+                *old.balances.get_mut(i as usize).unwrap() = balance;
+            }
+            old.slot = slot;
+            let mut expected = old.clone();
+            let mut shared = Shared::new();
+            let mut step = Step::new(&s, &mut expected, &mut shared);
+            step.process_slots(start).unwrap();
+            let committees = step.committees(401).unwrap();
+            let of_one = committees.members(&s, start + 32, 0);
+
+            for threads in [1, 2, 3, 8, 100] {
+                let mut new = old.clone();
+                let mut shared = Shared::new();
+                let now = start_epoch(&s, &mut new, &mut shared, &Totals::unknown(), threads);
+                assert_eq!(now, Ok(fork));
+                assert!(new == expected, "{} {slot} {threads}", fork.name());
+                let mut step = Step::new(&s, &mut new, &mut shared);
+                let committees = step.committees(401).unwrap();
+                assert_eq!(committees.members(&s, start + 32, 0), of_one);
+            }
         }
     }
 }

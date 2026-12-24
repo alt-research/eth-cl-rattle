@@ -10,7 +10,7 @@ use crate::chain::{Chain, Front};
 use crate::clock::{milliseconds, pause};
 use crate::desk::Desk;
 use crate::network::{Event, Order};
-use crate::node::{Origin, Settings, open};
+use crate::node::{Origin, Settings, Start, open};
 use crate::proving::cells_of;
 use crate::queue::{Bell, Queue};
 use crate::saver::{After, Job, Saver};
@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use store::Record;
-use types::{FAR_FUTURE, FORKS, Fork, Root, Spec, encode};
+use types::{BeaconState, FAR_FUTURE, FORKS, Fork, Root, Spec, Ssz, encode};
 
 /// The columns that the node keeps.
 const KEPT: [u64; 2] = [3, 7];
@@ -836,6 +836,7 @@ fn unsaved_blocks_are_limited() {
             records: Arc::new(vec![record]),
             removals: Vec::new(),
             after: After::Block,
+            start: None,
         });
     }
     std::thread::scope(|scope| {
@@ -852,6 +853,60 @@ fn unsaved_blocks_are_limited() {
         assert!(!saving.is_behind());
         drop(saving);
     });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The thread that writes to the disk also turns a final state into bytes, in its turn.
+#[test]
+fn another_thread_writes_the_state_to_start_from() {
+    let folder = std::env::temp_dir().join(format!("arrival-start-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let s = rules().at(Fork::Phase0);
+    let mut state = BeaconState::zero(&s);
+    state.slot = 9;
+    let bytes = encode(&s, &state);
+    let place = store::Place {
+        slot: 9,
+        root: [7; 32],
+    };
+    let mut database = Database::open(folder.to_str().unwrap(), [1; 32])
+        .unwrap()
+        .database;
+    let (saver, mut saving) = Saver::new(database.files());
+    let mut give = |number: u8, start| {
+        let record = Record::envelope(number as u64, [number; 32], vec![number; 70]);
+        saving.give(Job {
+            records: Arc::new(vec![record]),
+            removals: Vec::new(),
+            after: After::Block,
+            start,
+        });
+    };
+    give(1, None);
+    give(2, Some(Box::new(Start::new(place, s, state))));
+    give(3, None);
+    std::thread::scope(|scope| {
+        scope.spawn(|| saver.run());
+        let mut done = Vec::new();
+        for _ in 0..500 {
+            done.append(&mut saving.take());
+            if done.len() == 3 {
+                break;
+            }
+            pause(10);
+        }
+        assert_eq!(done.len(), 3);
+        assert!(done.iter().all(|saved| saved.trouble.is_none()));
+        assert!(matches!(done[1].after, After::Start(saved) if saved == place));
+        for saved in &done {
+            database.learn_records(&saved.records);
+        }
+        drop(saving);
+    });
+    assert!(database.index().has_state(&place));
+    let name = Record::state(place.root, bytes.clone()).unwrap().name;
+    let saved = std::fs::read(folder.join(name.path())).unwrap();
+    assert_eq!(Record::read(&name, saved).unwrap().content, bytes);
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

@@ -502,7 +502,7 @@ impl<'a> View<'a> {
         while validator < source.voting.len() {
             if !self.store.is_equivocating(validator)
                 && let Some(message) = self.store.last_message(validator)
-                && let Some(place) = message.place
+                && let Some(place) = message.place()
                 && self.store.epoch_of(message.slot) == self.current_epoch
                 && self.store.checkpoint_block(place, self.current_epoch) == target
             {

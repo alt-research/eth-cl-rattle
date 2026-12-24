@@ -50,6 +50,9 @@ best on plain functions and loops.
 | States that share the parts that are the same | All clients, each in its own way: see [below](#how-many-states-fit-in-memory) | [pages.rs](../crates/ssz/src/pages.rs) |
 | Shuffling a whole list at once, and not each index alone | Lighthouse, and most others | [shuffle.rs](../crates/transition/src/shuffle.rs) |
 | What the active validators hold, and how much of that has voted for the right target, summed up once and kept until the epoch ends, instead of counted again for each block | Lighthouse (`ProgressiveBalancesCache`), Teku, Lodestar | [totals.rs](../crates/transition/src/totals.rs) |
+| All rewards and penalties of an epoch in one pass over the validators | Lighthouse (`single_pass.rs`) | `reward` in [rewards.rs](../crates/transition/src/rewards.rs) |
+| All votes counted in one pass, when many have moved since the last count | Lodestar (`computeDeltas`, which always goes through all) | `count_votes` in [attestations.rs](../crates/fork_choice/src/attestations.rs) |
+| Votes wait a moment for others, to be checked in one batch | Nimbus (10 ms, up to 72 signatures), Lodestar (100 ms at most, 32 signatures) | `GATHER`, 10 ms, and `MOST_SIGNATURES`, 32, in [news.rs](../bin/beacon/src/news.rs) |
 | Blocks of fork choice in one list, each after its parent | The proto-array, by protolambda, which most clients use | [tree.rs](../crates/fork_choice/src/tree.rs) |
 | Keeping only the newest messages for slashing protection | EIP-3076's minimal strategy | [slashing_protection](../crates/slashing_protection/src) |
 | Running the official vectors as the main test | All clients | [tests/conformance](../tests/conformance) |

@@ -124,11 +124,10 @@ impl<'a> Step<'a> {
         self.decision_root(epoch).is_some()
     }
 
-    pub(crate) fn shuffle_committees(&self, epoch: u64, decision: Root) -> Outcome<Committees> {
-        let attesters = self.attesters_in(epoch)?;
-        let count = attesters.len() as u64;
-        let mut members = Vec::with_capacity(attesters.len());
-        for index in &attesters {
+    /// Validators in the order that a seed gives them.
+    pub(crate) fn shuffled(&self, indices: &[u64], seed: &Root) -> Outcome<Vec<u32>> {
+        let mut members = Vec::with_capacity(indices.len());
+        for index in indices {
             // So many validators would take more than 500 GB.
             ensure(
                 *index <= u32::MAX as u64,
@@ -136,10 +135,21 @@ impl<'a> Step<'a> {
             )?;
             members.push(*index as u32);
         }
-        if count > 0 {
-            let seed = self.seed(epoch, DOMAIN_BEACON_ATTESTER)?;
-            Shuffle::new(seed, count, self.s.shuffle_round_count).apply(&mut members);
+        if !indices.is_empty() {
+            let count = indices.len() as u64;
+            Shuffle::new(*seed, count, self.s.shuffle_round_count).apply(&mut members);
         }
+        Ok(members)
+    }
+
+    pub(crate) fn shuffle_committees(&self, epoch: u64, decision: Root) -> Outcome<Committees> {
+        let attesters = self.attesters_in(epoch)?;
+        let count = attesters.len() as u64;
+        let members = if count > 0 {
+            self.shuffled(&attesters, &self.seed(epoch, DOMAIN_BEACON_ATTESTER)?)?
+        } else {
+            Vec::new()
+        };
         let of_slot = divide(count, self.s.slots_per_epoch);
         let per_slot = divide(of_slot, self.s.target_committee_size);
         Ok(Committees {
@@ -233,8 +243,8 @@ impl<'a> Step<'a> {
     }
 
     /// The same for one place.
-    fn select_one(&self, candidates: &[u64], seed: &Root) -> Outcome<u64> {
-        Ok(*at(&self.select(candidates, seed, 1, true, &[])?, 0)?)
+    fn select_one(&self, candidates: &[u64], seed: &Root, weights: &[Weight]) -> Outcome<u64> {
+        Ok(*at(&self.select(candidates, seed, 1, true, weights)?, 0)?)
     }
 
     pub(crate) fn find_proposer(&self) -> Outcome<u64> {
@@ -261,7 +271,7 @@ impl<'a> Step<'a> {
         )?;
         let seed = self.seed(epoch, DOMAIN_BEACON_PROPOSER)?;
         let seed = self.slot_seed(&seed, slot);
-        self.select_one(&self.active_indices(epoch), &seed)
+        self.select_one(&self.active_indices(epoch), &seed, &[])
     }
 
     /// The proposers of an epoch whose randomness is fixed.
@@ -271,13 +281,25 @@ impl<'a> Step<'a> {
         } else {
             self.active_indices(epoch)
         };
+        self.find_proposers_in(epoch, &candidates, &[], 0, self.s.slots_per_epoch)
+    }
+
+    /// The same for the epoch's slots from `first` up to before `end`.
+    pub(crate) fn find_proposers_in(
+        &self,
+        epoch: u64,
+        candidates: &[u64],
+        weights: &[Weight],
+        first: u64,
+        end: u64,
+    ) -> Outcome<Vec<u64>> {
         let seed = self.seed(epoch, DOMAIN_BEACON_PROPOSER)?;
         let start = self.start_of(epoch)?;
         let mut proposers = Vec::new();
-        let mut i = 0;
-        while i < self.s.slots_per_epoch {
+        let mut i = first;
+        while i < end {
             let seed = self.slot_seed(&seed, add(start, i)?);
-            proposers.push(self.select_one(&candidates, &seed)?);
+            proposers.push(self.select_one(candidates, &seed, weights)?);
             i += 1;
         }
         Ok(proposers)
@@ -288,49 +310,81 @@ impl<'a> Step<'a> {
     pub(crate) fn find_ptcs(&self, epoch: u64) -> Outcome<Vec<Ptc>> {
         let committees = self.shuffle_committees(epoch, [0; 32])?;
         let weights = self.weigh().unwrap_or_default();
-        self.find_ptcs_in(epoch, &committees, &weights)
+        self.find_ptcs_in(epoch, &committees, &weights, 0, self.s.slots_per_epoch)
     }
 
-    /// The same for the epoch that is decided when the current one ends. Its committees are
-    /// kept, since its attestations will need them.
+    /// The committees of the epoch that is decided when the current one ends. They only depend
+    /// on its last block's randomness and on who is active then, and whoever becomes active or
+    /// leaves from now on does so later. So they can be found while `close_epoch` runs, with the
+    /// state from before it. `None` from Izar on, where the end of the epoch has a say in them.
+    pub fn next_committees(&self) -> Outcome<Option<Committees>> {
+        if self.s.has(Fork::Izar) {
+            return Ok(None);
+        }
+        // `keep_next_committees` knows which block decided them.
+        Ok(Some(self.shuffle_committees(self.epoch_to_fix(), [0; 32])?))
+    }
+
+    /// Takes what `next_committees` found, between `close_epoch` and `open_epoch`.
+    pub fn keep_next_committees(&mut self, mut committees: Committees) {
+        if let Some(decision) = self.last_block
+            && self
+                .shared
+                .find_committees(committees.epoch, &decision, committees.is_set)
+                .is_none()
+        {
+            committees.decision = decision;
+            self.shared.keep_committees(committees);
+        }
+    }
+
+    /// The payload timeliness committees of that epoch. Its other committees are kept, since
+    /// its attestations will need them.
     pub(crate) fn find_new_ptcs(&mut self, epoch: u64) -> Outcome<Vec<Ptc>> {
         let Some(decision) = self.last_block else {
             return self.find_ptcs(epoch);
         };
-        let committees = self.shuffle_committees(epoch, decision)?;
+        if let Some(ptcs) = self.take_ptcs() {
+            return Ok(ptcs);
+        }
+        let slots = self.s.slots_per_epoch;
+        let is_set = self.s.has(Fork::Izar);
+        let place = match self.shared.find_committees(epoch, &decision, is_set) {
+            Some(place) => place,
+            None => {
+                let committees = self.shuffle_committees(epoch, decision)?;
+                self.shared.keep_committees(committees)
+            }
+        };
+        let Some(committees) = self.shared.committees.get(place) else {
+            return Err(Invalid("the committees aren't known"));
+        };
         let weights = self.weigh();
         let ptcs = match &weights {
-            Some(weights) => self.find_ptcs_in(epoch, &committees, weights)?,
-            None => self.find_ptcs_in(epoch, &committees, &[])?,
+            Some(weights) => self.find_ptcs_in(epoch, committees, weights, 0, slots)?,
+            None => self.find_ptcs_in(epoch, committees, &[], 0, slots)?,
         };
         if let Some(weights) = weights {
-            // All effective balances of the next epoch are fixed already.
-            let next = self.current_epoch().saturating_add(1);
-            self.shared
-                .keep_weights(next, decision, self.s.fork, weights);
-        }
-        if self
-            .shared
-            .find_committees(epoch, &decision, committees.is_set)
-            .is_none()
-        {
-            self.shared.keep_committees(committees);
+            self.keep_next_weights(decision, weights);
         }
         Ok(ptcs)
     }
 
-    fn find_ptcs_in(
+    /// Those of the epoch's slots from `first` up to before `end`.
+    pub(crate) fn find_ptcs_in(
         &self,
         epoch: u64,
         committees: &Committees,
         weights: &[Weight],
+        first: u64,
+        end: u64,
     ) -> Outcome<Vec<Ptc>> {
         let seed = self.seed(epoch, DOMAIN_PTC_ATTESTER)?;
         let start = self.start_of(epoch)?;
         let size = self.s.ptc_seats();
         let mut ptcs = Vec::new();
-        let mut i = 0;
-        while i < self.s.slots_per_epoch {
+        let mut i = first;
+        while i < end {
             let slot = add(start, i)?;
             let mut candidates = Vec::new();
             let mut index = 0;

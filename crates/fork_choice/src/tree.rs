@@ -145,7 +145,7 @@ impl Store {
 
     /// The node that a vote is for.
     fn node_of(&self, message: &Message) -> Option<Node> {
-        let place = message.place?;
+        let place = message.place()?;
         let entry = self.entries.get(place)?;
         let status = if !entry.has_late_payload() || entry.slot >= message.slot {
             PayloadStatus::Pending
@@ -175,6 +175,7 @@ impl Store {
         {
             let tally = self.count_all(&balances.each);
             self.tally = Some(tally);
+            self.moved = 0;
         }
         Ok(match &self.tally {
             Some(tally) => self.with_descendants(tally.clone()),
@@ -184,6 +185,9 @@ impl Store {
 
     /// Changes the tally after a validator's vote has changed.
     pub(crate) fn move_vote(&mut self, validator: usize, old: Option<Message>, new: Message) {
+        if self.tally.is_none() {
+            return;
+        }
         let balance = match &self.balances {
             Some(balances) => balances.each.get(validator).copied().unwrap_or(0),
             None => 0,

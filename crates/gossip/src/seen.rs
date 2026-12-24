@@ -2,6 +2,7 @@
 // can't keep the right one out.
 
 use table::{Key, Set, Table};
+use transition::Totals;
 use types::network::{PartialDataColumnHeader, ProposerPreferences};
 use types::{BeaconState, Bits, Fork, IndexedAttestation, Root, SignedBeaconBlockHeader};
 
@@ -63,6 +64,7 @@ pub(crate) struct Advanced {
     pub root: Root,
     pub fork: Fork,
     pub state: BeaconState,
+    pub totals: Totals,
 }
 
 pub struct Seen {

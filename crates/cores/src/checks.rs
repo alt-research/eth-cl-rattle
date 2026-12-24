@@ -1,12 +1,14 @@
 // What `Step::apply_unchecked` leaves to be checked of a block: its signatures, for which the
 // keys of tens of thousands of voters have to be added up, and the root of the state. The first
-// is shared out among some threads, and the root is worked out on one more.
+// is shared out among some threads. The root is worked out on others at the same time. Most of it
+// is one thread's work after an ordinary block, except for the list of who voted in the epoch.
 //
 // Each thread checks a batch of signatures of its own, which costs one more pairing and one more
 // final exponentiation than a single batch for all. So the work is a bit more in all, and done
 // much sooner.
 
 use crate::threads::both;
+use crate::trees::refresh_state;
 use bls::{KeySum, SignatureSet, verify_batch};
 use std::sync::Arc;
 use transition::{Outcome, PqCheck, Shared, Unchecked, WRONG_SIGNATURE, ensure};
@@ -35,7 +37,7 @@ pub fn check_block(
     let (signed, has_root) = both(
         || check_signatures(s, shared, &validators, unchecked, threads.saturating_sub(1)),
         || {
-            state.refresh(s);
+            refresh_state(s, state, threads / 2);
             state.root(s) == root
         },
     );

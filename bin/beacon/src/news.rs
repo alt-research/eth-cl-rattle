@@ -1,10 +1,20 @@
 // What has come from the network and waits for the chain. A payload counts only if it's here
 // early in its slot, so blocks and payloads go first, then columns, and then votes, of which
 // there are many, in turns with all else. Within each of the four, the oldest goes first.
+//
+// Votes wait for others for a moment, since many signatures take little longer to check than one.
+// This learns from Nimbus and Lodestar, which gather them as well.
 
 use crate::network::Event;
 use crate::votes::Vote;
 use gossip::Topic;
+
+/// How many signatures of votes are checked together at most, or two more. If the validators
+/// signed the same, each of them takes about a tenth of the time that it takes alone.
+pub const MOST_SIGNATURES: usize = 32;
+
+/// How long a vote waits for others at most, in milliseconds.
+pub const GATHER: u64 = 10;
 
 /// Things in the order in which they came.
 struct Line<T> {
@@ -42,7 +52,19 @@ pub struct News {
     urgent: Line<Event>,
     columns: Line<Event>,
     votes: Line<Event>,
+    /// How many signatures they have.
+    signatures: usize,
+    /// When the votes are checked, however few there are.
+    votes_due: u64,
     rest: Line<Event>,
+}
+
+/// How many signatures a vote has.
+fn signatures_in(event: &Event) -> usize {
+    match event {
+        Event::Message { topic, .. } => Vote::signatures_in(*topic),
+        _ => 0,
+    }
 }
 
 impl News {
@@ -51,17 +73,26 @@ impl News {
             urgent: Line::new(),
             columns: Line::new(),
             votes: Line::new(),
+            signatures: 0,
+            votes_due: 0,
             rest: Line::new(),
         }
     }
 
-    pub fn add(&mut self, events: Vec<Event>) {
+    /// Takes in what came by `now`, in milliseconds.
+    pub fn add(&mut self, events: Vec<Event>, now: u64) {
         for event in events {
             let line = match &event {
                 Event::Message { topic, .. } => match topic {
                     Topic::Block | Topic::Payload => &mut self.urgent,
                     Topic::Column(_) => &mut self.columns,
-                    topic if Vote::has_topic(*topic) => &mut self.votes,
+                    topic if Vote::has_topic(*topic) => {
+                        if self.votes.is_empty() {
+                            self.votes_due = now.saturating_add(GATHER);
+                        }
+                        self.signatures = self.signatures.saturating_add(signatures_in(&event));
+                        &mut self.votes
+                    }
                     _ => &mut self.rest,
                 },
                 _ => &mut self.rest,
@@ -71,7 +102,36 @@ impl News {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.urgent.is_empty() && self.columns.is_empty() && self.has_only_urgent()
+        self.urgent.is_empty()
+            && self.columns.is_empty()
+            && self.votes.is_empty()
+            && self.rest.is_empty()
+    }
+
+    /// Whether there is nothing to do at `now` but to wait for more votes.
+    pub fn can_wait(&self, now: u64) -> bool {
+        self.urgent.is_empty() && self.columns.is_empty() && self.has_only_urgent(now)
+    }
+
+    /// Lets the votes wait no longer.
+    pub fn hurry(&mut self) {
+        self.votes_due = 0;
+    }
+
+    /// When the votes are checked at the latest, if there are any.
+    pub fn votes_due(&self) -> Option<u64> {
+        if self.votes.is_empty() {
+            None
+        } else {
+            Some(self.votes_due)
+        }
+    }
+
+    fn are_votes_due(&self, now: u64) -> bool {
+        // If the clock was set back, they would wait for long.
+        let is_set_back = now.saturating_add(GATHER) < self.votes_due;
+        !self.votes.is_empty()
+            && (self.signatures >= MOST_SIGNATURES || now >= self.votes_due || is_set_back)
     }
 
     /// Whether there is a block or a payload.
@@ -96,25 +156,27 @@ impl News {
         out
     }
 
-    /// The next votes, with not many more than `most` signatures.
-    pub fn next_votes(&mut self, most: usize) -> Vec<Event> {
+    /// The next votes, with not many more than `MOST_SIGNATURES`, if they are due.
+    pub fn next_votes(&mut self, now: u64) -> Vec<Event> {
         let mut out = Vec::new();
+        if !self.are_votes_due(now) {
+            return out;
+        }
         let mut count = 0usize;
-        while count < most {
+        while count < MOST_SIGNATURES {
             let Some(event) = self.votes.next() else {
                 break;
             };
-            if let Event::Message { topic, .. } = &event {
-                count = count.saturating_add(Vote::signatures_in(*topic));
-            }
+            count = count.saturating_add(signatures_in(&event));
             out.push(event);
         }
+        self.signatures = self.signatures.saturating_sub(count);
         out
     }
 
-    /// Whether there are no votes and nothing else that can wait.
-    pub fn has_only_urgent(&self) -> bool {
-        self.votes.is_empty() && self.rest.is_empty()
+    /// Whether no votes are due, and there is nothing else that isn't urgent.
+    pub fn has_only_urgent(&self, now: u64) -> bool {
+        !self.are_votes_due(now) && self.rest.is_empty()
     }
 
     /// The next of all others.

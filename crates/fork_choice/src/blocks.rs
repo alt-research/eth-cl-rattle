@@ -73,7 +73,7 @@ impl Store {
     }
 
     /// Whether a block can be looked at now. Gives its parent.
-    fn check_place(&self, block: &BeaconBlock) -> Outcome<usize> {
+    pub(crate) fn check_place(&self, block: &BeaconBlock) -> Outcome<usize> {
         let Some(parent) = self.find(&block.parent_root) else {
             return Err(Invalid("a block's parent isn't known"));
         };
@@ -164,7 +164,7 @@ impl Store {
             && before.state.latest_execution_payload_header == ExecutionPayloadHeader::zero(&s)
             && block.body.execution_payload != ExecutionPayload::zero(&s);
 
-        let (from, mut state, totals) = self.state_before(parent, block.slot)?;
+        let (from, mut state, totals) = self.take_state_before(parent, block.slot)?;
         let mut step = Step::new(&self.s.at(from), &mut state, &mut self.shared);
         step.recall(&totals);
         let unchecked = step.apply_unchecked(signed)?;

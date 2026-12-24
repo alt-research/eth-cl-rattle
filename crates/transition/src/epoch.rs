@@ -11,6 +11,12 @@ use types::{BuilderPendingPayment, Fork, HistoricalSummary, Memo, Seq, Ssz, Trac
 impl<'a> Step<'a> {
     /// All that happens at the end of the current epoch, in order.
     pub fn process_epoch(&mut self) -> Outcome {
+        self.settle_epoch()?;
+        self.fix_duties()
+    }
+
+    /// What counts the epoch's votes and changes balances and validators.
+    pub(crate) fn settle_epoch(&mut self) -> Outcome {
         let s = self.s.clone();
         // None of these three steps changes a validator.
         let brief = self.brief()?;
@@ -44,13 +50,18 @@ impl<'a> Step<'a> {
         } else {
             self.process_participation_record_updates();
         }
-        if s.has(Fork::Fulu) {
+        Ok(())
+    }
+
+    /// What draws the duties of one more epoch, with the new balances.
+    pub(crate) fn fix_duties(&mut self) -> Outcome {
+        if self.s.has(Fork::Fulu) {
             self.process_proposer_lookahead()?;
         }
-        if s.has(Fork::Izar) {
+        if self.s.has(Fork::Izar) {
             self.process_attesting_set_update()?;
         }
-        if s.has(Fork::Gloas) {
+        if self.s.has(Fork::Gloas) {
             self.process_ptc_window()?;
         }
         Ok(())
@@ -139,7 +150,11 @@ impl<'a> Step<'a> {
         let epoch = self.epoch_to_fix();
         let slots = self.s.slots_per_epoch as usize;
         let mut lookahead = rest(self.state.proposer_lookahead.to_vec(), slots);
-        lookahead.extend(self.find_proposers(epoch)?);
+        let proposers = match self.take_proposers() {
+            Some(proposers) => proposers,
+            None => self.find_proposers(epoch)?,
+        };
+        lookahead.extend(proposers);
         self.state.proposer_lookahead = Seq::new(lookahead);
         Ok(())
     }

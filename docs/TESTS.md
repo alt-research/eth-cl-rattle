@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 7497e51bdce3a89a2d1c8f9fd26583228920627714763de2c95f3e9e94ae3071
+# d635faca3f00ad7219966191ef6004d91ab0a693eac5d87e5e92693c3d6b8702
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# cb473daadd6f3363bad5cca1bb619c80a4dfade6bf4efe6671cb5a18b4891942
-# a416aba0b55dde799e02dac85239576aa701b1a12cf3a8b51212058f28dce1c1
-# f8dd6c90599b35893d61b3b888171a503bae7cd1e6d4c46166c850d203c4739a
-# bae1bf590e1893e0d31d98059af344f555a8951438116a659d18037be1dc05a1
+# addf80dd1fdea982c4b8c4eb21b20d6d77acfea89e171e919cbc63dc87c2fab0
+# 24c9bbc6c5cb6f31520d0040dde2f50acba3a438d0fdf5028117ddde03ad16e5
+# ad45a524115262c0626e2d039db3b0223722eff2d9a1d329a7e5974282e517b4
+# 7ae83ab4721de49fcd614afa664fd749add4a56687933562b7b1e41ec8277f53
 ```
 
 ## The vectors
@@ -26,7 +26,7 @@ None of them are in this repository. Each archive goes into a folder of its own:
 | `consensus` | `general.tar.gz` of the [consensus specs, v1.7.2](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.2) | `3bb36a4b261a117ef69367dce45b5f143125e5491b98317d8ce45ca364026f02` |
 | `consensus` | `minimal.tar.gz` | `36dd0660a5beb3d3216dc053dd313f5dbeb8f28991952534192f713efd8b5227` |
 | `consensus` | `mainnet.tar.gz` | `6500428842fb10efb211799db7accd2e5f95510bfa96fa51166d56edadc6a947` |
-| `compliance` | `comptests.tar.gz` of [v1.7.1](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.1), since v1.7.2 had none yet on December 23, 2026 | `991aebc5c85fef2bbd77f755710445ece8315f6f39ed0d56828560c72b852072` |
+| `compliance` | `comptests.tar.gz` of v1.7.2 | `b7eb9f764aa9342d0e2a5cb19c5d0a1c400fe703debf55d1b46a4dd4b52eac22` |
 | `crypto` | `tests.zip` of the [cryptography specs, v0.1.0](https://github.com/ethereum/cryptography-specs/releases/tag/v0.1.0) | `eeb4893eb544f770810d9499007ebb0b9319431ea412bd54736e1c274da3d037` |
 | `ssz` | The fixtures of the [SSZ specs, v0.2.0](https://github.com/ethereum/ssz-specs/releases/tag/v0.2.0) | `a4431f19f99b6f153517cc53c96a0aba6e0713255e7283f795452b13ca91a776` |
 | `bls` | The YAML files of [bls12-381-tests, v0.1.2](https://github.com/ethereum/bls12-381-tests/releases/tag/v0.1.2) | `a4ef909b6248395094949a3bcdeb4e1b5b999733d4436f2c5006edba99d29279` |
@@ -757,6 +757,59 @@ range is now asked for at once after a short answer, and from a second node if t
 are needed soon. In a simulation in [tests.rs](../crates/peers/src/tests.rs) with nodes that send only the first
 five blocks of a range, 100 slots took 23 requests and 1.5 s, and 71 requests and 2.5 s before. Nine mistakes put
 in on purpose are all noticed. It hasn't been measured on a real network.
+
+**Starting an epoch on several threads.** A block at the start of an epoch then still took 640 to 910 ms to apply
+on Hoodi, where an ordinary one takes 7. Now the rewards are worked out in one pass over the balances. Other
+threads shuffle the committees meanwhile and draw who proposes and who votes on payloads two epochs ahead.
+The parts of the state's root that changed a lot are hashed on several threads, and another thread writes the
+state to start from. When more than an eighth of all validators have voted anew, the fork choice counts all votes
+again in one pass, and doesn't move each vote by itself. By `speed apart 16` on 109 blocks of Hoodi, on
+December 24, 2026 (UTC):
+
+| | Before | After |
+|---|---|---|
+| Applying the first block of an epoch, ms, median and range of 9 | 797, 698 to 911 | 325, 311 to 345 |
+| Applying another block, ms, median of each of three runs | 7.3, 7.7, 7.6 | 7.1, 6.7, 6.6 |
+
+The two versions, both built with proofs, caught up with Hoodi at the same time and from the same state, 28 hours
+old and 8,400 slots behind, with 16 vCPUs each:
+
+| | At the head after | Behind after 300 s | CPU time | Memory at the end |
+|---|---|---|---|---|
+| Before | 815 s | 5,032 slots | 1,677 s | 3.4 GiB |
+| After | 626 s | 3,955 slots | 1,701 s | 3.4 GiB |
+
+This pair ran once. How long it takes depends on the nodes that send the blocks, too: earlier builds of this change
+were there after 495 to 519 s on the same day. The table before this one is from the same machine.
+
+**The sync committee's turn.** Every 256 epochs, the state chooses the sync committee after the next one.
+From Electra on, a validator with 32 ETH is only taken in one of 64 tries, so on a network where all have so
+little there are about 33,000 tries, and each looked up its candidate in the shuffled list by itself, with 90
+hashes and more. On December 24, 2026 (UTC), this node had the first block of epoch 2,304 of the public
+`hegota-devnet-0` 1.87 s after the start of its slot, and a second one 2.02 s, where five other clients had it
+after 0.21 to 0.38 s. Now all candidates are shuffled at once. With 16 threads, that block took 921 to 927 ms to
+apply before, and 18 to 19 ms after, in three runs each of builds by Cargo with the
+[devnet's patches](NETWORKS.md#public-networks).
+
+In a recording of a later epoch's start, the node also did that work three times: for the epoch's first block,
+for a bid, and for a proposer's preferences, which both look at the next epoch, too. Now it is done once for all
+three (`an_epoch_is_started_once` in `crates/gossip`).
+
+**Beside five other clients.** In the same way, one pair at a time and for at most 900 s each, with an earlier
+version of this change (its commits up to 5370ec6):
+
+| Other client | This client at the head after | The other after 900 s | Memory, this and the other | CPU time, this and the other |
+|---|---|---|---|---|
+| Lighthouse v8.4.0-rc.2 | 720 s | 6,649 slots behind | 3.4 and 4.6 GiB | 1,617 and 1,522 s |
+| Grandine 3.0.0-rc.5 | 591 s | 6,142 slots behind | 3.3 and 5.8 GiB | 1,299 and 2,012 s |
+| Nimbus v26.12.0 | 540 s | 6,427 slots behind | 3.4 and 4.0 GiB | 1,263 and 731 s |
+| Teku 26.12.0 | 582 s | 6,704 slots behind | 3.4 and 11.2 GiB | 1,311 and 1,975 s |
+
+This says less about how fast the others compute than it seems to. Lighthouse used 1.7 cores of 16 and warned twice
+that it had few peers, and Nimbus and Teku had 7 peers at the end, so they probably waited for blocks and columns of
+others most of the time. Each pair ran once. Lodestar, in the table further above, was the only one that came close.
+The machine's processor, an Intel Xeon at 2.2 GHz, has no SHA instructions. This client doesn't use them, but
+others do where they are there, and would hash faster then.
 
 ## Older blocks
 

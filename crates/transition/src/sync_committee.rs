@@ -6,15 +6,32 @@ use crate::constants::{
 use crate::math::{Outcome, divide, multiply};
 use crate::signing;
 use crate::step::Step;
-use types::{Seq, SyncAggregate, SyncCommittee};
+use types::{Fork, Seq, SyncAggregate, SyncCommittee};
 
 impl<'a> Step<'a> {
-    /// The committee that starts after the next one.
-    pub fn next_sync_committee(&mut self) -> Outcome<SyncCommittee> {
+    /// Who is in the committee that starts after the next one.
+    pub(crate) fn next_sync_members(&self) -> Outcome<Vec<u64>> {
         let epoch = self.current_epoch().saturating_add(1);
         let seed = self.seed(epoch, DOMAIN_SYNC_COMMITTEE)?;
-        let candidates = self.active_indices(epoch);
-        let members = self.select(&candidates, &seed, self.s.sync_committee_size, true, &[])?;
+        let mut candidates = self.active_indices(epoch);
+        // From Electra on, a validator with little balance is seldom taken, so there are ten
+        // thousands of tries. One place of the shuffled list takes as many hashes as there are
+        // rounds, and all places together take less than those.
+        let is_fine = self.s.has(Fork::Electra);
+        if is_fine {
+            let shuffled = self.shuffled(&candidates, &seed)?;
+            candidates.clear();
+            for index in &shuffled {
+                candidates.push(*index as u64);
+            }
+        }
+        let size = self.s.sync_committee_size;
+        self.select(&candidates, &seed, size, !is_fine, &[])
+    }
+
+    /// The committee that starts after the next one.
+    pub fn next_sync_committee(&mut self) -> Outcome<SyncCommittee> {
+        let members = self.next_sync_members()?;
         let pubkeys = self.pubkeys(&members)?;
         let aggregate_pubkey = self.shared.aggregate_key(&pubkeys)?;
         Ok(SyncCommittee {

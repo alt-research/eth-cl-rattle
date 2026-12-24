@@ -3,7 +3,7 @@
 
 use super::explorer::{extend, genesis, spec};
 use super::light::with_real_keys;
-use crate::node::{Origin, Settings, open};
+use crate::node::{Origin, Settings, Start, open};
 use follow::Genesis;
 use store::Record;
 use types::{FAR_FUTURE, Fork, encode};
@@ -11,8 +11,8 @@ use types::{FAR_FUTURE, Fork, encode};
 /// Grows a chain with one empty slot until a newer final state is saved. That is of the last
 /// block before slot 256, where epoch 32 of minimal's eight slots begins. Then it starts
 /// again, and the chain has to grow further. `next_fork` is the epoch of Bellatrix. With
-/// `points_later`, the pointers to the head come to the disk one block later, as from the
-/// thread that writes them.
+/// `points_later`, the pointers to the head and the final state come to the disk one block
+/// later, as from the thread that writes them.
 fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64, points_later: bool) {
     let mut s = spec(Fork::Altair);
     s.epochs[Fork::Bellatrix.index()] = next_fork;
@@ -47,12 +47,23 @@ fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64, points_later: bo
         node.tick();
         node.points_later = points_later;
         let mut coming: Option<Record> = None;
+        let mut next: Option<Start> = None;
         for slot in 1..=slots - 5 {
             if slot != empty {
                 extend(&mut node, slot);
             }
             if let Some(record) = coming.take() {
                 node.database.save(&[record]).unwrap();
+            }
+            if let Some(start) = next.take() {
+                let before = node.anchor;
+                assert_ne!(before, start.place);
+                node.database.save(&[start.record().unwrap()]).unwrap();
+                node.start_saved(start.place);
+            }
+            if let Some(start) = node.next_start.take() {
+                assert!(points_later);
+                next = Some(start);
             }
             if let Some(pointers) = node.pointers.take() {
                 coming = Some(node.database.index().point(pointers).unwrap());

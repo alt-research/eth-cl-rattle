@@ -64,10 +64,6 @@ const MOST_AT_ONCE: usize = 32;
 /// With more threads, all 128 of a block can be proved together.
 const MOST_COLUMNS: usize = 128;
 
-/// How many signatures of votes are checked together at most, or two more. If the validators
-/// signed the same, each of them takes about a tenth of the time that it takes alone.
-const MOST_SIGNATURES: usize = 32;
-
 /// How many blocks are added before the head is looked for and saved, while others are far
 /// ahead.
 const BATCH: usize = 32;
@@ -395,6 +391,7 @@ impl<'a> Chain<'a> {
             self.check_asked();
             self.execute();
             self.add_ready()?;
+            self.give_start();
             self.give_pointers();
             self.ask(now);
             let may_ask = self.follows && !self.pool.is_busy();
@@ -676,11 +673,14 @@ impl<'a> Chain<'a> {
         let is_alone = self.events.is_alone();
         self.use_own_columns();
         self.use_blobs();
-        self.news.add(self.events.take());
-        if self.news.is_empty() {
-            if is_alone {
+        self.news.add(self.events.take(), milliseconds());
+        if is_alone {
+            if self.news.is_empty() {
                 return Err("the network has stopped".to_string());
             }
+            self.news.hurry();
+        }
+        if self.news.can_wait(milliseconds()) {
             // News from the network, the answers of other threads and the clients of the API
             // ring this bell. Some of what clients sent may wait from before.
             if !self
@@ -689,7 +689,10 @@ impl<'a> Chain<'a> {
                 .is_some_and(|front| front.server.has_more())
             {
                 let now = milliseconds();
-                let due = self.next_due(now);
+                let mut due = self.next_due(now);
+                if let Some(time) = self.news.votes_due() {
+                    due = due.min(time);
+                }
                 // At least 1 ms, so that a time that stays due can't keep the thread busy.
                 self.events.bell().listen(due.saturating_sub(now).max(1));
             }
@@ -711,7 +714,7 @@ impl<'a> Chain<'a> {
         // Some votes and one of the others have their turn, however much else there is. A block
         // or a payload that comes meanwhile is next.
         loop {
-            let votes = self.news.next_votes(MOST_SIGNATURES);
+            let votes = self.news.next_votes(milliseconds());
             self.judge_votes(votes);
             let mut count = 0usize;
             while count < MOST_AT_ONCE
@@ -719,13 +722,13 @@ impl<'a> Chain<'a> {
             {
                 self.take(event)?;
                 count = count.saturating_add(1);
-                self.news.add(self.events.take());
+                self.news.add(self.events.take(), milliseconds());
                 if self.news.has_urgent() || milliseconds() >= end {
                     break;
                 }
             }
-            let is_over = self.news.has_urgent() || self.news.has_only_urgent();
-            if is_over || milliseconds() >= end {
+            let now = milliseconds();
+            if self.news.has_urgent() || self.news.has_only_urgent(now) || now >= end {
                 break;
             }
         }
@@ -1174,6 +1177,7 @@ impl<'a> Chain<'a> {
                 self.node.database.expect(&records);
                 saving.give(SaveJob {
                     records,
+                    start: None,
                     removals: Vec::new(),
                     after: After::Payload(place),
                 });
@@ -1206,6 +1210,7 @@ impl<'a> Chain<'a> {
         match &mut self.saving {
             Some(saving) => saving.give(SaveJob {
                 records: Arc::new(Vec::new()),
+                start: None,
                 removals: vec![name],
                 after: After::Removal,
             }),
@@ -1232,10 +1237,25 @@ impl<'a> Chain<'a> {
             database.forget(&saved.removals);
             match saved.after {
                 After::Payload(place) => self.pool.payload_saved(&place.root),
+                After::Start(place) => self.node.start_saved(place),
                 After::Block | After::Pointers | After::Removal => {}
             }
         }
         Ok(())
+    }
+
+    /// Gives the other thread a final state to start from, if there is a new one.
+    fn give_start(&mut self) {
+        if let Some(saving) = &mut self.saving
+            && let Some(start) = self.node.next_start.take()
+        {
+            saving.give(SaveJob {
+                records: Arc::new(Vec::new()),
+                removals: Vec::new(),
+                after: After::Start(start.place),
+                start: Some(Box::new(start)),
+            });
+        }
     }
 
     /// Gives the other thread the newest pointers to the head, once the database knows all
@@ -1255,11 +1275,12 @@ impl<'a> Chain<'a> {
                 self.node.pointers = None;
                 saving.give(SaveJob {
                     records: Arc::new(vec![record]),
+                    start: None,
                     removals: Vec::new(),
                     after: After::Pointers,
                 });
             }
-            // This thread saves states itself, so it won't come.
+            // The node only names a state that the database knows, so it won't come.
             Err(Missing::State) => {
                 self.node.pointers = None;
                 log("The new head isn't noted on the disk, since the state to start from is gone");
@@ -1979,6 +2000,7 @@ impl<'a> Chain<'a> {
                 self.node.database.expect(&records);
                 saving.give(SaveJob {
                     records,
+                    start: None,
                     removals: Vec::new(),
                     after: After::Block,
                 });

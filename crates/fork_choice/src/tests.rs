@@ -6,7 +6,7 @@ use crate::store::PayloadVote;
 use transition::{Shared, Step};
 use types::{
     Aside, Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
-    Checkpoint, Extra, FAR_FUTURE, Fork, PqSignature, Root, Seq, Spec, Ssz, Validator,
+    Bits, Checkpoint, Extra, FAR_FUTURE, Fork, PqSignature, Root, Seq, Spec, Ssz, Validator,
     ValidatorPqRegistration,
 };
 
@@ -228,6 +228,96 @@ fn committees_come_from_the_chain_as_it_was() {
     assert_eq!(view.members(0, slots - 1).unwrap().len() as u64, CORE + 8);
 }
 
+/// Applying a block finds who voted in it, and the store keeps that for the block's votes. If
+/// another block was applied since, they have to be found again.
+#[test]
+fn a_block_s_votes_go_to_its_own_voters() {
+    let s = spec(FAR_FUTURE);
+    let mut store = store(&s, |_| ());
+    let mut votes = Vec::new();
+    let mut voters = Vec::new();
+    for index in 0..2 {
+        let committee = store.at_block(0, |step| step.committee(0, index));
+        let committee = committee.unwrap().unwrap();
+        let mut vote = Attestation::zero(&s);
+        vote.committee_bits.set(index as usize, true);
+        vote.aggregation_bits = Bits::zeros(committee.len());
+        vote.aggregation_bits.set(1, true);
+        votes.push(vote);
+        voters.push(vec![committee[1]]);
+    }
+    assert_ne!(voters[0], voters[1]);
+    let mut block = BeaconBlock::zero(&s);
+    block.slot = 1;
+    block.parent_root = store.entries[0].root;
+    block.body.attestations = Seq::new(votes);
+    let root = block.root(&s);
+    let state = store.entries[0].state.clone();
+    let entry = store.new_entry(root, &block, state, Some(0));
+    store.insert(entry);
+    let mut given = |kept| {
+        store.voters = kept;
+        let votes = store.take_votes(&block, true);
+        let each = votes.iter().map(|vote| vote.attesting_indices.to_vec());
+        (each.collect::<Vec<_>>(), store.voters.is_none())
+    };
+    assert_eq!(given(None), (voters.clone(), true));
+    // What was kept for this block is used as it is.
+    let kept = vec![vec![7], vec![8, 9]];
+    assert_eq!(given(Some((root, kept.clone()))), (kept.clone(), true));
+    assert_eq!(given(Some(([9; 32], kept))), (voters, true));
+}
+
+/// Whether votes are moved one by one or all are counted again, the totals are right.
+#[test]
+fn totals_follow_the_votes() {
+    let s = spec(FAR_FUTURE);
+    let mut store = store(&s, |_| ());
+    for slot in 1..3 {
+        let block = first_block(&store, slot);
+        let state = store.entries[0].state.clone();
+        let entry = store.new_entry(block.root(&s), &block, state, Some(0));
+        store.insert(entry);
+    }
+    let balances = store.balances().unwrap().each.clone();
+    store.equivocating = vec![false; COUNT as usize];
+    store.equivocating[20] = true;
+    store.justified_scores().unwrap();
+    let mut moved_so_far = 0;
+    // The last vote is older than those before it, so it moves nothing.
+    for (slot, place, index, many) in [
+        (4, 0, 0, false),
+        (5, 1, 1, false),
+        (6, 2, 0, true),
+        (7, 1, 0, false),
+        (9, 2, 1, true),
+        (8, 0, 0, false),
+    ] {
+        let mut data = vote(&store, slot);
+        data.index = index;
+        if many {
+            store.moved = 5000;
+        }
+        let attesters: Vec<u64> = (slot * 2..slot * 2 + 30).collect();
+        store.count_votes(&data, place, &attesters);
+        assert_eq!(store.tally.is_none(), many);
+        let scores = store.justified_scores().unwrap();
+        assert_eq!(scores, store.attestation_scores(&balances), "{slot}");
+        let all: u64 = scores[0][2];
+        assert!(all > moved_so_far || slot == 8);
+        moved_so_far = all;
+        if many {
+            assert_eq!(store.moved, 0);
+        }
+    }
+    // Where a block no longer is, its votes count for nothing.
+    let mut message = store.last_message(30).unwrap();
+    assert_eq!(message.place(), Some(2));
+    message.set_place(None);
+    assert_eq!((message.place(), message.slot), (None, 9));
+    assert_eq!(size_of_val(&store.messages[30]), 16);
+}
+
 #[test]
 fn who_signed_twice_counts_for_the_block_even_if_slashed() {
     let s = spec(0);
@@ -342,4 +432,144 @@ fn the_next_epoch_is_ready_before_its_first_block() {
     // A block in the old epoch still goes on from the state before, a later one from this.
     assert_eq!(store.state_before(0, start - 1).unwrap().1.slot, 0);
     assert_eq!(store.state_before(0, start + 3).unwrap().1.slot, start);
+}
+
+/// The first block of an epoch after the store's only block.
+fn first_block(store: &Store, slot: u64) -> BeaconBlock {
+    let mut block = BeaconBlock::zero(&store.s.at(store.s.fork_at(slot / store.s.slots_per_epoch)));
+    block.slot = slot;
+    block.parent_root = store.entries[0].root;
+    // It doesn't build on the payload of the block before, which never came.
+    let bid = &mut block.body.signed_execution_payload_bid.message;
+    bid.parent_block_hash = [1; 32];
+    block
+}
+
+/// Moves a state on to the start of the next epoch, as a node does on two threads.
+fn move_on(store: &mut Store, block: &BeaconBlock) {
+    let mut ahead = store.epoch_before(block).unwrap();
+    let s = store.s.at(ahead.fork);
+    let mut step = Step::new(&s, &mut ahead.state, &mut store.shared);
+    step.process_slots(store.s.slots_per_epoch).unwrap();
+    ahead.fork = step.s.fork;
+    store.keep_ahead(ahead);
+}
+
+#[test]
+fn a_state_made_for_an_empty_first_slot_is_the_checkpoint_s() {
+    start_with_an_empty_slot(FAR_FUTURE, Fork::Heze);
+}
+
+#[test]
+fn a_state_made_for_a_block_in_the_first_slot_goes_into_it() {
+    start_with_a_block(FAR_FUTURE, Fork::Heze);
+}
+
+/// The same if a fork starts there.
+#[test]
+fn states_made_ahead_go_into_izar() {
+    start_with_an_empty_slot(1, Fork::Izar);
+    start_with_a_block(1, Fork::Izar);
+}
+
+fn start_with_an_empty_slot(izar: u64, expected_fork: Fork) {
+    let s = spec(izar);
+    let start = s.slots_per_epoch;
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, start + 5);
+    let block = first_block(&store, start + 2);
+    move_on(&mut store, &block);
+    // It is there for this block and later ones, but not for one before.
+    assert!(store.epoch_before(&block).is_none());
+    for (slot, expected) in [(start - 1, 0), (start, start), (start + 2, start)] {
+        let (_, state, _) = store.state_before(0, slot).unwrap();
+        assert_eq!(state.slot, expected);
+    }
+    let (fork, state, _) = store.take_state_before(0, start + 2).unwrap();
+    assert_eq!((fork, state.slot), (expected_fork, start));
+    assert!(store.ahead.is_some());
+    let checkpoint = Checkpoint {
+        epoch: 1,
+        root: store.entries[0].root,
+    };
+    for _ in 0..2 {
+        assert_eq!(store.checkpoint_state(&checkpoint), Ok(0));
+        assert!(store.ahead.is_none() && store.checkpoint_states.len() == 1);
+        assert!(store.checkpoint_states[0].state == state);
+    }
+}
+
+fn start_with_a_block(izar: u64, expected_fork: Fork) {
+    let s = spec(izar);
+    let start = s.slots_per_epoch;
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, start);
+    let block = first_block(&store, start);
+    move_on(&mut store, &block);
+    let (fork, state, _) = store.take_state_before(0, start).unwrap();
+    assert_eq!((fork, state.slot), (expected_fork, start));
+    assert!(store.ahead.is_none());
+    // Then the next one starts from the block's own state again.
+    assert_eq!(store.take_state_before(0, start).unwrap().1.slot, 0);
+}
+
+/// Two blocks in a row can each have a state that was made ahead. One is never taken for the
+/// other's.
+#[test]
+fn a_state_made_for_another_block_is_not_used() {
+    let s = spec(FAR_FUTURE);
+    let start = s.slots_per_epoch;
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, start);
+    let block = first_block(&store, start);
+    let mut others = Vec::new();
+    for _ in 0..2 {
+        move_on(&mut store, &block);
+        let mut other = store.ahead.take().unwrap();
+        other.checkpoint.root = [9; 32];
+        others.push(other);
+    }
+    store.ahead = others.pop();
+    store.checkpoint_states.extend(others);
+    assert_eq!(store.state_before(0, start).unwrap().1.slot, 0);
+    assert_eq!(store.take_state_before(0, start).unwrap().1.slot, 0);
+    assert!(store.ahead.is_some());
+}
+
+/// A node only does this work for a block that it would add.
+#[test]
+fn no_state_is_made_for_a_block_that_can_t_be_added() {
+    let s = spec(1);
+    let start = s.slots_per_epoch;
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, start);
+    assert!(store.epoch_before(&first_block(&store, start)).is_some());
+    // One in the same epoch, one from the future, and one after an epoch without any block.
+    assert!(
+        store
+            .epoch_before(&first_block(&store, start - 1))
+            .is_none()
+    );
+    assert!(
+        store
+            .epoch_before(&first_block(&store, start + 1))
+            .is_none()
+    );
+    go_to(&mut store, 3 * start);
+    assert!(
+        store
+            .epoch_before(&first_block(&store, start + 1))
+            .is_some()
+    );
+    assert!(
+        store
+            .epoch_before(&first_block(&store, 2 * start))
+            .is_none()
+    );
+    // One whose parent nobody knows, or is wrong.
+    let mut block = first_block(&store, start);
+    block.parent_root = [9; 32];
+    assert!(store.epoch_before(&block).is_none());
+    store.entries[0].is_invalid = true;
+    assert!(store.epoch_before(&first_block(&store, start)).is_none());
 }

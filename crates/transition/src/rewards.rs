@@ -110,6 +110,24 @@ impl Duty {
     }
 }
 
+/// What rewards and penalties from Altair on depend on, besides the validator.
+struct Terms {
+    /// By the flag.
+    duties: [Duty; 3],
+    /// The base reward for one increment of effective balance.
+    per_increment: u64,
+    /// What a balance times its inactivity score is divided by.
+    inactivity: u64,
+}
+
+/// What a flag is worth to validators with some effective balance.
+#[derive(Clone, Copy)]
+struct Worth {
+    balance: u64,
+    reward: Outcome<u64>,
+    penalty: u64,
+}
+
 /// What someone with some effective balance gets who does everything right.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct IdealReward {
@@ -464,66 +482,126 @@ impl<'a> Step<'a> {
         })
     }
 
-    /// Rewards for one flag, from Altair on.
-    fn flag_deltas(&mut self, brief: &Brief, flag: u32) -> Outcome<Deltas> {
-        let count = brief.kinds.len();
-        let mut deltas = Deltas::new(count);
-        let duty = self.duty(brief, flag)?;
-        // Most validators have the same balance as the one before, and so the same share.
-        let mut last = None;
-        let mut i = 0;
-        while i < count {
-            if *at(&brief.kinds, i)? & ELIGIBLE != 0 {
-                let balance = *at(&brief.effective_balances, i)?;
-                let share = match last {
-                    Some((of, share)) if of == balance => share,
-                    _ => multiply(self.base_reward(balance)?, duty.weight)?,
-                };
-                last = Some((balance, share));
-                // Who is seldom drawn gets and loses more when it is.
-                let mut candidates = 1;
-                let mut seats = 1;
-                if let Some(sets) = &brief.sets
-                    && *at(&brief.kinds, i)? & IN_ORBIT != 0
-                {
-                    candidates = sets.candidates;
-                    seats = sets.orbit;
-                }
-                if self.has_participated(brief, i, flag, IN_PREVIOUS)? {
-                    let reward = scale(duty.reward(share)?, candidates, seats)?;
-                    put(&mut deltas.rewards, i, reward);
-                } else if flag as usize != TIMELY_HEAD {
-                    let penalty = scale(share / WEIGHT_DENOMINATOR, candidates, seats)?;
-                    put(&mut deltas.penalties, i, penalty);
-                }
-            }
-            i += 1;
-        }
-        Ok(deltas)
-    }
-
-    fn inactivity_deltas(&mut self, brief: &Brief) -> Outcome<Deltas> {
-        let count = brief.kinds.len();
-        let mut deltas = Deltas::new(count);
+    /// What rewards and penalties from Altair on depend on, besides the validator.
+    fn terms(&mut self, brief: &Brief) -> Outcome<Terms> {
         let quotient = if self.s.has(Fork::Bellatrix) {
             self.s.inactivity_penalty_quotient_bellatrix
         } else {
             self.s.inactivity_penalty_quotient_altair
         };
-        let denominator = multiply(self.s.inactivity_score_bias, quotient)?;
+        Ok(Terms {
+            duties: [
+                self.duty(brief, 0)?,
+                self.duty(brief, 1)?,
+                self.duty(brief, 2)?,
+            ],
+            per_increment: self.base_reward_per_increment()?,
+            inactivity: multiply(self.s.inactivity_score_bias, quotient)?,
+        })
+    }
+
+    /// The reward and the penalty of a validator for one flag, from Altair on. `last` has what
+    /// the flag is worth to the validator before, since most have the same balance.
+    fn flag_delta(
+        &self,
+        brief: &Brief,
+        terms: &Terms,
+        flag: usize,
+        i: usize,
+        last: &mut Option<Worth>,
+    ) -> Outcome<(u64, u64)> {
+        let kind = *at(&brief.kinds, i)?;
+        if kind & ELIGIBLE == 0 {
+            return Ok((0, 0));
+        }
+        let balance = *at(&brief.effective_balances, i)?;
+        let worth = match *last {
+            Some(worth) if worth.balance == balance => worth,
+            _ => {
+                let duty = at(&terms.duties, flag)?;
+                let increments = divide(balance, self.s.effective_balance_increment);
+                let share = multiply(multiply(increments, terms.per_increment)?, duty.weight)?;
+                Worth {
+                    balance,
+                    reward: duty.reward(share),
+                    penalty: share / WEIGHT_DENOMINATOR,
+                }
+            }
+        };
+        *last = Some(worth);
+        let (mut reward, mut penalty) = (0, 0);
+        if self.has_participated(brief, i, flag as u32, IN_PREVIOUS)? {
+            reward = worth.reward?;
+        } else if flag != TIMELY_HEAD {
+            penalty = worth.penalty;
+        }
+        // Who is seldom drawn gets and loses more when it is.
+        if let Some(sets) = &brief.sets
+            && kind & IN_ORBIT != 0
+        {
+            reward = scale(reward, sets.candidates, sets.orbit)?;
+            penalty = scale(penalty, sets.candidates, sets.orbit)?;
+        }
+        Ok((reward, penalty))
+    }
+
+    /// What a validator loses for its votes that were missing while nothing was final, from
+    /// Altair on.
+    fn inactivity_penalty(&self, brief: &Brief, terms: &Terms, i: usize) -> Outcome<u64> {
+        if *at(&brief.kinds, i)? & ELIGIBLE == 0
+            || self.has_participated(brief, i, TIMELY_TARGET as u32, IN_PREVIOUS)?
+        {
+            return Ok(0);
+        }
+        let score = *self.state.inactivity_scores.at(i)?;
+        scale(*at(&brief.effective_balances, i)?, score, terms.inactivity)
+    }
+
+    /// Rewards for one flag, from Altair on.
+    fn flag_deltas(&self, brief: &Brief, terms: &Terms, flag: usize) -> Outcome<Deltas> {
+        let count = brief.kinds.len();
+        let mut deltas = Deltas::new(count);
+        let mut last = None;
         let mut i = 0;
         while i < count {
-            if *at(&brief.kinds, i)? & ELIGIBLE != 0
-                && !self.has_participated(brief, i, TIMELY_TARGET as u32, IN_PREVIOUS)?
-            {
-                let score = *self.state.inactivity_scores.at(i)?;
-                let balance = *at(&brief.effective_balances, i)?;
-                let penalty = scale(balance, score, denominator)?;
-                put(&mut deltas.penalties, i, penalty);
-            }
+            let (reward, penalty) = self.flag_delta(brief, terms, flag, i, &mut last)?;
+            put(&mut deltas.rewards, i, reward);
+            put(&mut deltas.penalties, i, penalty);
             i += 1;
         }
         Ok(deltas)
+    }
+
+    fn inactivity_deltas(&self, brief: &Brief, terms: &Terms) -> Outcome<Deltas> {
+        let count = brief.kinds.len();
+        let mut deltas = Deltas::new(count);
+        let mut i = 0;
+        while i < count {
+            let penalty = self.inactivity_penalty(brief, terms, i)?;
+            put(&mut deltas.penalties, i, penalty);
+            i += 1;
+        }
+        Ok(deltas)
+    }
+
+    /// The balance of a validator after all its rewards and penalties, from Altair on. It stops
+    /// at zero after each penalty, so their order matters.
+    fn paid(
+        &self,
+        brief: &Brief,
+        terms: &Terms,
+        i: usize,
+        old: u64,
+        last: &mut [Option<Worth>; 3],
+    ) -> Outcome<u64> {
+        let mut balance = old;
+        let mut flag = 0;
+        while flag < 3 {
+            let (reward, penalty) = self.flag_delta(brief, terms, flag, i, &mut last[flag])?;
+            balance = add(balance, reward)?.saturating_sub(penalty);
+            flag += 1;
+        }
+        Ok(balance.saturating_sub(self.inactivity_penalty(brief, terms, i)?))
     }
 
     /// All parts of the rewards, in the order in which they count: source,
@@ -535,11 +613,12 @@ impl<'a> Step<'a> {
 
     fn reward_parts_of(&mut self, brief: &Brief) -> Outcome<Vec<Deltas>> {
         if self.s.has(Fork::Altair) {
+            let terms = self.terms(brief)?;
             return Ok(vec![
-                self.flag_deltas(brief, 0)?,
-                self.flag_deltas(brief, 1)?,
-                self.flag_deltas(brief, 2)?,
-                self.inactivity_deltas(brief)?,
+                self.flag_deltas(brief, &terms, 0)?,
+                self.flag_deltas(brief, &terms, 1)?,
+                self.flag_deltas(brief, &terms, 2)?,
+                self.inactivity_deltas(brief, &terms)?,
             ]);
         }
         let attesters = self.attesters_of(self.previous_epoch())?;
@@ -642,26 +721,33 @@ impl<'a> Step<'a> {
         if self.current_epoch() == GENESIS_EPOCH {
             return Ok(());
         }
-        let parts = self.reward_parts_of(brief)?;
-        // Balances stop at zero, so it matters how the parts are added up.
-        let adds_up_first = !self.s.has(Fork::Altair);
         let count = self.state.validators.len();
         if self.state.balances.len() != count {
             return Err(Invalid::SHORT);
         }
         let mut balances = Vec::with_capacity(count);
         let mut i = 0usize;
+        if self.s.has(Fork::Altair) {
+            // A list for each part, as before Altair, would take longer to fill than all else.
+            let terms = self.terms(brief)?;
+            let mut last = [None; 3];
+            for page in self.state.balances.pages() {
+                for old in page.iter() {
+                    balances.push(self.paid(brief, &terms, i, *old, &mut last)?);
+                    i = i.saturating_add(1);
+                }
+            }
+            self.state.balances.replace(balances);
+            return Ok(());
+        }
+        let parts = self.reward_parts_of(brief)?;
         for page in self.state.balances.pages() {
             for old in page.iter() {
                 let mut balance = *old;
                 let mut penalty = 0;
                 for part in &parts {
                     balance = add(balance, *at(&part.rewards, i)?)?;
-                    if adds_up_first {
-                        penalty = add(penalty, *at(&part.penalties, i)?)?;
-                    } else {
-                        balance = balance.saturating_sub(*at(&part.penalties, i)?);
-                    }
+                    penalty = add(penalty, *at(&part.penalties, i)?)?;
                 }
                 balances.push(balance.saturating_sub(penalty));
                 i = i.saturating_add(1);

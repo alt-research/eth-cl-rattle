@@ -5,7 +5,7 @@ use super::gloas::{genesis, key};
 use crate::chain::Chain;
 use crate::clock::{milliseconds, pause};
 use crate::network::{Event, Order};
-use crate::news::News;
+use crate::news::{GATHER, MOST_SIGNATURES, News};
 use crate::node::{Origin, Settings, open};
 use crate::prover::Prover;
 use crate::queue::Queue;
@@ -61,27 +61,65 @@ fn blocks_and_payloads_go_first() {
         events.push(message(id as u8, topic, Vec::new()));
     }
     events.push(Event::Gone(8));
-    news.add(events);
+    news.add(events, 100);
     let ids = |events: &[Event]| events.iter().map(id_of).collect::<Vec<u8>>();
     assert_eq!(news.next_urgent().as_ref().map(id_of), Some(2));
     // What comes later goes behind all that is like it.
-    news.add(vec![
+    let more = vec![
         message(9, Topic::Block, Vec::new()),
         message(10, Topic::Column(8), Vec::new()),
         message(11, Topic::Aggregate, Vec::new()),
-    ]);
+    ];
+    news.add(more, 105);
     assert_eq!(news.next_urgent().as_ref().map(id_of), Some(5));
     assert_eq!(news.next_urgent().as_ref().map(id_of), Some(9));
     assert!(news.next_urgent().is_none());
     assert_eq!(ids(&news.next_columns(2)), [1, 4]);
     assert_eq!(ids(&news.next_columns(9)), [6, 10]);
     assert!(news.next_columns(9).is_empty() && !news.is_empty());
-    // An aggregate has three signatures.
-    assert_eq!(ids(&news.next_votes(2)), [0, 3]);
-    assert_eq!(ids(&news.next_votes(2)), [7, 11]);
-    assert!(news.next_votes(2).is_empty() && !news.has_only_urgent());
+    assert_eq!(ids(&news.next_votes(100 + GATHER)), [0, 3, 7, 11]);
+    assert!(news.next_votes(1000).is_empty() && !news.has_only_urgent(1000));
     assert_eq!(news.next_other().as_ref().map(id_of), Some(8));
     assert!(news.next_other().is_none() && news.is_empty());
+}
+
+/// Votes that come soon after one another are checked together.
+#[test]
+fn votes_wait_for_others_for_a_moment() {
+    let mut news = News::new();
+    let vote = |id| message(id, Topic::Vote(0), Vec::new());
+    assert!(news.votes_due().is_none() && news.can_wait(100));
+    news.add(vec![vote(0)], 100);
+    news.add(vec![vote(1)], 100 + GATHER - 1);
+    assert_eq!(news.votes_due(), Some(100 + GATHER));
+    let early = 100 + GATHER - 1;
+    assert!(news.can_wait(early) && news.next_votes(early).is_empty() && !news.is_empty());
+    assert!(!news.can_wait(100 + GATHER));
+    assert_eq!(news.next_votes(100 + GATHER).len(), 2);
+    assert!(news.is_empty() && news.votes_due().is_none());
+
+    // Anything else goes on meanwhile.
+    news.add(vec![vote(2), Event::Gone(3)], 200);
+    assert!(!news.can_wait(200) && !news.has_only_urgent(200));
+    assert_eq!(news.next_other().as_ref().map(id_of), Some(3));
+    assert!(news.can_wait(200));
+    // They don't wait if nothing more can come, or if the clock was set back.
+    assert_eq!(news.next_votes(199 + GATHER).len(), 0);
+    assert_eq!(news.next_votes(50).len(), 1);
+    news.add(vec![vote(4)], 300);
+    news.hurry();
+    assert_eq!(news.next_votes(300).len(), 1);
+
+    // As soon as there are enough, they are due. An aggregate has three signatures.
+    let aggregates = MOST_SIGNATURES / 3 + 1;
+    let all: Vec<Event> = (0..aggregates + 1)
+        .map(|id| message(id as u8, Topic::Aggregate, Vec::new()))
+        .collect();
+    news.add(all, 400);
+    assert_eq!(news.next_votes(400).len(), aggregates);
+    // The last one is as old as those.
+    assert!(news.next_votes(401).is_empty());
+    assert_eq!(news.next_votes(400 + GATHER).len(), 1);
 }
 
 /// The verdicts among the orders to the network.

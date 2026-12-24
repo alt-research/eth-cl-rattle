@@ -2,9 +2,11 @@
 // the first time that its root is taken, and the checks of a block's signatures.
 
 mod checks;
+mod epochs;
 mod trees;
 
 pub use checks::{FEWEST_KEYS, FEWEST_SETS, are_signed, check_block, find_places, sums_of};
+pub use epochs::start_epoch;
 pub use trees::{FEWEST_CHUNKS, refresh_state};
 
 /// Rattle's library has this function, with a contract. Rust's doesn't, so this stands in

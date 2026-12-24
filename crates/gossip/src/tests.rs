@@ -1,11 +1,12 @@
 // The names of topics, the checks of light clients' updates, and exits that come again.
 
 use crate::{Gate, LightSent, Refusal, Seen, Topic, has_most_signers};
-use fork_choice::Store;
+use fork_choice::{CheckpointState, Store};
+use transition::{Step, Totals};
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::{
-    Aside, AttesterSlashing, BeaconBlock, BeaconState, FAR_FUTURE, Fork, Seq, SignedBeaconBlock,
-    SignedVoluntaryExit, Spec, Ssz, Validator, VoluntaryExit,
+    Aside, AttesterSlashing, BeaconBlock, BeaconState, Checkpoint, FAR_FUTURE, Fork, Seq,
+    SignedBeaconBlock, SignedVoluntaryExit, Spec, Ssz, Validator, VoluntaryExit,
 };
 
 mod izar;
@@ -206,6 +207,9 @@ fn store_with_exit(exit_epoch: u64) -> Store {
         aside: Aside::default(),
     });
     state.balances.push(32_000_000_000);
+    state.previous_epoch_participation.push(0);
+    state.current_epoch_participation.push(0);
+    state.inactivity_scores.push(0);
     let mut block = BeaconBlock::zero(&altair);
     block.state_root = state.root(&altair);
     Store::new(&s, state, &block).unwrap()
@@ -243,6 +247,74 @@ fn an_exit_that_comes_again() {
         gate.voluntary_exit(&exit),
         Err(Refusal::Ignore("a validator is leaving already"))
     );
+}
+
+/// What the gate finds of a state after the first block, moved on to a slot.
+fn look_at(store: &mut Store, seen: &mut Seen, slot: u64) -> (u64, u64) {
+    let mut gate = Gate::new(store, seen, 0);
+    let look = |step: &mut Step| Ok((step.state.slot, step.state.genesis_time));
+    gate.at_later_slot(0, slot, look).unwrap()
+}
+
+/// Messages about the next epoch find the state that was made for its first block, and if they
+/// come before that, they make it.
+#[test]
+fn an_epoch_is_started_once() {
+    let mut store = store_with_exit(FAR_FUTURE);
+    let start = store.s.slots_per_epoch;
+    let mut seen = Seen::default();
+    assert_eq!(look_at(&mut store, &mut seen, start - 1), (start - 1, 0));
+    assert_eq!(store.state_before(0, start).unwrap().1.slot, 0);
+    assert_eq!(look_at(&mut store, &mut seen, start), (start, 0));
+    assert_eq!(store.state_before(0, start).unwrap().1.slot, start);
+    assert_eq!(store.prepare_epoch(), Ok(false));
+
+    // One that is there already, with a mark on it.
+    let mut store = store_with_exit(FAR_FUTURE);
+    let mut seen = Seen::default();
+    let (fork, mut state, _) = store.state_before(0, 0).unwrap();
+    let s = store.s.at(fork);
+    let mut step = Step::new(&s, &mut state, &mut store.shared);
+    step.process_slots(start).unwrap();
+    state.genesis_time = 77;
+    let checkpoint = Checkpoint {
+        epoch: 1,
+        root: store.entries[0].root,
+    };
+    store.keep_ahead(CheckpointState {
+        checkpoint,
+        fork,
+        state,
+        totals: Totals::unknown(),
+    });
+    for (slot, expected) in [
+        (3, (3, 0)),
+        (start, (start, 77)),
+        (start + 2, (start + 2, 77)),
+        (start + 1, (start + 1, 77)),
+        // What was kept for a later slot is of no use for an earlier one.
+        (2, (2, 0)),
+        (start + 1, (start + 1, 77)),
+    ] {
+        assert_eq!(look_at(&mut store, &mut seen, slot), expected);
+    }
+}
+
+/// What was kept for a message about one block is of no use for messages about another.
+#[test]
+fn a_state_of_another_block_is_not_used() {
+    let mut store = store_with_exit(FAR_FUTURE);
+    let mut seen = Seen::default();
+    assert_eq!(look_at(&mut store, &mut seen, 2), (2, 0));
+    let mut kept = seen.advanced.take().unwrap();
+    kept.state.genesis_time = 77;
+    seen.advanced = Some(kept);
+    assert_eq!(look_at(&mut store, &mut seen, 3), (3, 77));
+    let mut kept = seen.advanced.take().unwrap();
+    kept.root = [9; 32];
+    seen.advanced = Some(kept);
+    assert_eq!(look_at(&mut store, &mut seen, 3), (3, 0));
+    assert_eq!(seen.advanced.unwrap().root, store.entries[0].root);
 }
 
 /// A chain of Altair that has the rules of Gloas from epoch 1 on, 48 seconds after its genesis.

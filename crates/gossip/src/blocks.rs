@@ -16,32 +16,55 @@ const MOST_MORE_BLOCKS: u64 = 4;
 
 impl<'a> Gate<'a> {
     /// Looks at the state after a block, moved on to a later slot. Keeps the
-    /// last such state, since more messages about the slot will come.
+    /// last such state, since more messages about the slot will come. An epoch takes long to
+    /// start, so the head's next one is made as the fork choice keeps it, for the epoch's first
+    /// block, or was made already.
     pub fn at_later_slot<T>(
         &mut self,
         place: usize,
         slot: u64,
         look: impl FnOnce(&mut Step) -> Verdict<T>,
     ) -> Verdict<T> {
-        let entry = should(self.store.entry(place))?;
-        let root = entry.root;
-        let advanced = match self.seen.advanced.take() {
-            Some(advanced) if advanced.root == root && advanced.state.slot <= slot => advanced,
-            _ => Advanced {
-                root,
-                fork: entry.fork,
-                state: entry.state().clone(),
-            },
+        let root = should(self.store.entry(place))?.root;
+        let kept = match self.seen.advanced.take() {
+            Some(kept) if kept.root == root && kept.state.slot <= slot => Some(kept),
+            _ => None,
+        };
+        let advanced = match kept {
+            Some(kept) if kept.state.slot == slot => kept,
+            kept => {
+                let next = self.store.current_epoch().saturating_add(1);
+                if self.store.epoch_of(slot) == next && self.head()?.place == place {
+                    should(self.store.prepare_epoch())?;
+                }
+                let (fork, state, totals) = should(self.store.state_before(place, slot))?;
+                match kept {
+                    Some(kept) if kept.state.slot >= state.slot => kept,
+                    _ => Advanced {
+                        root,
+                        fork,
+                        state,
+                        totals,
+                    },
+                }
+            }
         };
         let mut state = advanced.state;
         let s = self.store.s.at(advanced.fork);
         let mut step = Step::new(&s, &mut state, &mut self.store.shared);
+        step.recall(&advanced.totals);
         if step.state.slot < slot {
             should(step.process_slots(slot))?;
         }
         let answer = look(&mut step);
         let fork = step.s.fork;
-        self.seen.advanced = Some(Advanced { root, fork, state });
+        let totals = step.totals();
+        self.seen.advanced = Some(Advanced {
+            root,
+            fork,
+            state,
+            totals,
+        });
         answer
     }
 

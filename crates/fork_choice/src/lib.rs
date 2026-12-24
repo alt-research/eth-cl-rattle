@@ -26,5 +26,5 @@ pub use confirmation::FastConfirmation;
 pub use execution::{Execution, Verdict};
 pub use head::Leaf;
 pub use payloads::verify_envelope;
-pub use store::{Entry, Store};
+pub use store::{CheckpointState, Entry, Store};
 pub use tree::{Node, PayloadStatus};

@@ -389,6 +389,9 @@ fn page_shift<T: Ssz>() -> u32 {
     }
 }
 
+/// With fewer changes, a tree is always brought up to date, and never made anew.
+const MANY_CHANGES: usize = 1024;
+
 /// A long list or vector that remembers its hash tree. Copies share all pages of both that
 /// are the same, so the states after two blocks take little more memory than one.
 pub struct Tracked<T, C> {
@@ -494,6 +497,15 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
         self.items.get_mut(i)
     }
 
+    /// Replaces the elements at some places. If they are in order, that is quicker than one by
+    /// one, since each page is only asked once whether it is shared.
+    pub fn put(&mut self, places: &[usize], items: &[T]) {
+        for place in places {
+            self.touch(*place);
+        }
+        self.items.put(places, items);
+    }
+
     pub fn push(&mut self, item: T) {
         self.touch(self.items.len());
         self.items.push(item);
@@ -558,7 +570,14 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
 
     /// Whether `refresh` makes the tree anew.
     fn is_new_tree(&self, s: &Spec) -> bool {
-        self.is_all_stale || self.tree.form() != Self::form(s)
+        self.is_all_stale || self.has_many_changes() || self.tree.form() != Self::form(s)
+    }
+
+    /// Whether so many chunks changed that the paths to them are most of the tree. Then it takes
+    /// no longer to hash all of it in one go, and `refresh_in_parts` can share that out.
+    fn has_many_changes(&self) -> bool {
+        let count = self.stale.len();
+        count >= MANY_CHANGES && count > self.count_chunks() / 4
     }
 
     /// How many chunks `refresh` would hash to make the tree anew, and zero if it only has
@@ -713,7 +732,7 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Ssz for Tracked<T, C> {
             return;
         }
         let form = Self::form(s);
-        if self.tree.form() != form {
+        if self.is_new_tree(s) {
             self.is_all_stale = true;
         }
         let count = self.count_chunks();

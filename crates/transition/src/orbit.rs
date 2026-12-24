@@ -50,7 +50,7 @@ fn is_marked(marks: &[bool], index: u64) -> bool {
 }
 
 /// Whether a validator can be in the orbit, or propose.
-fn is_candidate(validator: &Validator, epoch: u64) -> bool {
+pub(crate) fn is_candidate(validator: &Validator, epoch: u64) -> bool {
     is_active(validator, epoch) && !validator.slashed()
 }
 

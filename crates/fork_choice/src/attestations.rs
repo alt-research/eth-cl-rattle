@@ -8,6 +8,13 @@ use types::{
     Attestation, AttestationData, AttesterSlashing, BeaconBlock, Fork, IndexedAttestation, Ssz,
 };
 
+/// If more than one in so many votes has moved since all were counted, they are counted again when
+/// someone asks, in one pass, instead of moved one by one. That is so while a node catches up.
+const FEW: usize = 8;
+
+/// With so many votes, it makes no difference.
+const ALWAYS_FEW: usize = 4096;
+
 impl Store {
     /// Whether a vote can count now. Those from blocks can be older.
     fn check_vote(&self, data: &AttestationData, is_from_block: bool) -> Outcome<usize> {
@@ -123,8 +130,12 @@ impl Store {
         given
     }
 
-    fn count_votes(&mut self, data: &AttestationData, place: usize, attesters: &[u64]) {
+    pub(crate) fn count_votes(&mut self, data: &AttestationData, place: usize, attesters: &[u64]) {
         let is_gloas = self.s.fork_at(data.target.epoch) >= Fork::Gloas;
+        if self.moved > (self.messages.len() / FEW).max(ALWAYS_FEW) {
+            self.tally = None;
+        }
+        let new = Message::new(data.slot, Some(place), data.index == 1);
         for attester in attesters {
             let validator = *attester as usize;
             if self.messages.len() <= validator {
@@ -140,12 +151,8 @@ impl Store {
                 Some(old) => data.target.epoch > self.epoch_of(old.slot),
             };
             if is_newer && let Some(message) = self.messages.get_mut(validator) {
-                let new = Message {
-                    slot: data.slot,
-                    place: Some(place),
-                    payload_present: data.index == 1,
-                };
                 *message = Some(new);
+                self.moved = self.moved.saturating_add(1);
                 self.move_vote(validator, last, new);
             }
         }

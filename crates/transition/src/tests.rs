@@ -4,6 +4,7 @@
 use crate::math::*;
 use crate::shuffle::Shuffle;
 
+mod epochs;
 mod registrations;
 mod rewards;
 mod totals;

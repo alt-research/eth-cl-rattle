@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::time::Instant;
-use transition::{Shared, Step};
+use transition::{Shared, Step, Totals};
 use types::{BeaconState, Fork, SignedBeaconBlock, Spec, Ssz};
 
 /// The memory in use, in kilobytes, or 0 where the system doesn't say it like Linux.
@@ -34,8 +34,8 @@ pub fn read<T: Ssz>(spec: &Spec, path: &str, place: usize) -> Result<(Spec, T), 
 }
 
 /// Applies saved blocks one after the other as a node does, and prints for each how long the
-/// parts take, in microseconds: applying it without its last checks, and those on so many
-/// threads.
+/// parts take, in microseconds: applying it without its last checks, those on so many threads,
+/// and the state's root alone on half as many.
 pub fn run_apart(arguments: &[String]) -> Result<(), String> {
     let [threads, config, state, blocks @ ..] = arguments else {
         return Err("apart needs a number of threads, a config.yaml, a state and blocks".into());
@@ -51,11 +51,22 @@ pub fn run_apart(arguments: &[String]) -> Result<(), String> {
     let epoch = step.current_epoch();
     let pubkeys = step.shared.new_keys(&step.state.validators, epoch);
     step.shared.learn_keys(&pubkeys);
-    println!("slot signatures voters applying checking");
+    println!("slot signatures voters applying checking root");
     let mut totals = None;
     for path in blocks {
         let (_, signed): (Spec, SignedBeaconBlock) = read(&spec, path, 4 + 96)?;
         let start = Instant::now();
+        let epoch = state.slot / spec.slots_per_epoch;
+        if threads >= 2 && epoch + 1 == signed.message.slot / spec.slots_per_epoch {
+            let known = totals.unwrap_or(Totals::unknown());
+            let fork = cores::start_epoch(&s, &mut state, &mut shared, &known, threads)
+                .map_err(|invalid| format!("{path}: {}", invalid.0))?;
+            s = spec.at(fork);
+            totals = None;
+            if state.slot < signed.message.slot {
+                cores::refresh_state(&s, &mut state, threads / 2);
+            }
+        }
         let mut step = Step::new(&s, &mut state, &mut shared);
         if let Some(totals) = &totals {
             step.recall(totals);
@@ -68,12 +79,18 @@ pub fn run_apart(arguments: &[String]) -> Result<(), String> {
         let applying = start.elapsed().as_micros();
         let voters: usize = unchecked.groups().iter().map(|group| group.len()).sum();
         let signatures = unchecked.signature_count();
+        // The root alone, of a copy, since `beacon` keeps the state before each block, too.
+        let mut copy = state.clone();
+        let start = Instant::now();
+        cores::refresh_state(&s, &mut copy, threads / 2);
+        let root = start.elapsed().as_micros();
+        drop(copy);
         let start = Instant::now();
         cores::check_block(&s, &mut state, &mut shared, &mut unchecked, threads)
             .map_err(|invalid| format!("{path}: {}", invalid.0))?;
         let checking = start.elapsed().as_micros();
         println!(
-            "{} {signatures} {voters} {applying} {checking}",
+            "{} {signatures} {voters} {applying} {checking} {root}",
             signed.message.slot
         );
     }

@@ -1,6 +1,7 @@
-// A thread that writes new blocks, payloads with their columns, and the pointers to the head. A
-// file is synced before it counts, which takes a while when the disk is busy, and the chain's
-// thread goes on meanwhile.
+// A thread that writes new blocks, payloads with their columns, the final states to start from,
+// and the pointers to the head. A file is synced before it counts, which takes a while when the
+// disk is busy, and the chain's thread goes on meanwhile. A state is also turned into bytes
+// here, since that of a large network has hundreds of megabytes.
 //
 // The chain's thread announces a block or a payload when it hands it over, and the database
 // gives it to whoever asks before it is on the disk. The jobs are written in the order in which
@@ -18,6 +19,7 @@
 // has the newest blocks and columns in memory for those who ask; and from Teku, whose storage
 // has a thread of its own.
 
+use crate::node::Start;
 use crate::queue::{Bell, Queue};
 use database::Files;
 use follow::Place;
@@ -40,12 +42,16 @@ pub enum After {
     /// up.
     Payload(Place),
     Pointers,
+    /// Lets the pointers name this state as the one to start from.
+    Start(store::Place),
     /// Nothing: the job removed a payload that is invalid.
     Removal,
 }
 
 pub struct Job {
     pub records: Arc<Vec<Record>>,
+    /// A state to write instead of records.
+    pub start: Option<Box<Start>>,
     /// Then these go.
     pub removals: Vec<Name>,
     pub after: After,
@@ -135,11 +141,16 @@ impl Saver {
                 continue;
             }
             let mut group = Vec::new();
-            for job in jobs {
+            for mut job in jobs {
+                if let Some(start) = job.start.take() {
+                    self.write(std::mem::take(&mut group));
+                    self.write_start(&start);
+                    continue;
+                }
                 // Pointers come after all that they name, and what is removed is there before.
                 let is_alone = match job.after {
                     After::Block | After::Payload(_) => !job.removals.is_empty(),
-                    After::Pointers | After::Removal => true,
+                    After::Pointers | After::Start(_) | After::Removal => true,
                 };
                 if is_alone {
                     self.write(std::mem::take(&mut group));
@@ -150,6 +161,23 @@ impl Saver {
             }
             self.write(group);
         }
+    }
+
+    fn write_start(&self, start: &Start) {
+        let mut records = Vec::new();
+        let trouble = match start.record() {
+            Ok(record) => {
+                records.push(record);
+                self.files.write_together(&[&records]).err()
+            }
+            Err(reason) => Some(reason),
+        };
+        self.done.put(Saved {
+            records: Arc::new(records),
+            removals: Vec::new(),
+            after: After::Start(start.place),
+            trouble,
+        });
     }
 
     /// Writes some jobs together, and then removes what they want removed.
@@ -167,6 +195,7 @@ impl Saver {
                 records,
                 removals,
                 after,
+                ..
             } = job;
             if trouble.is_none() {
                 trouble = self.files.remove(&removals).err();

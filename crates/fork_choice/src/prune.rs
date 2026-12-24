@@ -48,7 +48,7 @@ impl Store {
         i = 0;
         while i < self.messages.len() {
             if let Some(message) = &mut self.messages[i] {
-                message.place = moved(&new_places, message.place);
+                message.set_place(moved(&new_places, message.place()));
             }
             i += 1;
         }
@@ -60,6 +60,11 @@ impl Store {
             if state.checkpoint.epoch >= oldest {
                 self.checkpoint_states.push(state);
             }
+        }
+        if let Some(ahead) = &self.ahead
+            && ahead.checkpoint.epoch < oldest
+        {
+            self.ahead = None;
         }
     }
 }

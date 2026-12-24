@@ -1,6 +1,7 @@
 // A state on its way to the next one.
 
 use crate::constants::INFINITY_SIGNATURE;
+use crate::draws::Duties;
 use crate::edit::Edit;
 use crate::math::{Invalid, Outcome, add, divide, ensure, remainder, square_root};
 use crate::post_quantum::PqCheck;
@@ -136,6 +137,8 @@ pub struct Step<'a> {
     /// The root of an epoch's last block, while the epoch ends. It decides the duties of the
     /// one after the next.
     pub(crate) last_block: Option<Root>,
+    /// What it draws then, if someone did that already.
+    pub(crate) duties: Option<Duties>,
     signatures: Vec<SignatureSet>,
     /// The same from Izar on.
     pq_checks: Vec<PqCheck>,
@@ -161,6 +164,7 @@ impl<'a> Step<'a> {
             proposer: None,
             exit_queue: None,
             last_block: None,
+            duties: None,
             signatures: Vec::new(),
             pq_checks: Vec::new(),
             leaves_votes: false,
@@ -182,6 +186,7 @@ impl<'a> Step<'a> {
         self.active = None;
         self.targets = None;
         self.last_block = None;
+        self.duties = None;
     }
 
     /// Checks all signatures since the last time.
