@@ -51,9 +51,8 @@ fn check_signatures(
     threads: usize,
 ) -> Outcome {
     let sums = sums_of(shared, validators, &unchecked.groups(), threads);
-    unchecked.add_votes(s, shared, validators, &sums)?;
-    let is_right =
-        are_signed(&unchecked.signatures, threads) && are_pq_signed(&unchecked.pq_checks, threads);
+    let sets = unchecked.take_sets(s, shared, validators, &sums)?;
+    let is_right = are_signed(&sets, threads) && are_pq_signed(&unchecked.pq_checks, threads);
     ensure(is_right, WRONG_SIGNATURE)
 }
 

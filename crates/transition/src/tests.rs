@@ -8,6 +8,7 @@ mod registrations;
 mod rewards;
 mod totals;
 mod trust;
+mod votes;
 
 #[test]
 fn square_roots() {

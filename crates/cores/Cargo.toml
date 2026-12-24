@@ -13,3 +13,6 @@ bls = { path = "../bls" }
 ssz = { path = "../ssz" }
 transition = { path = "../transition" }
 types = { path = "../types" }
+
+[dev-dependencies]
+xmss = { path = "../xmss" }

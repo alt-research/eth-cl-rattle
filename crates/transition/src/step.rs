@@ -29,17 +29,36 @@ pub(crate) struct Active {
 
 /// What `Step::apply_unchecked` leaves to be checked of a block.
 pub struct Unchecked {
-    /// All of these have to be right.
-    pub signatures: Vec<SignatureSet>,
-    /// And those of the attestations, whose signers' keys aren't added up yet.
-    pub votes: Vec<VoteCheck>,
-    /// The same from Izar on.
+    /// The signatures, but for those of the attestations. `take_sets` gives all.
+    signatures: Vec<SignatureSet>,
+    /// Those of the attestations, whose signers' keys aren't added up yet.
+    votes: Vec<VoteCheck>,
+    /// The signatures from Izar on.
     pub pq_checks: Vec<PqCheck>,
     /// The root that the state has to have.
     pub state_root: Root,
 }
 
 impl Unchecked {
+    pub fn new(
+        signatures: Vec<SignatureSet>,
+        votes: Vec<VoteCheck>,
+        pq_checks: Vec<PqCheck>,
+        state_root: Root,
+    ) -> Unchecked {
+        Unchecked {
+            signatures,
+            votes,
+            pq_checks,
+            state_root,
+        }
+    }
+
+    /// How many signatures there are before Izar.
+    pub fn signature_count(&self) -> usize {
+        self.signatures.len().saturating_add(self.votes.len())
+    }
+
     /// The validators whose keys have to be added up for the votes, group by group.
     pub fn groups(&self) -> Vec<&[u64]> {
         let mut groups = Vec::new();
@@ -49,24 +68,25 @@ impl Unchecked {
         groups
     }
 
-    /// Puts the votes' signatures among the others, by the sums of all `groups` as
-    /// `Shared::sums_of` gives them.
-    pub fn add_votes(
+    /// Takes all signatures from before Izar, each of which has to be right. `sums` are those of
+    /// all `groups` as `Shared::sums_of` gives them. There is no other way to the signatures, so
+    /// nobody can forget the votes.
+    pub fn take_sets(
         &mut self,
         s: &Spec,
         shared: &mut Shared,
         validators: &Validators,
         sums: &[Option<KeySum>],
-    ) -> Outcome {
+    ) -> Outcome<Vec<SignatureSet>> {
+        let mut sets = std::mem::take(&mut self.signatures);
         let mut start = 0usize;
         for vote in std::mem::take(&mut self.votes) {
             let end = start.saturating_add(vote.groups.counts.len());
             let own = sums.get(start..end).unwrap_or(&[]);
-            self.signatures
-                .push(vote.finish(s, shared, validators, own)?);
+            sets.push(vote.finish(s, shared, validators, own)?);
             start = end;
         }
-        Ok(())
+        Ok(sets)
     }
 
     /// Checks all signatures on this thread. `validators` are those of the state.
@@ -77,9 +97,8 @@ impl Unchecked {
         validators: &Validators,
     ) -> Outcome {
         let sums = shared.sums_of(validators, &self.groups());
-        self.add_votes(s, shared, validators, &sums)?;
-        let is_valid = self.signatures.is_empty() || bls::verify_batch(&self.signatures);
-        ensure(is_valid, WRONG_SIGNATURE)?;
+        let sets = self.take_sets(s, shared, validators, &sums)?;
+        ensure(sets.is_empty() || bls::verify_batch(&sets), WRONG_SIGNATURE)?;
         for check in &self.pq_checks {
             ensure(check.is_right(), WRONG_SIGNATURE)?;
         }

@@ -6,9 +6,9 @@ use crate::{
     FEWEST_CHUNKS, FEWEST_KEYS, are_signed, check_block, find_places, refresh_state, sums_of,
 };
 use bls::{SecretKey, SignatureSet};
-use transition::{Shared, Unchecked};
+use transition::{PqCheck, Shared, Unchecked};
 use types::shape::{HistoricalRoots, RandaoMixes, Registry};
-use types::{Aside, BeaconState, Capacity, Fork, Root, Spec, Ssz, Tracked, Validator};
+use types::{Aside, BeaconState, Capacity, Fork, PqSignature, Root, Spec, Ssz, Tracked, Validator};
 
 fn spec() -> Spec {
     Spec::mainnet(Fork::Fulu)
@@ -349,21 +349,47 @@ fn a_block_needs_both_its_signatures_and_its_root() {
     let root = plain.root(&s);
     for threads in [0, 1, 2, 6] {
         for (is_signed, has_root) in [(true, true), (false, true), (true, false), (false, false)] {
-            let mut unchecked = Unchecked {
-                signatures: signatures(8),
-                votes: Vec::new(),
-                pq_checks: Vec::new(),
-                state_root: root,
-            };
+            let mut sets = signatures(8);
             if !is_signed {
-                unchecked.signatures[7].message[31] ^= 1;
+                sets[7].message[31] ^= 1;
             }
+            let mut unchecked = Unchecked::new(sets, Vec::new(), Vec::new(), root);
             if !has_root {
                 unchecked.state_root[0] ^= 1;
             }
             let mut shared = Shared::new();
             let outcome = check_block(&s, &mut plain.clone(), &mut shared, &mut unchecked, threads);
             assert_eq!(outcome.is_ok(), is_signed && has_root, "{threads} threads");
+        }
+    }
+}
+
+#[test]
+fn a_wrong_post_quantum_signature_is_found_on_any_number_of_threads() {
+    let s = Spec::mainnet(Fork::Izar);
+    let plain = state(&s, 100);
+    let root = plain.root(&s);
+    let mut key = xmss::Key::generate(&[7; xmss::SEED], 3).unwrap();
+    let public = key.public_key();
+    let mut signed = Vec::new();
+    for leaf in 0..5u32 {
+        let mut message = [0; 40];
+        message[..32].copy_from_slice(&root_of(leaf as u64));
+        signed.push(key.sign(leaf, &message).unwrap());
+    }
+    for threads in [0, 1, 2, 3, 6] {
+        // The last time, none is wrong.
+        for wrong in 0..=5 {
+            let mut checks = Vec::new();
+            for (i, signature) in signed.iter().enumerate() {
+                let signature = PqSignature::new(signature.clone());
+                let message = root_of(if i == wrong { 9 } else { i as u64 });
+                checks.push(PqCheck::new(&public, &message, &signature));
+            }
+            let mut unchecked = Unchecked::new(Vec::new(), Vec::new(), checks, root);
+            let mut shared = Shared::new();
+            let outcome = check_block(&s, &mut plain.clone(), &mut shared, &mut unchecked, threads);
+            assert_eq!(outcome.is_ok(), wrong == 5, "{threads} threads, {wrong}");
         }
     }
 }

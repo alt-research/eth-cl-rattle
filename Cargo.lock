@@ -138,6 +138,7 @@ dependencies = [
  "ssz",
  "transition",
  "types",
+ "xmss",
 ]
 
 [[package]]

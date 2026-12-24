@@ -67,7 +67,7 @@ pub fn run_apart(arguments: &[String]) -> Result<(), String> {
         s = step.s.clone();
         let applying = start.elapsed().as_micros();
         let voters: usize = unchecked.groups().iter().map(|group| group.len()).sum();
-        let signatures = unchecked.signatures.len() + unchecked.votes.len();
+        let signatures = unchecked.signature_count();
         let start = Instant::now();
         cores::check_block(&s, &mut state, &mut shared, &mut unchecked, threads)
             .map_err(|invalid| format!("{path}: {}", invalid.0))?;

@@ -91,11 +91,11 @@ impl<'a> Step<'a> {
         self.leaves_votes = true;
         self.process_block(block)?;
         self.leaves_votes = false;
-        Ok(Unchecked {
-            signatures: self.take_signatures(),
-            votes: std::mem::take(&mut self.votes),
-            pq_checks: self.take_pq_checks(),
-            state_root: block.state_root,
-        })
+        Ok(Unchecked::new(
+            self.take_signatures(),
+            std::mem::take(&mut self.votes),
+            self.take_pq_checks(),
+            block.state_root,
+        ))
     }
 }
