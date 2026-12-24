@@ -1,6 +1,7 @@
 // The end of an epoch in two parts, with the next committees found beside the first.
 
 use super::rewards::{spec, state};
+use crate::constants::DOMAIN_SYNC_COMMITTEE;
 use crate::edit::Edit;
 use crate::{Shared, Step};
 use types::{BeaconState, FORKS, Fork, Spec};
@@ -44,6 +45,28 @@ fn busy_state(s: &Spec) -> BeaconState {
             .unwrap();
     }
     state
+}
+
+/// From Electra on, all candidates are shuffled at once instead of one try after the other.
+#[test]
+fn a_sync_committee_has_who_was_drawn_one_by_one() {
+    for fork in [Fork::Altair, Fork::Deneb, Fork::Electra, Fork::Gloas] {
+        let s = spec(fork);
+        let mut state = busy_state(&s);
+        // With other balances, others are drawn.
+        for i in 0..20 {
+            state.validators.get_mut(i).unwrap().effective_balance = (i as u64 + 1) * 1_000_000_000;
+        }
+        let mut shared = Shared::new();
+        let mut step = Step::new(&s, &mut state, &mut shared);
+        let epoch = step.current_epoch() + 1;
+        let seed = step.seed(epoch, DOMAIN_SYNC_COMMITTEE).unwrap();
+        let candidates = step.active_indices(epoch);
+        let size = s.sync_committee_size;
+        let members = step.select(&candidates, &seed, size, true, &[]).unwrap();
+        let found = step.next_sync_committee().unwrap();
+        assert_eq!(found.pubkeys.to_vec(), step.pubkeys(&members).unwrap());
+    }
 }
 
 #[test]

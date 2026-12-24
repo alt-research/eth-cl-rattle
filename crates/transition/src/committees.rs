@@ -124,11 +124,10 @@ impl<'a> Step<'a> {
         self.decision_root(epoch).is_some()
     }
 
-    pub(crate) fn shuffle_committees(&self, epoch: u64, decision: Root) -> Outcome<Committees> {
-        let attesters = self.attesters_in(epoch)?;
-        let count = attesters.len() as u64;
-        let mut members = Vec::with_capacity(attesters.len());
-        for index in &attesters {
+    /// Validators in the order that a seed gives them.
+    pub(crate) fn shuffled(&self, indices: &[u64], seed: &Root) -> Outcome<Vec<u32>> {
+        let mut members = Vec::with_capacity(indices.len());
+        for index in indices {
             // So many validators would take more than 500 GB.
             ensure(
                 *index <= u32::MAX as u64,
@@ -136,10 +135,21 @@ impl<'a> Step<'a> {
             )?;
             members.push(*index as u32);
         }
-        if count > 0 {
-            let seed = self.seed(epoch, DOMAIN_BEACON_ATTESTER)?;
-            Shuffle::new(seed, count, self.s.shuffle_round_count).apply(&mut members);
+        if !indices.is_empty() {
+            let count = indices.len() as u64;
+            Shuffle::new(*seed, count, self.s.shuffle_round_count).apply(&mut members);
         }
+        Ok(members)
+    }
+
+    pub(crate) fn shuffle_committees(&self, epoch: u64, decision: Root) -> Outcome<Committees> {
+        let attesters = self.attesters_in(epoch)?;
+        let count = attesters.len() as u64;
+        let members = if count > 0 {
+            self.shuffled(&attesters, &self.seed(epoch, DOMAIN_BEACON_ATTESTER)?)?
+        } else {
+            Vec::new()
+        };
         let of_slot = divide(count, self.s.slots_per_epoch);
         let per_slot = divide(of_slot, self.s.target_committee_size);
         Ok(Committees {
