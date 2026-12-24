@@ -891,6 +891,100 @@ doesn't have each stop the walk there, with all above kept. It asks again only a
 and then goes on. After a crash between saving blocks and noting them, a start goes on from the
 history and reads those blocks from the disk instead of asking for them.
 
+## Old payloads without their bodies
+
+[The database](../crates/store/README.md#the-files) keeps the final envelopes from before
+the oldest anchor of its pointers without their transactions, withdrawals and block access list,
+and gets these again from the execution client when another node or the Beacon API asks.
+
+**On a local devnet**, on December 24, 2026 from 02:19 UTC: [`devnet/hegota.yaml`](../devnet/hegota.yaml)
+with the image of v0.2.0, without Dora, and with spamoor's `eoatx` at 60 transactions a second
+instead of 20. From outside the enclave, v0.1.0 and v0.2.0 as released followed it from the
+genesis, each with an eth-rattle of its own (the image `eth-rattle:local` of December 22, whose
+program has the SHA-256 `2502a03f…`), which has `engine_getPayloadBodiesByHashV2`. At 03:15, at
+slot 544, both were stopped, and the `beacon` of this change started on their folders: v0.2.0 with
+the commits of this change, built with proofs by Rattle 3237c14 from sources whose hash, worked out
+as at the top of this page, is `3e47eecc…`, and with the SHA-256 `6dff1e51…`. Other tests ran on
+the same machine meanwhile.
+
+- Within 5 s of the start, each had blinded the 255 envelopes before slot 256, the anchor of the
+  older pointers that it keeps, while it went on to the head. Once slot 768 was final, the 256
+  from slot 256 to 511 followed, within 5 s again: at 03:40 for one, and at 03:45 for the other,
+  which looks only every 10 minutes once it has found nothing to blind.
+- The 511 blinded envelopes had 22.2 MB of SSZ, 23.5 MB on the disk. Blinded, each has 918 to 926
+  bytes, so 2.2 MB on the disk in all. At slot 854, the folder of each node took 123.4 MB on
+  the disk: envelopes 15.5 MB whole (343) and 2.2 MB blinded (511), columns 101.3 MB, blocks
+  3.6 MB. Without blinding it would have taken 144.7 MB, and its envelopes 38.9 MB. The columns
+  are most of it, as spamoor sent blobs, and a node keeps them for 4,096 epochs.
+- Before the switch, the Beacon API of each node gave the envelopes of slots 1 to 544 in SSZ.
+  After each shrink, the new program gave those of slots 1 to 543 again, the blinded ones too:
+  all the same bytes. A blinded one took 12.5 to 13.0 ms in the middle, 15 ms for 90 %, and
+  58 ms at the most, a whole one 7 ms.
+- A new node of this change without an execution client then started from the final state of
+  the node on v0.2.0's folder, with that node and the devnet's first as its bootnodes. It had 6
+  peers, both followers among them, and had all 628 blocks and 627 envelopes back to the genesis
+  within 75 s, over req/resp. Its envelopes of slots 1 to 543 were the same bytes again. For its
+  answers to that node, the node on v0.2.0's folder asked its execution client for 61 bodies, in
+  4 calls of 4 to 7 ms, which a proxy between the two counted. With that node as its only peer,
+  the new one waited: that node doesn't keep the columns that the new one has to.
+- The node on v0.2.0's folder was restarted at 03:20 with 255 envelopes blinded. It started
+  from slot 512, and was at the head again.
+
+How late into its slot each node gave a new head over the Beacon API, from
+`/eth/v1/beacon/headers/head` every 0.1 s:
+
+| Node | Slots | Middle | 90 % | Latest |
+|---|---|---|---|---|
+| v0.1.0 | 162 to 503 | 110 ms | 134 ms | 192 ms |
+| v0.2.0 | 162 to 503 | 89 ms | 132 ms | 171 ms |
+| This change, on v0.1.0's folder, from 2 minutes after its start | 568 to 859 | 93 ms | 136 ms | 209 ms |
+| This change, on v0.2.0's folder, after its restart | 634 to 860 | 96 ms | 137 ms | 210 ms |
+| The same two, a minute before and after the second shrink | 839 to 849, 786 to 805 | 63 ms, 97 ms | 116 ms, 132 ms | 121 ms, 136 ms |
+
+The last three rows are of the same program, which is v0.2.0 and this change. Some of the
+differences are those of the machine, which was busier at some times than at others.
+
+**On the public `hegota-devnet-0`**, around 02:30 UTC that day, the folders of the six nodes
+[beside each other](#beside-five-clients-on-a-public-devnet), as `du` gave them, and what each gave
+for slot 1,000 over the Beacon API. This node there was v0.1.0, which keeps all blocks and envelopes
+since the genesis:
+
+| Node | Folder | Block 1,000 | Envelope 1,000 |
+|---|---|---|---|
+| This node, v0.1.0 | 9.30 GB, of which envelopes 7.39 GB (68,158 files) | yes | yes |
+| This node with blinded envelopes, worked out | 2.38 GB, of which envelopes 0.47 GB (66,410 blinded, 1,748 whole) | yes | from the execution client |
+| Nimbus 26.12.0 | 8.52 GB | yes | yes |
+| Teku 26.11.1 | 0.90 GB | yes | no |
+| Lighthouse 8.4.0-rc.2 | 0.85 GB, of which 0.76 GB logs | no | no |
+| ethlambda 2.0.1 | 0.70 GB | no | no |
+| Lodestar 2.0.0 | 0.20 GB | no | no |
+
+The second row is worked out, and not measured on that node, which goes on as it is. It takes the
+size on the disk of each envelope file of that folder, and its pointers, whose oldest anchor was
+slot 67,488: the 66,410 envelopes before it would be blinded, and 1,748 stay whole. Every 64th of
+those files, 1,065 in all, was blinded with the code of `store` and `types`. The whole ones had 1.2
+to 262 KB, 107 KB on average, and the blinded ones 921 to 1,316 bytes, so 4 KB each on the disk.
+All 1,065 came to the same bytes again with their own bodies. Most of what is left is columns,
+1.55 GB at 01:40: this node keeps 8 custody groups, where the others keep 4, and the specs want
+them for 4,096 epochs. Many final blocks and blinded envelopes in one file would save about 0.4 GB
+more, as [the database](../crates/store/README.md#what-it-learns-from-other-clients) says.
+
+**What got worse.** An old envelope now needs the execution client. On the local devnet, eth-rattle
+gave the body of one payload, 94 KB of JSON on average, in 1.7 ms (the middle of 96 calls, the
+slowest 9.8 ms), and of 32 at a time, 3 MB, in 42 ms (the slowest of 3 calls 80 ms). The node's
+thread for old payloads decodes that JSON, puts the bodies back and encodes the envelopes again. The Beacon API waits a round of its server for the answer. Answers to other nodes
+come first on that thread, but one that comes while a batch is being blinded waits for it, and an
+answer stops asking the execution client after 5 s. If the execution client prunes the bodies, is
+replaced by one that got the chain without its history, or is gone, the blinded envelopes can't be
+given out, and the node leaves them out of its answers, as Lighthouse, Teku and Lodestar do. Nimbus
+would still give them. While a folder gets smaller, the chain's thread looks through the names of
+all whole envelopes for each batch of 32. With the 68,158 envelopes and the anchor of the public
+devnet's folder, that took 0.76 ms in the middle of 200 batches on an Apple M1 Pro, and 0.99 ms at
+the most.
+
+The [store's tests](../crates/store/README.md#tests) cut the power of a model of a disk at each
+step of blinding. No node was killed while it blinded.
+
 ## Old states
 
 With `--archive`, `beacon node` keeps a whole state for each 2^15 slots and how the state

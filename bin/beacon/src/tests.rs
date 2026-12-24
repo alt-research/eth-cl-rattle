@@ -5,6 +5,7 @@ mod archive;
 mod arrival;
 mod backfill;
 mod bids;
+mod blinding;
 mod builders;
 mod desk;
 mod direct;

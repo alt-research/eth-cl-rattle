@@ -3,6 +3,7 @@
 mod api;
 mod archive;
 mod backfill;
+mod blinding;
 mod builders;
 mod chain;
 mod commands;

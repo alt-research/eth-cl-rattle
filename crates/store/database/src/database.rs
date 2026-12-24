@@ -139,12 +139,17 @@ impl Database {
         self.content(self.index.block(root))
     }
 
-    /// The signed payload envelope of a block, in SSZ.
+    /// The signed payload envelope of a block, in SSZ, if it is there whole.
     pub fn envelope(&self, block: &Root) -> Result<Option<Vec<u8>>, String> {
         if let Some(record) = self.coming(Kind::Envelope, block) {
             return Ok(Some(record.content.clone()));
         }
         self.content(self.index.envelope(block))
+    }
+
+    /// The same for a blinded one: what `Record::blinded` has, and `blinded_parts` reads.
+    pub fn blinded(&self, block: &Root) -> Result<Option<Vec<u8>>, String> {
+        self.content(self.index.blinded(block))
     }
 
     /// A blob sidecar of a block, in SSZ.
@@ -199,10 +204,11 @@ impl Database {
         Some(name?.slot)
     }
 
+    /// The slot of a block's envelope, whole or blinded.
     pub fn slot_of_envelope(&self, block: &Root) -> Option<u64> {
         let name = match self.coming(Kind::Envelope, block) {
             Some(record) => Some(record.name),
-            None => self.index.envelope(block),
+            None => self.index.envelope(block).or(self.index.blinded(block)),
         };
         Some(name?.slot)
     }

@@ -32,6 +32,9 @@ pub enum Kind {
     Columns,
     /// How the state after a block differs from an older state, which the archive keeps.
     Diff,
+    /// A final payload without its transactions, withdrawals and block access list, which the
+    /// execution client has. `Record::blinded` says what else is in it.
+    Blinded,
     /// The slasher keeps these four in a folder of its own. A part of its table of votes,
     /// by the number of its validators and of its epochs.
     Cells,
@@ -46,7 +49,7 @@ pub enum Kind {
 }
 
 /// One folder for each kind.
-pub const FOLDERS: [&str; 12] = [
+pub const FOLDERS: [&str; 13] = [
     "states",
     "blocks",
     "envelopes",
@@ -59,12 +62,13 @@ pub const FOLDERS: [&str; 12] = [
     "periods",
     "column_sets",
     "diffs",
+    "blinded_envelopes",
 ];
 
 /// The folders of the slasher, which are in another folder than the node's.
 pub const SLASHER_FOLDERS: [&str; 4] = ["cells", "votes", "proposals", "progress"];
 
-const KINDS: [Kind; 16] = [
+const KINDS: [Kind; 17] = [
     Kind::State,
     Kind::Block,
     Kind::Envelope,
@@ -77,6 +81,7 @@ const KINDS: [Kind; 16] = [
     Kind::Period,
     Kind::Columns,
     Kind::Diff,
+    Kind::Blinded,
     Kind::Cells,
     Kind::Votes,
     Kind::Proposals,
@@ -101,6 +106,7 @@ impl Kind {
             Kind::Period => "periods",
             Kind::Columns => "column_sets",
             Kind::Diff => "diffs",
+            Kind::Blinded => "blinded_envelopes",
             Kind::Cells => "cells",
             Kind::Votes => "votes",
             Kind::Proposals => "proposals",
@@ -122,6 +128,7 @@ impl Kind {
             Kind::Period => "period",
             Kind::Columns => "columns",
             Kind::Diff => "diff",
+            Kind::Blinded => "blinded",
             Kind::Cells => "cells",
             Kind::Votes => "votes",
             Kind::Proposals => "proposals",
@@ -144,6 +151,7 @@ impl Kind {
             Kind::Period => 10,
             Kind::Columns => 11,
             Kind::Diff => 12,
+            Kind::Blinded => 13,
             Kind::Cells => 16,
             Kind::Votes => 17,
             Kind::Proposals => 18,
@@ -246,7 +254,12 @@ impl Name {
     fn file(&self) -> String {
         let ending = self.kind.ending();
         match self.kind {
-            Kind::State | Kind::Block | Kind::Envelope | Kind::Light | Kind::Diff => {
+            Kind::State
+            | Kind::Block
+            | Kind::Envelope
+            | Kind::Light
+            | Kind::Diff
+            | Kind::Blinded => {
                 format!("{:012}-{}.{ending}", self.slot, to_hex(&self.root))
             }
             Kind::Column | Kind::Blob => format!(
@@ -298,9 +311,12 @@ impl Name {
         let mut parts = stem.split('-');
         let first = number(parts.next()?)?;
         let name = match kind {
-            Kind::State | Kind::Block | Kind::Envelope | Kind::Light | Kind::Diff => {
-                Name::of_block(kind, first, from_hex(parts.next()?)?)
-            }
+            Kind::State
+            | Kind::Block
+            | Kind::Envelope
+            | Kind::Light
+            | Kind::Diff
+            | Kind::Blinded => Name::of_block(kind, first, from_hex(parts.next()?)?),
             Kind::Column | Kind::Blob => {
                 let root = from_hex(parts.next()?)?;
                 let mut name = Name::of_column(first, root, number(parts.next()?)?);

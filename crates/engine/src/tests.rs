@@ -727,3 +727,85 @@ fn blobs_of_the_pool() {
         Err(EngineError::Call(..))
     ));
 }
+
+#[test]
+fn bodies_of_old_payloads() {
+    let hashes = [[0xab; 32], [0xcd; 32]];
+    let call = parse(get_bodies(&hashes, 9).as_bytes()).unwrap();
+    assert_eq!(call.get("method").unwrap().text(), Some(GET_BODIES));
+    assert!(exchange_capabilities(1).contains(GET_BODIES));
+    let params = call.get("params").unwrap().items();
+    assert_eq!(params.len(), 1);
+    let asked: Vec<Vec<u8>> = params[0]
+        .items()
+        .iter()
+        .map(|hash| hash.bytes().unwrap())
+        .collect();
+    assert_eq!(asked, [vec![0xab; 32], vec![0xcd; 32]]);
+
+    let s = Spec::mainnet(Fork::Gloas);
+    // As eth-rattle writes them: withdrawals with their four members, and the block access
+    // list as data.
+    let first = r#"{"transactions":["0x02f8","0x01"],"withdrawals":[{"index":"0x7","validatorIndex":"0x2a","address":"0x1111111111111111111111111111111111111111","amount":"0x3e8"}],"blockAccessList":"0xc0c1"}"#;
+    let second = r#"{"transactions":[],"withdrawals":[],"blockAccessList":null}"#;
+    let read = |result: &str| {
+        let text = format!(r#"{{"jsonrpc":"2.0","id":9,"result":{result}}}"#);
+        read_bodies(&s, 2, text.as_bytes())
+    };
+    let bodies = read(&format!("[{first},{second}]")).unwrap();
+    let body = bodies[0].clone().unwrap();
+    let transactions: Vec<Vec<u8>> = body.transactions.iter().map(|t| t.to_vec()).collect();
+    assert_eq!(transactions, [vec![0x02, 0xf8], vec![0x01]]);
+    let withdrawal = Withdrawal {
+        index: 7,
+        validator_index: 42,
+        address: [0x11; 20],
+        amount: 1000,
+    };
+    assert!(body.withdrawals.to_vec() == [withdrawal]);
+    assert_eq!(body.block_access_list.to_vec(), [0xc0, 0xc1]);
+    // Null for what is pruned or not there.
+    let empty = bodies[1].clone().unwrap();
+    assert!(empty.transactions.is_empty() && empty.block_access_list.is_empty());
+    assert!(read(&format!("[null,{second}]")).unwrap()[0].is_none());
+
+    // A body goes into a payload, and comes out the same.
+    let mut payload = types::ExecutionPayload::zero(&s);
+    payload.block_number = 5;
+    body.clone().fill(&mut payload);
+    assert!(Body::of(&payload) == body);
+    assert_eq!(payload.block_number, 5);
+
+    let too_many = format!("[{}]", vec![r#""0x01""#; 1_048_577].join(","));
+    for wrong in [
+        "[]".to_string(),
+        "null".to_string(),
+        format!("[{first}]"),
+        format!("[{first},{second},{second}]"),
+        format!("[{first},7]"),
+        format!(
+            "[{first},{}]",
+            second.replace("transactions", "transaction")
+        ),
+        format!("[{first},{}]", first.replace("0x02f8", "0x02g8")),
+        format!("[{first},{}]", first.replace("0x3e8", "3e8")),
+        format!(
+            "[{first},{}]",
+            second.replace(
+                r#""transactions":[]"#,
+                &format!(r#""transactions":{too_many}"#)
+            )
+        ),
+    ] {
+        assert!(
+            read(&wrong).is_err(),
+            "{}",
+            &wrong[wrong.len().saturating_sub(120)..]
+        );
+    }
+    let error = br#"{"jsonrpc":"2.0","id":9,"error":{"code":-38004,"message":"too many bodies"}}"#;
+    assert!(matches!(
+        read_bodies(&s, 2, error),
+        Err(EngineError::Call(..))
+    ));
+}

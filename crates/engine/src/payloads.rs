@@ -55,7 +55,7 @@ fn field<'a>(value: &'a Json, name: &str) -> Option<&'a Json> {
     value.get(name)
 }
 
-fn withdrawal(value: &Json) -> Option<Withdrawal> {
+pub(crate) fn withdrawal(value: &Json) -> Option<Withdrawal> {
     Some(Withdrawal {
         index: quantity(field(value, "index")?)?,
         validator_index: quantity(field(value, "validatorIndex")?)?,

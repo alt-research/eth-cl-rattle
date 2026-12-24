@@ -582,6 +582,9 @@ fn envelope<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
         return no_block();
     };
     let Some((envelope, is_optimistic)) = node.envelope(&place.root) else {
+        if node.is_envelope_coming(&place.root) {
+            return Response::later();
+        }
         return Response::error(404, "Execution payload envelope not found");
     };
     let s = spec_at(node, place.slot);
