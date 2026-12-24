@@ -4,7 +4,7 @@
 mod checks;
 mod trees;
 
-pub use checks::{FEWEST_KEYS, FEWEST_SETS, are_signed, check_block, sums_of};
+pub use checks::{FEWEST_KEYS, FEWEST_SETS, are_signed, check_block, find_places, sums_of};
 pub use trees::{FEWEST_CHUNKS, refresh_state};
 
 /// Rattle's library has this function, with a contract. Rust's doesn't, so this stands in

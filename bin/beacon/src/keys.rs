@@ -112,6 +112,9 @@ pub fn learn_keys(
             ));
         }
     }
+    // So that no block has to look keys up by their bytes.
+    let places = cores::find_places(shared, validators.pages(), threads);
+    shared.take_places(places);
     if found > 0 || made > 0 {
         log(&format!(
             "Public keys: {found} from the disk and {made} decompressed, in {} ms",

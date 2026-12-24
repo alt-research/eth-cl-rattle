@@ -68,6 +68,15 @@ fn keys_come_from_the_disk_and_are_checked() {
     let shared = start(&folder, &list, 4);
     assert!(shared.new_keys(&list, 10).is_empty());
     assert_eq!(saved_count(&folder), 32);
+    // It knows whose each of them is, and nothing of those that aren't active.
+    for (index, validator) in all.iter().enumerate() {
+        let known = shared.known_key_at(index, &validator.pubkey);
+        assert_eq!(known.is_some(), index % 5 != 4, "{index}");
+        assert_eq!(
+            known.flatten().map(|key| key.to_bytes()),
+            known.map(|_| validator.pubkey)
+        );
+    }
 
     // A file that someone wrote with the points of other keys, and a key that no validator
     // has. Its checksum is right, so only the points show that it is wrong.

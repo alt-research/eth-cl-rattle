@@ -145,6 +145,36 @@ impl<'a> Step<'a> {
         }
     }
 
+    /// The effective balances of all validators in increments, next to each other. Picking many
+    /// validators looks at a million of them in no order, and most of the time goes into waiting
+    /// for memory. `None` if one of them doesn't fit.
+    pub(crate) fn increments(&self) -> Option<Vec<u16>> {
+        let mut increments = Vec::with_capacity(self.state.validators.len());
+        for page in self.state.validators.pages() {
+            for validator in page.iter() {
+                let balance = validator.effective_balance;
+                let count = divide(balance, self.s.effective_balance_increment);
+                if count > u16::MAX as u64
+                    || count.wrapping_mul(self.s.effective_balance_increment) != balance
+                {
+                    return None;
+                }
+                increments.push(count as u16);
+            }
+        }
+        Some(increments)
+    }
+
+    /// A validator's effective balance, from `increments` if they are there.
+    fn effective_balance_of(&self, index: u64, increments: &Option<Vec<u16>>) -> Outcome<u64> {
+        if let Some(increments) = increments
+            && let Some(count) = increments.get(index as usize)
+        {
+            return multiply(*count as u64, self.s.effective_balance_increment);
+        }
+        Ok(self.validator(index)?.effective_balance)
+    }
+
     /// Picks validators at random, those with more balance more often.
     ///
     /// The specifications have no limit on how often it tries, so they don't end if all
@@ -157,6 +187,7 @@ impl<'a> Step<'a> {
         seed: &Root,
         size: u64,
         shuffles: bool,
+        increments: &Option<Vec<u16>>,
     ) -> Outcome<Vec<u64>> {
         let total = candidates.len() as u64;
         ensure(total > 0, "there are no active validators")?;
@@ -176,7 +207,7 @@ impl<'a> Step<'a> {
                 return Ok(selected);
             }
             let candidate = *at(candidates, order.at(remainder(i, total)) as usize)?;
-            let balance = self.validator(candidate)?.effective_balance;
+            let balance = self.effective_balance_of(candidate, increments)?;
             let is_selected = if is_fine {
                 let most = largest_balance(&self.s);
                 multiply(balance, 0xffff)? >= multiply(most, randomness.pair(i))?
@@ -198,7 +229,7 @@ impl<'a> Step<'a> {
 
     /// The same for one place.
     fn select_one(&self, candidates: &[u64], seed: &Root) -> Outcome<u64> {
-        Ok(*at(&self.select(candidates, seed, 1, true)?, 0)?)
+        Ok(*at(&self.select(candidates, seed, 1, true, &None)?, 0)?)
     }
 
     pub(crate) fn find_proposer(&self) -> Outcome<u64> {
@@ -276,6 +307,7 @@ impl<'a> Step<'a> {
         let seed = self.seed(epoch, DOMAIN_PTC_ATTESTER)?;
         let start = self.start_of(epoch)?;
         let size = self.s.ptc_seats();
+        let increments = self.increments();
         let mut ptcs = Vec::new();
         let mut i = 0;
         while i < self.s.slots_per_epoch {
@@ -287,7 +319,7 @@ impl<'a> Step<'a> {
                 index += 1;
             }
             let seed = self.slot_seed(&seed, slot);
-            let members = self.select(&candidates, &seed, size, false)?;
+            let members = self.select(&candidates, &seed, size, false, &increments)?;
             ptcs.push(Ptc::new(members));
             i += 1;
         }

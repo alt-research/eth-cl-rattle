@@ -2,7 +2,9 @@
 // same roots after later changes, which only hash the paths to them.
 
 use crate::trees::{flags, numbers, old_roots, roots, validators};
-use crate::{FEWEST_CHUNKS, FEWEST_KEYS, are_signed, check_block, refresh_state, sums_of};
+use crate::{
+    FEWEST_CHUNKS, FEWEST_KEYS, are_signed, check_block, find_places, refresh_state, sums_of,
+};
 use bls::{SecretKey, SignatureSet};
 use transition::{Shared, Unchecked};
 use types::shape::{HistoricalRoots, RandaoMixes, Registry};
@@ -311,6 +313,22 @@ fn voters_have_the_same_sums_on_any_number_of_threads() {
     // One that nobody has, so that this group has no sum, and the others do.
     let odd = [5, count + 1, 6];
     groups.insert(20, &odd);
+    // The places that several threads find are the ones that using the keys finds.
+    for threads in [0, 1, 2, 5, 32] {
+        let places = find_places(&shared, state.validators.pages(), threads);
+        assert_eq!(places.len(), count as usize);
+        let mut again = Shared::new();
+        again.learn_keys(&keys.iter().map(|key| key.to_bytes()).collect::<Vec<_>>());
+        assert!(again.sums_of(&state.validators, &groups)[0].is_none());
+        again.take_places(find_places(&again, state.validators.pages(), threads));
+        for i in [0, 1, 49, 50, count as usize - 1] {
+            let pubkey = state.validators.get(i).unwrap().pubkey;
+            assert_eq!(
+                again.known_key_at(i, &pubkey),
+                shared.known_key_at(i, &pubkey)
+            );
+        }
+    }
     let expected = shared.sums_of(&state.validators, &groups);
     for (i, sum) in expected.iter().enumerate() {
         assert_eq!(sum.is_none(), i == 20);

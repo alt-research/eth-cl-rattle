@@ -214,3 +214,44 @@ fn saved_keys_come_back() {
         assert_eq!(shared.key(pubkey), PublicKey::from_bytes(pubkey));
     }
 }
+
+#[test]
+fn a_flat_list_of_balances_picks_the_same() {
+    use crate::{Shared, Step};
+    use types::{BeaconState, Fork, Spec, Ssz, Validator};
+
+    let s = Spec::mainnet(Fork::Gloas);
+    let mut state = BeaconState::zero(&s);
+    let increment = s.effective_balance_increment;
+    let mut validators = Vec::new();
+    for i in 0..5000u64 {
+        let mut validator = Validator::zero(&s);
+        validator.effective_balance = (i * i % 2049) * increment;
+        validators.push(validator);
+    }
+    state.validators.replace(validators.clone());
+    let candidates: Vec<u64> = (0..5000).rev().collect();
+    let mut shared = Shared::new();
+    let step = Step::new(&s, &mut state, &mut shared);
+    let increments = step.increments();
+    assert_eq!(increments.as_ref().unwrap()[60], (60 * 60 % 2049) as u16);
+    for shuffles in [false, true] {
+        let slow = step.select(&candidates, &[7; 32], 512, shuffles, &None);
+        let fast = step.select(&candidates, &[7; 32], 512, shuffles, &increments);
+        assert!(slow.is_ok() && slow == fast);
+    }
+    // A balance that is no multiple, or too large for the list, and a list that is too short.
+    let short = Some(increments.unwrap()[..100].to_vec());
+    let slow = step.select(&candidates, &[8; 32], 512, false, &None);
+    assert!(slow == step.select(&candidates, &[8; 32], 512, false, &short));
+    for odd in [increment + 1, 65536 * increment, u64::MAX] {
+        validators[4999].effective_balance = odd;
+        let mut state = BeaconState::zero(&s);
+        state.validators.replace(validators.clone());
+        assert!(
+            Step::new(&s, &mut state, &mut shared)
+                .increments()
+                .is_none()
+        );
+    }
+}

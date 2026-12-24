@@ -8,8 +8,9 @@
 
 use crate::threads::both;
 use bls::{KeySum, SignatureSet, verify_batch};
+use std::sync::Arc;
 use transition::{Outcome, PqCheck, Shared, Unchecked, WRONG_SIGNATURE, ensure};
-use types::{BeaconState, Spec, Ssz, Validators};
+use types::{BeaconState, Spec, Ssz, Validator, Validators};
 
 /// A thread gets at least so many signatures, or keys to add up.
 pub const FEWEST_SETS: usize = 3;
@@ -94,6 +95,24 @@ fn middle_of(groups: &[&[u64]], half: usize) -> usize {
         place = place.saturating_add(1);
     }
     place.min(groups.len().saturating_sub(1)).max(1)
+}
+
+/// The same as `Shared::find_places`, on up to `threads` threads.
+pub fn find_places(shared: &Shared, pages: &[Arc<Vec<Validator>>], threads: usize) -> Vec<u32> {
+    let half = pages.len() / 2;
+    if threads >= 2
+        && half >= 1
+        && let (Some(left), Some(right)) = (pages.get(..half), pages.get(half..))
+    {
+        let share = threads / 2;
+        let (mut places, rest) = both(
+            || find_places(shared, left, share),
+            || find_places(shared, right, threads.saturating_sub(share)),
+        );
+        places.extend_from_slice(&rest);
+        return places;
+    }
+    shared.find_places(pages)
 }
 
 /// Whether all signatures are right, checked on up to `threads` threads.

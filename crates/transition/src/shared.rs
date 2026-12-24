@@ -6,8 +6,9 @@ use crate::committees::Committees;
 use crate::math::{Invalid, Outcome, divide, ensure};
 use crate::validators::is_active;
 use bls::{KeySum, PublicKey, SignatureSet};
+use std::sync::Arc;
 use table::Table;
-use types::{Fork, PqPubkey, Pubkey, Root, Signature, Spec, Validators};
+use types::{Fork, PqPubkey, Pubkey, Root, Signature, Spec, Validator, Validators};
 
 /// How many epochs' committees are kept.
 const COMMITTEES_KEPT: usize = 8;
@@ -259,6 +260,29 @@ impl Shared {
     pub fn take_keys(&mut self, batch: &KeyBatch) {
         for pair in &batch.pairs {
             self.keys.insert(pair.0, pair.1);
+        }
+    }
+
+    /// Where the keys of the validators on some pages of a registry are, for `take_places`. This
+    /// changes nothing, so several threads can each look for those of some pages.
+    pub fn find_places(&self, pages: &[Arc<Vec<Validator>>]) -> Vec<u32> {
+        let mut places = Vec::new();
+        for page in pages {
+            for validator in page.iter() {
+                let place = match self.keys.place_of(&validator.pubkey) {
+                    Some(place) if place < u32::MAX as usize => (place as u32).saturating_add(1),
+                    _ => 0,
+                };
+                places.push(place);
+            }
+        }
+        places
+    }
+
+    /// Remembers where the keys of all validators are, from the first one on.
+    pub fn take_places(&mut self, places: Vec<u32>) {
+        if places.len() <= PLACES_KEPT {
+            self.key_places = places;
         }
     }
 
