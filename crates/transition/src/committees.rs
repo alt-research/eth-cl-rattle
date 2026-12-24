@@ -25,7 +25,7 @@ pub struct Committees {
     /// How many there are in each slot.
     pub per_slot: u64,
     /// Everyone who attests in the epoch, in their shuffled order.
-    members: Vec<u64>,
+    members: Vec<u32>,
     /// The sum of each committee's public keys, once someone added them up.
     /// The decision's block commits to the validators, and so to their keys.
     key_sums: Vec<Option<KeySum>>,
@@ -34,7 +34,7 @@ pub struct Committees {
 impl Committees {
     /// Who is in committee `index` of a slot of the epoch. `index` is less than
     /// `per_slot`.
-    pub fn get(&self, s: &Spec, slot: u64, index: u64) -> &[u64] {
+    pub fn get(&self, s: &Spec, slot: u64, index: u64) -> &[u32] {
         let count = self.per_slot.saturating_mul(s.slots_per_epoch);
         let place = self.place(s, slot, index);
         let length = self.members.len() as u64;
@@ -43,6 +43,22 @@ impl Committees {
         match self.members.get(first as usize..end as usize) {
             Some(members) => members,
             None => &[],
+        }
+    }
+
+    /// The same as indices.
+    pub fn members(&self, s: &Spec, slot: u64, index: u64) -> Vec<u64> {
+        let mut members = Vec::new();
+        self.add_members(s, slot, index, &mut members);
+        members
+    }
+
+    /// Adds the members of a committee to a list.
+    pub(crate) fn add_members(&self, s: &Spec, slot: u64, index: u64, members: &mut Vec<u64>) {
+        let committee = self.get(s, slot, index);
+        members.reserve(committee.len());
+        for member in committee {
+            members.push(*member as u64);
         }
     }
 
@@ -108,8 +124,17 @@ impl<'a> Step<'a> {
     }
 
     pub(crate) fn shuffle_committees(&self, epoch: u64, decision: Root) -> Outcome<Committees> {
-        let mut members = self.attesters_in(epoch)?;
-        let count = members.len() as u64;
+        let attesters = self.attesters_in(epoch)?;
+        let count = attesters.len() as u64;
+        let mut members = Vec::with_capacity(attesters.len());
+        for index in &attesters {
+            // So many validators would take more than 500 GB.
+            ensure(
+                *index <= u32::MAX as u64,
+                "there are too many validators to shuffle",
+            )?;
+            members.push(*index as u32);
+        }
         if count > 0 {
             let seed = self.seed(epoch, DOMAIN_BEACON_ATTESTER)?;
             Shuffle::new(seed, count, self.s.shuffle_round_count).apply(&mut members);
@@ -315,7 +340,7 @@ impl<'a> Step<'a> {
             let mut candidates = Vec::new();
             let mut index = 0;
             while index < committees.per_slot {
-                candidates.extend_from_slice(committees.get(&self.s, slot, index));
+                committees.add_members(&self.s, slot, index, &mut candidates);
                 index += 1;
             }
             let seed = self.slot_seed(&seed, slot);

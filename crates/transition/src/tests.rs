@@ -40,10 +40,10 @@ fn both_ways_agree() {
     for count in [1, 2, 3, 100, 255, 256, 257, 513, 1000] {
         for rounds in [0, 1, 10, 90] {
             let shuffle = Shuffle::new([count as u8; 32], count, rounds);
-            let mut items: Vec<u64> = (0..count).collect();
+            let mut items: Vec<u32> = (0..count as u32).collect();
             shuffle.apply(&mut items);
             for i in 0..count {
-                assert_eq!(items[i as usize], shuffle.at(i));
+                assert_eq!(items[i as usize] as u64, shuffle.at(i));
             }
         }
     }
@@ -254,5 +254,19 @@ fn a_flat_list_of_balances_picks_the_same() {
                 .increments()
                 .is_none()
         );
+    }
+}
+
+/// How long a shuffle of a million takes. Run with `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn shuffle_time() {
+    let count = 1_100_000;
+    let shuffle = Shuffle::new([7; 32], count, 90);
+    let mut items: Vec<u32> = (0..count as u32).collect();
+    for _ in 0..5 {
+        let now = std::time::Instant::now();
+        shuffle.apply(&mut items);
+        println!("{:?} {}", now.elapsed(), items[5]);
     }
 }

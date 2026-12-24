@@ -34,7 +34,7 @@ impl<'a> Step<'a> {
         let s = self.s.clone();
         let committees = self.committees(divide(slot, s.slots_per_epoch))?;
         ensure(index < committees.per_slot, "there is no such committee")?;
-        Ok(committees.get(&s, slot, index).to_vec())
+        Ok(committees.members(&s, slot, index))
     }
 
     /// Everyone who attests in a slot.
@@ -52,7 +52,7 @@ impl<'a> Step<'a> {
         let mut members = Vec::new();
         let mut index = 0;
         while index < committees.per_slot {
-            members.extend_from_slice(committees.get(&s, slot, index));
+            committees.add_members(&s, slot, index, &mut members);
             index += 1;
         }
         Ok(members)

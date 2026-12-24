@@ -454,7 +454,7 @@ fn committees_of_states() {
             let mut step = Step::new(s, &mut state, &mut shared);
             let committees = step.committees(epoch).unwrap();
             for committee in &found {
-                let wanted = committees.get(s, committee.slot, committee.index);
+                let wanted = committees.members(s, committee.slot, committee.index);
                 assert_eq!(committee.validators, wanted);
             }
             let far = api.committees(&place, epoch + 2);

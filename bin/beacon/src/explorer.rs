@@ -172,7 +172,7 @@ impl Exploring for Api<'_, '_> {
             for i in 0..s.slots_per_epoch {
                 let slot = first.saturating_add(i);
                 for index in 0..committees.per_slot {
-                    let validators = committees.get(&s, slot, index).to_vec();
+                    let validators = committees.members(&s, slot, index);
                     found.push(Committee {
                         index,
                         slot,

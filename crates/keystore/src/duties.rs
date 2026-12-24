@@ -87,10 +87,11 @@ pub fn attester_duties(step: &mut Step, epoch: u64, indices: &[u64]) -> Outcome<
             let members = committees.get(&s, slot, index);
             let mut position = 0;
             for member in members {
-                if wanted.has(*member) {
+                let member = *member as u64;
+                if wanted.has(member) {
                     duties.push(AttesterDuty {
                         pubkey: [0; 48],
-                        validator_index: *member,
+                        validator_index: member,
                         slot,
                         committee_index: index,
                         committee_length: members.len() as u64,
