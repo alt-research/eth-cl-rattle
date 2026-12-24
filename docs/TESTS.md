@@ -8,7 +8,7 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 2e40834e32b915bc2a942f56dd9d0caa94c849d6d377b3f931b5480945ad1815
+# f7a39ab811ec026ae3ab2eb7454c51623ffa7b6e529423d4d30556e5d3c26231
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # addf80dd1fdea982c4b8c4eb21b20d6d77acfea89e171e919cbc63dc87c2fab0
@@ -771,9 +771,16 @@ December 24, 2026 (UTC):
 | Applying the first block of an epoch, ms, median and range of 9 | 797, 698 to 911 | 325, 311 to 345 |
 | Applying another block, ms, median of each of three runs | 7.3, 7.7, 7.6 | 7.1, 6.7, 6.6 |
 
-Two builds of this client caught up with Hoodi from the same state, about 8,000 slots behind, with 16 vCPUs each:
+The two versions, both built with proofs, caught up with Hoodi at the same time and from the same state, 28 hours
+old and 8,400 slots behind, with 16 vCPUs each:
 
-@RACE@
+| | At the head after | Behind after 300 s | CPU time | Memory at the end |
+|---|---|---|---|---|
+| Before | 815 s | 5,032 slots | 1,677 s | 3.4 GiB |
+| After | 626 s | 3,955 slots | 1,701 s | 3.4 GiB |
+
+This pair ran once. How long it takes depends on the nodes that send the blocks, too: earlier builds of this change
+were there after 495 to 519 s on the same day.
 
 **The sync committee's turn.** Every 256 epochs, the state chooses the sync committee after the next one.
 From Electra on, a validator with 32 ETH is only taken in one of 64 tries, so on a network where all have so

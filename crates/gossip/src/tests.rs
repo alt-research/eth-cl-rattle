@@ -300,6 +300,23 @@ fn an_epoch_is_started_once() {
     }
 }
 
+/// What was kept for a message about one block is of no use for messages about another.
+#[test]
+fn a_state_of_another_block_is_not_used() {
+    let mut store = store_with_exit(FAR_FUTURE);
+    let mut seen = Seen::default();
+    assert_eq!(look_at(&mut store, &mut seen, 2), (2, 0));
+    let mut kept = seen.advanced.take().unwrap();
+    kept.state.genesis_time = 77;
+    seen.advanced = Some(kept);
+    assert_eq!(look_at(&mut store, &mut seen, 3), (3, 77));
+    let mut kept = seen.advanced.take().unwrap();
+    kept.root = [9; 32];
+    seen.advanced = Some(kept);
+    assert_eq!(look_at(&mut store, &mut seen, 3), (3, 0));
+    assert_eq!(seen.advanced.unwrap().root, store.entries[0].root);
+}
+
 /// A chain of Altair that has the rules of Gloas from epoch 1 on, 48 seconds after its genesis.
 fn store_before_gloas() -> Store {
     let mut s = Spec::minimal(Fork::Altair);
