@@ -8,7 +8,7 @@ use fork_choice::{Execution, FastConfirmation, Store, Verdict};
 use json::Json;
 use sidecars::{are_blobs_proved, are_columns_available, is_column_proved, is_column_whole};
 use std::collections::{HashMap, HashSet};
-use transition::{Outcome, Shared, Step};
+use transition::{Outcome, Shared, Step, Totals};
 use types::network::{DataColumnSidecar, PayloadAttestationMessage, PowBlock};
 use types::*;
 
@@ -238,6 +238,13 @@ impl<'a> Chain<'a> {
     /// Adds a block as a node does, which checks its signatures and its state's root on several
     /// threads.
     fn add(&mut self, signed: &SignedBeaconBlock, is_available: bool) -> Outcome {
+        if let Some(mut ahead) = self.store.epoch_before(&signed.message) {
+            let s = self.store.s.at(ahead.fork);
+            let shared = &mut self.store.shared;
+            ahead.fork = cores::start_epoch(&s, &mut ahead.state, shared, &ahead.totals)?;
+            ahead.totals = Totals::unknown();
+            self.store.keep_ahead(ahead);
+        }
         let Some(mut begun) = self.store.begin_block(signed, is_available)? else {
             return Ok(());
         };

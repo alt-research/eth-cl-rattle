@@ -36,23 +36,34 @@ impl<'a> Step<'a> {
         let mut now = self.state.slot;
         while now < slot {
             let next = now + 1;
-            let is_last = remainder(next, self.s.slots_per_epoch) == 0;
-            self.process_slot()?;
-            if is_last {
-                let place = remainder(now, self.s.slots_per_historical_root);
-                self.last_block = Some(*self.state.block_roots.at(place as usize)?);
-                self.process_epoch()?;
-            }
-            self.state.slot = next;
-            if is_last {
-                self.forget();
-                self.upgrade_if_due()?;
+            if remainder(next, self.s.slots_per_epoch) == 0 {
+                self.close_epoch()?;
+                self.open_epoch()?;
             } else {
+                self.process_slot()?;
+                self.state.slot = next;
                 self.forget_slot();
             }
             now = next;
         }
         Ok(())
+    }
+
+    /// The first part of what `process_slots` does in an epoch's last slot: all before the next
+    /// duties are fixed. Meanwhile, another thread can find `next_committees`.
+    pub fn close_epoch(&mut self) -> Outcome {
+        self.process_slot()?;
+        let place = remainder(self.state.slot, self.s.slots_per_historical_root);
+        self.last_block = Some(*self.state.block_roots.at(place as usize)?);
+        self.settle_epoch()
+    }
+
+    /// The second part, after which the state is in the next epoch.
+    pub fn open_epoch(&mut self) -> Outcome {
+        self.fix_duties()?;
+        self.state.slot = self.state.slot.saturating_add(1);
+        self.forget();
+        self.upgrade_if_due()
     }
 
     /// Changes to the rules of all forks that start with the current epoch.

@@ -4,9 +4,9 @@
 // epoch's first block is here, this block becomes the head late, and so does what builds on
 // it. The state doesn't depend on that block, so it can be made in the slot before.
 
-use crate::store::Store;
+use crate::store::{CheckpointState, Store};
 use transition::{Outcome, Totals};
-use types::{BeaconState, Checkpoint, Fork};
+use types::{BeaconBlock, BeaconState, Checkpoint, Fork, Ssz};
 
 /// How many epochs `prepare_epoch` goes on at most. Lighthouse stops at 256 slots, but
 /// doesn't let new blocks wait meanwhile.
@@ -49,6 +49,65 @@ impl Store {
                 (fork, state, totals) = (ahead.fork, &ahead.state, &ahead.totals);
             }
         }
+        if let Some(ahead) = &self.ahead
+            && ahead.checkpoint.root == entry.root
+            && ahead.state.slot > state.slot
+            && ahead.state.slot <= slot
+        {
+            (fork, state, totals) = (ahead.fork, &ahead.state, &ahead.totals);
+        }
         Ok((fork, state.clone(), *totals))
+    }
+
+    /// If a block is the first one of its epoch, the state after the block before it, for the
+    /// caller to move it on to the epoch's start on several threads and to give it to
+    /// `keep_ahead`. `None` if that isn't needed, if there is more than one epoch in between, or
+    /// if the block can't be added.
+    pub fn epoch_before(&self, block: &BeaconBlock) -> Option<CheckpointState> {
+        let epoch = self.epoch_of(block.slot);
+        let parent = self.find(&block.parent_root)?;
+        let is_first = self.epoch_of(self.entry(parent).ok()?.slot) < epoch;
+        if !is_first || self.check_place(block).is_err() {
+            return None;
+        }
+        let (fork, state, totals) = self.state_before(parent, block.slot).ok()?;
+        let s = self.s.at(self.s.fork_at(epoch));
+        if self.epoch_of(state.slot).saturating_add(1) != epoch
+            || self.find(&block.root(&s)).is_some()
+        {
+            return None;
+        }
+        let checkpoint = Checkpoint {
+            epoch,
+            root: block.parent_root,
+        };
+        Some(CheckpointState {
+            checkpoint,
+            fork,
+            state,
+            totals,
+        })
+    }
+
+    /// Takes the state at an epoch's start, for the block that `epoch_before` was called with.
+    pub fn keep_ahead(&mut self, ahead: CheckpointState) {
+        self.ahead = Some(ahead);
+    }
+
+    /// The same as `state_before`, but doesn't keep a state that was made for a block in the
+    /// epoch's first slot: no checkpoint needs it, and without it the block's own state needn't
+    /// copy what it changes.
+    pub(crate) fn take_state_before(
+        &mut self,
+        place: usize,
+        slot: u64,
+    ) -> Outcome<(Fork, BeaconState, Totals)> {
+        let root = self.entry(place)?.root;
+        let is_for =
+            |ahead: &mut CheckpointState| ahead.checkpoint.root == root && ahead.state.slot == slot;
+        match self.ahead.take_if(is_for) {
+            Some(ahead) => Ok((ahead.fork, ahead.state, ahead.totals)),
+            None => self.state_before(place, slot),
+        }
     }
 }

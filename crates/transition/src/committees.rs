@@ -291,30 +291,58 @@ impl<'a> Step<'a> {
         self.find_ptcs_in(epoch, &committees, &weights)
     }
 
-    /// The same for the epoch that is decided when the current one ends. Its committees are
-    /// kept, since its attestations will need them.
+    /// The committees of the epoch that is decided when the current one ends. They only depend
+    /// on its last block's randomness and on who is active then, and whoever becomes active or
+    /// leaves from now on does so later. So they can be found while `close_epoch` runs, with the
+    /// state from before it. `None` from Izar on, where the end of the epoch has a say in them.
+    pub fn next_committees(&self) -> Outcome<Option<Committees>> {
+        if self.s.has(Fork::Izar) {
+            return Ok(None);
+        }
+        // `keep_next_committees` knows which block decided them.
+        Ok(Some(self.shuffle_committees(self.epoch_to_fix(), [0; 32])?))
+    }
+
+    /// Takes what `next_committees` found, between `close_epoch` and `open_epoch`.
+    pub fn keep_next_committees(&mut self, mut committees: Committees) {
+        if let Some(decision) = self.last_block
+            && self
+                .shared
+                .find_committees(committees.epoch, &decision, committees.is_set)
+                .is_none()
+        {
+            committees.decision = decision;
+            self.shared.keep_committees(committees);
+        }
+    }
+
+    /// The payload timeliness committees of that epoch. Its other committees are kept, since
+    /// its attestations will need them.
     pub(crate) fn find_new_ptcs(&mut self, epoch: u64) -> Outcome<Vec<Ptc>> {
         let Some(decision) = self.last_block else {
             return self.find_ptcs(epoch);
         };
-        let committees = self.shuffle_committees(epoch, decision)?;
+        let is_set = self.s.has(Fork::Izar);
+        let place = match self.shared.find_committees(epoch, &decision, is_set) {
+            Some(place) => place,
+            None => {
+                let committees = self.shuffle_committees(epoch, decision)?;
+                self.shared.keep_committees(committees)
+            }
+        };
+        let Some(committees) = self.shared.committees.get(place) else {
+            return Err(Invalid("the committees aren't known"));
+        };
         let weights = self.weigh();
         let ptcs = match &weights {
-            Some(weights) => self.find_ptcs_in(epoch, &committees, weights)?,
-            None => self.find_ptcs_in(epoch, &committees, &[])?,
+            Some(weights) => self.find_ptcs_in(epoch, committees, weights)?,
+            None => self.find_ptcs_in(epoch, committees, &[])?,
         };
         if let Some(weights) = weights {
             // All effective balances of the next epoch are fixed already.
             let next = self.current_epoch().saturating_add(1);
             self.shared
                 .keep_weights(next, decision, self.s.fork, weights);
-        }
-        if self
-            .shared
-            .find_committees(epoch, &decision, committees.is_set)
-            .is_none()
-        {
-            self.shared.keep_committees(committees);
         }
         Ok(ptcs)
     }

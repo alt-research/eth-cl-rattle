@@ -383,3 +383,105 @@ fn the_next_epoch_is_ready_before_its_first_block() {
     assert_eq!(store.state_before(0, start - 1).unwrap().1.slot, 0);
     assert_eq!(store.state_before(0, start + 3).unwrap().1.slot, start);
 }
+
+/// The first block of an epoch after the store's only block.
+fn first_block(store: &Store, slot: u64) -> BeaconBlock {
+    let mut block = BeaconBlock::zero(&store.s.at(store.s.fork_at(slot / store.s.slots_per_epoch)));
+    block.slot = slot;
+    block.parent_root = store.entries[0].root;
+    // It doesn't build on the payload of the block before, which never came.
+    let bid = &mut block.body.signed_execution_payload_bid.message;
+    bid.parent_block_hash = [1; 32];
+    block
+}
+
+/// Moves a state on to the start of the next epoch, as a node does on two threads.
+fn move_on(store: &mut Store, block: &BeaconBlock) {
+    let mut ahead = store.epoch_before(block).unwrap();
+    let s = store.s.at(ahead.fork);
+    let mut step = Step::new(&s, &mut ahead.state, &mut store.shared);
+    step.process_slots(store.s.slots_per_epoch).unwrap();
+    ahead.fork = step.s.fork;
+    store.keep_ahead(ahead);
+}
+
+#[test]
+fn a_state_made_for_an_empty_first_slot_is_the_checkpoint_s() {
+    let s = spec(1);
+    let start = s.slots_per_epoch;
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, start + 5);
+    let block = first_block(&store, start + 2);
+    move_on(&mut store, &block);
+    // It is there for this block and later ones, but not for one before.
+    assert!(store.epoch_before(&block).is_none());
+    for (slot, expected) in [(start - 1, 0), (start, start), (start + 2, start)] {
+        let (_, state, _) = store.state_before(0, slot).unwrap();
+        assert_eq!(state.slot, expected);
+    }
+    let (fork, state, _) = store.take_state_before(0, start + 2).unwrap();
+    assert_eq!((fork, state.slot), (Fork::Izar, start));
+    assert!(store.ahead.is_some());
+    let checkpoint = Checkpoint {
+        epoch: 1,
+        root: store.entries[0].root,
+    };
+    for _ in 0..2 {
+        assert_eq!(store.checkpoint_state(&checkpoint), Ok(0));
+        assert!(store.ahead.is_none() && store.checkpoint_states.len() == 1);
+        assert!(store.checkpoint_states[0].state == state);
+    }
+}
+
+#[test]
+fn a_state_made_for_a_block_in_the_first_slot_goes_into_it() {
+    let s = spec(1);
+    let start = s.slots_per_epoch;
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, start);
+    let block = first_block(&store, start);
+    move_on(&mut store, &block);
+    let (fork, state, _) = store.take_state_before(0, start).unwrap();
+    assert_eq!((fork, state.slot), (Fork::Izar, start));
+    assert!(store.ahead.is_none());
+    // Then the next one starts from the block's own state again.
+    assert_eq!(store.take_state_before(0, start).unwrap().1.slot, 0);
+}
+
+/// A node only does this work for a block that it would add.
+#[test]
+fn no_state_is_made_for_a_block_that_can_t_be_added() {
+    let s = spec(1);
+    let start = s.slots_per_epoch;
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, start);
+    assert!(store.epoch_before(&first_block(&store, start)).is_some());
+    // One in the same epoch, one from the future, and one after an epoch without any block.
+    assert!(
+        store
+            .epoch_before(&first_block(&store, start - 1))
+            .is_none()
+    );
+    assert!(
+        store
+            .epoch_before(&first_block(&store, start + 1))
+            .is_none()
+    );
+    go_to(&mut store, 3 * start);
+    assert!(
+        store
+            .epoch_before(&first_block(&store, start + 1))
+            .is_some()
+    );
+    assert!(
+        store
+            .epoch_before(&first_block(&store, 2 * start))
+            .is_none()
+    );
+    // One whose parent nobody knows, or is wrong.
+    let mut block = first_block(&store, start);
+    block.parent_root = [9; 32];
+    assert!(store.epoch_before(&block).is_none());
+    store.entries[0].is_invalid = true;
+    assert!(store.epoch_before(&first_block(&store, start)).is_none());
+}

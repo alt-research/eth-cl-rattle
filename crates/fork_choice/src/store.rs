@@ -65,7 +65,7 @@ pub struct Entry {
 }
 
 /// The state at the start of an epoch, if a block is the last one before.
-pub(crate) struct CheckpointState {
+pub struct CheckpointState {
     pub checkpoint: Checkpoint,
     pub fork: Fork,
     pub state: BeaconState,
@@ -102,6 +102,9 @@ pub struct Store {
     pub entries: Vec<Entry>,
     pub(crate) places: Table<Root, usize>,
     pub(crate) checkpoint_states: Vec<CheckpointState>,
+    /// One more of them, which someone made for a block. Whether anyone needs it as that of a
+    /// checkpoint isn't known yet, so there is never more than one.
+    pub(crate) ahead: Option<CheckpointState>,
     pub(crate) balances: Option<Balances>,
     pub(crate) messages: Vec<Option<Message>>,
     /// What votes for each node itself, with the balances above. It changes with each vote,
@@ -156,6 +159,7 @@ impl Store {
             entries: Vec::new(),
             places: Table::new(),
             checkpoint_states: Vec::new(),
+            ahead: None,
             balances: None,
             messages: Vec::new(),
             tally: None,
@@ -344,6 +348,10 @@ impl Store {
                 return Ok(i);
             }
             i += 1;
+        }
+        if let Some(ahead) = self.ahead.take_if(|ahead| ahead.checkpoint == *checkpoint) {
+            self.checkpoint_states.push(ahead);
+            return Ok(i);
         }
         let Some(place) = self.find(&checkpoint.root) else {
             return Err(Invalid("a checkpoint's block isn't known"));

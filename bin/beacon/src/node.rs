@@ -26,7 +26,7 @@ use payload_hash::block_hash;
 use std::io::{Write, stderr};
 use std::sync::Arc;
 use store::{Keep, Pointers, Record};
-use transition::{Invalid, Outcome, Shared, Step};
+use transition::{Invalid, Outcome, Shared, Step, Totals};
 use types::network::PowBlock;
 use types::{
     BeaconBlock, BeaconState, Checkpoint, ExecutionRequests, Fork, NewPayloadRequest, Root,
@@ -799,10 +799,24 @@ impl Node<'_> {
     /// Adds a block to the fork choice, and checks its signatures and its state's root at the
     /// same time, on threads of their own.
     fn add_to_store(&mut self, signed: &SignedBeaconBlock) -> Outcome {
+        let threads = self.settings.threads.min(MOST_CHECKERS);
+        if threads >= 2
+            && let Some(mut ahead) = self.store.epoch_before(&signed.message)
+        {
+            let s = self.store.s.at(ahead.fork);
+            let shared = &mut self.store.shared;
+            ahead.fork = cores::start_epoch(&s, &mut ahead.state, shared, &ahead.totals)?;
+            ahead.totals = Totals::unknown();
+            if ahead.state.slot < signed.message.slot {
+                // The epoch's first slot is empty, so the next one needs this state's root.
+                let s = self.store.s.at(ahead.fork);
+                cores::refresh_state(&s, &mut ahead.state, threads / 2);
+            }
+            self.store.keep_ahead(ahead);
+        }
         let Some(mut begun) = self.store.begin_block(signed, true)? else {
             return Ok(());
         };
-        let threads = self.settings.threads.min(MOST_CHECKERS);
         cores::check_block(
             &begun.s,
             &mut begun.state,

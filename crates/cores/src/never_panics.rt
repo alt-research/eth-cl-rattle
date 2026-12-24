@@ -6,9 +6,11 @@
 #![targets("x86_64-linux")]
 
 mod checks;
+mod epochs;
 mod trees;
 
 pub use checks::{FEWEST_KEYS, FEWEST_SETS, are_signed, check_block, find_places, sums_of};
+pub use epochs::start_epoch;
 pub use trees::{FEWEST_CHUNKS, refresh_state};
 
 /// Runs one closure on a new thread and one on this thread, and waits for both. `lib.rs`

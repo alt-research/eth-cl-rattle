@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::time::Instant;
-use transition::{Shared, Step};
+use transition::{Shared, Step, Totals};
 use types::{BeaconState, Fork, SignedBeaconBlock, Spec, Ssz};
 
 /// The memory in use, in kilobytes, or 0 where the system doesn't say it like Linux.
@@ -56,6 +56,17 @@ pub fn run_apart(arguments: &[String]) -> Result<(), String> {
     for path in blocks {
         let (_, signed): (Spec, SignedBeaconBlock) = read(&spec, path, 4 + 96)?;
         let start = Instant::now();
+        let epoch = state.slot / spec.slots_per_epoch;
+        if threads >= 2 && epoch + 1 == signed.message.slot / spec.slots_per_epoch {
+            let known = totals.unwrap_or(Totals::unknown());
+            let fork = cores::start_epoch(&s, &mut state, &mut shared, &known)
+                .map_err(|invalid| format!("{path}: {}", invalid.0))?;
+            s = spec.at(fork);
+            totals = None;
+            if state.slot < signed.message.slot {
+                cores::refresh_state(&s, &mut state, threads / 2);
+            }
+        }
         let mut step = Step::new(&s, &mut state, &mut shared);
         if let Some(totals) = &totals {
             step.recall(totals);

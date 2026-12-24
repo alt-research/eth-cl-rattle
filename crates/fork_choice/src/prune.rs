@@ -61,5 +61,10 @@ impl Store {
                 self.checkpoint_states.push(state);
             }
         }
+        if let Some(ahead) = &self.ahead
+            && ahead.checkpoint.epoch < oldest
+        {
+            self.ahead = None;
+        }
     }
 }
