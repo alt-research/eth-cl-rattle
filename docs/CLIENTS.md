@@ -258,6 +258,12 @@ access list, which the execution client has too, and ask the execution client fo
 | Grandine | The rest, from the start, compressed. The bodies stay with `--store-payloads` (`storage.rs`) | Nothing | Left out by root, `ResourceUnavailable` for a range |
 | Nimbus 26.12.0 | All of it, in Snappy's frames (`beacon_chain_db.nim`) | | |
 
+This node keeps the rest too, and the block access list with it, about 3 % of a payload: on
+`hegota-devnet-0`, an eth-rattle that had joined late gave the transactions and withdrawals of all
+payloads that were looked at, but the access lists only of those that it had executed itself: `null`
+for those up to slot 64,000, and all from slot 64,800 on. A client that leaves the access list to the execution client can't give out such a
+payload again.
+
 Before Gloas, Lighthouse, Prysm and Grandine kept blocks without their payloads in the same way,
 with the first version of that method. Teku, Lodestar and Nimbus keep the blocks of those forks whole.
 
