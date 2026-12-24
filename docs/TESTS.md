@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# a9d2a6d8b4767f0b4b777aa77ae67aceefb192524fa1d725df21011981473ffd
+# 88ed3d1a8a15231064738fc47337dd3221e16b72b68506f7dec553cda770bcb7
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # d00d2022d418188019bec80f51b456ec69e9e7067bbf45dd34d2c037624c5c45
-# 8958d768b7221616d4facbb059153fd34d966dbd637d54d4ef3bece68a0c8388
+# e97d590fdd39a1a6e11605f8c58a9b24e11a4b1a0761a7b9c152d3cd6503eda2
 # 9c74f2bb72491440d95e7f7f4b968723b7244064ee2942708992f535b207fe20
 # 24542baf0fd0d50440c02c4ba4286f85d15bf55b94edaa4de527dd7813e10c61
 ```
@@ -972,15 +972,15 @@ more, as [the database](../crates/store/README.md#what-it-learns-from-other-clie
 **What got worse.** An old envelope now needs the execution client. On the local devnet, eth-rattle
 gave the body of one payload, 94 KB of JSON on average, in 1.7 ms (the middle of 96 calls, the
 slowest 9.8 ms), and of 32 at a time, 3 MB, in 42 ms (the slowest of 3 calls 80 ms). The node's
-thread for old payloads decodes that JSON, puts the bodies back and encodes the envelopes again. The Beacon API waits a round of its server for the answer. Answers to other nodes
-come first on that thread, but one that comes while a batch is being blinded waits for it, and an
-answer stops asking the execution client after 5 s. If the execution client prunes the bodies, is
-replaced by one that got the chain without its history, or is gone, the blinded envelopes can't be
-given out, and the node leaves them out of its answers, as Lighthouse, Teku and Lodestar do. Nimbus
-would still give them. While a folder gets smaller, the chain's thread looks through the names of
-all whole envelopes for each batch of 32. With the 68,158 envelopes and the anchor of the public
-devnet's folder, that took 0.76 ms in the middle of 200 batches on an Apple M1 Pro, and 0.99 ms at
-the most.
+thread for old payloads decodes that JSON, puts the bodies back and encodes the envelopes again. The
+Beacon API waits a round of its server for the answer. Answers to other nodes come first on that
+thread, but one that comes while a batch is being blinded waits for it, and an answer stops asking
+the execution client after 5 s. If the execution client prunes the bodies, is replaced by one that
+got the chain without its history, or is gone, the blinded envelopes can't be given out, and the
+node leaves them out of its answers, as Lighthouse, Teku and Lodestar do. Nimbus would still give
+them. While a folder gets smaller, the chain's thread looks through the names of all whole envelopes
+for each batch of 32. With the 68,158 envelopes and the anchor of the public devnet's folder, that
+took 0.76 ms in the middle of 200 batches on an Apple M1 Pro, and 0.99 ms at the most.
 
 The [store's tests](../crates/store/README.md#tests) cut the power of a model of a disk at each
 step of blinding. No node was killed while it blinded.
