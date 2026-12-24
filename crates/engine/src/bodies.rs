@@ -1,6 +1,6 @@
 // The bodies of payloads that an execution client keeps: their transactions, withdrawals and
-// block access list. A node that keeps a final payload without them asks for them again when
-// another node wants the payload.
+// block access list. A node that keeps a final payload without its transactions and
+// withdrawals asks for them again when another node wants the payload.
 
 use crate::answers::{EngineError, result};
 use crate::calls::call;
@@ -34,11 +34,15 @@ impl Body {
         }
     }
 
-    /// Puts it into a payload, in place of what that had of it.
+    /// Puts it into a payload, in place of the transactions and withdrawals that this had. A
+    /// block access list that the payload has stays: execution clients only keep those of
+    /// blocks that they ran themselves, and not for long.
     pub fn fill(self, payload: &mut ExecutionPayload) {
         payload.transactions = self.transactions;
         payload.withdrawals = self.withdrawals;
-        payload.block_access_list = self.block_access_list;
+        if payload.block_access_list.is_empty() {
+            payload.block_access_list = self.block_access_list;
+        }
     }
 }
 

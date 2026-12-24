@@ -1,6 +1,5 @@
-// Keeps old payloads without what the execution client keeps of them too: their transactions,
-// withdrawals and block access list. Those are nearly all of a payload, and an envelope has
-// about a kilobyte without them. When another node or the Beacon API asks for such a payload,
+// Keeps old payloads without what the execution client keeps of them too: their transactions
+// and withdrawals. Those are nearly all of a payload. When another node or the Beacon API asks for such a payload,
 // this asks the execution client for them, puts them back, and gives the envelope out only if
 // it has the SHA-256 of the one that came, so byte for byte as it came.
 //
@@ -23,7 +22,7 @@ use crate::node::{Node, log};
 use crate::queue::{Bell, Queue};
 use crate::serve::{MOST_BYTES, Piece};
 use database::Files;
-use engine::{Body, GET_BODIES, MOST_BODIES};
+use engine::{GET_BODIES, MOST_BODIES};
 use hashes::sha256;
 use json::to_hex;
 use reqresp::{Answer, write_answer};
@@ -42,6 +41,10 @@ const PAUSE_MS: u64 = 100;
 /// after so long: more payloads are final then, and the execution client may have bodies that
 /// it didn't have.
 const LOOK_AGAIN_MS: u64 = 600_000;
+
+/// Envelopes that couldn't be blinded are tried again after so long, a day. Each has to be read
+/// and asked for, and an execution client without old bodies seldom gets them.
+const TRY_AGAIN_MS: u64 = 86_400_000;
 const AWAY_MS: u64 = 10_000;
 
 /// After so many rounds in which the execution client gave what it was asked for, it is asked
@@ -78,6 +81,8 @@ enum Done {
         records: Vec<Record>,
         wholes: Vec<Name>,
         last: Option<Name>,
+        /// How many of them stay whole.
+        refused: usize,
     },
     /// The execution client didn't give the bodies of so many in time, or its answer was too
     /// large. The last of them is given.
@@ -106,6 +111,10 @@ pub struct Blinding {
     after: Option<(u64, Root)>,
     /// When to look for envelopes to blind again.
     next_ms: u64,
+    /// How many envelopes stay whole since the last look from the start, and when to try them
+    /// again. Until then, only newer ones are looked at.
+    refused: usize,
+    try_again_ms: u64,
     /// How many envelopes go to the execution client at once: fewer after it was too slow
     /// for so many, and more again once it answers.
     most: usize,
@@ -128,7 +137,11 @@ impl Blinding {
 
     /// Takes what the thread did, and hands it more. `orders` go to the network.
     pub fn run(&mut self, node: &mut Node, orders: &Queue<Order>) {
-        let now = milliseconds();
+        self.run_at(milliseconds(), node, orders);
+    }
+
+    /// The same at some time.
+    pub fn run_at(&mut self, now: u64, node: &mut Node, orders: &Queue<Order>) {
         // The Beacon API had a round for those that came last time.
         while self.kept.len() > MOST_KEPT {
             self.kept.remove(0);
@@ -139,8 +152,10 @@ impl Blinding {
                     records,
                     wholes,
                     last,
+                    refused,
                 } => {
                     self.is_blinding = false;
+                    self.refused = self.refused.saturating_add(refused);
                     match last {
                         Some(last) => {
                             self.after = Some((last.slot, last.root));
@@ -170,6 +185,7 @@ impl Blinding {
                         // That one stays whole until the next round.
                         if let Some(last) = last {
                             self.after = Some((last.slot, last.root));
+                            self.refused = self.refused.saturating_add(1);
                         }
                         self.next_ms = now.saturating_add(AWAY_MS);
                     }
@@ -208,13 +224,30 @@ impl Blinding {
         if self.is_able && !self.is_blinding && now >= self.next_ms {
             let names = node.database.index().blindable(self.after, self.most);
             if names.is_empty() {
-                // From the start again, later.
-                self.after = None;
                 self.next_ms = now.saturating_add(LOOK_AGAIN_MS);
+                self.end_look(now);
             } else {
                 self.is_blinding = true;
                 self.jobs.put(Job::Blind(names));
             }
+        }
+    }
+
+    /// All envelopes were looked at. The next look begins at the start again, where backfill may
+    /// have put older ones, unless some stay whole: those would be read each time for nothing.
+    fn end_look(&mut self, now: u64) {
+        if self.refused == 0 {
+            self.after = None;
+        } else if self.try_again_ms == 0 {
+            self.try_again_ms = now.saturating_add(TRY_AGAIN_MS);
+            log(&format!(
+                "{} old payloads stay whole, as the execution client doesn't give them back",
+                self.refused
+            ));
+        } else if now >= self.try_again_ms {
+            self.after = None;
+            self.refused = 0;
+            self.try_again_ms = 0;
         }
     }
 
@@ -293,6 +326,8 @@ impl Blinder {
             is_able: true,
             after: None,
             next_ms: 0,
+            refused: 0,
+            try_again_ms: 0,
             most: MOST_BODIES,
             good: 0,
             kept: Vec::new(),
@@ -385,6 +420,7 @@ impl Blinder {
                 records: Vec::new(),
                 wholes: Vec::new(),
                 last,
+                refused: 0,
             };
         }
         match self.engine.has(GET_BODIES) {
@@ -395,6 +431,7 @@ impl Blinder {
                     records: Vec::new(),
                     wholes: Vec::new(),
                     last: None,
+                    refused: 0,
                 };
             }
         }
@@ -410,11 +447,13 @@ impl Blinder {
                     records: Vec::new(),
                     wholes: Vec::new(),
                     last,
+                    refused: hashes.len(),
                 };
             }
         };
         let mut records = Vec::new();
         let mut blinded_wholes = Vec::new();
+        let count = wholes.len();
         for ((name, s, whole, signed), body) in wholes.into_iter().zip(bodies) {
             let Some(body) = body else {
                 continue;
@@ -436,6 +475,7 @@ impl Blinder {
             blinded_wholes.clear();
         }
         Done::Blinded {
+            refused: count.saturating_sub(blinded_wholes.len()),
             records,
             wholes: blinded_wholes,
             last,
@@ -580,13 +620,12 @@ impl Blinder {
     }
 }
 
-/// An envelope without its transactions, withdrawals and block access list.
+/// An envelope without its transactions and withdrawals. The block access list stays, which is a
+/// small part: an execution client only has those of blocks that it ran itself, so not of those
+/// from before its start, and may drop them after some weeks (EIP-7928).
 fn blind(mut signed: SignedExecutionPayloadEnvelope) -> SignedExecutionPayloadEnvelope {
-    let empty = Body {
-        transactions: Seq::new(Vec::new()),
-        withdrawals: Seq::new(Vec::new()),
-        block_access_list: Seq::new(Vec::new()),
-    };
-    empty.fill(&mut signed.message.payload);
+    let payload = &mut signed.message.payload;
+    payload.transactions = Seq::new(Vec::new());
+    payload.withdrawals = Seq::new(Vec::new());
     signed
 }
