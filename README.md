@@ -333,20 +333,20 @@ full as a block can be:
 
 | | Rattle, with proofs | Stable rustc 1.100 |
 |---|---|---|
-| A block whose committees are new, with all signatures and the state root | 184 ms | 126 ms |
-| A block whose committees were seen before | 60 ms | 59 ms |
-| The same, where one in a hundred didn't sign | 61 ms | 59 ms |
-| The end of an epoch | 156 ms | 129 ms |
-| The state's root after that | 39 ms | 64 ms |
-| Once: the root of the whole state | 1.5 s | 2.5 s |
-| Once: a block's 250,000 public keys | 9.3 s | 6.2 s |
+| A block whose committees are new, with all signatures and the state root | 171 ms | 126 ms |
+| A block whose committees were seen before | 27 ms | 59 ms |
+| The same, where one in a hundred didn't sign | 28 ms | 59 ms |
+| The end of an epoch | 117 ms | 129 ms |
+| The state's root after that | 33 ms | 64 ms |
+| Once: the root of the whole state | 1.0 s | 2.5 s |
+| Once: a block's 250,000 public keys | 8.1 s | 6.2 s |
 | Memory, at most | 0.7 GB | 1.4 GB |
 
-`tests/speed` measures this, here with the code of v0.1.0, and these are the best of five runs
-on the left and of three on the right. The left column is from a 2.25 GHz EPYC 7B12, and the right one from an Apple M1
-Pro, so they don't compare the compilers. Rattle's build hashes eight tree nodes at a time,
-with its vectors, which stable `rustc` doesn't have. Cargo's build checks for integer
-overflows while it runs.
+`tests/speed` measures this. The left column is the best of five runs of December 24, 2026, on a
+2.25 GHz EPYC 7B12, but for the memory. The right one and the memory are from v0.1.0, the best of
+three runs on an Apple M1 Pro. So the columns don't compare the compilers. Rattle's build hashes
+eight tree nodes at a time, with its vectors, which stable `rustc` doesn't have. Cargo's build
+checks for integer overflows while it runs.
 
 The sum of a committee's public keys is kept the first time that most of the committee
 signed. After that, the keys of those who didn't sign are taken off the sum, which is much
@@ -361,11 +361,10 @@ of one key by itself takes over a hundred doublings. It made a block's 250,000 k
 choice without jumps, which keeps signing free of jumps that depend on the key. Square roots
 are powers, and their products now leave out that last step, since a product of values
 below twice the modulus stays below it. Only the result is reduced, with the same steps for
-every key, and the keys take 8.4 s.
+every key, and the keys take 8.1 s.
 
-Nothing else in this table has changed since v0.1.0. In eight runs of each version, in turns
-on the same core, the medians were 208 ms before and 198 ms now for a block whose committees
-are new, 172 and 168 ms for the end of an epoch, and 9.5 and 8.5 s for the keys.
+On the same kind of machine, v0.1.0 took 184 ms for the first row, 60 and 61 ms for the next two,
+156 ms for the end of an epoch, 39 ms for the root after it, and 1.5 s for the whole one.
 
 ### Real blocks
 
@@ -423,11 +422,14 @@ decompressed and shuffled before, as a running node has it. These are the best o
 
 | | This program, one thread | Lighthouse, one core | Lighthouse, 32 cores |
 |---|---|---|---|
-| A block whose committees are new | 184 ms | 328 ms | 315 ms |
-| A block whose committees were seen before | 60 ms | 328 ms | 315 ms |
-| The same, where one in a hundred didn't sign | 61 ms | 322 ms | 305 ms |
-| The end of an epoch | 156 ms | 631 ms | 617 ms |
-| Once: the root of the whole state | 1.54 s | 1.73 s | 0.08 s |
+| A block whose committees are new | 171 ms | 328 ms | 315 ms |
+| A block whose committees were seen before | 27 ms | 328 ms | 315 ms |
+| The same, where one in a hundred didn't sign | 28 ms | 322 ms | 305 ms |
+| The end of an epoch | 117 ms | 631 ms | 617 ms |
+| Once: the root of the whole state | 1.03 s | 1.71 s | 0.08 s |
+
+This program's column and the last row are from December 24, 2026, and the rest is from v0.1.0's
+measurements on the same kind of machine.
 
 The tools of Nimbus and Prysm apply one block to a state that they just read, so they
 decompress the keys of everyone who signed first. For this program, that is the first block
@@ -435,7 +437,7 @@ of a run:
 
 | A block, with 250,000 public keys to decompress | |
 |---|---|
-| This program | 9.3 s |
+| This program | 8.1 s |
 | Nimbus 26.12.0, `ncli` | 18.0 s |
 | Prysm 7.4.0, `pcli` | 20.0 s |
 
@@ -458,23 +460,27 @@ of a run:
 ### The root of a state that was just read
 
 A node that starts from a saved state, like `beacon state`, hashes all of its lists first.
-This program does it on all cores, each long list in turn, with a part of the list for each
-thread. From Gloas on the lists have progressive trees, which are cut where their subtrees
-meet. `speed root` times only that, as Lighthouse's `lcli state-root` does, on the same
-machine as above. Each time is the best of three runs or more:
+This program does it on all cores. Each long list is cut into many parts, and a thread that is
+done with one takes the next. From Gloas on the lists have progressive trees, which are cut where
+their subtrees meet. `speed root` times only that, as Lighthouse's `lcli state-root` does. Both
+ran in turns on an EPYC 7B12, whose 32 threads run on 16 cores. Each time is the best of three
+rounds, for Lighthouse of its releases 8.3.3 and 8.4.0-rc.2:
 
-| | Validators | This program, one thread | 32 threads | Lighthouse, one core | 32 cores |
-|---|---|---|---|---|---|
-| The made-up state, in Fulu | 1,000,000 | 1.54 s | 0.12 s | 1.72 s | 0.08 s |
-| Hoodi, in Gloas | 1,737,025 | 2.61 s | 0.18 s | 3.07 s | 0.14 s |
-| Sepolia, in Gloas | 2,089 | 16 ms | 12 ms | 28 ms | 10 ms |
+| | Validators | This program, 1 thread | 16 | 32 | Lighthouse, 1 thread | 16 | 32 |
+|---|---|---|---|---|---|---|---|
+| The made-up state, in Fulu | 1,000,000 | 1.00 s | 83 ms | 80 ms | 1.71 s | 118 ms | 79 ms |
+| Hoodi, in Gloas | 1,737,025 | 1.76 s | 142 ms | 124 ms | 3.04 s | 197 ms | 124 ms |
+| Sepolia, in Gloas | 2,089 | 13 ms | 9 ms | 10 ms | 27 ms | 6 ms | 9 ms |
 
-All give the same roots. Before, this program took as long on 32 cores as on one.
-Lighthouse is still faster on all cores. The 32 threads of the machine run on 16 cores, and
-on 16 threads Hoodi's root takes 0.21 s. Lighthouse's hashing picks the processor's SHA
-instructions, which this one has and Rattle's library doesn't offer yet. Its threads also
-take work from each other while a list is hashed, where this program shares a list out
-once, so some threads wait for the others.
+Lighthouse is still faster with a small state on many threads, and as fast with large ones on
+32. Its hashing picks the processor's SHA instructions, which this one has and Rattle's
+library doesn't offer yet. On a 2.2 GHz Intel Xeon that lacks them, the same root of Hoodi's
+state took this program 2.08 s on one thread, 188 ms on 16 and 177 ms on 32, and Lighthouse
+8.3.3 9.93 s, 733 ms and 640 ms.
+
+Two changes on December 24, 2026 made this program faster: before, the first two rows took 1.48
+and 2.59 s on one thread, and 103 and 167 ms on 32. The public keys of eight validators are now
+hashed at a time, like all other nodes, and hashing copies fewer words around.
 
 [docs/TESTS.md](docs/TESTS.md#against-other-clients) has the commands.
 
