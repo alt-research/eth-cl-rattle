@@ -510,9 +510,11 @@ impl<'a> Step<'a> {
             }
         }
         self.add_target(is_current, target_balance);
-        for (increments, part) in gained.iter().zip(&parts) {
-            let reward = multiply(multiply(*increments, unit)?, *part)?;
+        let mut set = 0;
+        while set < 8 {
+            let reward = multiply(multiply(gained[set], unit)?, parts[set])?;
             numerator = add(numerator, reward)?;
+            set += 1;
         }
         let denominator =
             (WEIGHT_DENOMINATOR - PROPOSER_WEIGHT) * WEIGHT_DENOMINATOR / PROPOSER_WEIGHT;

@@ -3,9 +3,9 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.transition.crate.given use
     attestations-impl-Step-a-attesters-given, attestations-impl-Step-a-check_indexed_attestation-given,
-    attestations-impl-Step-a-expect_attestation-given, attestations-impl-Step-a-plan_committee-given,
+    attestations-impl-Step-a-expect_attestation-given, attestations-plan_committee-given,
     attestations-impl-Step-a-count_attestation-given, attestations-impl-Step-a-payload_attesters-given,
-    attestations-impl-Step-a-slot_committee-given, attestations-sort_unique-given,
+    attestations-impl-Step-a-slot_committee-given,
     block-impl-Step-a-process_randao-given, builders-impl-Step-a-add_builder-given,
     committees-impl-Step-a-find_proposers-given,
     committees-impl-Step-a-find_ptcs_in-given, committees-impl-Step-a-select-given,
@@ -22,7 +22,7 @@ from Rattle.transition.crate.given use
     shared-impl-Shared-find_committees-given,
     shared-impl-KeyBatch-of-given, shared-impl-Shared-take_keys-given,
     shared-impl-Shared-learn_keys-given, shuffle-impl-Shuffle-apply-given,
-    shuffle-impl-Shuffle-new-given, shuffle-impl-Shuffle-round_hashes-given, shuffle-impl-Shuffle-swap_pairs-given, signing-domain-given,
+    shuffle-impl-Shuffle-new-given, shuffle-impl-Shuffle-round_hashes-given, shuffle-swap_eight-given, shuffle-swap_pairs-given, signing-domain-given,
     signing-fork_digest-given, slashings-impl-Step-a-check_attester_slashing-given,
     slots-impl-Step-a-process_slots-given, sync_committee-impl-Step-a-process_sync_aggregate-given, upgrade-impl-Step-a-upgrade_to_altair-given,
     upgrade-impl-Step-a-upgrade_to_electra-given, upgrade-impl-Step-a-upgrade_to_fulu-given,
@@ -133,23 +133,16 @@ attestations-impl-Step-a-check_indexed_attestation = record {
   loop-i-measure = λ now. length now.indices - now.i;
 }
 
-abbrev pub attestations-sort_unique {𝓁} : attestations-sort_unique-given {𝓁, _}
-attestations-sort_unique = record {
-  loop-i = λ now. 1 ≤ now.i;
-  loop-i-measure = λ now. length now.indices - now.i;
-}
-
 abbrev pub attestations-impl-Step-a-attesters {𝓁} : attestations-impl-Step-a-attesters-given {𝓁, _}
 attestations-impl-Step-a-attesters = record {
   loop-index = λ now. ⊤;
   loop-index-measure = λ now. now.count - now.index;
   loop-member = λ now. ⊤;
-  loop-offset = λ now. ⊤;
-  loop-offset-measure = λ now. length now.committee - now.offset;
+  loop-member-else-has = λ now. ⊤;
 }
 
-abbrev pub attestations-impl-Step-a-plan_committee {𝓁} : attestations-impl-Step-a-plan_committee-given {𝓁, _}
-attestations-impl-Step-a-plan_committee = record {
+abbrev pub attestations-plan_committee {𝓁} : attestations-plan_committee-given {𝓁, _}
+attestations-plan_committee = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. length now.members - now.i;
 }
@@ -168,9 +161,13 @@ attestations-impl-Step-a-payload_attesters = record {
 
 abbrev pub attestations-impl-Step-a-count_attestation {𝓁} : attestations-impl-Step-a-count_attestation-given {𝓁, _}
 attestations-impl-Step-a-count_attestation = record {
-  loop-attester = λ now. ⊤;
   loop-flag = λ now. ⊤;
   loop-flag-measure = λ now. 3 - now.flag;
+  loop-set = λ now. ⊤;
+  loop-set-measure = λ now. 8 - now.set;
+  loop-attester = λ now. ⊤;
+  loop-set-2 = λ now. ⊤;
+  loop-set-2-measure = λ now. 8 - now.set;
 }
 
 abbrev pub attestations-impl-Step-a-slot_committee {𝓁} : attestations-impl-Step-a-slot_committee-given {𝓁, _}
@@ -318,10 +315,20 @@ shuffle-impl-Shuffle-apply = record {
   loop-round-measure = λ now. now.round;
 }
 
-abbrev pub shuffle-impl-Shuffle-swap_pairs {𝓁} : shuffle-impl-Shuffle-swap_pairs-given {𝓁, _}
-shuffle-impl-Shuffle-swap_pairs = record {
-  loop-low = λ now. now.high < length now.items.old;
-  loop-low-measure = λ now. now.high - now.low;
+abbrev pub shuffle-swap_pairs {𝓁} : shuffle-swap_pairs-given {𝓁, _}
+shuffle-swap_pairs = record {
+  loop-end = λ now. ⊤;
+  loop-end-measure = λ now. length now.low;
+  loop-low = λ now. ⊤;
+  loop-low-measure = λ now. length now.low;
+  loop-low-2 = λ now. ⊤;
+  loop-low-2-measure = λ now. length now.low;
+}
+
+abbrev pub shuffle-swap_eight {𝓁} : shuffle-swap_eight-given {𝓁, _}
+shuffle-swap_eight = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 8 - now.i;
 }
 
 abbrev pub shuffle-impl-Shuffle-round_hashes {𝓁} : shuffle-impl-Shuffle-round_hashes-given {𝓁, _}

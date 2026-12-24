@@ -3,6 +3,7 @@
 use crate::execution::{Execution, NO_ANSWER, Payload, Verdict};
 use crate::store::{Entry, Store};
 use crate::tree::PayloadStatus;
+use std::mem::take;
 use transition::{Invalid, Outcome, Step, Totals, Unchecked, ensure, has_whole_transactions};
 use types::{
     BeaconBlock, BeaconState, ExecutionPayload, ExecutionPayloadHeader, Fork, NewPayloadRequest,
@@ -198,7 +199,7 @@ impl Store {
             request,
             s,
             state,
-            unchecked,
+            mut unchecked,
         } = begun;
         let fork = s.fork;
         if is_merge {
@@ -241,7 +242,7 @@ impl Store {
             self.mark_valid(parent);
         }
         self.count_payload_attestations(place, block);
-        self.voters = Some((root, unchecked.voters));
+        self.voters = Some((root, take(&mut unchecked.voters)));
 
         // The first block that comes in time counts for more, if it has the
         // same proposers as the head.
