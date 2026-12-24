@@ -14,3 +14,8 @@ pub use trees::{FEWEST_CHUNKS, refresh_state};
 mod threads {
     pub use std::lang::rust::native::thread::join as both;
 }
+
+/// The library's own lock, whose contract says that it never panics.
+mod locks {
+    pub use std::lang::rust::native::sync::Mutex;
+}
