@@ -39,12 +39,16 @@ impl<'a> Step<'a> {
             let is_last = remainder(next, self.s.slots_per_epoch) == 0;
             self.process_slot()?;
             if is_last {
+                let place = remainder(now, self.s.slots_per_historical_root);
+                self.last_block = Some(*self.state.block_roots.at(place as usize)?);
                 self.process_epoch()?;
             }
             self.state.slot = next;
-            self.forget();
             if is_last {
+                self.forget();
                 self.upgrade_if_due()?;
+            } else {
+                self.forget_slot();
             }
             now = next;
         }
@@ -61,6 +65,7 @@ impl<'a> Step<'a> {
                     break;
                 }
                 self.upgrade(fork)?;
+                self.forget();
             }
         }
         Ok(())

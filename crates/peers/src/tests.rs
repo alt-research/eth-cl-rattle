@@ -84,6 +84,40 @@ fn whom_to_dial() {
 }
 
 #[test]
+fn nodes_that_never_stay_are_dialed_less_often() {
+    let mut book = Book::new();
+    book.meet(contact(1), 0);
+    let mut now = 0;
+    for wait in [10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000] {
+        assert!(book.arrive(&name(1), now));
+        book.stay(&name(1));
+        now += 2_000;
+        book.leave(&name(1), now, 0);
+        assert!(book.to_dial(now + wait - 1, 1, &|_| true).is_empty());
+        now += wait;
+        assert!(book.to_dial(now, 1, &|_| true) == [contact(1)]);
+    }
+    // Whoever hangs up before it says what it has is forgotten in the end.
+    let mut other = Book::new();
+    other.meet(contact(1), 0);
+    for time in 0..8 {
+        assert_eq!(other.len(), 1);
+        assert!(other.arrive(&name(1), time * 60 * MINUTE));
+        other.lose(&name(1), time * 60 * MINUTE, 0);
+    }
+    assert!(other.is_empty());
+    // One long visit, and all is forgotten.
+    assert!(book.arrive(&name(1), now));
+    now += 5 * MINUTE;
+    book.leave(&name(1), now, 0);
+    assert!(book.to_dial(now + 10_000, 1, &|_| true) == [contact(1)]);
+    // What a node asks for counts if it is longer.
+    assert!(book.arrive(&name(1), now + 10_000));
+    book.leave(&name(1), now + 10_000, 60 * MINUTE);
+    assert!(book.to_dial(now + 59 * MINUTE, 1, &|_| true).is_empty());
+}
+
+#[test]
 fn nodes_that_suit_are_dialed() {
     let mut book = Book::new();
     for seed in 1..=3 {

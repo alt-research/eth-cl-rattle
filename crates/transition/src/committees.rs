@@ -251,6 +251,28 @@ impl<'a> Step<'a> {
     /// are parts of their attesters.
     pub(crate) fn find_ptcs(&self, epoch: u64) -> Outcome<Vec<Ptc>> {
         let committees = self.shuffle_committees(epoch, [0; 32])?;
+        self.find_ptcs_in(epoch, &committees)
+    }
+
+    /// The same for the epoch that is decided when the current one ends. Its committees are
+    /// kept, since its attestations will need them.
+    pub(crate) fn find_new_ptcs(&mut self, epoch: u64) -> Outcome<Vec<Ptc>> {
+        let Some(decision) = self.last_block else {
+            return self.find_ptcs(epoch);
+        };
+        let committees = self.shuffle_committees(epoch, decision)?;
+        let ptcs = self.find_ptcs_in(epoch, &committees)?;
+        if self
+            .shared
+            .find_committees(epoch, &decision, committees.is_set)
+            .is_none()
+        {
+            self.shared.keep_committees(committees);
+        }
+        Ok(ptcs)
+    }
+
+    fn find_ptcs_in(&self, epoch: u64, committees: &Committees) -> Outcome<Vec<Ptc>> {
         let seed = self.seed(epoch, DOMAIN_PTC_ATTESTER)?;
         let start = self.start_of(epoch)?;
         let size = self.s.ptc_seats();

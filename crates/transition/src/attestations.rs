@@ -477,7 +477,7 @@ impl<'a> Step<'a> {
     }
 
     /// Sets the flags of the attesters, and rewards the proposer for new ones.
-    fn count_attestation(
+    pub(crate) fn count_attestation(
         &mut self,
         data: &AttestationData,
         attesters: &[u64],
@@ -530,7 +530,11 @@ impl<'a> Step<'a> {
             if new == old {
                 continue;
             }
-            let balance = self.state.validators.at(place)?.effective_balance;
+            let validator = self.state.validators.at(place)?;
+            let (balance, is_slashed) = (validator.effective_balance, validator.slashed());
+            if (new ^ old) >> TIMELY_TARGET & 1 == 1 {
+                self.add_target(is_current, is_slashed, balance);
+            }
             let mut base_reward = self.base_reward(balance)?;
             if has(&orbit, *attester) {
                 base_reward = scale(base_reward, candidates, orbit.len() as u64)?;

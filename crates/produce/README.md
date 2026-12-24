@@ -116,7 +116,7 @@ and publishes through Lighthouse's Beacon API. That checks the whole block befor
 
 | Payloads from | Blocks | In the chains of all six | Blobs | Columns, compared with Lighthouse's |
 |---|---|---|---|---|
-| [eth-rattle](https://github.com/jiayaoqijia/eth-rattle) | 8 | 8 | 142 | The same bytes |
+| [eth-rattle](https://github.com/alt-research/eth-rattle) | 8 | 8 | 142 | The same bytes |
 | geth 1.17.11 | 6 | 6 | 55 | The same bytes |
 | geth 1.17.11, as it comes | 3 | 3 | None | Not compared |
 

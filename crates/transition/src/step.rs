@@ -6,6 +6,7 @@ use crate::math::{Invalid, Outcome, add, divide, ensure, remainder, square_root}
 use crate::post_quantum::PqCheck;
 use crate::shared::Shared;
 use crate::signing;
+use crate::totals::Targets;
 use bls::SignatureSet;
 use hashes::{Hasher, sha256};
 use types::{
@@ -15,7 +16,7 @@ use types::{
 
 /// The balance and number of the active validators. From Izar on, only those count here who
 /// attest in the epoch, except for the root.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Active {
     pub balance: u64,
     /// The square root of all active balance, by which rewards get smaller.
@@ -31,11 +32,16 @@ pub struct Step<'a> {
     pub s: Spec,
     pub state: &'a mut BeaconState,
     pub shared: &'a mut Shared,
+    /// Both hold until the epoch ends.
     pub(crate) active: Option<Active>,
+    pub(crate) targets: Option<Targets>,
     pub(crate) proposer: Option<u64>,
     /// The last epoch in which validators leave, and how many do, before
     /// Electra.
     pub(crate) exit_queue: Option<(u64, u64)>,
+    /// The root of an epoch's last block, while the epoch ends. It decides the duties of the
+    /// one after the next.
+    pub(crate) last_block: Option<Root>,
     signatures: Vec<SignatureSet>,
     /// The same from Izar on.
     pq_checks: Vec<PqCheck>,
@@ -51,8 +57,10 @@ impl<'a> Step<'a> {
             state,
             shared,
             active: None,
+            targets: None,
             proposer: None,
             exit_queue: None,
+            last_block: None,
             signatures: Vec::new(),
             pq_checks: Vec::new(),
             payload_request: None,
@@ -60,10 +68,17 @@ impl<'a> Step<'a> {
     }
 
     /// Forgets what was true in the last slot.
-    pub(crate) fn forget(&mut self) {
-        self.active = None;
+    pub(crate) fn forget_slot(&mut self) {
         self.proposer = None;
         self.exit_queue = None;
+    }
+
+    /// Forgets what was true in the last epoch, too.
+    pub(crate) fn forget(&mut self) {
+        self.forget_slot();
+        self.active = None;
+        self.targets = None;
+        self.last_block = None;
     }
 
     /// Checks all signatures since the last time.

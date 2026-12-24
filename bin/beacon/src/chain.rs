@@ -1109,6 +1109,11 @@ impl<'a> Chain<'a> {
                     removals: Vec::new(),
                     after: After::Payload(place),
                 });
+                // While the node catches up, each block builds on the payload before it, and
+                // would wait for the disk.
+                if !self.follows {
+                    self.pool.payload_saved(root);
+                }
             }
             None => match self.node.database.save(&records) {
                 Ok(()) => self.pool.payload_saved(root),

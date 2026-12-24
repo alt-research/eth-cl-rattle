@@ -323,12 +323,12 @@ fn the_next_epoch_is_ready_before_its_first_block() {
     let start = s.slots_per_epoch;
     let mut store = store(&s, |_| {});
     go_to(&mut store, start - 1);
-    let (fork, now) = store.state_before(0, start).unwrap();
+    let (fork, now, _) = store.state_before(0, start).unwrap();
     assert_eq!((fork, now.slot), (Fork::Heze, 0));
 
     assert!(store.prepare_epoch().unwrap());
     assert!(!store.prepare_epoch().unwrap());
-    let (fork, mut ready) = store.state_before(0, start).unwrap();
+    let (fork, mut ready, _) = store.state_before(0, start).unwrap();
     assert_eq!((fork, ready.slot), (Fork::Izar, start));
     let mut expected = now.clone();
     let mut shared = Shared::new();
