@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 9ee0722166b91c8c3cf358b72974e5c21c5a8a48f1104b0f2325fd1ea88034d6
+# 648307477dd3ca750472cf9f4eadb476b3499e50ce0b8fa514086bcb3ae6e739
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# d00d2022d418188019bec80f51b456ec69e9e7067bbf45dd34d2c037624c5c45
-# 8b6da4043f2b4fa18ed6b38aa154e8dcee3753e72a6296cc28d4d29cf32ee6b9
-# 9c74f2bb72491440d95e7f7f4b968723b7244064ee2942708992f535b207fe20
-# 24542baf0fd0d50440c02c4ba4286f85d15bf55b94edaa4de527dd7813e10c61
+# d5720fd1326935c7140c5b0b39db135208e5144fd547ceba825f671458bd7e2c
+# 2df67b417a46946bd6c0c60299f792926f4f23d01d4d109cde9feda6cc558a96
+# 08a1584b2a66ac443070fadd0562ebbe921ea11740b79daa42429edf37b61251
+# 35ad395f68c9d623ac6a3b12a87fbbbae1fff6b19304119fcb2aa6f91d522524
 ```
 
 ## The vectors
@@ -707,13 +707,25 @@ that is right. On 62 ordinary blocks of Hoodi, on a machine with 32 vCPUs and li
 
 | Threads | 1 | 2 | 4 | 6 | 8 | 12 |
 |---|---|---|---|---|---|---|
-| Signatures, keys and state root, ms | 60.7 | 55.2 | 29.4 | 22.1 | 20.6 | 14.5 |
-| The whole block, ms | 72.0 | 66.8 | 42.6 | 36.0 | 33.0 | 28.0 |
+| Signatures, keys and state root, ms | 62.2 | 61.4 | 31.8 | 22.1 | 20.4 | 15.9 |
+| The whole block, ms | 74.4 | 74.5 | 46.1 | 37.4 | 34.2 | 29.9 |
 
-`speed apart THREADS CONFIG STATE BLOCK...` prints these. An earlier step, which still added up the keys on one
-thread, caught up with Hoodi beside the version before it on December 24, 2026 (UTC), from the same state 13
-hours old, with 16 vCPUs for each and their folders in memory: it was there after 734 s, and the version before
-it after 832 s. That was one run.
+`speed apart THREADS CONFIG STATE BLOCK...` prints these, and they are of b67bdb4. With two threads, one works
+out the state's root and the other does all the rest, so that gains nothing. A block at the start of an epoch
+took about 470 ms before these checks, on any number of threads.
+
+On December 24, 2026 (UTC), nodes caught up with Hoodi from the same state 13 hours old, two at a time on that
+kind of machine, with 16 vCPUs for each and their folders in memory. Each pair ran once, so a few seconds mean
+nothing:
+
+| Pair | At the head after | CPU time | Memory |
+|---|---|---|---|
+| The version before (25db810) | 832 s | 921 s | 2.8 GiB |
+| Signatures beside the state's root (3d5e1c5) | 734 s | 922 s | 2.9 GiB |
+| Lodestar | 539 s | 1,687 s | 5.2 GiB |
+| The voters' keys on several threads, too (4401336) | 546 s | 934 s | 2.9 GiB |
+
+The pairs ran at different times, and with other peers, so the times of one can't be set against the other's.
 
 Eighteen mistakes that change a result were put in on purpose, such as a sum without one of its voters, or a
 signature that nobody checks. Four of the first 14 weren't noticed by the tests of these crates, all in the sums
