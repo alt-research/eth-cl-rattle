@@ -1,39 +1,99 @@
-// What `Step::apply_unchecked` leaves to be checked of a block: its signatures, which are shared
-// out among some threads, and the root of the state, on one more.
+// What `Step::apply_unchecked` leaves to be checked of a block: its signatures, for which the
+// keys of tens of thousands of voters have to be added up, and the root of the state. The first
+// is shared out among some threads, and the root is worked out on one more.
 //
-// Each thread checks a batch of its own, which costs one more pairing and one more final
-// exponentiation than a single batch for all. So the work is a bit more in all, and done much
-// sooner.
+// Each thread checks a batch of signatures of its own, which costs one more pairing and one more
+// final exponentiation than a single batch for all. So the work is a bit more in all, and done
+// much sooner.
 
 use crate::threads::both;
-use bls::{SignatureSet, verify_batch};
-use transition::{Outcome, PqCheck, Unchecked, WRONG_SIGNATURE, ensure};
-use types::{BeaconState, Spec};
+use bls::{KeySum, SignatureSet, verify_batch};
+use transition::{Outcome, PqCheck, Shared, Unchecked, WRONG_SIGNATURE, ensure};
+use types::{BeaconState, Spec, Ssz, Validators};
 
-/// A thread gets at least so many signatures.
+/// A thread gets at least so many signatures, or keys to add up.
 pub const FEWEST_SETS: usize = 3;
+pub const FEWEST_KEYS: usize = 1500;
 
 /// Checks a block's signatures and its state's root on up to `threads` threads. `s` has the
 /// rules of the state's fork.
 pub fn check_block(
     s: &Spec,
     state: &mut BeaconState,
-    unchecked: &Unchecked,
+    shared: &mut Shared,
+    unchecked: &mut Unchecked,
     threads: usize,
 ) -> Outcome {
     if threads < 2 {
-        unchecked.check_signatures()?;
+        unchecked.check_signatures(s, shared, &state.validators)?;
         return unchecked.check_root(s, state);
     }
-    let (are_right, has_root) = both(
+    // A copy shares all pages with the state's own.
+    let validators = state.validators.clone();
+    let root = unchecked.state_root;
+    let (signed, has_root) = both(
+        || check_signatures(s, shared, &validators, unchecked, threads.saturating_sub(1)),
         || {
-            let others = threads.saturating_sub(1);
-            are_signed(&unchecked.signatures, others) && are_pq_signed(&unchecked.pq_checks, others)
+            state.refresh(s);
+            state.root(s) == root
         },
-        || unchecked.check_root(s, state),
     );
-    ensure(are_right, WRONG_SIGNATURE)?;
-    has_root
+    signed?;
+    ensure(has_root, "a block has the wrong state root")
+}
+
+fn check_signatures(
+    s: &Spec,
+    shared: &mut Shared,
+    validators: &Validators,
+    unchecked: &mut Unchecked,
+    threads: usize,
+) -> Outcome {
+    let sums = sums_of(shared, validators, &unchecked.groups(), threads);
+    unchecked.add_votes(s, shared, validators, &sums)?;
+    let is_right =
+        are_signed(&unchecked.signatures, threads) && are_pq_signed(&unchecked.pq_checks, threads);
+    ensure(is_right, WRONG_SIGNATURE)
+}
+
+/// The same as `Shared::sums_of`, on up to `threads` threads.
+pub fn sums_of(
+    shared: &Shared,
+    validators: &Validators,
+    groups: &[&[u64]],
+    threads: usize,
+) -> Vec<Option<KeySum>> {
+    let mut count = 0usize;
+    for group in groups {
+        count = count.saturating_add(group.len());
+    }
+    if threads >= 2 && groups.len() >= 2 && count / 2 >= FEWEST_KEYS {
+        let middle = middle_of(groups, count / 2);
+        if let (Some(left), Some(right)) = (groups.get(..middle), groups.get(middle..)) {
+            let share = threads / 2;
+            let (mut sums, rest) = both(
+                || sums_of(shared, validators, left, share),
+                || sums_of(shared, validators, right, threads.saturating_sub(share)),
+            );
+            sums.extend_from_slice(&rest);
+            return sums;
+        }
+    }
+    shared.sums_of(validators, groups)
+}
+
+/// Up to which group they have about `half` of the members, so that both sides have a group.
+fn middle_of(groups: &[&[u64]], half: usize) -> usize {
+    let mut place = 0usize;
+    let mut before = 0usize;
+    for group in groups {
+        if before >= half {
+            break;
+        }
+        before = before.saturating_add(group.len());
+        place = place.saturating_add(1);
+    }
+    place.min(groups.len().saturating_sub(1)).max(1)
 }
 
 /// Whether all signatures are right, checked on up to `threads` threads.

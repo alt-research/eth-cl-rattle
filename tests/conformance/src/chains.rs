@@ -241,7 +241,13 @@ impl<'a> Chain<'a> {
         let Some(mut begun) = self.store.begin_block(signed, is_available)? else {
             return Ok(());
         };
-        cores::check_block(&begun.s, &mut begun.state, &begun.unchecked, 3)?;
+        cores::check_block(
+            &begun.s,
+            &mut begun.state,
+            &mut self.store.shared,
+            &mut begun.unchecked,
+            3,
+        )?;
         self.store.finish_block(signed, begun, &mut self.execution)
     }
 

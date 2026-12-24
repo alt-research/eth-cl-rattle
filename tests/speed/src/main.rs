@@ -2,7 +2,7 @@
 //
 //     speed [VALIDATORS [FOLDER]]
 //     speed keep CONFIG STATE BLOCK...
-//     speed apart CONFIG STATE BLOCK...
+//     speed apart THREADS CONFIG STATE BLOCK...
 //     speed root CONFIG STATE
 //     speed light CONFIG STATE BLOCK...
 //     speed client CONFIG FOLDER
@@ -15,9 +15,9 @@
 // end of the epoch and after it.
 //
 // With `keep`, it applies saved blocks of a network instead and keeps all states, which
-// shows how much memory each takes. With `apart`, it applies them one after the other, and
-// measures the checks of their signatures and of the state's root by themselves, and both at
-// once on several threads. With `root`, it takes the root of a saved state that it
+// shows how much memory each takes. With `apart`, it applies them one after the other as a node
+// does, and measures the checks of their signatures and of the state's root, on so many threads,
+// apart from the rest. With `root`, it takes the root of a saved state that it
 // knows nothing about yet, on one thread and then on all, three times each. With `light`, it applies them one after the other and
 // measures what a full node does for light clients after each. With `client`, the light
 // client follows what a node said, as `client.rs` explains. With `xmss`, it measures the keys and

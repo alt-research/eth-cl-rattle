@@ -33,58 +33,49 @@ pub fn read<T: Ssz>(spec: &Spec, path: &str, place: usize) -> Result<(Spec, T), 
     Ok((s, value))
 }
 
-/// How often `apart` checks each block in each way. The fastest time counts.
-const ROUNDS: usize = 5;
-
-/// Applies saved blocks one after the other, and prints for each how long the parts take, in
-/// microseconds: applying it without its last checks, its signatures alone and the state's
-/// root alone on this thread, and both on several.
+/// Applies saved blocks one after the other as a node does, and prints for each how long the
+/// parts take, in microseconds: applying it without its last checks, and those on so many
+/// threads.
 pub fn run_apart(arguments: &[String]) -> Result<(), String> {
-    let [config, state, blocks @ ..] = arguments else {
-        return Err("apart needs a config.yaml, a state and blocks".to_string());
+    let [threads, config, state, blocks @ ..] = arguments else {
+        return Err("apart needs a number of threads, a config.yaml, a state and blocks".into());
     };
+    let threads: usize = threads.parse().map_err(|_| "that's no number of threads")?;
     let text = fs::read(config).map_err(|error| format!("{config}: {error}"))?;
     let spec = config::read(&text).map_err(|error| format!("{config}: {error}"))?;
     let (mut s, mut state): (Spec, BeaconState) = read(&spec, state, 8 + 32)?;
     let mut shared = Shared::new();
     let mut step = Step::new(&s, &mut state, &mut shared);
     step.state_root();
-    let pubkeys = step
-        .shared
-        .new_keys(&step.state.validators, step.current_epoch());
+    // All keys now, so that they don't count for a block.
+    let epoch = step.current_epoch();
+    let pubkeys = step.shared.new_keys(&step.state.validators, epoch);
     step.shared.learn_keys(&pubkeys);
-    println!("slot signatures applying signing root both-on-2 on-3 on-4 on-6 on-8");
+    println!("slot signatures voters applying checking");
+    let mut totals = None;
     for path in blocks {
         let (_, signed): (Spec, SignedBeaconBlock) = read(&spec, path, 4 + 96)?;
         let start = Instant::now();
         let mut step = Step::new(&s, &mut state, &mut shared);
-        let unchecked = step
+        if let Some(totals) = &totals {
+            step.recall(totals);
+        }
+        let mut unchecked = step
             .apply_unchecked(&signed)
             .map_err(|invalid| format!("{path}: {}", invalid.0))?;
+        totals = Some(step.totals());
         s = step.s.clone();
         let applying = start.elapsed().as_micros();
-        let mut line = format!(
-            "{} {} {applying}",
-            signed.message.slot,
-            unchecked.signatures.len()
+        let voters: usize = unchecked.groups().iter().map(|group| group.len()).sum();
+        let signatures = unchecked.signatures.len() + unchecked.votes.len();
+        let start = Instant::now();
+        cores::check_block(&s, &mut state, &mut shared, &mut unchecked, threads)
+            .map_err(|invalid| format!("{path}: {}", invalid.0))?;
+        let checking = start.elapsed().as_micros();
+        println!(
+            "{} {signatures} {voters} {applying} {checking}",
+            signed.message.slot
         );
-        for way in [0, 1, 2, 3, 4, 6, 8] {
-            let mut least = u128::MAX;
-            for _ in 0..ROUNDS {
-                let mut after = state.clone();
-                let start = Instant::now();
-                let outcome = match way {
-                    0 => unchecked.check_signatures(),
-                    1 => unchecked.check_root(&s, &mut after),
-                    threads => cores::check_block(&s, &mut after, &unchecked, threads),
-                };
-                least = least.min(start.elapsed().as_micros());
-                outcome.map_err(|invalid| format!("{path}: {}", invalid.0))?;
-            }
-            line.push_str(&format!(" {least}"));
-        }
-        println!("{line}");
-        state.refresh(&s);
     }
     Ok(())
 }

@@ -41,8 +41,8 @@ const LONGEST_WAIT_MS: u64 = 32_000;
 const RETRY_MS: u64 = 1000;
 
 /// A block's signatures and its state's root are checked on at most so many threads. More
-/// would hardly be faster, as a block has about 15 signatures.
-const MOST_CHECKERS: usize = 6;
+/// would hardly be faster, as a block has about 15 signatures of 40,000 voters.
+const MOST_CHECKERS: usize = 8;
 
 /// How long the execution client may take for a payload, as the Engine API wants.
 const EXECUTION_MS: u64 = 8000;
@@ -769,7 +769,13 @@ impl Node<'_> {
             return Ok(());
         };
         let threads = self.settings.threads.min(MOST_CHECKERS);
-        cores::check_block(&begun.s, &mut begun.state, &begun.unchecked, threads)?;
+        cores::check_block(
+            &begun.s,
+            &mut begun.state,
+            &mut self.store.shared,
+            &mut begun.unchecked,
+            threads,
+        )?;
         self.store.finish_block(signed, begun, &mut self.payloads)
     }
 

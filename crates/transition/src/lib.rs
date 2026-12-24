@@ -36,6 +36,7 @@ mod totals;
 mod trust;
 mod upgrade;
 mod validators;
+mod votes;
 mod withdrawals;
 
 pub use block::{has_few_signatures, slashing_signatures};
@@ -51,6 +52,7 @@ pub use step::{Step, Unchecked, WRONG_SIGNATURE};
 pub use totals::Totals;
 pub use trust::check_state;
 pub use validators::{is_active, is_slashable_data};
+pub use votes::VoteCheck;
 
 #[cfg(test)]
 mod tests;

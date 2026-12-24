@@ -7,11 +7,12 @@ use crate::post_quantum::PqCheck;
 use crate::shared::Shared;
 use crate::signing;
 use crate::totals::Targets;
-use bls::SignatureSet;
+use crate::votes::VoteCheck;
+use bls::{KeySum, SignatureSet};
 use hashes::{Hasher, sha256};
 use types::{
     BeaconState, Fork, NewPayloadRequest, PqPubkey, PqSignature, Pubkey, Root, Signature, Spec,
-    Ssz, Validator,
+    Ssz, Validator, Validators,
 };
 
 pub const WRONG_SIGNATURE: &str = "a signature is wrong";
@@ -30,6 +31,8 @@ pub(crate) struct Active {
 pub struct Unchecked {
     /// All of these have to be right.
     pub signatures: Vec<SignatureSet>,
+    /// And those of the attestations, whose signers' keys aren't added up yet.
+    pub votes: Vec<VoteCheck>,
     /// The same from Izar on.
     pub pq_checks: Vec<PqCheck>,
     /// The root that the state has to have.
@@ -37,7 +40,44 @@ pub struct Unchecked {
 }
 
 impl Unchecked {
-    pub fn check_signatures(&self) -> Outcome {
+    /// The validators whose keys have to be added up for the votes, group by group.
+    pub fn groups(&self) -> Vec<&[u64]> {
+        let mut groups = Vec::new();
+        for vote in &self.votes {
+            groups.extend_from_slice(&vote.groups());
+        }
+        groups
+    }
+
+    /// Puts the votes' signatures among the others, by the sums of all `groups` as
+    /// `Shared::sums_of` gives them.
+    pub fn add_votes(
+        &mut self,
+        s: &Spec,
+        shared: &mut Shared,
+        validators: &Validators,
+        sums: &[Option<KeySum>],
+    ) -> Outcome {
+        let mut start = 0usize;
+        for vote in std::mem::take(&mut self.votes) {
+            let end = start.saturating_add(vote.groups.counts.len());
+            let own = sums.get(start..end).unwrap_or(&[]);
+            self.signatures
+                .push(vote.finish(s, shared, validators, own)?);
+            start = end;
+        }
+        Ok(())
+    }
+
+    /// Checks all signatures on this thread. `validators` are those of the state.
+    pub fn check_signatures(
+        &mut self,
+        s: &Spec,
+        shared: &mut Shared,
+        validators: &Validators,
+    ) -> Outcome {
+        let sums = shared.sums_of(validators, &self.groups());
+        self.add_votes(s, shared, validators, &sums)?;
         let is_valid = self.signatures.is_empty() || bls::verify_batch(&self.signatures);
         ensure(is_valid, WRONG_SIGNATURE)?;
         for check in &self.pq_checks {
@@ -77,6 +117,10 @@ pub struct Step<'a> {
     signatures: Vec<SignatureSet>,
     /// The same from Izar on.
     pq_checks: Vec<PqCheck>,
+    /// Whether the signatures of attestations go into `votes`, for someone else to add up the
+    /// signers' keys.
+    pub(crate) leaves_votes: bool,
+    pub(crate) votes: Vec<VoteCheck>,
     /// The payload that the execution layer still has to check, before Gloas.
     pub payload_request: Option<NewPayloadRequest>,
 }
@@ -95,6 +139,8 @@ impl<'a> Step<'a> {
             last_block: None,
             signatures: Vec::new(),
             pq_checks: Vec::new(),
+            leaves_votes: false,
+            votes: Vec::new(),
             payload_request: None,
         }
     }

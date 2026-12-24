@@ -127,7 +127,10 @@ impl Store {
         let Some(mut begun) = self.begin_block(signed, is_data_available)? else {
             return Ok(());
         };
-        begun.unchecked.check_signatures()?;
+        let validators = &begun.state.validators;
+        begun
+            .unchecked
+            .check_signatures(&begun.s, &mut self.shared, validators)?;
         begun.unchecked.check_root(&begun.s, &mut begun.state)?;
         self.finish_block(signed, begun, execution)
     }

@@ -74,8 +74,8 @@ impl<'a> Step<'a> {
     /// Applies a block with all checks but that of its payload, which is left
     /// in `payload_request`.
     pub fn apply(&mut self, signed: &SignedBeaconBlock) -> Outcome {
-        let unchecked = self.apply_unchecked(signed)?;
-        unchecked.check_signatures()?;
+        let mut unchecked = self.apply_unchecked(signed)?;
+        unchecked.check_signatures(&self.s, self.shared, &self.state.validators)?;
         unchecked.check_root(&self.s, self.state)
     }
 
@@ -88,9 +88,12 @@ impl<'a> Step<'a> {
             self.process_slots(block.slot)?;
         }
         self.expect_block_signature(signed)?;
+        self.leaves_votes = true;
         self.process_block(block)?;
+        self.leaves_votes = false;
         Ok(Unchecked {
             signatures: self.take_signatures(),
+            votes: std::mem::take(&mut self.votes),
             pq_checks: self.take_pq_checks(),
             state_root: block.state_root,
         })

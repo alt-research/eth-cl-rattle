@@ -2,9 +2,9 @@
 // same roots after later changes, which only hash the paths to them.
 
 use crate::trees::{flags, numbers, old_roots, roots, validators};
-use crate::{FEWEST_CHUNKS, are_signed, check_block, refresh_state};
+use crate::{FEWEST_CHUNKS, FEWEST_KEYS, are_signed, check_block, refresh_state, sums_of};
 use bls::{SecretKey, SignatureSet};
-use transition::Unchecked;
+use transition::{Shared, Unchecked};
 use types::shape::{HistoricalRoots, RandaoMixes, Registry};
 use types::{Aside, BeaconState, Capacity, Fork, Root, Spec, Ssz, Tracked, Validator};
 
@@ -281,6 +281,50 @@ fn a_wrong_signature_is_found_on_any_number_of_threads() {
 }
 
 #[test]
+fn voters_have_the_same_sums_on_any_number_of_threads() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let secret = |i: u64| {
+        let mut bytes = [0; 32];
+        bytes[24..].copy_from_slice(&(i + 1).to_be_bytes());
+        SecretKey::from_bytes(&bytes).unwrap()
+    };
+    // Few keys, which come again and again.
+    let keys: Vec<_> = (0..50).map(|i| secret(i).public_key()).collect();
+    let count = 4 * FEWEST_KEYS as u64;
+    let mut state = state(&s, count);
+    let mut validators = Vec::new();
+    for i in 0..count {
+        let mut validator = validator(i);
+        validator.pubkey = keys[(i % 50) as usize].to_bytes();
+        validators.push(validator);
+    }
+    state.validators.replace(validators);
+    let mut shared = Shared::new();
+    for i in 0..count as usize {
+        let pubkey = state.validators.get(i).unwrap().pubkey;
+        shared.key_at(i, &pubkey).unwrap();
+    }
+    let members: Vec<u64> = (0..count).collect();
+    let mut groups: Vec<&[u64]> = members.chunks(97).collect();
+    groups.insert(3, &[]);
+    groups.push(&members[..FEWEST_KEYS * 2]);
+    // One that nobody has, so that this group has no sum, and the others do.
+    let odd = [5, count + 1, 6];
+    groups.insert(20, &odd);
+    let expected = shared.sums_of(&state.validators, &groups);
+    for (i, sum) in expected.iter().enumerate() {
+        assert_eq!(sum.is_none(), i == 20);
+    }
+    let zero_to_two: Vec<_> = (0..3).map(|i| keys[i]).collect();
+    let few = shared.sums_of(&state.validators, &[&[0, 1, 2]]);
+    assert_eq!(few, [Some(bls::key_sums(&zero_to_two, &[3])[0])]);
+    for threads in [0, 1, 2, 3, 7, 32] {
+        let sums = sums_of(&shared, &state.validators, &groups, threads);
+        assert!(sums == expected, "{threads} threads");
+    }
+}
+
+#[test]
 fn a_block_needs_both_its_signatures_and_its_root() {
     let s = Spec::mainnet(Fork::Fulu);
     let plain = state(&s, 5_000);
@@ -289,6 +333,7 @@ fn a_block_needs_both_its_signatures_and_its_root() {
         for (is_signed, has_root) in [(true, true), (false, true), (true, false), (false, false)] {
             let mut unchecked = Unchecked {
                 signatures: signatures(8),
+                votes: Vec::new(),
                 pq_checks: Vec::new(),
                 state_root: root,
             };
@@ -298,7 +343,8 @@ fn a_block_needs_both_its_signatures_and_its_root() {
             if !has_root {
                 unchecked.state_root[0] ^= 1;
             }
-            let outcome = check_block(&s, &mut plain.clone(), &unchecked, threads);
+            let mut shared = Shared::new();
+            let outcome = check_block(&s, &mut plain.clone(), &mut shared, &mut unchecked, threads);
             assert_eq!(outcome.is_ok(), is_signed && has_root, "{threads} threads");
         }
     }
