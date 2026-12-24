@@ -2372,8 +2372,9 @@ changes on it:
 - **The news for the API looks up a head's state root only for a new head** (52f002b), and not
   each time the chain's thread wakes.
 
-And two changes to the libraries, on branches of their own that this repository doesn't use
-yet: in discv5-rattle, the round keys of AES made from 16 bytes and not from batches of 128 (on
+And two changes to the libraries, which this repository has used since [pull request
+48](https://github.com/alt-research/eth-cl-rattle/pull/48), and which were on branches of their
+own in these runs: in discv5-rattle, the round keys of AES made from 16 bytes and not from batches of 128 (on
 a laptop, a header is masked in 3.6 µs in place of 12.0), and the records in answers checked
 once while they are kept; in quic-rattle, `deadline()` without a vector (8 to 11 ns a call in
 place of 32 to 36).
