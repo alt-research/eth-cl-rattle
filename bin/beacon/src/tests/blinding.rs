@@ -151,8 +151,11 @@ fn files_in(node: &Node, folder: &str) -> (usize, u64) {
     let path = format!("{}/{folder}", node.settings.folder);
     let (mut count, mut bytes) = (0, 0);
     for entry in std::fs::read_dir(path).into_iter().flatten() {
-        count += 1;
-        bytes += entry.unwrap().metadata().unwrap().len();
+        // The node may have replaced a file since the folder was read.
+        if let Ok(metadata) = entry.unwrap().metadata() {
+            count += 1;
+            bytes += metadata.len();
+        }
     }
     (count, bytes)
 }
