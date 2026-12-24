@@ -298,6 +298,24 @@ fn a_narrow_majority_does_not_keep_a_payload() {
     }
 }
 
+/// While a node catches up, its head is far behind, and all the epochs up to now would take long.
+#[test]
+fn no_epoch_is_prepared_far_from_the_head() {
+    let s = spec(1);
+    for (epochs, is_made) in [(1, true), (3, true), (4, false), (100, false)] {
+        let start = epochs * s.slots_per_epoch;
+        let mut store = store(&s, |_| {});
+        go_to(&mut store, start - 1);
+        // From Izar on, this makes the state of Izar's first slot.
+        store.head().unwrap();
+        let before = store.state_before(0, start).unwrap().1.slot;
+        assert!(before < start);
+        assert_eq!(store.prepare_epoch(), Ok(is_made), "{epochs}");
+        let after = store.state_before(0, start).unwrap().1.slot;
+        assert_eq!(after, if is_made { start } else { before }, "{epochs}");
+    }
+}
+
 /// What the next epoch starts with is made once, and is the same as if a block made it.
 #[test]
 fn the_next_epoch_is_ready_before_its_first_block() {
