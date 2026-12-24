@@ -16,6 +16,7 @@ use crate::network::{
     self, Clock, Dialer, Queues, Random, custody_columns, custody_name, run_with,
 };
 use crate::node::{Node, Origin, Settings, insist, log, open_with};
+use crate::prover::Prover;
 use crate::queue::Queue;
 use crate::saver::Saver;
 use crate::secure::server_config;
@@ -472,6 +473,7 @@ fn join_with(
     let threads = node.settings.threads;
     // The splitter's end is on the network's side, so that the network stops once the chain has.
     let (splitter, splitting) = Splitter::new(Arc::clone(&setup), threads, orders.other_end());
+    let (prover, proving) = Prover::new(Arc::clone(&setup), threads);
     let (archive, worker) = match place.archive {
         Some(layers) => {
             let (archive, worker) = Archive::new(&mut node, layers);
@@ -507,6 +509,7 @@ fn join_with(
         blinding.ring(&bell);
     }
     splitting.ring(&bell);
+    proving.ring(&bell);
     if let Some(archive) = &archive {
         archive.ring(&bell);
     }
@@ -520,6 +523,7 @@ fn join_with(
     chain.set_executing(executing);
     chain.set_saving(Some(saving));
     chain.set_splitting(Some(splitting));
+    chain.set_proving(Some(proving));
     chain.set_archive(archive);
     chain.set_blinding(blinding);
     let writer = chain.take_backfill_writer();
@@ -608,7 +612,12 @@ fn join_with(
                                                 },
                                                 move || {
                                                     both(
-                                                        move || splitter.run(),
+                                                        move || {
+                                                            both(
+                                                                move || splitter.run(),
+                                                                move || prover.run(),
+                                                            )
+                                                        },
                                                         move || run_couriers(direct_couriers),
                                                     )
                                                 },

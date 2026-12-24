@@ -14,7 +14,9 @@ use crate::keeper::{Keeper, Start};
 use slashing_protection::Root;
 use std::fs;
 use std::io::{BufRead, BufReader, Write, stdout};
+use std::net::{TcpListener, UdpSocket};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 use validator_core::signing::{Promise, Saying};
 
@@ -24,6 +26,23 @@ const NETWORK: Root = [7; 32];
 fn the_version_is_the_release() {
     let version = env!("CARGO_PKG_VERSION");
     assert_eq!(VERSION, format!("eth-cl-rattle/v{version}/x86_64-linux"));
+}
+
+/// A port of 127.0.0.1 on which nothing listens. The system gives ports from 32768 on to
+/// connections, and could give one of those away before the test listens on it. So this one is
+/// below them, and no other test of this program gets the same.
+fn free_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    loop {
+        let step = NEXT.fetch_add(1, Ordering::Relaxed);
+        // Programs that run at the same time start at different places.
+        let start = (std::process::id() as u16).wrapping_mul(331);
+        let port = 10_000 + start.wrapping_add(step) % 22_000;
+        let at = ("127.0.0.1", port);
+        if TcpListener::bind(at).is_ok() && UdpSocket::bind(at).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// An empty folder of its own for each test.
@@ -51,16 +70,20 @@ fn block(key: u8, slot: u64, root: u8) -> Promise {
 
 /// Opens a folder. Another test may be starting a program right now, which has all open
 /// files for a moment, so a lock can outlast its keeper by a little.
-fn open_for(path: &str, network: &Root, start: Start) -> Result<(Keeper, bool), String> {
+fn unlocked<T>(open: impl Fn() -> Result<T, String>) -> Result<T, String> {
     let begin = Instant::now();
     loop {
-        let opened = Keeper::open(path, Some(network), start);
+        let opened = open();
         let is_locked = opened.as_ref().is_err_and(|error| error.contains("in use"));
         if !is_locked || begin.elapsed() > Duration::from_millis(500) {
             return opened;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn open_for(path: &str, network: &Root, start: Start) -> Result<(Keeper, bool), String> {
+    unlocked(|| Keeper::open(path, Some(network), start))
 }
 
 fn open(path: &str, start: Start) -> Result<(Keeper, bool), String> {

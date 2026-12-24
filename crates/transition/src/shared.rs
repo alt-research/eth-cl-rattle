@@ -5,6 +5,7 @@
 use crate::committees::Committees;
 use crate::math::{Invalid, Outcome, divide, ensure};
 use crate::validators::is_active;
+use crate::weights::Weights;
 use bls::{KeySum, PublicKey, SignatureSet};
 use std::sync::Arc;
 use table::Table;
@@ -26,6 +27,7 @@ pub struct Shared {
     places: Table<Pubkey, usize>,
     pq_places: Table<PqPubkey, usize>,
     pub(crate) committees: Vec<Committees>,
+    pub(crate) weights: Vec<Weights>,
 }
 
 /// Public keys that were decompressed together, each with its bytes. Only `of`
@@ -93,6 +95,7 @@ impl Shared {
             places: Table::new(),
             pq_places: Table::new(),
             committees: Vec::new(),
+            weights: Vec::new(),
         }
     }
 

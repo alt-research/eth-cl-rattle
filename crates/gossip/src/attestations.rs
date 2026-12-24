@@ -43,10 +43,7 @@ fn committee(step: &mut Step, slot: u64, index: u64) -> Verdict<(Vec<u64>, u64)>
     let s = step.s.clone();
     let committees = should(step.committees(divide(slot, s.slots_per_epoch)))?;
     or_reject(index < committees.per_slot, "there is no such committee")?;
-    Ok((
-        committees.get(&s, slot, index).to_vec(),
-        committees.per_slot,
-    ))
+    Ok((committees.members(&s, slot, index), committees.per_slot))
 }
 
 impl<'a> Gate<'a> {

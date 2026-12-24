@@ -2,6 +2,7 @@
 
 use crate::math::remainder;
 use hashes::{Hasher, low_word, sha256, sha256_blocks};
+use std::mem::take;
 use types::Root;
 
 /// The order that a seed gives to some number of things.
@@ -69,19 +70,20 @@ impl Shuffle {
     ///
     /// Each round swaps pairs. An element goes through the rounds in order to
     /// find where it comes from, so here they go backwards.
-    pub fn apply(&self, items: &mut [u64]) {
+    pub fn apply(&self, items: &mut [u32]) {
+        let count = items.len();
         let pivots = &self.pivots[..];
-        let last = (self.count as usize).saturating_sub(1);
         let mut sources = Vec::new();
         let mut round = pivots.len();
         while round > 0 {
             round -= 1;
-            self.round_hashes(round, last / 256 + 1, &mut sources);
-            let pivot = pivots[round] as usize;
+            self.round_hashes(round, count / 256 + 1, &mut sources);
+            let middle = (pivots[round] as usize).saturating_add(1).min(count);
+            let (first, second) = items.split_at_mut(middle);
             // Places that add up to the pivot.
-            self.swap_pairs(items, &sources, round, 0, pivot);
+            swap_pairs(first, &sources, middle);
             // Places that add up to the pivot and the count.
-            self.swap_pairs(items, &sources, round, pivot.saturating_add(1), last);
+            swap_pairs(second, &sources, count);
         }
     }
 
@@ -108,42 +110,69 @@ impl Shuffle {
             bucket = bucket.saturating_add(8);
         }
     }
+}
 
-    /// Goes from both ends to the middle, and swaps where the higher place's
-    /// bit says so.
-    fn swap_pairs(
-        &self,
-        items: &mut [u64],
-        sources: &[Root],
-        round: usize,
-        first: usize,
-        last: usize,
-    ) {
-        if last >= items.len() {
-            return;
-        }
-        let mut low = first;
-        let mut high = last;
-        let mut bucket = usize::MAX;
-        let mut source = [0; 32];
-        while low < high {
-            if high / 256 != bucket {
-                bucket = high / 256;
-                source = match sources.get(bucket) {
-                    Some(source) => *source,
-                    None => round_hash(&self.seed, round, Some(bucket as u32)),
-                };
-            }
-            // Half of all pairs are swapped, and nobody can guess which, so a branch would cost
-            // more than doing it with arithmetic.
-            let byte = source[high % 256 / 8] as u64;
-            let mask = 0u64.wrapping_sub(byte >> (high % 8) & 1);
-            let change = (items[low] ^ items[high]) & mask;
-            items[low] ^= change;
-            items[high] ^= change;
-            low += 1;
-            high -= 1;
-        }
+/// The eight bits of a round for the places from `first` on, a multiple of eight.
+fn bits_at(sources: &[Root], first: usize) -> u8 {
+    match sources.get(first / 256) {
+        Some(source) => source[first % 256 / 8],
+        // There is a hash for each place.
+        None => 0,
+    }
+}
+
+/// Goes from both ends of a part of the list to its middle, and swaps where the higher place's
+/// bit says so. The part ends before the place `end`.
+fn swap_pairs(items: &mut [u32], sources: &[Root], end: usize) {
+    let (mut low, mut high) = items.split_at_mut(items.len() / 2);
+    let mut end = end;
+    // One pair at a time until the higher places are those of a whole byte.
+    while end % 8 != 0
+        && let Some((left, after)) = take(&mut low).split_first_mut()
+        && let Some((right, before)) = take(&mut high).split_last_mut()
+    {
+        end = end.saturating_sub(1);
+        swap_pair(left, right, bits_at(sources, end / 8 * 8) >> (end % 8));
+        low = after;
+        high = before;
+    }
+    while low.len() >= 8
+        && let Some((left, after)) = take(&mut low).split_first_chunk_mut::<8>()
+        && let Some((before, right)) = take(&mut high).split_last_chunk_mut::<8>()
+    {
+        end = end.saturating_sub(8);
+        swap_eight(left, right, bits_at(sources, end));
+        low = after;
+        high = before;
+    }
+    while let Some((left, after)) = take(&mut low).split_first_mut()
+        && let Some((right, before)) = take(&mut high).split_last_mut()
+    {
+        end = end.saturating_sub(1);
+        swap_pair(left, right, bits_at(sources, end / 8 * 8) >> (end % 8));
+        low = after;
+        high = before;
+    }
+}
+
+/// Swaps two elements if a number is odd. Half of all pairs are swapped, and nobody can guess
+/// which, so a branch would cost more than doing it with arithmetic.
+fn swap_pair(left: &mut u32, right: &mut u32, bits: u8) {
+    let change = (*left ^ *right) & 0u32.wrapping_sub(bits as u32 & 1);
+    *left ^= change;
+    *right ^= change;
+}
+
+/// The same for eight pairs, the first on the left with the last on the right, whose bit is the
+/// highest. The compiler makes a vector of them.
+fn swap_eight(left: &mut [u32; 8], right: &mut [u32; 8], bits: u8) {
+    let mut i = 0;
+    while i < 8 {
+        let is_swapped = (bits as u32) >> (7 - i as u32) & 1;
+        let change = (left[i] ^ right[7 - i]) & 0u32.wrapping_sub(is_swapped);
+        left[i] ^= change;
+        right[7 - i] ^= change;
+        i += 1;
     }
 }
 

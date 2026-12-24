@@ -9,6 +9,7 @@ mod rewards;
 mod totals;
 mod trust;
 mod votes;
+mod weights;
 
 #[test]
 fn square_roots() {
@@ -40,10 +41,10 @@ fn both_ways_agree() {
     for count in [1, 2, 3, 100, 255, 256, 257, 513, 1000] {
         for rounds in [0, 1, 10, 90] {
             let shuffle = Shuffle::new([count as u8; 32], count, rounds);
-            let mut items: Vec<u64> = (0..count).collect();
+            let mut items: Vec<u32> = (0..count as u32).collect();
             shuffle.apply(&mut items);
             for i in 0..count {
-                assert_eq!(items[i as usize], shuffle.at(i));
+                assert_eq!(items[i as usize] as u64, shuffle.at(i));
             }
         }
     }
@@ -234,25 +235,20 @@ fn a_flat_list_of_balances_picks_the_same() {
     let candidates: Vec<u64> = (0..5000).rev().collect();
     let mut shared = Shared::new();
     let step = Step::new(&s, &mut state, &mut shared);
-    let increments = step.increments();
-    assert_eq!(increments.as_ref().unwrap()[60], (60 * 60 % 2049) as u16);
+    let weights = step.weigh().unwrap();
+    assert_eq!(weights[60].increments(), 60 * 60 % 2049);
     for shuffles in [false, true] {
-        let slow = step.select(&candidates, &[7; 32], 512, shuffles, &None);
-        let fast = step.select(&candidates, &[7; 32], 512, shuffles, &increments);
+        let slow = step.select(&candidates, &[7; 32], 512, shuffles, &[]);
+        let fast = step.select(&candidates, &[7; 32], 512, shuffles, &weights);
         assert!(slow.is_ok() && slow == fast);
     }
     // A balance that is no multiple, or too large for the list, and a list that is too short.
-    let short = Some(increments.unwrap()[..100].to_vec());
-    let slow = step.select(&candidates, &[8; 32], 512, false, &None);
-    assert!(slow == step.select(&candidates, &[8; 32], 512, false, &short));
-    for odd in [increment + 1, 65536 * increment, u64::MAX] {
+    let slow = step.select(&candidates, &[8; 32], 512, false, &[]);
+    assert!(slow == step.select(&candidates, &[8; 32], 512, false, &weights[..100]));
+    for odd in [increment + 1, 32768 * increment, u64::MAX] {
         validators[4999].effective_balance = odd;
         let mut state = BeaconState::zero(&s);
         state.validators.replace(validators.clone());
-        assert!(
-            Step::new(&s, &mut state, &mut shared)
-                .increments()
-                .is_none()
-        );
+        assert!(Step::new(&s, &mut state, &mut shared).weigh().is_none());
     }
 }

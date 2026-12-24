@@ -39,8 +39,10 @@ mod trust;
 mod upgrade;
 mod validators;
 mod votes;
+mod weights;
 mod withdrawals;
 
+pub use attestations::with_attesters;
 pub use block::{has_few_signatures, slashing_signatures};
 pub use committees::Committees;
 pub use genesis::{genesis_state, is_valid_genesis_state};

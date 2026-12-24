@@ -783,18 +783,41 @@ fn nodes() {
         is_optimistic: false,
         is_execution_offline: false,
     };
-    assert_eq!(health(&ready), Health::Ready);
+    // The slots after its head may have no block, unless another node knows of one.
+    for (distance, newest, expected) in [
+        (0, 100, Health::Ready),
+        (1, 101, Health::Ready),
+        (2, 100, Health::Ready),
+        (8, 100, Health::Ready),
+        (2, 101, Health::Ready),
+        (2, 102, Health::Late),
+        (8, 108, Health::Late),
+        (9, 100, Health::Syncing),
+        (9, 109, Health::Syncing),
+        (0, 0, Health::Ready),
+    ] {
+        let node = Syncing {
+            sync_distance: distance,
+            ..ready
+        };
+        assert_eq!(health(&node, newest), expected, "{distance}, {newest}");
+    }
+    let last = Syncing {
+        head_slot: u64::MAX,
+        ..ready
+    };
+    assert_eq!(health(&last, u64::MAX), Health::Ready);
     let late = Syncing {
         is_optimistic: true,
         ..ready
     };
-    assert_eq!(health(&late), Health::Late);
+    assert_eq!(health(&late, 100), Health::Late);
     let syncing = Syncing {
         sync_distance: 9,
         is_syncing: true,
         ..ready
     };
-    assert_eq!(health(&syncing), Health::Syncing);
+    assert_eq!(health(&syncing, 100), Health::Syncing);
     let nodes = [
         Health::Gone,
         Health::Ready,

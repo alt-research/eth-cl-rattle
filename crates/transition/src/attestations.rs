@@ -1,5 +1,6 @@
 // Attestations: votes of committees for blocks and checkpoints.
 
+use crate::committees::Committees;
 use crate::constants::{
     DOMAIN_BEACON_ATTESTER, DOMAIN_PTC_ATTESTER, PROPOSER_WEIGHT, TIMELY_HEAD, TIMELY_SOURCE,
     TIMELY_TARGET, WEIGHT_DENOMINATOR,
@@ -12,20 +13,100 @@ use crate::votes::{Groups, Part, VoteCheck};
 use types::network::PayloadAttestationMessage;
 use types::{
     Attestation, AttestationData, Bits, Fork, IndexedAttestation, PayloadAttestation,
-    PayloadAttestationData, PendingAttestation, PqSignature, Ptc, Seq, Signature, shape,
+    PayloadAttestationData, PendingAttestation, PqSignature, Ptc, Seq, Signature, Spec, shape,
 };
 
-/// Puts indices in order, and says whether none comes twice.
-fn sort_unique(indices: &mut [u64]) -> bool {
-    indices.sort();
-    let mut i = 1;
-    while i < indices.len() {
-        if indices[i - 1] == indices[i] {
-            return false;
+/// Puts the numbers of validators in order, one bit for each. That is much faster than sorting
+/// the ten thousands of an attestation.
+pub(crate) struct Ordered {
+    words: Vec<u64>,
+    count: usize,
+}
+
+impl Ordered {
+    /// All numbers have to be less than `limit`.
+    pub fn new(limit: usize) -> Ordered {
+        Ordered {
+            words: vec![0; (limit / 64).saturating_add(1)],
+            count: 0,
+        }
+    }
+
+    /// Adds a number that isn't there yet.
+    pub fn add(&mut self, number: u64) -> Outcome {
+        match self.words.get_mut((number / 64) as usize) {
+            Some(word) => *word |= 1 << (number % 64),
+            None => return Err(Invalid::SHORT),
+        }
+        self.count = self.count.saturating_add(1);
+        Ok(())
+    }
+
+    pub fn list(&self) -> Vec<u64> {
+        let mut list = Vec::with_capacity(self.count);
+        let mut first = 0u64;
+        for word in &self.words {
+            let mut rest = *word;
+            for _ in 0..rest.count_ones() {
+                list.push(first.saturating_add(rest.trailing_zeros() as u64));
+                // Takes the lowest bit off.
+                rest &= rest.wrapping_sub(1);
+            }
+            first = first.saturating_add(64);
+        }
+        list
+    }
+}
+
+/// An attestation with its attesters' names.
+pub fn with_attesters(attestation: &Attestation, attesters: Vec<u64>) -> IndexedAttestation {
+    IndexedAttestation {
+        attesting_indices: Seq::new(attesters),
+        data: attestation.data,
+        signature: attestation.signature,
+        pq_signatures: attestation.pq_signatures.clone(),
+    }
+}
+
+/// Plans how to add up the keys of one committee's signers, and gives the offset of the next
+/// committee's bits.
+fn plan_committee(
+    committees: &Committees,
+    s: &Spec,
+    (slot, index): (u64, u64),
+    bits: &Bits<shape::AggregationBits>,
+    offset: usize,
+    groups: &mut Groups,
+    parts: &mut Vec<Part>,
+) -> usize {
+    let members = committees.get(s, slot, index);
+    let mut signed = 0usize;
+    let mut i = 0usize;
+    while i < members.len() {
+        if bits.get(offset.saturating_add(i)) {
+            signed = signed.saturating_add(1);
         }
         i += 1;
     }
-    true
+    let mut part = Part {
+        index,
+        whole: None,
+        signed: None,
+        others: None,
+    };
+    if signed.saturating_mul(2) > members.len() {
+        let first = groups.members.len();
+        groups.push(members, bits, offset, false);
+        part.others = Some(groups.close(first));
+        part.whole = committees.key_sum(s, slot, index);
+    }
+    if part.whole.is_none() {
+        let first = groups.members.len();
+        groups.push(members, bits, offset, true);
+        part.signed = Some(groups.close(first));
+    }
+    parts.push(part);
+    offset.saturating_add(members.len())
 }
 
 impl<'a> Step<'a> {
@@ -34,7 +115,7 @@ impl<'a> Step<'a> {
         let s = self.s.clone();
         let committees = self.committees(divide(slot, s.slots_per_epoch))?;
         ensure(index < committees.per_slot, "there is no such committee")?;
-        Ok(committees.get(&s, slot, index).to_vec())
+        Ok(committees.members(&s, slot, index))
     }
 
     /// Everyone who attests in a slot.
@@ -52,7 +133,7 @@ impl<'a> Step<'a> {
         let mut members = Vec::new();
         let mut index = 0;
         while index < committees.per_slot {
-            members.extend_from_slice(committees.get(&s, slot, index));
+            committees.add_members(&s, slot, index, &mut members);
             index += 1;
         }
         Ok(members)
@@ -63,97 +144,48 @@ impl<'a> Step<'a> {
     pub fn attesters(&mut self, attestation: &Attestation) -> Outcome<Vec<u64>> {
         let data = &attestation.data;
         let bits = &attestation.aggregation_bits;
-        let mut attesters = Vec::new();
+        let mut attesters = Ordered::new(self.state.validators.len());
         let mut offset = 0usize;
-        if self.s.has(Fork::Electra) {
+        let s = self.s.clone();
+        let committees = self.committees(divide(data.slot, s.slots_per_epoch))?;
+        if s.has(Fork::Electra) {
             // EIP-7549 puts the votes of several committees together.
-            let limit = if self.s.has(Fork::Gloas) { 2 } else { 1 };
+            let limit = if s.has(Fork::Gloas) { 2 } else { 1 };
             ensure(data.index < limit, "an attestation's index is too large")?;
             let count = attestation.committee_bits.len();
             let mut index = 0;
             while index < count {
                 if attestation.committee_bits.get(index) {
-                    let committee = self.committee(data.slot, index as u64)?;
-                    let before = attesters.len();
-                    for member in &committee {
+                    let index = index as u64;
+                    ensure(index < committees.per_slot, "there is no such committee")?;
+                    let before = attesters.count;
+                    for member in committees.get(&s, data.slot, index) {
                         if bits.get(offset) {
-                            attesters.push(*member);
+                            attesters.add(*member as u64)?;
                         }
                         offset = offset.saturating_add(1);
                     }
-                    ensure(attesters.len() > before, "nobody in a committee attested")?;
+                    ensure(attesters.count > before, "nobody in a committee attested")?;
                 }
                 index += 1;
             }
         } else {
-            let committee = self.committee(data.slot, data.index)?;
-            while offset < committee.len() {
+            ensure(
+                data.index < committees.per_slot,
+                "there is no such committee",
+            )?;
+            for member in committees.get(&s, data.slot, data.index) {
                 if bits.get(offset) {
-                    attesters.push(committee[offset]);
+                    attesters.add(*member as u64)?;
                 }
-                offset += 1;
+                offset = offset.saturating_add(1);
             }
         }
         ensure(
             bits.len() == offset,
             "an attestation's bits don't fit its committees",
         )?;
-        sort_unique(&mut attesters);
-        Ok(attesters)
-    }
-
-    /// The committees that are kept for a slot's epoch.
-    fn kept_committees(&self, slot: u64) -> Option<usize> {
-        let epoch = divide(slot, self.s.slots_per_epoch);
-        let decision = self.decision_root(epoch)?;
-        self.shared
-            .find_committees(epoch, &decision, self.s.has(Fork::Izar))
-    }
-
-    /// Plans how to add up the keys of one committee's signers, and gives the
-    /// offset of the next committee's bits.
-    fn plan_committee(
-        &mut self,
-        slot: u64,
-        index: u64,
-        bits: &Bits<shape::AggregationBits>,
-        offset: usize,
-        groups: &mut Groups,
-        parts: &mut Vec<Part>,
-    ) -> Outcome<usize> {
-        let members = self.committee(slot, index)?;
-        let mut signed = 0usize;
-        let mut i = 0usize;
-        while i < members.len() {
-            if bits.get(offset.saturating_add(i)) {
-                signed = signed.saturating_add(1);
-            }
-            i += 1;
-        }
-        let mut part = Part {
-            index,
-            whole: None,
-            signed: None,
-            others: None,
-        };
-        if signed.saturating_mul(2) > members.len() {
-            let first = groups.members.len();
-            groups.push(&members, bits, offset, false);
-            part.others = Some(groups.close(first));
-            let s = self.s.clone();
-            if let Some(place) = self.kept_committees(slot) {
-                if let Some(committees) = self.shared.committees.get(place) {
-                    part.whole = committees.key_sum(&s, slot, index);
-                }
-            }
-        }
-        if part.whole.is_none() {
-            let first = groups.members.len();
-            groups.push(&members, bits, offset, true);
-            part.signed = Some(groups.close(first));
-        }
-        parts.push(part);
-        Ok(offset.saturating_add(members.len()))
+        Ok(attesters.list())
     }
 
     /// Notes that everyone with a bit in an attestation has to have signed it.
@@ -181,26 +213,30 @@ impl<'a> Step<'a> {
             counts: Vec::new(),
         };
         let mut parts = Vec::new();
-        if self.s.has(Fork::Electra) {
+        let s = self.s.clone();
+        let committees = self.committees(divide(data.slot, s.slots_per_epoch))?;
+        if s.has(Fork::Electra) {
             let count = attestation.committee_bits.len();
             let mut offset = 0usize;
             let mut index = 0;
             while index < count {
                 if attestation.committee_bits.get(index) {
-                    let committee = index as u64;
-                    offset = self.plan_committee(
-                        data.slot,
-                        committee,
+                    let place = (data.slot, index as u64);
+                    offset = plan_committee(
+                        committees,
+                        &s,
+                        place,
                         bits,
                         offset,
                         &mut groups,
                         &mut parts,
-                    )?;
+                    );
                 }
                 index += 1;
             }
         } else {
-            self.plan_committee(data.slot, data.index, bits, 0, &mut groups, &mut parts)?;
+            let place = (data.slot, data.index);
+            plan_committee(committees, &s, place, bits, 0, &mut groups, &mut parts);
         }
         let vote = VoteCheck {
             groups,
@@ -347,9 +383,12 @@ impl<'a> Step<'a> {
         if self.s.has(Fork::Altair) {
             let flags = self.earned_flags(&data, delay, parent_slot)?;
             self.expect_attestation(attestation, &attesters)?;
-            return self.count_attestation(&data, &attesters, &flags, is_current);
+            self.count_attestation(&data, &attesters, &flags, is_current)?;
+            self.voters.push(attesters);
+            return Ok(());
         }
         self.expect_attestation(attestation, &attesters)?;
+        self.voters.push(attesters);
         let pending = PendingAttestation {
             aggregation_bits: attestation.aggregation_bits.clone(),
             data,
@@ -397,9 +436,29 @@ impl<'a> Step<'a> {
                 .amount
                 > 0
             && self.is_for_same_slot(data)?;
-        let mut builder_weight = 0;
+        let mut builder_weight = 0u64;
+        let mut target_balance = 0u64;
         let mut numerator = 0;
+        // The flags that count here, and for each set of them that someone can gain, what it
+        // brings and how many increments of balance gain it.
         let weights = self.flag_weights();
+        let mut earned = 0u8;
+        let mut parts = [0u64; 8];
+        let mut gained = [0u64; 8];
+        let mut flag = 0;
+        while flag < 3 {
+            if flags[flag] {
+                earned |= 1 << flag;
+                let mut set = 0;
+                while set < 8 {
+                    if set >> flag & 1 == 1 {
+                        parts[set] = parts[set].saturating_add(weights[flag]);
+                    }
+                    set += 1;
+                }
+            }
+            flag += 1;
+        }
         // From Izar on, votes of the orbit bring more, since it is seldom a validator's turn.
         let (orbit, candidates) = if self.s.has(Fork::Izar) {
             let set = self.attesting_set(data.target.epoch)?;
@@ -407,45 +466,55 @@ impl<'a> Step<'a> {
         } else {
             (Vec::new(), 0)
         };
+        let increment = self.s.effective_balance_increment;
+        let unit = self.base_reward_per_increment()?;
+        let known = self.weights().unwrap_or_default();
         for attester in attesters {
             let place = *attester as usize;
-            let old = if is_current {
-                *self.state.current_epoch_participation.at(place)?
+            let list = if is_current {
+                &mut self.state.current_epoch_participation
             } else {
-                *self.state.previous_epoch_participation.at(place)?
+                &mut self.state.previous_epoch_participation
             };
-            let mut new = old;
-            let mut weight = 0u64;
-            let mut flag = 0;
-            while flag < 3 {
-                if flags[flag] && old >> flag & 1 == 0 {
-                    new |= 1 << flag;
-                    weight = weight.saturating_add(weights[flag]);
-                }
-                flag += 1;
-            }
-            if new == old {
+            let old = *list.at(place)?;
+            let gain = earned & !old;
+            if gain == 0 {
                 continue;
             }
-            let validator = self.state.validators.at(place)?;
-            let (balance, is_slashed) = (validator.effective_balance, validator.slashed());
-            if (new ^ old) >> TIMELY_TARGET & 1 == 1 {
-                self.add_target(is_current, is_slashed, balance);
+            list.set(place, old | gain)?;
+            let (increments, balance, is_slashed) = match known.get(place) {
+                Some(weight) => {
+                    let increments = weight.increments();
+                    let balance = increments.saturating_mul(increment);
+                    (increments, balance, weight.is_slashed())
+                }
+                None => {
+                    let validator = self.state.validators.at(place)?;
+                    let balance = validator.effective_balance;
+                    (divide(balance, increment), balance, validator.slashed())
+                }
+            };
+            if gain >> TIMELY_TARGET & 1 == 1 && !is_slashed {
+                target_balance = target_balance.saturating_add(balance);
             }
-            let mut base_reward = self.base_reward(balance)?;
-            if has(&orbit, *attester) {
-                base_reward = scale(base_reward, candidates, orbit.len() as u64)?;
-            }
-            let reward = multiply(base_reward, weight)?;
-            numerator = add(numerator, reward)?;
             if old == 0 {
                 builder_weight = add(builder_weight, balance)?;
             }
-            if is_current {
-                self.state.current_epoch_participation.set(place, new)?;
+            let set = (gain & 7) as usize;
+            if has(&orbit, *attester) {
+                let base = multiply(increments, unit)?;
+                let base = scale(base, candidates, orbit.len() as u64)?;
+                numerator = add(numerator, multiply(base, parts[set])?)?;
             } else {
-                self.state.previous_epoch_participation.set(place, new)?;
+                gained[set] = add(gained[set], increments)?;
             }
+        }
+        self.add_target(is_current, target_balance);
+        let mut set = 0;
+        while set < 8 {
+            let reward = multiply(multiply(gained[set], unit)?, parts[set])?;
+            numerator = add(numerator, reward)?;
+            set += 1;
         }
         let denominator =
             (WEIGHT_DENOMINATOR - PROPOSER_WEIGHT) * WEIGHT_DENOMINATOR / PROPOSER_WEIGHT;
@@ -540,11 +609,6 @@ impl<'a> Step<'a> {
         if attesters.is_empty() {
             return Err(Invalid("an attestation has no attesters"));
         }
-        Ok(IndexedAttestation {
-            attesting_indices: Seq::new(attesters),
-            data: attestation.data,
-            signature: attestation.signature,
-            pq_signatures: attestation.pq_signatures.clone(),
-        })
+        Ok(with_attesters(attestation, attesters))
     }
 }

@@ -1,8 +1,8 @@
 // The whole program against a node that is made up here, while the network goes from Heze to
 // Izar, and the validator from its BLS key to its post-quantum one.
 
-use super::folder;
 use super::hostile::{AGE, OURS, SLOT, SLOTS_PER_EPOCH, bytes, query, serve, write_keystore};
+use super::{folder, unlocked};
 use crate::counter::Counter;
 use crate::keeper::{Keeper, Start};
 use crate::keys::{KEY_CACHE, Keys, VRF_CACHE};
@@ -13,8 +13,8 @@ use bls::SecretKey;
 use json::{Json, to_hex};
 use keystore::{Derivation, Keystore, PqSecrets, Random, pq_name};
 use std::fs;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use types::{
     AttestationData, BeaconBlock, Checkpoint, ExecutionPayloadEnvelope, Fork,
     PayloadAttestationData, PqPubkey, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz,
@@ -32,6 +32,23 @@ const FIRST: u64 = FORK * SLOTS_PER_EPOCH;
 const NETWORK: [u8; 32] = [7; 32];
 const PROOFS: [u8; 48] = [4; 48];
 const BLOB: [u8; 200] = [5; 200];
+/// The length of a slot here, in milliseconds. In Izar's first slot, a key signs several messages
+/// one after the other, and each takes a search. So a slot has room for forty signatures at the
+/// speed that the machine has beside all that runs on it.
+fn slot_ms() -> u64 {
+    static LENGTH: LazyLock<u64> = LazyLock::new(|| {
+        let mut key = xmss::Key::generate(&[3; 32], 6).unwrap();
+        let start = Instant::now();
+        for leaf in 0..40 {
+            key.sign(leaf, &message(&[leaf as u8; 32])).unwrap();
+        }
+        let length = start.elapsed().as_millis() as u64;
+        eprintln!("forty signatures take {length} ms");
+        length.clamp(SLOT, 5000)
+    });
+    *LENGTH
+}
+
 /// How many leaves the keys of these tests have.
 const LEAVES: u64 = 1024;
 
@@ -209,13 +226,14 @@ fn a_validator_goes_into_izar() {
     count(&data, &[public_key]);
     let new = to_hex(&public_key);
     let now = || UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
-    let genesis = (now() - AGE * SLOT) / 1000;
+    let age = AGE * slot_ms();
+    let genesis = (now() - age) / 1000;
     let sent: Arc<Mutex<Vec<Sent>>> = Arc::default();
     let (record, names) = (sent.clone(), (old.clone(), new.clone()));
     let node = serve(Arc::new(move |path, body, head| {
         let (old, new) = &names;
         let time = now() - genesis * 1000;
-        let is_izar = time / SLOT >= FIRST;
+        let is_izar = time / slot_ms() >= FIRST;
         let text = if path == "/eth/v1/beacon/genesis" {
             format!(
                 r#"{{"data":{{"genesis_time":"{genesis}","genesis_validators_root":"{}","genesis_fork_version":"0x00000001"}}}}"#,
@@ -223,10 +241,11 @@ fn a_validator_goes_into_izar() {
             )
         } else if path == "/eth/v1/config/spec" {
             format!(
-                r#"{{"data":{{"PRESET_BASE":"minimal","SLOT_DURATION_MS":"{SLOT}","ALTAIR_FORK_EPOCH":"0",
+                r#"{{"data":{{"PRESET_BASE":"minimal","SLOT_DURATION_MS":"{}","ALTAIR_FORK_EPOCH":"0",
                 "BELLATRIX_FORK_EPOCH":"0","CAPELLA_FORK_EPOCH":"0","DENEB_FORK_EPOCH":"0",
                 "ELECTRA_FORK_EPOCH":"0","FULU_FORK_EPOCH":"0","GLOAS_FORK_EPOCH":"0",
-                "HEZE_FORK_EPOCH":"0","IZAR_FORK_EPOCH":"{FORK}"}}}}"#
+                "HEZE_FORK_EPOCH":"0","IZAR_FORK_EPOCH":"{FORK}"}}}}"#,
+                slot_ms()
             )
         } else if path == "/eth/v1/node/syncing" {
             r#"{"data":{"head_slot":"1","sync_distance":"0","is_syncing":false,"is_optimistic":false,"el_offline":false}}"#
@@ -292,7 +311,7 @@ fn a_validator_goes_into_izar() {
         } else if path.starts_with("/eth/v1/events") {
             format!(
                 "event: execution_payload_available\ndata: {{\"slot\":\"{}\",\"block_root\":\"{}\"}}\n\n",
-                time / SLOT,
+                time / slot_ms(),
                 to_hex(&[8; 32])
             )
         } else {
@@ -314,7 +333,7 @@ fn a_validator_goes_into_izar() {
         eprintln!("it has ended: {ended:?}");
     });
     // An epoch before the fork at most, and two after it.
-    std::thread::sleep(Duration::from_millis(3 * SLOTS_PER_EPOCH * SLOT));
+    std::thread::sleep(Duration::from_millis(3 * SLOTS_PER_EPOCH * slot_ms()));
 
     let sent = sent.lock().unwrap();
     let mut spec = Spec::minimal(Fork::Heze);
@@ -362,7 +381,7 @@ fn a_validator_goes_into_izar() {
     let mut roots = Vec::new();
     let mut slots = Vec::new();
     for one in to("/eth/v2/beacon/blocks") {
-        let slot = one.time / SLOT;
+        let slot = one.time / slot_ms();
         let fork = if slot < FIRST { Fork::Heze } else { Fork::Izar };
         let s = Spec::minimal(fork);
         assert!(
@@ -386,7 +405,7 @@ fn a_validator_goes_into_izar() {
     // Each of their payloads follows, signed by the same key.
     let mut taken = Vec::new();
     for one in to("/eth/v1/beacon/execution_payload_envelopes") {
-        let s = chain.spec_at(one.time / SLOT);
+        let s = chain.spec_at(one.time / slot_ms());
         let place =
             |i: usize| u32::from_le_bytes(one.body[4 * i..4 * i + 4].try_into().unwrap()) as usize;
         let signed = SignedExecutionPayloadEnvelope::read(&s, &one.body[12..place(1)]).unwrap();
@@ -452,7 +471,7 @@ fn a_validator_goes_into_izar() {
         "/eth/v1/validator/prepare_beacon_proposer",
         "/eth/v1/validator/beacon_committee_subscriptions",
     ];
-    for one in sent.iter().filter(|one| one.time / SLOT >= FIRST) {
+    for one in sent.iter().filter(|one| one.time / slot_ms() >= FIRST) {
         assert!(known.contains(&one.path.as_str()), "{}", one.path);
     }
 
@@ -584,14 +603,19 @@ fn a_key_is_made_in_parts() {
     let (keys, passwords) = (format!("{base}/keys"), format!("{base}/passwords"));
     let data = format!("{base}/data");
     fs::create_dir_all(&base).unwrap();
+    // Not on all processors, since other tests have to keep the time.
+    let threads = std::thread::available_parallelism().unwrap().get();
+    let threads = threads.div_ceil(4);
     let made = |height: Option<u32>| {
-        make(&Wish {
-            keystores: &keys,
-            passwords: &passwords,
-            data: &data,
-            name: "new",
-            height,
-            threads: std::thread::available_parallelism().unwrap().get(),
+        unlocked(|| {
+            make(&Wish {
+                keystores: &keys,
+                passwords: &passwords,
+                data: &data,
+                name: "new",
+                height,
+                threads,
+            })
         })
     };
     let failed = |height: Option<u32>, reason: &str| {

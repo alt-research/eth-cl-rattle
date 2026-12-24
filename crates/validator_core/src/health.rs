@@ -4,23 +4,28 @@ use crate::answers::Syncing;
 
 /// A node this many slots behind can still be asked.
 const FEW_SLOTS: u64 = 8;
+/// Nodes may hear of a block at different times, so that one of them is a slot ahead for a moment.
+const ONE_BLOCK: u64 = 1;
 
 /// How good a node is, the best first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Health {
     Ready,
-    /// A few slots behind, or its execution client is.
+    /// Behind another of our nodes, or its execution client is behind or away.
     Late,
     Syncing,
     /// It doesn't answer, or it is of another network.
     Gone,
 }
 
-pub fn health(syncing: &Syncing) -> Health {
+/// How good a node is that answered this. `newest` is the slot of the newest head that any of our
+/// nodes told of. Without a newer one, a head a few slots back is no sign of trouble: the slots
+/// after it may just have no block.
+pub fn health(syncing: &Syncing, newest: u64) -> Health {
     if syncing.sync_distance > FEW_SLOTS {
         Health::Syncing
     } else if syncing.is_syncing
-        || syncing.sync_distance > 1
+        || syncing.head_slot.saturating_add(ONE_BLOCK) < newest
         || syncing.is_optimistic
         || syncing.is_execution_offline
     {

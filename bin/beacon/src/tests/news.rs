@@ -7,6 +7,7 @@ use crate::clock::{milliseconds, pause};
 use crate::network::{Event, Order};
 use crate::news::News;
 use crate::node::{Origin, Settings, open};
+use crate::prover::Prover;
 use crate::queue::Queue;
 use follow::Genesis;
 use gossip::Topic;
@@ -23,7 +24,7 @@ use types::{
     BeaconState, FAR_FUTURE, FORKS, Fork, Pubkey, Root, SignedBeaconBlock, Spec, Ssz, encode,
 };
 
-fn message(id: u8, topic: Topic, data: Vec<u8>) -> Event {
+pub fn message(id: u8, topic: Topic, data: Vec<u8>) -> Event {
     Event::Message {
         id: [id; 20],
         topic,
@@ -103,13 +104,36 @@ fn verdicts(
     verdicts_in(&orders_of(name, None, messages, |_, _| {}))
 }
 
+/// The orders that a chain has given so far.
+pub struct Seen {
+    all: Arc<Mutex<Vec<Order>>>,
+    more: Queue<Order>,
+}
+
+impl Seen {
+    /// Calls `act` with each.
+    pub fn each(&mut self, mut act: impl FnMut(&Order)) {
+        let mut all = self.all.lock().unwrap();
+        all.extend(self.more.take());
+        for order in all.iter() {
+            act(order);
+        }
+    }
+
+    fn published(&mut self) -> usize {
+        let mut count = 0;
+        self.each(|order| count += usize::from(matches!(order, Order::Publish { .. })));
+        count
+    }
+}
+
 /// The same, but gives all orders. With an execution client, `watch` runs beside the chain, which
 /// ends once that has ended. It can bring more messages, and look at the orders until then.
-fn orders_of(
+pub fn orders_of(
     name: &str,
     client: Option<&Client>,
     messages: impl FnOnce(&Spec, &BeaconState, Root, &Setup) -> Vec<Event>,
-    watch: impl FnOnce(&Queue<Event>, &mut dyn FnMut() -> usize) + Send + 'static,
+    watch: impl FnOnce(&Queue<Event>, &mut Seen) + Send + 'static,
 ) -> Vec<Order> {
     let mut spec = Spec::minimal(Fork::Fulu);
     for fork in FORKS {
@@ -146,6 +170,7 @@ fn orders_of(
         events.put(event);
     }
     let fetcher = node.fetcher(&setup);
+    let (prover, proving) = Prover::new(Arc::clone(&setup), 4);
     let mut chain = Chain::new(
         node,
         None,
@@ -159,17 +184,15 @@ fn orders_of(
     if let Some((fetcher, fetching)) = fetcher {
         chain.set_fetching(Some(fetching));
         threads.push(std::thread::spawn(move || fetcher.run()));
+        chain.set_proving(Some(proving));
+        threads.push(std::thread::spawn(move || prover.run()));
     }
     let kept = Arc::new(Mutex::new(Vec::new()));
-    let (all, more) = (Arc::clone(&kept), orders.other_end());
-    threads.push(std::thread::spawn(move || {
-        watch(&events, &mut || {
-            let mut all = all.lock().unwrap();
-            all.extend(more.take());
-            let is_published = |order: &&Order| matches!(order, Order::Publish { .. });
-            all.iter().filter(is_published).count()
-        });
-    }));
+    let mut seen = Seen {
+        all: Arc::clone(&kept),
+        more: orders.other_end(),
+    };
+    threads.push(std::thread::spawn(move || watch(&events, &mut seen)));
     assert_eq!(chain.run(), Err("the network has stopped".to_string()));
     // The threads end with the chain.
     for thread in threads {
@@ -207,7 +230,7 @@ fn a_node_that_fell_behind_leaves_the_gossip() {
             pause(200);
             events.put(status(2, 1000));
             pause(200);
-            look();
+            look.published();
         },
     );
     let mut follows = Vec::new();
@@ -232,7 +255,7 @@ fn message_of<T: Ssz>(spec: &Spec, state: &BeaconState, purpose: [u8; 4], object
 
 /// A block with three blobs, and all of its columns. The other result is what an execution client
 /// says that has the blobs.
-fn block_with_blobs(
+pub fn block_with_blobs(
     spec: &Spec,
     state: &BeaconState,
     genesis: Root,
@@ -419,9 +442,9 @@ fn columns_come_from_the_execution_client() {
                 message(200, Topic::Block, encode(spec, &signed)),
             ]
         },
-        move |events, published| {
+        move |events, seen| {
             let end = milliseconds() + 20_000;
-            while published() == 0 {
+            while seen.published() == 0 {
                 assert!(milliseconds() < end, "the blobs don't come");
                 pause(5);
             }
@@ -491,9 +514,9 @@ fn a_client_without_blobs_is_no_harm() {
                     message(7, Topic::Column(7), encode(spec, &sidecars[7])),
                 ]
             },
-            |_, published| {
+            |_, seen| {
                 pause(300);
-                assert_eq!(published(), 0);
+                assert_eq!(seen.published(), 0);
             },
         );
         let verdicts = verdicts_in(&orders);

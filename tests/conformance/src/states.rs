@@ -227,9 +227,9 @@ pub fn run_shuffling(case: &Case) -> Result<(), String> {
         }
     }
     // The whole list at once comes to the same.
-    let mut list: Vec<u64> = (0..count).collect();
+    let mut list: Vec<u32> = (0..count as u32).collect();
     shuffle.apply(&mut list);
-    if list != mapping {
+    if list.len() != mapping.len() || !list.iter().zip(&mapping).all(|(a, b)| *a as u64 == *b) {
         return Err("the whole list is shuffled in another way".to_string());
     }
     Ok(())

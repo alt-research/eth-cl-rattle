@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# d40e00ea351a28b4b43497d6230ff559bf25cc6bc17d79f8ead5eb06eb966568
+# 7497e51bdce3a89a2d1c8f9fd26583228920627714763de2c95f3e9e94ae3071
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# d5720fd1326935c7140c5b0b39db135208e5144fd547ceba825f671458bd7e2c
-# e582e424262f9482f6a9065d775aadbfe0adf91688b78b94cc60c46426685c28
-# 08a1584b2a66ac443070fadd0562ebbe921ea11740b79daa42429edf37b61251
-# 35ad395f68c9d623ac6a3b12a87fbbbae1fff6b19304119fcb2aa6f91d522524
+# cb473daadd6f3363bad5cca1bb619c80a4dfade6bf4efe6671cb5a18b4891942
+# a416aba0b55dde799e02dac85239576aa701b1a12cf3a8b51212058f28dce1c1
+# f8dd6c90599b35893d61b3b888171a503bae7cd1e6d4c46166c850d203c4739a
+# bae1bf590e1893e0d31d98059af344f555a8951438116a659d18037be1dc05a1
 ```
 
 ## The vectors
@@ -725,11 +725,28 @@ machine, with 16 vCPUs for each and their folders in memory. Each pair ran once:
 | 2. The voters' keys on several threads, too (4401336) | 17 h | 546 s | 9.7 | 934 s | 2.9 GiB |
 | 3. Lodestar | 20 h | 469 s | 14.5 | 1,978 s | 5.4 GiB |
 | 3. The merged version (1c58441) | 20 h | 654 s | 9.7 | 1,101 s | 3.1 GiB |
+| 4. Lodestar | 21 h | 678 s | 9.9 | 2,724 s | 5.6 GiB |
+| 4. Columns checked beside the chain, too (7f5a0d4) | 21 h | 700 s | 9.3 | 1,372 s | 3.2 GiB |
+| 5. Lodestar | 23 h | 692 s | 10.6 | 2,283 s | 6.1 GiB |
+| 5. The voters of a block kept from its check, too (f1228b7) | 23 h | 523 s | 13.5 | 1,129 s | 3.2 GiB |
+| 6. Lodestar | 24 h | Not in 899 s: 192 slots behind | 8.1 | 2,300 s | 6.5 GiB |
+| 6. f1228b7 again | 24 h | 534 s | 13.7 | 1,128 s | 3.2 GiB |
 
 The pairs ran at different times, and with other peers, so the times of one can't be set against the other's.
-Slots a second are counted from a node's first answer with its head. Lodestar was level with this client in one
-run and 185 s ahead in the other, so it catches up faster, with about 1.8 times the CPU time and memory. In the
-last run, 63% of this client's time was in the one thread that applies blocks.
+Slots a second are counted from a node's first answer with its head. Lodestar was ahead of the versions before
+f1228b7 in two of the three pairs, once by 185 s, and level in the other. This client was ahead of it in the
+two pairs since, with half the CPU time and memory. Six pairs aren't many: Lodestar's own times went from 8.1
+to 14.5 slots a second. Each node had an execution client without any blocks, which says "syncing" to every
+payload, so no time for the payloads' transactions is in this.
+
+**The voters of a block.** Checking a block's signatures needs the keys of all who voted in it, and applying the
+block needs their flags and weights. Each voter was looked up for both, and for the fork choice once more. Now
+the first look is kept, and used by all three. Each validator's weight is in a list with two bytes for each
+([weights.rs](../crates/transition/src/weights.rs)). On 109 blocks of Hoodi, by the median, `speed apart` took 7.3
+to 7.6 ms to apply an ordinary block, and 12.0 to 12.3 ms before. A block at the start of an epoch took 642 to
+876 ms, and 815 to 993 ms before. Committees are shuffled eight pairs at a time. While a node catches up, the
+proofs of the columns that others sent are checked on a thread of their own, so that the thread that applies the
+blocks doesn't wait for them.
 
 Eighteen mistakes that change a result were put in on purpose, such as a sum without one of its voters, or a
 signature that nobody checks. Four of the first 14 weren't noticed by the tests of these crates, all in the sums
@@ -2266,6 +2283,24 @@ tools/side_by_side.py FOLDER sync OUT.json
 tools/side_by_side.py FOLDER start
 tools/side_by_side.py FOLDER measure 3600 OUT.json
 ```
+
+### Validators on a public devnet
+
+Since December 23, 2026, validators of our own vote and propose on the public `hegota-devnet-0`: 4219 and 4220 at
+first, and 4221 to 4224 since December 24. They use `validator` and `beacon node` of v0.1.0, with the patches for
+this devnet's [older rules](NETWORKS.md#public-networks), over an eth-rattle.
+
+- **Blocks:** each of the three turns that they had by 13:00 UTC on December 24 became a block of the chain, at
+  slots [68970](https://dora.hegota-devnet-0.ethpandaops.io/slot/68970),
+  [68981](https://dora.hegota-devnet-0.ethpandaops.io/slot/68981) and
+  [69099](https://dora.hegota-devnet-0.ethpandaops.io/slot/69099). The block was sent 31 to 44 ms after its slot
+  began, and its payload after 95 to 110 ms. Three blocks are too few to say more.
+- **Votes:** 338 of the first 339 votes named the block that ended up in the chain for that slot. The other was
+  for the newest slot when this was counted. No epoch went by without a vote.
+- **False alarms:** about 5 % of this devnet's slots stay empty, and at such slots the validator client called its
+  node late and then ready again, 283 times in 19 hours. It lost no vote by this, as it had no other node to
+  turn to. Now a node is late only if its head is more than a slot behind the newest that the validator
+  client has heard of, or if its execution client is behind or away.
 
 ### Threads that sleep until there is work
 
