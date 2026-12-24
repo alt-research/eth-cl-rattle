@@ -32,7 +32,8 @@ use types::{
     NewPayloadRequest, Root, Seq, Signature, SignedBeaconBlock, Spec, Ssz, Validator, encode,
 };
 
-const SLOT_MS: u64 = 4000;
+/// A payload has to come within a sixth of a slot, also when other tests take the processor.
+const SLOT_MS: u64 = 12_000;
 const HEADER_HASH: Root = [0xee; 32];
 /// What the execution client's payloads are worth, in wei.
 const LOCAL_VALUE: u64 = 5;

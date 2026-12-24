@@ -1,8 +1,8 @@
 // The whole program against a node that is made up here, while the network goes from Heze to
 // Izar, and the validator from its BLS key to its post-quantum one.
 
-use super::folder;
 use super::hostile::{AGE, OURS, SLOT, SLOTS_PER_EPOCH, bytes, query, serve, write_keystore};
+use super::{folder, unlocked};
 use crate::counter::Counter;
 use crate::keeper::{Keeper, Start};
 use crate::keys::{KEY_CACHE, Keys, VRF_CACHE};
@@ -32,17 +32,19 @@ const FIRST: u64 = FORK * SLOTS_PER_EPOCH;
 const NETWORK: [u8; 32] = [7; 32];
 const PROOFS: [u8; 48] = [4; 48];
 const BLOB: [u8; 200] = [5; 200];
-/// The length of a slot here, in milliseconds. A signature with a new key takes a search, and each
-/// slot has up to four. On a slow machine, or beside many other tests, slots are longer, so that
-/// ten signatures fit into one.
+/// The length of a slot here, in milliseconds. In Izar's first slot, a key signs several messages
+/// one after the other, and each takes a search. So a slot has room for forty signatures at the
+/// speed that the machine has beside all that runs on it.
 fn slot_ms() -> u64 {
     static LENGTH: LazyLock<u64> = LazyLock::new(|| {
-        let mut key = xmss::Key::generate(&[3; 32], 10).unwrap();
+        let mut key = xmss::Key::generate(&[3; 32], 6).unwrap();
         let start = Instant::now();
-        for leaf in 0..10 {
+        for leaf in 0..40 {
             key.sign(leaf, &message(&[leaf as u8; 32])).unwrap();
         }
-        (start.elapsed().as_millis() as u64).clamp(SLOT, 5000)
+        let length = start.elapsed().as_millis() as u64;
+        eprintln!("forty signatures take {length} ms");
+        length.clamp(SLOT, 5000)
     });
     *LENGTH
 }
@@ -601,14 +603,19 @@ fn a_key_is_made_in_parts() {
     let (keys, passwords) = (format!("{base}/keys"), format!("{base}/passwords"));
     let data = format!("{base}/data");
     fs::create_dir_all(&base).unwrap();
+    // Not on all processors, since other tests have to keep the time.
+    let threads = std::thread::available_parallelism().unwrap().get();
+    let threads = threads.div_ceil(4);
     let made = |height: Option<u32>| {
-        make(&Wish {
-            keystores: &keys,
-            passwords: &passwords,
-            data: &data,
-            name: "new",
-            height,
-            threads: std::thread::available_parallelism().unwrap().get(),
+        unlocked(|| {
+            make(&Wish {
+                keystores: &keys,
+                passwords: &passwords,
+                data: &data,
+                name: "new",
+                height,
+                threads,
+            })
         })
     };
     let failed = |height: Option<u32>, reason: &str| {

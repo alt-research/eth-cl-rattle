@@ -104,8 +104,8 @@ fn vote_for(slot: u64) -> String {
     let epoch = slot / SLOTS_PER_EPOCH;
     match slot % SLOTS_PER_EPOCH {
         // Around each vote before, as its source is older each time. The first time, there may be
-        // none yet, and then it's harmless.
-        0 => vote_data(slot, 15 - epoch, epoch, 1),
+        // none yet, and then it's harmless. The program may still ask when this test is over.
+        0 => vote_data(slot, 15_u64.saturating_sub(epoch), epoch, 1),
         1 => vote_data(slot, epoch - 1, epoch, 2),
         // Another one for the same epoch.
         2 => vote_data(slot, epoch - 1, epoch, 3),

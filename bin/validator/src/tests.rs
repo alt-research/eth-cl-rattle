@@ -70,16 +70,20 @@ fn block(key: u8, slot: u64, root: u8) -> Promise {
 
 /// Opens a folder. Another test may be starting a program right now, which has all open
 /// files for a moment, so a lock can outlast its keeper by a little.
-fn open_for(path: &str, network: &Root, start: Start) -> Result<(Keeper, bool), String> {
+fn unlocked<T>(open: impl Fn() -> Result<T, String>) -> Result<T, String> {
     let begin = Instant::now();
     loop {
-        let opened = Keeper::open(path, Some(network), start);
+        let opened = open();
         let is_locked = opened.as_ref().is_err_and(|error| error.contains("in use"));
         if !is_locked || begin.elapsed() > Duration::from_millis(500) {
             return opened;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn open_for(path: &str, network: &Root, start: Start) -> Result<(Keeper, bool), String> {
+    unlocked(|| Keeper::open(path, Some(network), start))
 }
 
 fn open(path: &str, start: Start) -> Result<(Keeper, bool), String> {
