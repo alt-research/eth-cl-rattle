@@ -234,6 +234,15 @@ enum Deed {
     Save(Vec<Record>),
     Point(Pointers),
     Prune(Keep),
+    /// Blinds at most so many envelopes that may be: writes the blinded ones, and then removes
+    /// the whole ones.
+    Blind(usize),
+}
+
+/// What the blinded envelope of an envelope of `deeds` is.
+fn blinded_of(name: &Name) -> Record {
+    let whole = vec![name.slot as u8; 30];
+    Record::blinded(name.slot, name.root, &whole, &whole[..10])
 }
 
 /// A chain with a fork every few slots, whose anchor moves every 8 slots.
@@ -309,6 +318,28 @@ fn deeds(slots: u64, keep: &Keep) -> Vec<Deed> {
     deeds
 }
 
+/// The actions of a deed, what it writes, and what it removes.
+fn deed_actions(index: &Index, deed: &Deed) -> (Vec<Action>, Vec<Record>, Vec<Name>) {
+    match deed {
+        Deed::Save(records) => (writes(records), records.clone(), Vec::new()),
+        Deed::Point(pointers) => {
+            let record = index.point(*pointers).unwrap();
+            (writes(std::slice::from_ref(&record)), vec![record], vec![])
+        }
+        Deed::Prune(keep) => {
+            let names = index.prunable(keep);
+            (removals(&names), Vec::new(), names)
+        }
+        Deed::Blind(most) => {
+            let wholes = index.blindable(*most);
+            let blinded: Vec<Record> = wholes.iter().map(blinded_of).collect();
+            let mut actions = writes(&blinded);
+            actions.extend(removals(&wholes));
+            (actions, blinded, wholes)
+        }
+    }
+}
+
 /// All actions of the deeds, each with the last pointers that were done before it.
 fn actions_of(deeds: &[Deed]) -> Vec<(Action, Option<Pointers>)> {
     actions_with(deeds, None)
@@ -323,17 +354,7 @@ fn actions_with(deeds: &[Deed], archive: Option<u64>) -> Vec<(Action, Option<Poi
     let mut all = Vec::new();
     let mut last = None;
     for deed in deeds {
-        let (actions, records, names) = match deed {
-            Deed::Save(records) => (writes(records), records.clone(), Vec::new()),
-            Deed::Point(pointers) => {
-                let record = index.point(*pointers).unwrap();
-                (writes(std::slice::from_ref(&record)), vec![record], vec![])
-            }
-            Deed::Prune(keep) => {
-                let names = index.prunable(keep);
-                (removals(&names), Vec::new(), names)
-            }
-        };
+        let (actions, records, names) = deed_actions(&index, deed);
         for action in actions {
             all.push((action, last));
         }
@@ -486,7 +507,7 @@ fn data_comes_before_pointers() {
         match deed {
             Deed::Save(records) => records.iter().for_each(|record| index.add_record(record)),
             Deed::Point(pointers) => index.add_record(&index.point(*pointers).unwrap()),
-            Deed::Prune(_) => {}
+            Deed::Prune(_) | Deed::Blind(_) => {}
         }
     }
     let Some(Deed::Point(last)) = deeds.pop() else {
@@ -545,17 +566,7 @@ fn a_node_that_crashes_again_and_again_gets_on() {
     let mut crashes = 0;
     let mut place = 0;
     while place < deeds.len() {
-        let (actions, records, names) = match &deeds[place] {
-            Deed::Save(records) => (writes(records), records.clone(), Vec::new()),
-            Deed::Point(pointers) => {
-                let record = index.point(*pointers).unwrap();
-                (writes(std::slice::from_ref(&record)), vec![record], vec![])
-            }
-            Deed::Prune(keep) => {
-                let names = index.prunable(keep);
-                (removals(&names), Vec::new(), names)
-            }
-        };
+        let (actions, records, names) = deed_actions(&index, &deeds[place]);
         // Often enough that many crashes come soon after one another.
         let stop = noise.below(actions.len() * 3 / 2 + 1);
         for action in actions.iter().take(stop) {
@@ -884,6 +895,7 @@ fn only_the_names_that_it_writes_are_names() {
             Name::of_block(Kind::Light, number, root),
             Name::numbered(Kind::Period, number),
             Name::of_block(Kind::Diff, number, root),
+            Name::of_block(Kind::Blinded, number, root),
             Name::of_slasher(Kind::Cells, number, noise.next()),
             Name::of_slasher(Kind::Votes, noise.next(), number),
             Name::numbered(Kind::Proposals, number),
@@ -1201,4 +1213,123 @@ fn an_archive_keeps_its_states_blocks_and_diffs() {
     index.keep_archive(WINDOW);
     let prunable = index.prunable(&NOTHING_MORE);
     assert!(!prunable.iter().any(|name| name.kind == Kind::Diff));
+}
+
+/// A chain that keeps all blocks, and blinds a few envelopes after each pruning.
+fn blinding_deeds(slots: u64) -> Vec<Deed> {
+    let keep = Keep {
+        blocks_from: 0,
+        columns_from: 20,
+        periods_from: 0,
+    };
+    let mut all = Vec::new();
+    for deed in deeds(slots, &keep) {
+        let is_prune = matches!(deed, Deed::Prune(_));
+        all.push(deed);
+        if is_prune {
+            all.push(Deed::Blind(5));
+        }
+    }
+    all
+}
+
+/// What has to hold after a crash besides `check`: every envelope up to the head of `least` is
+/// there, whole or blinded, and as it was written.
+fn check_envelopes(
+    disk: &mut Disk,
+    least: &Option<Pointers>,
+    written: &BTreeMap<String, Record>,
+) -> Result<(), String> {
+    check(disk, least, written)?;
+    let Some(least) = least else {
+        return Ok(());
+    };
+    let index = disk.recover().index;
+    for record in written.values() {
+        let name = record.name;
+        if name.kind != Kind::Envelope || name.slot > least.head.slot {
+            continue;
+        }
+        let whole = index.envelope(&name.root);
+        let blinded = index.blinded(&name.root);
+        if whole.is_none() && blinded.is_none() {
+            return Err(format!("the envelope of slot {} is lost", name.slot));
+        }
+        if let Some(whole) = whole
+            && Record::read(&whole, disk.read(&whole).unwrap()).as_ref() != Ok(record)
+        {
+            return Err(format!(
+                "the envelope of slot {} came back wrong",
+                name.slot
+            ));
+        }
+        if let Some(blinded) = blinded
+            && Record::read(&blinded, disk.read(&blinded).unwrap()) != Ok(blinded_of(&name))
+        {
+            return Err(format!(
+                "the blinded envelope of slot {} is wrong",
+                name.slot
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_crash_while_blinding_loses_no_envelope() {
+    let deeds = blinding_deeds(48);
+    let written = written(&deeds);
+    let mut noise = Noise(11);
+    let mut disk = Disk::default();
+    let mut crashes = 0;
+    let mut wrong = Vec::new();
+    for (action, least) in &actions_of(&deeds) {
+        for during in [None, Some(action)] {
+            for loss in [Loss::Everything, Loss::Nothing, Loss::Bytes]
+                .into_iter()
+                .chain([Loss::Random; 4])
+            {
+                let mut copy = disk.clone();
+                copy.crash(during, loss, &mut noise);
+                crashes += 1;
+                if let Err(error) = check_envelopes(&mut copy, least, &written) {
+                    wrong.push(error);
+                }
+            }
+        }
+        disk.perform(action);
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {crashes}: {}",
+        wrong.len(),
+        wrong[0]
+    );
+    assert!(crashes > 5_000, "only {crashes}");
+
+    // Most envelopes are blinded by now, but none that a restart needs.
+    let recovered = disk.recover();
+    let index = &recovered.index;
+    let found = recovered.found.unwrap();
+    let first = recovered.blocks[0].slot;
+    let mut blinded = 0;
+    for slot in 1..=48 {
+        let root = root_of(slot);
+        if index.block(&root).is_none() {
+            continue;
+        }
+        let is_blinded = index.blinded(&root).is_some();
+        // A whole envelope goes once its blinded one is there.
+        assert_ne!(index.envelope(&root).is_some(), is_blinded, "slot {slot}");
+        if slot >= first {
+            assert!(
+                !is_blinded,
+                "slot {slot}, after the anchor {}",
+                found.pointers.anchor.slot
+            );
+        }
+        blinded += is_blinded as u64;
+    }
+    assert!(blinded >= 20, "only {blinded} blinded");
+    println!("{crashes} crashes, {blinded} envelopes blinded");
 }
