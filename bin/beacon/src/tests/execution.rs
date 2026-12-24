@@ -24,7 +24,13 @@ pub(super) enum Mood {
     Refusing(u64),
     /// It takes so many milliseconds for each payload.
     Slow(u64),
+    /// It fails a call for the bodies of more than so many payloads, as with an answer that
+    /// would be too large.
+    Few(usize),
 }
+
+/// Bodies of old payloads in JSON, by their block hashes.
+pub(super) type Bodies = Vec<([u8; 32], String)>;
 
 /// A made-up execution client on a port of its own.
 pub struct Client {
@@ -39,6 +45,8 @@ pub struct Client {
     pub blobs: Arc<Mutex<Option<String>>>,
     /// When it was handed each payload, and when it answered.
     pub payloads: Arc<Mutex<Vec<(u64, u64)>>>,
+    /// The bodies of old payloads by their block hashes, in JSON, if it has that method.
+    pub bodies: Arc<Mutex<Option<Bodies>>>,
 }
 
 impl Client {
@@ -53,6 +61,8 @@ impl Client {
         let last = Arc::new(Mutex::new(String::new()));
         let blobs = Arc::new(Mutex::new(None));
         let payloads = Arc::new(Mutex::new(Vec::new()));
+        let bodies: Arc<Mutex<Option<Bodies>>> = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&bodies);
         let pool: Arc<Mutex<Option<String>>> = Arc::clone(&blobs);
         let (shared, counter, told) = (Arc::clone(&mood), Arc::clone(&heads), Arc::clone(&last));
         let handed = Arc::clone(&payloads);
@@ -61,6 +71,7 @@ impl Client {
                 let (mood, heads) = (Arc::clone(&shared), Arc::clone(&counter));
                 let (last, pool) = (Arc::clone(&told), Arc::clone(&pool));
                 let handed = Arc::clone(&handed);
+                let kept = Arc::clone(&kept);
                 std::thread::spawn(move || {
                     let mut stream = stream.unwrap();
                     let mut buffer = vec![0; 1 << 16];
@@ -74,17 +85,37 @@ impl Client {
                         }
                         let asked = String::from_utf8_lossy(&buffer[..count]).into_owned();
                         let status = "{\"status\":\"VALID\",\"latestValidHash\":null,\"validationError\":null}";
+                        let mut code = "200 OK";
                         let result = if asked.contains("exchangeCapabilities") {
-                            let more = match *pool.lock().unwrap() {
-                                Some(_) => ",\"engine_getBlobsV2\"",
-                                None => "",
+                            let mut more = match *pool.lock().unwrap() {
+                                Some(_) => ",\"engine_getBlobsV2\"".to_string(),
+                                None => String::new(),
                             };
+                            if kept.lock().unwrap().is_some() {
+                                more.push_str(",\"engine_getPayloadBodiesByHashV2\"");
+                            }
                             format!("\"result\":[\"engine_newPayloadV4\"{more}]")
                         } else if asked.contains("getClientVersion") {
                             "\"result\":[{\"code\":\"XX\",\"name\":\"made up\",\"version\":\"1\",\"commit\":\"0x01020304\"}]"
                                 .to_string()
                         } else if now == Mood::Confused {
                             "\"error\":{\"code\":-32603,\"message\":\"I'm confused\"}".to_string()
+                        } else if asked.contains("getPayloadBodiesByHashV2") {
+                            let kept = kept.lock().unwrap().clone().expect("it has no such method");
+                            let hashes = hashes_in(&asked);
+                            if let Mood::Few(most) = now
+                                && hashes.len() > most
+                            {
+                                code = "500 Internal Server Error";
+                            }
+                            let mut items = Vec::new();
+                            for hash in hashes {
+                                let body = kept.iter().find(|(other, _)| *other == hash);
+                                items.push(
+                                    body.map_or("null".to_string(), |(_, body)| body.clone()),
+                                );
+                            }
+                            format!("\"result\":[{}]", items.join(","))
                         } else if asked.contains("getBlobsV2") {
                             pool.lock().unwrap().clone().expect("it has no such method")
                         } else if asked.contains("forkchoiceUpdated") {
@@ -108,7 +139,7 @@ impl Client {
                         };
                         let body = format!("{{\"jsonrpc\":\"2.0\",\"id\":1,{result}}}");
                         let head =
-                            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                            format!("HTTP/1.1 {code}\r\nContent-Length: {}\r\n\r\n", body.len());
                         let _ = stream.write_all(format!("{head}{body}").as_bytes());
                     }
                 });
@@ -122,6 +153,7 @@ impl Client {
             last,
             blobs,
             payloads,
+            bodies,
         }
     }
 
@@ -132,6 +164,21 @@ impl Client {
     fn connect(&self, wait_ms: u64) -> Engine {
         Engine::connect(&self.url, &self.secret, wait_ms).unwrap()
     }
+}
+
+/// The hashes in a call, in their order.
+fn hashes_in(asked: &str) -> Vec<[u8; 32]> {
+    let body = &asked[asked.find("params").unwrap_or(0)..];
+    let mut hashes = Vec::new();
+    for part in body.split("\"0x").skip(1) {
+        if let Some(digits) = part.get(..64)
+            && let Some(bytes) = json::hex(&format!("0x{digits}"))
+            && let Ok(hash) = <[u8; 32]>::try_from(bytes.as_slice())
+        {
+            hashes.push(hash);
+        }
+    }
+    hashes
 }
 
 impl Drop for Client {

@@ -464,6 +464,10 @@ fn join_with(
         Some((executor, executing)) => (Some(executor), Some(executing)),
         None => (None, None),
     };
+    let (blinder, blinding) = match node.blinder() {
+        Some((blinder, blinding)) => (Some(blinder), Some(blinding)),
+        None => (None, None),
+    };
     let (saver, saving) = Saver::new(node.database.files());
     let threads = node.settings.threads;
     // The splitter's end is on the network's side, so that the network stops once the chain has.
@@ -499,6 +503,9 @@ fn join_with(
         executing.done.ring(&bell);
     }
     saving.ring(&bell);
+    if let Some(blinding) = &blinding {
+        blinding.ring(&bell);
+    }
     splitting.ring(&bell);
     if let Some(archive) = &archive {
         archive.ring(&bell);
@@ -514,6 +521,7 @@ fn join_with(
     chain.set_saving(Some(saving));
     chain.set_splitting(Some(splitting));
     chain.set_archive(archive);
+    chain.set_blinding(blinding);
     let writer = chain.take_backfill_writer();
     chain.set_slashing(slashing);
     let (_, outcome) = both(
@@ -545,7 +553,16 @@ fn join_with(
                                                 },
                                                 move || {
                                                     both(
-                                                        move || saver.run(),
+                                                        move || {
+                                                            both(
+                                                                move || saver.run(),
+                                                                move || {
+                                                                    if let Some(blinder) = blinder {
+                                                                        blinder.run();
+                                                                    }
+                                                                },
+                                                            );
+                                                        },
                                                         move || {
                                                             if let Some(slasher) = slasher {
                                                                 slasher.run();

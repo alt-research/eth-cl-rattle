@@ -8,6 +8,7 @@
 use crate::api::{Api, Told};
 use crate::archive::Archive;
 use crate::backfill::Backfiller;
+use crate::blinding::Blinding;
 use crate::clock::{milliseconds, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
 use crate::executor::Executing;
@@ -214,6 +215,8 @@ pub struct Chain<'a> {
     /// The last head for which the next epoch's state was made.
     prepared: Root,
     archive: Option<Archive>,
+    /// Keeps old payloads without their bodies, with an execution client.
+    blinding: Option<Blinding>,
 }
 
 /// Notes what the execution client said of a payload, which passed its checks. An invalid one
@@ -327,6 +330,7 @@ impl<'a> Chain<'a> {
             custody_counted: (u64::MAX, 0),
             prepared: [0; 32],
             archive: None,
+            blinding: None,
         }
     }
 
@@ -358,6 +362,10 @@ impl<'a> Chain<'a> {
 
     pub fn set_archive(&mut self, archive: Option<Archive>) {
         self.archive = archive;
+    }
+
+    pub fn set_blinding(&mut self, blinding: Option<Blinding>) {
+        self.blinding = blinding;
     }
 
     /// The thread that writes older blocks, which has to run beside the chain's.
@@ -398,6 +406,9 @@ impl<'a> Chain<'a> {
             self.earliest = self.backfill.earliest(&self.node);
             if let Some(archive) = &mut self.archive {
                 archive.run(&mut self.node);
+            }
+            if let Some(blinding) = &mut self.blinding {
+                blinding.run(&mut self.node, &self.orders);
             }
             self.show();
             self.publish_light(now);
@@ -459,6 +470,7 @@ impl<'a> Chain<'a> {
             slasher: self.slashing.as_ref().map(|link| link.report),
             is_syncing,
             archive: self.archive.as_ref(),
+            blinding: self.blinding.as_ref(),
         };
         front
             .server
@@ -796,17 +808,14 @@ impl<'a> Chain<'a> {
                 stream,
                 request,
             } => {
-                let chunks = Library {
+                let pieces = Library {
                     node: &self.node,
                     columns: &self.columns,
                     earliest: self.earliest,
                 }
                 .answer(&request)?;
-                self.orders.put(Order::Answer {
-                    peer,
-                    stream,
-                    chunks,
-                });
+                let blinding = self.blinding.as_ref();
+                Blinding::answer(blinding, &self.orders, peer, stream, pieces);
             }
             Event::SubnetPeers(counts) => self.subnet_peers = counts,
             Event::Columns(columns) => self.keep_columns(columns),

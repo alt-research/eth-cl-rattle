@@ -1,10 +1,12 @@
 // What the Beacon API and the metrics get to know from the chain.
 
 use crate::archive::Archive;
+use crate::blinding::Blinding;
 use crate::desk::Desk;
 use crate::network::Order;
 use crate::node::{NO_ROOT, Node};
 use crate::queue::Queue;
+use crate::serve::Piece;
 use crate::slashing::Report;
 use beacon_api::{
     BlockPlace, ClientVersion, Event, Genesis, HeadChange, Id, Identity, Peer, Reorg, StatePlace,
@@ -50,6 +52,8 @@ pub struct Api<'n, 'a> {
     pub is_syncing: bool,
     /// Makes old states, with --archive.
     pub archive: Option<&'n Archive>,
+    /// Fills old payloads that are kept without their bodies.
+    pub blinding: Option<&'n Blinding>,
 }
 
 impl Api<'_, '_> {
@@ -360,9 +364,13 @@ impl beacon_api::Node for Api<'_, '_> {
         Some(Stored::Encoded(self.node.database.block(root).ok()??))
     }
 
-    /// There are none before Gloas.
+    /// There are none before Gloas. An old one that is kept blinded is there once it was
+    /// filled again.
     fn envelope(&self, root: &Root) -> Option<(Stored<'_, SignedExecutionPayloadEnvelope>, bool)> {
-        let ssz = self.node.database.envelope(root).ok()??;
+        let ssz = match self.node.database.envelope(root).ok()? {
+            Some(ssz) => ssz,
+            None => self.blinding?.envelope(root)?,
+        };
         let store = &self.node.store;
         // What the fork choice has forgotten is final.
         let verdict = store
@@ -404,6 +412,20 @@ impl beacon_api::Node for Api<'_, '_> {
                 Some(block) => self.state_at(&block, *slot),
                 None => self.archive?.place(*slot),
             },
+        }
+    }
+
+    /// An old payload that is kept blinded. Its answer waits until it is filled again.
+    fn is_envelope_coming(&self, root: &Root) -> bool {
+        let Some(blinding) = self.blinding else {
+            return false;
+        };
+        let database = &self.node.database;
+        match (database.slot_of_envelope(root), database.blinded(root)) {
+            (Some(slot), Ok(Some(content))) => {
+                blinding.is_coming(root, Piece::Blinded { slot, content })
+            }
+            _ => false,
         }
     }
 

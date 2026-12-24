@@ -1,6 +1,7 @@
 // The calls that the consensus layer makes, as JSON-RPC requests.
 
 use crate::blobs::GET_BLOBS;
+use crate::bodies::GET_BODIES;
 use json::{Json, to_hex, write};
 use transition::requests_list;
 use types::{Address, ExecutionPayload, Fork, NewPayloadRequest, Root, Spec, Withdrawal};
@@ -326,6 +327,7 @@ pub fn exchange_capabilities(id: u64) -> String {
         methods.push(Json::Text(format!("engine_getPayloadV{version}")));
     }
     methods.push(Json::Text(GET_BLOBS.to_string()));
+    methods.push(Json::Text(GET_BODIES.to_string()));
     call(
         id,
         "engine_exchangeCapabilities".to_string(),

@@ -4,6 +4,7 @@
 
 mod answers;
 mod blobs;
+mod bodies;
 mod built;
 mod calls;
 mod payloads;
@@ -15,6 +16,7 @@ pub use answers::{
     read_forkchoice_status, read_payload_status,
 };
 pub use blobs::{GET_BLOBS, get_blobs, read_blobs};
+pub use bodies::{Body, GET_BODIES, MOST_BODIES, get_bodies, read_bodies};
 pub use built::{BlobsBundle, BuiltPayload, read_built_payload};
 pub use calls::{
     CustodyColumns, Forkchoice, PayloadAttributes, PayloadId, custody_columns,

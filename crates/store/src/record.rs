@@ -105,6 +105,17 @@ impl Record {
         Record::plain(Name::of_block(Kind::Envelope, slot, block), ssz)
     }
 
+    /// A final payload envelope without its transactions, withdrawals and block access list,
+    /// with the slot and the root of its block. It has the SHA-256 of the whole envelope's SSZ,
+    /// and then the SSZ of the blinded one, in which those three lists are empty. The whole one
+    /// is given out again only if it has that SHA-256, so byte for byte as it came.
+    pub fn blinded(slot: u64, block: Root, whole: &[u8], blinded: &[u8]) -> Record {
+        let mut content = Vec::with_capacity(blinded.len().saturating_add(32));
+        content.extend_from_slice(&sha256(whole));
+        content.extend_from_slice(blinded);
+        Record::plain(Name::of_block(Kind::Blinded, slot, block), content)
+    }
+
     /// A data column in SSZ, with the slot and the root of its block, as older versions saved
     /// it. `Record::columns` has all of a block.
     pub fn column(slot: u64, block: Root, column: u64, ssz: Vec<u8>) -> Record {
@@ -218,6 +229,13 @@ impl Record {
             content: bytes,
         })
     }
+}
+
+/// What a blinded envelope has: the SHA-256 of the whole envelope's SSZ, and the blinded one's
+/// SSZ. `None` if it is too short.
+pub fn blinded_parts(content: &[u8]) -> Option<(Root, &[u8])> {
+    let (sum, blinded) = content.split_first_chunk::<32>()?;
+    Some((*sum, blinded))
 }
 
 /// The part of a record's content that the checksum in its head is of.
