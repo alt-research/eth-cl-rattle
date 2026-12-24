@@ -33,7 +33,7 @@ use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Arc;
-use types::Root;
+use types::{Root, Spec};
 
 /// How many connections can be opened at once.
 const DIALERS: usize = 8;
@@ -323,6 +323,25 @@ fn begin<'a>(
     Ok((clock, node))
 }
 
+/// How many custody groups a node keeps that was asked for some, and had others saved for its
+/// validators.
+pub fn groups_to_keep(s: &Spec, asked: u64, saved: u64) -> u64 {
+    asked
+        .max(saved)
+        .max(s.custody_requirement)
+        .min(s.number_of_custody_groups)
+}
+
+/// The slot from which on a node has all columns that it keeps now, if it had those of `old`
+/// from `earliest` on, and `next` is the first slot that is still to come.
+pub fn first_whole_slot(earliest: u64, old: &[u64], kept: &[u64], next: u64) -> u64 {
+    if kept.iter().all(|column| old.contains(column)) {
+        earliest
+    } else {
+        next
+    }
+}
+
 fn join_with(
     settings: &Settings,
     url: Option<&str>,
@@ -353,23 +372,11 @@ fn join_with(
             "Keeps the columns of {saved} custody groups, as before for its validators"
         ));
     }
-    let groups = place
-        .groups
-        .max(saved)
-        .max(spec.custody_requirement)
-        .min(spec.number_of_custody_groups);
+    let groups = groups_to_keep(spec, place.groups, saved);
     let columns = Share::new(spec, &name, groups);
+    let next = node.newest_slot().saturating_add(1);
     let earliest = match &beginning {
-        Some(old)
-            if columns
-                .kept
-                .iter()
-                .all(|column| old.columns.contains(column)) =>
-        {
-            old.earliest
-        }
-        // The older blocks lack some of the columns.
-        Some(_) => node.newest_slot().saturating_add(1),
+        Some(old) => first_whole_slot(old.earliest, &old.columns, &columns.kept, next),
         // Older blocks come with all of their columns.
         None => 0,
     };

@@ -2,6 +2,7 @@
 
 use super::free_port;
 use crate::clock::{milliseconds, pause};
+use crate::join::{first_whole_slot, groups_to_keep};
 use crate::network::discover::contact;
 use crate::network::place::Place;
 use crate::network::rules::{Beacon, pack, rating, topics, unpack};
@@ -700,6 +701,23 @@ fn more_columns_are_checked_than_kept() {
             assert_eq!(columns.checked, columns.kept);
         }
     }
+}
+
+/// Four groups are enough without validators. A node never keeps fewer than it did, and one
+/// that keeps more has them only from its start on.
+#[test]
+fn a_node_keeps_four_groups_or_more() {
+    let s = clock().spec;
+    assert_eq!(groups_to_keep(&s, 0, 0), 4);
+    assert_eq!(groups_to_keep(&s, 3, 0), 4);
+    assert_eq!(groups_to_keep(&s, 9, 0), 9);
+    assert_eq!(groups_to_keep(&s, 9, 20), 20);
+    assert_eq!(groups_to_keep(&s, 500, 0), 128);
+
+    let (eight, four) = ([16, 20, 37, 54, 92, 114, 115, 116], [16, 20, 37, 54]);
+    assert_eq!(first_whole_slot(7, &eight, &four, 100), 7);
+    assert_eq!(first_whole_slot(7, &four, &four, 100), 7);
+    assert_eq!(first_whole_slot(7, &four, &eight, 100), 100);
 }
 
 #[test]
