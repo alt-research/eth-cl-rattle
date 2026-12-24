@@ -2011,10 +2011,15 @@ impl<'a> Chain<'a> {
             self.orders.put(Order::Ask(ask));
         }
         // Messages about now are of no use until the blocks before them are here.
-        if !self.follows && self.pool.helper_count() > 0 && !self.pool.is_far_behind(newest) {
+        let slot = self.node.store.current_slot();
+        if !self.follows && self.pool.is_near(newest, slot) {
             self.follows = true;
             log("This node is near the newest block, and joins the gossip");
             self.orders.put(Order::Follow(true));
+        } else if self.follows && self.pool.has_fallen_behind(newest) {
+            self.follows = false;
+            log("This node has fallen behind, and leaves the gossip until it has caught up");
+            self.orders.put(Order::Follow(false));
         }
     }
 
