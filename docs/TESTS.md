@@ -780,7 +780,7 @@ old and 8,400 slots behind, with 16 vCPUs each:
 | After | 626 s | 3,955 slots | 1,701 s | 3.4 GiB |
 
 This pair ran once. How long it takes depends on the nodes that send the blocks, too: earlier builds of this change
-were there after 495 to 519 s on the same day.
+were there after 495 to 519 s on the same day. The table before this one is from the same machine.
 
 **The sync committee's turn.** Every 256 epochs, the state chooses the sync committee after the next one.
 From Electra on, a validator with 32 ETH is only taken in one of 64 tries, so on a network where all have so
@@ -808,6 +808,8 @@ version of this change (its commits up to 5370ec6):
 This says less about how fast the others compute than it seems to. Lighthouse used 1.7 cores of 16 and warned twice
 that it had few peers, and Nimbus and Teku had 7 peers at the end, so they probably waited for blocks and columns of
 others most of the time. Each pair ran once. Lodestar, in the table further above, was the only one that came close.
+The machine's processor, an Intel Xeon at 2.2 GHz, has no SHA instructions. This client doesn't use them, but
+others do where they are there, and would hash faster then.
 
 ## Older blocks
 
