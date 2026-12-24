@@ -64,10 +64,6 @@ const MOST_AT_ONCE: usize = 32;
 /// With more threads, all 128 of a block can be proved together.
 const MOST_COLUMNS: usize = 128;
 
-/// How many signatures of votes are checked together at most, or two more. If the validators
-/// signed the same, each of them takes about a tenth of the time that it takes alone.
-const MOST_SIGNATURES: usize = 32;
-
 /// How many blocks are added before the head is looked for and saved, while others are far
 /// ahead.
 const BATCH: usize = 32;
@@ -677,8 +673,11 @@ impl<'a> Chain<'a> {
         let is_alone = self.events.is_alone();
         self.use_own_columns();
         self.use_blobs();
-        self.news.add(self.events.take());
-        if self.news.is_empty() {
+        self.news.add(self.events.take(), milliseconds());
+        if is_alone {
+            self.news.hurry();
+        }
+        if self.news.can_wait(milliseconds()) {
             if is_alone {
                 return Err("the network has stopped".to_string());
             }
@@ -690,7 +689,10 @@ impl<'a> Chain<'a> {
                 .is_some_and(|front| front.server.has_more())
             {
                 let now = milliseconds();
-                let due = self.next_due(now);
+                let mut due = self.next_due(now);
+                if let Some(time) = self.news.votes_due() {
+                    due = due.min(time);
+                }
                 // At least 1 ms, so that a time that stays due can't keep the thread busy.
                 self.events.bell().listen(due.saturating_sub(now).max(1));
             }
@@ -712,7 +714,7 @@ impl<'a> Chain<'a> {
         // Some votes and one of the others have their turn, however much else there is. A block
         // or a payload that comes meanwhile is next.
         loop {
-            let votes = self.news.next_votes(MOST_SIGNATURES);
+            let votes = self.news.next_votes(milliseconds());
             self.judge_votes(votes);
             let mut count = 0usize;
             while count < MOST_AT_ONCE
@@ -720,13 +722,13 @@ impl<'a> Chain<'a> {
             {
                 self.take(event)?;
                 count = count.saturating_add(1);
-                self.news.add(self.events.take());
+                self.news.add(self.events.take(), milliseconds());
                 if self.news.has_urgent() || milliseconds() >= end {
                     break;
                 }
             }
-            let is_over = self.news.has_urgent() || self.news.has_only_urgent();
-            if is_over || milliseconds() >= end {
+            let now = milliseconds();
+            if self.news.has_urgent() || self.news.has_only_urgent(now) || now >= end {
                 break;
             }
         }
