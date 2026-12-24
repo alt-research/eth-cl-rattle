@@ -518,11 +518,14 @@ impl Told {
             return events;
         };
         let is_optimistic = store.is_optimistic(place);
-        let state = node.state_root_of(&entry.root).unwrap_or(NO_ROOT);
-        // Whoever hears of a head can ask for its block.
-        let is_here =
-            entry.root == node.anchor.root || node.database.slot_of_block(&entry.root).is_some();
-        if entry.root != self.head && is_here {
+        // Whoever hears of a head can ask for its block, so it has to be here. The database and
+        // the state roots are asked only of a new head, since this runs each time the chain's
+        // thread wakes.
+        let is_new = entry.root != self.head
+            && (entry.root == node.anchor.root
+                || node.database.slot_of_block(&entry.root).is_some());
+        if is_new {
+            let state = node.state_root_of(&entry.root).unwrap_or(NO_ROOT);
             let per_epoch = node.settings.spec.slots_per_epoch;
             let epoch = entry.slot.checked_div(per_epoch).unwrap_or(0);
             let old_epoch = self.slot.checked_div(per_epoch).unwrap_or(0);
