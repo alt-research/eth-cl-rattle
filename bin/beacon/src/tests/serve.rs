@@ -2,7 +2,7 @@
 
 use crate::files::parse_block;
 use crate::node::Node;
-use crate::serve::Library;
+use crate::serve::{Library, Piece};
 use crate::tests::desk::with_gloas;
 use reqresp::{Answer, BlocksByRange, ColumnsByRange, Request, SlotRange, write_answer};
 use store::{Kind, Name, Record};
@@ -62,7 +62,14 @@ fn ask(node: &Node, request: Request) -> Vec<Vec<u8>> {
         columns: &[3],
         earliest: 0,
     };
-    library.answer(&request).unwrap()
+    let mut chunks = Vec::new();
+    for piece in library.answer(&request).unwrap() {
+        let Piece::Ready(chunk) = piece else {
+            panic!("an envelope isn't whole");
+        };
+        chunks.push(chunk);
+    }
+    chunks
 }
 
 /// What an answer with these slots' payloads looks like.

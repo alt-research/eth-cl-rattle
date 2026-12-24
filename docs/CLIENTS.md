@@ -241,6 +241,42 @@ to an item instead of a walk through a tree:
   the blocks. Nothing here does that yet, so each block that isn't final still costs some
   memory: [TESTS.md](TESTS.md#the-states-of-many-blocks) says how much.
 
+## What they keep of a payload once it is final
+
+From Gloas on, a payload comes in an envelope of its own. On December 24, 2026, the sources of the six
+clients for Gloas were looked at for what stays on the disk of a final one, and how it is given to a
+node that asks for it later. All but Nimbus keep it without its transactions, withdrawals and block
+access list, which the execution client has too, and ask the execution client for these again with
+`engine_getPayloadBodiesByHashV2`, which gives the bodies of up to 32 payloads by their hashes:
+
+| Client | What stays | Checked against | If the execution client can't answer |
+|---|---|---|---|
+| Lighthouse 8.4.0-rc.2 | The rest, once the payload is final. The bodies stay with `--prune-payloads false`, and always without an execution client (`migrate.rs`, `config.rs`) | The block hash, worked out again (`payload_envelope_streamer`) | `ResourceUnavailable`, or a server error for a range |
+| Teku 26.11 | The rest, from the start. Whole ones only in memory (`StoreTransactionUpdatesFactory.java`) | The roots of the three lists in the header that it keeps | The envelope is left out, or a server error if the client is away |
+| Lodestar 2.0.0 | The rest, with the roots of the three lists, once it is final and was found valid. Payloads that were still optimistic stay whole, and all with `--chain.dedupePayloads false` (`archiveBlocks.ts`) | Those roots (`headerEnvelope.ts`) | The answer ends there, or is `ResourceUnavailable` |
+| Prysm | Not even the header, from the start: the block hash, and the rest of the envelope (`execution_payload_envelope.go`) | That the block it gets has the hash | A server error, or by root the envelope is left out |
+| Grandine | The rest, from the start, compressed. The bodies stay with `--store-payloads` (`storage.rs`) | Nothing | Left out by root, `ResourceUnavailable` for a range |
+| Nimbus 26.12.0 | All of it, in Snappy's frames (`beacon_chain_db.nim`) | | |
+
+Before Gloas, Lighthouse, Prysm and Grandine kept blocks without their payloads in the same way,
+with the first version of that method. Teku, Lodestar and Nimbus keep the blocks of those forks whole.
+
+What the consensus specs want, as of v1.7.2: envelopes, like blocks, for
+`compute_min_epochs_for_block_requests()` epochs, which is 14,299 on mainnet from Gloas on (EIP-8061),
+and all that are newer than the finalized checkpoint. An answer may leave out envelopes that a node
+doesn't have. Columns are for 4,096 epochs. They say nothing of how payloads are kept, but that those
+that were fetched for the time before a node's first state are "stored and served as received", as
+their signatures need the same bytes. The Engine API says that a client may not answer for final
+payloads by hash, and gives `null` for one whose body it has pruned.
+
+Here it is as in Lodestar, with three differences, which [the database](../crates/store/README.md#the-files)
+explains: a payload is kept without its body only if the execution client gave that body back already,
+and it came to the same bytes; only payloads from before the oldest state that a restart may begin with,
+so that a restart never needs a body; and what comes back is checked against a SHA-256 of all the
+bytes of the envelope, so that it is the envelope as it came. Without an execution client, or with one
+that doesn't answer, payloads stay whole, as in Lighthouse. [TESTS.md](TESTS.md#old-payloads-without-their-bodies)
+has the sizes of the folders before and after, beside those of the other clients.
+
 ## The EIPs and tests that they use
 
 The sources of the clients name these EIPs most often: 7732, 7251, 3076, 7688, 2335, 6110,

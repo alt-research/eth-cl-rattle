@@ -62,6 +62,8 @@ pub struct Index {
     blocks: Table<Root, Block>,
     /// The slots of the envelopes, by the block.
     envelopes: Table<Root, u64>,
+    /// The same for blinded envelopes.
+    blinded: Table<Root, u64>,
     /// The slots of the columns that have a file of their own, by the block and the column.
     columns: Table<(Root, u64), u64>,
     /// The slots and the columns of the files that have several, by the block.
@@ -119,6 +121,7 @@ impl Index {
                 self.blocks.insert(name.root, block);
             }
             Kind::Envelope => self.envelopes.insert(name.root, name.slot),
+            Kind::Blinded => self.blinded.insert(name.root, name.slot),
             Kind::Column => self.columns.insert((name.root, name.number), name.slot),
             Kind::Columns => {
                 let set = (name.slot, name.columns);
@@ -199,6 +202,7 @@ impl Index {
     pub fn remove_all(&mut self, names: &[Name]) {
         let mut blocks: Set<Root> = Set::new();
         let mut envelopes: Set<Root> = Set::new();
+        let mut blinded: Set<Root> = Set::new();
         let mut columns: Set<(Root, u64)> = Set::new();
         let mut blobs: Set<(Root, u64)> = Set::new();
         let mut light: Set<Root> = Set::new();
@@ -211,6 +215,7 @@ impl Index {
                     .retain(|state| state.slot != name.slot || state.root != name.root),
                 Kind::Block => blocks.insert(name.root, ()),
                 Kind::Envelope => envelopes.insert(name.root, ()),
+                Kind::Blinded => blinded.insert(name.root, ()),
                 Kind::Column => columns.insert((name.root, name.number), ()),
                 Kind::Columns => {
                     if let Some(sets) = self.column_sets.get_mut(&name.root) {
@@ -251,6 +256,9 @@ impl Index {
         if !envelopes.is_empty() {
             self.envelopes.retain(|root, _| !envelopes.contains(root));
         }
+        if !blinded.is_empty() {
+            self.blinded.retain(|root, _| !blinded.contains(root));
+        }
         if !columns.is_empty() {
             self.columns.retain(|column, _| !columns.contains(column));
         }
@@ -267,9 +275,55 @@ impl Index {
         Some(Name::of_block(Kind::Block, slot, *root))
     }
 
+    /// The whole envelope of a block.
     pub fn envelope(&self, block: &Root) -> Option<Name> {
         let slot = *self.envelopes.get(block)?;
         Some(Name::of_block(Kind::Envelope, slot, *block))
+    }
+
+    /// The blinded envelope of a block.
+    pub fn blinded(&self, block: &Root) -> Option<Name> {
+        let slot = *self.blinded.get(block)?;
+        Some(Name::of_block(Kind::Blinded, slot, *block))
+    }
+
+    /// Whether a block's envelope is there, whole or blinded.
+    pub fn has_envelope(&self, block: &Root) -> bool {
+        self.envelopes.contains(block) || self.blinded.contains(block)
+    }
+
+    /// Whole envelopes that may be blinded, the oldest first, after a slot and a root if
+    /// given, and at most so many: those that no restart needs, since they are before the
+    /// anchors of all pointers that stay. Those that were blinded before a crash, but not
+    /// removed, aren't among them: `prunable` has them.
+    pub fn blindable(&self, after: Option<(u64, Root)>, most: usize) -> Vec<Name> {
+        let mut names = Vec::new();
+        let before = self.needed_from(&self.kept_pointers());
+        for (root, slot) in self.envelopes.entries() {
+            let is_after = match after {
+                Some(place) => (*slot, *root) > place,
+                None => true,
+            };
+            if *slot < before && is_after && !self.blinded.contains(root) {
+                names.push(Name::of_block(Kind::Envelope, *slot, *root));
+            }
+        }
+        names.sort_unstable_by_key(|name| (name.slot, name.root));
+        names.truncate(most);
+        names
+    }
+
+    /// The first slot that the blocks from the anchors of some pointers on begin with.
+    fn needed_from(&self, kept: &[(u64, Pointers)]) -> u64 {
+        let mut needed_from = u64::MAX;
+        for (_, pointers) in kept {
+            needed_from = needed_from.min(self.first_slot(&pointers.anchor));
+        }
+        if kept.is_empty() {
+            // Without pointers, nobody knows what is needed.
+            needed_from = 0;
+        }
+        needed_from
     }
 
     /// The file that has a column of a block, alone or with others.
@@ -635,10 +689,7 @@ impl Index {
                 names.push(Name::of_block(Kind::State, state.slot, state.root));
             }
         }
-        let mut needed_from = u64::MAX;
-        for (_, pointers) in &kept {
-            needed_from = needed_from.min(self.first_slot(&pointers.anchor));
-        }
+        let needed_from = self.needed_from(&kept);
         let mut blocks_from = needed_from.min(keep.blocks_from);
         if self.archive.is_some() {
             blocks_from = 0;
@@ -656,8 +707,15 @@ impl Index {
             }
         }
         for (root, slot) in self.envelopes.entries() {
-            if *slot < blocks_from || lost.contains(root) {
+            // One that is blinded too was being blinded when the node stopped.
+            let is_blinded = *slot < needed_from && self.blinded.contains(root);
+            if *slot < blocks_from || lost.contains(root) || is_blinded {
                 names.push(Name::of_block(Kind::Envelope, *slot, *root));
+            }
+        }
+        for (root, slot) in self.blinded.entries() {
+            if *slot < blocks_from || lost.contains(root) {
+                names.push(Name::of_block(Kind::Blinded, *slot, *root));
             }
         }
         for ((root, column), slot) in self.columns.entries() {

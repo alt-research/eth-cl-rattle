@@ -1,10 +1,11 @@
 // Answers other nodes' requests for blocks, payloads, blobs and columns from the database,
-// and those of light clients.
+// and those of light clients. Old payloads that are kept blinded are filled again by
+// `blinding.rs` before the answer goes.
 
 use crate::files::{parse_block, parse_envelope};
 use crate::node::Node;
 use reqresp::{Answer, Code, Request, write_answer, write_error};
-use store::Place;
+use store::{Place, blinded_parts};
 use types::network::{BlobSidecar, DataColumnSidecar};
 use types::shape::Columns;
 use types::{Fork, Root, Seq, SignedExecutionPayloadEnvelope, Ssz};
@@ -13,7 +14,7 @@ use types::{Fork, Root, Seq, SignedExecutionPayloadEnvelope, Ssz};
 const MOST_BLOCKS: u64 = 128;
 
 /// An answer ends after so many bytes. The other node asks for the rest again.
-const MOST_BYTES: usize = 16 * 1024 * 1024;
+pub const MOST_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct Library<'n, 'a> {
     pub node: &'n Node<'a>,
@@ -22,10 +23,20 @@ pub struct Library<'n, 'a> {
     pub earliest: u64,
 }
 
+/// A chunk of an answer, or a blinded envelope that has to be filled first.
+pub enum Piece {
+    Ready(Vec<u8>),
+    /// The content of the blinded envelope's record, and its slot.
+    Blinded {
+        slot: u64,
+        content: Vec<u8>,
+    },
+}
+
 /// The chunks of an answer.
 #[derive(Default)]
 struct Chunks {
-    all: Vec<Vec<u8>>,
+    all: Vec<Piece>,
     length: usize,
 }
 
@@ -36,18 +47,31 @@ impl Chunks {
 
     fn push(&mut self, chunk: Vec<u8>) {
         self.length = self.length.saturating_add(chunk.len());
-        self.all.push(chunk);
+        self.all.push(Piece::Ready(chunk));
     }
+
+    /// The bytes of a whole one aren't known yet, so the thread that fills it ends the answer
+    /// in time.
+    fn push_blinded(&mut self, slot: u64, content: Vec<u8>) {
+        self.length = self.length.saturating_add(content.len());
+        self.all.push(Piece::Blinded { slot, content });
+    }
+}
+
+/// An envelope as it is kept: whole, or blinded with the content of its record.
+pub struct Kept {
+    pub signed: SignedExecutionPayloadEnvelope,
+    pub blinded: Option<Vec<u8>>,
 }
 
 impl Library<'_, '_> {
     /// All chunks of the answer to a request. It fails if the disk does.
-    pub fn answer(&self, request: &Request) -> Result<Vec<Vec<u8>>, String> {
+    pub fn answer(&self, request: &Request) -> Result<Vec<Piece>, String> {
         let mut chunks = Chunks::default();
         match request {
             Request::BlocksByRange(range) => {
                 if range.start_slot < self.first_slot() {
-                    return Ok(vec![unavailable()]);
+                    return Ok(vec![Piece::Ready(unavailable())]);
                 }
                 for place in self.places(range.start_slot, range.count) {
                     self.put_block(&place.root, &mut chunks)?;
@@ -60,7 +84,7 @@ impl Library<'_, '_> {
             }
             Request::BlobsByRange(range) => {
                 if range.start_slot < self.first_slot() {
-                    return Ok(vec![unavailable()]);
+                    return Ok(vec![Piece::Ready(unavailable())]);
                 }
                 for place in self.places(range.start_slot, range.count) {
                     self.put_blobs(&place, None, &mut chunks)?;
@@ -79,7 +103,7 @@ impl Library<'_, '_> {
             }
             Request::ColumnsByRange(range) => {
                 if range.start_slot < self.first_slot() {
-                    return Ok(vec![unavailable()]);
+                    return Ok(vec![Piece::Ready(unavailable())]);
                 }
                 for place in self.places(range.start_slot, range.count) {
                     self.put_columns(&place.root, &range.columns, &mut chunks)?;
@@ -92,14 +116,14 @@ impl Library<'_, '_> {
             }
             Request::PayloadsByRange(range) => {
                 if range.start_slot < self.first_slot() {
-                    return Ok(vec![unavailable()]);
+                    return Ok(vec![Piece::Ready(unavailable())]);
                 }
                 self.put_payloads(range.start_slot, range.count, &mut chunks)?;
             }
             Request::PayloadsByRoot(roots) => {
                 for root in roots.iter().take(MOST_BLOCKS as usize) {
-                    if let Some(signed) = self.payload(root)? {
-                        self.put_payload(signed, &mut chunks);
+                    if let Some(kept) = self.payload(root)? {
+                        self.put_payload(kept, &mut chunks);
                     }
                 }
             }
@@ -110,12 +134,12 @@ impl Library<'_, '_> {
                         chunks.push(self.write(&Answer::LightBootstrap(bootstrap)));
                     }
                     Some(Err(reason)) => return Err(reason),
-                    _ => return Ok(vec![unavailable()]),
+                    _ => return Ok(vec![Piece::Ready(unavailable())]),
                 }
             }
             Request::LightUpdates(range) => {
                 let Some(light) = &self.node.light else {
-                    return Ok(vec![unavailable()]);
+                    return Ok(vec![Piece::Ready(unavailable())]);
                 };
                 for (_, update) in light.updates(range.start_period, range.count) {
                     chunks.push(self.write(&Answer::LightUpdate(update)));
@@ -124,18 +148,18 @@ impl Library<'_, '_> {
             Request::LightFinality => {
                 let light = self.node.light.as_ref();
                 let Some((_, update)) = light.and_then(|light| light.finality()) else {
-                    return Ok(vec![unavailable()]);
+                    return Ok(vec![Piece::Ready(unavailable())]);
                 };
                 chunks.push(self.write(&Answer::LightFinality(update.clone())));
             }
             Request::LightOptimistic => {
                 let light = self.node.light.as_ref();
                 let Some((_, update)) = light.and_then(|light| light.optimistic()) else {
-                    return Ok(vec![unavailable()]);
+                    return Ok(vec![Piece::Ready(unavailable())]);
                 };
                 chunks.push(self.write(&Answer::LightOptimistic(update.clone())));
             }
-            _ => return Ok(vec![unavailable()]),
+            _ => return Ok(vec![Piece::Ready(unavailable())]),
         }
         Ok(chunks.all)
     }
@@ -180,20 +204,17 @@ impl Library<'_, '_> {
         Ok(())
     }
 
-    fn payload(&self, root: &Root) -> Result<Option<SignedExecutionPayloadEnvelope>, String> {
-        let Some(slot) = self.node.database.slot_of_envelope(root) else {
-            return Ok(None);
-        };
-        let s = self.node.spec_at(slot);
-        Ok(match self.node.database.envelope(root)? {
-            Some(ssz) => parse_envelope(&s, &ssz, "").ok(),
-            None => None,
-        })
+    fn payload(&self, root: &Root) -> Result<Option<Kept>, String> {
+        kept_envelope(self.node, root)
     }
 
-    fn put_payload(&self, signed: SignedExecutionPayloadEnvelope, chunks: &mut Chunks) {
-        if !chunks.is_full() {
-            chunks.push(self.write(&Answer::Payload(signed)));
+    fn put_payload(&self, kept: Kept, chunks: &mut Chunks) {
+        if chunks.is_full() {
+            return;
+        }
+        match kept.blinded {
+            Some(content) => chunks.push_blinded(kept.signed.message.payload.slot_number, content),
+            None => chunks.push(self.write(&Answer::Payload(kept.signed))),
         }
     }
 
@@ -211,18 +232,18 @@ impl Library<'_, '_> {
             if chunks.is_full() {
                 return Ok(());
             }
-            let Some(signed) = self.payload(&place.root)? else {
+            let Some(kept) = self.payload(&place.root)? else {
                 continue;
             };
             let is_in_chain = match nexts.get(i) {
                 Some(next) => {
-                    let hash = signed.message.payload.block_hash;
+                    let hash = kept.signed.message.payload.block_hash;
                     self.payload_before(&next.root)? == Some(hash)
                 }
                 None => place.root == self.node.head && self.node.is_full,
             };
             if is_in_chain {
-                self.put_payload(signed, chunks);
+                self.put_payload(kept, chunks);
             }
         }
         Ok(())
@@ -319,6 +340,33 @@ impl Library<'_, '_> {
         let root = self.node.genesis.validators_root;
         write_answer(self.node.settings.spec, root, answer)
     }
+}
+
+/// The envelope of a block, whole or blinded. A blinded one has its payload's block hash,
+/// but not its transactions, withdrawals and block access list.
+pub fn kept_envelope(node: &Node, root: &Root) -> Result<Option<Kept>, String> {
+    let Some(slot) = node.database.slot_of_envelope(root) else {
+        return Ok(None);
+    };
+    let s = node.spec_at(slot);
+    if let Some(ssz) = node.database.envelope(root)? {
+        let signed = parse_envelope(&s, &ssz, "").ok();
+        return Ok(signed.map(|signed| Kept {
+            signed,
+            blinded: None,
+        }));
+    }
+    let Some(content) = node.database.blinded(root)? else {
+        return Ok(None);
+    };
+    let signed = match blinded_parts(&content) {
+        Some((_, ssz)) => parse_envelope(&s, ssz, "").ok(),
+        None => None,
+    };
+    Ok(signed.map(|signed| Kept {
+        signed,
+        blinded: Some(content),
+    }))
 }
 
 fn unavailable() -> Vec<u8> {

@@ -7,7 +7,7 @@ use crate::backfill::Backfiller;
 use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
-use crate::serve::Library;
+use crate::serve::{Library, Piece};
 use crate::writer::Writer;
 use follow::Genesis;
 use json::to_hex;
@@ -172,7 +172,10 @@ fn run(
             let spec = server.settings.spec;
             let mut reader = AnswerReader::new(spec, &ask.request);
             let mut chunks = Vec::new();
-            for bytes in library.answer(&ask.request).unwrap() {
+            for piece in library.answer(&ask.request).unwrap() {
+                let Piece::Ready(bytes) = piece else {
+                    panic!("an envelope isn't whole");
+                };
                 reader
                     .feed(spec, server.genesis.validators_root, &bytes, &mut chunks)
                     .unwrap();

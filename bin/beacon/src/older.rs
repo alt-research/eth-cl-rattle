@@ -287,7 +287,7 @@ fn fetch<B: Blocks>(
     let mut payload = None;
     if let Some(bid) = needs_of(&s, &block.signed).bid
         && child_hash == Some(bid.block_hash)
-        && node.database.envelope(&root)?.is_none()
+        && !node.database.index().has_envelope(&root)
     {
         let Some(ssz) = source.envelope_of(&root)? else {
             return Err(format!("the node doesn't have the payload of {name}"));

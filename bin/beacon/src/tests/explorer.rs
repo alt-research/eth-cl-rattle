@@ -179,6 +179,7 @@ impl Rest {
             slasher: None,
             is_syncing: false,
             archive: None,
+            blinding: None,
         }
     }
 
