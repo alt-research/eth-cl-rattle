@@ -2,7 +2,7 @@
 // often walks over all of them. So what few have before Izar takes up no more than a pointer.
 // With that, one takes up 128 bytes, which is two lines of a processor's cache.
 
-use crate::codec::{Fault, Ssz};
+use crate::codec::{Fault, Level, Ssz};
 use crate::compare::Difference;
 use crate::spec::{Fork, Spec};
 use crate::{Address, PqPubkey, Pubkey, Root, as_pubkey, container};
@@ -255,11 +255,11 @@ impl Ssz for Validator {
         }
     }
 
-    fn tree_into(&self, s: &Spec, chunks: &mut Vec<Root>) -> Option<usize> {
+    fn tree_into(&self, s: &Spec, level: &mut Level) -> Option<usize> {
         if s.has(Fork::Izar) {
-            self.post_quantum().tree_into(s, chunks)
+            self.post_quantum().tree_into(s, level)
         } else {
-            self.early().tree_into(s, chunks)
+            self.early().tree_into(s, level)
         }
     }
 

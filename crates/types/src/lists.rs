@@ -1,7 +1,7 @@
 // Lists, vectors and bit fields, whose length or limit depends on the network
 // and on the fork.
 
-use crate::codec::Ssz;
+use crate::codec::{Level, Ssz};
 use crate::compare::{Difference, compare_bytes, compare_items, compare_lengths};
 use crate::spec::Spec;
 use hashes::{sha256_level, sha256_pair};
@@ -273,18 +273,19 @@ fn block_roots<T: Ssz>(s: &Spec, items: &[T], roots: &mut Vec<Root>) {
 
 /// The roots of items whose trees all have the same depth, and `None` for others.
 fn tops_of_trees<T: Ssz>(s: &Spec, items: &[T]) -> Option<Vec<Root>> {
-    let mut level = Vec::new();
+    let mut level = Level::default();
     let mut depth = None;
     let mut width = 0usize;
     for item in items {
         let found = item.tree_into(s, &mut level)?;
         width = width.checked_add(1usize.checked_shl(found as u32)?)?;
-        if depth.is_some_and(|depth| depth != found) || level.len() != width {
+        if depth.is_some_and(|depth| depth != found) || level.size() != width {
             return None;
         }
         depth = Some(found);
     }
     let depth = depth?;
+    let mut level = level.into_chunks();
     let mut height = 0;
     while height < depth {
         let mut above = Vec::with_capacity(level.len() / 2);

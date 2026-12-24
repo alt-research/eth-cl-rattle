@@ -2,7 +2,10 @@
 // never to panic, and a test that fails has to.
 
 use crate::compare::{Difference, MOST, compare_items};
-use crate::{Capacity, Checkpoint, Fork, Root, Seq, Spec, Ssz, Tracked, Validator, encode, shape};
+use crate::{
+    Capacity, Checkpoint, ConsolidationRequest, Fork, Root, Seq, Spec, Ssz, Tracked, Validator,
+    encode, shape,
+};
 
 fn places(found: &[Difference]) -> Vec<String> {
     found
@@ -163,6 +166,34 @@ fn lists_remember_the_right_roots() {
             ..Validator::zero(&s)
         });
     }
+}
+
+/// Items are hashed side by side, their public keys as well. Each has to get its own hashes.
+#[test]
+fn items_hashed_side_by_side_have_their_own_roots() {
+    let s = Spec::minimal(Fork::Gloas);
+    let key = |i: u64| -> [u8; 48] { std::array::from_fn(|k| (i as usize * 7 + k) as u8) };
+    for count in (0..20).chain([255, 256, 257, 600]) {
+        same_roots(&s, count, |i| Validator {
+            pubkey: key(i),
+            effective_balance: i,
+            ..Validator::zero(&s)
+        });
+        // One with two keys, whose tree has a chunk without a field.
+        same_roots(&s, count, |i| ConsolidationRequest {
+            source_address: [i as u8; 20],
+            source_pubkey: key(i),
+            target_pubkey: key(i + 1000),
+        });
+    }
+}
+
+fn same_roots<T: Ssz + PartialEq>(s: &Spec, count: u64, item: impl Fn(u64) -> T) {
+    let items: Vec<T> = (0..count).map(item).collect();
+    let roots: Vec<Root> = items.iter().map(|item| item.root(s)).collect();
+    let items: Seq<T, shape::Registry> = Seq::new(items);
+    let roots: Seq<Root, shape::Registry> = Seq::new(roots);
+    assert_eq!(items.root(s), roots.root(s), "{count}");
 }
 
 #[test]
