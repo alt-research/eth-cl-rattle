@@ -898,8 +898,8 @@ the oldest anchor of its pointers without their transactions and withdrawals, an
 from the execution client when another node or the Beacon API asks.
 
 **On the folder of the public `hegota-devnet-0`**, on December 24, 2026 from 06:10 UTC: a copy of
-the folder of the node that had followed that devnet since its genesis, with an eth-rattle that had
-joined later. The program was this version with the two patches of [`devnet/`](../devnet) for that
+the folder of a node that has all payloads of that devnet since its genesis, with an eth-rattle that
+had joined the devnet late. The program was this version with the two patches of [`devnet/`](../devnet) for that
 devnet, built by Cargo, so it is tested and not proved. The version before it had blinded none of
 69,148 envelopes on another copy within 15 minutes: it left the block access list to the execution
 client too, which had none for the blocks that it had fetched rather than executed. So the access
