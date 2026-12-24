@@ -9,8 +9,8 @@ use crate::step::Step;
 use types::{Fork, Seq, SyncAggregate, SyncCommittee};
 
 impl<'a> Step<'a> {
-    /// The committee that starts after the next one.
-    pub fn next_sync_committee(&mut self) -> Outcome<SyncCommittee> {
+    /// Who is in the committee that starts after the next one.
+    pub(crate) fn next_sync_members(&self) -> Outcome<Vec<u64>> {
         let epoch = self.current_epoch().saturating_add(1);
         let seed = self.seed(epoch, DOMAIN_SYNC_COMMITTEE)?;
         let mut candidates = self.active_indices(epoch);
@@ -26,7 +26,12 @@ impl<'a> Step<'a> {
             }
         }
         let size = self.s.sync_committee_size;
-        let members = self.select(&candidates, &seed, size, !is_fine, &[])?;
+        self.select(&candidates, &seed, size, !is_fine, &[])
+    }
+
+    /// The committee that starts after the next one.
+    pub fn next_sync_committee(&mut self) -> Outcome<SyncCommittee> {
+        let members = self.next_sync_members()?;
         let pubkeys = self.pubkeys(&members)?;
         let aggregate_pubkey = self.shared.aggregate_key(&pubkeys)?;
         Ok(SyncCommittee {

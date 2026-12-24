@@ -58,14 +58,14 @@ fn a_sync_committee_has_who_was_drawn_one_by_one() {
             state.validators.get_mut(i).unwrap().effective_balance = (i as u64 + 1) * 1_000_000_000;
         }
         let mut shared = Shared::new();
-        let mut step = Step::new(&s, &mut state, &mut shared);
+        let step = Step::new(&s, &mut state, &mut shared);
         let epoch = step.current_epoch() + 1;
         let seed = step.seed(epoch, DOMAIN_SYNC_COMMITTEE).unwrap();
         let candidates = step.active_indices(epoch);
         let size = s.sync_committee_size;
         let members = step.select(&candidates, &seed, size, true, &[]).unwrap();
-        let found = step.next_sync_committee().unwrap();
-        assert_eq!(found.pubkeys.to_vec(), step.pubkeys(&members).unwrap());
+        assert_eq!(members.len() as u64, size);
+        assert_eq!(step.next_sync_members().unwrap(), members, "{fork:?}");
     }
 }
 
