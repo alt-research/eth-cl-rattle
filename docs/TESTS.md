@@ -2373,9 +2373,9 @@ others. Over 286 blocks and 284 payloads that all had:
 | Lodestar | 0.17 / 0.68 | 0.58 / 1.07 | 21.9 | 1,690 | 0.4 |
 | ethlambda | 0.17 / 0.65 | 0.59 / 1.09 | 47.8 | 450 | 1.3 |
 
-- **CPU and memory:** the least of the six. Since b23bb1d, the chain's thread [sleeps until something is
-  due](#less-cpu-at-the-head), and votes wait up to 10 ms for others, to be checked together, as in Nimbus
-  and Lodestar. In 20 minutes side by side before this hour, a node without that wait took 6.7 %, one with
+- **CPU and memory:** the least of the six in this hour. In the next one, below, Nimbus took about as little
+  CPU. Since b23bb1d, the chain's thread [sleeps until something is due](#less-cpu-at-the-head), and votes
+  wait up to 10 ms for others, to be checked together, as in Nimbus and Lodestar. In 20 minutes side by side before this hour, a node without that wait took 6.7 %, one with
   it 5.5 %, and Nimbus 5.1 %.
 - **Blocks and payloads:** level with the others. Slot by slot, the first node had a block 8 ms before the
   median of the five others, and the second one 6 ms. For one slot in ten, they were more than 5 and 16 ms
@@ -2387,6 +2387,29 @@ others. Over 286 blocks and 284 payloads that all had:
   old ones. The folder was still one with the columns of 8 custody groups, [not 4](#half-the-columns).
 - **Builds:** as above, without proofs. None had validators.
 
+**Another hour,** from 20:32 UTC on the same day. The first node went on as it was, and the second one had the code
+of [pull request 53](https://github.com/alt-research/eth-cl-rattle/pull/53) since 19:43. Over 284 blocks that all had:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB, median and most | Folder, GB |
+|---|---|---|---|---|---|
+| This node, first | 0.16 / 0.65 | 0.58 / 1.04 | 4.9 | 156, 158 | 2.7 |
+| This node, second | 0.16 / 0.65 | 0.55 / 1.03 | 5.4 | 140, 178 | 2.7 |
+| Nimbus | 0.17 / 0.65 | 0.64 / 1.09 | 5.1 | 342, 342 | 9.3 |
+| Teku | 0.19 / 0.71 | 0.59 / 1.13 | 10.0 | 1,711, 1,778 | 1.0 |
+| Lighthouse | 0.24 / 0.69 | 0.60 / 1.10 | 14.8 | 1,733, 1,773 | 1.0 |
+| Lodestar | 0.17 / 0.68 | 0.59 / 1.08 | 21.7 | 1,710, 1,848 | 0.4 |
+| ethlambda | 0.17 / 0.66 | 0.59 / 1.05 | 45.2 | 439, 469 | 1.4 |
+
+- **CPU:** over both hours, this node is level with Nimbus. The second node took more than the first one, whose
+  code is older. It also got 161 KB/s from others, and the first one 98, but we haven't measured whether that is why.
+- **Memory:** more than in the hour before, and about half of Nimbus's at most. In the 40 minutes after this
+  hour, it grew by 0.4 and 1.3 %, so it doesn't keep growing. What made it grow between the two hours, we haven't
+  looked into.
+- **Blocks and payloads:** slot by slot, both nodes had a block 9 ms before the median of the five others, and a
+  payload 29 and 41 ms before it. For one slot in ten, they were more than 2 ms after it with the block, and more than
+  29 and 21 ms with the payload.
+- **Disk:** the second node's folder still has the columns of 8 custody groups from before.
+
 ```sh
 tools/side_by_side.py FOLDER sync OUT.json
 tools/side_by_side.py FOLDER start
@@ -2397,16 +2420,17 @@ tools/side_by_side.py FOLDER measure 3600 OUT.json
 
 Since December 23, 2026, validators of our own vote and propose on the public `hegota-devnet-0`: 4219 and 4220 at
 first, and 4221 to 4229 since December 24. They used `validator` and `beacon node` of v0.1.0 until 16:13 UTC
-that day, and then those of [pull request 51](https://github.com/alt-research/eth-cl-rattle/pull/51), with the
-patches for this devnet's [older rules](NETWORKS.md#public-networks), over an eth-rattle.
+that day, then those of [pull request 51](https://github.com/alt-research/eth-cl-rattle/pull/51), and since
+20:31 UTC those of [pull request 53](https://github.com/alt-research/eth-cl-rattle/pull/53), with the patches for
+this devnet's [older rules](NETWORKS.md#public-networks), over an eth-rattle.
 
-- **Blocks:** by 20:00 UTC on December 24, they had made 12, and the devnet's own node has all of them in its
+- **Blocks:** by 21:30 UTC on December 24, they had made 15, and the devnet's own node has all of them in its
   chain. The first ones were at slots [68970](https://dora.hegota-devnet-0.ethpandaops.io/slot/68970),
   [68981](https://dora.hegota-devnet-0.ethpandaops.io/slot/68981) and
   [69099](https://dora.hegota-devnet-0.ethpandaops.io/slot/69099), and the newest at
-  [74123](https://dora.hegota-devnet-0.ethpandaops.io/slot/74123) and
-  [74536](https://dora.hegota-devnet-0.ethpandaops.io/slot/74536). The 8 of v0.1.0 were sent 31 to 57 ms after
-  their slot began, and their payloads after 95 to 154 ms. For the 4 since then it was 29 to 39 ms, and 41 to
+  [74838](https://dora.hegota-devnet-0.ethpandaops.io/slot/74838) and
+  [75066](https://dora.hegota-devnet-0.ethpandaops.io/slot/75066). The 8 of v0.1.0 were sent 31 to 57 ms after
+  their slot began, and their payloads after 95 to 154 ms. For the 7 since then it was 24 to 39 ms, and 36 to
   53 ms for the payloads.
 - **Votes:** by 13:00 UTC on December 24, 338 of the first 339 votes named the block that ended up in the
   chain for that slot. The other was for the newest slot when this was counted. No epoch went by without a
