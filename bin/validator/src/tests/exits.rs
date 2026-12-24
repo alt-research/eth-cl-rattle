@@ -3,7 +3,7 @@
 // without the phrase, and what is sent is a signature that the node checks. And the key
 // manager's route, for a local key and a remote one.
 
-use super::folder;
+use super::{folder, free_port};
 use super::hostile::{OURS, serve};
 use crate::running::{Manager, Settings, Signer, run};
 use bls::{PublicKey, SecretKey, verify};
@@ -11,7 +11,7 @@ use json::{Json, to_hex};
 use keystore::{Derivation, Keystore, Random};
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -507,15 +507,6 @@ fn exits_signed_to_keep() {
         let exit = is_signed(&world, line.as_bytes()).unwrap();
         assert_eq!((exit.validator_index, exit.epoch), (index as u64, 20));
     }
-}
-
-/// A port that was free a moment ago.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// Asks the key manager, and gives the status and the body of its answer.

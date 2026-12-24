@@ -2,6 +2,7 @@
 // datagram leaves this machine: the search goes to the router's own port, not to the
 // group of SSDP.
 
+use super::free_port;
 use crate::network::mapping::{Mapper, Outside, Ports};
 use crate::queue::Queue;
 use std::io::{Read, Write};
@@ -211,15 +212,6 @@ fn pmp_router(log: Log) -> u16 {
     port
 }
 
-/// A port on which nothing answers.
-fn silent_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// Runs a mapper. Gives what it told, and the network's end of that, which takes the
 /// mappings away when it is dropped.
 fn map(
@@ -255,7 +247,7 @@ fn actions(log: &Log) -> Vec<String> {
 fn maps_ports_with_upnp_and_takes_them_away() {
     let log = Log::default();
     let search = upnp_router(Kind::Good, log.clone());
-    let (told, network, thread, stopped) = map(search, silent_port(), 20);
+    let (told, network, thread, stopped) = map(search, free_port(), 20);
     assert_eq!(
         told,
         vec![Outside {
@@ -294,7 +286,7 @@ fn takes_mappings_away_at_the_end() {
     let log = Log::default();
     let search = upnp_router(Kind::Good, log.clone());
     let to = SocketAddr::from(([127, 0, 0, 1], search));
-    let mapper = Mapper::with(PORTS, to, Some(Ipv4Addr::LOCALHOST), silent_port());
+    let mapper = Mapper::with(PORTS, to, Some(Ipv4Addr::LOCALHOST), free_port());
     let ending = mapper.ending();
     let network = mapper.outside.other_end();
     let start = Instant::now();
@@ -320,7 +312,7 @@ fn takes_mappings_away_at_the_end() {
 fn takes_a_lease_for_good_if_it_has_to() {
     let log = Log::default();
     let search = upnp_router(Kind::OnlyPermanent, log.clone());
-    let (told, _network, _thread, _) = map(search, silent_port(), 20);
+    let (told, _network, _thread, _) = map(search, free_port(), 20);
     assert_eq!(told.len(), 1);
     assert_eq!(
         actions(&log)[1..3],
@@ -331,7 +323,7 @@ fn takes_a_lease_for_good_if_it_has_to() {
 #[test]
 fn maps_ports_with_nat_pmp_and_takes_the_ports_it_gets() {
     let log = Log::default();
-    let (told, network, thread, stopped) = map(silent_port(), pmp_router(log.clone()), 20);
+    let (told, network, thread, stopped) = map(free_port(), pmp_router(log.clone()), 20);
     assert_eq!(
         told,
         vec![Outside {
@@ -362,7 +354,7 @@ fn follows_no_router_that_lies_or_stalls() {
             let log = Log::default();
             let search = upnp_router(kind, log.clone());
             let start = Instant::now();
-            let (told, _network, thread, _) = map(search, silent_port(), 30);
+            let (told, _network, thread, _) = map(search, free_port(), 30);
             assert!(told.is_empty());
             thread.join().unwrap();
             // The search and the description take three seconds at most, and NAT-PMP
@@ -389,7 +381,7 @@ fn stops_when_asked() {
     let log = Log::default();
     let search = upnp_router(Kind::Good, log.clone());
     let to = SocketAddr::from(([127, 0, 0, 1], search));
-    let mapper = Mapper::with(PORTS, to, Some(Ipv4Addr::LOCALHOST), silent_port());
+    let mapper = Mapper::with(PORTS, to, Some(Ipv4Addr::LOCALHOST), free_port());
     let network = mapper.outside.other_end();
     let (stop, stopped) = (mapper.stop.other_end(), mapper.stopped.other_end());
     let thread = thread::spawn(move || mapper.run());

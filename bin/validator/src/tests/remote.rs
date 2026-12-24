@@ -3,7 +3,7 @@
 // never wait for them, nothing wrong may be published, and slashing protection must hold for
 // remote keys before the signer is even asked.
 
-use super::folder;
+use super::{folder, free_port};
 use super::hostile::{
     AGE, OURS, SLOT, SLOTS_PER_EPOCH, bytes, query, serve, vote_data, write_keystore,
 };
@@ -228,12 +228,8 @@ fn remote_keys_that_are_good_slow_wrong_or_away() {
         vec![(GOOD, "good"), (SLOW, "slow"), (WRONG, "wrong")],
         asked.clone(),
     );
-    // A port that nobody listens on any more.
-    let away = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // A port that nobody listens on.
+    let away = free_port();
     let sent: Sent = Arc::default();
     let node = node(genesis, local.clone(), sent.clone());
 

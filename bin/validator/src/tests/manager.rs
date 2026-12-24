@@ -2,7 +2,7 @@
 // another with what it signed, and a program that is killed while keys come and go keeps
 // nothing that could sign without its slashing protection.
 
-use super::folder;
+use super::{folder, free_port};
 use super::hostile::{
     AGE, OURS, SLOT, SLOTS_PER_EPOCH, THEIRS, query, serve, vote_data, write_keystore,
 };
@@ -11,10 +11,11 @@ use crate::running::{Manager, Settings, Signer, run};
 use json::{Json, to_hex};
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use validator_core::per_key::Defaults;
 use validator_core::signing::{Promise, Saying};
@@ -23,15 +24,6 @@ const INDEX: u64 = 1;
 
 fn now() -> u64 {
     UNIX_EPOCH.elapsed().unwrap().as_millis() as u64
-}
-
-/// A port that was free a moment ago.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// Asks the key manager, and gives the status and the body of its answer.
@@ -156,7 +148,7 @@ fn votes(sent: &Sent) -> Vec<(u64, u64)> {
 }
 
 /// Starts the whole program on a thread of its own, with a key manager.
-fn start(node: u16, base: &str, port: u16, token_path: Option<String>) {
+fn start(node: u16, base: &str, port: u16, token_path: Option<String>) -> JoinHandle<()> {
     let base = base.to_string();
     std::thread::spawn(move || {
         let nodes = format!("http://127.0.0.1:{node}");
@@ -200,7 +192,7 @@ fn start(node: u16, base: &str, port: u16, token_path: Option<String>) {
             distributed: false,
         });
         eprintln!("it has ended: {ended:?}");
-    });
+    })
 }
 
 /// The rights of a file, without its kind.
@@ -521,8 +513,9 @@ fn program_that_is_killed() {
         parts[1],
         parts[2].parse().unwrap(),
     );
-    start(node, base, port, Some(format!("{base}/token")));
-    std::thread::sleep(Duration::from_secs(600));
+    // It ends at once if it can't listen on the port.
+    let running = start(node, base, port, Some(format!("{base}/token")));
+    running.join().unwrap();
 }
 
 /// What the key signed before it was imported.
@@ -575,8 +568,10 @@ fn killed_while_keys_come_and_go() {
         };
         let mut child = run(port);
         let wait = Instant::now();
-        while call(port, "GET", "/eth/v1/keystores", Some("token"), "").is_none() {
-            // Another test can take the port before the program does, which then ends.
+        // Another program can take the port first. It would give another answer, if any.
+        while !call(port, "GET", "/eth/v1/keystores", Some("token"), "")
+            .is_some_and(|(status, answer)| status == 200 && answer.starts_with(r#"{"data":["#))
+        {
             if child.try_wait().unwrap().is_some() {
                 port = free_port();
                 child = run(port);

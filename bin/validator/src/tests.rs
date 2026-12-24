@@ -14,7 +14,9 @@ use crate::keeper::{Keeper, Start};
 use slashing_protection::Root;
 use std::fs;
 use std::io::{BufRead, BufReader, Write, stdout};
+use std::net::{TcpListener, UdpSocket};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 use validator_core::signing::{Promise, Saying};
 
@@ -24,6 +26,23 @@ const NETWORK: Root = [7; 32];
 fn the_version_is_the_release() {
     let version = env!("CARGO_PKG_VERSION");
     assert_eq!(VERSION, format!("eth-cl-rattle/v{version}/x86_64-linux"));
+}
+
+/// A port of 127.0.0.1 on which nothing listens. The system gives ports from 32768 on to
+/// connections, and could give one of those away before the test listens on it. So this one is
+/// below them, and no other test of this program gets the same.
+fn free_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    loop {
+        let step = NEXT.fetch_add(1, Ordering::Relaxed);
+        // Programs that run at the same time start at different places.
+        let start = (std::process::id() as u16).wrapping_mul(331);
+        let port = 10_000 + start.wrapping_add(step) % 22_000;
+        let at = ("127.0.0.1", port);
+        if TcpListener::bind(at).is_ok() && UdpSocket::bind(at).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// An empty folder of its own for each test.

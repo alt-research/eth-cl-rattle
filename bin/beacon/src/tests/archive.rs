@@ -3,6 +3,7 @@
 // the Beacon API's answer waits for it.
 
 use super::explorer::{Rest, extend, genesis, spec, with_genesis};
+use super::free_port;
 use super::light::with_real_keys;
 use crate::archive::{Archive, Layers, Worker};
 use crate::files::parse_block;
@@ -12,7 +13,7 @@ use crate::server::Server;
 use beacon_api::Connection;
 use follow::Genesis;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::time::Duration;
 use store::{Kind, Name, Record};
 use transition::{Shared, Step};
@@ -466,11 +467,7 @@ fn waiting_clients_leave_room_for_others() {
         // Its worker doesn't run, so that each old state waits.
         let (mut archive, _worker) = Archive::new(node, LAYERS);
         chain(node, &mut archive);
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
         let mut server = Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap();
         server.most_clients = 2;
         server.most_waiting = 3;

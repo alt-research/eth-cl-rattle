@@ -2,6 +2,7 @@
 // --checkpoint-sync-url, a builder and an execution client alike.
 
 use super::explorer::{Rest, genesis, spec, with_client};
+use super::free_port;
 use crate::builders::Builders;
 use crate::connection::Connection;
 use crate::queue::Bell;
@@ -202,15 +203,6 @@ fn https() {
     assert!(builders.check(Some(&roots)).is_ok());
 
     let _ = fs::remove_dir_all(&dir);
-}
-
-/// A port that was free a moment ago.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// The Beacon API with TLS gives the same answers as without, a state among them.
