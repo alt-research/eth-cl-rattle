@@ -3,7 +3,7 @@
 
 use crate::gate::{Gate, Verdict, or_known, or_reject};
 use crate::seen::{Signed, Votes, has_all, note};
-use bls::{SignatureSet, verify_batch};
+use bls::{Hashes, SignatureSet, verify_batch, verify_batch_kept};
 use transition::{PqCheck, Step};
 use types::{IndexedAttestation, Root};
 
@@ -54,24 +54,25 @@ pub struct Unsettled {
 }
 
 /// Whether all signatures from before Izar are right.
-fn are_signed(messages: &[Unsettled]) -> bool {
+fn are_signed(messages: &[Unsettled], hashes: &mut Hashes) -> bool {
     let mut sets = Vec::new();
     for message in messages {
         for set in &message.signatures.sets {
             sets.push(*set);
         }
     }
-    verify_batch(&sets)
+    verify_batch_kept(&sets, hashes)
 }
 
-/// For each message, whether all of its signatures are right.
-pub fn which_are_signed(messages: &[Unsettled]) -> Vec<bool> {
+/// For each message, whether all of its signatures are right. `hashes` keeps the hashes
+/// of their messages for the next ones.
+pub fn which_are_signed(messages: &[Unsettled], hashes: &mut Hashes) -> Vec<bool> {
     let mut out = Vec::with_capacity(messages.len());
-    let is_all_right = are_signed(messages);
+    let is_all_right = are_signed(messages, hashes);
     for group in messages.chunks(GROUP) {
-        let is_right = is_all_right || are_signed(group);
+        let is_right = is_all_right || are_signed(group, hashes);
         for message in group.chunks(1) {
-            let mut is_signed = is_right || are_signed(message);
+            let mut is_signed = is_right || are_signed(message, hashes);
             for message in message {
                 is_signed = is_signed && message.signatures.are_checks_right();
             }

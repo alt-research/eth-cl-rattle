@@ -27,6 +27,7 @@ use crate::splitter::{Columns, Splitting};
 use crate::votes::Vote;
 use crate::writer::Writer;
 use beacon_api::{Identity, Peer};
+use bls::Hashes;
 use follow::{Block, Place};
 use fork_choice::{Execution, Verdict as PayloadVerdict};
 use gossip::{Gate, Refusal, Seen, Topic, which_are_signed};
@@ -167,6 +168,8 @@ pub struct Chain<'a> {
     front: Option<Front>,
     pool: Pool,
     seen: Seen,
+    /// The hashes of the messages that votes signed lately.
+    hashes: Hashes,
     desk: Desk,
     setup: Arc<Setup>,
     /// Gets blobs from the execution client, if there is one.
@@ -297,6 +300,7 @@ impl<'a> Chain<'a> {
             front,
             pool,
             seen: Seen::new(),
+            hashes: Hashes::new(),
             desk,
             setup,
             fetching: None,
@@ -1418,7 +1422,7 @@ impl<'a> Chain<'a> {
                 Err(refusal) => self.orders.put(Order::Verdict(id, verdict(&Err(refusal)))),
             }
         }
-        let signed = which_are_signed(&unsettled);
+        let signed = which_are_signed(&unsettled, &mut self.hashes);
         for (((id, s, vote), message), is_signed) in votes.into_iter().zip(unsettled).zip(signed) {
             let result = self.gate().settle(message, is_signed);
             if result.is_ok() {

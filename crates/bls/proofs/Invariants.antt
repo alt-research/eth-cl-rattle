@@ -14,8 +14,10 @@ from Rattle.bls.crate.given use
     msm-choose_windows-given, msm-fill_buckets-given, msm-join_windows-given, msm-shift_digits-given,
     msm-sums_of_multiples-given, msm-weigh-given, pairing-impl-PreparedG2-new-given, pairing-miller_loop-given,
     pairing-multiply_lines-given, pairing-power_of_x-given, signatures-aggregate_verify-given,
-    signatures-check-given, signatures-key_sums-given, signatures-multipliers-given,
-    signatures-verify_batch-given
+    signatures-check-given, signatures-check_prepared-given, signatures-combine-given,
+    signatures-impl-Hashes-prepared-given, signatures-key_sums-given,
+    signatures-multipliers-given, signatures-verify_batch-given,
+    signatures-verify_batch_kept-given
 from RattleGenerated.Prelude use length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
 
 abbrev pub curve-to_affine_all {𝓁} : (generics : _) → curve-to_affine_all-given {𝓁, _} generics
@@ -249,6 +251,10 @@ invert-combine = record {
 abbrev pub signatures-check {𝓁} : signatures-check-given {𝓁, _}
 signatures-check = record {
   loop-hash = λ now. ⊤;
+}
+
+abbrev pub signatures-check_prepared {𝓁} : signatures-check_prepared-given {𝓁, _}
+signatures-check_prepared = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. length now.keys - now.i;
 }
@@ -270,11 +276,26 @@ signatures-multipliers = record {
 
 abbrev pub signatures-verify_batch {𝓁} : signatures-verify_batch-given {𝓁, _}
 signatures-verify_batch = record {
+  loop-message = λ now. ⊤;
+}
+
+abbrev pub signatures-verify_batch_kept {𝓁} : signatures-verify_batch_kept-given {𝓁, _}
+signatures-verify_batch_kept = record {
+  loop-message = λ now. ⊤;
+}
+
+abbrev pub signatures-combine {𝓁} : signatures-combine-given {𝓁, _}
+signatures-combine = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. length now.sets - now.i;
   loop-at = λ now. now.i < length now.sets.now;
   loop-at-measure = λ now. length now.messages - now.at;
-  loop-message = λ now. ⊤;
+}
+
+abbrev pub signatures-impl-Hashes-prepared {𝓁} : signatures-impl-Hashes-prepared-given {𝓁, _}
+signatures-impl-Hashes-prepared = record {
+  loop-place = λ now. ⊤;
+  round = λ now. ⊤;
 }
 
 abbrev pub signatures-aggregate_verify {𝓁} : signatures-aggregate_verify-given {𝓁, _}
