@@ -2,7 +2,7 @@
 
 use crate::compare::{Difference, compare_bytes};
 use crate::spec::{Presence, Spec};
-use hashes::sha256_pair;
+use hashes::{sha256_level, sha256_pair};
 use ssz::merkle::{
     Root, ZERO_ROOT, chunks_of, depth_for, merkleize, merkleize_progressive, number_chunk,
 };
@@ -39,7 +39,12 @@ pub trait Ssz: Sized {
     /// Adds the chunks of the tree whose top is the root, two to the power of its depth,
     /// and gives that depth. `None` if the root is found in another way. Then nothing may
     /// have been added.
-    fn tree_into(&self, _s: &Spec, _chunks: &mut Vec<Root>) -> Option<usize> {
+    fn tree_into(&self, _s: &Spec, _level: &mut Level) -> Option<usize> {
+        None
+    }
+
+    /// The two chunks of a value that has just two, whose root is their hash.
+    fn halves(&self) -> Option<(Root, Root)> {
         None
     }
 
@@ -193,15 +198,27 @@ impl<const N: usize> Ssz for [u8; N] {
         if N <= 32 {
             return chunk;
         }
-        if N > 64 {
-            return merkleize(&chunks_of(self), N.div_ceil(32) as u64);
+        match self.halves() {
+            Some((first, second)) => sha256_pair(&first, &second),
+            None => merkleize(&chunks_of(self), N.div_ceil(32) as u64),
         }
-        let mut second = ZERO_ROOT;
+    }
+
+    fn halves(&self) -> Option<(Root, Root)> {
+        if N <= 32 || N > 64 {
+            return None;
+        }
+        let (mut first, mut second) = (ZERO_ROOT, ZERO_ROOT);
+        let mut i = 0;
+        while i < 32 && i < N {
+            first[i] = self[i];
+            i += 1;
+        }
         while i < N && i < 64 {
             second[i - 32] = self[i];
             i += 1;
         }
-        sha256_pair(&chunk, &second)
+        Some((first, second))
     }
 
     fn compare(&self, other: &[u8; N], _s: &Spec, place: &str, found: &mut Vec<Difference>) {
@@ -404,22 +421,6 @@ impl Leaves {
         }
     }
 
-    /// As `Ssz::tree_into`, for the container with these fields.
-    pub fn tree_into(&self, chunks: &mut Vec<Root>) -> Option<usize> {
-        if self.is_progressive {
-            return None;
-        }
-        let depth = depth_for(self.roots.len() as u64);
-        let width = 1usize.checked_shl(depth as u32)?;
-        chunks.extend_from_slice(&self.roots);
-        let mut i = self.roots.len();
-        while i < width {
-            chunks.push(ZERO_ROOT);
-            i += 1;
-        }
-        Some(depth)
-    }
-
     /// The siblings on the way up from the field at a place.
     pub fn branch(&self, place: usize) -> Vec<Root> {
         if self.is_progressive {
@@ -438,6 +439,68 @@ impl Leaves {
 
     pub fn active(&self) -> Root {
         self.active
+    }
+}
+
+/// The lowest chunks of several trees that are hashed side by side.
+#[derive(Default)]
+pub struct Level {
+    chunks: Vec<Root>,
+    /// The two halves of each chunk that is itself a hash, and the places of these chunks.
+    /// Many of them are hashed at once, which takes much less time than one after another.
+    halves: Vec<Root>,
+    places: Vec<usize>,
+}
+
+impl Level {
+    /// How many chunks there are.
+    pub fn size(&self) -> usize {
+        self.chunks.len()
+    }
+
+    /// Adds a field of a container that isn't a progressive one.
+    pub fn add<T: Ssz>(&mut self, s: &Spec, presence: Presence, value: &T) {
+        if presence != Presence::Here {
+            return;
+        }
+        match value.halves() {
+            Some((first, second)) => {
+                self.places.push(self.chunks.len());
+                self.halves.push(first);
+                self.halves.push(second);
+                self.chunks.push(ZERO_ROOT);
+            }
+            None => self.chunks.push(value.root(s)),
+        }
+    }
+
+    /// Ends a container whose first field is at a place, and gives the depth of its tree.
+    pub fn fill(&mut self, start: usize) -> Option<usize> {
+        let count = self.chunks.len().saturating_sub(start);
+        let depth = depth_for(count as u64);
+        let width = 1usize.checked_shl(depth as u32)?;
+        let mut i = count;
+        while i < width {
+            self.chunks.push(ZERO_ROOT);
+            i += 1;
+        }
+        Some(depth)
+    }
+
+    /// The chunks, with the hashes of all halves.
+    pub fn into_chunks(self) -> Vec<Root> {
+        let mut chunks = self.chunks;
+        let mut hashed = Vec::with_capacity(self.places.len());
+        sha256_level(&self.halves, &ZERO_ROOT, &mut hashed);
+        let mut i = 0;
+        while i < hashed.len() && i < self.places.len() {
+            let place = self.places[i];
+            if place < chunks.len() {
+                chunks[place] = hashed[i];
+            }
+            i += 1;
+        }
+        chunks
     }
 }
 
@@ -540,9 +603,14 @@ macro_rules! container {
             fn tree_into(
                 &self,
                 s: &$crate::spec::Spec,
-                chunks: &mut Vec<[u8; 32]>,
+                level: &mut $crate::codec::Level,
             ) -> Option<usize> {
-                self.leaves(s).tree_into(chunks)
+                if $crate::is_progressive!(s $(, $since)?) {
+                    return None;
+                }
+                let start = level.size();
+                $(level.add(s, $crate::presence!(s $(, $($when)*)?), &self.$field);)*
+                level.fill(start)
             }
 
             fn refresh(&mut self, s: &$crate::spec::Spec) {
