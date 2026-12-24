@@ -675,12 +675,12 @@ impl<'a> Chain<'a> {
         self.use_blobs();
         self.news.add(self.events.take(), milliseconds());
         if is_alone {
+            if self.news.is_empty() {
+                return Err("the network has stopped".to_string());
+            }
             self.news.hurry();
         }
         if self.news.can_wait(milliseconds()) {
-            if is_alone {
-                return Err("the network has stopped".to_string());
-            }
             // News from the network, the answers of other threads and the clients of the API
             // ring this bell. Some of what clients sent may wait from before.
             if !self
