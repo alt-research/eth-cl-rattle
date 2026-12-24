@@ -6,6 +6,9 @@ pub mod keccak;
 #[cfg(not(feature = "simd"))]
 mod lanes;
 pub mod sha256;
+// And this one is only in the builds with proofs.
+#[cfg(feature = "simd")]
+mod vectors;
 pub mod wide;
 
 pub use keccak::{keccak256, shake256, shake256_into};
