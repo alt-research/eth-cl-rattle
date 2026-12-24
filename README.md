@@ -307,7 +307,7 @@ All of these were run with the program built with proofs:
 | ✅ | [Consensus specs v1.7.2][specs], minimal preset | Phase 0 to Izar | 74,854 of 74,854 |
 | ✅ | The same, mainnet preset | Phase 0 to Izar | 11,418 of 11,418 |
 | ✅ | The same, for BLS signatures | Altair | 21 of 21 |
-| ✅ | Compliance of fork choice, from [v1.7.1](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.1), since v1.7.2 had none yet | Altair to Gloas | 10,304 of 10,304 |
+| ✅ | Compliance of fork choice, from v1.7.2 | Altair to Gloas | 10,304 of 10,304 |
 | ✅ | [SSZ specs v0.2.0](https://github.com/ethereum/ssz-specs) | | 575 of 575 |
 | ✅ | [Cryptography specs v0.1.0](https://github.com/ethereum/cryptography-specs): KZG and BLS | | 364 of 364 |
 | ✅ | [BLS12-381 tests v0.1.2](https://github.com/ethereum/bls12-381-tests) | | 98 of 98 |
