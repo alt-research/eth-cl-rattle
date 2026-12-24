@@ -2,7 +2,9 @@
 // same roots after later changes, which only hash the paths to them.
 
 use crate::trees::{flags, numbers, old_roots, roots, validators};
-use crate::{FEWEST_CHUNKS, refresh_state};
+use crate::{FEWEST_CHUNKS, are_signed, check_block, refresh_state};
+use bls::{SecretKey, SignatureSet};
+use transition::Unchecked;
 use types::shape::{HistoricalRoots, RandaoMixes, Registry};
 use types::{Aside, BeaconState, Capacity, Fork, Root, Spec, Ssz, Tracked, Validator};
 
@@ -236,6 +238,68 @@ fn a_state_has_the_same_root_on_any_number_of_threads() {
             }
             state.refresh(&s);
             assert_eq!(state.root(&s), changed.root(&s));
+        }
+    }
+}
+
+/// Signatures of different keys, each of another message.
+fn signatures(count: u64) -> Vec<SignatureSet> {
+    let sign = |i: u64| {
+        let mut secret = [0; 32];
+        secret[24..].copy_from_slice(&(i + 1).to_be_bytes());
+        let secret = SecretKey::from_bytes(&secret).unwrap();
+        let message = root_of(i);
+        let signature = secret.sign(&message).to_bytes();
+        SignatureSet::new(&[secret.public_key()], &message, &signature).unwrap()
+    };
+    (0..count).map(sign).collect()
+}
+
+#[test]
+fn a_wrong_signature_is_found_on_any_number_of_threads() {
+    for count in [0, 1, 2, 5, 6, 7, 15] {
+        let right = signatures(count);
+        for threads in [0, 1, 2, 3, 5, 32] {
+            assert!(are_signed(&right, threads));
+            for place in 0..right.len() {
+                let mut wrong = right.clone();
+                wrong[place].message[0] ^= 1;
+                assert!(!are_signed(&wrong, threads), "{place} on {threads}");
+            }
+        }
+        // Two signatures that are changed so that their sum stays the same.
+        if count >= 2 {
+            let mut swapped = right.clone();
+            let last = swapped.len() - 1;
+            (swapped[0].signature, swapped[last].signature) =
+                (swapped[last].signature, swapped[0].signature);
+            for threads in [1, 2, 3, 5, 32] {
+                assert!(!are_signed(&swapped, threads));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_block_needs_both_its_signatures_and_its_root() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let plain = state(&s, 5_000);
+    let root = plain.root(&s);
+    for threads in [0, 1, 2, 6] {
+        for (is_signed, has_root) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut unchecked = Unchecked {
+                signatures: signatures(8),
+                pq_checks: Vec::new(),
+                state_root: root,
+            };
+            if !is_signed {
+                unchecked.signatures[7].message[31] ^= 1;
+            }
+            if !has_root {
+                unchecked.state_root[0] ^= 1;
+            }
+            let outcome = check_block(&s, &mut plain.clone(), &unchecked, threads);
+            assert_eq!(outcome.is_ok(), is_signed && has_root, "{threads} threads");
         }
     }
 }

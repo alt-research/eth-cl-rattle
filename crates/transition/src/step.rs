@@ -14,6 +14,8 @@ use types::{
     Ssz, Validator,
 };
 
+pub const WRONG_SIGNATURE: &str = "a signature is wrong";
+
 /// The balance and number of the active validators. From Izar on, only those count here who
 /// attest in the epoch, except for the root.
 #[derive(Clone, Copy, PartialEq)]
@@ -22,6 +24,36 @@ pub(crate) struct Active {
     /// The square root of all active balance, by which rewards get smaller.
     pub root: u64,
     pub count: u64,
+}
+
+/// What `Step::apply_unchecked` leaves to be checked of a block.
+pub struct Unchecked {
+    /// All of these have to be right.
+    pub signatures: Vec<SignatureSet>,
+    /// The same from Izar on.
+    pub pq_checks: Vec<PqCheck>,
+    /// The root that the state has to have.
+    pub state_root: Root,
+}
+
+impl Unchecked {
+    pub fn check_signatures(&self) -> Outcome {
+        let is_valid = self.signatures.is_empty() || bls::verify_batch(&self.signatures);
+        ensure(is_valid, WRONG_SIGNATURE)?;
+        for check in &self.pq_checks {
+            ensure(check.is_right(), WRONG_SIGNATURE)?;
+        }
+        Ok(())
+    }
+
+    /// `s` has the rules of the state's fork.
+    pub fn check_root(&self, s: &Spec, state: &mut BeaconState) -> Outcome {
+        state.refresh(s);
+        ensure(
+            state.root(s) == self.state_root,
+            "a block has the wrong state root",
+        )
+    }
 }
 
 /// Changes a state. If a method gives an error, the state is worthless.
@@ -85,9 +117,9 @@ impl<'a> Step<'a> {
     pub fn settle(&mut self) -> Outcome {
         let is_valid = self.signatures.is_empty() || bls::verify_batch(&self.signatures);
         self.signatures.clear();
-        ensure(is_valid, "a signature is wrong")?;
+        ensure(is_valid, WRONG_SIGNATURE)?;
         for check in self.take_pq_checks() {
-            ensure(check.is_right(), "a signature is wrong")?;
+            ensure(check.is_right(), WRONG_SIGNATURE)?;
         }
         Ok(())
     }

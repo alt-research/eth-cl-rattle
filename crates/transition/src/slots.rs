@@ -2,7 +2,7 @@
 
 use crate::edit::Edit;
 use crate::math::{Outcome, ensure, remainder};
-use crate::step::Step;
+use crate::step::{Step, Unchecked};
 use types::{FORKS, Root, SignedBeaconBlock, Ssz};
 
 impl<'a> Step<'a> {
@@ -74,16 +74,25 @@ impl<'a> Step<'a> {
     /// Applies a block with all checks but that of its payload, which is left
     /// in `payload_request`.
     pub fn apply(&mut self, signed: &SignedBeaconBlock) -> Outcome {
+        let unchecked = self.apply_unchecked(signed)?;
+        unchecked.check_signatures()?;
+        unchecked.check_root(&self.s, self.state)
+    }
+
+    /// The same without the checks of its signatures and of the state's root, which take about
+    /// half of the time and don't depend on each other. The block counts for nothing until
+    /// both were done, on whatever threads.
+    pub fn apply_unchecked(&mut self, signed: &SignedBeaconBlock) -> Outcome<Unchecked> {
         let block = &signed.message;
         if self.state.slot < block.slot {
             self.process_slots(block.slot)?;
         }
         self.expect_block_signature(signed)?;
         self.process_block(block)?;
-        self.settle()?;
-        ensure(
-            block.state_root == self.state_root(),
-            "a block has the wrong state root",
-        )
+        Ok(Unchecked {
+            signatures: self.take_signatures(),
+            pq_checks: self.take_pq_checks(),
+            state_root: block.state_root,
+        })
     }
 }

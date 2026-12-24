@@ -1,8 +1,10 @@
-// Work that is shared out among the machine's cores: for now the hash trees of a state's
-// long lists, the first time that its root is taken.
+// Work that is shared out among the machine's cores: the hash trees of a state's long lists,
+// the first time that its root is taken, and the checks of a block's signatures.
 
+mod checks;
 mod trees;
 
+pub use checks::{FEWEST_SETS, are_signed, check_block};
 pub use trees::{FEWEST_CHUNKS, refresh_state};
 
 /// Rattle's library has this function, with a contract. Rust's doesn't, so this stands in
