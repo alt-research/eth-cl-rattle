@@ -1,7 +1,8 @@
 // The hash trees of a state's long lists, made on several threads where they are new, as
-// after the state was read. Each thread hashes the chunks of a span and the levels above
-// them, and the few levels above the spans are hashed after. Lists that only changed in
-// places are left to `refresh`, which hashes the paths to the changes on one thread.
+// after the state was read, or where a large part changed. Each thread hashes the chunks of a
+// span and the levels above them, and the few levels above the spans are hashed after. Lists
+// that only changed in places are left to `refresh`, which hashes the paths to the changes on
+// one thread.
 //
 // Each type of list has functions of its own, which a macro writes. A generic function
 // couldn't show that it never panics: the half of its work on a new thread runs in a call
@@ -31,7 +32,7 @@ pub const FEWEST_CHUNKS: usize = 1024;
 const SPANS_PER_THREAD: usize = 8;
 
 /// Makes the trees of a state's lists anew on up to `threads` threads where they have to be
-/// made anew, and brings the rest up to date as `refresh` does. Each list in turn has all
+/// made anew or much of them changed, and brings the rest up to date as `refresh` does. Each list in turn has all
 /// threads. The root is the same as without threads. With one, this is `refresh`.
 pub fn refresh_state(s: &Spec, state: &mut BeaconState, threads: usize) {
     let fewest = FEWEST_CHUNKS;

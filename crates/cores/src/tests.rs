@@ -244,6 +244,48 @@ fn a_state_has_the_same_root_on_any_number_of_threads() {
     }
 }
 
+/// The votes of a slot change a flag in most chunks of a list, and those of a few in some.
+#[test]
+fn many_changes_give_the_same_root_on_any_number_of_threads() {
+    for fork in [Fork::Altair, Fork::Gloas] {
+        let s = Spec::mainnet(fork);
+        let count = 32 * 5 * FEWEST_CHUNKS as u64;
+        let mut before = state(&s, count);
+        before.refresh(&s);
+        for voters in [1000, 1300, 5000, count / 32, count] {
+            // Some come twice, and none in order.
+            let places: Vec<usize> = (0..voters).map(|i| (mix(i) % count) as usize).collect();
+            let vote = |state: &mut BeaconState| {
+                for place in &places {
+                    *state.current_epoch_participation.get_mut(*place).unwrap() = 7;
+                }
+                state.balances.push(5);
+                state.balances.pop();
+            };
+            let mut plain = state(&s, count);
+            vote(&mut plain);
+            let expected = plain.root(&s);
+            for threads in [0, 1, 2, 3, 16] {
+                let mut after = before.clone();
+                vote(&mut after);
+                refresh_state(&s, &mut after, threads);
+                assert_eq!(
+                    after.root(&s),
+                    expected,
+                    "{voters} voters, {threads} threads"
+                );
+                // The new tree is also right for what changes next.
+                let mut next = plain.clone();
+                for state in [&mut after, &mut next] {
+                    *state.current_epoch_participation.get_mut(33).unwrap() = 1;
+                }
+                after.refresh(&s);
+                assert_eq!(after.root(&s), next.root(&s));
+            }
+        }
+    }
+}
+
 /// Signatures of different keys, each of another message.
 fn signatures(count: u64) -> Vec<SignatureSet> {
     let sign = |i: u64| {
