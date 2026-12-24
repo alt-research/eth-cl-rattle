@@ -4,7 +4,7 @@ use crate::clock::milliseconds;
 use crate::connection::Connection;
 use crate::queue::Queue;
 use engine::{
-    BlobsBundle, BuiltPayload, ClientVersion, CustodyColumns, Forkchoice, ForkchoiceAnswer,
+    BlobsBundle, Body, BuiltPayload, ClientVersion, CustodyColumns, Forkchoice, ForkchoiceAnswer,
     PayloadAttributes, PayloadId, PayloadStatus, Status,
 };
 use http::{Address, post};
@@ -22,6 +22,9 @@ const SHORT_MS: u64 = 1000;
 /// The same for a payload that it has already built. The Engine API has one second, which
 /// is little for a full one.
 const FETCH_MS: u64 = 2000;
+
+/// The same for the bodies of old payloads, as the Engine API wants.
+const BODIES_MS: u64 = 10_000;
 
 /// Why a call failed.
 pub enum Trouble {
@@ -214,6 +217,15 @@ impl Engine {
         let id = self.id();
         let answer = self.call(&engine::get_blobs(commitments, id), SHORT_MS)?;
         engine::read_blobs(s, commitments, &answer)
+            .map_err(|error| Trouble::Call(format!("{error:?}")))
+    }
+
+    /// Gets the transactions, withdrawals and block access lists of payloads by their hashes,
+    /// at most `MOST_BODIES` at a time. `None` for one that the client doesn't have.
+    pub fn bodies(&mut self, s: &Spec, hashes: &[Root]) -> Result<Vec<Option<Body>>, Trouble> {
+        let id = self.id();
+        let answer = self.call(&engine::get_bodies(hashes, id), BODIES_MS)?;
+        engine::read_bodies(s, hashes.len(), &answer)
             .map_err(|error| Trouble::Call(format!("{error:?}")))
     }
 
