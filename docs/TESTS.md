@@ -699,6 +699,32 @@ sum that is kept into the next epoch, and the tests of `crates/transition` notic
 for the disk while a node catches up, and what waits is saved together. That made no difference on this machine,
 whose disk had little else to do.
 
+**A block's checks on several threads.** After that, the thread that applies the blocks still spent 39 % of its
+time on signatures and on the keys of those who voted. Now `check_block` in
+[checks.rs](../crates/cores/src/checks.rs) applies a block first, and then checks its signatures, adds up its
+voters' keys and works out its state root on up to 8 threads at once. Nothing is kept of a block until all of
+that is right. On 62 ordinary blocks of Hoodi, on a machine with 32 vCPUs and little else to do, by the median:
+
+| Threads | 1 | 2 | 4 | 6 | 8 | 12 |
+|---|---|---|---|---|---|---|
+| Signatures, keys and state root, ms | 60.7 | 55.2 | 29.4 | 22.1 | 20.6 | 14.5 |
+| The whole block, ms | 72.0 | 66.8 | 42.6 | 36.0 | 33.0 | 28.0 |
+
+`speed apart THREADS CONFIG STATE BLOCK...` prints these. An earlier step, which still added up the keys on one
+thread, caught up with Hoodi beside the version before it on December 24, 2026 (UTC), from the same state 13
+hours old, with 16 vCPUs for each and their folders in memory: it was there after 734 s, and the version before
+it after 832 s. That was one run.
+
+Eighteen mistakes that change a result were put in on purpose, such as a sum without one of its voters, or a
+signature that nobody checks. Four of the first 14 weren't noticed by the tests of these crates, all in the sums
+of the voters' keys, so there are now tests with real keys and votes, and each of the 18 is noticed.
+
+**Slow and short answers.** A node may send fewer blocks than it was asked for, or take long. The rest of a
+range is now asked for at once after a short answer, and from a second node if the first is slow and the blocks
+are needed soon. In a simulation in [tests.rs](../crates/peers/src/tests.rs) with nodes that send only the first
+five blocks of a range, 100 slots took 23 requests and 1.5 s, and 71 requests and 2.5 s before. Nine mistakes put
+in on purpose are all noticed. It hasn't been measured on a real network.
+
 ## Older blocks
 
 On December 22, 2026, `beacon node` started from the last final state of two private networks
