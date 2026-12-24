@@ -12,9 +12,7 @@ use crate::connection::Reach;
 use crate::direct::{Courier, Direct};
 use crate::files;
 use crate::network::mapping::{Mapper, Ports, stop_on_signal};
-use crate::network::{
-    self, Clock, Dialer, Queues, Random, custody_columns, custody_name, run_with,
-};
+use crate::network::{self, Clock, Columns, Dialer, Queues, Random, custody_name, run_with};
 use crate::node::{Node, Origin, Settings, insist, log, open_with};
 use crate::prover::Prover;
 use crate::queue::Queue;
@@ -58,7 +56,7 @@ pub struct Place<'a> {
     pub maps_ports: bool,
     pub bootnodes: Vec<Record>,
     pub target: usize,
-    /// How many custody groups to keep, if that is more than what every node has to check.
+    /// How many custody groups to keep, if that is more than what every node has to.
     pub groups: u64,
     /// The file with the state of the genesis.
     pub genesis: Option<String>,
@@ -350,7 +348,7 @@ fn join_with(
     let name = custody_name(&peer).ok_or_else(|| "the node's key has no name".to_string())?;
     let spec = settings.spec;
     let saved = saved_groups(settings.folder);
-    if saved > place.groups.max(spec.samples_per_slot) {
+    if saved > place.groups.max(spec.custody_requirement) {
         log(&format!(
             "Keeps the columns of {saved} custody groups, as before for its validators"
         ));
@@ -358,11 +356,18 @@ fn join_with(
     let groups = place
         .groups
         .max(saved)
-        .max(spec.samples_per_slot)
+        .max(spec.custody_requirement)
         .min(spec.number_of_custody_groups);
-    let columns = custody_columns(spec, &name, groups);
+    let columns = Columns::new(spec, &name, groups);
     let earliest = match &beginning {
-        Some(old) if columns.iter().all(|column| old.columns.contains(column)) => old.earliest,
+        Some(old)
+            if columns
+                .kept
+                .iter()
+                .all(|column| old.columns.contains(column)) =>
+        {
+            old.earliest
+        }
         // The older blocks lack some of the columns.
         Some(_) => node.newest_slot().saturating_add(1),
         // Older blocks come with all of their columns.
@@ -377,7 +382,7 @@ fn join_with(
         &Beginning {
             genesis,
             earliest,
-            columns: columns.clone(),
+            columns: columns.kept.clone(),
         },
     )?;
 

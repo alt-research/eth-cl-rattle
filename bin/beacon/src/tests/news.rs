@@ -4,7 +4,7 @@ use super::execution::Client;
 use super::gloas::{genesis, key};
 use crate::chain::Chain;
 use crate::clock::{milliseconds, pause};
-use crate::network::{Event, Order};
+use crate::network::{Columns, Event, Order};
 use crate::news::{GATHER, MOST_SIGNATURES, News};
 use crate::node::{Origin, Settings, open};
 use crate::prover::Prover;
@@ -213,7 +213,10 @@ pub fn orders_of(
         node,
         None,
         setup,
-        (0..64).collect(),
+        Columns {
+            checked: (0..64).collect(),
+            kept: (0..32).collect(),
+        },
         0,
         events.other_end(),
         orders.other_end(),
@@ -514,7 +517,7 @@ fn columns_come_from_the_execution_client() {
     assert!(verdicts.contains(&(5, Verdict::Accept)));
     for index in 0..65 {
         // Each goes on to others once, by this node's own message or by the one that came. The
-        // node doesn't keep the last one, so it didn't make it.
+        // node doesn't need the last one, so it didn't make it.
         let is_known = index == 5 || published.contains(&index);
         let verdict = if is_known {
             Verdict::Ignore

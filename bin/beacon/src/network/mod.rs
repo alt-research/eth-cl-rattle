@@ -142,7 +142,7 @@ pub struct Settings {
     pub bootnodes: Vec<Record>,
     /// How many nodes to be connected with.
     pub target: usize,
-    /// How many custody groups this node keeps.
+    /// How many custody groups this node keeps, as it tells others.
     pub groups: u64,
     /// Where the router's mappings are told, if ports are mapped.
     pub outside: Option<Queue<Outside>>,
@@ -191,7 +191,36 @@ pub fn custody_name(name: &PeerId) -> Option<Root> {
     Some(node_id(&expand(short)?))
 }
 
-/// The columns that a node keeps.
+/// The columns that a node has to do with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Columns {
+    /// Those without which it takes no block, or from Gloas on no payload.
+    pub checked: Vec<u64>,
+    /// Those of them that it saves and has for others.
+    pub kept: Vec<u64>,
+}
+
+impl Columns {
+    /// The columns of a node that keeps as many custody groups. Of each block it checks at
+    /// least those of `SAMPLES_PER_SLOT` groups (Fulu, `das-core.md`), which is more than it
+    /// has to keep.
+    pub fn new(s: &Spec, name: &Root, groups: u64) -> Columns {
+        Columns {
+            checked: custody_columns(s, name, groups.max(s.samples_per_slot)),
+            kept: custody_columns(s, name, groups),
+        }
+    }
+
+    /// Leaves out what was only needed to check a block. Before Fulu, a block comes with its
+    /// blobs, and all of them are kept.
+    pub fn drop_unkept(&self, s: &Spec, data: &mut Vec<(u64, Vec<u8>)>) {
+        if s.has(Fork::Fulu) {
+            data.retain(|(column, _)| self.kept.contains(column));
+        }
+    }
+}
+
+/// The columns of a node's first custody groups.
 pub fn custody_columns(s: &Spec, name: &Root, groups: u64) -> Vec<u64> {
     let mut columns = Vec::new();
     for group in custody_groups(s, name, groups).unwrap_or_default() {
@@ -311,7 +340,7 @@ struct Network {
     searches: usize,
     status: Option<StatusV2>,
     follows: bool,
-    columns: Vec<u64>,
+    columns: Columns,
     pending: usize,
     /// The last record that the chain was told.
     record: String,
@@ -356,7 +385,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     };
     let name = custody_name(&key.public().peer_id())
         .ok_or_else(|| "the node's key has no name".to_string())?;
-    let columns = custody_columns(&s, &name, settings.groups);
+    let columns = Columns::new(&s, &name, settings.groups);
     // The network's thread sleeps until one of these rings it, or a timer is due.
     let bell = queues.orders.bell();
     queues.dialed.ring(&bell);
@@ -740,12 +769,12 @@ impl Network {
         self.tell(Event::SubnetPeers(counts));
     }
 
-    /// The subnets in which this node needs others: of the columns that it keeps, too.
+    /// The subnets in which this node needs others: of the columns that it checks, too.
     fn wanted(&self) -> Subnets {
         let mut wanted = self.place.subnets.with(self.needed);
         if self.s.has(Fork::Fulu) {
             let count = self.s.data_column_sidecar_subnet_count;
-            wanted = wanted.with(Subnets::of_columns(&self.columns, count));
+            wanted = wanted.with(Subnets::of_columns(&self.columns.checked, count));
         }
         wanted
     }
@@ -1185,7 +1214,7 @@ impl Network {
             "Keeps the columns of {groups} custody groups from now on, not {}",
             self.place.groups
         ));
-        self.columns = custody_columns(&self.s, &self.name, groups);
+        self.columns = Columns::new(&self.s, &self.name, groups);
         self.place.groups = groups;
         self.place.sequence = self.place.sequence.saturating_add(1);
         let card = self.place.card(&self.clock, self.epoch);
@@ -1258,7 +1287,7 @@ impl Network {
                 let digest = self.clock.digest(epoch);
                 let joined = self.place.subnets.with(self.needed);
                 let s = self.clock.spec.at(fork);
-                for topic in topics(fork, &self.columns, subnets, joined) {
+                for topic in topics(fork, &self.columns.checked, subnets, joined) {
                     let name = topic.name(digest);
                     if !names.iter().any(|(known, _)| *known == name) {
                         names.push((name, rating(&s, topic, &clock)));
