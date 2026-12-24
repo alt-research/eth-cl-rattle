@@ -84,14 +84,14 @@ it builds.
 
 ## Quickstart
 
-For x86-64 Linux, each [release](https://github.com/jiayaoqijia/eth-cl-rattle/releases) has
+For x86-64 Linux, each [release](https://github.com/alt-research/eth-cl-rattle/releases) has
 `beacon` and `validator`, built with proofs. [docs/RELEASES.md](docs/RELEASES.md) says how to check
 that they are what these sources give.
 
 To build them yourself with [stable Rust](https://rustup.rs), on x86-64 Linux or macOS arm64:
 
 ```sh
-git clone https://github.com/jiayaoqijia/eth-cl-rattle.git
+git clone https://github.com/alt-research/eth-cl-rattle.git
 cd eth-cl-rattle
 cargo build --release
 ```
@@ -117,7 +117,7 @@ finalized   epoch 0, 0x000000000000000000000000000000000000000000000000000000000
 
 `beacon follow` follows a network through a node that already does, and starts from that
 node's last final state. With an execution client, such as
-[eth-rattle](https://github.com/jiayaoqijia/eth-rattle) or geth, the transactions are
+[eth-rattle](https://github.com/alt-research/eth-rattle) or geth, the transactions are
 checked too:
 
 ```sh
@@ -146,7 +146,7 @@ What Cargo builds has no proof. For that, see [Checking the proofs](#checking-th
 The repository has [skills](skills) for coding agents. In Claude Code, install them with:
 
 ```text
-/plugin install eth-cl-rattle --marketplace jiayaoqijia/eth-cl-rattle
+/plugin install eth-cl-rattle --marketplace alt-research/eth-cl-rattle
 ```
 
 In a checkout of this repository they load without that.
@@ -202,7 +202,7 @@ the function branches on the fork, so each rule is in one place.
 
 So it can follow a network by itself up to Heze, with validators of its own in private networks,
 [beside six other consensus clients](docs/TESTS.md#hegota) and with
-[eth-rattle](https://github.com/jiayaoqijia/eth-rattle) as its execution client.
+[eth-rattle](https://github.com/alt-research/eth-rattle) as its execution client.
 
 ### Izar
 
@@ -596,7 +596,7 @@ No. With Cargo it builds and runs like any other Rust program, but without the p
 
 ### Is there an execution client like this?
 
-[eth-rattle](https://github.com/jiayaoqijia/eth-rattle) does the same for the execution
+[eth-rattle](https://github.com/alt-research/eth-rattle) does the same for the execution
 layer. The two together are a node: `beacon node --execution-endpoint` hands it each payload, and
 both [followed private networks](docs/TESTS.md#as-a-node-of-a-network) with the other clients.
 

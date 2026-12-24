@@ -19,7 +19,7 @@ To join a network with an execution client such as eth-rattle or geth:
 
 `./beacon` and `./validator` without a command say what else they can do.
 
-The source is https://github.com/jiayaoqijia/eth-cl-rattle/tree/@COMMIT@, with the libraries and
+The source is https://github.com/alt-research/eth-cl-rattle/tree/@COMMIT@, with the libraries and
 their commits in its MODULE.bazel. docs/RELEASES.md there says how to build the same files and
 check the proofs. The license is in LICENSE. THIRD_PARTY.md and `licenses` have those of
 what else is in the programs.

@@ -79,6 +79,13 @@ impl Subnets {
         Subnets { columns: 0, ..self }
     }
 
+    pub fn only_columns(self) -> Subnets {
+        Subnets {
+            columns: self.columns,
+            ..Subnets::NONE
+        }
+    }
+
     pub fn topics(self) -> Vec<Topic> {
         let mut topics = Vec::new();
         for subnet in 0..64 {

@@ -4,7 +4,7 @@ use crate::execution::Payload;
 use crate::tree::{PayloadStatus, Scores};
 use table::Table;
 use transition::math::{divide, remainder};
-use transition::{Invalid, Outcome, Shared, Step, ensure};
+use transition::{Invalid, Outcome, Shared, Step, Totals, ensure};
 use types::{BeaconBlock, BeaconState, Checkpoint, ExecutionRequests, Fork, Root, Spec, Ssz};
 
 /// For a place that no block has.
@@ -52,6 +52,8 @@ pub struct Entry {
     /// The fork of the state.
     pub fork: Fork,
     pub(crate) state: BeaconState,
+    /// Sums over the state's validators, as far as they are known.
+    pub(crate) totals: Totals,
     pub(crate) payload: Payload,
     /// What the next block has to do for the execution layer, if the payload
     /// comes apart from the block.
@@ -67,6 +69,7 @@ pub(crate) struct CheckpointState {
     pub checkpoint: Checkpoint,
     pub fork: Fork,
     pub state: BeaconState,
+    pub totals: Totals,
 }
 
 /// How much validators count, as of the justified checkpoint.
@@ -207,6 +210,7 @@ impl Store {
             is_timely_for_ptc: false,
             fork,
             state,
+            totals: Totals::unknown(),
             payload: Payload::Missing,
             requests: None,
             is_invalid: false,
@@ -301,7 +305,11 @@ impl Store {
             return Err(UNKNOWN);
         };
         let s = self.s.at(entry.fork);
-        Ok(look(&mut Step::new(&s, &mut entry.state, &mut self.shared)))
+        let mut step = Step::new(&s, &mut entry.state, &mut self.shared);
+        step.recall(&entry.totals);
+        let seen = look(&mut step);
+        entry.totals = step.totals();
+        Ok(seen)
     }
 
     /// Looks at the state after a block as messages of now are checked with it. Izar changes
@@ -354,6 +362,7 @@ impl Store {
             checkpoint: *checkpoint,
             fork,
             state,
+            totals: Totals::unknown(),
         });
         Ok(place)
     }
@@ -368,6 +377,10 @@ impl Store {
             return Err(UNKNOWN);
         };
         let s = self.s.at(found.fork);
-        Ok(look(&mut Step::new(&s, &mut found.state, &mut self.shared)))
+        let mut step = Step::new(&s, &mut found.state, &mut self.shared);
+        step.recall(&found.totals);
+        let seen = look(&mut step);
+        found.totals = step.totals();
+        Ok(seen)
     }
 }

@@ -36,25 +36,37 @@ fn note(kinds: &mut Vec<Kind>, kind: Kind) {
 /// Writes records. A record has its name only once all of its bytes are on the disk, so
 /// under a name there is always a whole one. Each folder is synced once for all of them.
 pub fn writes(records: &[Record]) -> Vec<Action> {
-    let mut actions = Vec::with_capacity(records.len().saturating_mul(3).saturating_add(1));
+    writes_together(&[records])
+}
+
+/// The same for the records of several jobs, in their order. A disk syncs many files that are
+/// all there in less time than one after the other.
+pub fn writes_together(jobs: &[&[Record]]) -> Vec<Action> {
+    let mut actions = Vec::new();
     let mut folders = Vec::new();
-    for record in records {
-        actions.push(Action::Create {
-            path: record.name.unfinished_path(),
-            bytes: record.to_bytes(),
-        });
+    for records in jobs {
+        for record in *records {
+            actions.push(Action::Create {
+                path: record.name.unfinished_path(),
+                bytes: record.to_bytes(),
+            });
+        }
     }
-    for record in records {
-        actions.push(Action::Sync {
-            path: record.name.unfinished_path(),
-        });
+    for records in jobs {
+        for record in *records {
+            actions.push(Action::Sync {
+                path: record.name.unfinished_path(),
+            });
+        }
     }
-    for record in records {
-        actions.push(Action::Rename {
-            from: record.name.unfinished_path(),
-            to: record.name.path(),
-        });
-        note(&mut folders, record.name.kind);
+    for records in jobs {
+        for record in *records {
+            actions.push(Action::Rename {
+                from: record.name.unfinished_path(),
+                to: record.name.path(),
+            });
+            note(&mut folders, record.name.kind);
+        }
     }
     sync_folders(&folders, &mut actions);
     actions

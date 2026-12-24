@@ -134,9 +134,13 @@ impl Shuffle {
                     None => round_hash(&self.seed, round, Some(bucket as u32)),
                 };
             }
-            if bit_of(&source, high as u64) {
-                items.swap(low, high);
-            }
+            // Half of all pairs are swapped, and nobody can guess which, so a branch would cost
+            // more than doing it with arithmetic.
+            let byte = source[high % 256 / 8] as u64;
+            let mask = 0u64.wrapping_sub(byte >> (high % 8) & 1);
+            let change = (items[low] ^ items[high]) & mask;
+            items[low] ^= change;
+            items[high] ^= change;
             low += 1;
             high -= 1;
         }

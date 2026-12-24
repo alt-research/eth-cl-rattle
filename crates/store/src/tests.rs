@@ -232,6 +232,8 @@ fn state_ssz(network: &Root, slot: u64) -> Vec<u8> {
 /// What a node does with its database, in the order in which it does it.
 enum Deed {
     Save(Vec<Record>),
+    /// Saves the records of several jobs at once.
+    Together(Vec<Vec<Record>>),
     Point(Pointers),
     Prune(Keep),
 }
@@ -309,6 +311,29 @@ fn deeds(slots: u64, keep: &Keep) -> Vec<Deed> {
     deeds
 }
 
+/// The same deeds as a node does them that catches up, or whose disk is slow: what is to be
+/// saved piles up, and is then saved together, with only the last pointers after it.
+fn together(deeds: Vec<Deed>) -> Vec<Deed> {
+    let mut all = Vec::new();
+    let mut jobs = Vec::new();
+    let mut points = 0;
+    for deed in deeds {
+        match deed {
+            Deed::Save(records) => jobs.push(records),
+            Deed::Point(_) => {
+                points += 1;
+                if points == 1 || points % 5 == 0 {
+                    all.push(Deed::Together(std::mem::take(&mut jobs)));
+                    all.push(deed);
+                }
+            }
+            Deed::Prune(_) if jobs.is_empty() => all.push(deed),
+            Deed::Prune(_) | Deed::Together(_) => {}
+        }
+    }
+    all
+}
+
 /// All actions of the deeds, each with the last pointers that were done before it.
 fn actions_of(deeds: &[Deed]) -> Vec<(Action, Option<Pointers>)> {
     actions_with(deeds, None)
@@ -325,6 +350,10 @@ fn actions_with(deeds: &[Deed], archive: Option<u64>) -> Vec<(Action, Option<Poi
     for deed in deeds {
         let (actions, records, names) = match deed {
             Deed::Save(records) => (writes(records), records.clone(), Vec::new()),
+            Deed::Together(jobs) => {
+                let slices: Vec<&[Record]> = jobs.iter().map(|job| &job[..]).collect();
+                (writes_together(&slices), jobs.concat(), Vec::new())
+            }
             Deed::Point(pointers) => {
                 let record = index.point(*pointers).unwrap();
                 (writes(std::slice::from_ref(&record)), vec![record], vec![])
@@ -352,10 +381,13 @@ fn actions_with(deeds: &[Deed], archive: Option<u64>) -> Vec<(Action, Option<Poi
 fn written(deeds: &[Deed]) -> BTreeMap<String, Record> {
     let mut all = BTreeMap::new();
     for deed in deeds {
-        if let Deed::Save(records) = deed {
-            for record in records {
-                all.insert(record.name.path(), record.clone());
-            }
+        let records = match deed {
+            Deed::Save(records) => records.clone(),
+            Deed::Together(jobs) => jobs.concat(),
+            Deed::Point(_) | Deed::Prune(_) => Vec::new(),
+        };
+        for record in records {
+            all.insert(record.name.path(), record);
         }
     }
     all
@@ -465,6 +497,47 @@ fn a_crash_at_any_step_loses_nothing_that_was_done() {
     }
 }
 
+#[test]
+fn a_crash_while_much_is_saved_together_loses_nothing_that_was_done() {
+    let keep = Keep {
+        blocks_from: 0,
+        columns_from: 20,
+        periods_from: 0,
+    };
+    let deeds = together(deeds(60, &keep));
+    let most = deeds.iter().map(|deed| match deed {
+        Deed::Together(jobs) => jobs.len(),
+        _ => 0,
+    });
+    assert!(most.max() >= Some(5));
+    assert!(deeds.iter().any(|deed| matches!(deed, Deed::Prune(_))));
+    let (crashes, wrong) = crash_everywhere(&deeds, |_| true);
+    assert!(
+        wrong.is_empty(),
+        "{} of {crashes}: {}",
+        wrong.len(),
+        wrong[0]
+    );
+    assert!(crashes > 5_000, "only {crashes}");
+    // Each folder is synced once for all jobs of a group.
+    let mut synced = Vec::new();
+    for (action, _) in actions_of(&deeds[2..3]) {
+        if let Action::SyncFolder { path } = action {
+            assert!(!synced.contains(&path));
+            synced.push(path);
+        }
+    }
+    assert!(synced.len() >= 3);
+    for left_out in [false, true] {
+        let (_, wrong) = crash_everywhere(&deeds, |action| match action {
+            Action::Sync { .. } => left_out,
+            Action::SyncFolder { .. } => !left_out,
+            _ => true,
+        });
+        assert!(!wrong.is_empty());
+    }
+}
+
 /// The disk above has to notice if a step is left out, or it would show nothing.
 #[test]
 fn leaving_out_a_sync_is_noticed() {
@@ -486,7 +559,7 @@ fn data_comes_before_pointers() {
         match deed {
             Deed::Save(records) => records.iter().for_each(|record| index.add_record(record)),
             Deed::Point(pointers) => index.add_record(&index.point(*pointers).unwrap()),
-            Deed::Prune(_) => {}
+            Deed::Together(_) | Deed::Prune(_) => {}
         }
     }
     let Some(Deed::Point(last)) = deeds.pop() else {
@@ -547,6 +620,10 @@ fn a_node_that_crashes_again_and_again_gets_on() {
     while place < deeds.len() {
         let (actions, records, names) = match &deeds[place] {
             Deed::Save(records) => (writes(records), records.clone(), Vec::new()),
+            Deed::Together(jobs) => {
+                let slices: Vec<&[Record]> = jobs.iter().map(|job| &job[..]).collect();
+                (writes_together(&slices), jobs.concat(), Vec::new())
+            }
             Deed::Point(pointers) => {
                 let record = index.point(*pointers).unwrap();
                 (writes(std::slice::from_ref(&record)), vec![record], vec![])

@@ -711,12 +711,16 @@ impl Network {
         others
     }
 
-    /// The subnets in which this node needs others and has too few.
+    /// The subnets in which this node needs others and has too few. While it catches up, it
+    /// needs nobody's votes, but it can't add a block without the columns that it keeps, and
+    /// most nodes have only a few of them.
     fn lacking(&self) -> Subnets {
-        if !self.follows {
-            return Subnets::NONE;
-        }
-        self.wanted().lacking(&self.others())
+        let wanted = if self.follows {
+            self.wanted()
+        } else {
+            self.wanted().only_columns()
+        };
+        wanted.lacking(&self.others())
     }
 
     /// Tells the chain how many nodes are in each subnet.

@@ -8,8 +8,12 @@
 // is written, one at a time, since each takes the next number. So a crash can lose the newest
 // blocks and payloads, which other nodes have, but what is found after it fits together.
 //
+// Blocks and payloads that wait at the same time are written together, since a disk syncs them
+// in less time than one after the other. That happens while a node catches up, or if the disk
+// is slow.
+//
 // This learns from Lodestar, which announces a payload before it writes it, and adds no more
-// blocks while many wait to be written; from Prysm, which
+// blocks while many wait to be written; from Prysm, which saves the blocks of a sync together, and
 // removes a payload's envelope if the execution client finds it invalid; from Lighthouse, which
 // has the newest blocks and columns in memory for those who ask; and from Teku, whose storage
 // has a thread of its own.
@@ -32,7 +36,8 @@ const MOST_WAITING: usize = 32;
 pub enum After {
     /// Nothing: a block can be added before it is saved.
     Block,
-    /// Lets the payload of this block be added.
+    /// Lets the payload of this block be added, unless it already was, as while the node catches
+    /// up.
     Payload(Place),
     Pointers,
     /// Nothing: the job removed a payload that is invalid.
@@ -129,23 +134,49 @@ impl Saver {
                 self.jobs.wait(REST);
                 continue;
             }
+            let mut group = Vec::new();
             for job in jobs {
-                let Job {
-                    records,
-                    removals,
-                    after,
-                } = job;
-                let trouble = match self.files.write(&records) {
-                    Ok(()) => self.files.remove(&removals).err(),
-                    Err(trouble) => Some(trouble),
+                // Pointers come after all that they name, and what is removed is there before.
+                let is_alone = match job.after {
+                    After::Block | After::Payload(_) => !job.removals.is_empty(),
+                    After::Pointers | After::Removal => true,
                 };
-                self.done.put(Saved {
-                    records,
-                    removals,
-                    after,
-                    trouble,
-                });
+                if is_alone {
+                    self.write(std::mem::take(&mut group));
+                    self.write(vec![job]);
+                } else {
+                    group.push(job);
+                }
             }
+            self.write(group);
+        }
+    }
+
+    /// Writes some jobs together, and then removes what they want removed.
+    fn write(&self, jobs: Vec<Job>) {
+        if jobs.is_empty() {
+            return;
+        }
+        let mut all: Vec<&[Record]> = Vec::new();
+        for job in &jobs {
+            all.push(&job.records);
+        }
+        let mut trouble = self.files.write_together(&all).err();
+        for job in jobs {
+            let Job {
+                records,
+                removals,
+                after,
+            } = job;
+            if trouble.is_none() {
+                trouble = self.files.remove(&removals).err();
+            }
+            self.done.put(Saved {
+                records,
+                removals,
+                after,
+                trouble: trouble.clone(),
+            });
         }
     }
 }

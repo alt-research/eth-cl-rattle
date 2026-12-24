@@ -3,7 +3,9 @@
 use crate::disk::sync;
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-use store::{Action, FOLDERS, Name, Record, SLASHER_FOLDERS, is_unfinished, removals, writes};
+use store::{
+    Action, FOLDERS, Name, Record, SLASHER_FOLDERS, is_unfinished, removals, writes_together,
+};
 
 /// While it's locked, no other program that asks can use the folder.
 const LOCK: &str = "lock";
@@ -151,7 +153,14 @@ impl Files {
 
     /// Writes records as the database does. When this returns, they outlast a crash.
     pub fn write(&self, records: &[Record]) -> Result<(), String> {
-        for action in writes(records) {
+        self.write_together(&[records])
+    }
+
+    /// Writes the records of several jobs, in their order, and syncs each folder once for all
+    /// of them. When this returns, they outlast a crash. If it fails, then none of them counts
+    /// as written.
+    pub fn write_together(&self, jobs: &[&[Record]]) -> Result<(), String> {
+        for action in writes_together(jobs) {
             perform(&self.path, &action)?;
         }
         Ok(())

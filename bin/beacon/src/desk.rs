@@ -594,7 +594,7 @@ impl Desk {
         } else {
             Some(ExecutionRequests::zero(&store.s.at(Fork::Gloas)))
         };
-        let (fork, mut state) = store
+        let (fork, mut state, _) = store
             .state_before(place, slot)
             .map_err(|invalid| invalid.0.to_string())?;
         let s = store.s.at(fork);

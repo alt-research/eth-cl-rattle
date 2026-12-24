@@ -24,6 +24,10 @@ const BUFFER: usize = 160;
 /// With at most so many slots to go, blocks come by their roots.
 const NEAR: u64 = 32;
 
+/// A node that is so many slots behind most others has fallen behind, such as after its
+/// computer slept. This is more than `NEAR`, so that it doesn't change its mind all the time.
+const FALLEN: u64 = 128;
+
 /// More blocks than this never wait.
 const MOST_HELD: usize = 512;
 
@@ -947,16 +951,43 @@ impl Pool {
         }
     }
 
+    /// How many of the others are ahead of this node by more than some slots, and how many
+    /// are about where it is. Those that are far behind it themselves say nothing about
+    /// where the chain is.
+    fn compare(&self, newest: u64, slots: u64) -> (usize, usize) {
+        let mut ahead = 0usize;
+        let mut level = 0usize;
+        for helper in &self.helpers {
+            let head = helper.status.head_slot;
+            if head > newest.saturating_add(slots) {
+                ahead = ahead.saturating_add(1);
+            } else if head.saturating_add(NEAR) >= newest {
+                level = level.saturating_add(1);
+            }
+        }
+        (ahead, level)
+    }
+
     /// Whether this node is so far behind most of the others that messages about now are
     /// of no use to it.
     pub fn is_far_behind(&self, newest: u64) -> bool {
-        let mut ahead = 0usize;
-        for helper in &self.helpers {
-            if helper.status.head_slot > newest.saturating_add(NEAR) {
-                ahead = ahead.saturating_add(1);
-            }
-        }
-        ahead.saturating_mul(2) > self.helpers.len()
+        let (ahead, level) = self.compare(newest, NEAR);
+        ahead > level
+    }
+
+    /// Whether this node can join the gossip. Unless its newest block is from about now, one
+    /// of the others has to be about where it is: the first one that comes can be stuck far
+    /// behind.
+    pub fn is_near(&self, newest: u64, now: u64) -> bool {
+        let (ahead, level) = self.compare(newest, NEAR);
+        let is_new = now <= newest.saturating_add(NEAR);
+        !self.helpers.is_empty() && ahead <= level && (is_new || level > 0)
+    }
+
+    /// Whether this node followed the chain, but is far behind most of the others by now.
+    pub fn has_fallen_behind(&self, newest: u64) -> bool {
+        let (ahead, level) = self.compare(newest, FALLEN);
+        ahead > level
     }
 
     /// How long the quickest node takes for a request, or 0 if none has answered yet.

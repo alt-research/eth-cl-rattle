@@ -84,6 +84,40 @@ fn whom_to_dial() {
 }
 
 #[test]
+fn nodes_that_never_stay_are_dialed_less_often() {
+    let mut book = Book::new();
+    book.meet(contact(1), 0);
+    let mut now = 0;
+    for wait in [10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000] {
+        assert!(book.arrive(&name(1), now));
+        book.stay(&name(1));
+        now += 2_000;
+        book.leave(&name(1), now, 0);
+        assert!(book.to_dial(now + wait - 1, 1, &|_| true).is_empty());
+        now += wait;
+        assert!(book.to_dial(now, 1, &|_| true) == [contact(1)]);
+    }
+    // Whoever hangs up before it says what it has is forgotten in the end.
+    let mut other = Book::new();
+    other.meet(contact(1), 0);
+    for time in 0..8 {
+        assert_eq!(other.len(), 1);
+        assert!(other.arrive(&name(1), time * 60 * MINUTE));
+        other.lose(&name(1), time * 60 * MINUTE, 0);
+    }
+    assert!(other.is_empty());
+    // One long visit, and all is forgotten.
+    assert!(book.arrive(&name(1), now));
+    now += 5 * MINUTE;
+    book.leave(&name(1), now, 0);
+    assert!(book.to_dial(now + 10_000, 1, &|_| true) == [contact(1)]);
+    // What a node asks for counts if it is longer.
+    assert!(book.arrive(&name(1), now + 10_000));
+    book.leave(&name(1), now + 10_000, 60 * MINUTE);
+    assert!(book.to_dial(now + 59 * MINUTE, 1, &|_| true).is_empty());
+}
+
+#[test]
 fn nodes_that_suit_are_dialed() {
     let mut book = Book::new();
     for seed in 1..=3 {
@@ -1048,4 +1082,40 @@ fn whoever_has_nothing_is_not_the_quickest() {
     }
     let useless = asked.iter().filter(|(_, peer)| *peer == 1).count();
     assert_eq!((asked.len(), useless), (21, 1), "{asked:?}");
+}
+
+/// Whoever is stuck far behind doesn't count, and a node that has fallen behind notices it.
+#[test]
+fn a_node_is_near_if_others_are_where_it_is() {
+    let mut pool = Pool::new(1000);
+    let set = |pool: &mut Pool, heads: &[u64]| {
+        for peer in 1..=6 {
+            pool.remove(peer, 0);
+        }
+        for (i, head) in heads.iter().enumerate() {
+            pool.update(i as u64 + 1, status(0, *head), Vec::new());
+        }
+    };
+    // The heads of the others, and whether a node with block 1000 is near in slot 5000, in
+    // slot 1010, whether it is far behind, and whether it has fallen behind.
+    let cases: [(&[u64], [bool; 4]); 11] = [
+        (&[], [false, false, false, false]),
+        (&[200], [false, true, false, false]),
+        (&[200, 300, 967], [false, true, false, false]),
+        (&[200, 300, 968], [true, true, false, false]),
+        (&[1032], [true, true, false, false]),
+        (&[1033], [false, false, true, false]),
+        (&[1128, 200, 300], [false, false, true, false]),
+        (&[1129, 200, 300], [false, false, true, true]),
+        (&[4990, 1000], [true, true, false, false]),
+        (&[4990, 4991, 1000], [false, false, true, true]),
+        (&[4990, 4991, 1000, 200, 300], [false, false, true, true]),
+    ];
+    for (heads, [late, soon, is_far, has_fallen]) in cases {
+        set(&mut pool, heads);
+        assert_eq!(pool.is_near(1000, 5000), late, "{heads:?}");
+        assert_eq!(pool.is_near(1000, 1010), soon, "{heads:?}");
+        assert_eq!(pool.is_far_behind(1000), is_far, "{heads:?}");
+        assert_eq!(pool.has_fallen_behind(1000), has_fallen, "{heads:?}");
+    }
 }
