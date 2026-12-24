@@ -1,6 +1,7 @@
 // The rewards that the Beacon API shows, against what the same steps of the transition pay.
 
 use crate::constants::GENESIS_EPOCH;
+use crate::edit::Edit;
 use crate::{Shared, Step};
 use types::{
     Aside, Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
@@ -165,6 +166,49 @@ fn attestations_bring_what_the_epoch_pays() {
                 }
             }
             assert_eq!(is_there, [true, !is_leaking], "{fork:?}");
+        }
+    }
+}
+
+/// Balances stop at zero after each penalty, or before Altair after all of them together.
+#[test]
+fn small_balances_stop_at_zero_in_the_right_order() {
+    for fork in FORKS {
+        for is_leaking in [false, true] {
+            let mut s = spec(fork);
+            if is_leaking {
+                s.min_epochs_to_inactivity_penalty = 0;
+            }
+            let mut state = state(&s);
+            let mut shared = Shared::new();
+            if fork == Fork::Phase0 {
+                add_pending(&mut Step::new(&s, &mut state, &mut shared));
+            }
+            let mut step = Step::new(&s, &mut state, &mut shared);
+            let parts = step.reward_parts().unwrap();
+            let mut expected = Vec::new();
+            for i in 0..COUNT {
+                // From nothing up to a bit more than all penalties together.
+                let mut most = 1;
+                for part in &parts {
+                    most += part.penalties[i];
+                }
+                let old = most * (i as u64 % 7) / 5;
+                step.state.balances.set(i, old).unwrap();
+                let (mut balance, mut penalties) = (old, 0);
+                for part in &parts {
+                    balance += part.rewards[i];
+                    if fork == Fork::Phase0 {
+                        penalties += part.penalties[i];
+                    } else {
+                        balance = balance.saturating_sub(part.penalties[i]);
+                    }
+                }
+                expected.push(balance.saturating_sub(penalties));
+            }
+            step.process_rewards_and_penalties().unwrap();
+            assert_eq!(state.balances.to_vec(), expected, "{fork:?} {is_leaking}");
+            assert!(expected.contains(&0) && expected.iter().any(|balance| *balance > 0));
         }
     }
 }
