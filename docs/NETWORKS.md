@@ -911,6 +911,9 @@ results.
 
 ### Izar
 
+Izar begins only on a network whose `config.yaml` has `IZAR_FORK_EPOCH`. No public network has it,
+so on those, such as `hegota-devnet-0`, a node never uses Izar's rules.
+
 [`devnet/izar.yaml`](../devnet/izar.yaml) goes on from Heze to Izar at epoch 10. No other consensus
 client has Izar's rules yet, so all four nodes are ours, over eth-rattle, ethrex and Nethermind,
 which have nothing new to do there. ethereum-package doesn't know Izar either, so the image of

@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 648307477dd3ca750472cf9f4eadb476b3499e50ce0b8fa514086bcb3ae6e739
+# d40e00ea351a28b4b43497d6230ff559bf25cc6bc17d79f8ead5eb06eb966568
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # d5720fd1326935c7140c5b0b39db135208e5144fd547ceba825f671458bd7e2c
-# 2df67b417a46946bd6c0c60299f792926f4f23d01d4d109cde9feda6cc558a96
+# e582e424262f9482f6a9065d775aadbfe0adf91688b78b94cc60c46426685c28
 # 08a1584b2a66ac443070fadd0562ebbe921ea11740b79daa42429edf37b61251
 # 35ad395f68c9d623ac6a3b12a87fbbbae1fff6b19304119fcb2aa6f91d522524
 ```
@@ -714,18 +714,22 @@ that is right. On 62 ordinary blocks of Hoodi, on a machine with 32 vCPUs and li
 out the state's root and the other does all the rest, so that gains nothing. A block at the start of an epoch
 took about 470 ms before these checks, on any number of threads.
 
-On December 24, 2026 (UTC), nodes caught up with Hoodi from the same state 13 hours old, two at a time on that
-kind of machine, with 16 vCPUs for each and their folders in memory. Each pair ran once, so a few seconds mean
-nothing:
+On December 24, 2026 (UTC), nodes caught up with Hoodi from the same state, two at a time on that kind of
+machine, with 16 vCPUs for each and their folders in memory. Each pair ran once:
 
-| Pair | At the head after | CPU time | Memory |
-|---|---|---|---|
-| The version before (25db810) | 832 s | 921 s | 2.8 GiB |
-| Signatures beside the state's root (3d5e1c5) | 734 s | 922 s | 2.9 GiB |
-| Lodestar | 539 s | 1,687 s | 5.2 GiB |
-| The voters' keys on several threads, too (4401336) | 546 s | 934 s | 2.9 GiB |
+| Pair | Behind the head | At the head after | Slots a second | CPU time | Memory |
+|---|---|---|---|---|---|
+| 1. The version before (25db810) | 16 h | 832 s | 6.0 | 921 s | 2.8 GiB |
+| 1. Signatures beside the state's root (3d5e1c5) | 16 h | 734 s | 6.8 | 922 s | 2.9 GiB |
+| 2. Lodestar | 17 h | 539 s | 10.5 | 1,687 s | 5.2 GiB |
+| 2. The voters' keys on several threads, too (4401336) | 17 h | 546 s | 9.7 | 934 s | 2.9 GiB |
+| 3. Lodestar | 20 h | 469 s | 14.5 | 1,978 s | 5.4 GiB |
+| 3. The merged version (1c58441) | 20 h | 654 s | 9.7 | 1,101 s | 3.1 GiB |
 
 The pairs ran at different times, and with other peers, so the times of one can't be set against the other's.
+Slots a second are counted from a node's first answer with its head. Lodestar was level with this client in one
+run and 185 s ahead in the other, so it catches up faster, with about 1.8 times the CPU time and memory. In the
+last run, 63% of this client's time was in the one thread that applies blocks.
 
 Eighteen mistakes that change a result were put in on purpose, such as a sum without one of its voters, or a
 signature that nobody checks. Four of the first 14 weren't noticed by the tests of these crates, all in the sums

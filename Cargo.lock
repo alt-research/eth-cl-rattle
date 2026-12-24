@@ -159,7 +159,7 @@ dependencies = [
 [[package]]
 name = "discv5"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de#1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de"
 dependencies = [
  "discv5_sessions",
  "discv5_table",
@@ -170,22 +170,22 @@ dependencies = [
 [[package]]
 name = "discv5_aes"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de#1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de"
 
 [[package]]
 name = "discv5_hashes"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de#1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de"
 
 [[package]]
 name = "discv5_rlp"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de#1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de"
 
 [[package]]
 name = "discv5_secp256k1"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de#1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de"
 dependencies = [
  "discv5_hashes",
 ]
@@ -193,7 +193,7 @@ dependencies = [
 [[package]]
 name = "discv5_sessions"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de#1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de"
 dependencies = [
  "discv5_hashes",
  "discv5_secp256k1",
@@ -204,7 +204,7 @@ dependencies = [
 [[package]]
 name = "discv5_table"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de#1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de"
 dependencies = [
  "enr",
 ]
@@ -212,7 +212,7 @@ dependencies = [
 [[package]]
 name = "discv5_wire"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de#1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de"
 dependencies = [
  "discv5_aes",
  "discv5_hashes",
@@ -235,7 +235,7 @@ dependencies = [
 [[package]]
 name = "enr"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=2ad3f67a1a4fff5af8e98690dda6ec81a1850826#2ad3f67a1a4fff5af8e98690dda6ec81a1850826"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de#1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de"
 dependencies = [
  "discv5_hashes",
  "discv5_rlp",
@@ -409,7 +409,7 @@ dependencies = [
 [[package]]
 name = "p2p_quic"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=1bd14cce343a3a9211e5e917a23afc97f15f8966#1bd14cce343a3a9211e5e917a23afc97f15f8966"
+source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=9928f8caf4a1255411f057daf9a771e4ddd76ce5#9928f8caf4a1255411f057daf9a771e4ddd76ce5"
 dependencies = [
  "multistream",
  "p2p_address",
@@ -511,7 +511,7 @@ dependencies = [
 [[package]]
 name = "quic"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=1bd14cce343a3a9211e5e917a23afc97f15f8966#1bd14cce343a3a9211e5e917a23afc97f15f8966"
+source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=9928f8caf4a1255411f057daf9a771e4ddd76ce5#9928f8caf4a1255411f057daf9a771e4ddd76ce5"
 dependencies = [
  "quic_crypto",
  "quic_wire",
@@ -520,7 +520,7 @@ dependencies = [
 [[package]]
 name = "quic_crypto"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=1bd14cce343a3a9211e5e917a23afc97f15f8966#1bd14cce343a3a9211e5e917a23afc97f15f8966"
+source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=9928f8caf4a1255411f057daf9a771e4ddd76ce5#9928f8caf4a1255411f057daf9a771e4ddd76ce5"
 dependencies = [
  "tls_aes_core",
  "tls_aes_gcm",
@@ -533,7 +533,7 @@ dependencies = [
 [[package]]
 name = "quic_wire"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=1bd14cce343a3a9211e5e917a23afc97f15f8966#1bd14cce343a3a9211e5e917a23afc97f15f8966"
+source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=9928f8caf4a1255411f057daf9a771e4ddd76ce5#9928f8caf4a1255411f057daf9a771e4ddd76ce5"
 
 [[package]]
 name = "reqresp"

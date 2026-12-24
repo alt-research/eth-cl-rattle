@@ -17,7 +17,7 @@ local_path_override(
 bazel_dep(name = "discv5_rattle")
 git_override(
     module_name = "discv5_rattle",
-    commit = "2ad3f67a1a4fff5af8e98690dda6ec81a1850826",
+    commit = "1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de",
     remote = "https://github.com/jiayaoqijia/discv5-rattle.git",
 )
 
@@ -31,7 +31,7 @@ git_override(
 bazel_dep(name = "quic_rattle")
 git_override(
     module_name = "quic_rattle",
-    commit = "1bd14cce343a3a9211e5e917a23afc97f15f8966",
+    commit = "9928f8caf4a1255411f057daf9a771e4ddd76ce5",
     remote = "https://github.com/jiayaoqijia/quic-rattle.git",
 )
 
