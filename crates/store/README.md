@@ -57,6 +57,7 @@ beacon-db/states/000011841536-<block root>.state
 beacon-db/diffs/000011841792-<block root>.diff
 beacon-db/blocks/000011841537-<block root>.block
 beacon-db/envelopes/000011841537-<block root>.envelope
+beacon-db/blinded_envelopes/000011834001-<block root>.blinded
 beacon-db/column_sets/000011841537-<block root>-<which columns, in hex>.columns
 beacon-db/columns/000011841537-<block root>-017.column
 beacon-db/blobs/000010000001-<block root>-002.blob
@@ -106,6 +107,35 @@ on the way is checked against its block, so a damaged diff leads to the whole st
 instead. Older versions don't know the folder, and leave it alone. A start without
 `--archive` removes the diffs and the blocks and states that only the archive needs.
 
+**Blinded envelopes** are final payloads without their transactions, withdrawals and block
+access list, which the execution client keeps too. Each has the SHA-256 of the whole envelope's
+SSZ, and then the SSZ of the envelope in which those three lists are empty. On `hegota-devnet-0`,
+nine envelopes from slot 1,000 to 68,960 had 77 to 186 KB, of which 97 % were transactions and
+3 % the block access list, so a blinded one has about 1 KB.
+
+- Only envelopes from before the anchors of the pointers that stay are blinded, so a restart
+  never needs one of them. Those after the oldest anchor stay whole, which are those of 1,000
+  to 2,000 slots, as a node saves a new anchor every 32 epochs.
+- An envelope is blinded only once the execution client gave the body for its block hash, and
+  the blinded one with that body came to the same bytes. Then the blinded one is written and
+  synced, and only then is the whole one removed. After a crash in between, both are there,
+  and `prune` removes the whole one.
+- When another node asks for it, the body comes from the execution client again, and the
+  envelope goes out only if it has the SHA-256 that was saved. So it is byte for byte what
+  came, and what was checked then. If the execution client can't give it, the envelope is
+  left out of the answer, as the specs allow for one that a node doesn't have.
+- Without an execution client, or with one that doesn't answer
+  `engine_getPayloadBodiesByHashV2`, all envelopes stay whole.
+- [`blinding.rs`](../../bin/beacon/src/blinding.rs) does this on a thread of its own, a few
+  envelopes at a time, the oldest first. So a folder of an older version gets smaller while
+  the node goes on. Older versions don't know the folder, and for them, the blinded envelopes
+  count as missing.
+
+The SHA-256 is of all bytes, where the block hash of the payload is of the execution client's
+header, in which the three lists are tries. A check of the block hash, as Lighthouse has it,
+would need the rules of each fork for that header, and says no more: the block hash was
+checked against the block when the envelope came, and the SHA-256 is of what came.
+
 Each has a head of 136 bytes, which [`record.rs`](src/record.rs) describes, and then the
 SSZ as it came, or for diffs what the archive writes. The head repeats the name and has a SHA-256 of everything, or for columns of
 their table, so a file that was cut short, changed or swapped is noticed, and counts as
@@ -134,6 +164,7 @@ The code is written anew. These ideas were known before:
 | An archive of old states as diffs against whole states, in layers whose sizes are powers of two, with the balances apart from the rest. Here there are two layers, and the rest is a delta of the state's own making. | Lighthouse (`--archive`, `--hierarchy-exponents`) |
 | One file for the columns of a block | Prysm and Lodestar. Theirs grows when another column comes. Here each file is written once. |
 | Era files for history | Nimbus, which made the format |
+| Final payloads without their transactions, withdrawals and block access list, given again with `engine_getPayloadBodiesByHashV2`, 32 at a time | Lighthouse, Teku, Lodestar, Prysm and Grandine. Lodestar does it once a payload is final, and only if it was found valid. Lighthouse keeps all of them without an execution client. [CLIENTS.md](../../docs/CLIENTS.md#what-they-keep-of-a-payload-once-it-is-final) has the details. |
 
 What was left out, and why:
 
@@ -145,6 +176,13 @@ What was left out, and why:
   MB. So for the same time to make a state, a whole state every 8 epochs would take about 19
   GB for each 1,024 epochs, and the diffs about 1 GB.
   [`docs/TESTS.md`](../../docs/TESTS.md#old-states) has the numbers.
+- **Compressing payloads.** Nimbus keeps them in Snappy's frames, and Grandine compresses them
+  with zstd. Of the nine envelopes above, zlib kept 94 % of the bytes of their transactions and
+  access lists, at level 1 as at level 6, and xz 93.5 %. Snappy compresses less than zlib.
+- **Many records in one file.** A file takes 4 KB of the disk at least, so the 67,989 blocks
+  of that devnet, which have 101 MB, took 281 MB, and blinded envelopes take as much. One file
+  for many final blocks would save about 0.4 GB for both. It is left for later, since blocks
+  would need another format and another way of writing.
 - **More than two layers.** Lighthouse has seven. Two make a diff against a state up to
   1,024 epochs older, which on Hoodi took 5.5 MB for 326 epochs.
 
