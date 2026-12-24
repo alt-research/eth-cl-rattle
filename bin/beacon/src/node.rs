@@ -641,7 +641,12 @@ impl Node<'_> {
 
     /// Whether the execution client wasn't told of the head, and now has to be.
     pub fn has_held_enough(&self) -> bool {
-        self.held_until.is_some_and(|end| milliseconds() > end)
+        self.told_at().is_some_and(|time| milliseconds() >= time)
+    }
+
+    /// When the execution client has to be told of the head, if it wasn't yet.
+    pub fn told_at(&self) -> Option<u64> {
+        Some(self.held_until?.saturating_add(1))
     }
 
     /// Whether the execution client shouldn't hear of the head yet.

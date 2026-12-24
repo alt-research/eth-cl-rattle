@@ -636,11 +636,14 @@ impl<'a> Chain<'a> {
     /// milliseconds: at the start of the next slot, or at a moment of this one when the light
     /// clients get their updates, when the head's payload is asked for, when the state of the
     /// next epoch is made or the next block made ready, or when the network hears of this node
-    /// or of a column again. `REST` from now at the latest.
+    /// or of a column again, or the execution client of a head that was held back. `REST` from now at the latest.
     fn next_due(&self, now: u64) -> u64 {
         let mut due = now.saturating_add(REST).min(self.next_status);
         if !self.made.is_empty() {
             due = due.min(self.next_made);
+        }
+        if let Some(time) = self.node.told_at() {
+            due = due.min(time);
         }
         let store = &self.node.store;
         let s = &store.s;

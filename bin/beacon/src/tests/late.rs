@@ -158,6 +158,9 @@ fn a_late_block_without_votes_is_replaced() {
         node.settle().unwrap();
         assert_eq!(client.heads.load(SeqCst), heads);
         assert_eq!(base(node, desk), old);
+        // The chain's thread wakes up for it, a sixth of the way into the slot.
+        let time = node.told_at().unwrap();
+        assert_eq!(time - node.store.genesis_time_ms, 4 * 6000 + 1001);
         // Too late to replace it, since a new block would get no boost.
         set_time(node, 4, 1100);
         assert!(node.has_held_enough());
@@ -165,6 +168,7 @@ fn a_late_block_without_votes_is_replaced() {
         assert_eq!(client.heads.load(SeqCst), heads + 1);
         assert_eq!(node.told.unwrap().1, hash_of(node, &late));
         assert!(!node.has_held_enough());
+        assert_eq!(node.told_at(), None);
     });
 }
 
