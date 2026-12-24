@@ -11,6 +11,93 @@ index 6833830..707e6cc 100644
              "attesters can't be slashed from Gloas until Izar",
          )?;
          or_reject(
+diff --git a/crates/gossip/src/tests.rs b/crates/gossip/src/tests.rs
+index 23a249f..51b5f65 100644
+--- a/crates/gossip/src/tests.rs
++++ b/crates/gossip/src/tests.rs
+@@ -260,11 +260,11 @@ fn store_before_gloas() -> Store {
+ }
+ 
+ #[test]
+-fn attester_slashings_end_with_gloas() {
++fn attester_slashings_go_on_in_gloas() {
+     let mut store = store_before_gloas();
+     let mut seen = Seen::default();
+     let slashing = AttesterSlashing::zero(&store.s.at(Fork::Electra));
+-    // The clocks of others can be half a second ahead.
++    // Before v1.7.1 of the specs, no fork ends them.
+     for (time, expected) in [
+         (
+             0,
+@@ -276,11 +276,11 @@ fn attester_slashings_end_with_gloas() {
+         ),
+         (
+             47_500,
+-            Refusal::Ignore("attesters can't be slashed from Gloas until Izar"),
++            Refusal::Known("the attesters' slashings are known already"),
+         ),
+         (
+             99_000,
+-            Refusal::Ignore("attesters can't be slashed from Gloas until Izar"),
++            Refusal::Known("the attesters' slashings are known already"),
+         ),
+     ] {
+         let mut gate = Gate::new(&mut store, &mut seen, time);
+@@ -289,10 +289,10 @@ fn attester_slashings_end_with_gloas() {
+ }
+ 
+ #[test]
+-fn blocks_that_slash_attesters_are_refused_from_gloas_on() {
++fn blocks_may_slash_attesters_in_gloas() {
+     let mut store = store_before_gloas();
+     let mut seen = Seen::default();
+-    for (slot, fork, is_refused) in [(7, Fork::Altair, false), (8, Fork::Gloas, true)] {
++    for (slot, fork, is_refused) in [(7, Fork::Altair, false), (8, Fork::Gloas, false)] {
+         let s = store.s.at(fork);
+         let mut signed = SignedBeaconBlock::zero(&s);
+         signed.message.slot = slot;
+diff --git a/crates/gossip/src/tests/izar.rs b/crates/gossip/src/tests/izar.rs
+index 44e096a..fc3a6f7 100644
+--- a/crates/gossip/src/tests/izar.rs
++++ b/crates/gossip/src/tests/izar.rs
+@@ -250,7 +250,7 @@ fn a_known_header_with_another_signature_is_checked_again() {
+ }
+ 
+ #[test]
+-fn attesters_can_be_slashed_again_with_few_signatures() {
++fn attesters_can_be_slashed_with_few_signatures() {
+     let mut store = store_before_izar();
+     let mut seen = Seen::default();
+     let slots = store.s.slots_per_epoch;
+@@ -272,7 +272,9 @@ fn attesters_can_be_slashed_again_with_few_signatures() {
+     let before = at_slot(&mut store, &mut seen, slots - 1, |gate| {
+         gate.attester_slashing(&slashing(most + 1))
+     });
+-    assert_eq!(before, off);
++    // Before v1.7.1 of the specs, they can be slashed before Izar too, and without the bound.
++    assert_ne!(before, off);
++    assert_ne!(before, many);
+     for (count, is_refused) in [(most, false), (most + 1, true)] {
+         let after = at_slot(&mut store, &mut seen, slots, |gate| {
+             gate.attester_slashing(&slashing(count))
+diff --git a/crates/pools/src/tests.rs b/crates/pools/src/tests.rs
+index dfeb891..36dfa9d 100644
+--- a/crates/pools/src/tests.rs
++++ b/crates/pools/src/tests.rs
+@@ -712,10 +712,10 @@ fn bids_keep_the_highest() {
+     assert_eq!(bids.len(), 256);
+ }
+ 
+-/// A block of Gloas has no slashings of attesters, even if some came before the fork.
++/// Before v1.7.1 of the specs, blocks of all forks can slash attesters.
+ #[test]
+-fn attesters_are_not_slashed_from_gloas_on() {
+-    for (fork, count) in [(Fork::Fulu, 1), (Fork::Gloas, 0), (Fork::Heze, 0)] {
++fn attesters_are_slashed_from_gloas_on() {
++    for (fork, count) in [(Fork::Fulu, 1), (Fork::Gloas, 1), (Fork::Heze, 1)] {
+         let (s, mut state, mut shared) = network(fork);
+         let mut pools = Pools::new();
+         let pool = &mut pools.operations;
 diff --git a/crates/transition/src/builders.rs b/crates/transition/src/builders.rs
 index c5b2707..6a4199c 100644
 --- a/crates/transition/src/builders.rs
@@ -26,7 +113,7 @@ index c5b2707..6a4199c 100644
      }
  
 diff --git a/crates/transition/src/exits.rs b/crates/transition/src/exits.rs
-index a2fa069..4080360 100644
+index 2e971a2..343972f 100644
 --- a/crates/transition/src/exits.rs
 +++ b/crates/transition/src/exits.rs
 @@ -153,6 +153,9 @@ impl<'a> Step<'a> {
@@ -79,6 +166,48 @@ index 3f38270..7a833ad 100644
                  || !self.has_own_key(target as u64)
              {
                  return Ok(());
+diff --git a/crates/transition/src/tests/registrations.rs b/crates/transition/src/tests/registrations.rs
+index 60b1578..fcc565b 100644
+--- a/crates/transition/src/tests/registrations.rs
++++ b/crates/transition/src/tests/registrations.rs
+@@ -1,5 +1,5 @@
+-// What becomes of registered keys when their owners leave in Heze: they stay, since v1.7.2 of
+-// the consensus specs, also on networks without Izar.
++// What becomes of registered keys when their owners leave in Heze: until v1.7.1 of the consensus
++// specs, they go with them.
+ 
+ use super::rewards::{spec, state};
+ use crate::{Shared, Step};
+@@ -50,16 +50,20 @@ fn registrations_of_those_who_leave() {
+         step.process_validator_pq_registration(&own(index)).unwrap();
+     }
+     assert_eq!(registered(step.state), [0, 1, 2, 3]);
++    // The last one takes the place of the one that goes.
+     step.initiate_exit(1).unwrap();
+-    assert_eq!(registered(step.state), [0, 1, 2, 3]);
+-    // Nobody can give its balance to one that leaves, but to others.
++    assert_eq!(registered(step.state), [0, 3, 2]);
++    // Nobody can give its balance to one without a key, but to others.
+     step.process_validator_pq_registration(&give(5, 1)).unwrap();
+-    assert_eq!(registered(step.state), [0, 1, 2, 3]);
++    assert_eq!(registered(step.state), [0, 3, 2]);
+     step.process_validator_pq_registration(&give(5, 2)).unwrap();
+-    assert_eq!(registered(step.state), [0, 1, 2, 3, 5]);
+-    // The key of one that leaves stays taken.
+-    let mut thief = own(6);
+-    thief.pq_data = own(1).pq_data;
+-    step.process_validator_pq_registration(&thief).unwrap();
+-    assert_eq!(registered(step.state), [0, 1, 2, 3, 5]);
++    assert_eq!(registered(step.state), [0, 3, 2, 5]);
++    // A key that is still registered is taken, and that of one that left is free.
++    let mut other = own(6);
++    other.pq_data = own(3).pq_data;
++    step.process_validator_pq_registration(&other).unwrap();
++    assert_eq!(registered(step.state), [0, 3, 2, 5]);
++    other.pq_data = own(1).pq_data;
++    step.process_validator_pq_registration(&other).unwrap();
++    assert_eq!(registered(step.state), [0, 3, 2, 5, 6]);
+ }
 diff --git a/crates/types/src/spec.rs b/crates/types/src/spec.rs
 index 26453db..62adb3f 100644
 --- a/crates/types/src/spec.rs

@@ -57,8 +57,10 @@ back to older rules:
 | `hegota-devnet-0` | v1.7.0-beta.6: the registrations of post-quantum keys are shorter, too | `devnet/heze-1.7.0.patch`, then `devnet/heze-beta6.patch` |
 
 With the first patch, all 88,511 [test vectors](TESTS.md#the-vectors) of v1.7.0 pass, and with
-both, all 12,738 for Heze of v1.7.0-beta.6. The patches leave the proofs aside: with them, build with
-Cargo. For `hegota-devnet-0`:
+both, all 12,738 for Heze of v1.7.0-beta.6. They change this code's own tests along with the rules,
+so `cargo test --release --workspace` passes with them, too. With both, 8 tests of Izar are ignored
+and those of `gossip` and `produce` are left out, since v1.7.0-beta.6 has no Izar. The patches leave
+the proofs aside: with them, build with Cargo. For `hegota-devnet-0`:
 
 ```sh
 git apply devnet/heze-1.7.0.patch devnet/heze-beta6.patch     # and afterwards: git checkout crates
