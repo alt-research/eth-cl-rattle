@@ -26,7 +26,7 @@ index 1d2ef93..b9cd852 100644
      BeaconState {
          genesis_time;
 diff --git a/crates/fork_choice/src/tests.rs b/crates/fork_choice/src/tests.rs
-index 7fd7d04..c872942 100644
+index ef2e7ec..c6e93e0 100644
 --- a/crates/fork_choice/src/tests.rs
 +++ b/crates/fork_choice/src/tests.rs
 @@ -53,10 +53,7 @@ fn store(s: &Spec, change: impl Fn(&mut BeaconState)) -> Store {
@@ -65,7 +65,7 @@ index 7fd7d04..c872942 100644
  fn slashings_are_checked_with_the_new_keys() {
      let s = spec(1);
      let mut store = store(&s, |_| {});
-@@ -340,6 +340,7 @@ fn a_narrow_majority_does_not_keep_a_payload() {
+@@ -390,6 +390,7 @@ fn a_narrow_majority_does_not_keep_a_payload() {
  
  /// While a node catches up, its head is far behind, and all the epochs up to now would take long.
  #[test]
@@ -73,7 +73,7 @@ index 7fd7d04..c872942 100644
  fn no_epoch_is_prepared_far_from_the_head() {
      let s = spec(1);
      for (epochs, is_made) in [(1, true), (3, true), (4, false), (100, false)] {
-@@ -358,6 +359,7 @@ fn no_epoch_is_prepared_far_from_the_head() {
+@@ -408,6 +409,7 @@ fn no_epoch_is_prepared_far_from_the_head() {
  
  /// What the next epoch starts with is made once, and is the same as if a block made it.
  #[test]
@@ -81,7 +81,7 @@ index 7fd7d04..c872942 100644
  fn the_next_epoch_is_ready_before_its_first_block() {
      let s = spec(1);
      let start = s.slots_per_epoch;
-@@ -417,6 +419,7 @@ fn a_state_made_for_a_block_in_the_first_slot_goes_into_it() {
+@@ -467,6 +469,7 @@ fn a_state_made_for_a_block_in_the_first_slot_goes_into_it() {
  
  /// The same if a fork starts there.
  #[test]
@@ -90,11 +90,11 @@ index 7fd7d04..c872942 100644
      start_with_an_empty_slot(1, Fork::Izar);
      start_with_a_block(1, Fork::Izar);
 diff --git a/crates/gossip/src/tests.rs b/crates/gossip/src/tests.rs
-index 51b5f65..cf8bc59 100644
+index 4908ee9..2c1b62a 100644
 --- a/crates/gossip/src/tests.rs
 +++ b/crates/gossip/src/tests.rs
-@@ -8,7 +8,6 @@ use types::{
-     SignedVoluntaryExit, Spec, Ssz, Validator, VoluntaryExit,
+@@ -9,7 +9,6 @@ use types::{
+     SignedBeaconBlock, SignedVoluntaryExit, Spec, Ssz, Validator, VoluntaryExit,
  };
  
 -mod izar;
