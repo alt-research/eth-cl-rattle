@@ -207,6 +207,9 @@ fn store_with_exit(exit_epoch: u64) -> Store {
         aside: Aside::default(),
     });
     state.balances.push(32_000_000_000);
+    state.previous_epoch_participation.push(0);
+    state.current_epoch_participation.push(0);
+    state.inactivity_scores.push(0);
     let mut block = BeaconBlock::zero(&altair);
     block.state_root = state.root(&altair);
     Store::new(&s, state, &block).unwrap()
