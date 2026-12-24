@@ -292,15 +292,19 @@ impl Index {
         self.envelopes.contains(block) || self.blinded.contains(block)
     }
 
-    /// Whole envelopes that may be blinded, the oldest first, and at most so many: those that
-    /// no restart needs, since they are before the anchors of all pointers that stay. Those
-    /// that were blinded before a crash, but not removed, aren't among them: `prunable` has
-    /// them.
-    pub fn blindable(&self, most: usize) -> Vec<Name> {
+    /// Whole envelopes that may be blinded, the oldest first, after a slot and a root if
+    /// given, and at most so many: those that no restart needs, since they are before the
+    /// anchors of all pointers that stay. Those that were blinded before a crash, but not
+    /// removed, aren't among them: `prunable` has them.
+    pub fn blindable(&self, after: Option<(u64, Root)>, most: usize) -> Vec<Name> {
         let mut names = Vec::new();
         let before = self.needed_from(&self.kept_pointers());
         for (root, slot) in self.envelopes.entries() {
-            if *slot < before && !self.blinded.contains(root) {
+            let is_after = match after {
+                Some(place) => (*slot, *root) > place,
+                None => true,
+            };
+            if *slot < before && is_after && !self.blinded.contains(root) {
                 names.push(Name::of_block(Kind::Envelope, *slot, *root));
             }
         }

@@ -961,7 +961,7 @@ fn read_for_fill(
                 bid.has_blobs
                     && match child_hash {
                         Some(hash) => hash == bid.block_hash,
-                        None => index.envelope(&link.root).is_some(),
+                        None => index.has_envelope(&link.root),
                     }
             }
             None => needs.columns,

@@ -331,7 +331,7 @@ fn deed_actions(index: &Index, deed: &Deed) -> (Vec<Action>, Vec<Record>, Vec<Na
             (removals(&names), Vec::new(), names)
         }
         Deed::Blind(most) => {
-            let wholes = index.blindable(*most);
+            let wholes = index.blindable(None, *most);
             let blinded: Vec<Record> = wholes.iter().map(blinded_of).collect();
             let mut actions = writes(&blinded);
             actions.extend(removals(&wholes));

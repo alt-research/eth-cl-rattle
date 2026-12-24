@@ -146,4 +146,10 @@ pub trait Node {
     fn is_coming(&self, _id: &Id) -> bool {
         false
     }
+
+    /// The same for the payload of a block that `envelope` doesn't give yet, as a node that
+    /// keeps old payloads without their bodies gets those from its execution client.
+    fn is_envelope_coming(&self, _root: &Root) -> bool {
+        false
+    }
 }

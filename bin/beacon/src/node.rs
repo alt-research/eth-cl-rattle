@@ -4,6 +4,7 @@
 // the fork choice says which block is the head. `follow` and `chain` bring the blocks.
 
 use crate::backfill::kept_epochs;
+use crate::blinding::{Blinder, Blinding};
 use crate::clock::{milliseconds, pause};
 use crate::commands::{check_payload_hash, print};
 use crate::execution::{Engine, Trouble, Watcher, word};
@@ -684,6 +685,15 @@ impl Node<'_> {
     pub fn executor(&self) -> Option<(Executor, Executing)> {
         let engine = self.payloads.engine.as_ref()?.twin();
         Some(Executor::new(engine))
+    }
+
+    /// Lets another thread keep old payloads without what the execution client has of them,
+    /// and fill them again. `None` if there is no such client.
+    pub fn blinder(&self) -> Option<(Blinder, Blinding)> {
+        let engine = self.payloads.engine.as_ref()?.twin();
+        let spec = self.settings.spec.clone();
+        let root = self.genesis.validators_root;
+        Some(Blinder::new(engine, self.database.files(), spec, root))
     }
 
     /// Lets another thread get blobs from the execution client. `None` if there is no such
