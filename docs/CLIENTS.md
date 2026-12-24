@@ -43,6 +43,9 @@ best on plain functions and loops.
 |---|---|---|
 | One state type and one code path for all forks | Lighthouse | `BeaconState` in [types](../crates/types/src/beacon.rs), and all of [transition](../crates/transition/src) |
 | All signatures of a block checked in one batch | All clients | `Step::settle` in [step.rs](../crates/transition/src/step.rs) |
+| A block's signatures checked while the state is worked on, and shared out among threads | Lodestar (a pool of workers), Grandine (rayon). Lighthouse uses blst's threads, before the state transition. Here it is while the state's root is worked out | `check_block` in [checks.rs](../crates/cores/src/checks.rs) |
+| The keys of an attestation's voters added up on several threads as well, which is the most work in a block | Grandine (each attestation by itself), Lodestar (its workers get the voters' indices) | `sums_of` there, and [votes.rs](../crates/transition/src/votes.rs), which notes what has to be added up |
+| Effective balances next to each other in small numbers, for picking committees by balance | Lodestar (`EffectiveBalanceIncrements`, 16 bits each), Lighthouse (`EpochCache`) | `increments` in [committees.rs](../crates/transition/src/committees.rs) |
 | Hash trees that remember the parts that didn't change | All clients, each in its own way | [tree.rs](../crates/ssz/src/tree.rs) |
 | States that share the parts that are the same | All clients, each in its own way: see [below](#how-many-states-fit-in-memory) | [pages.rs](../crates/ssz/src/pages.rs) |
 | Shuffling a whole list at once, and not each index alone | Lighthouse, and most others | [shuffle.rs](../crates/transition/src/shuffle.rs) |
