@@ -28,6 +28,7 @@ use crate::splitter::{Columns, Splitting};
 use crate::votes::Vote;
 use crate::writer::Writer;
 use beacon_api::{Identity, Peer};
+use bls::Hashes;
 use follow::{Block, Place};
 use fork_choice::{Execution, Verdict as PayloadVerdict};
 use gossip::{Gate, Refusal, Seen, Topic, which_are_signed};
@@ -50,8 +51,9 @@ use types::{
     SignedExecutionPayloadEnvelope, SignedVoluntaryExit, Spec, Ssz, encode,
 };
 
-/// How long to wait for news, in milliseconds.
-const REST: u64 = 5;
+/// How long to wait for news at most, in milliseconds, for what is due at times that the
+/// loop doesn't foresee, such as the requests of the pool.
+const REST: u64 = 100;
 
 /// How long news are taken in before others get their answers, in milliseconds. A block or a
 /// payload that comes meanwhile waits for so long.
@@ -167,6 +169,8 @@ pub struct Chain<'a> {
     front: Option<Front>,
     pool: Pool,
     seen: Seen,
+    /// The hashes of the messages that votes signed lately.
+    hashes: Hashes,
     desk: Desk,
     setup: Arc<Setup>,
     /// Gets blobs from the execution client, if there is one.
@@ -299,6 +303,7 @@ impl<'a> Chain<'a> {
             front,
             pool,
             seen: Seen::new(),
+            hashes: Hashes::new(),
             desk,
             setup,
             fetching: None,
@@ -627,6 +632,45 @@ impl<'a> Chain<'a> {
         }
     }
 
+    /// When the loop next has something to do at a time, if no news come before, in
+    /// milliseconds: at the start of the next slot, or at a moment of this one when the light
+    /// clients get their updates, when the head's payload is asked for, when the state of the
+    /// next epoch is made or the next block made ready, or when the network hears of this node
+    /// or of a column again. `REST` from now at the latest.
+    fn next_due(&self, now: u64) -> u64 {
+        let mut due = now.saturating_add(REST).min(self.next_status);
+        if !self.made.is_empty() {
+            due = due.min(self.next_made);
+        }
+        let store = &self.node.store;
+        let s = &store.s;
+        let genesis = store.genesis_time_ms;
+        if now < genesis {
+            return due.min(genesis);
+        }
+        let duration = s.slot_duration_ms;
+        let into = now
+            .saturating_sub(genesis)
+            .checked_rem(duration)
+            .unwrap_or(0);
+        let start = now.saturating_sub(into);
+        let moments = [
+            store.moment_ms(s.sync_message_due_bps),
+            store.moment_ms(s.sync_message_due_bps_gloas),
+            store.moment_ms(s.payload_due_bps).saturating_add(LATE),
+            duration.saturating_sub(duration / 3),
+            store.moment_ms(PREPARE_AT),
+            duration,
+        ];
+        for moment in moments {
+            let time = start.saturating_add(moment);
+            if time > now {
+                due = due.min(time);
+            }
+        }
+        due
+    }
+
     /// Takes in news, for a while at most.
     fn hear(&mut self) -> Result<(), String> {
         let is_alone = self.events.is_alone();
@@ -644,7 +688,10 @@ impl<'a> Chain<'a> {
                 .as_ref()
                 .is_some_and(|front| front.server.has_more())
             {
-                self.events.bell().listen(REST);
+                let now = milliseconds();
+                let due = self.next_due(now);
+                // At least 1 ms, so that a time that stays due can't keep the thread busy.
+                self.events.bell().listen(due.saturating_sub(now).max(1));
             }
             return Ok(());
         }
@@ -1389,7 +1436,7 @@ impl<'a> Chain<'a> {
                 Err(refusal) => self.orders.put(Order::Verdict(id, verdict(&Err(refusal)))),
             }
         }
-        let signed = which_are_signed(&unsettled);
+        let signed = which_are_signed(&unsettled, &mut self.hashes);
         for (((id, s, vote), message), is_signed) in votes.into_iter().zip(unsettled).zip(signed) {
             let result = self.gate().settle(message, is_signed);
             if result.is_ok() {

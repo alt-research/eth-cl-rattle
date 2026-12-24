@@ -271,6 +271,11 @@ fn check(keys: &[G1Affine], hashes: &[G2Affine], signature: &G2Affine) -> bool {
     for hash in hashes {
         prepared.push(PreparedG2::new(hash));
     }
+    check_prepared(keys, &prepared, signature)
+}
+
+/// The same with the hashes ready for the pairing.
+fn check_prepared(keys: &[G1Affine], prepared: &[PreparedG2], signature: &G2Affine) -> bool {
     if prepared.len() != keys.len() {
         return false;
     }
@@ -454,6 +459,41 @@ pub fn verify_batch(sets: &[SignatureSet]) -> bool {
         let set = &sets[0];
         return verify_decoded(&set.key, &set.message, &set.signature);
     }
+    let Some((messages, keys, signature)) = combine(sets) else {
+        return false;
+    };
+    let mut hashes: Vec<G2> = Vec::with_capacity(messages.len());
+    for message in &messages {
+        hashes.push(hash_to_g2(message, SUITE));
+    }
+    check(&keys, &to_affine_all(&hashes), &signature)
+}
+
+/// Like `verify_batch`, with the hashes of messages that `hashes` keeps, which keeps
+/// those of these messages for the next time.
+pub fn verify_batch_kept(sets: &[SignatureSet], hashes: &mut Hashes) -> bool {
+    if sets.is_empty() {
+        return true;
+    }
+    if sets.len() == 1 {
+        let set = &sets[0];
+        let prepared = [hashes.prepared(&set.message)];
+        return check_prepared(&[set.key.point], &prepared, &set.signature.point);
+    }
+    let Some((messages, keys, signature)) = combine(sets) else {
+        return false;
+    };
+    let mut prepared = Vec::with_capacity(messages.len());
+    for message in &messages {
+        prepared.push(hashes.prepared(message));
+    }
+    check_prepared(&keys, &prepared, &signature)
+}
+
+/// The messages of the sets, and for each message the sum of the keys that signed it,
+/// each times its multiplier, and the sum of all signatures times theirs. Sets with
+/// the same message share a pairing that way.
+fn combine(sets: &[SignatureSet]) -> Option<(Vec<[u8; 32]>, Vec<G1Affine>, G2Affine)> {
     let multipliers = multipliers(sets);
     let mut points = Vec::with_capacity(sets.len().saturating_mul(2));
     let mut scalars = Vec::with_capacity(sets.len().saturating_mul(2));
@@ -463,10 +503,7 @@ pub fn verify_batch(sets: &[SignatureSet]) -> bool {
     let mut i = 0;
     while i < sets.len() {
         let set = &sets[i];
-        let (low, high) = match multipliers.get(i) {
-            Some(pair) => *pair,
-            None => return false,
-        };
+        let (low, high) = *multipliers.get(i)?;
         points.push(set.signature.point);
         scalars.push(low as u128);
         points.push(set.signature.point.psi_squared());
@@ -487,14 +524,84 @@ pub fn verify_batch(sets: &[SignatureSet]) -> bool {
         }
         i += 1;
     }
-    let mut hashes: Vec<G2> = Vec::with_capacity(messages.len());
-    for message in &messages {
-        hashes.push(hash_to_g2(message, SUITE));
-    }
     let signature: Jacobian<Fp2> = sum_of_multiples(&points, &scalars);
-    check(
-        &to_affine_all(&keys),
-        &to_affine_all(&hashes),
-        &signature.to_affine(),
-    )
+    Some((messages, to_affine_all(&keys), signature.to_affine()))
+}
+
+/// How many hashes of messages `Hashes` keeps. Most votes of a slot sign one
+/// message, as do most signatures of the sync committee and of the payload's.
+const KEPT: usize = 16;
+
+/// The hashes of messages that were signed lately, ready for the pairing, so
+/// that the next signature of the same message needn't hash it again. Each takes
+/// about 20 KB.
+///
+/// A message that comes again keeps its place. Once all places are taken, a
+/// hand goes round them and gives the next place that wasn't used since it last
+/// came by to the new message. So messages that are signed only once, such as
+/// those of aggregates, don't take the places of the others.
+pub struct Hashes {
+    messages: Vec<[u8; 32]>,
+    prepared: Vec<PreparedG2>,
+    /// Whether each was used since the hand last came by.
+    used: Vec<bool>,
+    hand: usize,
+}
+
+impl Hashes {
+    pub fn new() -> Hashes {
+        Hashes {
+            messages: Vec::new(),
+            prepared: Vec::new(),
+            used: Vec::new(),
+            hand: 0,
+        }
+    }
+
+    /// The hash of a message, ready for the pairing, which is made and kept if it
+    /// isn't kept yet.
+    fn prepared(&mut self, message: &[u8; 32]) -> PreparedG2 {
+        let count = self.messages.len();
+        for place in 0..count {
+            if self.messages.get(place) == Some(message) {
+                if let Some(used) = self.used.get_mut(place) {
+                    *used = true;
+                }
+                if let Some(prepared) = self.prepared.get(place) {
+                    return prepared.clone();
+                }
+            }
+        }
+        let prepared = PreparedG2::new(&hash_to_g2_affine(message, SUITE));
+        if count < KEPT {
+            self.messages.push(*message);
+            self.prepared.push(prepared.clone());
+            self.used.push(false);
+            return prepared;
+        }
+        // Once round at most: then no place is marked any more.
+        'round: for _ in 0..KEPT {
+            if self.used.get(self.hand) != Some(&true) {
+                break 'round;
+            }
+            if let Some(used) = self.used.get_mut(self.hand) {
+                *used = false;
+            }
+            self.hand = self.hand.saturating_add(1) % KEPT;
+        }
+        if let Some(kept) = self.messages.get_mut(self.hand) {
+            *kept = *message;
+        }
+        if let Some(kept) = self.prepared.get_mut(self.hand) {
+            *kept = prepared.clone();
+        }
+        self.hand = self.hand.saturating_add(1) % KEPT;
+        prepared
+    }
+}
+
+impl Default for Hashes {
+    fn default() -> Hashes {
+        Hashes::new()
+    }
 }
