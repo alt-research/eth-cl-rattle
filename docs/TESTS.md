@@ -2147,6 +2147,109 @@ tools/node_load.py measure PID 1500 OUT.json http://127.0.0.1:PORT
 tools/node_load.py compare BEFORE.json AFTER.json
 ```
 
+### Less CPU at the head
+
+b23bb1d took 6.8 % of a core [beside five clients](#beside-five-clients-on-a-public-devnet), where
+Nimbus took 5.3 %, and d056e2e, which came after it, 6.5 to 7.0 % in the runs below. Three
+changes on it:
+
+- **The chain's thread sleeps until something is due** (f898794). It waited 5 ms at most for
+  news, as [above](#threads-that-sleep-until-there-is-work). Now it sleeps until news come or
+  until the next moment that its loop knows of, and looks again after 100 ms at most for what it
+  can't foresee, such as the pool's requests.
+- **Votes use the hashes of messages that others signed just before** (fe932be). Most votes of
+  a slot sign the same message. Nimbus, Lodestar and Lighthouse check the votes that wait at the
+  same time in one batch, Nimbus with one hash for those that sign the same message, but none
+  keeps a hash from one batch to the next. This node keeps the last 16, ready for the pairing,
+  so that a vote that comes alone needn't hash its message again: on a laptop, a signature
+  alone takes 698 µs with a kept hash and 940 to 990 µs without.
+- **The news for the API looks up a head's state root only for a new head** (52f002b), and not
+  each time the chain's thread wakes.
+
+And two changes to the libraries, on branches of their own that this repository doesn't use
+yet: in discv5-rattle, the round keys of AES made from 16 bytes and not from batches of 128 (on
+a laptop, a header is masked in 3.6 µs in place of 12.0), and the records in answers checked
+once while they are kept; in quic-rattle, `deadline()` without a vector (8 to 11 ns a call in
+place of 32 to 36).
+
+On December 24, 2026 (UTC), the builds followed the public `hegota-devnet-0` at the same time
+from one machine with 32 vCPUs, each with an eth-rattle of its own, without validators, and were
+measured once they had followed the head for 5 minutes. Most of them asked for no older blocks,
+by a change only for measuring, so that nodes that started from a checkpoint did no backfill.
+Other tests ran on the machine at the same time. Blocks and payloads
+(`execution_payload_available`) are in seconds after the start of the slot, by the median and
+the time that nine of ten had, over the same slots for all nodes of a run.
+
+**Each change alone**, in two runs of 25 minutes over 118 slots each:
+
+| Run | Build | CPU, % of a core | Chain's thread | Network's thread | Block | Payload |
+|---|---|---|---|---|---|---|
+| 1 | d056e2e | 6.86 | 3.68 | 2.35 | 0.19 / 0.66 | 0.63 / 1.17 |
+| 1 | With the sleep | 5.88 | 2.36 | 2.64 | 0.18 / 0.68 | 0.63 / 1.16 |
+| 1 | With the kept hashes | 6.87 | 3.42 | 2.57 | 0.18 / 0.65 | 0.60 / 1.17 |
+| 1 | With both | 5.52 | 2.23 | 2.40 | 0.18 / 0.65 | 0.58 / 1.15 |
+| 2 | d056e2e | 6.53 | 3.55 | 2.23 | 0.16 / 0.65 | 0.54 / 1.03 |
+| 2 | With the discv5 branch | 6.78 | 3.48 | 2.47 | 0.17 / 0.65 | 0.55 / 0.96 |
+| 2 | With fewer lookups | 6.98 | 3.55 | 2.60 | 0.16 / 0.65 | 0.54 / 0.95 |
+| 2 | The three, fewer lookups and the discv5 branch | 5.10 | 2.12 | 2.21 | 0.16 / 0.64 | 0.55 / 0.96 |
+
+**All together**, in two runs of 30 minutes over 142 slots each, the last one with the three
+changes as they are on this branch:
+
+| Run | Build | CPU, % of a core | Chain's thread | Network's thread | Block | Payload |
+|---|---|---|---|---|---|---|
+| 4 | d056e2e | 6.95 | 3.60 | 2.48 | 0.17 / 0.65 | 0.57 / 1.05 |
+| 4 | d056e2e | 6.77 | 3.55 | 2.37 | 0.17 / 0.64 | 0.58 / 1.01 |
+| 4 | The three, with fewer lookups | 5.39 | 2.00 | 2.50 | 0.16 / 0.65 | 0.57 / 1.04 |
+| 4 | The same, with both library branches | 5.19 | 2.06 | 2.24 | 0.17 / 0.65 | 0.58 / 1.00 |
+| 5 | d056e2e | 6.66 | 3.47 | 2.34 | 0.17 / 0.64 | 0.60 / 0.99 |
+| 5 | d056e2e | 6.85 | 3.42 | 2.55 | 0.17 / 0.64 | 0.58 / 1.06 |
+| 5 | The three | 5.04 | 1.93 | 2.26 | 0.17 / 0.65 | 0.60 / 1.03 |
+| 5 | The three, with both library branches | 4.94 | 1.97 | 2.10 | 0.17 / 0.65 | 0.58 / 1.06 |
+
+**With all blocks back to slot 0**, and with backfill as it is, one build at a time in the
+folder of the node that had fetched them, with its own key, in the same runs:
+
+| Run | Build | CPU, % of a core | Chain's thread | Network's thread | Memory, MB |
+|---|---|---|---|---|---|
+| 3 | The three, fewer lookups, both library branches | 5.56 | 2.13 | 2.52 | 73 |
+| 4 | d056e2e | 7.28 | 3.66 | 2.69 | 73 |
+| 5 | The three | 5.51 | 1.95 | 2.65 | 72 |
+
+- **What helped:** the sleep, by 1.0 % of a core in run 1, and 1.3 % in the chain's thread.
+  The kept hashes, by 0.26 % in the chain's thread alone, and by 0.36 % of a core on top of the
+  sleep. The news for the API wasn't measured alone: it saves two lookups each time the chain's
+  thread wakes. Together, the three took 1.6 to 1.8 % of a core less than d056e2e in run 5,
+  about a quarter, and 1.4 to 1.6 % in run 4 with the lookups. With both library branches, the
+  node took 4.94 %, and with backfill 5.51 %, where d056e2e took 7.28 % in run 4.
+- **What didn't:** a lookup every 30 s after one that found only known nodes, as Lighthouse
+  waits for its heartbeat then. Its node took 0.45 % more than d056e2e in run 2, and over 10
+  minutes of run 4 the two nodes with it sent and got 6,174 and 6,483 packets of discovery, and
+  the three without it 5,409 to 6,048. So the lookups weren't what discovery spent its time on,
+  and that change isn't in. The discv5 branch didn't show alone either: in profiles of a minute,
+  AES took 5.8 % of the network's thread before and 1.8 % after, about 0.1 % of a core.
+- **Worse, or not measured:** in run 5, nine of ten blocks had come by 0.652 and 0.654 s with
+  the changes, and by 0.641 and 0.644 s with d056e2e, but not so in run 4 (0.647 against 0.644
+  and 0.648), and slot by slot their blocks and payloads came within 1 ms of d056e2e's by the
+  median, as d056e2e's two nodes did of each other. In run 1, the node with the sleep alone had
+  payloads 8.9 ms later than d056e2e by the median, slot by slot. The node on port 26200, where it
+  ran, had the busiest network's thread of runs 1 and 2 whatever it ran, so a difference of 0.3 %
+  of a core between nodes of one run can be the ports. What the chain's thread can't foresee,
+  such as the pool's requests, now waits up to 100 ms and not 5 when no news come: at the head
+  that didn't show, and while catching up it wasn't measured. The 16 kept hashes take about
+  20 KB each, 0.3 MB in all: at the end of run 1, the two nodes with them had 55.2 and 55.3 MB,
+  and the two without 55.0.
+- **Copies with other keys** of the full folder fetched the columns of their own custody back to
+  slot 0, which took 33 to 36 % of a core and 1.8 to 1.9 GB, so only the node with the folder's
+  own key could run a build with backfill.
+- **What is left,** in profiles of a minute of the build with both library branches: the
+  chain's thread spent 60 % of its time on the arithmetic of BLS and 8 % on SHA-256; the
+  network's thread spent 19 % in `malloc` and `free`, 15 % in QUIC, 3.7 % on secp256k1 and 3.1
+  % on ChaCha20.
+- **Builds:** all were built by Cargo with both patches for this devnet's
+  [older rules](NETWORKS.md#public-networks), so they have no proofs. Built by Rattle, f898794,
+  fe932be and 52f002b have them.
+
 ## Izar
 
 Izar is the draft of the fork after Heze. v1.7.2 is the first release of the specs with tests
