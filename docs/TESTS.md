@@ -2033,6 +2033,28 @@ those lines, from 22:26 UTC, over 278 blocks that all had. It had applied 424 sa
   payloads come in, so the hour before shows how much this depends on the peers and the hour. Which of the six
   is first by a few milliseconds says little.
 
+**An hour with the version that was merged,** b23bb1d, from 23:36 UTC, beside the same others, over 286 blocks
+that all had. It had applied 751 saved blocks at its start:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB |
+|---|---|---|---|---|
+| This node, b23bb1d | 0.16 / 0.63 | 0.53 / 0.91 | 7 | 133 |
+| This node, 6a98b01 | 0.37 / 0.70 | 0.99 / 1.44 | 28 | 145 |
+| Lighthouse | 0.17 / 0.64 | 0.56 / 0.94 | 13 | 999 |
+| ethlambda | 0.17 / 0.64 | 0.59 / 0.96 | 48 | 380 |
+| Teku | 0.19 / 0.67 | 0.58 / 1.09 | 10 | 1,580 |
+| Lodestar | 0.17 / 0.64 | 0.58 / 0.98 | 22 | 1,657 |
+| Nimbus | 0.16 / 0.63 | 0.61 / 0.99 | 5 | 307 |
+
+- **Slot by slot,** it had a block 4 ms before the median of the five others, and a payload 40 ms before it.
+  For one slot in ten, it was more than 9 ms later with the block, and more than 52 ms with the payload.
+  Nimbus was first with blocks, by 3 ms.
+- **CPU and memory:** 6.8 % of a core, where Nimbus takes 5.3 %, and the least memory of the six. It had 17
+  peers, and the others 18 to 23.
+- **States on the disk:** about 50 minutes into the hour it saved a newer final state and the pointers that
+  name it, so [the state that got lost](#starting-again) before b23bb1d is there now.
+- **Builds:** as above, without proofs. Built by Rattle, b23bb1d has them.
+
 ```sh
 tools/side_by_side.py FOLDER sync OUT.json
 tools/side_by_side.py FOLDER start
