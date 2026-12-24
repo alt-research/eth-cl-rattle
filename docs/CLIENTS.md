@@ -79,6 +79,7 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | At most two open requests of a kind for each node | The consensus specs |
 | Blocks in ranges of 32 slots, the final part of the chain first, and unknown parents by their roots | Lighthouse, Lodestar |
 | Taking an empty answer as a hint and not as a proof that slots are empty | Lighthouse, Teku |
+| After an answer that ends too early, asking for the slots after its last block, as long as that brings more | Teku |
 | Checking the proposer's signature before keeping a block whose parent isn't known, since the root doesn't say which signature is with it | Teku, Prysm |
 | Waiting a little for columns by gossip before asking for them | Teku |
 | Proving all columns of a block together | Lighthouse |
