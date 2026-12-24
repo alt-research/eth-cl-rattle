@@ -2,9 +2,9 @@
 // holds, and every other case is refused.
 
 use super::exits::{exit_command, keystore};
-use super::folder;
 use super::hostile::{AGE, OURS};
 use super::manager::{Sent, node};
+use super::{folder, free_port};
 use crate::clock::now;
 use crate::connection::Connection;
 use crate::running::{Manager, Settings, Signer, run};
@@ -276,11 +276,7 @@ fn key_manager_with_tls() {
     let genesis = now() / 1000 - AGE;
     let sent = Sent::default();
     let node = node(genesis, json::to_hex(&[0x11; 48]), 1, sent);
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let token_path = format!("{base}/token.txt");
     {
         let (base, token_path, cert, key) =

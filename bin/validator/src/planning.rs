@@ -41,6 +41,8 @@ pub struct Planner<'a> {
     epoch: Option<u64>,
     /// Which epoch's lookout has been done.
     looked: Option<u64>,
+    /// The slot of the newest head that a node told of.
+    newest: u64,
     /// A node may have just started, or doesn't know of some committees yet.
     has_news: bool,
     /// What our validators have told builders. Each is signed once, so that builders see the
@@ -59,6 +61,7 @@ pub fn run(board: &Board) {
         nodes: Nodes::new(board),
         epoch: None,
         looked: None,
+        newest: 0,
         has_news: false,
         registrations: Vec::new(),
         registered: None,
@@ -108,7 +111,7 @@ impl Planner<'_> {
             facts.is_stale = false;
             std::mem::replace(&mut facts.has_new_keys, false)
         };
-        self.look_at_nodes();
+        self.look_at_nodes(slot);
         let is_new = is_before || self.epoch != Some(epoch);
         if fork >= Fork::Izar {
             // From now on, the chain knows validators by their other keys.
@@ -471,7 +474,7 @@ impl Planner<'_> {
     }
 
     /// Asks each node how it is. One that hasn't answered before has to be of our network.
-    fn look_at_nodes(&mut self) {
+    fn look_at_nodes(&mut self, slot: u64) {
         let board = self.board;
         for place in 0..board.nodes.len() {
             let Some(address) = board.nodes.get(place) else {
@@ -505,7 +508,11 @@ impl Planner<'_> {
                 .nodes
                 .get_from(place, bodies::SYNCING, read_syncing, SHORT_MS);
             let (health, note) = match &answer {
-                Ok(syncing) => (health(syncing), String::new()),
+                Ok(syncing) => {
+                    // No block is of a later slot, whatever a node says.
+                    self.newest = self.newest.max(syncing.head_slot.min(slot));
+                    (health(syncing, self.newest), String::new())
+                }
                 Err(reason) => (Health::Gone, format!(": {reason}")),
             };
             if let Some(known) = board.facts.lock().health.get_mut(place) {

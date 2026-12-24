@@ -1,5 +1,6 @@
 // The network: its subnets, its messages, and two nodes that talk to each other.
 
+use super::free_port;
 use crate::clock::{milliseconds, pause};
 use crate::network::discover::contact;
 use crate::network::place::Place;
@@ -15,7 +16,7 @@ use gossipsub::{Gossipsub, Rules, Verdict};
 use p2p_address::{PeerId, SecretKey};
 use peers::Contact;
 use reqresp::StatusV2;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, UdpSocket};
 use types::{Fork, Root, Spec};
 
 /// From hexadecimal digits.
@@ -471,11 +472,6 @@ impl Ends {
     }
 }
 
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
 fn node(secret: u8, port: u16) -> (Settings, Queues, Ends) {
     let settings = Settings {
         clock: clock(),
@@ -744,17 +740,12 @@ fn more_custody_groups_are_told() {
     both(move || run(settings, queues), move || grow(&ends, &name));
 }
 
-fn free_udp_port() -> u16 {
-    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-    socket.local_addr().unwrap().port()
-}
-
 /// The record of the node with this secret, at 127.0.0.1.
 fn record_of(secret: u8, tcp: u16, quic: Option<u16>) -> enr::Record {
     let place = Place {
         ip: Some(Ipv4Addr::LOCALHOST),
         tcp,
-        udp: free_udp_port(),
+        udp: free_port(),
         quic,
         ..place()
     };
@@ -814,11 +805,11 @@ fn dialing_node(
 
 #[test]
 fn nodes_talk_over_quic() {
-    let (tcp, quic) = (free_port(), free_udp_port());
+    let (tcp, quic) = (free_port(), free_port());
     let (mut other_settings, other_queues, theirs) = node(2, tcp);
     other_settings.quic = Some(quic);
     let (settings, queues, ours, contacts) =
-        dialing_node(1, Some(free_udp_port()), record_of(2, tcp, Some(quic)));
+        dialing_node(1, Some(free_port()), record_of(2, tcp, Some(quic)));
     both(
         move || run(settings, queues),
         move || {
@@ -869,9 +860,9 @@ fn a_node_without_quic_is_dialed_over_tcp() {
     // Its record names a port for QUIC, but nothing answers there.
     let tcp = free_port();
     let (other_settings, other_queues, theirs) = node(2, tcp);
-    let silent = free_udp_port();
+    let silent = free_port();
     let (settings, queues, ours, contacts) =
-        dialing_node(1, Some(free_udp_port()), record_of(2, tcp, Some(silent)));
+        dialing_node(1, Some(free_port()), record_of(2, tcp, Some(silent)));
     both(
         move || run(settings, queues),
         move || {
@@ -1103,7 +1094,7 @@ fn record6_of(secret: u8, tcp: u16, quic: Option<u16>, also_v4: bool) -> enr::Re
         v4: also_v4,
         v6: true,
         tcp,
-        udp: free_udp_port(),
+        udp: free_port(),
         quic,
         ..place()
     };
@@ -1119,15 +1110,12 @@ fn nodes_talk_over_quic_and_ipv6() {
     if !has_loopback6() {
         return;
     }
-    let (tcp, quic) = (free_port(), free_udp_port());
+    let (tcp, quic) = (free_port(), free_port());
     let (mut other_settings, other_queues, theirs) = node(2, tcp);
     other_settings.quic = Some(quic);
     other_settings.listen = IpAddr::from(Ipv6Addr::LOCALHOST);
-    let (mut settings, queues, ours, contacts) = dialing_node(
-        1,
-        Some(free_udp_port()),
-        record6_of(2, tcp, Some(quic), false),
-    );
+    let (mut settings, queues, ours, contacts) =
+        dialing_node(1, Some(free_port()), record6_of(2, tcp, Some(quic), false));
     settings.listen = IpAddr::from(Ipv6Addr::UNSPECIFIED);
     both(
         move || run(settings, queues),

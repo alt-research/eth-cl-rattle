@@ -3,6 +3,7 @@
 // and each has a made-up execution client.
 
 use super::execution::{Client, Mood};
+use super::free_port;
 use super::gloas::{Building, Chain as Maker, FIRST, SLOT_MS, genesis, serve};
 use crate::api::Told;
 use crate::chain::{Chain, Front};
@@ -373,11 +374,7 @@ fn run_with(
         trusted: None,
     };
     let mut node = open(&settings, times, Origin::File(&file)).unwrap();
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let front = Front {
         server: Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap(),
         config: Json::Null,

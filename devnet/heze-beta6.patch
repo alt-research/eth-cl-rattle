@@ -25,8 +25,141 @@ index 1d2ef93..b9cd852 100644
      }
      BeaconState {
          genesis_time;
+diff --git a/crates/fork_choice/src/tests.rs b/crates/fork_choice/src/tests.rs
+index 110b3eb..6b2eec3 100644
+--- a/crates/fork_choice/src/tests.rs
++++ b/crates/fork_choice/src/tests.rs
+@@ -53,10 +53,7 @@ fn store(s: &Spec, change: impl Fn(&mut BeaconState)) -> Store {
+                 .validator_pq_registrations
+                 .push(ValidatorPqRegistration {
+                     validator_index: index,
+-                    pq_data: [index as u8 + 1; 80],
+-                    target_index: index,
+-                    sweep_threshold: 0,
+-                    slot: 0,
++                    pq_data: [index as u8 + 1; 72],
+                 });
+         }
+     }
+@@ -78,6 +75,7 @@ fn counting(store: &mut Store) -> usize {
+ }
+ 
+ #[test]
++#[ignore = "v1.7.0-beta.6 has no Izar"]
+ fn only_the_core_counts_once_izar_starts() {
+     let s = spec(1);
+     let mut store = store(&s, |_| {});
+@@ -95,6 +93,7 @@ fn only_the_core_counts_once_izar_starts() {
+ }
+ 
+ #[test]
++#[ignore = "v1.7.0-beta.6 has no Izar"]
+ fn who_is_far_behind_counts_as_the_chain_did() {
+     let s = spec(5);
+     let mut store = store(&s, |_| {});
+@@ -135,6 +134,7 @@ fn votes_from_before_izar_end_with_it() {
+ }
+ 
+ #[test]
++#[ignore = "v1.7.0-beta.6 has no Izar"]
+ fn slashings_are_checked_with_the_new_keys() {
+     let s = spec(1);
+     let mut store = store(&s, |_| {});
+@@ -300,6 +300,7 @@ fn a_narrow_majority_does_not_keep_a_payload() {
+ 
+ /// While a node catches up, its head is far behind, and all the epochs up to now would take long.
+ #[test]
++#[ignore = "v1.7.0-beta.6 has no Izar"]
+ fn no_epoch_is_prepared_far_from_the_head() {
+     let s = spec(1);
+     for (epochs, is_made) in [(1, true), (3, true), (4, false), (100, false)] {
+@@ -318,6 +319,7 @@ fn no_epoch_is_prepared_far_from_the_head() {
+ 
+ /// What the next epoch starts with is made once, and is the same as if a block made it.
+ #[test]
++#[ignore = "v1.7.0-beta.6 has no Izar"]
+ fn the_next_epoch_is_ready_before_its_first_block() {
+     let s = spec(1);
+     let start = s.slots_per_epoch;
+diff --git a/crates/gossip/src/tests.rs b/crates/gossip/src/tests.rs
+index 51b5f65..cf8bc59 100644
+--- a/crates/gossip/src/tests.rs
++++ b/crates/gossip/src/tests.rs
+@@ -8,7 +8,6 @@ use types::{
+     SignedVoluntaryExit, Spec, Ssz, Validator, VoluntaryExit,
+ };
+ 
+-mod izar;
+ 
+ #[test]
+ fn names_are_read_back() {
+diff --git a/crates/pools/src/tests.rs b/crates/pools/src/tests.rs
+index 36dfa9d..69406c0 100644
+--- a/crates/pools/src/tests.rs
++++ b/crates/pools/src/tests.rs
+@@ -81,10 +81,7 @@ fn izar_network() -> (Spec, BeaconState, Shared) {
+             .validator_pq_registrations
+             .push(ValidatorPqRegistration {
+                 validator_index: i as u64,
+-                pq_data: [i as u8 + 1; 80],
+-                target_index: i as u64,
+-                sweep_threshold: 0,
+-                slot: 0,
++                pq_data: [i as u8 + 1; 72],
+             });
+     }
+     let mut shared = Shared::new();
+@@ -738,6 +735,7 @@ fn voters(step: &mut Step, attestation: &Attestation) -> Vec<u64> {
+ }
+ 
+ #[test]
++#[ignore = "v1.7.0-beta.6 has no Izar"]
+ fn from_izar_on_votes_go_in_one_by_one() {
+     let (s, mut state, mut shared) = izar_network();
+     let mut step = Step::new(&s, &mut state, &mut shared);
+@@ -797,6 +795,7 @@ fn from_izar_on_votes_go_in_one_by_one() {
+ }
+ 
+ #[test]
++#[ignore = "v1.7.0-beta.6 has no Izar"]
+ fn from_izar_on_a_block_has_room_for_so_many_signatures() {
+     let (mut s, mut state, mut shared) = izar_network();
+     s.max_orbit_attestation_signatures_per_block = 64;
+@@ -881,6 +880,7 @@ fn pq_vote_slashing(first: &[u64], second: &[u64]) -> AttesterSlashing {
+ }
+ 
+ #[test]
++#[ignore = "v1.7.0-beta.6 has no Izar"]
+ fn from_izar_on_slashings_are_only_of_those_who_broke_the_rules() {
+     let (s, mut state, mut shared) = izar_network();
+     let mut step = Step::new(&s, &mut state, &mut shared);
+diff --git a/crates/produce/src/tests.rs b/crates/produce/src/tests.rs
+index fb54b5f..11c6db2 100644
+--- a/crates/produce/src/tests.rs
++++ b/crates/produce/src/tests.rs
+@@ -12,7 +12,6 @@ use transition::{Shared, Step, signing};
+ use types::network::{PayloadAttestationMessage, SingleAttestation, SyncCommitteeMessage};
+ use types::*;
+ 
+-mod izar;
+ 
+ const COUNT: u64 = 64;
+ const ETH: u64 = 1_000_000_000;
+@@ -154,11 +153,7 @@ impl Network {
+             None
+         };
+         let wish = Wish {
+-            reveal: if s.has(Fork::Izar) {
+-                izar::reveal(proposer as u64, state.slot)
+-            } else {
+-                Reveal::Signature(self.keys[proposer].sign(&message).to_bytes())
+-            },
++            reveal: Reveal::Signature(self.keys[proposer].sign(&message).to_bytes()),
+             graffiti: *b"made by the pools of the network",
+             eth1_data: None,
+             deposits: Vec::new(),
 diff --git a/crates/transition/src/lib.rs b/crates/transition/src/lib.rs
-index e2c21d5..4b4f897 100644
+index 4b3e94c..35dfecd 100644
 --- a/crates/transition/src/lib.rs
 +++ b/crates/transition/src/lib.rs
 @@ -19,7 +19,6 @@ mod epoch;
@@ -126,8 +259,53 @@ index 7a833ad..0fb0b6b 100644
          };
          match self.builder_registration(&request.builder_pubkey) {
              Some(i) => self.state.builder_pq_registrations.set(i, registration),
+diff --git a/crates/transition/src/tests/registrations.rs b/crates/transition/src/tests/registrations.rs
+index fcc565b..b906da9 100644
+--- a/crates/transition/src/tests/registrations.rs
++++ b/crates/transition/src/tests/registrations.rs
+@@ -16,19 +16,10 @@ fn own(index: u8) -> ValidatorPqRegistrationRequest {
+     ValidatorPqRegistrationRequest {
+         source_address: ADDRESS,
+         validator_pubkey: pubkey(index),
+-        pq_data: [index + 100; 80],
+-        sweep_threshold: 0,
++        pq_data: [index + 100; 72],
+     }
+ }
+ 
+-/// A validator names the one that shall have its balance.
+-fn give(index: u8, taker: u8) -> ValidatorPqRegistrationRequest {
+-    let mut request = own(index);
+-    request.pq_data = [0; 80];
+-    request.pq_data[32..].copy_from_slice(&pubkey(taker));
+-    request
+-}
+-
+ /// Whose registrations there are.
+ fn registered(state: &BeaconState) -> Vec<u64> {
+     let list = state.validator_pq_registrations.to_vec();
+@@ -53,17 +44,12 @@ fn registrations_of_those_who_leave() {
+     // The last one takes the place of the one that goes.
+     step.initiate_exit(1).unwrap();
+     assert_eq!(registered(step.state), [0, 3, 2]);
+-    // Nobody can give its balance to one without a key, but to others.
+-    step.process_validator_pq_registration(&give(5, 1)).unwrap();
+-    assert_eq!(registered(step.state), [0, 3, 2]);
+-    step.process_validator_pq_registration(&give(5, 2)).unwrap();
+-    assert_eq!(registered(step.state), [0, 3, 2, 5]);
+     // A key that is still registered is taken, and that of one that left is free.
+     let mut other = own(6);
+     other.pq_data = own(3).pq_data;
+     step.process_validator_pq_registration(&other).unwrap();
+-    assert_eq!(registered(step.state), [0, 3, 2, 5]);
++    assert_eq!(registered(step.state), [0, 3, 2]);
+     other.pq_data = own(1).pq_data;
+     step.process_validator_pq_registration(&other).unwrap();
+-    assert_eq!(registered(step.state), [0, 3, 2, 5, 6]);
++    assert_eq!(registered(step.state), [0, 3, 2, 6]);
+ }
 diff --git a/crates/transition/src/total.rt b/crates/transition/src/total.rt
-index 5f44056..f31f6c3 100644
+index c06dbe3..b24b776 100644
 --- a/crates/transition/src/total.rt
 +++ b/crates/transition/src/total.rt
 @@ -21,7 +21,6 @@ mod epoch;
@@ -207,5 +385,42 @@ index e35c1c3..3bbc6c9 100644
 -        slot: u64;
 +        pq_data: [u8; 36];
      }
+ }
+ 
+diff --git a/crates/validator_core/src/pq_tests.rs b/crates/validator_core/src/pq_tests.rs
+index 3a08283..e691976 100644
+--- a/crates/validator_core/src/pq_tests.rs
++++ b/crates/validator_core/src/pq_tests.rs
+@@ -69,10 +69,6 @@ fn signatures_are_the_specs() {
+         let key = signer.public_key();
+         let named = as_pubkey(&key);
+         let root = match words[0] {
+-            "block" => {
+-                let block = BeaconBlock::read(&s, &ssz).unwrap();
+-                chain.block(&named, &block).signing_root
+-            }
+             "vote" => {
+                 let data = AttestationData::read(&s, &ssz).unwrap();
+                 chain.vote(&named, &data).signing_root
+@@ -85,10 +81,8 @@ fn signatures_are_the_specs() {
+                 let preferences = ProposerPreferences::read(&s, &ssz).unwrap();
+                 *chain.preferences(&preferences).signing_root()
+             }
+-            "envelope" => {
+-                let envelope = ExecutionPayloadEnvelope::read(&s, &ssz).unwrap();
+-                *chain.payload(&envelope).signing_root()
+-            }
++            // The requests in them were shorter in v1.7.0-beta.6.
++            "block" | "envelope" => continue,
+             // Only builders sign these.
+             "bid" => continue,
+             kind => panic!("{kind}"),
+@@ -106,7 +100,7 @@ fn signatures_are_the_specs() {
+         assert!(!xmss::verify(&key, &message(&root), &changed));
+         *kinds.entry(words[0].to_string()).or_default() += 1;
+     }
+-    assert_eq!(kinds.len(), 5);
++    assert_eq!(kinds.len(), 3);
+     assert!(kinds.values().all(|count| *count == 6));
  }
  
