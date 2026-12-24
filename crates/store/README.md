@@ -111,7 +111,9 @@ instead. Older versions don't know the folder, and leave it alone. A start witho
 access list, which the execution client keeps too. Each has the SHA-256 of the whole envelope's
 SSZ, and then the SSZ of the envelope in which those three lists are empty. On `hegota-devnet-0`,
 nine envelopes from slot 1,000 to 68,960 had 77 to 186 KB, of which 97 % were transactions and
-3 % the block access list, so a blinded one has about 1 KB.
+3 % the block access list. Of every 64th envelope there, 1,065 in all, the blinded records had
+921 to 1,316 bytes, so 4 KB each on the disk, and all came to the same bytes again with their
+own bodies. [TESTS.md](../../docs/TESTS.md#old-payloads-without-their-bodies) has the sizes.
 
 - Only envelopes from before the anchors of the pointers that stay are blinded, so a restart
   never needs one of them. Those after the oldest anchor stay whole, which are those of 1,000
@@ -123,13 +125,24 @@ nine envelopes from slot 1,000 to 68,960 had 77 to 186 KB, of which 97 % were tr
 - When another node asks for it, the body comes from the execution client again, and the
   envelope goes out only if it has the SHA-256 that was saved. So it is byte for byte what
   came, and what was checked then. If the execution client can't give it, the envelope is
-  left out of the answer, as the specs allow for one that a node doesn't have.
+  left out of the answer, as the specs allow for one that a node doesn't have. An answer of
+  the Beacon API waits for it, as one for an old state that the archive makes, and the last
+  16 that were filled are kept for a minute.
 - Without an execution client, or with one that doesn't answer
   `engine_getPayloadBodiesByHashV2`, all envelopes stay whole.
-- [`blinding.rs`](../../bin/beacon/src/blinding.rs) does this on a thread of its own, a few
-  envelopes at a time, the oldest first. So a folder of an older version gets smaller while
-  the node goes on. Older versions don't know the folder, and for them, the blinded envelopes
-  count as missing.
+- [`blinding.rs`](../../bin/beacon/src/blinding.rs) does this on a thread of its own, 32
+  envelopes at a time, the oldest first, and fills them again there for those who ask. So a
+  folder of an older version gets smaller while the node goes on, and the chain's thread
+  doesn't wait for the execution client. If that doesn't give the bodies of so many in time,
+  or its answer is too large, it is asked for fewer, down to one, and an envelope whose body
+  doesn't come alone stays whole until the next round. Older versions don't know the folder,
+  and for them, the blinded envelopes count as missing.
+
+What this costs: an old envelope comes only after the execution client has answered, and the
+execution client has to keep the bodies for as long as the envelopes are given out. One that
+prunes them, a new one that got the chain without its history, or none at all, and the blinded
+envelopes can't be given out any more, as in the other clients that do this. The node then
+leaves them out, and says so in its log.
 
 The SHA-256 is of all bytes, where the block hash of the payload is of the execution client's
 header, in which the three lists are tries. A check of the block hash, as Lighthouse has it,
@@ -214,6 +227,12 @@ crates/store/check/kill.py $C CHAIN OTHER_FOLDER 50
   After each crash, the last pointers that were done have to be there or newer ones, with
   every byte that they need. As a control, the same tests fail if one kind of sync is left
   out.
+- **Blinding.** The same disk loses power before, during and after each step of a chain of 48
+  slots whose final envelopes are blinded as the node does it, between its saves, pointers and
+  prunes: 13,258 crashes. After each, every envelope up to the head of the last pointers that
+  were done is there: the whole one as it was written, or the blinded one as it should be. The
+  same test fails if a whole one goes before its blinded one is there, or if one after the
+  anchor is blinded.
 - **Damage.** Each bit of a record is flipped and each length is tried. States, blocks and
   pointers are damaged in a full database, which has to find the next best.
 - **Real chains.** `store_check` writes them as a node would, and compares all that it finds

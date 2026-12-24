@@ -267,12 +267,13 @@ that were fetched for the time before a node's first state are "stored and serve
 their signatures need the same bytes. The Engine API says that a client may not answer for final
 payloads by hash, and gives `null` for one whose body it has pruned.
 
-Here it is as in Lodestar, with three differences, which [the database](../crates/store/README.md#blinded-envelopes)
+Here it is as in Lodestar, with three differences, which [the database](../crates/store/README.md#the-files)
 explains: a payload is kept without its body only if the execution client gave that body back already,
 and it came to the same bytes; only payloads from before the oldest state that a restart may begin with,
 so that a restart never needs a body; and what comes back is checked against a SHA-256 of all the
 bytes of the envelope, so that it is the envelope as it came. Without an execution client, or with one
-that doesn't answer, payloads stay whole, as in Lighthouse.
+that doesn't answer, payloads stay whole, as in Lighthouse. [TESTS.md](TESTS.md#old-payloads-without-their-bodies)
+has the sizes of the folders before and after, beside those of the other clients.
 
 ## The EIPs and tests that they use
 
