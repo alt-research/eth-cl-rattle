@@ -12,7 +12,7 @@ mod pointers;
 mod record;
 mod recovery;
 
-pub use actions::{Action, removals, writes};
+pub use actions::{Action, removals, writes, writes_together};
 pub use columns::Part;
 pub use history::History;
 pub use index::{Index, Keep, Missing, Place};
