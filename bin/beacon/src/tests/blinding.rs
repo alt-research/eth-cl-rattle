@@ -9,8 +9,9 @@ use crate::queue::Queue;
 use crate::serve::{Library, Piece};
 use json::to_hex;
 use reqresp::{Request, SlotRange};
+use std::sync::atomic::Ordering::SeqCst;
 use std::time::{Duration, Instant};
-use store::{Checkpoint, Place, Pointers, Record};
+use store::{Checkpoint, Keep, Place, Pointers, Record};
 use types::{
     BeaconState, ExecutionPayload, Fork, Root, Seq, SignedBeaconBlock,
     SignedExecutionPayloadEnvelope, Ssz, Transaction, Withdrawal, encode,
@@ -344,6 +345,97 @@ fn payloads_stay_whole_unless_the_execution_client_gives_them_back() {
             assert_eq!(index.blinded(root).is_some(), is_blinded);
             assert_eq!(index.envelope(root).is_none(), is_blinded);
         }
+        drop(blinding);
+        thread.join().unwrap();
+    });
+}
+
+/// The bodies as an execution client has them that got the blocks from other nodes, and never
+/// ran them.
+fn bodies_without_lists(envelopes: &[SignedExecutionPayloadEnvelope]) -> Vec<([u8; 32], String)> {
+    let mut bodies = bodies(envelopes);
+    for (_, body) in &mut bodies {
+        let start = body.find("\"blockAccessList\"").unwrap();
+        body.replace_range(start.., "\"blockAccessList\":null}");
+    }
+    bodies
+}
+
+#[test]
+fn an_execution_client_without_access_lists_is_enough() {
+    let client = Client::new("lists");
+    let engine = Some((client.url.as_str(), client.secret.as_str()));
+    with_gloas("lists", engine, 1, |node| {
+        let (roots, envelopes) = save_chain(node);
+        *client.bodies.lock().unwrap() = Some(bodies_without_lists(&envelopes));
+        let by_root = Request::PayloadsByRoot(Seq::new(roots.clone()));
+        let before = ready(pieces(node, &by_root));
+        // One that an older version blinded, without its access list: only a client that has the
+        // list can give it out again.
+        let s = node.settings.spec.at(Fork::Gloas);
+        let mut bare = envelopes[0].clone();
+        let payload = &mut bare.message.payload;
+        payload.transactions = Seq::new(Vec::new());
+        payload.withdrawals = Seq::new(Vec::new());
+        payload.block_access_list = Seq::new(Vec::new());
+        let whole = encode(&s, &envelopes[0]);
+        let bare = encode(&s, &bare);
+        let record = Record::blinded(FIRST, roots[0], &whole, &bare);
+        node.database.save(&[record]).unwrap();
+        let nothing_old = Keep {
+            blocks_from: 0,
+            columns_from: 0,
+            periods_from: 0,
+        };
+        node.database.prune(&nothing_old).unwrap();
+        assert_eq!(files_in(node, "envelopes").0, 6);
+
+        let (blinder, mut blinding) = node.blinder().unwrap();
+        let orders = Queue::new();
+        let thread = std::thread::spawn(move || blinder.run());
+        run_until(node, &mut blinding, &orders, |node, _| {
+            files_in(node, "envelopes").0 == 2 && files_in(node, "blinded_envelopes").0 == OLD
+        });
+        let answered = answer(node, &mut blinding, &orders, &by_root);
+        assert_eq!(answered, before[1..]);
+        *client.bodies.lock().unwrap() = Some(bodies(&envelopes));
+        assert_eq!(answer(node, &mut blinding, &orders, &by_root), before);
+        drop(blinding);
+        thread.join().unwrap();
+    });
+}
+
+#[test]
+fn payloads_that_stay_whole_are_tried_again_after_a_day() {
+    const MINUTE: u64 = 60_000;
+    let client = Client::new("day");
+    let engine = Some((client.url.as_str(), client.secret.as_str()));
+    with_gloas("day", engine, 1, |node| {
+        let (_, envelopes) = save_chain(node);
+        // It only has the bodies of some.
+        *client.bodies.lock().unwrap() = Some(bodies(&envelopes[..2]));
+        let (blinder, mut blinding) = node.blinder().unwrap();
+        let orders = Queue::new();
+        let thread = std::thread::spawn(move || blinder.run());
+        let mut now = 1_000 * MINUTE;
+        // Lets so many minutes go by, with time for the thread after each.
+        let mut pass = |node: &mut Node, blinding: &mut Blinding, minutes: u64| {
+            for _ in 0..minutes {
+                now += MINUTE;
+                blinding.run_at(now, node, &orders);
+                std::thread::sleep(Duration::from_millis(if minutes < 100 { 20 } else { 1 }));
+            }
+        };
+        pass(node, &mut blinding, 20);
+        assert_eq!(files_in(node, "blinded_envelopes").0, 2);
+        assert_eq!(client.asked_bodies.load(SeqCst), OLD);
+        // They aren't asked for again that day, though the client has them now.
+        *client.bodies.lock().unwrap() = Some(bodies(&envelopes));
+        pass(node, &mut blinding, 23 * 60);
+        assert_eq!(client.asked_bodies.load(SeqCst), OLD);
+        pass(node, &mut blinding, 90);
+        assert_eq!(files_in(node, "blinded_envelopes").0, OLD);
+        assert_eq!(client.asked_bodies.load(SeqCst), OLD + 3);
         drop(blinding);
         thread.join().unwrap();
     });

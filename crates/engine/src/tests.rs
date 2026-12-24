@@ -775,6 +775,13 @@ fn bodies_of_old_payloads() {
     body.clone().fill(&mut payload);
     assert!(Body::of(&payload) == body);
     assert_eq!(payload.block_number, 5);
+    // An access list that is there stays, whether or not the client has it too.
+    payload.block_access_list = types::Seq::new(vec![0xc2]);
+    for (body, count) in [(empty, 0), (body, 2)] {
+        body.fill(&mut payload);
+        assert_eq!(payload.transactions.len(), count);
+        assert_eq!(payload.block_access_list.to_vec(), [0xc2]);
+    }
 
     let too_many = format!("[{}]", vec![r#""0x01""#; 1_048_577].join(","));
     for wrong in [

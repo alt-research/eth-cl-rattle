@@ -105,9 +105,9 @@ impl Record {
         Record::plain(Name::of_block(Kind::Envelope, slot, block), ssz)
     }
 
-    /// A final payload envelope without its transactions, withdrawals and block access list,
-    /// with the slot and the root of its block. It has the SHA-256 of the whole envelope's SSZ,
-    /// and then the SSZ of the blinded one, in which those three lists are empty. The whole one
+    /// A final payload envelope without its transactions and withdrawals, with the slot and the
+    /// root of its block. It has the SHA-256 of the whole envelope's SSZ, and then the SSZ of
+    /// the blinded one, in which those two lists are empty. The whole one
     /// is given out again only if it has that SHA-256, so byte for byte as it came.
     pub fn blinded(slot: u64, block: Root, whole: &[u8], blinded: &[u8]) -> Record {
         let mut content = Vec::with_capacity(blinded.len().saturating_add(32));

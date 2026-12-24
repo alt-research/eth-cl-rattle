@@ -47,6 +47,8 @@ pub struct Client {
     pub payloads: Arc<Mutex<Vec<(u64, u64)>>>,
     /// The bodies of old payloads by their block hashes, in JSON, if it has that method.
     pub bodies: Arc<Mutex<Option<Bodies>>>,
+    /// How many bodies it was asked for.
+    pub asked_bodies: Arc<AtomicUsize>,
 }
 
 impl Client {
@@ -62,6 +64,8 @@ impl Client {
         let blobs = Arc::new(Mutex::new(None));
         let payloads = Arc::new(Mutex::new(Vec::new()));
         let bodies: Arc<Mutex<Option<Bodies>>> = Arc::new(Mutex::new(None));
+        let asked_bodies = Arc::new(AtomicUsize::new(0));
+        let body_count = Arc::clone(&asked_bodies);
         let kept = Arc::clone(&bodies);
         let pool: Arc<Mutex<Option<String>>> = Arc::clone(&blobs);
         let (shared, counter, told) = (Arc::clone(&mood), Arc::clone(&heads), Arc::clone(&last));
@@ -71,7 +75,7 @@ impl Client {
                 let (mood, heads) = (Arc::clone(&shared), Arc::clone(&counter));
                 let (last, pool) = (Arc::clone(&told), Arc::clone(&pool));
                 let handed = Arc::clone(&handed);
-                let kept = Arc::clone(&kept);
+                let (kept, body_count) = (Arc::clone(&kept), Arc::clone(&body_count));
                 std::thread::spawn(move || {
                     let mut stream = stream.unwrap();
                     let mut buffer = vec![0; 1 << 16];
@@ -103,6 +107,7 @@ impl Client {
                         } else if asked.contains("getPayloadBodiesByHashV2") {
                             let kept = kept.lock().unwrap().clone().expect("it has no such method");
                             let hashes = hashes_in(&asked);
+                            body_count.fetch_add(hashes.len(), SeqCst);
                             if let Mood::Few(most) = now
                                 && hashes.len() > most
                             {
@@ -154,6 +159,7 @@ impl Client {
             blobs,
             payloads,
             bodies,
+            asked_bodies,
         }
     }
 
