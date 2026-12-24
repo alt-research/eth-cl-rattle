@@ -22,6 +22,7 @@ use gossip::{Seen, Topic};
 use json::Json;
 use kzg::{CellProver, Setup};
 use peers::Pool;
+use reqresp::StatusV2;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -168,6 +169,20 @@ impl Feed<'_, '_> {
             .iter()
             .find(|heard| heard.topic == topic && heard.root == *root);
         found.map(|heard| heard.at)
+    }
+
+    /// Another node comes that is where this one is, so this one joins the gossip.
+    fn join(&self) {
+        let status = StatusV2 {
+            fork_digest: [0; 4],
+            finalized_root: [0; 32],
+            finalized_epoch: 0,
+            head_root: [0; 32],
+            head_slot: 0,
+            earliest_available_slot: 0,
+        };
+        self.events.put(Event::Status(1, status, Vec::new()));
+        pause(100);
     }
 
     /// When the execution client was handed each payload, and when it answered.
@@ -492,6 +507,7 @@ fn reopen(folder: &Path, times: Genesis, act: impl FnOnce(&mut crate::node::Node
 fn a_slow_disk_holds_up_no_news() {
     let mut root = None;
     let (folder, times) = run_with("disk", Mood::Well, false, |feed| {
+        feed.join();
         let slot = feed.next_slot();
         let made = feed.make(slot);
         feed.send(Topic::Block, &made.block);
@@ -519,6 +535,38 @@ fn a_slow_disk_holds_up_no_news() {
     reopen(&folder, times, |node| {
         assert_eq!(Some(node.head), root);
         assert!(node.database.envelope(&node.head).unwrap().is_some());
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A node that catches up isn't in the gossip yet. It adds block after block with their
+/// payloads, though the disk has taken nothing, and later all of them are there.
+#[test]
+fn a_node_that_catches_up_does_not_wait_for_the_disk() {
+    let mut roots = Vec::new();
+    let (folder, times) = run_with("behind", Mood::Well, false, |feed| {
+        let first = feed.next_slot();
+        for slot in first..first + 3 {
+            let made = feed.make(slot);
+            feed.send(Topic::Block, &made.block);
+            feed.send(Topic::Payload, &made.payload);
+            feed.send_columns(&made);
+            let added = feed.wait_for("execution_payload", &made.root, 2000);
+            assert!(added.is_some());
+            roots.push(made.root);
+        }
+        let kept = feed.folder.join("data/blocks");
+        assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 0);
+        feed.disk.store(true, Ordering::SeqCst);
+        pause(500);
+    });
+    reopen(&folder, times, |node| {
+        assert_eq!(Some(&node.head), roots.last());
+        for root in &roots {
+            assert!(node.database.envelope(root).unwrap().is_some());
+            let place = node.store.find(root).unwrap();
+            assert!(node.store.has_payload(place));
+        }
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }
@@ -712,6 +760,7 @@ fn a_kill_before_and_after_a_payload_is_saved() {
     let (after_news, after_adding) = (killed("after-news"), killed("after-adding"));
     let mut root = None;
     let (folder, times) = run_with("kill", Mood::Slow(300), false, |feed| {
+        feed.join();
         let slot = feed.next_slot();
         let made = feed.make(slot);
         feed.send(Topic::Block, &made.block);

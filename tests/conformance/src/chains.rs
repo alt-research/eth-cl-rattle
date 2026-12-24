@@ -140,6 +140,11 @@ impl<'a> Chain<'a> {
                 self.accepted.insert(root);
                 // A block also tells the store what is in it.
                 self.store.take_votes(&signed.message, false);
+                let place = self.store.find(&root).ok_or("a block is lost")?;
+                let is_right = self.store.at_block(place, |step| step.has_right_totals());
+                if !matches!(is_right, Ok(Ok(true))) {
+                    return Err("the sums that are kept with a block are wrong".to_string());
+                }
             }
             return Ok(outcome);
         }

@@ -128,9 +128,11 @@ impl Store {
             && before.state.latest_execution_payload_header == ExecutionPayloadHeader::zero(&s)
             && block.body.execution_payload != ExecutionPayload::zero(&s);
 
-        let (from, mut state) = self.state_before(parent, block.slot)?;
+        let (from, mut state, totals) = self.state_before(parent, block.slot)?;
         let mut step = Step::new(&self.s.at(from), &mut state, &mut self.shared);
+        step.recall(&totals);
         step.apply(signed)?;
+        let totals = step.totals();
         let request = step.payload_request.take();
         if is_merge {
             self.check_merge(block, execution)?;
@@ -164,6 +166,7 @@ impl Store {
         );
         let mut entry = self.new_entry(root, block, state, Some(parent));
         entry.payload = payload;
+        entry.totals = totals;
         self.note_time(&mut entry);
         let is_timely = entry.is_timely;
         let place = self.insert(entry);

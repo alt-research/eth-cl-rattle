@@ -32,6 +32,7 @@ mod slashings;
 mod slots;
 mod step;
 mod sync_committee;
+mod totals;
 mod trust;
 mod upgrade;
 mod validators;
@@ -47,6 +48,7 @@ pub use post_quantum::{PqCheck, is_vrf_proof, legacy_key, legacy_vrf_root};
 pub use rewards::{AttestationRewards, Deltas, IdealReward};
 pub use shared::{KeyBatch, Shared};
 pub use step::Step;
+pub use totals::Totals;
 pub use trust::check_state;
 pub use validators::{is_active, is_slashable_data};
 

@@ -149,7 +149,7 @@ impl<'a> Step<'a> {
         let epoch = self.epoch_to_fix();
         let slots = self.s.slots_per_epoch as usize;
         let mut window = rest(self.state.ptc_window.to_vec(), slots);
-        window.extend(self.find_ptcs(epoch)?);
+        window.extend(self.find_new_ptcs(epoch)?);
         self.state.ptc_window.replace(window);
         Ok(())
     }

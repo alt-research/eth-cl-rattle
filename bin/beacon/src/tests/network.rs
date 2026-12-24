@@ -166,6 +166,11 @@ fn sets_of_subnets() {
     assert_eq!(all.lacking(&[all, all]), all);
     assert_eq!(all.lacking(&[all, all, five]), all.without(five));
     assert!(all.lacking(&[all, all, all]).is_empty());
+    // While a node catches up, only columns count.
+    let columns = Subnets::of(Topic::Column(127));
+    assert_eq!(all.only_columns(), columns);
+    assert_eq!(all.only_columns().with(all.without_columns()), all);
+    assert_eq!(all.only_columns().lacking(&[all, five, five]), columns);
 }
 
 #[test]
