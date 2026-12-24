@@ -477,7 +477,7 @@ impl<'a> Step<'a> {
     }
 
     /// Sets the flags of the attesters, and rewards the proposer for new ones.
-    fn count_attestation(
+    pub(crate) fn count_attestation(
         &mut self,
         data: &AttestationData,
         attesters: &[u64],

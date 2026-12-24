@@ -4,7 +4,7 @@ use crate::constants::TIMELY_TARGET;
 use crate::shared::Shared;
 use crate::step::Step;
 use crate::totals::Targets;
-use types::{BeaconState, FAR_FUTURE, Fork, Spec, Ssz, Validator};
+use types::{AttestationData, BeaconState, FAR_FUTURE, Fork, Spec, Ssz, Validator};
 
 const ETH: u64 = 1_000_000_000;
 
@@ -74,6 +74,51 @@ fn sums_stay_right_when_validators_are_slashed() {
     assert_eq!(step.targets.unwrap().previous, 0);
 }
 
+#[test]
+fn sums_grow_with_the_votes() {
+    let s = Spec::mainnet(Fork::Gloas);
+    let mut state = state(&s);
+    let active = |from: usize, until: usize| -> Vec<u64> {
+        let is_active = |place: &usize| place % 5 < from && place % 3 < until;
+        (0..64)
+            .filter(is_active)
+            .map(|place| place as u64)
+            .collect()
+    };
+    let votes = [
+        (true, active(4, 2), [true, false, true]),
+        (true, active(4, 2), [true, true, false]),
+        (true, active(4, 2), [true, true, true]),
+        (false, active(3, 3), [false, false, true]),
+        (false, active(3, 3), [false, true, true]),
+    ];
+    let mut shared = Shared::new();
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    step.proposer = Some(1);
+    step.learn_totals().unwrap();
+    let mut changes = Vec::new();
+    for (is_current, attesters, flags) in votes {
+        let mut data = AttestationData::zero(&s);
+        data.target.epoch = if is_current { 2 } else { 1 };
+        data.slot = data.target.epoch * s.slots_per_epoch;
+        let before = step.targets.unwrap();
+        // One after the other, so that one mistake can't make up for another.
+        for attester in attesters {
+            step.count_attestation(&data, &[attester], &flags, is_current)
+                .unwrap();
+            assert!(step.has_right_totals().unwrap(), "after {attester}");
+        }
+        let after = step.targets.unwrap();
+        changes.push((
+            after.previous > before.previous,
+            after.current > before.current,
+        ));
+    }
+    // Only the first vote for the right target counts.
+    let (none, previous, current) = ((false, false), (true, false), (false, true));
+    assert_eq!(changes, [none, current, none, none, previous]);
+}
+
 /// Another step goes on with them, but not in another epoch.
 #[test]
 fn sums_are_for_one_epoch() {
@@ -89,7 +134,9 @@ fn sums_are_for_one_epoch() {
     step.process_slots(2 * s.slots_per_epoch + 5).unwrap();
     assert!(step.active.is_some() && step.targets.is_some());
     assert!(step.has_right_totals().unwrap());
-    state.slot = 3 * s.slots_per_epoch;
+    // What was summed up for one epoch is wrong in the next.
+    step.process_slots(3 * s.slots_per_epoch).unwrap();
+    assert!(step.active.is_none() && step.targets.is_none());
     let mut step = Step::new(&s, &mut state, &mut shared);
     step.recall(&totals);
     assert!(step.active.is_none() && step.targets.is_none());
