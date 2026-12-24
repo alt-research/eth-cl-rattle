@@ -46,6 +46,7 @@ best on plain functions and loops.
 | Hash trees that remember the parts that didn't change | All clients, each in its own way | [tree.rs](../crates/ssz/src/tree.rs) |
 | States that share the parts that are the same | All clients, each in its own way: see [below](#how-many-states-fit-in-memory) | [pages.rs](../crates/ssz/src/pages.rs) |
 | Shuffling a whole list at once, and not each index alone | Lighthouse, and most others | [shuffle.rs](../crates/transition/src/shuffle.rs) |
+| What the active validators hold, and how much of that has voted for the right target, summed up once and kept until the epoch ends, instead of counted again for each block | Lighthouse (`ProgressiveBalancesCache`), Teku, Lodestar | [totals.rs](../crates/transition/src/totals.rs) |
 | Blocks of fork choice in one list, each after its parent | The proto-array, by protolambda, which most clients use | [tree.rs](../crates/fork_choice/src/tree.rs) |
 | Keeping only the newest messages for slashing protection | EIP-3076's minimal strategy | [slashing_protection](../crates/slashing_protection/src) |
 | Running the official vectors as the main test | All clients | [tests/conformance](../tests/conformance) |
@@ -87,6 +88,7 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Moving to the new topics before a fork, and leaving the old ones two epochs after | All clients |
 | Two subnets of votes that the node's name decides, and others every 256 epochs | The consensus specs, Prysm, Lodestar. Lighthouse always keeps the same two |
 | At least three nodes in each subnet that is needed, and room for a few more if some lack them | Lighthouse, Prysm |
+| Looking for nodes with this node's columns while it catches up, too | Lighthouse |
 | Beyond the target, every 30 seconds, goodbyes first to nodes with a bad score, then to those in no needed subnet, then from the most crowded subnets, but not to the last ones of a subnet, and no dialing them again for five minutes | Lighthouse and Lodestar for the order and the time; Prysm and Lodestar for the five minutes |
 | A fifth of the target kept of the nodes that this one dialed | Lighthouse, which keeps 30 %, and Lodestar, 10 % |
 | One socket for both families on `::`, and IPv4 alone where that can't be | Nimbus, and Teku with `::` |
