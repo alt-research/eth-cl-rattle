@@ -268,6 +268,56 @@ fn a_block_s_votes_go_to_its_own_voters() {
     assert_eq!(given(Some(([9; 32], kept))), (voters, true));
 }
 
+/// Whether votes are moved one by one or all are counted again, the totals are right.
+#[test]
+fn totals_follow_the_votes() {
+    let s = spec(FAR_FUTURE);
+    let mut store = store(&s, |_| ());
+    for slot in 1..3 {
+        let block = first_block(&store, slot);
+        let state = store.entries[0].state.clone();
+        let entry = store.new_entry(block.root(&s), &block, state, Some(0));
+        store.insert(entry);
+    }
+    let balances = store.balances().unwrap().each.clone();
+    store.equivocating = vec![false; COUNT as usize];
+    store.equivocating[20] = true;
+    store.justified_scores().unwrap();
+    let mut moved_so_far = 0;
+    // The last vote is older than those before it, so it moves nothing.
+    for (slot, place, index, many) in [
+        (4, 0, 0, false),
+        (5, 1, 1, false),
+        (6, 2, 0, true),
+        (7, 1, 0, false),
+        (9, 2, 1, true),
+        (8, 0, 0, false),
+    ] {
+        let mut data = vote(&store, slot);
+        data.index = index;
+        if many {
+            store.moved = 5000;
+        }
+        let attesters: Vec<u64> = (slot * 2..slot * 2 + 30).collect();
+        store.count_votes(&data, place, &attesters);
+        assert_eq!(store.tally.is_none(), many);
+        let scores = store.justified_scores().unwrap();
+        assert_eq!(scores, store.attestation_scores(&balances), "{slot}");
+        let all: u64 = scores[0][2];
+        assert!(all > moved_so_far || slot == 8);
+        moved_so_far = all;
+        if many {
+            assert_eq!(store.moved, 0);
+        }
+    }
+    // Where a block no longer is, its votes count for nothing.
+    let mut message = store.last_message(30).unwrap();
+    assert_eq!(message.place(), Some(2));
+    message.set_place(None);
+    assert_eq!((message.place(), message.slot), (None, 9));
+    assert_eq!(size_of_val(&store.messages[30]), 16);
+}
+
 #[test]
 fn who_signed_twice_counts_for_the_block_even_if_slashed() {
     let s = spec(0);

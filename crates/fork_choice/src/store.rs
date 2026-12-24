@@ -13,13 +13,45 @@ pub(crate) const UNKNOWN: Invalid = Invalid("a block isn't in the store");
 /// What no block has as its root.
 pub(crate) const NO_ROOT: Root = [0; 32];
 
-/// The last vote of a validator.
+/// The last vote of a validator. There is one for each, and they are looked at in no order, so
+/// they are small: 16 bytes.
 #[derive(Clone, Copy)]
 pub(crate) struct Message {
     pub slot: u64,
-    /// `None` if the block is no longer in the store.
-    pub place: Option<usize>,
+    /// `GONE` if the block is no longer in the store.
+    place: u32,
     pub payload_present: bool,
+}
+
+const GONE: u32 = u32::MAX;
+
+impl Message {
+    pub fn new(slot: u64, place: Option<usize>, payload_present: bool) -> Message {
+        let mut message = Message {
+            slot,
+            place: GONE,
+            payload_present,
+        };
+        message.set_place(place);
+        message
+    }
+
+    /// Where the block is that it is for.
+    pub fn place(&self) -> Option<usize> {
+        if self.place == GONE {
+            None
+        } else {
+            Some(self.place as usize)
+        }
+    }
+
+    pub fn set_place(&mut self, place: Option<usize>) {
+        self.place = match place {
+            // No store has nearly as many blocks.
+            Some(place) if place < GONE as usize => place as u32,
+            _ => GONE,
+        };
+    }
 }
 
 /// A vote of a member of the payload timeliness committee.
@@ -110,6 +142,8 @@ pub struct Store {
     /// What votes for each node itself, with the balances above. It changes with each vote,
     /// since counting all of them takes long. `None` if they have to be counted again.
     pub(crate) tally: Option<Scores>,
+    /// How many votes have come since all were counted for it.
+    pub(crate) moved: usize,
     /// The attesters in the last block that was added, for `take_votes`.
     pub(crate) voters: Option<(Root, Vec<Vec<u64>>)>,
 }
@@ -163,6 +197,7 @@ impl Store {
             balances: None,
             messages: Vec::new(),
             tally: None,
+            moved: 0,
             voters: None,
             s,
         };
