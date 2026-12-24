@@ -2227,9 +2227,10 @@ On December 24, 2026 (UTC), the builds followed the public `hegota-devnet-0` at 
 from one machine with 32 vCPUs, each with an eth-rattle of its own, without validators, and were
 measured once they had followed the head for 5 minutes. Most of them asked for no older blocks,
 by a change only for measuring, so that nodes that started from a checkpoint did no backfill.
-Other tests ran on the machine at the same time. Blocks and payloads
-(`execution_payload_available`) are in seconds after the start of the slot, by the median and
-the time that nine of ten had, over the same slots for all nodes of a run.
+For the first 11 minutes of run 1, nodes of another test still caught up on another network on
+the same machine, whose load was up to 74 then; in runs 2 to 5 it was 23 at most. Blocks and
+payloads (`execution_payload_available`) are in seconds after the start of the slot, by the
+median and the time that nine of ten had, over the same slots for all nodes of a run.
 
 **Each change alone**, in two runs of 25 minutes over 118 slots each:
 
