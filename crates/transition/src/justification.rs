@@ -27,13 +27,24 @@ impl<'a> Step<'a> {
     }
 
     pub fn process_justification_and_finalization(&mut self) -> Outcome {
-        let brief = self.brief()?;
-        self.justify(&brief)
+        // The first checkpoints have no real roots.
+        if self.current_epoch() <= GENESIS_EPOCH + 1 {
+            return Ok(());
+        }
+        let Some(targets) = self.targets()? else {
+            let brief = self.brief()?;
+            return self.justify(&brief);
+        };
+        let total = self.active().balance;
+        self.justify_by(
+            total,
+            self.at_least_one_increment(targets.previous),
+            self.at_least_one_increment(targets.current),
+        )
     }
 
     /// As `process_justification_and_finalization`.
     pub(crate) fn justify(&mut self, brief: &Brief) -> Outcome {
-        // The first checkpoints have no real roots.
         if self.current_epoch() <= GENESIS_EPOCH + 1 {
             return Ok(());
         }
@@ -42,6 +53,11 @@ impl<'a> Step<'a> {
             None => self.active().balance,
         };
         let (previous_balance, current_balance) = self.target_balances(brief)?;
+        self.justify_by(total, previous_balance, current_balance)
+    }
+
+    /// The same with the balance of all, and that which attested to the right targets.
+    fn justify_by(&mut self, total: u64, previous_balance: u64, current_balance: u64) -> Outcome {
         let previous = self.previous_epoch();
         let current = self.current_epoch();
         let old_previous = self.state.previous_justified_checkpoint;

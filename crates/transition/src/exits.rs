@@ -183,6 +183,7 @@ impl<'a> Step<'a> {
     pub(crate) fn slash(&mut self, place: usize) -> Outcome {
         let epoch = self.current_epoch();
         self.initiate_exit(place)?;
+        self.drop_target(place)?;
         let vector = self.s.epochs_per_slashings_vector;
         let validator = self.state.validators.edit(place)?;
         validator.set_slashed();

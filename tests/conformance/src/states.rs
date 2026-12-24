@@ -118,7 +118,14 @@ fn apply_blocks(case: &Case, s: &Spec, blocks: &[SignedBeaconBlock]) -> Result<(
             if case.is_too_late(block.message.slot, step.state.slot) {
                 return Err(Failure::Error("too late".to_string()));
             }
+            // Sums over all validators are kept from block to block.
+            step.learn_totals()?;
             step.apply(block)?;
+            if !step.has_right_totals()? {
+                return Err(Failure::Error(
+                    "the sums that are kept are wrong".to_string(),
+                ));
+            }
         }
         Ok(())
     })

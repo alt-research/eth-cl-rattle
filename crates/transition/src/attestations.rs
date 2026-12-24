@@ -530,7 +530,11 @@ impl<'a> Step<'a> {
             if new == old {
                 continue;
             }
-            let balance = self.state.validators.at(place)?.effective_balance;
+            let validator = self.state.validators.at(place)?;
+            let (balance, is_slashed) = (validator.effective_balance, validator.slashed());
+            if (new ^ old) >> TIMELY_TARGET & 1 == 1 {
+                self.add_target(is_current, is_slashed, balance);
+            }
             let mut base_reward = self.base_reward(balance)?;
             if has(&orbit, *attester) {
                 base_reward = scale(base_reward, candidates, orbit.len() as u64)?;
