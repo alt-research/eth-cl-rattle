@@ -4,7 +4,7 @@ use super::execution::Client;
 use super::gloas::{genesis, key};
 use crate::chain::Chain;
 use crate::clock::{milliseconds, pause};
-use crate::network::{Columns, Event, Order};
+use crate::network::{Event, Order, Share};
 use crate::news::{GATHER, MOST_SIGNATURES, News};
 use crate::node::{Origin, Settings, open};
 use crate::prover::Prover;
@@ -213,7 +213,7 @@ pub fn orders_of(
         node,
         None,
         setup,
-        Columns {
+        Share {
             checked: (0..64).collect(),
             kept: (0..32).collect(),
         },

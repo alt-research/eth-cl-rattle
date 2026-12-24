@@ -12,7 +12,7 @@ use crate::connection::Reach;
 use crate::direct::{Courier, Direct};
 use crate::files;
 use crate::network::mapping::{Mapper, Ports, stop_on_signal};
-use crate::network::{self, Clock, Columns, Dialer, Queues, Random, custody_name, run_with};
+use crate::network::{self, Clock, Dialer, Queues, Random, Share, custody_name, run_with};
 use crate::node::{Node, Origin, Settings, insist, log, open_with};
 use crate::prover::Prover;
 use crate::queue::Queue;
@@ -358,7 +358,7 @@ fn join_with(
         .max(saved)
         .max(spec.custody_requirement)
         .min(spec.number_of_custody_groups);
-    let columns = Columns::new(spec, &name, groups);
+    let columns = Share::new(spec, &name, groups);
     let earliest = match &beginning {
         Some(old)
             if columns

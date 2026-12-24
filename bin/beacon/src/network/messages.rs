@@ -1,7 +1,7 @@
 // What the thread with the network and the thread with the chain tell each other. The
 // network never waits for the chain, which may wait for the execution client.
 
-use super::Columns;
+use super::Share;
 use beacon_api::{MetaData, Peer};
 use gossip::Topic;
 use gossipsub::{MessageId, Verdict};
@@ -50,7 +50,7 @@ pub enum Event {
     SubnetPeers(Vec<(Topic, usize)>),
     /// The columns that this node checks and keeps now, after it has said that it keeps more
     /// groups.
-    Columns(Columns),
+    Columns(Share),
     /// The network has stopped.
     Failed(String),
 }

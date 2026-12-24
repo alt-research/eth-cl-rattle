@@ -6,7 +6,7 @@ use crate::network::discover::contact;
 use crate::network::place::Place;
 use crate::network::rules::{Beacon, pack, rating, topics, unpack};
 use crate::network::subnets::{Joined, Subnets, long_lived};
-use crate::network::{Clock, Columns, Event, Order, Queues, Settings, custody_columns, run};
+use crate::network::{Clock, Event, Order, Queues, Settings, Share, custody_columns, run};
 use crate::queue::Queue;
 use crate::threads::both;
 use beacon_api::MetaData;
@@ -689,13 +689,13 @@ fn more_columns_are_checked_than_kept() {
     let s = clock().spec;
     for secret in 1..20 {
         let name = crate::network::custody_name(&peer_name(secret)).unwrap();
-        let columns = Columns::new(&s, &name, s.custody_requirement);
+        let columns = Share::new(&s, &name, s.custody_requirement);
         assert_eq!((columns.checked.len(), columns.kept.len()), (8, 4));
         for column in &columns.kept {
             assert!(columns.checked.contains(column));
         }
         for groups in [8, 9, 128] {
-            let columns = Columns::new(&s, &name, groups);
+            let columns = Share::new(&s, &name, groups);
             assert_eq!(columns.kept.len(), groups as usize);
             assert_eq!(columns.checked, columns.kept);
         }
@@ -704,7 +704,7 @@ fn more_columns_are_checked_than_kept() {
 
 #[test]
 fn all_blobs_are_saved_but_not_all_columns() {
-    let columns = Columns {
+    let columns = Share {
         checked: vec![0, 1, 5, 9],
         kept: vec![1, 9],
     };
@@ -723,7 +723,7 @@ fn all_blobs_are_saved_but_not_all_columns() {
 }
 
 /// What a node says of itself, from the newest event of each kind, once both say `groups`.
-fn told(ends: &Ends, groups: u64) -> (MetaData, Option<Columns>) {
+fn told(ends: &Ends, groups: u64) -> (MetaData, Option<Share>) {
     let (mut metadata, mut columns, mut record) = (None, None, None);
     for _ in 0..1000 {
         for event in ends.events.take() {

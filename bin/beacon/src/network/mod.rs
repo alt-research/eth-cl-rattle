@@ -191,21 +191,21 @@ pub fn custody_name(name: &PeerId) -> Option<Root> {
     Some(node_id(&expand(short)?))
 }
 
-/// The columns that a node has to do with.
+/// The columns that are a node's part.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Columns {
+pub struct Share {
     /// Those without which it takes no block, or from Gloas on no payload.
     pub checked: Vec<u64>,
     /// Those of them that it saves and has for others.
     pub kept: Vec<u64>,
 }
 
-impl Columns {
+impl Share {
     /// The columns of a node that keeps as many custody groups. Of each block it checks at
     /// least those of `SAMPLES_PER_SLOT` groups (Fulu, `das-core.md`), which is more than it
     /// has to keep.
-    pub fn new(s: &Spec, name: &Root, groups: u64) -> Columns {
-        Columns {
+    pub fn new(s: &Spec, name: &Root, groups: u64) -> Share {
+        Share {
             checked: custody_columns(s, name, groups.max(s.samples_per_slot)),
             kept: custody_columns(s, name, groups),
         }
@@ -340,7 +340,7 @@ struct Network {
     searches: usize,
     status: Option<StatusV2>,
     follows: bool,
-    columns: Columns,
+    columns: Share,
     pending: usize,
     /// The last record that the chain was told.
     record: String,
@@ -385,7 +385,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     };
     let name = custody_name(&key.public().peer_id())
         .ok_or_else(|| "the node's key has no name".to_string())?;
-    let columns = Columns::new(&s, &name, settings.groups);
+    let columns = Share::new(&s, &name, settings.groups);
     // The network's thread sleeps until one of these rings it, or a timer is due.
     let bell = queues.orders.bell();
     queues.dialed.ring(&bell);
@@ -1214,7 +1214,7 @@ impl Network {
             "Keeps the columns of {groups} custody groups from now on, not {}",
             self.place.groups
         ));
-        self.columns = Columns::new(&self.s, &self.name, groups);
+        self.columns = Share::new(&self.s, &self.name, groups);
         self.place.groups = groups;
         self.place.sequence = self.place.sequence.saturating_add(1);
         let card = self.place.card(&self.clock, self.epoch);

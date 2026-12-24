@@ -9,7 +9,7 @@ use crate::api::Told;
 use crate::chain::{Chain, Front};
 use crate::clock::{milliseconds, pause};
 use crate::desk::Desk;
-use crate::network::{Columns, Event, Order};
+use crate::network::{Event, Order, Share};
 use crate::node::{Origin, Settings, Start, open};
 use crate::proving::cells_of;
 use crate::queue::{Bell, Queue};
@@ -408,7 +408,7 @@ fn run_with(
         node,
         Some(front),
         setup,
-        Columns {
+        Share {
             checked: CHECKED.to_vec(),
             kept: vec![KEPT],
         },

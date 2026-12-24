@@ -15,7 +15,7 @@ use crate::executor::Executing;
 use crate::fetcher::{Fetching, Find, Wish};
 use crate::files::parse_block;
 use crate::join::save_groups;
-use crate::network::{Columns, Event, Order};
+use crate::network::{Event, Order, Share};
 use crate::news::News;
 use crate::node::{NO_ROOT, Node, log, payload_records};
 use crate::prover::{Ended, Job, Proved, Proving};
@@ -175,7 +175,7 @@ pub struct Chain<'a> {
     made: Vec<Made>,
     next_made: u64,
     /// The columns that this node checks, and those that it keeps.
-    columns: Columns,
+    columns: Share,
     /// The slot from which on it has all blocks and their columns.
     earliest: u64,
     events: Queue<Event>,
@@ -270,7 +270,7 @@ impl<'a> Chain<'a> {
         mut node: Node<'a>,
         front: Option<Front>,
         setup: Arc<Setup>,
-        columns: Columns,
+        columns: Share,
         custody_from: u64,
         events: Queue<Event>,
         orders: Queue<Order>,
@@ -549,7 +549,7 @@ impl<'a> Chain<'a> {
 
     /// The network keeps more columns now. Those of older blocks aren't here, so other nodes
     /// hear that only later slots have all.
-    fn keep_columns(&mut self, columns: Columns) {
+    fn keep_columns(&mut self, columns: Share) {
         self.node.need_columns(&columns.checked);
         self.columns = columns;
         let next = self.node.store.current_slot().saturating_add(1);
