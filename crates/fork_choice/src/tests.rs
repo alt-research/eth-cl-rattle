@@ -513,6 +513,29 @@ fn start_with_a_block(izar: u64, expected_fork: Fork) {
     assert_eq!(store.take_state_before(0, start).unwrap().1.slot, 0);
 }
 
+/// Two blocks in a row can each have a state that was made ahead. One is never taken for the
+/// other's.
+#[test]
+fn a_state_made_for_another_block_is_not_used() {
+    let s = spec(FAR_FUTURE);
+    let start = s.slots_per_epoch;
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, start);
+    let block = first_block(&store, start);
+    let mut others = Vec::new();
+    for _ in 0..2 {
+        move_on(&mut store, &block);
+        let mut other = store.ahead.take().unwrap();
+        other.checkpoint.root = [9; 32];
+        others.push(other);
+    }
+    store.ahead = others.pop();
+    store.checkpoint_states.extend(others);
+    assert_eq!(store.state_before(0, start).unwrap().1.slot, 0);
+    assert_eq!(store.take_state_before(0, start).unwrap().1.slot, 0);
+    assert!(store.ahead.is_some());
+}
+
 /// A node only does this work for a block that it would add.
 #[test]
 fn no_state_is_made_for_a_block_that_can_t_be_added() {
