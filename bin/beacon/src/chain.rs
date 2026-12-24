@@ -395,6 +395,7 @@ impl<'a> Chain<'a> {
             self.check_asked();
             self.execute();
             self.add_ready()?;
+            self.give_start();
             self.give_pointers();
             self.ask(now);
             let may_ask = self.follows && !self.pool.is_busy();
@@ -1174,6 +1175,7 @@ impl<'a> Chain<'a> {
                 self.node.database.expect(&records);
                 saving.give(SaveJob {
                     records,
+                    start: None,
                     removals: Vec::new(),
                     after: After::Payload(place),
                 });
@@ -1206,6 +1208,7 @@ impl<'a> Chain<'a> {
         match &mut self.saving {
             Some(saving) => saving.give(SaveJob {
                 records: Arc::new(Vec::new()),
+                start: None,
                 removals: vec![name],
                 after: After::Removal,
             }),
@@ -1232,10 +1235,25 @@ impl<'a> Chain<'a> {
             database.forget(&saved.removals);
             match saved.after {
                 After::Payload(place) => self.pool.payload_saved(&place.root),
+                After::Start(place) => self.node.start_saved(place),
                 After::Block | After::Pointers | After::Removal => {}
             }
         }
         Ok(())
+    }
+
+    /// Gives the other thread a final state to start from, if there is a new one.
+    fn give_start(&mut self) {
+        if let Some(saving) = &mut self.saving
+            && let Some(start) = self.node.next_start.take()
+        {
+            saving.give(SaveJob {
+                records: Arc::new(Vec::new()),
+                removals: Vec::new(),
+                after: After::Start(start.place),
+                start: Some(Box::new(start)),
+            });
+        }
     }
 
     /// Gives the other thread the newest pointers to the head, once the database knows all
@@ -1255,11 +1273,12 @@ impl<'a> Chain<'a> {
                 self.node.pointers = None;
                 saving.give(SaveJob {
                     records: Arc::new(vec![record]),
+                    start: None,
                     removals: Vec::new(),
                     after: After::Pointers,
                 });
             }
-            // This thread saves states itself, so it won't come.
+            // The node only names a state that the database knows, so it won't come.
             Err(Missing::State) => {
                 self.node.pointers = None;
                 log("The new head isn't noted on the disk, since the state to start from is gone");
@@ -1979,6 +1998,7 @@ impl<'a> Chain<'a> {
                 self.node.database.expect(&records);
                 saving.give(SaveJob {
                     records,
+                    start: None,
                     removals: Vec::new(),
                     after: After::Block,
                 });

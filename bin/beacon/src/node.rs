@@ -324,6 +324,33 @@ pub struct Node<'a> {
     /// database knows all that they name.
     pub points_later: bool,
     pub pointers: Option<Pointers>,
+    /// That thread writes the final states to start from too. A new one waits here until it is
+    /// taken.
+    pub next_start: Option<Start>,
+    /// Whether one waits or is being written.
+    is_start_coming: bool,
+}
+
+/// A final state from which the node can start again.
+pub struct Start {
+    pub place: store::Place,
+    /// The rules of the state's fork.
+    s: Spec,
+    state: BeaconState,
+}
+
+impl Start {
+    pub fn new(place: store::Place, s: Spec, state: BeaconState) -> Start {
+        Start { place, s, state }
+    }
+
+    /// The state in bytes. A large one takes a while.
+    pub fn record(&self) -> Result<Record, String> {
+        match Record::state(self.place.root, encode(&self.s, &self.state)) {
+            Some(record) => Ok(record),
+            None => Err("a state is too short".to_string()),
+        }
+    }
 }
 
 /// Opens the folder, and goes on from what is in it. If that is nothing, the first state
@@ -449,6 +476,8 @@ pub fn open_with<'a>(
         trusted: settings.trusted,
         for_slasher: None,
         points_later: false,
+        next_start: None,
+        is_start_coming: false,
         pointers: None,
     };
     if let Some(entry) = node.store.entries.first() {
@@ -1285,8 +1314,18 @@ impl Node<'_> {
         Ok(())
     }
 
-    /// Saves the last final state, if the saved one is old.
+    /// Notes that the database knows a new state to start from, which another thread wrote.
+    /// Until then, the pointers name the one before.
+    pub fn start_saved(&mut self, place: store::Place) {
+        self.anchor = place;
+        self.is_start_coming = false;
+    }
+
+    /// Saves the last final state, if the saved one is old, or lets another thread do it.
     fn move_anchor(&mut self) -> Result<(), String> {
+        if self.is_start_coming {
+            return Ok(());
+        }
         let per_epoch = self.settings.spec.slots_per_epoch;
         let old = self.anchor.slot.checked_div(per_epoch).unwrap_or(0);
         if self.store.finalized.epoch < old.saturating_add(ANCHOR_EPOCHS) {
@@ -1304,17 +1343,20 @@ impl Node<'_> {
             // a state of two forks. The next final epoch will do.
             return Ok(());
         }
-        let s = self.settings.spec.at(entry.fork);
-        let state = entry.state();
-        let anchor = store::Place {
+        // The copy shares its memory with the state in the fork choice.
+        let state = entry.state().clone();
+        let place = store::Place {
             slot: state.slot,
             root: entry.root,
         };
-        let Some(record) = Record::state(entry.root, encode(&s, state)) else {
-            return Err("a state is too short".to_string());
-        };
-        self.database.save(&[record])?;
-        self.anchor = anchor;
+        let start = Start::new(place, self.settings.spec.at(entry.fork), state);
+        if self.points_later {
+            self.is_start_coming = true;
+            self.next_start = Some(start);
+            return Ok(());
+        }
+        self.database.save(&[start.record()?])?;
+        self.anchor = start.place;
         Ok(())
     }
 }
