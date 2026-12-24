@@ -18,6 +18,22 @@ fn a_file() {
     assert!(read(b"PRESET_BASE: mainnet\nSLOTS_PER_EPOCH: 0").is_err());
 }
 
+// The forks of hegota-devnet-0. Its nodes would leave its chain if Izar ever began there.
+#[test]
+fn a_fork_that_the_file_does_not_plan() {
+    let text = "PRESET_BASE: 'mainnet'\nALTAIR_FORK_EPOCH: 0\nBELLATRIX_FORK_EPOCH: 0\n\
+        CAPELLA_FORK_EPOCH: 0\nDENEB_FORK_EPOCH: 0\nELECTRA_FORK_EPOCH: 0\nFULU_FORK_EPOCH: 0\n\
+        GLOAS_FORK_EPOCH: 0\nHEZE_FORK_VERSION: 0x90389525\nHEZE_FORK_EPOCH: 20\n";
+    let spec = read(text.as_bytes()).unwrap();
+    assert_eq!(spec.start_of(Fork::Izar), u64::MAX);
+    assert_eq!(spec.fork_at(19), Fork::Gloas);
+    assert_eq!(spec.fork_at(20), Fork::Heze);
+    assert_eq!(spec.fork_at(u64::MAX - 1), Fork::Heze);
+    let planned = read(format!("{text}IZAR_FORK_EPOCH: 30\n").as_bytes()).unwrap();
+    assert_eq!(planned.fork_at(29), Fork::Heze);
+    assert_eq!(planned.fork_at(30), Fork::Izar);
+}
+
 #[test]
 fn large_numbers() {
     let most = "115792089237316195423570985008687907853269984665640564039457584007913129639935";
