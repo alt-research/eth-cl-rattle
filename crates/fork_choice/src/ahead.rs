@@ -8,15 +8,21 @@ use crate::store::Store;
 use transition::Outcome;
 use types::{BeaconState, Checkpoint, Fork};
 
+/// How many epochs `prepare_epoch` goes on at most. Lighthouse stops at 256 slots, but
+/// doesn't let new blocks wait meanwhile.
+const MOST_EPOCHS: u64 = 3;
+
 impl Store {
     /// Makes the state of the next epoch's start on top of the head, with its root. It is
     /// kept as that of a checkpoint, which it is if the epoch's first slot stays empty. Says
-    /// whether there was anything to do.
+    /// whether there was anything to do. There isn't if the head is far behind, as while a
+    /// node catches up: each epoch in between takes time, and no block will need the state.
     pub fn prepare_epoch(&mut self) -> Outcome<bool> {
         let head = self.head()?.place;
         let epoch = self.current_epoch().saturating_add(1);
         let entry = self.entry(head)?;
-        if self.epoch_of(entry.slot) >= epoch {
+        let missing = epoch.saturating_sub(self.epoch_of(entry.slot));
+        if missing == 0 || missing > MOST_EPOCHS {
             return Ok(false);
         }
         let checkpoint = Checkpoint {

@@ -1049,3 +1049,39 @@ fn whoever_has_nothing_is_not_the_quickest() {
     let useless = asked.iter().filter(|(_, peer)| *peer == 1).count();
     assert_eq!((asked.len(), useless), (21, 1), "{asked:?}");
 }
+
+/// Whoever is stuck far behind doesn't count, and a node that has fallen behind notices it.
+#[test]
+fn a_node_is_near_if_others_are_where_it_is() {
+    let mut pool = Pool::new(1000);
+    let set = |pool: &mut Pool, heads: &[u64]| {
+        for peer in 1..=6 {
+            pool.remove(peer, 0);
+        }
+        for (i, head) in heads.iter().enumerate() {
+            pool.update(i as u64 + 1, status(0, *head), Vec::new());
+        }
+    };
+    // The heads of the others, and whether a node with block 1000 is near in slot 5000, in
+    // slot 1010, whether it is far behind, and whether it has fallen behind.
+    let cases: [(&[u64], [bool; 4]); 11] = [
+        (&[], [false, false, false, false]),
+        (&[200], [false, true, false, false]),
+        (&[200, 300, 967], [false, true, false, false]),
+        (&[200, 300, 968], [true, true, false, false]),
+        (&[1032], [true, true, false, false]),
+        (&[1033], [false, false, true, false]),
+        (&[1128, 200, 300], [false, false, true, false]),
+        (&[1129, 200, 300], [false, false, true, true]),
+        (&[4990, 1000], [true, true, false, false]),
+        (&[4990, 4991, 1000], [false, false, true, true]),
+        (&[4990, 4991, 1000, 200, 300], [false, false, true, true]),
+    ];
+    for (heads, [late, soon, is_far, has_fallen]) in cases {
+        set(&mut pool, heads);
+        assert_eq!(pool.is_near(1000, 5000), late, "{heads:?}");
+        assert_eq!(pool.is_near(1000, 1010), soon, "{heads:?}");
+        assert_eq!(pool.is_far_behind(1000), is_far, "{heads:?}");
+        assert_eq!(pool.has_fallen_behind(1000), has_fallen, "{heads:?}");
+    }
+}

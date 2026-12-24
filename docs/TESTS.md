@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# b6b7fb20b79c6d9827181809919048e87853266f1a8da24892472b26fce6a02f
+# d7a6f098b759ebab811a192a4ce9ba85ff637b3efd4dcdea6fc58f50614b0ff6
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 72230ff18477284cc58a236efe9f1a1813b711e1cd665bd7d44bd05b51cf73a0
-# 5bff2581e51eae23d0c1a5324e74f9ba8a83f442fb2e000149500247759c56e9
+# a3b8088ee9756968790695ee82205b74cafabdf252b4ba5ff79da144a4867eda
+# 2a4a4355523cfbba4eda5363a841248653a5f58f3fc77422430735ae26b02d4b
 # a5589e7c2a89237dc3de274793289971807dc3dfa859beb9bd56cab365d46134
 # 077d9f1fcb289e3e10aa81a070ac991161f9363e5966cfd6c9ada1b8b0b3352a
 ```
@@ -647,6 +647,34 @@ newer than those that the pointers name stays. With that, the same folder, fille
 the state of slot 67,360 and new pointers, and the next start applied 925 blocks, with 136 MB after 90 s.
 `a_new_state_waits_for_its_pointers` in `crates/store` and `starts_again_if_another_thread_writes_the_pointers`
 in `restart.rs` fail without the change.
+
+**Catching up while others are stuck.** A node joins the gossip once it is near the newest block. Until
+03217a2 it took that from the nodes that it knew: unless most of them were ahead, it joined. If the first one
+that came was itself stuck far behind, that was at once. This does little harm by itself, since the node goes
+on catching up. But c91ad36, which v0.1.0 doesn't have, also makes the next epoch's state at the end of each
+epoch once the node has joined. Thousands of slots behind, that takes it through a hundred epochs without
+blocks, on the thread that applies the blocks, and again for each new head.
+
+On December 24, 2026 (UTC), ten nodes caught up with Hoodi at the same time on one machine with 32 vCPUs, each from
+a copy of one folder, about 3,480 slots behind. Five had the program with proofs of d056e2e, and five that
+of 03217a2:
+
+| | d056e2e | 03217a2 |
+|---|---|---|
+| Joined the gossip far too early, about 3,480 slots behind | 4 of 5 | none |
+| Longest time without a new head | 124, 181, 173 and 197 s, and 4 s for the fifth | 5 to 13 s |
+| Caught up | The fifth after 826 s. The others were still 1,848 to 2,207 slots behind after 819 to 966 s. | After 791 to 865 s |
+
+In a round before, three nodes of v0.1.0 ran beside three of d056e2e and four of a build of d056e2e with more
+messages. Two of v0.1.0 joined that early, too, and caught up like the others, with at most 5 s without a new
+head. Of the other seven only one did, and it stood still for 178, 159 and 61 s.
+
+Now nodes that are far behind don't count, and unless this node's newest block is of about now, another
+node has to be about where it is. If most of the others are more than 128 slots ahead, it leaves the gossip
+until it has caught up. And it makes no state for an epoch that is more than three away from its head, for
+which Lighthouse has a limit, too, of 256 slots. `a_node_is_near_if_others_are_where_it_is` in
+`crates/peers`, `no_epoch_is_prepared_far_from_the_head` in `crates/fork_choice` and
+`a_node_that_fell_behind_leaves_the_gossip` in [news.rs](../bin/beacon/src/tests/news.rs) are about these.
 
 ## Older blocks
 

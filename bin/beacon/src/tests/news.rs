@@ -14,6 +14,7 @@ use gossipsub::Verdict;
 use json::to_hex;
 use kzg::{CellProver, Setup};
 use produce::column_sidecars;
+use reqresp::StatusV2;
 use std::sync::{Arc, Mutex};
 use transition::constants::{DOMAIN_BEACON_PROPOSER, DOMAIN_SYNC_COMMITTEE};
 use transition::signing;
@@ -178,6 +179,44 @@ fn orders_of(
     let mut all = std::mem::take(&mut *kept.lock().unwrap());
     all.extend(orders.take());
     all
+}
+
+/// A node joins the gossip once others are where it is, and leaves it when most of them are far
+/// ahead, as after its computer slept.
+#[test]
+fn a_node_that_fell_behind_leaves_the_gossip() {
+    let status = |peer: u64, slot: u64| {
+        let status = StatusV2 {
+            fork_digest: [1; 4],
+            finalized_root: [0; 32],
+            finalized_epoch: 0,
+            head_root: [slot as u8; 32],
+            head_slot: slot,
+            earliest_available_slot: 0,
+        };
+        Event::Status(peer, status, Vec::new())
+    };
+    let orders = orders_of(
+        "behind",
+        None,
+        |_, _, _, _| vec![status(1, 1000)],
+        move |events, look| {
+            pause(200);
+            events.put(status(2, 0));
+            events.put(status(3, 0));
+            pause(200);
+            events.put(status(2, 1000));
+            pause(200);
+            look();
+        },
+    );
+    let mut follows = Vec::new();
+    for order in &orders {
+        if let Order::Follow(does) = order {
+            follows.push(*does);
+        }
+    }
+    assert_eq!(follows, [true, false]);
 }
 
 fn slot_now(spec: &Spec, state: &BeaconState) -> u64 {
