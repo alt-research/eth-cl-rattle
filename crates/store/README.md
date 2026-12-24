@@ -107,13 +107,18 @@ on the way is checked against its block, so a damaged diff leads to the whole st
 instead. Older versions don't know the folder, and leave it alone. A start without
 `--archive` removes the diffs and the blocks and states that only the archive needs.
 
-**Blinded envelopes** are final payloads without their transactions, withdrawals and block
-access list, which the execution client keeps too. Each has the SHA-256 of the whole envelope's
-SSZ, and then the SSZ of the envelope in which those three lists are empty. On `hegota-devnet-0`,
-nine envelopes from slot 1,000 to 68,960 had 77 to 186 KB, of which 97 % were transactions and
-3 % the block access list. Of every 64th envelope there, 1,065 in all, the blinded records had
-921 to 1,316 bytes, so 4 KB each on the disk, and all came to the same bytes again with their
-own bodies. [TESTS.md](../../docs/TESTS.md#old-payloads-without-their-bodies) has the sizes.
+**Blinded envelopes** are final payloads without their transactions and withdrawals, which the
+execution client keeps too. Each has the SHA-256 of the whole envelope's SSZ, and then the SSZ of
+the envelope in which those two lists are empty. The block access list stays, since an execution
+client has it only for blocks that it executed itself, and not for those that it fetched when it
+joined the network. On `hegota-devnet-0`, nine envelopes from slot 1,000 to 68,960 had 77 to
+186 KB, of which 97 % were transactions and 3 % the block access list. The 67,526 blinded
+envelopes of a node there take 6.4 KB each on the disk on average, as files have whole blocks of
+4 KB.
+[TESTS.md](../../docs/TESTS.md#old-payloads-without-their-bodies) has the sizes.
+
+- A payload whose body the execution client doesn't give, or gives differently, stays whole. The
+  node asks again for all of those after a day, and only looks at newer ones meanwhile.
 
 - Only envelopes from before the anchors of the pointers that stay are blinded, so a restart
   never needs one of them. Those after the oldest anchor stay whole, which are those of 1,000
@@ -177,7 +182,7 @@ The code is written anew. These ideas were known before:
 | An archive of old states as diffs against whole states, in layers whose sizes are powers of two, with the balances apart from the rest. Here there are two layers, and the rest is a delta of the state's own making. | Lighthouse (`--archive`, `--hierarchy-exponents`) |
 | One file for the columns of a block | Prysm and Lodestar. Theirs grows when another column comes. Here each file is written once. |
 | Era files for history | Nimbus, which made the format |
-| Final payloads without their transactions, withdrawals and block access list, given again with `engine_getPayloadBodiesByHashV2`, 32 at a time | Lighthouse, Teku, Lodestar, Prysm and Grandine. Lodestar does it once a payload is final, and only if it was found valid. Lighthouse keeps all of them without an execution client. [CLIENTS.md](../../docs/CLIENTS.md#what-they-keep-of-a-payload-once-it-is-final) has the details. |
+| Final payloads without their transactions, withdrawals and block access list, given again with `engine_getPayloadBodiesByHashV2`, 32 at a time | Lighthouse, Teku, Lodestar, Prysm and Grandine. Lodestar does it once a payload is final, and only if it was found valid. Lighthouse keeps all of them without an execution client. Here the block access list stays. [CLIENTS.md](../../docs/CLIENTS.md#what-they-keep-of-a-payload-once-it-is-final) has the details. |
 
 What was left out, and why:
 
@@ -193,8 +198,8 @@ What was left out, and why:
   with zstd. Of the nine envelopes above, zlib kept 94 % of the bytes of their transactions and
   access lists, at level 1 as at level 6, and xz 93.5 %. Snappy compresses less than zlib.
 - **Many records in one file.** A file takes 4 KB of the disk at least, so the 67,989 blocks
-  of that devnet, which have 101 MB, took 281 MB, and blinded envelopes take as much. One file
-  for many final blocks would save about 0.4 GB for both. It is left for later, since blocks
+  of that devnet, which have 101 MB, took 281 MB, and blinded envelopes lose about 2 KB each in the
+  same way. One file for many final blocks would save about 0.3 GB for both. It is left for later, since blocks
   would need another format and another way of writing.
 - **More than two layers.** Lighthouse has seven. Two make a diff against a state up to
   1,024 epochs older, which on Hoodi took 5.5 MB for 326 epochs.

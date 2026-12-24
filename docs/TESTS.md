@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 88ed3d1a8a15231064738fc47337dd3221e16b72b68506f7dec553cda770bcb7
+# 9ee0722166b91c8c3cf358b72974e5c21c5a8a48f1104b0f2325fd1ea88034d6
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # d00d2022d418188019bec80f51b456ec69e9e7067bbf45dd34d2c037624c5c45
-# e97d590fdd39a1a6e11605f8c58a9b24e11a4b1a0761a7b9c152d3cd6503eda2
+# 8b6da4043f2b4fa18ed6b38aa154e8dcee3753e72a6296cc28d4d29cf32ee6b9
 # 9c74f2bb72491440d95e7f7f4b968723b7244064ee2942708992f535b207fe20
 # 24542baf0fd0d50440c02c4ba4286f85d15bf55b94edaa4de527dd7813e10c61
 ```
@@ -894,10 +894,34 @@ history and reads those blocks from the disk instead of asking for them.
 ## Old payloads without their bodies
 
 [The database](../crates/store/README.md#the-files) keeps the final envelopes from before
-the oldest anchor of its pointers without their transactions, withdrawals and block access list,
-and gets these again from the execution client when another node or the Beacon API asks.
+the oldest anchor of its pointers without their transactions and withdrawals, and gets these again
+from the execution client when another node or the Beacon API asks.
 
-**On a local devnet**, on December 24, 2026 from 02:19 UTC: [`devnet/hegota.yaml`](../devnet/hegota.yaml)
+**On the folder of the public `hegota-devnet-0`**, on December 24, 2026 from 06:10 UTC: a copy of
+the folder of a node that has all payloads of that devnet since its genesis, with an eth-rattle that
+had joined the devnet late. The program was this version with the two patches of [`devnet/`](../devnet) for that
+devnet, built by Cargo, so it is tested and not proved. The version before it had blinded none of
+69,148 envelopes on another copy within 15 minutes: it left the block access list to the execution
+client too, which had none for the blocks that it had fetched rather than executed. So the access
+list now stays here.
+
+| | Before | After |
+|---|---|---|
+| Folder | 9.44 GB | 2.58 GB |
+| Envelopes | 69,089 whole | 1,773 whole (0.21 GB), 67,526 blinded (0.44 GB) |
+| Columns, blocks | | 1.63 GB, 0.29 GB |
+| The envelopes of slots 1 to 70,200 over the Beacon API | 68,966, 7,335,545,920 bytes of SSZ | the same 68,966, byte for byte |
+| One answer, six at a time | 13.2 ms in the middle, 17.1 ms for 90 %, 118 ms at the most | 15.4 ms, 19.2 ms, 49 ms |
+
+- The node was killed 20 times with SIGKILL meanwhile, and started again each time. Each start adds
+  its last blocks again for about 20 s before it blinds anything, so 8 of the first 12 kills, 13 to
+  29 s apart, hit no blinding. The last 8, 42 to 62 s apart, came in the middle of it.
+- Between the kills it blinded about 100 envelopes a second, all within 18 minutes with the 20 starts,
+  and was at the head again afterwards.
+- The folder before had the size that `du -sm` gives, worked out in decimal units like the one after.
+
+**On a local devnet**, on December 24, 2026 from 02:19 UTC, with the version that left the access
+list to the execution client too, where that client had executed all blocks itself: [`devnet/hegota.yaml`](../devnet/hegota.yaml)
 with the image of v0.2.0, without Dora, and with spamoor's `eoatx` at 60 transactions a second
 instead of 20. From outside the enclave, v0.1.0 and v0.2.0 as released followed it from the
 genesis, each with an eth-rattle of its own (the image `eth-rattle:local` of December 22, whose
@@ -944,7 +968,7 @@ How late into its slot each node gave a new head over the Beacon API, from
 The last three rows are of the same program, which is v0.2.0 and this change. Some of the
 differences are those of the machine, which was busier at some times than at others.
 
-**On the public `hegota-devnet-0`**, around 02:30 UTC that day, the folders of the six nodes
+**Beside other clients on the public `hegota-devnet-0`**, around 02:30 UTC that day, the folders of the six nodes
 [beside each other](#beside-five-clients-on-a-public-devnet), as `du` gave them, and what each gave
 for slot 1,000 over the Beacon API. This node there was v0.1.0, which keeps all blocks and envelopes
 since the genesis:
@@ -952,21 +976,16 @@ since the genesis:
 | Node | Folder | Block 1,000 | Envelope 1,000 |
 |---|---|---|---|
 | This node, v0.1.0 | 9.30 GB, of which envelopes 7.39 GB (68,158 files) | yes | yes |
-| This node with blinded envelopes, worked out | 2.38 GB, of which envelopes 0.47 GB (66,410 blinded, 1,748 whole) | yes | from the execution client |
+| This node with blinded envelopes, on the copy of 06:28 UTC above | 2.58 GB, of which envelopes 0.65 GB | yes | from the execution client |
 | Nimbus 26.12.0 | 8.52 GB | yes | yes |
 | Teku 26.11.1 | 0.90 GB | yes | no |
 | Lighthouse 8.4.0-rc.2 | 0.85 GB, of which 0.76 GB logs | no | no |
 | ethlambda 2.0.1 | 0.70 GB | no | no |
 | Lodestar 2.0.0 | 0.20 GB | no | no |
 
-The second row is worked out, and not measured on that node, which goes on as it is. It takes the
-size on the disk of each envelope file of that folder, and its pointers, whose oldest anchor was
-slot 67,488: the 66,410 envelopes before it would be blinded, and 1,748 stay whole. Every 64th of
-those files, 1,065 in all, was blinded with the code of `store` and `types`. The whole ones had 1.2
-to 262 KB, 107 KB on average, and the blinded ones 921 to 1,316 bytes, so 4 KB each on the disk.
-All 1,065 came to the same bytes again with their own bodies. Most of what is left is columns,
-1.55 GB at 01:40: this node keeps 8 custody groups, where the others keep 4, and the specs want
-them for 4,096 epochs. Many final blocks and blinded envelopes in one file would save about 0.4 GB
+The second row was measured four hours later, when the whole folder had grown by 0.14 GB. Most of
+what is left is columns: this node keeps 8 custody groups, where the others keep 4, and the specs
+want them for 4,096 epochs. Many final blocks and blinded envelopes in one file would save about 0.4 GB
 more, as [the database](../crates/store/README.md#what-it-learns-from-other-clients) says.
 
 **What got worse.** An old envelope now needs the execution client. On the local devnet, eth-rattle
@@ -983,7 +1002,7 @@ for each batch of 32. With the 68,158 envelopes and the anchor of the public dev
 took 0.76 ms in the middle of 200 batches on an Apple M1 Pro, and 0.99 ms at the most.
 
 The [store's tests](../crates/store/README.md#tests) cut the power of a model of a disk at each
-step of blinding. No node was killed while it blinded.
+step of blinding.
 
 ## Old states
 
