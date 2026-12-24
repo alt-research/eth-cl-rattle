@@ -6,7 +6,7 @@ use crate::store::PayloadVote;
 use transition::{Shared, Step};
 use types::{
     Aside, Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
-    Checkpoint, Extra, FAR_FUTURE, Fork, PqSignature, Root, Seq, Spec, Ssz, Validator,
+    Bits, Checkpoint, Extra, FAR_FUTURE, Fork, PqSignature, Root, Seq, Spec, Ssz, Validator,
     ValidatorPqRegistration,
 };
 
@@ -226,6 +226,46 @@ fn committees_come_from_the_chain_as_it_was() {
     );
     let mut view = View::new(&mut store, head);
     assert_eq!(view.members(0, slots - 1).unwrap().len() as u64, CORE + 8);
+}
+
+/// Applying a block finds who voted in it, and the store keeps that for the block's votes. If
+/// another block was applied since, they have to be found again.
+#[test]
+fn a_block_s_votes_go_to_its_own_voters() {
+    let s = spec(FAR_FUTURE);
+    let mut store = store(&s, |_| ());
+    let mut votes = Vec::new();
+    let mut voters = Vec::new();
+    for index in 0..2 {
+        let committee = store.at_block(0, |step| step.committee(0, index));
+        let committee = committee.unwrap().unwrap();
+        let mut vote = Attestation::zero(&s);
+        vote.committee_bits.set(index as usize, true);
+        vote.aggregation_bits = Bits::zeros(committee.len());
+        vote.aggregation_bits.set(1, true);
+        votes.push(vote);
+        voters.push(vec![committee[1]]);
+    }
+    assert_ne!(voters[0], voters[1]);
+    let mut block = BeaconBlock::zero(&s);
+    block.slot = 1;
+    block.parent_root = store.entries[0].root;
+    block.body.attestations = Seq::new(votes);
+    let root = block.root(&s);
+    let state = store.entries[0].state.clone();
+    let entry = store.new_entry(root, &block, state, Some(0));
+    store.insert(entry);
+    let mut given = |kept| {
+        store.voters = kept;
+        let votes = store.take_votes(&block, true);
+        let each = votes.iter().map(|vote| vote.attesting_indices.to_vec());
+        (each.collect::<Vec<_>>(), store.voters.is_none())
+    };
+    assert_eq!(given(None), (voters.clone(), true));
+    // What was kept for this block is used as it is.
+    let kept = vec![vec![7], vec![8, 9]];
+    assert_eq!(given(Some((root, kept.clone()))), (kept.clone(), true));
+    assert_eq!(given(Some(([9; 32], kept))), (voters, true));
 }
 
 #[test]

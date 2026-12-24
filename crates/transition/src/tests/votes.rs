@@ -4,7 +4,7 @@
 use crate::Shared;
 use crate::step::{Step, Unchecked, WRONG_SIGNATURE};
 use bls::{SecretKey, Signature};
-use types::{Attestation, BeaconState, Bits, Fork, Root, Spec, Ssz, Validator};
+use types::{Attestation, BeaconState, Bits, Fork, Root, SignedBeaconBlock, Spec, Ssz, Validator};
 
 const COUNT: u64 = 1024;
 
@@ -122,4 +122,22 @@ fn votes_are_checked_with_the_right_keys() {
             assert!(outcome.is_err_and(|invalid| invalid.0 == WRONG_SIGNATURE));
         }
     }
+}
+
+/// A step can apply several blocks, and one may have failed halfway.
+#[test]
+fn voters_are_those_of_one_block() {
+    let mut s = Spec::minimal(Fork::Phase0);
+    s.checks_signatures = false;
+    let mut state = state(&s);
+    let mut shared = Shared::new();
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    step.process_slots(6).unwrap();
+    let mut signed = SignedBeaconBlock::zero(&s);
+    signed.message.slot = 6;
+    signed.message.proposer_index = step.proposer().unwrap();
+    signed.message.parent_root = step.state.latest_block_header.root(&s);
+    step.voters.push(vec![1, 2]);
+    let unchecked = step.apply_unchecked(&signed).map_err(|invalid| invalid.0);
+    assert_eq!(unchecked.unwrap().voters, Vec::<Vec<u64>>::new());
 }
