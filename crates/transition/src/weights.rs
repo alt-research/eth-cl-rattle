@@ -11,7 +11,7 @@ use crate::math::divide;
 use crate::shared::Shared;
 use crate::step::Step;
 use std::sync::Arc;
-use types::{Fork, Root};
+use types::{Fork, Root, Validator};
 
 /// Set for someone who was slashed. The other bits count increments of effective balance.
 const SLASHED: u16 = 1 << 15;
@@ -72,21 +72,34 @@ impl Shared {
 }
 
 impl<'a> Step<'a> {
+    /// What a validator weighs. `None` if its effective balance isn't a whole number of
+    /// increments that fits.
+    pub(crate) fn weight_of(&self, validator: &Validator) -> Option<Weight> {
+        let balance = validator.effective_balance;
+        let count = divide(balance, self.s.effective_balance_increment);
+        if count >= SLASHED as u64
+            || count.wrapping_mul(self.s.effective_balance_increment) != balance
+        {
+            return None;
+        }
+        let slashed = if validator.slashed() { SLASHED } else { 0 };
+        Some(Weight(count as u16 | slashed))
+    }
+
+    /// Keeps the weights of the next epoch, when all of its effective balances are fixed.
+    pub(crate) fn keep_next_weights(&mut self, decision: Root, weights: Arc<Vec<Weight>>) {
+        let next = self.current_epoch().saturating_add(1);
+        self.shared
+            .keep_weights(next, decision, self.s.fork, weights);
+    }
+
     /// Goes through the registry once. `None` if an effective balance isn't a whole number of
     /// increments that fits.
     pub(crate) fn weigh(&self) -> Option<Arc<Vec<Weight>>> {
         let mut each = Vec::with_capacity(self.state.validators.len());
         for page in self.state.validators.pages() {
             for validator in page.iter() {
-                let balance = validator.effective_balance;
-                let count = divide(balance, self.s.effective_balance_increment);
-                if count >= SLASHED as u64
-                    || count.wrapping_mul(self.s.effective_balance_increment) != balance
-                {
-                    return None;
-                }
-                let slashed = if validator.slashed() { SLASHED } else { 0 };
-                each.push(Weight(count as u16 | slashed));
+                each.push(self.weight_of(validator)?);
             }
         }
         Some(Arc::new(each))

@@ -150,7 +150,11 @@ impl<'a> Step<'a> {
         let epoch = self.epoch_to_fix();
         let slots = self.s.slots_per_epoch as usize;
         let mut lookahead = rest(self.state.proposer_lookahead.to_vec(), slots);
-        lookahead.extend(self.find_proposers(epoch)?);
+        let proposers = match self.take_proposers() {
+            Some(proposers) => proposers,
+            None => self.find_proposers(epoch)?,
+        };
+        lookahead.extend(proposers);
         self.state.proposer_lookahead = Seq::new(lookahead);
         Ok(())
     }

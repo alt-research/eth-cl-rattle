@@ -104,3 +104,54 @@ fn committees_are_only_kept_once_and_for_a_block() {
     step.keep_next_committees(two);
     assert_eq!(step.shared.committees.len(), 1);
 }
+
+/// The duties are the same if they are drawn in parts, and whoever brings too few is ignored.
+#[test]
+fn duties_can_be_drawn_in_parts() {
+    for fork in [Fork::Fulu, Fork::Gloas, Fork::Heze] {
+        let s = spec(fork);
+        for has_odd_balance in [false, true] {
+            let old = busy_state(&s);
+            let change = |step: &mut Step| {
+                if has_odd_balance {
+                    // There is no such balance, but then the draws look at the registry itself.
+                    let validator = step.state.validators.get_mut(40).unwrap();
+                    validator.effective_balance = (1 << 15) * 1_000_000_000;
+                }
+            };
+            let mut expected = old.clone();
+            let mut shared = Shared::new();
+            let mut step = Step::new(&s, &mut expected, &mut shared);
+            step.close_epoch().unwrap();
+            change(&mut step);
+            step.open_epoch().unwrap();
+            for is_whole in [true, false] {
+                let mut new = old.clone();
+                let mut shared = Shared::new();
+                let mut step = Step::new(&s, &mut new, &mut shared);
+                let committees = step.next_committees().unwrap().unwrap();
+                step.close_epoch().unwrap();
+                step.keep_next_committees(committees);
+                change(&mut step);
+                let draw = step.next_draw().unwrap();
+                let mut duties = step.draw_duties(&draw, 0, 3).unwrap();
+                duties.append(step.draw_duties(&draw, 3, 7).unwrap());
+                if is_whole {
+                    duties.append(step.draw_duties(&draw, 7, s.slots_per_epoch).unwrap());
+                }
+                step.keep_duties(draw, duties);
+                step.open_epoch().unwrap();
+                assert!(new == expected, "{fork:?} {has_odd_balance} {is_whole}");
+            }
+        }
+    }
+    for fork in [Fork::Electra, Fork::Izar] {
+        let s = spec(fork);
+        let mut state = state(&s);
+        assert!(
+            Step::new(&s, &mut state, &mut Shared::new())
+                .next_draw()
+                .is_none()
+        );
+    }
+}

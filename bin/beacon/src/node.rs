@@ -805,7 +805,7 @@ impl Node<'_> {
         {
             let s = self.store.s.at(ahead.fork);
             let shared = &mut self.store.shared;
-            ahead.fork = cores::start_epoch(&s, &mut ahead.state, shared, &ahead.totals)?;
+            ahead.fork = cores::start_epoch(&s, &mut ahead.state, shared, &ahead.totals, threads)?;
             ahead.totals = Totals::unknown();
             if ahead.state.slot < signed.message.slot {
                 // The epoch's first slot is empty, so the next one needs this state's root.

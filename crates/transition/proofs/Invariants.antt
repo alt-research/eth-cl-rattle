@@ -7,7 +7,7 @@ from Rattle.transition.crate.given use
     attestations-impl-Step-a-count_attestation-given, attestations-impl-Step-a-payload_attesters-given,
     attestations-impl-Step-a-slot_committee-given,
     block-impl-Step-a-process_randao-given, builders-impl-Step-a-add_builder-given,
-    committees-impl-Step-a-find_proposers-given,
+    committees-impl-Step-a-find_proposers_in-given,
     committees-impl-Step-a-find_ptcs_in-given, committees-impl-Step-a-select-given,
     deposits-impl-Step-a-process_pending_deposits-given,
     epoch-impl-Step-a-process_builder_pending_payments-given, exits-impl-Step-a-cancel_payments-given,
@@ -182,16 +182,16 @@ block-impl-Step-a-process_randao = record {
   loop-i-measure = λ now. 32 - now.i;
 }
 
-abbrev pub committees-impl-Step-a-find_proposers {𝓁} : committees-impl-Step-a-find_proposers-given {𝓁, _}
-committees-impl-Step-a-find_proposers = record {
+abbrev pub committees-impl-Step-a-find_proposers_in {𝓁} : committees-impl-Step-a-find_proposers_in-given {𝓁, _}
+committees-impl-Step-a-find_proposers_in = record {
   loop-i = λ now. ⊤;
-  loop-i-measure = λ now. now.self.s.slots_per_epoch - now.i;
+  loop-i-measure = λ now. now.end - now.i;
 }
 
 abbrev pub committees-impl-Step-a-find_ptcs_in {𝓁} : committees-impl-Step-a-find_ptcs_in-given {𝓁, _}
 committees-impl-Step-a-find_ptcs_in = record {
   loop-i = λ now. ⊤;
-  loop-i-measure = λ now. now.self.s.slots_per_epoch - now.i;
+  loop-i-measure = λ now. now.end - now.i;
   loop-index = λ now. ⊤;
   loop-index-measure = λ now. now.committees.per_slot - now.index;
 }

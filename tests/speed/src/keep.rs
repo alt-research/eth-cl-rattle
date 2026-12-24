@@ -59,7 +59,7 @@ pub fn run_apart(arguments: &[String]) -> Result<(), String> {
         let epoch = state.slot / spec.slots_per_epoch;
         if threads >= 2 && epoch + 1 == signed.message.slot / spec.slots_per_epoch {
             let known = totals.unwrap_or(Totals::unknown());
-            let fork = cores::start_epoch(&s, &mut state, &mut shared, &known)
+            let fork = cores::start_epoch(&s, &mut state, &mut shared, &known, threads)
                 .map_err(|invalid| format!("{path}: {}", invalid.0))?;
             s = spec.at(fork);
             totals = None;

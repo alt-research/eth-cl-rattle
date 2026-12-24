@@ -287,9 +287,9 @@ fn many_changes_give_the_same_root_on_any_number_of_threads() {
     }
 }
 
-/// Another thread finds the next committees while the epoch ends, which changes nothing.
+/// Other threads find the next committees and duties, which changes nothing.
 #[test]
-fn an_epoch_starts_the_same_on_two_threads() {
+fn an_epoch_starts_the_same_on_any_number_of_threads() {
     for fork in [
         Fork::Phase0,
         Fork::Electra,
@@ -316,14 +316,16 @@ fn an_epoch_starts_the_same_on_two_threads() {
             let committees = step.committees(401).unwrap();
             let of_one = committees.members(&s, start + 32, 0);
 
-            let mut new = old.clone();
-            let mut shared = Shared::new();
-            let now = start_epoch(&s, &mut new, &mut shared, &Totals::unknown());
-            assert_eq!(now, Ok(fork));
-            assert!(new == expected, "{} {slot}", fork.name());
-            let mut step = Step::new(&s, &mut new, &mut shared);
-            let committees = step.committees(401).unwrap();
-            assert_eq!(committees.members(&s, start + 32, 0), of_one);
+            for threads in [1, 2, 3, 8, 100] {
+                let mut new = old.clone();
+                let mut shared = Shared::new();
+                let now = start_epoch(&s, &mut new, &mut shared, &Totals::unknown(), threads);
+                assert_eq!(now, Ok(fork));
+                assert!(new == expected, "{} {slot} {threads}", fork.name());
+                let mut step = Step::new(&s, &mut new, &mut shared);
+                let committees = step.committees(401).unwrap();
+                assert_eq!(committees.members(&s, start + 32, 0), of_one);
+            }
         }
     }
 }

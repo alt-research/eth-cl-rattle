@@ -241,7 +241,7 @@ impl<'a> Chain<'a> {
         if let Some(mut ahead) = self.store.epoch_before(&signed.message) {
             let s = self.store.s.at(ahead.fork);
             let shared = &mut self.store.shared;
-            ahead.fork = cores::start_epoch(&s, &mut ahead.state, shared, &ahead.totals)?;
+            ahead.fork = cores::start_epoch(&s, &mut ahead.state, shared, &ahead.totals, 3)?;
             ahead.totals = Totals::unknown();
             self.store.keep_ahead(ahead);
         }
