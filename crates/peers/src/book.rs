@@ -25,6 +25,10 @@ const BAN: u64 = 30 * MINUTE;
 const FIRST_WAIT: u64 = 10 * SECOND;
 const LONGEST_WAIT: u64 = 60 * MINUTE;
 
+/// A node that stays for less than this is dialed later each time, but after no more than
+/// this.
+const SHORT_VISIT: u64 = 5 * MINUTE;
+
 /// A node that couldn't be reached so often is forgotten.
 const MOST_FAILURES: u32 = 8;
 
@@ -92,6 +96,9 @@ struct Entry {
     banned_until: u64,
     failures: u32,
     is_here: bool,
+    arrived_at: u64,
+    /// How often in a row it was gone again soon.
+    short_visits: u32,
 }
 
 pub struct Book {
@@ -134,6 +141,8 @@ impl Book {
             banned_until: 0,
             failures: 0,
             is_here: false,
+            arrived_at: 0,
+            short_visits: 0,
         });
     }
 
@@ -265,6 +274,7 @@ impl Book {
                     return false;
                 }
                 entry.is_here = true;
+                entry.arrived_at = now;
                 true
             }
             None => false,
@@ -281,18 +291,30 @@ impl Book {
     /// A node that had arrived is gone before it said what it has. Each time, it is left
     /// alone for longer, but for `wait` at least.
     pub fn lose(&mut self, name: &PeerId, now: u64, wait: u64) {
-        self.leave(name, now, wait);
+        if let Some(entry) = self.find(name) {
+            entry.is_here = false;
+        }
         self.miss(name, now);
         if let Some(entry) = self.find(name) {
             entry.wait_until = entry.wait_until.max(now.saturating_add(wait));
         }
     }
 
-    /// A node that had arrived is gone. It isn't dialed for the next `wait`.
+    /// A node that had arrived is gone. It isn't dialed for the next `wait`, and for longer
+    /// each time if it goes soon after it came: it may be full without saying so.
     pub fn leave(&mut self, name: &PeerId, now: u64, wait: u64) {
         if let Some(entry) = self.find(name) {
             entry.is_here = false;
-            entry.wait_until = now.saturating_add(wait.max(FIRST_WAIT));
+            let mut rest = FIRST_WAIT;
+            if now.saturating_sub(entry.arrived_at) < SHORT_VISIT {
+                for _ in 0..entry.short_visits.min(MOST_FAILURES) {
+                    rest = rest.saturating_mul(2);
+                }
+                entry.short_visits = entry.short_visits.saturating_add(1);
+            } else {
+                entry.short_visits = 0;
+            }
+            entry.wait_until = now.saturating_add(rest.min(SHORT_VISIT).max(wait));
         }
     }
 
