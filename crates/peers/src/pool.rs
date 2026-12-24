@@ -11,7 +11,7 @@
 
 use crate::pace::{Kind, Pace};
 use crate::shelf::{ReadyPayload, Shelf, WholePayload};
-use follow::Block;
+use follow::{Block, Place};
 use reqresp::{BlocksByRange, ColumnIds, Request, StatusV2};
 use types::network::{BlobIdentifier, DataColumnsByRootIdentifier};
 use types::{BeaconBlock, Root, Seq, Spec};
@@ -23,6 +23,11 @@ const BUFFER: usize = 160;
 
 /// With at most so many slots to go, blocks come by their roots.
 const NEAR: u64 = 32;
+
+/// If so many slots are empty before a block whose parent is missing, a node may have left out
+/// the end of its answer, as the specs allow. Then the blocks of all these slots are asked for
+/// at once, and not one after the other by their roots.
+const GAP: u64 = 4;
 
 /// A node that is so many slots behind most others has fallen behind, such as after its
 /// computer slept. This is more than `NEAR`, so that it doesn't change its mind all the time.
@@ -175,6 +180,8 @@ struct Held {
     ask_at: u64,
     /// It isn't ready before this time.
     ready_at: u64,
+    /// The slot after which the blocks before this one were asked for by their slots.
+    filled_from: Option<u64>,
 }
 
 struct Wanted {
@@ -468,6 +475,7 @@ impl Pool {
                 0
             },
             ready_at: 0,
+            filled_from: None,
         };
         let all = std::mem::take(&mut self.early);
         for early in all {
@@ -715,7 +723,8 @@ impl Pool {
             }
         }
         match asked.goal {
-            Goal::Columns(_) | Goal::Payloads(_) if asked.is_late => {}
+            // Someone else was asked for the same since.
+            _ if asked.is_late => {}
             Goal::Range(first, count) => {
                 if !is_good {
                     self.again.push((first, count));
@@ -800,6 +809,7 @@ impl Pool {
             is_asked: false,
             ask_at: 0,
             ready_at,
+            filled_from: None,
         });
     }
 
@@ -1026,25 +1036,89 @@ impl Pool {
         choice
     }
 
+    /// What is still to come of a range. Blocks come in the order of their slots, and the
+    /// first ones may be in the chain by now, up to the slot `newest`.
+    fn rest_of(&self, first: u64, count: u64, newest: u64) -> (u64, u64) {
+        let end = first.saturating_add(count);
+        let mut start = first.max(newest.saturating_add(1));
+        for held in &self.held {
+            let slot = held.block.place.slot;
+            if !held.is_gift && slot >= start && slot < end {
+                start = slot.saturating_add(1);
+            }
+        }
+        (start, end.saturating_sub(start))
+    }
+
+    /// Whether it is worth it to ask another node for what is left of a range: the chain will
+    /// have to wait for it soon, and only one node was asked for it so far.
+    fn is_urgent(&self, first: u64, count: u64, newest: u64) -> bool {
+        let mut before = 0u64;
+        for held in &self.held {
+            if held.block.place.slot < first {
+                before = before.saturating_add(1);
+            }
+        }
+        let end = first.saturating_add(count);
+        let is_shared = self.asked.iter().any(|asked| match &asked.goal {
+            Goal::Range(other, slots) => {
+                asked.is_late && *other < end && first < other.saturating_add(*slots)
+            }
+            _ => false,
+        });
+        before < BATCH && !is_shared && self.rest_of(first, count, newest).1 > 0
+    }
+
+    /// Whether a node was asked for blocks of a range and hasn't answered yet.
+    fn owes(&self, peer: u64, first: u64, count: u64) -> bool {
+        let end = first.saturating_add(count);
+        self.asked.iter().any(|asked| match &asked.goal {
+            Goal::Range(other, slots) => {
+                asked.peer == peer && *other < end && first < other.saturating_add(*slots)
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether a node may have all that another one was asked for.
+    fn can_replace(&self, helper: &Helper, slow: &Helper, goal: &Goal) -> bool {
+        match goal {
+            Goal::Range(first, count) => {
+                let last = first.saturating_add(count.saturating_sub(1));
+                helper.status.earliest_available_slot <= *first && helper.status.head_slot >= last
+            }
+            Goal::Block(root) => self
+                .wanted
+                .iter()
+                .any(|wanted| wanted.root == *root && !wanted.tried.contains(&helper.peer)),
+            Goal::Columns(_) => slow
+                .columns
+                .iter()
+                .all(|column| helper.columns.contains(column)),
+            Goal::Payloads(_) => true,
+        }
+    }
+
     /// Whether a quicker node could give all that a slow one was asked for.
-    fn has_quicker(&self, asked: &Asked, now: u64) -> bool {
+    fn has_quicker(&self, asked: &Asked, now: u64, newest: u64) -> bool {
         let kind = asked.goal.kind();
         let took = now.saturating_sub(asked.at);
         let slow = self.helpers.iter().find(|helper| helper.peer == asked.peer);
         let Some(slow) = slow else {
             return false;
         };
+        if let Goal::Range(first, count) = &asked.goal
+            && !self.is_urgent(*first, *count, newest)
+        {
+            return false;
+        }
         for helper in &self.helpers {
             let time = helper.pace.line(kind).time;
             if time > 0
                 && helper.peer != asked.peer
                 && helper.wait_until <= now
                 && time.saturating_mul(SLOW).saturating_add(LEEWAY) < took
-                && (kind != Kind::Columns
-                    || slow
-                        .columns
-                        .iter()
-                        .all(|column| helper.columns.contains(column)))
+                && self.can_replace(helper, slow, &asked.goal)
             {
                 return true;
             }
@@ -1052,19 +1126,21 @@ impl Pool {
         false
     }
 
-    /// Lets others be asked for the columns and payloads that a slow node still owes. What
-    /// it sends counts nevertheless.
-    fn hurry(&mut self, now: u64) {
-        let all = std::mem::take(&mut self.asked);
+    /// Lets others be asked for what a slow node still owes. What it sends counts nevertheless.
+    fn hurry(&mut self, now: u64, newest: u64) {
         let mut late = Vec::new();
-        for asked in &all {
-            late.push(
-                !asked.is_late && asked.goal.kind() != Kind::Blocks && self.has_quicker(asked, now),
-            );
+        for asked in &self.asked {
+            if !asked.is_late && self.has_quicker(asked, now, newest) {
+                late.push(asked.number);
+            }
         }
-        for (mut asked, is_late) in all.into_iter().zip(late) {
-            if is_late {
+        let all = std::mem::take(&mut self.asked);
+        for mut asked in all {
+            if late.contains(&asked.number) {
                 asked.is_late = true;
+                if let Goal::Range(first, count) = &asked.goal {
+                    self.again.push(self.rest_of(*first, *count, newest));
+                }
                 self.end_search(&asked.goal, asked.peer);
             }
             self.asked.push(asked);
@@ -1095,8 +1171,8 @@ impl Pool {
         }
     }
 
-    /// Notes that a node was asked for columns or payloads. What is still missing can be
-    /// asked for elsewhere.
+    /// Notes that a node was asked for something. What is still missing can be asked for
+    /// elsewhere.
     fn end_search(&mut self, goal: &Goal, peer: u64) {
         match goal {
             Goal::Columns(roots) => {
@@ -1109,7 +1185,15 @@ impl Pool {
                 self.shelf.end_columns(roots, peer);
             }
             Goal::Payloads(roots) => self.shelf.end_payloads(roots, peer),
-            Goal::Range(..) | Goal::Block(_) => {}
+            Goal::Range(..) => {}
+            Goal::Block(root) => {
+                for wanted in self.wanted.iter_mut() {
+                    if wanted.root == *root {
+                        wanted.is_asked = false;
+                        wanted.tried.push(peer);
+                    }
+                }
+            }
         }
     }
 
@@ -1156,12 +1240,15 @@ impl Pool {
         }
         self.clean(newest, final_slot, is_known);
         self.give_up(now);
+        self.hurry(now, newest);
         self.ask_for_ranges(now, newest, s.slots_per_epoch, &mut asks);
-        self.want_parents(is_known);
+        self.want_parents(newest, is_known);
+        if !self.again.is_empty() {
+            self.ask_for_ranges(now, newest, s.slots_per_epoch, &mut asks);
+        }
         self.want_heads(newest, s.slots_per_epoch, is_known);
         self.ask_for_blocks(now, is_known, &mut asks);
         self.need_payloads(now);
-        self.hurry(now);
         self.ask_for_payloads(now, &mut asks);
         self.ask_for_columns(now, &mut asks);
         asks
@@ -1170,7 +1257,9 @@ impl Pool {
     fn slots_asked(&self) -> usize {
         let mut count = 0usize;
         for asked in &self.asked {
-            if let Goal::Range(_, slots) = &asked.goal {
+            if !asked.is_late
+                && let Goal::Range(_, slots) = &asked.goal
+            {
                 count = count.saturating_add(*slots as usize);
             }
         }
@@ -1195,7 +1284,9 @@ impl Pool {
             }
             let last = first.saturating_add(count - 1);
             let suits = |helper: &Helper| {
-                helper.status.earliest_available_slot <= first && helper.status.head_slot >= last
+                helper.status.earliest_available_slot <= first
+                    && helper.status.head_slot >= last
+                    && !self.owes(helper.peer, first, count)
             };
             let Choice::Ask(peer) = self.choose(Kind::Blocks, now, &suits) else {
                 return;
@@ -1218,6 +1309,7 @@ impl Pool {
     fn is_coming(&self, slot: u64) -> bool {
         for asked in &self.asked {
             if let Goal::Range(first, _) = &asked.goal
+                && !asked.is_late
                 && *first < slot
             {
                 return true;
@@ -1231,17 +1323,55 @@ impl Pool {
         false
     }
 
-    fn want_parents(&mut self, is_known: &impl Fn(&Root) -> bool) {
+    /// Asks for the parents that are missing. `newest` is the slot of the chain's newest block.
+    fn want_parents(&mut self, newest: u64, is_known: &impl Fn(&Root) -> bool) {
         let mut parents = Vec::new();
         for held in &self.held {
             let parent = held.block.signed.message.parent_root;
-            if !is_known(&parent) && !self.is_coming(held.block.place.slot) {
-                parents.push((parent, held.from));
+            let place = held.block.place;
+            if !is_known(&parent)
+                && !self.is_held(&parent)
+                && !self.is_bad(&parent)
+                && !self.is_coming(place.slot)
+            {
+                parents.push((parent, held.from, place));
             }
         }
-        for (parent, from) in parents {
-            self.want(parent, from);
+        for (parent, from, place) in parents {
+            if self.is_coming(place.slot) {
+                // The gap before an older block is asked for, and may have this parent.
+                continue;
+            }
+            if !self.fill_gap(&place, newest) {
+                self.want(parent, from);
+            }
         }
+    }
+
+    /// Asks for the blocks of all slots before a block, if they are many, and as long as that
+    /// brings some. A block of another fork may have its parent before them.
+    fn fill_gap(&mut self, place: &Place, newest: u64) -> bool {
+        let mut below = if newest < place.slot { newest } else { 0 };
+        for held in &self.held {
+            let slot = held.block.place.slot;
+            if slot < place.slot {
+                below = below.max(slot);
+            }
+        }
+        let gap = place.slot.saturating_sub(below).saturating_sub(1);
+        if newest >= place.slot || gap < GAP {
+            return false;
+        }
+        for held in self.held.iter_mut() {
+            if held.block.place.root == place.root {
+                if held.filled_from.is_some_and(|before| below <= before) {
+                    return false;
+                }
+                held.filled_from = Some(below);
+            }
+        }
+        self.again.push((below.saturating_add(1), gap.min(BATCH)));
+        true
     }
 
     /// Asks for the heads of the other nodes once they are near.
