@@ -33,6 +33,53 @@ pub fn read<T: Ssz>(spec: &Spec, path: &str, place: usize) -> Result<(Spec, T), 
     Ok((s, value))
 }
 
+/// Applies saved blocks one after the other as a node does, and prints for each how long the
+/// parts take, in microseconds: applying it without its last checks, and those on so many
+/// threads.
+pub fn run_apart(arguments: &[String]) -> Result<(), String> {
+    let [threads, config, state, blocks @ ..] = arguments else {
+        return Err("apart needs a number of threads, a config.yaml, a state and blocks".into());
+    };
+    let threads: usize = threads.parse().map_err(|_| "that's no number of threads")?;
+    let text = fs::read(config).map_err(|error| format!("{config}: {error}"))?;
+    let spec = config::read(&text).map_err(|error| format!("{config}: {error}"))?;
+    let (mut s, mut state): (Spec, BeaconState) = read(&spec, state, 8 + 32)?;
+    let mut shared = Shared::new();
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    step.state_root();
+    // All keys now, so that they don't count for a block.
+    let epoch = step.current_epoch();
+    let pubkeys = step.shared.new_keys(&step.state.validators, epoch);
+    step.shared.learn_keys(&pubkeys);
+    println!("slot signatures voters applying checking");
+    let mut totals = None;
+    for path in blocks {
+        let (_, signed): (Spec, SignedBeaconBlock) = read(&spec, path, 4 + 96)?;
+        let start = Instant::now();
+        let mut step = Step::new(&s, &mut state, &mut shared);
+        if let Some(totals) = &totals {
+            step.recall(totals);
+        }
+        let mut unchecked = step
+            .apply_unchecked(&signed)
+            .map_err(|invalid| format!("{path}: {}", invalid.0))?;
+        totals = Some(step.totals());
+        s = step.s.clone();
+        let applying = start.elapsed().as_micros();
+        let voters: usize = unchecked.groups().iter().map(|group| group.len()).sum();
+        let signatures = unchecked.signature_count();
+        let start = Instant::now();
+        cores::check_block(&s, &mut state, &mut shared, &mut unchecked, threads)
+            .map_err(|invalid| format!("{path}: {}", invalid.0))?;
+        let checking = start.elapsed().as_micros();
+        println!(
+            "{} {signatures} {voters} {applying} {checking}",
+            signed.message.slot
+        );
+    }
+    Ok(())
+}
+
 pub fn run(arguments: &[String]) -> Result<(), String> {
     let [config, state, blocks @ ..] = arguments else {
         return Err("keep needs a config.yaml, a state and blocks".to_string());

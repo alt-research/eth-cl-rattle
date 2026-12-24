@@ -163,3 +163,17 @@ fn a_change_copies_little() {
     let shared = shared.filter(|(old, new)| std::sync::Arc::ptr_eq(old, new));
     assert_eq!(shared.count(), list.pages().len() - 1);
 }
+
+#[test]
+fn only_the_items_have_the_same_root() {
+    let s = Spec::mainnet(Fork::Gloas);
+    let mut list: Tracked<u64, shape::Registry> = Tracked::new((0..100_000).collect());
+    list.refresh(&s);
+    let mut items = list.only_items();
+    *list.get_mut(5000).unwrap() = 1;
+    assert_eq!(items.get(5000), Some(&5000));
+    items.refresh(&s);
+    let plain: Tracked<u64, shape::Registry> = Tracked::new((0..100_000).collect());
+    assert_eq!(items.root(&s), plain.root(&s));
+    assert!(items == plain && items != list);
+}

@@ -20,6 +20,7 @@ struct Line {
 }
 
 /// All lines of Miller's loop for a point of G2. There are none for infinity.
+#[derive(Clone)]
 pub struct PreparedG2 {
     lines: Vec<Line>,
 }

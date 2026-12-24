@@ -21,6 +21,7 @@ mod store;
 mod tests;
 mod tree;
 
+pub use blocks::Begun;
 pub use confirmation::FastConfirmation;
 pub use execution::{Execution, Verdict};
 pub use head::Leaf;

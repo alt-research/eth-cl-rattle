@@ -14,7 +14,7 @@ impl<'a> Step<'a> {
         let epoch = self.current_epoch().saturating_add(1);
         let seed = self.seed(epoch, DOMAIN_SYNC_COMMITTEE)?;
         let candidates = self.active_indices(epoch);
-        let members = self.select(&candidates, &seed, self.s.sync_committee_size, true)?;
+        let members = self.select(&candidates, &seed, self.s.sync_committee_size, true, &None)?;
         let pubkeys = self.pubkeys(&members)?;
         let aggregate_pubkey = self.shared.aggregate_key(&pubkeys)?;
         Ok(SyncCommittee {

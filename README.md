@@ -166,7 +166,7 @@ flowchart LR
     gossip -- "ignore or reject" --> drop(["dropped"])
     gossip -- "accept" --> choice["Fork choice"]
     choice <--> transition["State transition<br/>block + state = new state"]
-    transition --> signatures["All signatures<br/>in one batch"]
+    transition --> signatures["All signatures<br/>in batches"]
     choice --> head(["Head, justified and<br/>final blocks"])
     execution["Execution client"] -. "is the payload valid?" .-> choice
     classDef good fill:#2ea44f,stroke:#1a7f37,color:#ffffff
@@ -249,7 +249,7 @@ before:
 | 36 of the 37 top-level crates in `crates/`, including the rules and cryptography | No function panics, and each one ends, for any input | The same | Trust, Resources, Time, Build |
 | `beacon` and `validator` | Neither panics, whatever the arguments and files, on any thread | The same | Trust, Resources, Build |
 | `crates/store/database`, which reads and writes the files | It never panics, whatever is in them | The same | Trust, Resources, Time, Build |
-| `crates/cores`, the 37th, which hashes a new state on several threads | It never panics, on any thread | The same | Trust, Resources, Build |
+| `crates/cores`, the 37th, which hashes a new state and checks a block's signatures on several threads | It never panics, on any thread | The same | Trust, Resources, Build |
 
 Caveats:
 
@@ -260,7 +260,7 @@ Caveats:
 - **Build**: this is about executables that Bazel built with proofs. One that Cargo
   built has none.
 - **Threads**: of the crates, only `crates/cores` starts them, to hash the lists of a state
-  that was just read. `beacon blocks` starts them too, to decompress public keys before the
+  that was just read, and to check a block in `beacon node`. `beacon blocks` starts them too, to decompress public keys before the
   first block, and `--threads 1` leaves both out. `beacon node` has one for each of its parts
   and two for each connection over TCP. All start through Rattle's library, so the proofs cover
   them, and safe code has no data races.

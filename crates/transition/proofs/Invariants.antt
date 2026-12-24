@@ -158,7 +158,6 @@ abbrev pub attestations-impl-Step-a-expect_attestation {𝓁} : attestations-imp
 attestations-impl-Step-a-expect_attestation = record {
   loop-index = λ now. ⊤;
   loop-index-measure = λ now. now.count - now.index;
-  loop-part = λ now. ⊤;
 }
 
 abbrev pub attestations-impl-Step-a-payload_attesters {𝓁} : attestations-impl-Step-a-payload_attesters-given {𝓁, _}

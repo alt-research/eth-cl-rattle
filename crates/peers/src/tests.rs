@@ -255,6 +255,8 @@ enum Kind {
     Empty,
     /// It leaves out every third block of a range.
     Gaps,
+    /// It gives only the first five blocks of a range, as the specs allow.
+    Short,
     /// It never answers, so that its requests fail.
     Silent,
     /// It sends blocks that nobody asked for.
@@ -373,7 +375,10 @@ impl World {
             .collect();
         let is_range = matches!(ask.request, Request::BlocksByRange(_));
         for (i, (slot, fork, parent)) in chosen.into_iter().enumerate() {
-            if kind == Kind::Empty || kind == Kind::Gaps && is_range && i % 3 == 1 {
+            if kind == Kind::Empty
+                || kind == Kind::Gaps && is_range && i % 3 == 1
+                || kind == Kind::Short && is_range && i >= 5
+            {
                 continue;
             }
             let slot = if kind == Kind::Wrong {
@@ -1117,5 +1122,174 @@ fn a_node_is_near_if_others_are_where_it_is() {
         assert_eq!(pool.is_near(1000, 1010), soon, "{heads:?}");
         assert_eq!(pool.is_far_behind(1000), is_far, "{heads:?}");
         assert_eq!(pool.has_fallen_behind(1000), has_fallen, "{heads:?}");
+    }
+}
+
+/// What the pool asks for, as (peer, first slot, slots) or (peer, slot, 0) for one by its root.
+fn asked(asks: &[Ask]) -> Vec<(u64, u64, u64)> {
+    let mut all = Vec::new();
+    for ask in asks {
+        match &ask.request {
+            Request::BlocksByRange(range) => all.push((ask.peer, range.start_slot, range.count)),
+            Request::BlocksByRoot(roots) => {
+                let slot = u64::from_le_bytes(roots[0][..8].try_into().unwrap());
+                all.push((ask.peer, slot, 0));
+            }
+            _ => panic!(),
+        }
+    }
+    all
+}
+
+/// Sends the blocks of some slots, each of which builds on the slot before.
+fn send(pool: &mut Pool, ask: &Ask, slots: std::ops::RangeInclusive<u64>, now: u64) {
+    for slot in slots {
+        let block = block(slot, 0, root(slot - 1, 0));
+        pool.take_block(Some(ask.number), ask.peer, block, Vec::new(), now);
+    }
+}
+
+#[test]
+fn others_are_asked_for_the_rest_of_a_slow_range() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let is_known = |known: &Root| *known == root(0, 0);
+    let mut pool = Pool::new(0);
+    for peer in 1..=3 {
+        pool.update(peer, status(3, 96), Vec::new());
+    }
+    let first = pool.next(&s, 1, 0, 0, &is_known);
+    assert_eq!(asked(&first), [(1, 1, 32), (2, 33, 32), (3, 65, 32)]);
+    // The first one is the quickest, but sends nothing, so it is asked again.
+    pool.end(first[0].number, true, 2);
+    for (ask, start) in [(&first[1], 33), (&first[2], 65)] {
+        send(&mut pool, ask, start..=start + 31, 100);
+        pool.end(ask.number, true, 101);
+    }
+    // Then it sends some blocks, and no more.
+    let slow = pool.next(&s, 102, 0, 0, &is_known);
+    assert_eq!(asked(&slow), [(1, 1, 32)]);
+    send(&mut pool, &slow[0], 1..=10, 200);
+    assert!(pool.next(&s, 502, 0, 0, &is_known).is_empty());
+    let more = pool.next(&s, 503, 0, 0, &is_known);
+    assert_eq!(asked(&more), [(2, 11, 22)]);
+    // It isn't asked of a third one, too, however long both take.
+    assert!(pool.next(&s, 5_000, 0, 0, &is_known).is_empty());
+    // What comes from the slow one counts.
+    send(&mut pool, &slow[0], 11..=12, 5_001);
+    assert_eq!(pool.len(), 76);
+    send(&mut pool, &more[0], 11..=20, 5_002);
+    pool.end(more[0].number, true, 5_003);
+    assert_eq!(pool.len(), 84);
+    // What the other one left out doesn't wait for the slow one, which still owes it.
+    let rest = pool.next(&s, 5_004, 0, 0, &is_known);
+    assert_eq!(asked(&rest), [(3, 21, 12)]);
+    send(&mut pool, &rest[0], 21..=32, 5_005);
+    pool.end(rest[0].number, true, 5_006);
+    assert_eq!(pool.len(), 96);
+    // That the slow one fails in the end changes nothing.
+    pool.end(slow[0].number, false, 9_000);
+    assert!(pool.next(&s, 9_001, 0, 0, &is_known).is_empty());
+    assert!(pool.take_blames().is_empty());
+}
+
+#[test]
+fn a_slow_range_can_wait_while_there_is_enough_to_do() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let is_known = |known: &Root| *known == root(0, 0);
+    let mut pool = Pool::new(0);
+    for peer in 1..=3 {
+        pool.update(peer, status(3, 96), Vec::new());
+    }
+    let first = pool.next(&s, 1, 0, 0, &is_known);
+    assert_eq!(asked(&first), [(1, 1, 32), (2, 33, 32), (3, 65, 32)]);
+    for ask in &first[..2] {
+        let start = asked(&first[..2])[(ask.peer - 1) as usize].1;
+        send(&mut pool, ask, start..=start + 31, 100);
+        pool.end(ask.number, true, 101);
+    }
+    // The chain has 64 blocks to add before it needs the third range.
+    assert!(pool.next(&s, 5_000, 0, 0, &is_known).is_empty());
+    let mut known = HashSet::from([root(0, 0)]);
+    for slot in 1..=33 {
+        let ready = pool.take_ready(&|block| known.contains(&block.parent_root), 5_000);
+        assert_eq!(ready.unwrap().block.place.slot, slot);
+        known.insert(root(slot, 0));
+    }
+    let more = pool.next(&s, 5_001, 33, 0, &|root| known.contains(root));
+    assert_eq!(asked(&more), [(1, 65, 32)]);
+}
+
+#[test]
+fn the_rest_of_a_short_answer_is_asked_for_at_once() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let is_known = |known: &Root| *known == root(0, 0);
+    let mut pool = Pool::new(0);
+    for peer in 1..=2 {
+        pool.update(peer, status(2, 64), Vec::new());
+    }
+    let first = pool.next(&s, 1, 0, 0, &is_known);
+    assert_eq!(asked(&first), [(1, 1, 32), (2, 33, 32)]);
+    // A node may give fewer blocks than it was asked for.
+    send(&mut pool, &first[0], 1..=10, 10);
+    pool.end(first[0].number, true, 11);
+    send(&mut pool, &first[1], 33..=64, 10);
+    pool.end(first[1].number, true, 11);
+    let mut now = 12;
+    let mut asks = Vec::new();
+    for (start, count) in [(11, 22), (18, 15), (25, 8)] {
+        asks = pool.next(&s, now, 0, 0, &is_known);
+        assert_eq!(asked(&asks)[0].1, start);
+        assert_eq!(asked(&asks)[0].2, count);
+        assert_eq!(asks.len(), 1);
+        // Nothing else is asked for meanwhile.
+        assert!(pool.next(&s, now + 1, 0, 0, &is_known).is_empty());
+        if start < 25 {
+            send(&mut pool, &asks[0], start..=start + 6, now + 2);
+        }
+        now += 10;
+        pool.end(asks[0].number, true, now);
+    }
+    assert_eq!(asked(&asks)[0].2, 8);
+    // Once that brings nothing, the parent is asked for by its root.
+    let asks = pool.next(&s, now, 0, 0, &is_known);
+    assert_eq!(asks.len(), 1);
+    assert_eq!((asked(&asks)[0].1, asked(&asks)[0].2), (32, 0));
+    assert!(pool.take_blames().is_empty());
+}
+
+#[test]
+fn others_are_asked_for_a_slow_block() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let is_known = |known: &Root| *known == root(0, 0) || *known == root(1, 0);
+    let mut pool = Pool::new(1);
+    for peer in 1..=2 {
+        let mut status = status(0, 3);
+        status.head_root = root(3, 0);
+        pool.update(peer, status, Vec::new());
+    }
+    let first = pool.next(&s, 1, 1, 0, &is_known);
+    assert_eq!(asked(&first), [(1, 3, 0)]);
+    send(&mut pool, &first[0], 3..=3, 50);
+    pool.end(first[0].number, true, 51);
+    let second = pool.next(&s, 52, 1, 0, &is_known);
+    assert_eq!(asked(&second), [(1, 2, 0)]);
+    pool.end(second[0].number, false, 53);
+    let third = pool.next(&s, 54, 1, 0, &is_known);
+    assert_eq!(asked(&third), [(2, 2, 0)]);
+    // The first one rests for a while, and is quicker, but was asked already.
+    assert!(pool.next(&s, 20_000, 1, 0, &is_known).is_empty());
+    pool.update(3, status(0, 3), Vec::new());
+    assert!(pool.next(&s, 20_001, 1, 0, &is_known).is_empty());
+}
+
+#[test]
+fn short_answers_take_few_requests() {
+    for (length, finalized) in [(100, 2), (300, 8), (1000, 30)] {
+        let mut world = World::new(length, finalized, &[Kind::Short; 3], &[]);
+        assert!(world.run(2000));
+        assert!(world.blames.is_empty());
+        // One for each five blocks would be the fewest.
+        println!("{length} slots, {} requests, {} ms", world.asks, world.now);
+        assert!(world.asks < length / 3);
     }
 }

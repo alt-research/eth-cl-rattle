@@ -133,9 +133,7 @@ impl<'a> Chain<'a> {
                 return Ok(Ok(()));
             }
             let is_available = self.is_available(step, &signed.message)?;
-            let outcome = self
-                .store
-                .on_block(&signed, is_available, &mut self.execution);
+            let outcome = self.add(&signed, is_available);
             if outcome.is_ok() {
                 self.accepted.insert(root);
                 // A block also tells the store what is in it.
@@ -235,6 +233,22 @@ impl<'a> Chain<'a> {
             self.renamed.insert(old, new);
         }
         Ok(())
+    }
+
+    /// Adds a block as a node does, which checks its signatures and its state's root on several
+    /// threads.
+    fn add(&mut self, signed: &SignedBeaconBlock, is_available: bool) -> Outcome {
+        let Some(mut begun) = self.store.begin_block(signed, is_available)? else {
+            return Ok(());
+        };
+        cores::check_block(
+            &begun.s,
+            &mut begun.state,
+            &mut self.store.shared,
+            &mut begun.unchecked,
+            3,
+        )?;
+        self.store.finish_block(signed, begun, &mut self.execution)
     }
 
     /// Whether the blobs that come with a step are those of the block.

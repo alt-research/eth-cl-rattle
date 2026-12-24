@@ -424,6 +424,12 @@ impl<T, C> Tracked<T, C> {
         }
     }
 
+    /// A copy without the hash tree, for someone who only reads the items. The tree of `self`
+    /// then stays its own, so that bringing it up to date copies no more of it.
+    pub fn only_items(&self) -> Tracked<T, C> {
+        Tracked::of(self.items.clone())
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }

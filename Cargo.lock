@@ -112,6 +112,7 @@ version = "0.2.0"
 dependencies = [
  "bls",
  "config",
+ "cores",
  "deposits",
  "fork_choice",
  "gossip",
@@ -133,8 +134,11 @@ dependencies = [
 name = "cores"
 version = "0.2.0"
 dependencies = [
+ "bls",
  "ssz",
+ "transition",
  "types",
+ "xmss",
 ]
 
 [[package]]

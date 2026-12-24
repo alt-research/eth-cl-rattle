@@ -3,8 +3,25 @@
 use crate::execution::{Execution, NO_ANSWER, Payload, Verdict};
 use crate::store::{Entry, Store};
 use crate::tree::PayloadStatus;
-use transition::{Invalid, Outcome, Step, ensure, has_whole_transactions};
-use types::{BeaconBlock, ExecutionPayload, ExecutionPayloadHeader, Fork, SignedBeaconBlock, Ssz};
+use transition::{Invalid, Outcome, Step, Totals, Unchecked, ensure, has_whole_transactions};
+use types::{
+    BeaconBlock, BeaconState, ExecutionPayload, ExecutionPayloadHeader, Fork, NewPayloadRequest,
+    Root, SignedBeaconBlock, Spec, Ssz,
+};
+
+/// A block that was applied to its parent's state, and has nothing wrong as far as that says.
+/// `Store::finish_block` adds it once `unchecked` was checked.
+pub struct Begun {
+    root: Root,
+    parent: usize,
+    is_merge: bool,
+    totals: Totals,
+    request: Option<NewPayloadRequest>,
+    /// The rules of the block's fork, for the root of the state.
+    pub s: Spec,
+    pub state: BeaconState,
+    pub unchecked: Unchecked,
+}
 
 /// Whether a number is at least as large as a limit. Both are little-endian.
 fn has_reached(number: &[u8; 32], limit: &[u8; 32]) -> bool {
@@ -107,12 +124,30 @@ impl Store {
         is_data_available: bool,
         execution: &mut E,
     ) -> Outcome {
+        let Some(mut begun) = self.begin_block(signed, is_data_available)? else {
+            return Ok(());
+        };
+        let validators = &begun.state.validators;
+        begun
+            .unchecked
+            .check_signatures(&begun.s, &mut self.shared, validators)?;
+        begun.unchecked.check_root(&begun.s, &mut begun.state)?;
+        self.finish_block(signed, begun, execution)
+    }
+
+    /// The first part of `on_block`, before the signatures and the state's root are checked, so
+    /// that a caller can do that on several threads. `None` if the block is known already.
+    pub fn begin_block(
+        &mut self,
+        signed: &SignedBeaconBlock,
+        is_data_available: bool,
+    ) -> Outcome<Option<Begun>> {
         let block = &signed.message;
         let fork = self.s.fork_at(self.epoch_of(block.slot));
         let s = self.s.at(fork);
         let root = block.root(&s);
         if self.find(&root).is_some() {
-            return Ok(());
+            return Ok(None);
         }
         let parent = self.check_place(block)?;
         ensure(
@@ -131,9 +166,41 @@ impl Store {
         let (from, mut state, totals) = self.state_before(parent, block.slot)?;
         let mut step = Step::new(&self.s.at(from), &mut state, &mut self.shared);
         step.recall(&totals);
-        step.apply(signed)?;
+        let unchecked = step.apply_unchecked(signed)?;
         let totals = step.totals();
         let request = step.payload_request.take();
+        Ok(Some(Begun {
+            root,
+            parent,
+            is_merge,
+            totals,
+            request,
+            s,
+            state,
+            unchecked,
+        }))
+    }
+
+    /// The rest of `on_block`. The caller has checked `begun.unchecked`, for the block that
+    /// `begin_block` was called with, and changed nothing in the store since.
+    pub fn finish_block<E: Execution>(
+        &mut self,
+        signed: &SignedBeaconBlock,
+        begun: Begun,
+        execution: &mut E,
+    ) -> Outcome {
+        let block = &signed.message;
+        let Begun {
+            root,
+            parent,
+            is_merge,
+            totals,
+            request,
+            s,
+            state,
+            unchecked: _,
+        } = begun;
+        let fork = s.fork;
         if is_merge {
             self.check_merge(block, execution)?;
         }

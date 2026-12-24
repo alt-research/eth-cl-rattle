@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 bls = { path = "../../crates/bls" }
 config = { path = "../../crates/config" }
+cores = { path = "../../crates/cores" }
 deposits = { path = "../../crates/deposits" }
 fork_choice = { path = "../../crates/fork_choice" }
 gossip = { path = "../../crates/gossip" }

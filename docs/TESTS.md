@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 9ee0722166b91c8c3cf358b72974e5c21c5a8a48f1104b0f2325fd1ea88034d6
+# 648307477dd3ca750472cf9f4eadb476b3499e50ce0b8fa514086bcb3ae6e739
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# d00d2022d418188019bec80f51b456ec69e9e7067bbf45dd34d2c037624c5c45
-# 8b6da4043f2b4fa18ed6b38aa154e8dcee3753e72a6296cc28d4d29cf32ee6b9
-# 9c74f2bb72491440d95e7f7f4b968723b7244064ee2942708992f535b207fe20
-# 24542baf0fd0d50440c02c4ba4286f85d15bf55b94edaa4de527dd7813e10c61
+# d5720fd1326935c7140c5b0b39db135208e5144fd547ceba825f671458bd7e2c
+# 2df67b417a46946bd6c0c60299f792926f4f23d01d4d109cde9feda6cc558a96
+# 08a1584b2a66ac443070fadd0562ebbe921ea11740b79daa42429edf37b61251
+# 35ad395f68c9d623ac6a3b12a87fbbbae1fff6b19304119fcb2aa6f91d522524
 ```
 
 ## The vectors
@@ -698,6 +698,44 @@ with the kept ones. Six mistakes were put in on purpose, such as a slashed valid
 sum that is kept into the next epoch, and the tests of `crates/transition` noticed each. Blocks no longer wait
 for the disk while a node catches up, and what waits is saved together. That made no difference on this machine,
 whose disk had little else to do.
+
+**A block's checks on several threads.** After that, the thread that applies the blocks still spent 39 % of its
+time on signatures and on the keys of those who voted. Now `check_block` in
+[checks.rs](../crates/cores/src/checks.rs) applies a block first, and then checks its signatures, adds up its
+voters' keys and works out its state root on up to 8 threads at once. Nothing is kept of a block until all of
+that is right. On 62 ordinary blocks of Hoodi, on a machine with 32 vCPUs and little else to do, by the median:
+
+| Threads | 1 | 2 | 4 | 6 | 8 | 12 |
+|---|---|---|---|---|---|---|
+| Signatures, keys and state root, ms | 62.2 | 61.4 | 31.8 | 22.1 | 20.4 | 15.9 |
+| The whole block, ms | 74.4 | 74.5 | 46.1 | 37.4 | 34.2 | 29.9 |
+
+`speed apart THREADS CONFIG STATE BLOCK...` prints these, and they are of b67bdb4. With two threads, one works
+out the state's root and the other does all the rest, so that gains nothing. A block at the start of an epoch
+took about 470 ms before these checks, on any number of threads.
+
+On December 24, 2026 (UTC), nodes caught up with Hoodi from the same state 13 hours old, two at a time on that
+kind of machine, with 16 vCPUs for each and their folders in memory. Each pair ran once, so a few seconds mean
+nothing:
+
+| Pair | At the head after | CPU time | Memory |
+|---|---|---|---|
+| The version before (25db810) | 832 s | 921 s | 2.8 GiB |
+| Signatures beside the state's root (3d5e1c5) | 734 s | 922 s | 2.9 GiB |
+| Lodestar | 539 s | 1,687 s | 5.2 GiB |
+| The voters' keys on several threads, too (4401336) | 546 s | 934 s | 2.9 GiB |
+
+The pairs ran at different times, and with other peers, so the times of one can't be set against the other's.
+
+Eighteen mistakes that change a result were put in on purpose, such as a sum without one of its voters, or a
+signature that nobody checks. Four of the first 14 weren't noticed by the tests of these crates, all in the sums
+of the voters' keys, so there are now tests with real keys and votes, and each of the 18 is noticed.
+
+**Slow and short answers.** A node may send fewer blocks than it was asked for, or take long. The rest of a
+range is now asked for at once after a short answer, and from a second node if the first is slow and the blocks
+are needed soon. In a simulation in [tests.rs](../crates/peers/src/tests.rs) with nodes that send only the first
+five blocks of a range, 100 slots took 23 requests and 1.5 s, and 71 requests and 2.5 s before. Nine mistakes put
+in on purpose are all noticed. It hasn't been measured on a real network.
 
 ## Older blocks
 
@@ -2310,6 +2348,110 @@ median, the time that nine of ten waited at most, and the mean:
 tools/node_load.py measure PID 1500 OUT.json http://127.0.0.1:PORT
 tools/node_load.py compare BEFORE.json AFTER.json
 ```
+
+### Less CPU at the head
+
+b23bb1d took 6.8 % of a core [beside five clients](#beside-five-clients-on-a-public-devnet), where
+Nimbus took 5.3 %, and d056e2e, which came after it, 6.5 to 7.0 % in the runs below. Three
+changes on it:
+
+- **The chain's thread sleeps until something is due** (f898794). It waited 5 ms at most for
+  news, as [above](#threads-that-sleep-until-there-is-work). Now it sleeps until news come or
+  until the next moment that its loop knows of, and looks again after 100 ms at most for what it
+  can't foresee, such as the pool's requests.
+- **Votes use the hashes of messages that others signed just before** (fe932be). Most votes of
+  a slot sign the same message. Nimbus, Lodestar and Lighthouse check the votes that wait at the
+  same time in one batch, Nimbus with one hash for those that sign the same message, but none
+  keeps a hash from one batch to the next. This node keeps the last 16, ready for the pairing,
+  so that a vote that comes alone needn't hash its message again: on a laptop, a signature
+  alone takes 698 µs with a kept hash and 940 to 990 µs without.
+- **The news for the API looks up a head's state root only for a new head** (52f002b), and not
+  each time the chain's thread wakes.
+
+And two changes to the libraries, on branches of their own that this repository doesn't use
+yet: in discv5-rattle, the round keys of AES made from 16 bytes and not from batches of 128 (on
+a laptop, a header is masked in 3.6 µs in place of 12.0), and the records in answers checked
+once while they are kept; in quic-rattle, `deadline()` without a vector (8 to 11 ns a call in
+place of 32 to 36).
+
+On December 24, 2026 (UTC), the builds followed the public `hegota-devnet-0` at the same time
+from one machine with 32 vCPUs, each with an eth-rattle of its own, without validators, and were
+measured once they had followed the head for 5 minutes. Most of them asked for no older blocks,
+by a change only for measuring, so that nodes that started from a checkpoint did no backfill.
+For the first 11 minutes of run 1, nodes of another test still caught up on another network on
+the same machine, whose load was up to 74 then; in runs 2 to 5 it was 23 at most. Blocks and
+payloads (`execution_payload_available`) are in seconds after the start of the slot, by the
+median and the time that nine of ten had, over the same slots for all nodes of a run.
+
+**Each change alone**, in two runs of 25 minutes over 118 slots each:
+
+| Run | Build | CPU, % of a core | Chain's thread | Network's thread | Block | Payload |
+|---|---|---|---|---|---|---|
+| 1 | d056e2e | 6.86 | 3.68 | 2.35 | 0.19 / 0.66 | 0.63 / 1.17 |
+| 1 | With the sleep | 5.88 | 2.36 | 2.64 | 0.18 / 0.68 | 0.63 / 1.16 |
+| 1 | With the kept hashes | 6.87 | 3.42 | 2.57 | 0.18 / 0.65 | 0.60 / 1.17 |
+| 1 | With both | 5.52 | 2.23 | 2.40 | 0.18 / 0.65 | 0.58 / 1.15 |
+| 2 | d056e2e | 6.53 | 3.55 | 2.23 | 0.16 / 0.65 | 0.54 / 1.03 |
+| 2 | With the discv5 branch | 6.78 | 3.48 | 2.47 | 0.17 / 0.65 | 0.55 / 0.96 |
+| 2 | With fewer lookups | 6.98 | 3.55 | 2.60 | 0.16 / 0.65 | 0.54 / 0.95 |
+| 2 | The three, fewer lookups and the discv5 branch | 5.10 | 2.12 | 2.21 | 0.16 / 0.64 | 0.55 / 0.96 |
+
+**All together**, in two runs of 30 minutes over 142 slots each, the last one with the three
+changes as they are on this branch:
+
+| Run | Build | CPU, % of a core | Chain's thread | Network's thread | Block | Payload |
+|---|---|---|---|---|---|---|
+| 4 | d056e2e | 6.95 | 3.60 | 2.48 | 0.17 / 0.65 | 0.57 / 1.05 |
+| 4 | d056e2e | 6.77 | 3.55 | 2.37 | 0.17 / 0.64 | 0.58 / 1.01 |
+| 4 | The three, with fewer lookups | 5.39 | 2.00 | 2.50 | 0.16 / 0.65 | 0.57 / 1.04 |
+| 4 | The same, with both library branches | 5.19 | 2.06 | 2.24 | 0.17 / 0.65 | 0.58 / 1.00 |
+| 5 | d056e2e | 6.66 | 3.47 | 2.34 | 0.17 / 0.64 | 0.60 / 0.99 |
+| 5 | d056e2e | 6.85 | 3.42 | 2.55 | 0.17 / 0.64 | 0.58 / 1.06 |
+| 5 | The three | 5.04 | 1.93 | 2.26 | 0.17 / 0.65 | 0.60 / 1.03 |
+| 5 | The three, with both library branches | 4.94 | 1.97 | 2.10 | 0.17 / 0.65 | 0.58 / 1.06 |
+
+**With all blocks back to slot 0**, and with backfill as it is, one build at a time in the
+folder of the node that had fetched them, with its own key, in the same runs:
+
+| Run | Build | CPU, % of a core | Chain's thread | Network's thread | Memory, MB |
+|---|---|---|---|---|---|
+| 3 | The three, fewer lookups, both library branches | 5.56 | 2.13 | 2.52 | 73 |
+| 4 | d056e2e | 7.28 | 3.66 | 2.69 | 73 |
+| 5 | The three | 5.51 | 1.95 | 2.65 | 72 |
+
+- **What helped:** the sleep, by 1.0 % of a core in run 1, and 1.3 % in the chain's thread.
+  The kept hashes, by 0.26 % in the chain's thread alone, and by 0.36 % of a core on top of the
+  sleep. The news for the API wasn't measured alone: it saves two lookups each time the chain's
+  thread wakes. Together, the three took 1.6 to 1.8 % of a core less than d056e2e in run 5,
+  about a quarter, and 1.4 to 1.6 % in run 4 with the lookups. With both library branches, the
+  node took 4.94 %, and with backfill 5.51 %, where d056e2e took 7.28 % in run 4.
+- **What didn't:** a lookup every 30 s after one that found only known nodes, as Lighthouse
+  waits for its heartbeat then. Its node took 0.45 % more than d056e2e in run 2, and over 10
+  minutes of run 4 the two nodes with it sent and got 6,174 and 6,483 packets of discovery, and
+  the three without it 5,409 to 6,048. So the lookups weren't what discovery spent its time on,
+  and that change isn't in. The discv5 branch didn't show alone either: in profiles of a minute,
+  AES took 5.8 % of the network's thread before and 1.8 % after, about 0.1 % of a core.
+- **Worse, or not measured:** in run 5, nine of ten blocks had come by 0.652 and 0.654 s with
+  the changes, and by 0.641 and 0.644 s with d056e2e, but not so in run 4 (0.647 against 0.644
+  and 0.648), and slot by slot their blocks and payloads came within 1 ms of d056e2e's by the
+  median, as d056e2e's two nodes did of each other. In run 1, the node with the sleep alone had
+  payloads 8.9 ms later than d056e2e by the median, slot by slot. The node on port 26200, where it
+  ran, had the busiest network's thread of runs 1 and 2 whatever it ran, so a difference of 0.3 %
+  of a core between nodes of one run can be the ports. What the chain's thread can't foresee,
+  such as the pool's requests, now waits up to 100 ms and not 5 when no news come: at the head
+  that didn't show, and while catching up it wasn't measured. The 16 kept hashes take about
+  20 KB each, 0.3 MB in all: at the end of run 1, the two nodes with them had 55.2 and 55.3 MB,
+  and the two without 55.0.
+- **Copies with other keys** of the full folder fetched the columns of their own custody back to
+  slot 0, which took 33 to 36 % of a core and 1.8 to 1.9 GB, so only the node with the folder's
+  own key could run a build with backfill.
+- **What is left,** in profiles of a minute of the build with both library branches: the
+  chain's thread spent 60 % of its time on the arithmetic of BLS and 8 % on SHA-256; the
+  network's thread spent 19 % in `malloc` and `free`, 15 % in QUIC, 3.7 % on secp256k1 and 3.1
+  % on ChaCha20.
+- **Builds:** all were built by Cargo with both patches for this devnet's
+  [older rules](NETWORKS.md#public-networks), so they have no proofs. Built by Rattle, f898794,
+  fe932be and 52f002b have them.
 
 ## Izar
 

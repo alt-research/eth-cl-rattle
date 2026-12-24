@@ -3,11 +3,12 @@
 // the state when it is used, or belongs to a name that commits to its content.
 
 use crate::committees::Committees;
-use crate::math::{Invalid, Outcome, ensure};
+use crate::math::{Invalid, Outcome, divide, ensure};
 use crate::validators::is_active;
-use bls::{PublicKey, SignatureSet};
+use bls::{KeySum, PublicKey, SignatureSet};
+use std::sync::Arc;
 use table::Table;
-use types::{PqPubkey, Pubkey, Root, Signature, Validators};
+use types::{Fork, PqPubkey, Pubkey, Root, Signature, Spec, Validator, Validators};
 
 /// How many epochs' committees are kept.
 const COMMITTEES_KEPT: usize = 8;
@@ -133,6 +134,92 @@ impl Shared {
         key
     }
 
+    /// The sum of the keys of each group of validators. `None` for one with a key that wasn't
+    /// seen for its validator yet, or that is no valid point.
+    pub fn sums_of(&self, validators: &Validators, groups: &[&[u64]]) -> Vec<Option<KeySum>> {
+        let mut count = 0usize;
+        for group in groups {
+            count = count.saturating_add(group.len());
+        }
+        let mut keys = Vec::with_capacity(count);
+        let mut counts = Vec::with_capacity(groups.len());
+        let mut are_known = Vec::with_capacity(groups.len());
+        for group in groups {
+            let before = keys.len();
+            let is_known = self.push_keys(validators, group, &mut keys);
+            if !is_known {
+                keys.truncate(before);
+            }
+            counts.push(keys.len().saturating_sub(before));
+            are_known.push(is_known);
+        }
+        let mut sums = Vec::with_capacity(groups.len());
+        for (sum, is_known) in bls::key_sums(&keys, &counts).into_iter().zip(are_known) {
+            sums.push(if is_known { Some(sum) } else { None });
+        }
+        sums
+    }
+
+    /// Whether the keys of all members were known. Then they are pushed.
+    fn push_keys(
+        &self,
+        validators: &Validators,
+        members: &[u64],
+        keys: &mut Vec<PublicKey>,
+    ) -> bool {
+        for member in members {
+            let place = *member as usize;
+            let known = match validators.get(place) {
+                Some(validator) => self.known_key_at(place, &validator.pubkey),
+                None => None,
+            };
+            match known {
+                Some(Some(key)) => keys.push(key),
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Learns the keys of some validators, and which is whose.
+    pub(crate) fn learn_places(&mut self, validators: &Validators, members: &[u64]) {
+        let mut new = Vec::new();
+        for member in members {
+            let place = *member as usize;
+            if let Some(validator) = validators.get(place)
+                && self.known_key_at(place, &validator.pubkey).is_none()
+            {
+                new.push((place, validator.pubkey));
+            }
+        }
+        let mut pubkeys = Vec::with_capacity(new.len());
+        for (_, pubkey) in &new {
+            pubkeys.push(*pubkey);
+        }
+        self.learn_keys(&pubkeys);
+        for (place, pubkey) in &new {
+            self.key_at(*place, pubkey);
+        }
+    }
+
+    /// Keeps the sum of the keys of a whole committee, if the committees are kept that this
+    /// block decided.
+    pub(crate) fn keep_key_sum(
+        &mut self,
+        s: &Spec,
+        slot: u64,
+        decision: &Root,
+        index: u64,
+        sum: KeySum,
+    ) {
+        let epoch = divide(slot, s.slots_per_epoch);
+        if let Some(place) = self.find_committees(epoch, decision, s.has(Fork::Izar))
+            && let Some(committees) = self.committees.get_mut(place)
+        {
+            committees.keep_key_sum(s, slot, index, sum);
+        }
+    }
+
     /// Decompresses those of the public keys that are new, all at once. With
     /// many of them, each takes less than half as long as by itself.
     pub fn learn_keys(&mut self, pubkeys: &[Pubkey]) {
@@ -173,6 +260,29 @@ impl Shared {
     pub fn take_keys(&mut self, batch: &KeyBatch) {
         for pair in &batch.pairs {
             self.keys.insert(pair.0, pair.1);
+        }
+    }
+
+    /// Where the keys of the validators on some pages of a registry are, for `take_places`. This
+    /// changes nothing, so several threads can each look for those of some pages.
+    pub fn find_places(&self, pages: &[Arc<Vec<Validator>>]) -> Vec<u32> {
+        let mut places = Vec::new();
+        for page in pages {
+            for validator in page.iter() {
+                let place = match self.keys.place_of(&validator.pubkey) {
+                    Some(place) if place < u32::MAX as usize => (place as u32).saturating_add(1),
+                    _ => 0,
+                };
+                places.push(place);
+            }
+        }
+        places
+    }
+
+    /// Remembers where the keys of all validators are, from the first one on.
+    pub fn take_places(&mut self, places: Vec<u32>) {
+        if places.len() <= PLACES_KEPT {
+            self.key_places = places;
         }
     }
 

@@ -26,7 +26,7 @@ use payload_hash::block_hash;
 use std::io::{Write, stderr};
 use std::sync::Arc;
 use store::{Keep, Pointers, Record};
-use transition::{Invalid, Shared, Step};
+use transition::{Invalid, Outcome, Shared, Step};
 use types::network::PowBlock;
 use types::{
     BeaconBlock, BeaconState, Checkpoint, ExecutionRequests, Fork, NewPayloadRequest, Root,
@@ -39,6 +39,10 @@ const LONGEST_WAIT_MS: u64 = 32_000;
 
 /// How often a block is tried again, or an execution client that is away.
 const RETRY_MS: u64 = 1000;
+
+/// A block's signatures and its state's root are checked on at most so many threads. More
+/// would hardly be faster, as a block has about 15 signatures of 40,000 voters.
+const MOST_CHECKERS: usize = 8;
 
 /// How long the execution client may take for a payload, as the Engine API wants.
 const EXECUTION_MS: u64 = 8000;
@@ -637,7 +641,12 @@ impl Node<'_> {
 
     /// Whether the execution client wasn't told of the head, and now has to be.
     pub fn has_held_enough(&self) -> bool {
-        self.held_until.is_some_and(|end| milliseconds() > end)
+        self.told_at().is_some_and(|time| milliseconds() >= time)
+    }
+
+    /// When the execution client has to be told of the head, if it wasn't yet.
+    pub fn told_at(&self) -> Option<u64> {
+        Some(self.held_until?.saturating_add(1))
     }
 
     /// Whether the execution client shouldn't hear of the head yet.
@@ -735,7 +744,7 @@ impl Node<'_> {
         }
         check_payload_hash(&s, signed)?;
         self.payloads.lacks_answer = false;
-        if let Err(invalid) = self.store.on_block(signed, true, &mut self.payloads) {
+        if let Err(invalid) = self.add_to_store(signed) {
             if self.payloads.lacks_answer {
                 return Ok(false);
             }
@@ -756,6 +765,23 @@ impl Node<'_> {
         }
         self.state_roots.push((root, signed.message.state_root));
         Ok(true)
+    }
+
+    /// Adds a block to the fork choice, and checks its signatures and its state's root at the
+    /// same time, on threads of their own.
+    fn add_to_store(&mut self, signed: &SignedBeaconBlock) -> Outcome {
+        let Some(mut begun) = self.store.begin_block(signed, true)? else {
+            return Ok(());
+        };
+        let threads = self.settings.threads.min(MOST_CHECKERS);
+        cores::check_block(
+            &begun.s,
+            &mut begun.state,
+            &mut self.store.shared,
+            &mut begun.unchecked,
+            threads,
+        )?;
+        self.store.finish_block(signed, begun, &mut self.payloads)
     }
 
     /// The block whose payload has to be here before another block can be added, if it isn't
