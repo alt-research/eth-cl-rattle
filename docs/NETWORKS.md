@@ -588,9 +588,11 @@ tools/check_late_blocks.py $(kurtosis port print serving cl-2-teku-nethermind ht
 
 ### Custody of validators
 
-The more balance a node's validators have, the more custody groups it keeps: one for each
-32 ETH, at least 8 and at most 128, as `get_validators_custody_requirement` in Fulu's
-`validator.md` says. The node counts the effective balances of the validators that it has heard
+A node without validators keeps the columns of 4 custody groups, unless
+`--custody-group-count` asks for more. It checks those of 8 for each block, as `das-core.md`
+wants, and only the kept ones go to its disk. The more balance a node's validators have, the
+more custody groups it keeps: one for each 32 ETH, at least 8 and at most 128, as
+`get_validators_custody_requirement` in Fulu's `validator.md` says. The node counts the effective balances of the validators that it has heard
 of in the last three epochs, through `prepare_beacon_proposer` or the subnet routes, in the
 last final state. A higher count goes at once into its record (`cgc`) and metadata, it joins
 the new column subnets, and it notes the count in `custody.txt` in its folder, so that it keeps
@@ -627,7 +629,7 @@ on from there. In [`devnet/backfill.yaml`](../devnet/backfill.yaml), with the no
 Kurtosis [as above](#as-a-node):
 
 ```sh
-$B node ... --start genesis                      # 8 groups, until a slot after Fulu
+$B node ... --start genesis                      # 4 groups, until a slot after Fulu
 $B node ... --start genesis --custody-group-count 128
 # once its log says "The new columns of older blocks are here":
 tools/check_backfill.py data $(kurtosis port print backfill cl-1-lighthouse-geth http) 48 90 --columns 128

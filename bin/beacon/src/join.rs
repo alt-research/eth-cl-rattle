@@ -12,9 +12,7 @@ use crate::connection::Reach;
 use crate::direct::{Courier, Direct};
 use crate::files;
 use crate::network::mapping::{Mapper, Ports, stop_on_signal};
-use crate::network::{
-    self, Clock, Dialer, Queues, Random, custody_columns, custody_name, run_with,
-};
+use crate::network::{self, Clock, Dialer, Queues, Random, Share, custody_name, run_with};
 use crate::node::{Node, Origin, Settings, insist, log, open_with};
 use crate::prover::Prover;
 use crate::queue::Queue;
@@ -35,7 +33,7 @@ use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Arc;
-use types::Root;
+use types::{Root, Spec};
 
 /// How many connections can be opened at once.
 const DIALERS: usize = 8;
@@ -58,7 +56,7 @@ pub struct Place<'a> {
     pub maps_ports: bool,
     pub bootnodes: Vec<Record>,
     pub target: usize,
-    /// How many custody groups to keep, if that is more than what every node has to check.
+    /// How many custody groups to keep, if that is more than what every node has to.
     pub groups: u64,
     /// The file with the state of the genesis.
     pub genesis: Option<String>,
@@ -325,6 +323,25 @@ fn begin<'a>(
     Ok((clock, node))
 }
 
+/// How many custody groups a node keeps that was asked for some, and had others saved for its
+/// validators.
+pub fn groups_to_keep(s: &Spec, asked: u64, saved: u64) -> u64 {
+    asked
+        .max(saved)
+        .max(s.custody_requirement)
+        .min(s.number_of_custody_groups)
+}
+
+/// The slot from which on a node has all columns that it keeps now, if it had those of `old`
+/// from `earliest` on, and `next` is the first slot that is still to come.
+pub fn first_whole_slot(earliest: u64, old: &[u64], kept: &[u64], next: u64) -> u64 {
+    if kept.iter().all(|column| old.contains(column)) {
+        earliest
+    } else {
+        next
+    }
+}
+
 fn join_with(
     settings: &Settings,
     url: Option<&str>,
@@ -350,21 +367,16 @@ fn join_with(
     let name = custody_name(&peer).ok_or_else(|| "the node's key has no name".to_string())?;
     let spec = settings.spec;
     let saved = saved_groups(settings.folder);
-    if saved > place.groups.max(spec.samples_per_slot) {
+    if saved > place.groups.max(spec.custody_requirement) {
         log(&format!(
             "Keeps the columns of {saved} custody groups, as before for its validators"
         ));
     }
-    let groups = place
-        .groups
-        .max(saved)
-        .max(spec.samples_per_slot)
-        .min(spec.number_of_custody_groups);
-    let columns = custody_columns(spec, &name, groups);
+    let groups = groups_to_keep(spec, place.groups, saved);
+    let columns = Share::new(spec, &name, groups);
+    let next = node.newest_slot().saturating_add(1);
     let earliest = match &beginning {
-        Some(old) if columns.iter().all(|column| old.columns.contains(column)) => old.earliest,
-        // The older blocks lack some of the columns.
-        Some(_) => node.newest_slot().saturating_add(1),
+        Some(old) => first_whole_slot(old.earliest, &old.columns, &columns.kept, next),
         // Older blocks come with all of their columns.
         None => 0,
     };
@@ -377,7 +389,7 @@ fn join_with(
         &Beginning {
             genesis,
             earliest,
-            columns: columns.clone(),
+            columns: columns.kept.clone(),
         },
     )?;
 

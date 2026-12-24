@@ -5,7 +5,7 @@ from Rattle.types.crate.given use
     codec-impl-Ssz-for-u16-place-given, codec-impl-Ssz-for-u16-read-given, codec-impl-Ssz-for-u16-write-given,
     codec-impl-Ssz-for-u64-place-given, codec-impl-Ssz-for-u64-read-given, codec-impl-Ssz-for-u64-write-given,
     codec-impl-Ssz-for-u8-N-root-given, codec-impl-Ssz-for-u8-place-given, codec-impl-Ssz-for-u8-read-given,
-    codec-impl-Ssz-for-u8-write-given, compare-compare_items-given, codec-impl-Leaves-tree_into-given, lists-add_chunks-given, lists-roots_of-given, lists-tops_of_trees-given,
+    codec-impl-Ssz-for-u8-write-given, compare-compare_items-given, codec-impl-Level-fill-given, codec-impl-Level-into_chunks-given, codec-impl-Ssz-for-u8-N-halves-given, lists-add_chunks-given, lists-roots_of-given, lists-tops_of_trees-given,
     lists-impl-Tracked-T-C-2-chunks_from-given, lists-read_bodies-given, lists-read_fixed-given, lists-read_pages-given, lists-zero_items-given, spec-impl-Fork-from_name-given, spec-impl-Spec-fork_at-given, spec-latest-given,
     spec-versions-given
 from Rattle.std.contracts use string-String-read-Hidden
@@ -54,10 +54,16 @@ lists-tops_of_trees _ = record {
   loop-height-measure = λ now. now.depth - now.height;
 }
 
-abbrev pub codec-impl-Leaves-tree_into {𝓁} : codec-impl-Leaves-tree_into-given {𝓁, _}
-codec-impl-Leaves-tree_into = record {
+abbrev pub codec-impl-Level-fill {𝓁} : codec-impl-Level-fill-given {𝓁, _}
+codec-impl-Level-fill = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. now.width - now.i;
+}
+
+abbrev pub codec-impl-Level-into_chunks {𝓁} : codec-impl-Level-into_chunks-given {𝓁, _}
+codec-impl-Level-into_chunks = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.hashed - now.i;
 }
 
 abbrev pub compare-compare_items {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → compare-compare_items-given {𝓁, _} g
@@ -68,6 +74,12 @@ compare-compare_items _ = record {
 
 abbrev pub codec-impl-Ssz-for-u8-N-root {𝓁} : (g : _) → codec-impl-Ssz-for-u8-N-root-given {𝓁, _} g
 codec-impl-Ssz-for-u8-N-root _ = record {
+  loop-i = λ now. now.i ≤ 32;
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub codec-impl-Ssz-for-u8-N-halves {𝓁} : (g : _) → codec-impl-Ssz-for-u8-N-halves-given {𝓁, _} g
+codec-impl-Ssz-for-u8-N-halves _ = record {
   loop-i = λ now. now.i ≤ 32;
   loop-i-measure = λ now. 32 - now.i;
   loop-i-2 = λ now. 32 ≤ now.i;

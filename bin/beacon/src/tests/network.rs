@@ -2,11 +2,12 @@
 
 use super::free_port;
 use crate::clock::{milliseconds, pause};
+use crate::join::{first_whole_slot, groups_to_keep};
 use crate::network::discover::contact;
 use crate::network::place::Place;
 use crate::network::rules::{Beacon, pack, rating, topics, unpack};
 use crate::network::subnets::{Joined, Subnets, long_lived};
-use crate::network::{Clock, Event, Order, Queues, Settings, custody_columns, run};
+use crate::network::{Clock, Event, Order, Queues, Settings, Share, custody_columns, run};
 use crate::queue::Queue;
 use crate::threads::both;
 use beacon_api::MetaData;
@@ -682,8 +683,65 @@ fn a_hostile_node_leaves_room_for_topics() {
     assert!(gossip.is_subscribed(&name));
 }
 
+/// A node checks the columns of eight groups, however few it keeps, and those that it keeps are
+/// among them.
+#[test]
+fn more_columns_are_checked_than_kept() {
+    let s = clock().spec;
+    for secret in 1..20 {
+        let name = crate::network::custody_name(&peer_name(secret)).unwrap();
+        let columns = Share::new(&s, &name, s.custody_requirement);
+        assert_eq!((columns.checked.len(), columns.kept.len()), (8, 4));
+        for column in &columns.kept {
+            assert!(columns.checked.contains(column));
+        }
+        for groups in [8, 9, 128] {
+            let columns = Share::new(&s, &name, groups);
+            assert_eq!(columns.kept.len(), groups as usize);
+            assert_eq!(columns.checked, columns.kept);
+        }
+    }
+}
+
+/// Four groups are enough without validators. A node never keeps fewer than it did, and one
+/// that keeps more has them only from its start on.
+#[test]
+fn a_node_keeps_four_groups_or_more() {
+    let s = clock().spec;
+    assert_eq!(groups_to_keep(&s, 0, 0), 4);
+    assert_eq!(groups_to_keep(&s, 3, 0), 4);
+    assert_eq!(groups_to_keep(&s, 9, 0), 9);
+    assert_eq!(groups_to_keep(&s, 9, 20), 20);
+    assert_eq!(groups_to_keep(&s, 500, 0), 128);
+
+    let (eight, four) = ([16, 20, 37, 54, 92, 114, 115, 116], [16, 20, 37, 54]);
+    assert_eq!(first_whole_slot(7, &eight, &four, 100), 7);
+    assert_eq!(first_whole_slot(7, &four, &four, 100), 7);
+    assert_eq!(first_whole_slot(7, &four, &eight, 100), 100);
+}
+
+#[test]
+fn all_blobs_are_saved_but_not_all_columns() {
+    let columns = Share {
+        checked: vec![0, 1, 5, 9],
+        kept: vec![1, 9],
+    };
+    let left = |fork: Fork| {
+        let mut data = Vec::new();
+        for number in [0, 1, 5, 9] {
+            data.push((number, vec![number as u8]));
+        }
+        columns.drop_unkept(&Spec::mainnet(fork), &mut data);
+        data
+    };
+    assert_eq!(left(Fork::Deneb).len(), 4);
+    assert_eq!(left(Fork::Electra).len(), 4);
+    assert_eq!(left(Fork::Fulu), [(1, vec![1]), (9, vec![9])]);
+    assert_eq!(left(Fork::Gloas), [(1, vec![1]), (9, vec![9])]);
+}
+
 /// What a node says of itself, from the newest event of each kind, once both say `groups`.
-fn told(ends: &Ends, groups: u64) -> (MetaData, Option<Vec<u64>>) {
+fn told(ends: &Ends, groups: u64) -> (MetaData, Option<Share>) {
     let (mut metadata, mut columns, mut record) = (None, None, None);
     for _ in 0..1000 {
         for event in ends.events.take() {
@@ -717,8 +775,9 @@ fn grow(ends: &Ends, name: &Root) {
     let (second, columns) = told(ends, 32);
     assert_eq!(second.sequence_number, first.sequence_number + 1);
     let columns = columns.unwrap();
-    assert_eq!(columns, custody_columns(&clock().spec, name, 32));
-    assert_eq!(columns.len(), 32);
+    assert_eq!(columns.kept, custody_columns(&clock().spec, name, 32));
+    assert_eq!(columns.kept.len(), 32);
+    assert_eq!(columns.checked, columns.kept);
     // Fewer, or as many, change nothing.
     ends.orders.put(Order::Custody(16));
     ends.orders.put(Order::Custody(32));
@@ -730,7 +789,7 @@ fn grow(ends: &Ends, name: &Root) {
     ends.orders.put(Order::Custody(1000));
     let (all, columns) = told(ends, 128);
     assert_eq!(all.sequence_number, first.sequence_number + 2);
-    assert_eq!(columns.unwrap().len(), 128);
+    assert_eq!(columns.unwrap().kept.len(), 128);
 }
 
 #[test]

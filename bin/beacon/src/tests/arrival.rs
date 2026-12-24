@@ -9,7 +9,7 @@ use crate::api::Told;
 use crate::chain::{Chain, Front};
 use crate::clock::{milliseconds, pause};
 use crate::desk::Desk;
-use crate::network::{Event, Order};
+use crate::network::{Event, Order, Share};
 use crate::node::{Origin, Settings, Start, open};
 use crate::proving::cells_of;
 use crate::queue::{Bell, Queue};
@@ -32,8 +32,9 @@ use std::sync::{Arc, Mutex};
 use store::Record;
 use types::{BeaconState, FAR_FUTURE, FORKS, Fork, Root, Spec, Ssz, encode};
 
-/// The columns that the node keeps.
-const KEPT: [u64; 2] = [3, 7];
+/// The columns that the node checks, and the one of them that it keeps.
+const CHECKED: [u64; 2] = [3, 7];
+const KEPT: u64 = 7;
 
 /// What the node's clients listen to.
 const TOPICS: &str = "block,execution_payload_available,execution_payload";
@@ -113,12 +114,12 @@ impl Feed<'_, '_> {
                 data,
                 ..
             } = order
-                && KEPT.contains(&subnet)
+                && CHECKED.contains(&subnet)
             {
                 columns.push((subnet, data));
             }
         }
-        assert_eq!(columns.len(), KEPT.len());
+        assert_eq!(columns.len(), CHECKED.len());
         for own in std::mem::take(&mut self.maker.desk.payloads) {
             self.maker.node.add_payload(&own.root, own.ssz).unwrap();
         }
@@ -407,7 +408,10 @@ fn run_with(
         node,
         Some(front),
         setup,
-        KEPT.to_vec(),
+        Share {
+            checked: CHECKED.to_vec(),
+            kept: vec![KEPT],
+        },
         0,
         events.other_end(),
         orders.other_end(),
@@ -785,9 +789,9 @@ fn a_kill_before_and_after_a_payload_is_saved() {
     reopen(&after_adding, times, |node| {
         assert!(node.database.block(&root).unwrap().is_some());
         assert!(node.database.envelope(&root).unwrap().is_some());
-        for column in KEPT {
-            assert!(node.database.column(&root, column).unwrap().is_some());
-        }
+        // Of the columns that it has checked, only the one that it keeps is saved.
+        assert_eq!(node.database.index().columns(&root, &CHECKED), [KEPT]);
+        assert!(node.database.column(&root, KEPT).unwrap().is_some());
         let place = node.store.find(&root).unwrap();
         assert!(node.store.has_payload(place));
     });
@@ -919,7 +923,7 @@ fn split(maker: &Maker, slot: u64, root: Root) -> Split {
         signed: None,
         bundle: maker.desk.draft(&root).unwrap().blobs.clone(),
         cells: None,
-        kept: KEPT.to_vec(),
+        kept: CHECKED.to_vec(),
     }
 }
 
@@ -970,7 +974,7 @@ fn own_columns_hold_up_no_answers() {
             }
         }
         assert_eq!(columns.len(), 128);
-        columns.retain(|column| KEPT.contains(&column.0));
+        columns.retain(|column| CHECKED.contains(&column.0));
         let done = feed.maker.desk.splitting.as_ref().unwrap().take();
         assert_eq!(done.len(), 1);
         assert!(done[0].root == root && done[0].kept == columns);

@@ -15,7 +15,7 @@ use crate::executor::Executing;
 use crate::fetcher::{Fetching, Find, Wish};
 use crate::files::parse_block;
 use crate::join::save_groups;
-use crate::network::{Event, Order};
+use crate::network::{Event, Order, Share};
 use crate::news::News;
 use crate::node::{NO_ROOT, Node, log, payload_records};
 use crate::prover::{Ended, Job, Proved, Proving};
@@ -174,8 +174,8 @@ pub struct Chain<'a> {
     /// Those that are still to be sent, and when.
     made: Vec<Made>,
     next_made: u64,
-    /// The columns that this node keeps.
-    columns: Vec<u64>,
+    /// The columns that this node checks, and those that it keeps.
+    columns: Share,
     /// The slot from which on it has all blocks and their columns.
     earliest: u64,
     events: Queue<Event>,
@@ -270,19 +270,19 @@ impl<'a> Chain<'a> {
         mut node: Node<'a>,
         front: Option<Front>,
         setup: Arc<Setup>,
-        columns: Vec<u64>,
+        columns: Share,
         custody_from: u64,
         events: Queue<Event>,
         orders: Queue<Order>,
     ) -> Chain<'a> {
         let pool = Pool::new(node.newest_slot());
-        let backfill = Backfiller::new(&node, columns.clone(), custody_from);
+        let backfill = Backfiller::new(&node, columns.kept.clone(), custody_from);
         let earliest = backfill.earliest(&node);
-        node.keep_columns(&columns);
+        node.need_columns(&columns.checked);
         // The groups that are kept already, so that the file always has the most.
         let s = node.settings.spec;
         let per_group = s.number_of_columns.checked_div(s.number_of_custody_groups);
-        let groups = (columns.len() as u64).checked_div(per_group.unwrap_or(1).max(1));
+        let groups = (columns.kept.len() as u64).checked_div(per_group.unwrap_or(1).max(1));
         let mut desk = Desk::new();
         desk.custody = Custody::new(groups.unwrap_or(0));
         Chain {
@@ -452,7 +452,7 @@ impl<'a> Chain<'a> {
             orders: &self.orders,
             held: &self.pool,
             setup: &self.setup,
-            columns: &self.columns,
+            columns: &self.columns.checked,
             config: &front.config,
             identity: &front.identity,
             peers: &front.peers,
@@ -549,12 +549,12 @@ impl<'a> Chain<'a> {
 
     /// The network keeps more columns now. Those of older blocks aren't here, so other nodes
     /// hear that only later slots have all.
-    fn keep_columns(&mut self, columns: Vec<u64>) {
-        self.node.keep_columns(&columns);
+    fn keep_columns(&mut self, columns: Share) {
+        self.node.need_columns(&columns.checked);
         self.columns = columns;
         let next = self.node.store.current_slot().saturating_add(1);
         // It notes them in the folder's beginning too, on the thread that writes for it.
-        self.backfill.keep_columns(self.columns.clone(), next);
+        self.backfill.keep_columns(self.columns.kept.clone(), next);
         self.earliest = self.backfill.earliest(&self.node);
     }
 
@@ -825,7 +825,7 @@ impl<'a> Chain<'a> {
             } => {
                 let pieces = Library {
                     node: &self.node,
-                    columns: &self.columns,
+                    columns: &self.columns.kept,
                     earliest: self.earliest,
                 }
                 .answer(&request)?;
@@ -1126,7 +1126,7 @@ impl<'a> Chain<'a> {
         let needs = if commitments.is_empty() || self.is_old(slot) {
             Vec::new()
         } else {
-            self.columns.clone()
+            self.columns.checked.clone()
         };
         self.pool.expect_payload(*root, slot, needs);
         let s = self.node.spec_at(slot);
@@ -1164,7 +1164,10 @@ impl<'a> Chain<'a> {
             slot: whole.slot,
             root: *root,
         };
-        let records = match payload_records(&place, whole.ssz, whole.columns) {
+        let mut columns = whole.columns;
+        self.columns
+            .drop_unkept(&self.node.spec_at(place.slot), &mut columns);
+        let records = match payload_records(&place, whole.ssz, columns) {
             Ok(records) => records,
             Err(reason) => {
                 self.trouble = Some(reason);
@@ -1597,7 +1600,7 @@ impl<'a> Chain<'a> {
         let (Some(mut wish), Some(fetching)) = (wish, &self.fetching) else {
             return;
         };
-        for column in &self.columns {
+        for column in &self.columns.checked {
             if self.pool.needs_column(&wish.place.root, *column) {
                 wish.columns.push(*column);
             }
@@ -1717,7 +1720,7 @@ impl<'a> Chain<'a> {
             }
             return blobs;
         }
-        self.columns.clone()
+        self.columns.checked.clone()
     }
 
     /// Takes a block, a payload or a column that this node has asked for.
@@ -1990,10 +1993,13 @@ impl<'a> Chain<'a> {
         Ok(())
     }
 
-    /// Says that a block that was added is here, with its columns, and saves them.
-    fn save_block(&mut self, block: Block, columns: Vec<(u64, Vec<u8>)>) -> Result<(), String> {
+    /// Says that a block that was added is here, with its columns, and saves it with those
+    /// that the node keeps.
+    fn save_block(&mut self, block: Block, mut columns: Vec<(u64, Vec<u8>)>) -> Result<(), String> {
         let place = block.place;
         let numbers: Vec<u64> = columns.iter().map(|(column, _)| *column).collect();
+        self.columns
+            .drop_unkept(&self.node.spec_at(place.slot), &mut columns);
         match &mut self.saving {
             Some(saving) => {
                 let records = Arc::new(self.node.block_records(block, columns)?);

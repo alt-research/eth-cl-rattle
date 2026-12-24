@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# d635faca3f00ad7219966191ef6004d91ab0a693eac5d87e5e92693c3d6b8702
+# 1f5ad1473b52ed877475f69f87131fe42c3aa58869239e8b24d946821165ac4d
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# addf80dd1fdea982c4b8c4eb21b20d6d77acfea89e171e919cbc63dc87c2fab0
-# 24c9bbc6c5cb6f31520d0040dde2f50acba3a438d0fdf5028117ddde03ad16e5
-# ad45a524115262c0626e2d039db3b0223722eff2d9a1d329a7e5974282e517b4
-# 7ae83ab4721de49fcd614afa664fd749add4a56687933562b7b1e41ec8277f53
+# 6f01f5c8a8b650a69fd2f1bed8a494f94237683ade16dca4684c00cf83a094b2
+# be248411cb891b7fbb2ef4833e22f8fa0b01e07b930c5531277beab5a2d94d23
+# cfcb0c5e4b0121403142e413738491635984511c8518c19978f78325a50f5ead
+# b6ecea8ee5e9160e72aeab95697c2311f90b2509a4573842270da7c3411facfb
 ```
 
 ## The vectors
@@ -782,6 +782,12 @@ old and 8,400 slots behind, with 16 vCPUs each:
 This pair ran once. How long it takes depends on the nodes that send the blocks, too: earlier builds of this change
 were there after 495 to 519 s on the same day. The table before this one is from the same machine.
 
+Later that day, public keys were [hashed eight at a time](../README.md#the-root-of-a-state-that-was-just-read), which
+makes the root of a whole state a third faster. That didn't help here: with 9,000 slots to go, the version before
+was at the head after 535.4 s, and the new one after 535.6 s. Three runs of each over the same 109 blocks as in
+the first table, while the machine had other work, gave no clear difference for ordinary blocks either: 7.2, 9.1
+and 9.5 ms before, and 6.4, 9.0 and 9.8 ms after.
+
 **The sync committee's turn.** Every 256 epochs, the state chooses the sync committee after the next one.
 From Electra on, a validator with 32 ETH is only taken in one of 64 tries, so on a network where all have so
 little there are about 33,000 tries, and each looked up its candidate in the shuffled list by itself, with 90
@@ -899,6 +905,28 @@ A node that sends a column with a wrong proof is blamed, and only that one. Noth
 while the blocks aren't final, and a node started again goes on. The planner's tests in
 [`tests_backfill.rs`](../crates/peers/src/tests_backfill.rs) ask only for columns, of blocks that
 are on the disk, from nodes that have them, and give new columns also to blocks that wait.
+
+### Half the columns
+
+Fulu's `das-core.md` has a node check the columns of 8 custody groups for each block, but keep only
+those of the groups that it tells others of, which are 4 without validators. This node kept all that it
+checked, and told of 8. Since December 24, 2026 it tells of 4 and keeps only their columns, as Lighthouse,
+Lodestar, Nimbus and Teku do. It still checks 8, and still asks its execution client for all 8.
+
+- **A fresh node** on the public `hegota-devnet-0` was at the head within 45 s, and had all blocks back to
+  the genesis within 48 minutes. It had no execution client. Its metadata said 4 groups, and for each block
+  with blobs that we asked it for, it had exactly the columns 5, 22, 29 and 96.
+- **On the disk,** its columns took 924 MiB in 42,235 files, where a node that kept 8 groups had 1,678 MiB in
+  as many files at that time. That node's whole folder was 2,622 MiB.
+- **An older folder,** with the columns of 8 groups, was at the head again within 40 s of its start with this
+  version, and told of 4 groups. The columns that it already had stay until they are too old to be kept.
+- **From 4 to 8 groups:** the fresh node was then started again with `--custody-group-count 8`. It told of 8,
+  had 4 columns of blocks before its start and 8 of a block after it, and noted the slot from which on it has
+  all 8.
+
+A node with validators keeps one group for each 32 ETH and at least 8, [as before](#custody-of-validators).
+These nodes were built by Cargo with both patches for this devnet's
+[older rules](NETWORKS.md#public-networks), so they have no proofs.
 
 ### Beside other writers
 
@@ -1096,9 +1124,9 @@ since the genesis:
 | Lodestar 2.0.0 | 0.20 GB | no | no |
 
 The second row was measured four hours later, when the whole folder had grown by 0.14 GB. Most of
-what is left is columns: this node keeps 8 custody groups, where the others keep 4, and the specs
-want them for 4,096 epochs. Many final blocks and blinded envelopes in one file would save about 0.4 GB
-more, as [the database](../crates/store/README.md#what-it-learns-from-other-clients) says.
+what is left is columns: this node kept 8 custody groups then, where the others keep 4, and the specs
+want them for 4,096 epochs. [Now it keeps 4 too](#half-the-columns), which saves 0.8 GB. Many final
+blocks and blinded envelopes in one file would save about 0.4 GB more, as [the database](../crates/store/README.md#what-it-learns-from-other-clients) says.
 
 **What got worse.** An old envelope now needs the execution client. On the local devnet, eth-rattle
 gave the body of one payload, 94 KB of JSON on average, in 1.7 ms (the middle of 96 calls, the
@@ -2331,6 +2359,34 @@ that all had. It had applied 751 saved blocks at its start:
   name it, so [the state that got lost](#starting-again) before b23bb1d is there now.
 - **Builds:** as above, without proofs. Built by Rattle, b23bb1d has them.
 
+**An hour on December 24, 2026,** from 17:58 UTC, with a build from the branch of [pull request
+52](https://github.com/alt-research/eth-cl-rattle/pull/52), in two nodes with folders of their own, beside the same
+others. Over 286 blocks and 284 payloads that all had:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB | Folder, GB |
+|---|---|---|---|---|---|
+| This node, first | 0.16 / 0.64 | 0.57 / 1.06 | 4.5 | 101 | 2.7 |
+| This node, second | 0.17 / 0.64 | 0.58 / 1.05 | 4.3 | 84 | 2.7 |
+| Nimbus | 0.17 / 0.64 | 0.65 / 1.13 | 5.1 | 341 | 9.2 |
+| Teku | 0.18 / 0.66 | 0.58 / 1.13 | 10.5 | 1,701 | 1.0 |
+| Lighthouse | 0.19 / 0.65 | 0.61 / 1.09 | 13.1 | 1,693 | 0.9 |
+| Lodestar | 0.17 / 0.68 | 0.58 / 1.07 | 21.9 | 1,690 | 0.4 |
+| ethlambda | 0.17 / 0.65 | 0.59 / 1.09 | 47.8 | 450 | 1.3 |
+
+- **CPU and memory:** the least of the six. Since b23bb1d, the chain's thread [sleeps until something is
+  due](#less-cpu-at-the-head), and votes wait up to 10 ms for others, to be checked together, as in Nimbus
+  and Lodestar. In 20 minutes side by side before this hour, a node without that wait took 6.7 %, one with
+  it 5.5 %, and Nimbus 5.1 %.
+- **Blocks and payloads:** level with the others. Slot by slot, the first node had a block 8 ms before the
+  median of the five others, and the second one 6 ms. For one slot in ten, they were more than 5 and 16 ms
+  after it. With payloads they were 23 and 8 ms before it, and for one slot in ten more than 38 and 92 ms
+  after it. Which peers a node has can matter more here than the program: our two nodes run the same one.
+- **Disk:** Teku needs less, since it keeps no old payloads. Lighthouse, Lodestar and ethlambda don't have
+  the blocks from before their checkpoint, and Nimbus keeps all payloads whole. This node has all blocks and
+  can give all payloads, but [asks its execution client](#old-payloads-without-their-bodies) for the bodies of
+  old ones. The folder was still one with the columns of 8 custody groups, [not 4](#half-the-columns).
+- **Builds:** as above, without proofs. None had validators.
+
 ```sh
 tools/side_by_side.py FOLDER sync OUT.json
 tools/side_by_side.py FOLDER start
@@ -2340,16 +2396,21 @@ tools/side_by_side.py FOLDER measure 3600 OUT.json
 ### Validators on a public devnet
 
 Since December 23, 2026, validators of our own vote and propose on the public `hegota-devnet-0`: 4219 and 4220 at
-first, and 4221 to 4224 since December 24. They use `validator` and `beacon node` of v0.1.0, with the patches for
-this devnet's [older rules](NETWORKS.md#public-networks), over an eth-rattle.
+first, and 4221 to 4229 since December 24. They used `validator` and `beacon node` of v0.1.0 until 16:13 UTC
+that day, and then those of [pull request 51](https://github.com/alt-research/eth-cl-rattle/pull/51), with the
+patches for this devnet's [older rules](NETWORKS.md#public-networks), over an eth-rattle.
 
-- **Blocks:** each of the three turns that they had by 13:00 UTC on December 24 became a block of the chain, at
-  slots [68970](https://dora.hegota-devnet-0.ethpandaops.io/slot/68970),
+- **Blocks:** by 20:00 UTC on December 24, they had made 12, and the devnet's own node has all of them in its
+  chain. The first ones were at slots [68970](https://dora.hegota-devnet-0.ethpandaops.io/slot/68970),
   [68981](https://dora.hegota-devnet-0.ethpandaops.io/slot/68981) and
-  [69099](https://dora.hegota-devnet-0.ethpandaops.io/slot/69099). The block was sent 31 to 44 ms after its slot
-  began, and its payload after 95 to 110 ms. Three blocks are too few to say more.
-- **Votes:** 338 of the first 339 votes named the block that ended up in the chain for that slot. The other was
-  for the newest slot when this was counted. No epoch went by without a vote.
+  [69099](https://dora.hegota-devnet-0.ethpandaops.io/slot/69099), and the newest at
+  [74123](https://dora.hegota-devnet-0.ethpandaops.io/slot/74123) and
+  [74536](https://dora.hegota-devnet-0.ethpandaops.io/slot/74536). The 8 of v0.1.0 were sent 31 to 57 ms after
+  their slot began, and their payloads after 95 to 154 ms. For the 4 since then it was 29 to 39 ms, and 41 to
+  53 ms for the payloads.
+- **Votes:** by 13:00 UTC on December 24, 338 of the first 339 votes named the block that ended up in the
+  chain for that slot. The other was for the newest slot when this was counted. No epoch went by without a
+  vote.
 - **False alarms:** about 5 % of this devnet's slots stay empty, and at such slots the validator client called its
   node late and then ready again, 283 times in 19 hours. It lost no vote by this, as it had no other node to
   turn to. Now a node is late only if its head is more than a slot behind the newest that the validator

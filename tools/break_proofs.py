@@ -385,9 +385,9 @@ FAULTS = [
     ("beacon", "network/mod.rs", "an overflow", [
         (".push((name, now.saturating_add(QUIC_REST)));", ".push((name, now + QUIC_REST));")]),
     ("beacon", "join.rs", "limits the wrong way around", [
-        ("""        .max(spec.samples_per_slot)
+        ("""        .max(spec.custody_requirement)
         .min(spec.number_of_custody_groups);""",
-         "        .clamp(spec.samples_per_slot, spec.number_of_custody_groups);")]),
+         "        .clamp(spec.custody_requirement, spec.number_of_custody_groups);")]),
     ("beacon", "pipe.rs", "an underflow in what waits to be written", [
         ("sending.waiting = sending.waiting.saturating_sub(bytes.len());", "sending.waiting -= bytes.len();")]),
     ("beacon", "api.rs", "an index past the end", [

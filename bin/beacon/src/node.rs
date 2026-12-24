@@ -1066,8 +1066,9 @@ impl Node<'_> {
         Ok(records)
     }
 
-    /// Tells the execution client from now on which columns this node keeps.
-    pub fn keep_columns(&mut self, columns: &[u64]) {
+    /// Tells the execution client from now on which columns this node needs of each block, as
+    /// Lodestar does: also those that it only checks, so that its pool has them.
+    pub fn need_columns(&mut self, columns: &[u64]) {
         if let Some(engine) = &mut self.payloads.engine {
             engine.custody = Some(engine::custody_columns(columns));
         }
