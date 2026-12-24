@@ -1114,11 +1114,8 @@ fn nodes_talk_over_quic_and_ipv6() {
     let (mut other_settings, other_queues, theirs) = node(2, tcp);
     other_settings.quic = Some(quic);
     other_settings.listen = IpAddr::from(Ipv6Addr::LOCALHOST);
-    let (mut settings, queues, ours, contacts) = dialing_node(
-        1,
-        Some(free_port()),
-        record6_of(2, tcp, Some(quic), false),
-    );
+    let (mut settings, queues, ours, contacts) =
+        dialing_node(1, Some(free_port()), record6_of(2, tcp, Some(quic), false));
     settings.listen = IpAddr::from(Ipv6Addr::UNSPECIFIED);
     both(
         move || run(settings, queues),

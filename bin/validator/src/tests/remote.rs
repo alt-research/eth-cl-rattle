@@ -3,10 +3,10 @@
 // never wait for them, nothing wrong may be published, and slashing protection must hold for
 // remote keys before the signer is even asked.
 
-use super::{folder, free_port};
 use super::hostile::{
     AGE, OURS, SLOT, SLOTS_PER_EPOCH, bytes, query, serve, vote_data, write_keystore,
 };
+use super::{folder, free_port};
 use crate::running::{Settings, Signer, run};
 use bls::{PublicKey, SecretKey, verify};
 use json::to_hex;

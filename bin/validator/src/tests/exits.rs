@@ -3,8 +3,8 @@
 // without the phrase, and what is sent is a signature that the node checks. And the key
 // manager's route, for a local key and a remote one.
 
-use super::{folder, free_port};
 use super::hostile::{OURS, serve};
+use super::{folder, free_port};
 use crate::running::{Manager, Settings, Signer, run};
 use bls::{PublicKey, SecretKey, verify};
 use json::{Json, to_hex};

@@ -2,10 +2,10 @@
 // another with what it signed, and a program that is killed while keys come and go keeps
 // nothing that could sign without its slashing protection.
 
-use super::{folder, free_port};
 use super::hostile::{
     AGE, OURS, SLOT, SLOTS_PER_EPOCH, THEIRS, query, serve, vote_data, write_keystore,
 };
+use super::{folder, free_port};
 use crate::keeper::{Keeper, Start};
 use crate::running::{Manager, Settings, Signer, run};
 use json::{Json, to_hex};

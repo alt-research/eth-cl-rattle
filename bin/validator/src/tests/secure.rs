@@ -2,9 +2,9 @@
 // holds, and every other case is refused.
 
 use super::exits::{exit_command, keystore};
-use super::{folder, free_port};
 use super::hostile::{AGE, OURS};
 use super::manager::{Sent, node};
+use super::{folder, free_port};
 use crate::clock::now;
 use crate::connection::Connection;
 use crate::running::{Manager, Settings, Signer, run};
