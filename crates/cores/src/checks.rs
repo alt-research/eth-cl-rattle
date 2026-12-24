@@ -28,8 +28,8 @@ pub fn check_block(
         unchecked.check_signatures(s, shared, &state.validators)?;
         return unchecked.check_root(s, state);
     }
-    // A copy shares all pages with the state's own.
-    let validators = state.validators.clone();
+    // The items are shared, so this copies next to nothing.
+    let validators = state.validators.only_items();
     let root = unchecked.state_root;
     let (signed, has_root) = both(
         || check_signatures(s, shared, &validators, unchecked, threads.saturating_sub(1)),
