@@ -84,14 +84,14 @@ it builds.
 
 ## Quickstart
 
-For x86-64 Linux, each [release](https://github.com/jiayaoqijia/eth-cl-rattle/releases) has
+For x86-64 Linux, each [release](https://github.com/alt-research/eth-cl-rattle/releases) has
 `beacon` and `validator`, built with proofs. [docs/RELEASES.md](docs/RELEASES.md) says how to check
 that they are what these sources give.
 
 To build them yourself with [stable Rust](https://rustup.rs), on x86-64 Linux or macOS arm64:
 
 ```sh
-git clone https://github.com/jiayaoqijia/eth-cl-rattle.git
+git clone https://github.com/alt-research/eth-cl-rattle.git
 cd eth-cl-rattle
 cargo build --release
 ```
@@ -146,7 +146,7 @@ What Cargo builds has no proof. For that, see [Checking the proofs](#checking-th
 The repository has [skills](skills) for coding agents. In Claude Code, install them with:
 
 ```text
-/plugin install eth-cl-rattle --marketplace jiayaoqijia/eth-cl-rattle
+/plugin install eth-cl-rattle --marketplace alt-research/eth-cl-rattle
 ```
 
 In a checkout of this repository they load without that.

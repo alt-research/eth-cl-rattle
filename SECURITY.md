@@ -7,7 +7,7 @@ with it that is worth anything.
 ## Report a problem
 
 Please use GitHub's
-[private vulnerability reporting](https://github.com/jiayaoqijia/eth-cl-rattle/security/advisories/new)
+[private vulnerability reporting](https://github.com/alt-research/eth-cl-rattle/security/advisories/new)
 and not a public issue. Say which commit it is about, and add the block, message or
 test that shows it.
 
