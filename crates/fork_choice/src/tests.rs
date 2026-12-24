@@ -407,7 +407,23 @@ fn move_on(store: &mut Store, block: &BeaconBlock) {
 
 #[test]
 fn a_state_made_for_an_empty_first_slot_is_the_checkpoint_s() {
-    let s = spec(1);
+    start_with_an_empty_slot(FAR_FUTURE, Fork::Heze);
+}
+
+#[test]
+fn a_state_made_for_a_block_in_the_first_slot_goes_into_it() {
+    start_with_a_block(FAR_FUTURE, Fork::Heze);
+}
+
+/// The same if a fork starts there.
+#[test]
+fn states_made_ahead_go_into_izar() {
+    start_with_an_empty_slot(1, Fork::Izar);
+    start_with_a_block(1, Fork::Izar);
+}
+
+fn start_with_an_empty_slot(izar: u64, expected_fork: Fork) {
+    let s = spec(izar);
     let start = s.slots_per_epoch;
     let mut store = store(&s, |_| {});
     go_to(&mut store, start + 5);
@@ -420,7 +436,7 @@ fn a_state_made_for_an_empty_first_slot_is_the_checkpoint_s() {
         assert_eq!(state.slot, expected);
     }
     let (fork, state, _) = store.take_state_before(0, start + 2).unwrap();
-    assert_eq!((fork, state.slot), (Fork::Izar, start));
+    assert_eq!((fork, state.slot), (expected_fork, start));
     assert!(store.ahead.is_some());
     let checkpoint = Checkpoint {
         epoch: 1,
@@ -433,16 +449,15 @@ fn a_state_made_for_an_empty_first_slot_is_the_checkpoint_s() {
     }
 }
 
-#[test]
-fn a_state_made_for_a_block_in_the_first_slot_goes_into_it() {
-    let s = spec(1);
+fn start_with_a_block(izar: u64, expected_fork: Fork) {
+    let s = spec(izar);
     let start = s.slots_per_epoch;
     let mut store = store(&s, |_| {});
     go_to(&mut store, start);
     let block = first_block(&store, start);
     move_on(&mut store, &block);
     let (fork, state, _) = store.take_state_before(0, start).unwrap();
-    assert_eq!((fork, state.slot), (Fork::Izar, start));
+    assert_eq!((fork, state.slot), (expected_fork, start));
     assert!(store.ahead.is_none());
     // Then the next one starts from the block's own state again.
     assert_eq!(store.take_state_before(0, start).unwrap().1.slot, 0);

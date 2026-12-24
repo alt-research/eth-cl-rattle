@@ -26,7 +26,7 @@ index 1d2ef93..b9cd852 100644
      BeaconState {
          genesis_time;
 diff --git a/crates/fork_choice/src/tests.rs b/crates/fork_choice/src/tests.rs
-index 110b3eb..6b2eec3 100644
+index 7fd7d04..c872942 100644
 --- a/crates/fork_choice/src/tests.rs
 +++ b/crates/fork_choice/src/tests.rs
 @@ -53,10 +53,7 @@ fn store(s: &Spec, change: impl Fn(&mut BeaconState)) -> Store {
@@ -65,7 +65,7 @@ index 110b3eb..6b2eec3 100644
  fn slashings_are_checked_with_the_new_keys() {
      let s = spec(1);
      let mut store = store(&s, |_| {});
-@@ -300,6 +300,7 @@ fn a_narrow_majority_does_not_keep_a_payload() {
+@@ -340,6 +340,7 @@ fn a_narrow_majority_does_not_keep_a_payload() {
  
  /// While a node catches up, its head is far behind, and all the epochs up to now would take long.
  #[test]
@@ -73,7 +73,7 @@ index 110b3eb..6b2eec3 100644
  fn no_epoch_is_prepared_far_from_the_head() {
      let s = spec(1);
      for (epochs, is_made) in [(1, true), (3, true), (4, false), (100, false)] {
-@@ -318,6 +319,7 @@ fn no_epoch_is_prepared_far_from_the_head() {
+@@ -358,6 +359,7 @@ fn no_epoch_is_prepared_far_from_the_head() {
  
  /// What the next epoch starts with is made once, and is the same as if a block made it.
  #[test]
@@ -81,6 +81,14 @@ index 110b3eb..6b2eec3 100644
  fn the_next_epoch_is_ready_before_its_first_block() {
      let s = spec(1);
      let start = s.slots_per_epoch;
+@@ -417,6 +419,7 @@ fn a_state_made_for_a_block_in_the_first_slot_goes_into_it() {
+ 
+ /// The same if a fork starts there.
+ #[test]
++#[ignore = "v1.7.0-beta.6 has no Izar"]
+ fn states_made_ahead_go_into_izar() {
+     start_with_an_empty_slot(1, Fork::Izar);
+     start_with_a_block(1, Fork::Izar);
 diff --git a/crates/gossip/src/tests.rs b/crates/gossip/src/tests.rs
 index 51b5f65..cf8bc59 100644
 --- a/crates/gossip/src/tests.rs
@@ -159,10 +167,10 @@ index fb54b5f..11c6db2 100644
              eth1_data: None,
              deposits: Vec::new(),
 diff --git a/crates/transition/src/lib.rs b/crates/transition/src/lib.rs
-index 4b3e94c..35dfecd 100644
+index ec4ec2d..a6bb9fb 100644
 --- a/crates/transition/src/lib.rs
 +++ b/crates/transition/src/lib.rs
-@@ -19,7 +19,6 @@ mod epoch;
+@@ -20,7 +20,6 @@ mod epoch;
  mod exits;
  mod genesis;
  mod income;
@@ -305,10 +313,10 @@ index fcc565b..b906da9 100644
 +    assert_eq!(registered(step.state), [0, 3, 2, 6]);
  }
 diff --git a/crates/transition/src/total.rt b/crates/transition/src/total.rt
-index c06dbe3..b24b776 100644
+index f842be9..a3d4bdc 100644
 --- a/crates/transition/src/total.rt
 +++ b/crates/transition/src/total.rt
-@@ -21,7 +21,6 @@ mod epoch;
+@@ -22,7 +22,6 @@ mod epoch;
  mod exits;
  mod genesis;
  mod income;
