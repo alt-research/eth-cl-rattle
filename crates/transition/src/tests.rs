@@ -9,6 +9,7 @@ mod rewards;
 mod totals;
 mod trust;
 mod votes;
+mod weights;
 
 #[test]
 fn square_roots() {
@@ -234,39 +235,20 @@ fn a_flat_list_of_balances_picks_the_same() {
     let candidates: Vec<u64> = (0..5000).rev().collect();
     let mut shared = Shared::new();
     let step = Step::new(&s, &mut state, &mut shared);
-    let increments = step.increments();
-    assert_eq!(increments.as_ref().unwrap()[60], (60 * 60 % 2049) as u16);
+    let weights = step.weigh().unwrap();
+    assert_eq!(weights[60].increments(), 60 * 60 % 2049);
     for shuffles in [false, true] {
-        let slow = step.select(&candidates, &[7; 32], 512, shuffles, &None);
-        let fast = step.select(&candidates, &[7; 32], 512, shuffles, &increments);
+        let slow = step.select(&candidates, &[7; 32], 512, shuffles, &[]);
+        let fast = step.select(&candidates, &[7; 32], 512, shuffles, &weights);
         assert!(slow.is_ok() && slow == fast);
     }
     // A balance that is no multiple, or too large for the list, and a list that is too short.
-    let short = Some(increments.unwrap()[..100].to_vec());
-    let slow = step.select(&candidates, &[8; 32], 512, false, &None);
-    assert!(slow == step.select(&candidates, &[8; 32], 512, false, &short));
-    for odd in [increment + 1, 65536 * increment, u64::MAX] {
+    let slow = step.select(&candidates, &[8; 32], 512, false, &[]);
+    assert!(slow == step.select(&candidates, &[8; 32], 512, false, &weights[..100]));
+    for odd in [increment + 1, 32768 * increment, u64::MAX] {
         validators[4999].effective_balance = odd;
         let mut state = BeaconState::zero(&s);
         state.validators.replace(validators.clone());
-        assert!(
-            Step::new(&s, &mut state, &mut shared)
-                .increments()
-                .is_none()
-        );
-    }
-}
-
-/// How long a shuffle of a million takes. Run with `--ignored --nocapture`.
-#[test]
-#[ignore]
-fn shuffle_time() {
-    let count = 1_100_000;
-    let shuffle = Shuffle::new([7; 32], count, 90);
-    let mut items: Vec<u32> = (0..count as u32).collect();
-    for _ in 0..5 {
-        let now = std::time::Instant::now();
-        shuffle.apply(&mut items);
-        println!("{:?} {}", now.elapsed(), items[5]);
+        assert!(Step::new(&s, &mut state, &mut shared).weigh().is_none());
     }
 }

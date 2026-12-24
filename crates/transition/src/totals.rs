@@ -148,11 +148,9 @@ impl<'a> Step<'a> {
         Ok(())
     }
 
-    /// Notes that a validator attested to the right target, which it hadn't before.
-    pub(crate) fn add_target(&mut self, is_current: bool, is_slashed: bool, balance: u64) {
-        if is_slashed {
-            return;
-        }
+    /// Notes that validators with some balance attested to the right target, which they hadn't
+    /// before. Those who were slashed don't count.
+    pub(crate) fn add_target(&mut self, is_current: bool, balance: u64) {
         if let Some(targets) = &mut self.targets {
             let sum = if is_current {
                 &mut targets.current

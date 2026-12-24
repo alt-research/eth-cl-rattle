@@ -5,6 +5,7 @@ use crate::math::{Invalid, Outcome, add, at, divide, ensure, multiply, remainder
 use crate::shuffle::{Randomness, Shuffle};
 use crate::step::Step;
 use crate::validators::largest_balance;
+use crate::weights::Weight;
 use bls::KeySum;
 use types::{Fork, Ptc, Root, Spec};
 
@@ -170,32 +171,11 @@ impl<'a> Step<'a> {
         }
     }
 
-    /// The effective balances of all validators in increments, next to each other. Picking many
-    /// validators looks at a million of them in no order, and most of the time goes into waiting
-    /// for memory. `None` if one of them doesn't fit.
-    pub(crate) fn increments(&self) -> Option<Vec<u16>> {
-        let mut increments = Vec::with_capacity(self.state.validators.len());
-        for page in self.state.validators.pages() {
-            for validator in page.iter() {
-                let balance = validator.effective_balance;
-                let count = divide(balance, self.s.effective_balance_increment);
-                if count > u16::MAX as u64
-                    || count.wrapping_mul(self.s.effective_balance_increment) != balance
-                {
-                    return None;
-                }
-                increments.push(count as u16);
-            }
-        }
-        Some(increments)
-    }
-
-    /// A validator's effective balance, from `increments` if they are there.
-    fn effective_balance_of(&self, index: u64, increments: &Option<Vec<u16>>) -> Outcome<u64> {
-        if let Some(increments) = increments
-            && let Some(count) = increments.get(index as usize)
-        {
-            return multiply(*count as u64, self.s.effective_balance_increment);
+    /// A validator's effective balance, from `weights` if it's there. Picking many validators
+    /// looks at a million of them in no order.
+    fn effective_balance_of(&self, index: u64, weights: &[Weight]) -> Outcome<u64> {
+        if let Some(weight) = weights.get(index as usize) {
+            return multiply(weight.increments(), self.s.effective_balance_increment);
         }
         Ok(self.validator(index)?.effective_balance)
     }
@@ -212,7 +192,7 @@ impl<'a> Step<'a> {
         seed: &Root,
         size: u64,
         shuffles: bool,
-        increments: &Option<Vec<u16>>,
+        weights: &[Weight],
     ) -> Outcome<Vec<u64>> {
         let total = candidates.len() as u64;
         ensure(total > 0, "there are no active validators")?;
@@ -232,7 +212,7 @@ impl<'a> Step<'a> {
                 return Ok(selected);
             }
             let candidate = *at(candidates, order.at(remainder(i, total)) as usize)?;
-            let balance = self.effective_balance_of(candidate, increments)?;
+            let balance = self.effective_balance_of(candidate, weights)?;
             let is_selected = if is_fine {
                 let most = largest_balance(&self.s);
                 multiply(balance, 0xffff)? >= multiply(most, randomness.pair(i))?
@@ -254,7 +234,7 @@ impl<'a> Step<'a> {
 
     /// The same for one place.
     fn select_one(&self, candidates: &[u64], seed: &Root) -> Outcome<u64> {
-        Ok(*at(&self.select(candidates, seed, 1, true, &None)?, 0)?)
+        Ok(*at(&self.select(candidates, seed, 1, true, &[])?, 0)?)
     }
 
     pub(crate) fn find_proposer(&self) -> Outcome<u64> {
@@ -307,7 +287,8 @@ impl<'a> Step<'a> {
     /// are parts of their attesters.
     pub(crate) fn find_ptcs(&self, epoch: u64) -> Outcome<Vec<Ptc>> {
         let committees = self.shuffle_committees(epoch, [0; 32])?;
-        self.find_ptcs_in(epoch, &committees)
+        let weights = self.weigh().unwrap_or_default();
+        self.find_ptcs_in(epoch, &committees, &weights)
     }
 
     /// The same for the epoch that is decided when the current one ends. Its committees are
@@ -317,7 +298,17 @@ impl<'a> Step<'a> {
             return self.find_ptcs(epoch);
         };
         let committees = self.shuffle_committees(epoch, decision)?;
-        let ptcs = self.find_ptcs_in(epoch, &committees)?;
+        let weights = self.weigh();
+        let ptcs = match &weights {
+            Some(weights) => self.find_ptcs_in(epoch, &committees, weights)?,
+            None => self.find_ptcs_in(epoch, &committees, &[])?,
+        };
+        if let Some(weights) = weights {
+            // All effective balances of the next epoch are fixed already.
+            let next = self.current_epoch().saturating_add(1);
+            self.shared
+                .keep_weights(next, decision, self.s.fork, weights);
+        }
         if self
             .shared
             .find_committees(epoch, &decision, committees.is_set)
@@ -328,11 +319,15 @@ impl<'a> Step<'a> {
         Ok(ptcs)
     }
 
-    fn find_ptcs_in(&self, epoch: u64, committees: &Committees) -> Outcome<Vec<Ptc>> {
+    fn find_ptcs_in(
+        &self,
+        epoch: u64,
+        committees: &Committees,
+        weights: &[Weight],
+    ) -> Outcome<Vec<Ptc>> {
         let seed = self.seed(epoch, DOMAIN_PTC_ATTESTER)?;
         let start = self.start_of(epoch)?;
         let size = self.s.ptc_seats();
-        let increments = self.increments();
         let mut ptcs = Vec::new();
         let mut i = 0;
         while i < self.s.slots_per_epoch {
@@ -344,7 +339,7 @@ impl<'a> Step<'a> {
                 index += 1;
             }
             let seed = self.slot_seed(&seed, slot);
-            let members = self.select(&candidates, &seed, size, false, &increments)?;
+            let members = self.select(&candidates, &seed, size, false, weights)?;
             ptcs.push(Ptc::new(members));
             i += 1;
         }

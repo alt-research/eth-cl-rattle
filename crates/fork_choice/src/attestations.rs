@@ -2,7 +2,8 @@
 
 use crate::store::{Message, Store};
 use crate::tree::pending;
-use transition::{Invalid, Outcome, Step, ensure, is_slashable_data};
+use std::mem::take;
+use transition::{Invalid, Outcome, Step, ensure, is_slashable_data, with_attesters};
 use types::{
     Attestation, AttestationData, AttesterSlashing, BeaconBlock, Fork, IndexedAttestation, Ssz,
 };
@@ -87,26 +88,35 @@ impl Store {
     pub fn take_votes(&mut self, block: &BeaconBlock, gives: bool) -> Vec<IndexedAttestation> {
         let mut given = Vec::new();
         let s = self.s.at(self.s.fork_at(self.epoch_of(block.slot)));
-        let Some(place) = self.find(&block.root(&s)) else {
+        let root = block.root(&s);
+        let Some(place) = self.find(&root) else {
             return given;
+        };
+        // Applying the block has found them.
+        let mut voters = match self.voters.take() {
+            Some((of, voters)) if of == root => voters,
+            _ => Vec::new(),
         };
         for slashing in block.body.attester_slashings.iter() {
             self.stop_counting(slashing);
         }
-        for attestation in block.body.attestations.iter() {
+        for (i, attestation) in block.body.attestations.iter().enumerate() {
             let data = &attestation.data;
             // Votes that this store can't count matter only to a slasher.
             let voted = self.check_vote(data, true);
             if voted.is_err() && !gives {
                 continue;
             }
-            let attesters = self.at_block(place, |step| step.index_attestation(attestation));
+            let attesters = match voters.get_mut(i) {
+                Some(attesters) => Ok(Ok(take(attesters))),
+                None => self.at_block(place, |step| step.attesters(attestation)),
+            };
             if let Ok(Ok(attesters)) = attesters {
                 if let Ok(voted) = voted {
-                    self.count_votes(data, voted, &attesters.attesting_indices);
+                    self.count_votes(data, voted, &attesters);
                 }
                 if gives {
-                    given.push(attesters);
+                    given.push(with_attesters(attestation, attesters));
                 }
             }
         }

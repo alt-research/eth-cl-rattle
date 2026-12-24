@@ -198,7 +198,7 @@ impl Store {
             request,
             s,
             state,
-            unchecked: _,
+            unchecked,
         } = begun;
         let fork = s.fork;
         if is_merge {
@@ -241,6 +241,7 @@ impl Store {
             self.mark_valid(parent);
         }
         self.count_payload_attestations(place, block);
+        self.voters = Some((root, unchecked.voters));
 
         // The first block that comes in time counts for more, if it has the
         // same proposers as the head.

@@ -107,6 +107,8 @@ pub struct Store {
     /// What votes for each node itself, with the balances above. It changes with each vote,
     /// since counting all of them takes long. `None` if they have to be counted again.
     pub(crate) tally: Option<Scores>,
+    /// The attesters in the last block that was added, for `take_votes`.
+    pub(crate) voters: Option<(Root, Vec<Vec<u64>>)>,
 }
 
 impl Store {
@@ -157,6 +159,7 @@ impl Store {
             balances: None,
             messages: Vec::new(),
             tally: None,
+            voters: None,
             s,
         };
         let mut entry = store.new_entry(checkpoint.root, block, state, None);

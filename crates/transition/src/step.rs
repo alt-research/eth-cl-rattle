@@ -37,6 +37,8 @@ pub struct Unchecked {
     pub pq_checks: Vec<PqCheck>,
     /// The root that the state has to have.
     pub state_root: Root,
+    /// The attesters of each of the block's attestations, in order, for the fork choice.
+    pub voters: Vec<Vec<u64>>,
 }
 
 impl Unchecked {
@@ -51,6 +53,7 @@ impl Unchecked {
             votes,
             pq_checks,
             state_root,
+            voters: Vec::new(),
         }
     }
 
@@ -140,6 +143,8 @@ pub struct Step<'a> {
     /// signers' keys.
     pub(crate) leaves_votes: bool,
     pub(crate) votes: Vec<VoteCheck>,
+    /// The attesters of each attestation so far.
+    pub(crate) voters: Vec<Vec<u64>>,
     /// The payload that the execution layer still has to check, before Gloas.
     pub payload_request: Option<NewPayloadRequest>,
 }
@@ -160,6 +165,7 @@ impl<'a> Step<'a> {
             pq_checks: Vec::new(),
             leaves_votes: false,
             votes: Vec::new(),
+            voters: Vec::new(),
             payload_request: None,
         }
     }

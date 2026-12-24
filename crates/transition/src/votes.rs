@@ -37,7 +37,7 @@ impl Groups {
     /// member is the one at `offset`.
     pub fn push(
         &mut self,
-        members: &[u64],
+        members: &[u32],
         bits: &Bits<shape::AggregationBits>,
         offset: usize,
         wanted: bool,
@@ -45,7 +45,7 @@ impl Groups {
         let mut i = 0usize;
         for member in members {
             if bits.get(offset.saturating_add(i)) == wanted {
-                self.members.push(*member);
+                self.members.push(*member as u64);
             }
             i = i.saturating_add(1);
         }
