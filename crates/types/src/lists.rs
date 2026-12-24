@@ -497,6 +497,15 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
         self.items.get_mut(i)
     }
 
+    /// Replaces the elements at some places. If they are in order, that is quicker than one by
+    /// one, since each page is only asked once whether it is shared.
+    pub fn put(&mut self, places: &[usize], items: &[T]) {
+        for place in places {
+            self.touch(*place);
+        }
+        self.items.put(places, items);
+    }
+
     pub fn push(&mut self, item: T) {
         self.touch(self.items.len());
         self.items.push(item);

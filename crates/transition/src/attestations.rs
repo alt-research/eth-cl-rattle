@@ -469,19 +469,23 @@ impl<'a> Step<'a> {
         let increment = self.s.effective_balance_increment;
         let unit = self.base_reward_per_increment()?;
         let known = self.weights().unwrap_or_default();
+        let list = if is_current {
+            &self.state.current_epoch_participation
+        } else {
+            &self.state.previous_epoch_participation
+        };
+        // Each attester is there once, so the new flags can wait until the end.
+        let mut places = Vec::with_capacity(attesters.len());
+        let mut together = Vec::with_capacity(attesters.len());
         for attester in attesters {
             let place = *attester as usize;
-            let list = if is_current {
-                &mut self.state.current_epoch_participation
-            } else {
-                &mut self.state.previous_epoch_participation
-            };
             let old = *list.at(place)?;
             let gain = earned & !old;
             if gain == 0 {
                 continue;
             }
-            list.set(place, old | gain)?;
+            places.push(place);
+            together.push(old | gain);
             let (increments, balance, is_slashed) = match known.get(place) {
                 Some(weight) => {
                     let increments = weight.increments();
@@ -509,6 +513,12 @@ impl<'a> Step<'a> {
                 gained[set] = add(gained[set], increments)?;
             }
         }
+        let list = if is_current {
+            &mut self.state.current_epoch_participation
+        } else {
+            &mut self.state.previous_epoch_participation
+        };
+        list.put(&places, &together);
         self.add_target(is_current, target_balance);
         let mut set = 0;
         while set < 8 {

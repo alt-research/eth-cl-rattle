@@ -105,6 +105,20 @@ where
                 list = Tracked::repeat(item(step), plain.len());
                 plain = vec![item(step); plain.len()];
             }
+            // Several at once, in order or not, of which some may be past the end.
+            6 | 7 => {
+                let mut places: Vec<usize> = (0..place % 90).map(|i| place / 2 + i * i).collect();
+                if step % 4 == 0 {
+                    places.reverse();
+                }
+                let items: Vec<T> = (0..places.len() as u64).map(|i| item(step + i)).collect();
+                list.put(&places, &items);
+                for (place, item) in places.iter().zip(items) {
+                    if let Some(some) = plain.get_mut(*place) {
+                        *some = item;
+                    }
+                }
+            }
             _ => {
                 assert!(list.get(place) == plain.get(place));
                 if let Some(some) = list.get_mut(place) {
