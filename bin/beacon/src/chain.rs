@@ -18,6 +18,7 @@ use crate::join::save_groups;
 use crate::network::{Event, Order};
 use crate::news::News;
 use crate::node::{NO_ROOT, Node, log, payload_records};
+use crate::prover::{Ended, Job, Proved, Proving};
 use crate::proving::which_are_proved;
 use crate::queue::Queue;
 use crate::saver::{After, Job as SaveJob, Saving};
@@ -37,10 +38,7 @@ use json::{Json, to_hex};
 use kzg::Setup;
 use peers::{Blame, Fault, Flaw, Pool, Ready, ReadyPayload};
 use reqresp::{Answer, StatusV2};
-use sidecars::{
-    Custody, are_columns_proved, is_blob_included, is_blob_proved, is_column_included,
-    is_column_whole,
-};
+use sidecars::{Custody, is_blob_included, is_blob_proved, is_column_included, is_column_whole};
 use std::sync::Arc;
 use store::{Kind, Missing, Name};
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
@@ -108,15 +106,6 @@ const MOST_STRANGE_OF_ONE: usize = 128;
 
 /// How many votes wait for the next slot.
 const MOST_VOTES: usize = 4096;
-
-/// Columns of one block that came in an answer. They are proved together.
-struct Unproved {
-    number: u64,
-    from: u64,
-    root: Root,
-    commitments: Vec<Pubkey>,
-    sidecars: Vec<DataColumnSidecar>,
-}
 
 /// Columns of one block that came by gossip. They are proved together, too.
 struct Gossiped {
@@ -197,7 +186,9 @@ pub struct Chain<'a> {
     /// News that came out of the queue and still have to be looked at.
     news: News,
     orders: Queue<Order>,
-    unproved: Vec<Unproved>,
+    /// Columns that came in an answer, until all of their block are here.
+    unproved: Vec<Job>,
+    proving: Option<Proving>,
     /// Columns that came before their blocks, and who sent them.
     strange: Vec<(u64, DataColumnSidecar)>,
     /// Votes count from the slot after theirs on.
@@ -320,6 +311,7 @@ impl<'a> Chain<'a> {
             news: News::new(),
             orders,
             unproved: Vec::new(),
+            proving: None,
             strange: Vec::new(),
             votes: Vec::new(),
             slot: 0,
@@ -345,6 +337,10 @@ impl<'a> Chain<'a> {
 
     pub fn set_executing(&mut self, executing: Option<Executing>) {
         self.executing = executing;
+    }
+
+    pub fn set_proving(&mut self, proving: Option<Proving>) {
+        self.proving = proving;
     }
 
     pub fn set_saving(&mut self, saving: Option<Saving>) {
@@ -385,6 +381,7 @@ impl<'a> Chain<'a> {
     pub fn run(mut self) -> Result<bool, String> {
         loop {
             self.hear()?;
+            self.take_proved();
             self.take_saved()?;
             if let Some(trouble) = self.trouble.take() {
                 return Err(trouble);
@@ -804,7 +801,19 @@ impl<'a> Chain<'a> {
             }
             Event::End(number, is_good) => {
                 self.prove_columns(number);
-                self.pool.end(number, is_good, now);
+                let ended = Ended {
+                    number,
+                    is_good,
+                    at: now,
+                };
+                // Until its last columns are checked, the pool would take them for missing.
+                let ended = match &mut self.proving {
+                    Some(proving) => proving.end(ended),
+                    None => Some(ended),
+                };
+                if let Some(ended) = ended {
+                    self.pool.end(ended.number, ended.is_good, ended.at);
+                }
             }
             Event::Asked {
                 peer,
@@ -1770,33 +1779,64 @@ impl<'a> Chain<'a> {
         if is_next_block {
             self.prove_columns(number);
         }
-        self.unproved.push(Unproved {
+        let (slot, _) = self.block_of(&sidecar);
+        self.unproved.push(Job {
             number,
             from,
             root,
+            s: self.node.spec_at(slot),
             commitments,
             sidecars: vec![sidecar],
         });
     }
 
-    /// Hands the columns of an answer to the block that waits for them, if they are right.
+    /// Has the columns of an answer checked that have come so far, on another thread if there is
+    /// one for that.
     fn prove_columns(&mut self, number: u64) {
         let all = std::mem::take(&mut self.unproved);
-        for unproved in all {
-            if unproved.number != number {
-                self.unproved.push(unproved);
-            } else if are_columns_proved(&self.setup, &unproved.sidecars, &unproved.commitments) {
-                for sidecar in &unproved.sidecars {
-                    let (slot, _) = self.block_of(sidecar);
-                    let s = self.node.spec_at(slot);
-                    let ssz = encode(&s, sidecar);
-                    self.pool.take_column(&unproved.root, sidecar.index, ssz);
-                }
-                self.announce(&unproved.root);
+        for job in all {
+            if job.number != number {
+                self.unproved.push(job);
+            } else if let Some(proving) = &mut self.proving {
+                proving.start(job);
             } else {
-                self.orders.put(Order::Blame(unproved.from, Fault::Wrong));
+                let proved = job.run(&self.setup, self.node.settings.threads);
+                self.use_proved(proved);
             }
         }
+    }
+
+    /// Takes the columns that the other thread has checked, and then ends the answers that they
+    /// came in.
+    fn take_proved(&mut self) {
+        let Some(proving) = &mut self.proving else {
+            return;
+        };
+        let done = proving.take();
+        if done.is_empty() {
+            return;
+        }
+        let all_ended = proving.take_ended();
+        for proved in done {
+            self.use_proved(proved);
+        }
+        for ended in all_ended {
+            self.pool.end(ended.number, ended.is_good, ended.at);
+        }
+    }
+
+    /// Hands the right columns of an answer to the block that waits for them.
+    fn use_proved(&mut self, proved: Proved) {
+        if !proved.are_all_right {
+            self.orders.put(Order::Blame(proved.from, Fault::Wrong));
+        }
+        for (index, ssz) in proved.columns {
+            // They can have come from someone else meanwhile.
+            if self.pool.needs_column(&proved.root, index) {
+                self.pool.take_column(&proved.root, index, ssz);
+            }
+        }
+        self.announce(&proved.root);
     }
 
     fn final_slot(&self) -> u64 {

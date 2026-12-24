@@ -24,6 +24,7 @@ mod news;
 mod node;
 mod older;
 mod pipe;
+mod prover;
 mod proving;
 mod queue;
 mod rewards;

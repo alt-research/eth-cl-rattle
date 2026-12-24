@@ -1,0 +1,197 @@
+// The columns that others give as answers are checked beside the chain.
+
+use super::execution::Client;
+use super::news::{block_with_blobs, message, orders_of};
+use crate::clock::{milliseconds, pause};
+use crate::network::{Event, Order};
+use crate::prover::{Ended, Job, Proved, Prover, Proving};
+use gossip::Topic;
+use kzg::{CellProver, Setup};
+use peers::Fault;
+use reqresp::{Answer, Request, StatusV2};
+use std::sync::{Arc, Mutex};
+use types::network::DataColumnSidecar;
+use types::{Fork, Pubkey, Seq, Spec, Ssz, encode};
+
+fn setup() -> Arc<Setup> {
+    let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
+    Arc::new(Setup::from_json_text(text, true).unwrap())
+}
+
+/// The first `count` columns of one blob, and its commitment.
+fn columns(s: &Spec, setup: &Setup, count: u64) -> (Pubkey, Vec<DataColumnSidecar>) {
+    let mut blob = vec![0; 131_072];
+    blob[1] = 7;
+    let commitment = setup.blob_to_kzg_commitment(&blob).unwrap();
+    let (cells, proofs) = CellProver::new(setup)
+        .compute_cells_and_kzg_proofs(setup, &blob)
+        .unwrap();
+    let mut out = Vec::new();
+    for index in 0..count {
+        let mut sidecar = DataColumnSidecar::zero(s);
+        sidecar.index = index;
+        sidecar.column.push(Seq::new(cells[index as usize].clone()));
+        sidecar.kzg_proofs.push(proofs[index as usize]);
+        out.push(sidecar);
+    }
+    (commitment, out)
+}
+
+fn wait_for(proving: &mut Proving, count: usize) -> Vec<Proved> {
+    let end = milliseconds() + 20_000;
+    let mut all = Vec::new();
+    while all.len() < count {
+        assert!(milliseconds() < end, "the columns are never checked");
+        all.extend(proving.take());
+        pause(1);
+    }
+    all
+}
+
+/// An answer ends once all of its columns are checked, those of two blocks one after the other.
+#[test]
+fn an_answer_ends_after_its_columns() {
+    let s = Spec::minimal(Fork::Fulu);
+    let setup = setup();
+    let (commitment, right) = columns(&s, &setup, 20);
+    let mut partly_wrong = right.clone();
+    partly_wrong[3].kzg_proofs = right[4].kzg_proofs.clone();
+    let job = |number: u64, root: u8, sidecars: &[DataColumnSidecar]| Job {
+        number,
+        from: 9,
+        root: [root; 32],
+        s: s.clone(),
+        commitments: vec![commitment],
+        sidecars: sidecars.to_vec(),
+    };
+    let end = |number: u64| Ended {
+        number,
+        is_good: true,
+        at: 5,
+    };
+
+    let (prover, mut proving) = Prover::new(Arc::clone(&setup), 4);
+    // Nobody checks anything yet.
+    proving.start(job(1, 1, &right));
+    proving.start(job(1, 2, &partly_wrong));
+    proving.start(job(2, 3, &right[..1]));
+    assert!(proving.end(end(3)).is_some_and(|it| it.number == 3));
+    assert!(proving.end(end(1)).is_none());
+    assert!(proving.take().is_empty() && proving.take_ended().is_empty());
+
+    let thread = std::thread::spawn(move || prover.run());
+    let done = wait_for(&mut proving, 3);
+    // The second had no end yet.
+    let ended = proving.take_ended();
+    assert_eq!(ended.len(), 1);
+    assert_eq!((ended[0].number, ended[0].at), (1, 5));
+    assert!(proving.end(end(2)).is_some() && proving.take_ended().is_empty());
+
+    let numbers = |proved: &Proved| -> Vec<u64> {
+        for (index, ssz) in &proved.columns {
+            assert!(*ssz == encode(&s, &right[*index as usize]));
+        }
+        proved.columns.iter().map(|(index, _)| *index).collect()
+    };
+    assert_eq!(done[0].root, [1; 32]);
+    assert!(done[0].are_all_right && numbers(&done[0]) == (0..20).collect::<Vec<_>>());
+    let others: Vec<u64> = (0..20).filter(|index| *index != 3).collect();
+    assert!(!done[1].are_all_right && numbers(&done[1]) == others);
+    assert!(done[2].are_all_right && numbers(&done[2]) == [0]);
+    // The thread ends with the chain.
+    drop(proving);
+    thread.join().unwrap();
+}
+
+/// A wrong column among those that came is asked for again, of another node, and the others
+/// aren't.
+#[test]
+fn only_a_wrong_column_is_asked_for_again() {
+    let client = Client::new("asked");
+    let made = Arc::new(Mutex::new(Vec::new()));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (keep, columns, list) = (Arc::clone(&made), Arc::clone(&made), Arc::clone(&asked));
+    let status = |peer: u64| {
+        let status = StatusV2 {
+            fork_digest: [1; 4],
+            finalized_root: [0; 32],
+            finalized_epoch: 0,
+            head_root: [0; 32],
+            head_slot: 0,
+            earliest_available_slot: 0,
+        };
+        Event::Status(peer, status, (0..128).collect())
+    };
+    let orders = orders_of(
+        "asked",
+        Some(&client),
+        |spec, state, genesis, setup| {
+            let (signed, sidecars, _) = block_with_blobs(spec, state, genesis, setup);
+            *keep.lock().unwrap() = sidecars;
+            let block = message(200, Topic::Block, encode(spec, &signed));
+            vec![status(2), status(3), block]
+        },
+        move |events, seen| {
+            let columns = columns.lock().unwrap();
+            let end = milliseconds() + 30_000;
+            let mut answered = Vec::new();
+            let mut count = 0;
+            // The node keeps 64 columns, and gets one of them twice.
+            while count < 65 {
+                assert!(milliseconds() < end, "{count} columns were asked for");
+                let mut news = Vec::new();
+                seen.each(|order| {
+                    if let Order::Ask(ask) = order
+                        && !answered.contains(&ask.number)
+                        && let Request::ColumnsByRoot(ids) = &ask.request
+                    {
+                        answered.push(ask.number);
+                        let wanted: Vec<u64> = ids[0].columns.iter().copied().collect();
+                        news.push((ask.peer, ask.number, wanted));
+                    }
+                });
+                for (from, number, wanted) in news {
+                    for index in &wanted {
+                        let mut sidecar = columns[*index as usize].clone();
+                        if count == 5 {
+                            let other = (*index as usize + 1) % 64;
+                            sidecar.kzg_proofs = columns[other].kzg_proofs.clone();
+                        }
+                        count += 1;
+                        list.lock().unwrap().push((from, *index));
+                        events.put(Event::Part {
+                            number,
+                            from,
+                            answer: Answer::Column(sidecar),
+                        });
+                    }
+                    events.put(Event::End(number, true));
+                }
+                pause(5);
+            }
+            pause(300);
+        },
+    );
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 65);
+    let (liar, wrong) = asked[5];
+    for index in 0..64 {
+        let all: Vec<u64> = asked
+            .iter()
+            .filter(|(_, other)| *other == index)
+            .map(|(from, _)| *from)
+            .collect();
+        if index == wrong {
+            assert!(all.len() == 2 && all[0] == liar && all[1] != liar);
+        } else {
+            assert_eq!(all.len(), 1, "{index}");
+        }
+    }
+    let mut blamed = Vec::new();
+    for order in &orders {
+        if let Order::Blame(from, Fault::Wrong) = order {
+            blamed.push(*from);
+        }
+    }
+    assert!(blamed.contains(&liar), "{blamed:?}");
+}
