@@ -107,11 +107,11 @@ struct Arrival {
 
 /// The state that a block starts from, which is that of its parent, moved on to its slot.
 pub struct Ready {
-    slot: u64,
+    pub slot: u64,
     /// The block that it builds on.
     pub parent: Root,
     s: Spec,
-    state: BeaconState,
+    pub state: BeaconState,
     /// The same state, but from Gloas on it knows the parent's payload if the block builds on
     /// that. The pools need it like this.
     applied: BeaconState,
@@ -179,6 +179,8 @@ pub struct Desk {
     pub looked: Option<(u64, Root, u64, (Root, PayloadStatus))>,
     /// The slot and the head for which its proposer was looked up last.
     asked: Option<(u64, Root)>,
+    /// Whether the next slot's proposer is known and doesn't work through this node.
+    is_foreign: bool,
     /// The builder that bids for payloads, if there is one.
     pub builders: Option<Builders>,
     /// The builders that the node asks itself, from Gloas on, if it has couriers for them.
@@ -211,6 +213,7 @@ impl Desk {
             preferences: Table::new(),
             looked: None,
             asked: None,
+            is_foreign: false,
             builders: None,
             direct: None,
             asking: None,
@@ -405,8 +408,14 @@ impl Desk {
         let key = (signed.message.proposal_slot, signed.message.dependent_root);
         if self.preferences.len() < MOST_PREFERENCES || self.preferences.contains(&key) {
             self.preferences.insert(key, signed.clone());
-            // Its proposer can be one of ours.
-            self.asked = None;
+        }
+    }
+
+    /// Notes that a proposer works through this node, as its preferences were handed in here.
+    pub fn note_own_preferences(&mut self, signed: &SignedProposerPreferences) {
+        let wanted = &signed.message;
+        if !self.recipients.contains(&wanted.validator_index) {
+            self.pay(wanted.validator_index, wanted.fee_recipient);
         }
     }
 
@@ -497,7 +506,8 @@ impl Desk {
     pub fn prepare(&mut self, node: &mut Node) {
         self.look_at_head(node);
         self.look_for_proposer(node);
-        if self.recipients.is_empty() && self.preferences.is_empty()
+        if self.recipients.is_empty()
+            || self.is_foreign
             || !node.has_engine()
             || node.is_engine_away()
         {
@@ -543,12 +553,23 @@ impl Desk {
             return;
         }
         self.asked = Some((slot, node.head));
+        self.is_foreign = false;
         let Some(place) = node.store.find(&node.head) else {
             return;
         };
-        let answer = node.store.at_block(place, |step| step.proposer_at(slot));
+        let is_izar = node.spec_at(slot).has(Fork::Izar);
+        let answer = node.store.at_block(place, |step| {
+            // Izar draws the proposers again when it starts.
+            let is_known = step.s.has(Fork::Izar) || !is_izar;
+            is_known.then(|| step.proposer_at(slot))
+        });
         let is_own = match answer {
-            Ok(Ok(proposer)) => self.wishes_of(slot, proposer).0.is_some(),
+            // The preferences of all proposers come by gossip, so they don't say it.
+            Ok(Some(Ok(proposer))) => {
+                let is_own = self.recipients.contains(&proposer);
+                self.is_foreign = !is_own;
+                is_own
+            }
             _ => false,
         };
         node.note_proposer(slot, is_own);
@@ -604,6 +625,13 @@ impl Desk {
             return Ok(());
         }
         self.ready = None;
+        // The start of an epoch takes long, so it is made once for all that need it.
+        let per_epoch = node.settings.spec.slots_per_epoch;
+        let is_next = slot == node.store.current_slot().saturating_add(1);
+        if is_next && slot.checked_rem(per_epoch) == Some(0) && parent == node.head {
+            node.prepare_epoch()
+                .map_err(|invalid| invalid.0.to_string())?;
+        }
         let start = start_of(node, slot);
         let store = &mut node.store;
         let Some(place) = store.find(&parent) else {

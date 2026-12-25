@@ -1026,6 +1026,7 @@ impl Validating for Api<'_, '_> {
                 self.publish(Topic::Bid, epoch, encode(&s, &signed));
             }
             Handed::Preferences(signed) => {
+                self.desk.note_own_preferences(&signed);
                 if !is_new(self.gate().proposer_preferences(&signed))? {
                     return Ok(());
                 }

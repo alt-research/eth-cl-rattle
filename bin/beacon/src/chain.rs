@@ -32,7 +32,7 @@ use crate::writer::Writer;
 use beacon_api::{Identity, Peer};
 use bls::{Hashes, Signature};
 use follow::{Block, Place};
-use fork_choice::{Execution, Verdict as PayloadVerdict};
+use fork_choice::{Execution, Store, Verdict as PayloadVerdict};
 use gossip::{Gate, Refusal, Seen, Topic, which_are_signed};
 use gossipsub::{MessageId, Verdict};
 use json::{Json, to_hex};
@@ -71,10 +71,6 @@ const BATCH: usize = 32;
 
 /// For how long they are added at most before the Beacon API has its turn, in milliseconds.
 const BATCH_TIME: u64 = 500;
-
-/// When the state of the next epoch is made, in hundredths of a percent of the slot before.
-/// Then that slot's block, payload and votes are here, and there is time left.
-const PREPARE_AT: u64 = 8500;
 
 /// How often the network is told what this node has, in milliseconds.
 const STATUS_TIME: u64 = 1000;
@@ -212,6 +208,13 @@ pub struct Chain<'a> {
 /// is never added, so fork choice hears of it at once. The others wait for their columns. If
 /// there is no answer, the payload is handed over again later. Gives whether it can still be
 /// valid.
+/// When the state of the next epoch is made, in the last slot before it. Then that slot's block
+/// and votes are here, and the bids of builders, which need this state, only count from then on.
+/// Lighthouse, too, takes three quarters of a slot.
+fn prepare_ms(store: &Store) -> u64 {
+    store.moment_ms(store.s.payload_attestation_due_bps)
+}
+
 fn take_verdict(
     node: &mut Node,
     pool: &mut Pool,
@@ -584,7 +587,7 @@ impl<'a> Chain<'a> {
         if !is_last
             || !self.follows
             || self.prepared == self.node.head
-            || store.time_into_slot_ms() < store.moment_ms(PREPARE_AT)
+            || store.time_into_slot_ms() < prepare_ms(store)
         {
             return;
         }
@@ -673,7 +676,7 @@ impl<'a> Chain<'a> {
             store.moment_ms(s.sync_message_due_bps_gloas),
             store.moment_ms(s.payload_due_bps).saturating_add(LATE),
             duration.saturating_sub(duration / 3),
-            store.moment_ms(PREPARE_AT),
+            prepare_ms(store),
             duration,
         ];
         for moment in moments {
@@ -876,6 +879,8 @@ impl<'a> Chain<'a> {
             Topic::Payload => self.judge_payload(&s, from, data),
             Topic::Bid => {
                 let bid: SignedExecutionPayloadBid = read(&s, &data)?;
+                // It can be for the next epoch, whose start is made on several threads here.
+                self.prepare_epoch();
                 self.gate().bid(&bid)?;
                 self.desk.keep_bid(&bid);
                 Ok(())

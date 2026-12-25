@@ -9,8 +9,10 @@ use fork_choice::PayloadStatus;
 use payload_hash::block_hash;
 use std::sync::atomic::Ordering::SeqCst;
 use transition::{Shared, Step};
+use types::network::{ProposerPreferences, SignedProposerPreferences};
 use types::{
-    Attestation, AttestationData, BeaconBlock, Bits, Checkpoint, Fork, Root, SignedBeaconBlock, Ssz,
+    Attestation, AttestationData, BeaconBlock, Bits, Checkpoint, Fork, Root, Seq,
+    SignedBeaconBlock, Ssz,
 };
 
 /// The proposer of every slot, since the lookahead of the genesis is empty.
@@ -105,6 +107,21 @@ fn base(node: &mut Node, desk: &mut Desk) -> (Root, Root) {
     (ready.parent, ready.errand.as_ref().unwrap().parent_hash)
 }
 
+/// What a proposer wants from builders.
+fn preferences(slot: u64, validator: u64) -> SignedProposerPreferences {
+    SignedProposerPreferences {
+        message: ProposerPreferences {
+            dependent_root: [0; 32],
+            proposal_slot: slot,
+            validator_index: validator,
+            fee_recipient: [8; 20],
+            target_gas_limit: 30_000_000,
+        },
+        signature: [0; 96],
+        pq_signature: Seq::new(Vec::new()),
+    }
+}
+
 /// A chain with blocks in slots 1 to 3, where the last one came late, 4.5 seconds into its
 /// slot. It is slot 4 by the clock, as a block that is in time would get a boost.
 fn with_late_block(
@@ -119,6 +136,8 @@ fn with_late_block(
     with_client(name, &s, &state, engine, |node| {
         let mut desk = Desk::new();
         desk.pay(PROPOSER + u64::from(!is_own), [7; 20]);
+        // Those of all proposers come by gossip, also of those who work elsewhere.
+        desk.keep_preferences(&preferences(4, PROPOSER));
         let first = node.head;
         let second = add(node, &first, 1);
         let parent = add(node, &second, 2);
@@ -131,6 +150,8 @@ fn with_late_block(
         set_time(node, 3, 100);
         desk.prepare(node);
         assert_eq!(node.own_slots, if is_own { vec![4] } else { vec![] });
+        // Only a proposer of ours needs a payload.
+        assert_eq!(desk.ready.is_some(), is_own);
         let late = add(node, &parent, 3);
         set_time(node, 3, 4500);
         look(node, &mut desk, &client, parent, late);
@@ -241,4 +262,45 @@ fn two_blocks_of_a_proposer_are_not_held_back_for_long() {
         // The client knows it now, so a block that comes this late builds on it.
         assert_eq!(base(node, desk).0, head);
     });
+}
+
+#[test]
+fn who_hands_in_preferences_works_here() {
+    with_late_block("handed", false, |node, desk, _, _, _| {
+        desk.note_own_preferences(&preferences(4, PROPOSER));
+        desk.prepare(node);
+        assert_eq!(node.own_slots, [4]);
+        assert!(desk.ready.as_ref().unwrap().errand.is_some());
+    });
+}
+
+/// The last slot of an epoch: only a proposer of ours has the next one's start made early, and
+/// all that need it later find it.
+#[test]
+fn an_epoch_is_started_once() {
+    for is_own in [true, false] {
+        let name = format!("once-{is_own}");
+        let client = Client::new(&name);
+        let s = spec(Fork::Fulu);
+        let state = genesis(&s, 8);
+        let engine = Some((client.url.as_str(), client.secret.as_str()));
+        with_client(&name, &s, &state, engine, |node| {
+            let mut desk = Desk::new();
+            desk.pay(PROPOSER + u64::from(!is_own), [7; 20]);
+            let first = node.head;
+            let head = add(node, &first, 6);
+            node.settle().unwrap();
+            assert_eq!((node.head, s.slots_per_epoch), (head, 8));
+            set_time(node, 7, 4500);
+            desk.prepare(node);
+            assert_eq!(desk.ready.is_some(), is_own);
+            assert_eq!(node.store.epoch_after_head().is_none(), is_own);
+            assert_eq!(node.prepare_epoch(), Ok(!is_own));
+            if let Some(ready) = &desk.ready {
+                let place = node.store.find(&head).unwrap();
+                let (_, kept, _) = node.store.state_before(place, 8).unwrap();
+                assert!(ready.slot == 8 && ready.state == kept);
+            }
+        });
+    }
 }
