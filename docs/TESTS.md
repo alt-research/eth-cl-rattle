@@ -1233,15 +1233,23 @@ before it gets to the oldest quarter of the slots, and gets those once the disk 
 
 ### The whole chain in a new folder
 
-On December 25, 2026, a node of `hegota-devnet-0` with an empty folder and 4 custody groups began at a checkpoint at 08:21 UTC,
-and fetched all blocks back to slot 0. It was restarted at 08:54 with a newer build, had all of them by 09:04, and by 09:13 its old
-blocks, payloads and columns were in packs.
+On December 25, 2026, a node of `hegota-devnet-0` with an empty folder and 4 custody groups began at a checkpoint, and
+fetched all blocks back to slot 0 while it followed the head. That was done twice, before and after a change:
 
-- **The same as Nimbus.** PENDING_CHECKS
-- **Too large on the way.** At 09:04, the folder took 4,093 MiB, and 1,041 at 09:13. Fetched payloads stayed whole for up to 10
-  minutes, since that is how often the node looked for old ones once it had found none. Now it looks every 5 s while it fetches. PENDING_PEAK
-- **Lighthouse** stores such payloads [without their transactions at once](CLIENTS.md#what-they-keep-of-a-payload-once-it-is-final). Here they are saved whole first, and lose them only once
-  the execution client has shown that it has them.
+| | Before | After |
+|---|---|---|
+| Began at | 08:21 UTC, with a restart for a newer build at 08:54 | 10:39 UTC |
+| Folder at the most, MiB | at least 4,093, at 09:04 | 967 |
+| Folder with all blocks, MiB | 1,041, at 09:13 | 925, at 11:24 |
+
+- **What changed.** Fetched payloads stayed whole for up to 10 minutes, since that is how often the node looked for old ones once it
+  had found none. Now it looks every 5 s while it fetches. Lighthouse stores such payloads
+  [without their transactions at once](CLIENTS.md#what-they-keep-of-a-payload-once-it-is-final). Here they are saved whole first,
+  and lose them only once the execution client has shown that it has them.
+- **The same as others have.** The first folder had the blocks of slots 1 to 200 and 20,000 to 20,300 as Nimbus gives them, and of 500
+  random old payloads, 492 are the same as from Nimbus and 8 are of empty slots. The second one has 77,657 blocks. In four ranges from
+  slot 1 to 78,040, 177 blocks are the same as those that the devnet's own node gives, which was a Silver then, and it has none for the 6 empty slots.
+- **To repeat it:** `tools/check_backfill.py` reads such a folder, also its packs of columns.
 
 ## Old states
 
