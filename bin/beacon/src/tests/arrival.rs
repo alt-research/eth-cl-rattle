@@ -323,7 +323,9 @@ fn with_maker(spec: &Spec, folder: &Path, times: Genesis, act: impl FnOnce(&mut 
         held: Pool::new(0),
     };
     maker.wait_for(FIRST);
-    assert_eq!(maker.api(|api| api.prepare(&[(0, [7; 20])])), Ok(()));
+    // On a slow machine, a test may get to a slot of any of the validators.
+    let everyone: Vec<(u64, [u8; 20])> = (0..64).map(|index| (index, [7; 20])).collect();
+    assert_eq!(maker.api(|api| api.prepare(&everyone)), Ok(()));
     act(&mut maker);
 }
 
