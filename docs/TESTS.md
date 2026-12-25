@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 51fa138a831452c6b247eaf9e0b0c3a6f5ef5d0ab279cdbe69d96e7d8481bafd
+# 0f15bc3faa3df6b5490cef24617546bf8c6dc28aeb153fb723839d526d57a035
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 6f01f5c8a8b650a69fd2f1bed8a494f94237683ade16dca4684c00cf83a094b2
-# bed7a63df950f68cd625f8ea842584208cc61e434d8c756f30b0b9bf023ef6ae
+# 764201b286320c5673d5176c8e3cc0898b8737b3ddd04f3a0a13875f558687ad
+# 1fe51888ac5eff6b2e44aace6bc7bfe3032d29e81dc14e11bc71d06852731a3e
 # 380ad6c39ba83e60d77c7c46903920213689d1dd81c8e9da5f762abee5d9ac0a
 # b6ecea8ee5e9160e72aeab95697c2311f90b2509a4573842270da7c3411facfb
 ```
@@ -1173,8 +1173,39 @@ with the new version, built with Cargo and the patch for that devnet. In MiB, as
   blocks to apply after the saved state. The last two before had taken 3.3 s with 154 blocks and
   13.5 s with 689.
 
-Columns are most of what is left. [Teku](#beside-five-clients-on-a-public-devnet) still takes less, 1.0
-GB, as it keeps neither old access lists nor more than 4 custody groups.
+Columns are most of what is left, and [go into packs](#old-columns-in-packs), too.
+
+### Old columns in packs
+
+Since the same day, old columns go into [packs of their own](../crates/store/README.md#the-files), and the
+packs of blocks are compressed with a longer search. On `hegota-devnet-0`, the folder above was used again
+at 08:21 UTC, now with the columns of 45,686 blocks, many of 8 custody groups. In MiB, as `du` gives it:
+
+| | Before | After |
+|---|---|---|
+| Columns | 45,686 files, 1,740 | 396 files and 745 packs, 1,303 |
+| The whole folder | 2,186 | 1,641 |
+
+- **How long.** That was within 64 s of the start, while the node came back to the head. It used 63 s of CPU
+  for everything, and at most 184 MB of memory.
+- **Nothing changed.** A script of its own, which knows only the description of the format, compared the packs
+  with a copy of the files from before: 349,876 columns of 45,298 blocks are the same, byte for byte. The
+  columns of the other 388 blocks were too new.
+- **The longer search** looks at more earlier places for each repeat, 32 at most, as LZ4's high compression does. On 101 packs of that
+  folder, blocks took 49.3 KiB for each pack instead of 52.4, and payloads 120.4 instead of 152.1. Zstandard
+  would take 47.5 and 103.7. Packs that are there already stay as they are, so this folder has little of it.
+  Messages to other nodes are compressed as before. For a column by itself, the search saves nothing.
+- **Mistakes on purpose.** Of 15 in the code of this change, 14 make a test fail. The last one leaves out a
+  comparison that no input can fail as long as the rest is right.
+
+### Columns that wait for the disk
+
+On December 25, 2026, our node with validators on `hegota-devnet-0` took 4.5 GB of memory. More ETH for them had
+raised its custody groups to 36, so it fetched those columns for all blocks that need them, and they came
+faster than it saved them, 16 blocks a second. Nothing limited how many waited. Now no more are asked for
+while 64 MiB wait. Lighthouse doesn't ask for more either while enough batches wait. In
+[`fill.rs`](../bin/beacon/src/tests/fill.rs), a node whose disk takes nothing has stopped asking
+before it gets to the oldest quarter of the slots, and gets those once the disk works again. Without the limit, that test fails.
 
 ## Old states
 

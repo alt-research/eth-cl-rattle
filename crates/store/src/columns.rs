@@ -30,7 +30,7 @@ pub(crate) fn bit_of(column: u64) -> u128 {
 }
 
 /// How long the table for some columns is.
-fn table_size(columns: u128) -> usize {
+pub(crate) fn table_size(columns: u128) -> usize {
     let count = columns.count_ones() as usize;
     count.saturating_mul(ROW).saturating_add(MASK)
 }
@@ -75,6 +75,12 @@ impl Part {
         }
     }
 
+    /// The same column in a file where all is so many bytes later.
+    pub(crate) fn moved(mut self, later: u64) -> Part {
+        self.offset = self.offset.saturating_add(later);
+        self
+    }
+
     /// Whether these are the bytes of the column.
     pub fn is_whole(&self, bytes: &[u8]) -> bool {
         bytes.len() as u64 == self.size && sha256(bytes) == self.sum
@@ -82,7 +88,7 @@ impl Part {
 }
 
 /// Where each column is, by a table that has to be that of these columns.
-fn parts(columns: u128, table: &[u8]) -> Result<Vec<(u64, Part)>, Fault> {
+pub(crate) fn parts(columns: u128, table: &[u8]) -> Result<Vec<(u64, Part)>, Fault> {
     let Some((mask, mut rows)) = table.split_first_chunk::<MASK>() else {
         return Err(Fault::Length);
     };
@@ -108,23 +114,29 @@ fn parts(columns: u128, table: &[u8]) -> Result<Vec<(u64, Part)>, Fault> {
     Ok(parts)
 }
 
-/// Checks all columns in the content of a file whose table is right.
-pub(crate) fn check_columns(name: &Name, content: &[u8]) -> Result<(), Fault> {
-    let mut end = 0;
-    for (_, part) in parts(name.columns, content)? {
+/// The columns in the content of a file whose table is right. Each is checked.
+pub(crate) fn slices<'a>(name: &Name, content: &'a [u8]) -> Result<Vec<(u64, &'a [u8])>, Fault> {
+    let mut slices = Vec::new();
+    let mut end = table_size(name.columns) as u64;
+    for (column, part) in parts(name.columns, content)? {
         // The offsets count from the start of the file.
         let first = part.offset.saturating_sub(HEAD as u64);
         end = first.saturating_add(part.size);
-        let bytes = content.get(first as usize..end as usize);
-        if !bytes.is_some_and(|bytes| part.is_whole(bytes)) {
-            return Err(Fault::Checksum);
+        match content.get(first as usize..end as usize) {
+            Some(bytes) if part.is_whole(bytes) => slices.push((column, bytes)),
+            _ => return Err(Fault::Checksum),
         }
     }
     if end == content.len() as u64 {
-        Ok(())
+        Ok(slices)
     } else {
         Err(Fault::Length)
     }
+}
+
+/// Checks all columns in the content of a file whose table is right.
+pub(crate) fn check_columns(name: &Name, content: &[u8]) -> Result<(), Fault> {
+    slices(name, content).map(|_| ())
 }
 
 impl Record {
@@ -138,6 +150,15 @@ impl Record {
         let first = part.offset.saturating_sub(HEAD as u64);
         let end = first.saturating_add(part.size);
         self.content.get(first as usize..end as usize)
+    }
+
+    /// All columns in a record of one or several, with their numbers. `None` if it has none.
+    pub fn all_columns(&self) -> Option<Vec<(u64, &[u8])>> {
+        match self.name.kind {
+            Kind::Columns => slices(&self.name, &self.content).ok(),
+            Kind::Column => Some(vec![(self.name.number, &self.content[..])]),
+            _ => None,
+        }
     }
 
     /// Data columns in SSZ with their numbers, all of one block, with its slot and root.

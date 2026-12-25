@@ -17,7 +17,7 @@ use crate::clock::milliseconds;
 use crate::node::{Node, log};
 use crate::queue::{Bell, Queue};
 use database::Files;
-use store::Name;
+use store::{Kind, Name};
 
 /// How long the thread sleeps at most while it has nothing to do, in milliseconds. A job, or
 /// the chain's end going away, wakes it sooner.
@@ -43,6 +43,8 @@ type Job = (Name, Vec<Name>);
 struct Packed {
     pack: Name,
     names: Result<Vec<Name>, String>,
+    /// The files of columns that are gone since.
+    gone: Vec<Name>,
 }
 
 /// The chain's side of the thread.
@@ -61,20 +63,21 @@ impl Packing {
         self.done.ring(bell);
     }
 
-    /// Tells the database of the packs that the thread made, and hands it more.
-    pub fn run(&mut self, node: &mut Node) {
-        self.run_at(milliseconds(), node);
+    /// Tells the database of the packs that the thread made, and hands it more. From a slot on,
+    /// all columns that the node keeps are here.
+    pub fn run(&mut self, node: &mut Node, settled_from: u64) {
+        self.run_at(milliseconds(), node, settled_from);
     }
 
     /// The same at some time.
-    pub fn run_at(&mut self, now: u64, node: &mut Node) {
-        for Packed { pack, names } in self.done.take() {
+    pub fn run_at(&mut self, now: u64, node: &mut Node, settled_from: u64) {
+        for Packed { pack, names, gone } in self.done.take() {
             self.waiting = self.waiting.saturating_sub(1);
             if self.waiting == 0 {
                 self.next_ms = self.next_ms.max(now.saturating_add(PAUSE_MS));
             }
             match names {
-                Ok(names) => node.database.learn_packed(&pack, &names),
+                Ok(names) => node.database.learn_packed(&pack, &names, &gone),
                 Err(reason) => {
                     // All records are still where they were.
                     self.next_ms = now.saturating_add(TROUBLE_MS);
@@ -85,7 +88,9 @@ impl Packing {
         if self.waiting > 0 || now < self.next_ms {
             return;
         }
-        let jobs = node.database.index().packable(AT_ONCE);
+        let index = node.database.index();
+        let mut jobs = index.packable(AT_ONCE);
+        jobs.append(&mut index.columns_packable(settled_from, AT_ONCE));
         if jobs.is_empty() {
             self.next_ms = now.saturating_add(LOOK_AGAIN_MS);
         }
@@ -126,8 +131,18 @@ impl Packer {
                 if self.jobs.is_alone() {
                     return;
                 }
-                let names = self.files.pack(&pack, &names);
-                self.done.put(Packed { pack, names });
+                let packed = match pack.kind {
+                    Kind::ColumnPack => self.files.pack_columns(&pack, &names),
+                    _ => self
+                        .files
+                        .pack(&pack, &names)
+                        .map(|names| (names, Vec::new())),
+                };
+                let (names, gone) = match packed {
+                    Ok((names, gone)) => (Ok(names), gone),
+                    Err(reason) => (Err(reason), Vec::new()),
+                };
+                self.done.put(Packed { pack, names, gone });
             }
             self.jobs.wait(REST);
         }

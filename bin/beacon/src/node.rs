@@ -48,8 +48,22 @@ const MOST_CHECKERS: usize = 8;
 const EXECUTION_MS: u64 = 8000;
 
 /// How many epochs pass before a newer state is saved to start from. A restart applies the
-/// blocks since then again, and a large network's state has hundreds of megabytes.
+/// blocks since then again, and the payloads since then stay whole on the disk. But a large
+/// network's state has hundreds of megabytes.
 const ANCHOR_EPOCHS: u64 = 32;
+
+/// The same for a network with at most so many validators, whose state has less than 20 MB.
+const FEW_VALIDATORS: usize = 100_000;
+const SMALL_ANCHOR_EPOCHS: u64 = 8;
+
+/// How many epochs lie between the states to start from, with so many validators.
+pub fn anchor_epochs(validators: usize) -> u64 {
+    if validators <= FEW_VALIDATORS {
+        SMALL_ANCHOR_EPOCHS
+    } else {
+        ANCHOR_EPOCHS
+    }
+}
 
 /// The root of no block.
 pub const NO_ROOT: Root = [0; 32];
@@ -455,7 +469,7 @@ pub fn open_with<'a>(
     if let Some(light) = &mut light
         && let Some(entry) = store.entries.first()
     {
-        light.start(&block.message, entry.state());
+        light.start(&block.message, entry.state(), &database);
     }
     let mut node = Node {
         settings,
@@ -1342,8 +1356,14 @@ impl Node<'_> {
             return Ok(());
         }
         let per_epoch = self.settings.spec.slots_per_epoch;
-        let old = self.anchor.slot.checked_div(per_epoch).unwrap_or(0);
-        if self.store.finalized.epoch < old.saturating_add(ANCHOR_EPOCHS) {
+        // The anchor is the last block up to an epoch's start, whose first slot may be empty.
+        let old = self
+            .anchor
+            .slot
+            .saturating_add(per_epoch.saturating_sub(1))
+            .checked_div(per_epoch)
+            .unwrap_or(0);
+        if self.store.finalized.epoch < old.saturating_add(SMALL_ANCHOR_EPOCHS) {
             return Ok(());
         }
         let Some(place) = self.store.find(&self.store.finalized.root) else {
@@ -1352,6 +1372,10 @@ impl Node<'_> {
         let Some(entry) = self.store.entries.get(place) else {
             return Ok(());
         };
+        let pause = anchor_epochs(entry.state().validators.len());
+        if self.store.finalized.epoch < old.saturating_add(pause) {
+            return Ok(());
+        }
         let start = self.store.finalized.epoch.saturating_mul(per_epoch);
         if self.spec_at(start).fork != entry.fork {
             // The fork's first slot was empty, and the fork choice can't start from a block and

@@ -207,12 +207,24 @@ impl Light {
 
     /// Starts from the final block that the chain here starts from, and the state after
     /// it. That has to be the block's own state, whose root the block has.
-    pub fn start(&mut self, block: &BeaconBlock, state: &BeaconState) {
+    pub fn start(&mut self, block: &BeaconBlock, state: &BeaconState, database: &Database) {
         if state.slot != block.slot {
             return;
         }
         let s = spec_at(&self.s, state.slot);
-        if let Ok(collector) = Collector::new(&s, block, state) {
+        if let Ok(mut collector) = Collector::new(&s, block, state) {
+            // The next blocks still name older final ones, and their updates have those headers.
+            let places = database.index().lights_before(block.slot, KEPT_BOOTSTRAPS);
+            let mut older = Vec::new();
+            for place in places {
+                match self.bootstrap(&place.root, database) {
+                    Ok(Some(bootstrap)) => older.push((place.root, bootstrap)),
+                    Ok(None) => {}
+                    Err(reason) => log(&reason),
+                }
+            }
+            older.append(&mut collector.bootstraps);
+            collector.bootstraps = older;
             self.collector = Some(collector);
         }
     }

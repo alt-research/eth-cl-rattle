@@ -13,8 +13,10 @@
 //    104 32  the SHA-256 of the 104 bytes before, followed by that of the content
 //    136     the content
 //
-// `columns.rs` and `pack.rs` say what is different for the columns of a block and for packs.
+// `columns.rs`, `pack.rs` and `column_pack.rs` say what is different for the columns of a block
+// and for packs.
 
+use crate::column_pack::{check_sections, column_pack_table};
 use crate::columns::{check_columns, table};
 use crate::history::History;
 use crate::names::{Kind, Name, Root};
@@ -222,6 +224,7 @@ impl Record {
         match name.kind {
             Kind::Columns => check_columns(name, content)?,
             Kind::Pack => check_groups(name, content)?,
+            Kind::ColumnPack => check_sections(name, content)?,
             _ => {}
         }
         // The content moves to the front, so that a large state isn't there twice.
@@ -246,6 +249,7 @@ fn checked_part(kind: Kind, content: &[u8]) -> &[u8] {
     match kind {
         Kind::Columns => table(content),
         Kind::Pack => pack_table(content),
+        Kind::ColumnPack => column_pack_table(content),
         _ => content,
     }
 }

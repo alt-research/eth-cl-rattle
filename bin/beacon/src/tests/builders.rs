@@ -441,13 +441,7 @@ fn builders_bid_for_payloads() {
     chain.desk.builders = Some(builders);
     let everyone: Vec<(u64, [u8; 20])> = (0..64).map(|index| (index, [7; 20])).collect();
     assert_eq!(chain.api(|api| api.prepare(&everyone)), Ok(()));
-    chain.wait_for(1);
-    // The builder has said that it can bid.
-    pause(300);
-
-    // Nobody is asked for a bid for a validator that hasn't registered.
-    let new = ask(&mut chain, &made, 1, Way::Good, 100);
-    assert!(new.blinded.is_none() && bids_asked(&made) == 0);
+    // Signing takes a while, and a builder is asked only at the start of a slot.
     let mut registrations = Vec::new();
     for index in 0..64 {
         let message = ValidatorRegistration {
@@ -459,6 +453,13 @@ fn builders_bid_for_payloads() {
         let signature = key(index).sign(&builder_root(&s, &message)).to_bytes();
         registrations.push(SignedValidatorRegistration { message, signature });
     }
+    chain.wait_for(1);
+    // The builder has said that it can bid.
+    pause(300);
+
+    // Nobody is asked for a bid for a validator that hasn't registered.
+    let new = ask(&mut chain, &made, 1, Way::Good, 100);
+    assert!(new.blinded.is_none() && bids_asked(&made) == 0);
     let mut wrong = registrations[0];
     wrong.message.gas_limit = 1;
     let refused = chain.api(|api| api.register(&[wrong]));

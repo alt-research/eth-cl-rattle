@@ -6,12 +6,12 @@ const BLOCK: usize = 1 << 16;
 const TABLE_BITS: u32 = 14;
 
 /// The four bytes from `at` on, if there are as many.
-fn word_at(input: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn word_at(input: &[u8], at: usize) -> Option<u32> {
     let (word, _) = input.get(at..)?.split_first_chunk::<4>()?;
     Some(u32::from_le_bytes(*word))
 }
 
-fn put_literal(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn put_literal(out: &mut Vec<u8>, bytes: &[u8]) {
     if bytes.is_empty() {
         return;
     }
@@ -22,7 +22,7 @@ fn put_literal(out: &mut Vec<u8>, bytes: &[u8]) {
         out.push(60 << 2);
         out.push(last as u8);
     } else {
-        // A block is no longer than 2 to the 16.
+        // Nobody has a longer one than 2 to the 16.
         out.push(61 << 2);
         out.push(last as u8);
         out.push((last >> 8) as u8);
@@ -30,7 +30,7 @@ fn put_literal(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-fn put_copy(out: &mut Vec<u8>, offset: usize, size: usize) {
+pub(crate) fn put_copy(out: &mut Vec<u8>, offset: usize, size: usize) {
     let mut left = size;
     while left > 0 {
         let part = left.min(64);
@@ -41,15 +41,20 @@ fn put_copy(out: &mut Vec<u8>, offset: usize, size: usize) {
     }
 }
 
-/// Compresses a message, which has to be shorter than 2 to the 32 bytes.
-pub fn compress(input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut length = input.len() as u32;
+/// What a message starts with.
+pub(crate) fn put_length(out: &mut Vec<u8>, length: usize) {
+    let mut length = length as u32;
     while length >= 0x80 {
         out.push(length as u8 | 0x80);
         length >>= 7;
     }
     out.push(length as u8);
+}
+
+/// Compresses a message, which has to be shorter than 2 to the 32 bytes.
+pub fn compress(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_length(&mut out, input.len());
     let mut start = 0;
     while start < input.len() {
         let end = input.len().min(start + BLOCK);

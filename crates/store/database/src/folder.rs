@@ -5,9 +5,13 @@ use crate::locks::Mutex;
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use store::{
-    Action, FOLDERS, Kind, MOST_PACKED, Name, Pack, Record, SLASHER_FOLDERS, is_unfinished,
-    removals, writes, writes_together,
+    Action, ColumnPack, FOLDERS, Kind, MOST_PACKED, Name, Pack, Record, SLASHER_FOLDERS,
+    is_unfinished, removals, unpack_column, writes, writes_together,
 };
+
+/// The files whose columns go into one pack have at most so many bytes together, as the pack is
+/// in memory while it is made. A node that keeps all columns can have more, but in few files.
+const MOST_COLUMNS: u64 = 1 << 26;
 
 /// While it's locked, no other program that asks can use the folder.
 const LOCK: &str = "lock";
@@ -128,7 +132,44 @@ impl Folder {
         let Some(mut file) = open(&path)? else {
             return Ok(None);
         };
-        Ok(read_table(&mut file, pack, &path)?.map(|table| table.names()))
+        Ok(if pack.kind == Kind::ColumnPack {
+            read_column_table(&mut file, pack, &path)?.map(|table| table.names())
+        } else {
+            read_table(&mut file, pack, &path)?.map(|table| table.names())
+        })
+    }
+
+    /// One of the columns of a block that are in a pack. The name is that of a file with them.
+    /// `None` if it isn't there, or not whole.
+    pub fn packed_column(&self, name: &Name, column: u64) -> Result<Option<Vec<u8>>, String> {
+        let Some(pack) = name.pack() else {
+            return Ok(None);
+        };
+        let path = format!("{}/{}", self.path, pack.path());
+        let Some(mut file) = open(&path)? else {
+            return Ok(None);
+        };
+        let Some(table) = read_column_table(&mut file, &pack, &path)? else {
+            return Ok(None);
+        };
+        let Some(section) = table.section(&name.root) else {
+            return Ok(None);
+        };
+        let (offset, size) = section.rows();
+        let Some(rows) = read_at(&mut file, offset, size, &path)? else {
+            return Ok(None);
+        };
+        // Only the checksum of the column says whether its row is right.
+        let Some(part) = section.find(&rows, column) else {
+            return Ok(None);
+        };
+        if part.size > MOST_COLUMNS {
+            return Ok(None);
+        }
+        Ok(match read_at(&mut file, part.offset, part.size, &path)? {
+            Some(bytes) if part.is_whole(&bytes) => unpack_column(&bytes),
+            _ => None,
+        })
     }
 
     /// The folder for another thread.
@@ -242,6 +283,55 @@ impl Files {
         Ok(packed)
     }
 
+    /// The same for columns. Gives the names of what is in the pack now, with one name for all
+    /// columns of a block, and those of the files that are gone.
+    pub fn pack_columns(
+        &self,
+        pack: &Name,
+        names: &[Name],
+    ) -> Result<(Vec<Name>, Vec<Name>), String> {
+        let mut size = size_of(&self.path, pack)?.unwrap_or(0);
+        for name in names {
+            size = size.saturating_add(size_of(&self.path, name)?.unwrap_or(0));
+        }
+        if size > MOST_COLUMNS {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let mut blocks = Vec::new();
+        if let Some(bytes) = read(&self.path, pack)? {
+            let there = Record::read(pack, bytes).and_then(|pack| ColumnPack::blocks(&pack));
+            match there {
+                Ok(there) => blocks = there,
+                Err(_) => return Ok((Vec::new(), Vec::new())),
+            }
+        }
+        let mut done = Vec::new();
+        let mut is_new = false;
+        for name in names {
+            let Some(record) = read_alone(&self.path, name)? else {
+                continue;
+            };
+            if let Some(has_new) = ColumnPack::add(&mut blocks, &record) {
+                is_new = is_new || has_new;
+                done.push(*name);
+            }
+        }
+        let mut packed = Vec::with_capacity(blocks.len());
+        for block in &blocks {
+            packed.push(block.name());
+        }
+        if is_new {
+            let Some(record) = ColumnPack::make(pack.number, blocks) else {
+                return Err(format!("{} can't be made", pack.path()));
+            };
+            for action in writes(&[record]) {
+                perform(&self.path, &action)?;
+            }
+        }
+        self.remove(&done)?;
+        Ok((packed, done))
+    }
+
     /// Writes records as the database does. When this returns, they outlast a crash.
     pub fn write(&self, records: &[Record]) -> Result<(), String> {
         self.write_together(&[records])
@@ -319,12 +409,33 @@ fn read_table(file: &mut File, pack: &Name, path: &str) -> Result<Option<Pack>, 
     })
 }
 
+/// The same for a pack of columns.
+fn read_column_table(
+    file: &mut File,
+    pack: &Name,
+    path: &str,
+) -> Result<Option<ColumnPack>, String> {
+    let Some(start) = read_at(file, 0, ColumnPack::START, path)? else {
+        return Ok(None);
+    };
+    let Some(end) = ColumnPack::table_end(&start) else {
+        return Ok(None);
+    };
+    Ok(match read_at(file, 0, end, path)? {
+        Some(bytes) => ColumnPack::read(pack, &bytes).ok(),
+        None => None,
+    })
+}
+
 /// The group that has a record, if the record is in a pack that can be read. All of it comes
 /// from one file, even if another takes that file's place meanwhile.
 fn open_packed(folder: &str, name: &Name) -> Result<Option<Opened>, String> {
     let Some(pack) = name.pack() else {
         return Ok(None);
     };
+    if pack.kind != Kind::Pack {
+        return Ok(None);
+    }
     let path = format!("{folder}/{}", pack.path());
     let Some(mut file) = open(&path)? else {
         return Ok(None);
@@ -362,11 +473,16 @@ fn read_alone(folder: &str, name: &Name) -> Result<Option<Record>, String> {
 
 /// Whether a record has a file of its own, and is small enough for a pack.
 fn is_small(folder: &str, name: &Name) -> Result<bool, String> {
+    // The content comes after a head.
+    Ok(size_of(folder, name)?.is_some_and(|size| size <= MOST_PACKED as u64))
+}
+
+/// How many bytes a file has. `None` if there is none.
+fn size_of(folder: &str, name: &Name) -> Result<Option<u64>, String> {
     let path = format!("{folder}/{}", name.path());
     match fs::metadata(&path) {
-        // The content comes after a head.
-        Ok(data) => Ok(data.len() <= MOST_PACKED as u64),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Ok(data) => Ok(Some(data.len())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{path}: {error}")),
     }
 }

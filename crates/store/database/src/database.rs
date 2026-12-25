@@ -170,11 +170,16 @@ impl Database {
             return Ok(None);
         };
         if name.kind != Kind::Columns {
-            return self.content(Some(name));
+            let alone = self.content(Some(name))?;
+            return match alone {
+                Some(ssz) => Ok(Some(ssz)),
+                None => self.folder.packed_column(&name, column),
+            };
         }
-        // The file has other columns, too, which needn't be read.
+        // The file has other columns, too, which needn't be read. If there is none, it went into
+        // a pack.
         let Some(start) = self.folder.read_part(&name, 0, Part::start(&name))? else {
-            return Ok(None);
+            return self.folder.packed_column(&name, column);
         };
         let Ok(part) = Part::find(&name, &start, column) else {
             return Ok(None);
@@ -292,10 +297,14 @@ impl Database {
         self.index.remove_all(names);
     }
 
-    /// Notes that another thread put records into a pack, with `Files`.
-    pub fn learn_packed(&mut self, pack: &Name, names: &[Name]) {
+    /// Notes that another thread put records into a pack, with `Files`, and which files of
+    /// columns it removed after that.
+    pub fn learn_packed(&mut self, pack: &Name, names: &[Name], gone: &[Name]) {
         if !names.is_empty() {
             self.index.add_packed(pack, names);
+        }
+        if !gone.is_empty() {
+            self.index.remove_all(gone);
         }
         self.index.end_packing(pack);
     }
