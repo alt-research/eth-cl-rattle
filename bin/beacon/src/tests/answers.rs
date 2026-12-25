@@ -48,7 +48,20 @@ fn answer(stream: &mut TcpStream) -> (String, Vec<u8>) {
 /// Runs a client beside a server for `most_clients` at once, whose thread sleeps.
 fn beside(name: &str, most_clients: usize, client: impl FnOnce(u16) + Send + 'static) {
     let s = spec(Fork::Altair);
-    with_client(name, &s, &genesis(&s, 34), None, |node| {
+    // Enough validators that the state is larger than what goes with a head.
+    let mut state = genesis(&s, 34);
+    let first = state.validators.get(0).unwrap().clone();
+    for index in 0..2000u32 {
+        let mut validator = first.clone();
+        validator.pubkey[..4].copy_from_slice(&index.to_be_bytes());
+        validator.pubkey[4] = 0xee;
+        state.validators.push(validator);
+        state.balances.push(32_000_000_000);
+        state.previous_epoch_participation.push(0);
+        state.current_epoch_participation.push(0);
+        state.inactivity_scores.push(0);
+    }
+    with_client(name, &s, &state, None, |node| {
         let mut rest = Rest::new();
         let bell = Bell::new();
         let port = free_port();
@@ -78,7 +91,6 @@ fn small_and_large_answers_need_no_other_ring() {
         for _ in 0..3 {
             stream.write_all(VERSION.as_bytes()).unwrap();
             assert_eq!(answer(&mut stream).0, "HTTP/1.1 200 OK");
-            // Its body is larger than what goes with a head.
             stream.write_all(STATE.as_bytes()).unwrap();
             let (status, body) = answer(&mut stream);
             assert_eq!(status, "HTTP/1.1 200 OK");
@@ -102,10 +114,10 @@ fn requests_that_come_together_are_all_answered() {
 }
 
 #[test]
-fn clients_that_come_together_are_all_let_in() {
-    beside("clients", 3, |port| {
-        // More than there is room for, so some get in only once others are gone.
-        let mut streams: Vec<TcpStream> = (0..12).map(|_| connect(port)).collect();
+fn clients_are_let_in_once_there_is_room() {
+    beside("clients", 1, |port| {
+        // Each gets in only once the one before is gone, and then nobody rings for it.
+        let mut streams: Vec<TcpStream> = (0..5).map(|_| connect(port)).collect();
         for stream in &mut streams {
             stream.write_all(LAST.as_bytes()).unwrap();
         }
