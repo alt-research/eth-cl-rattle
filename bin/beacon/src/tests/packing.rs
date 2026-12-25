@@ -91,7 +91,7 @@ fn run_until(node: &mut Node, packing: &mut Packing, mut done: impl FnMut(&Node)
             start.elapsed() < Duration::from_secs(20),
             "it took too long"
         );
-        packing.run(node);
+        packing.run(node, 0);
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -134,7 +134,7 @@ fn a_disk_that_refuses_a_pack_costs_nothing() {
         let thread = std::thread::spawn(move || packer.run());
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(500) {
-            packing.run(node);
+            packing.run(node, 0);
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(count(node, "blocks"), roots.len());
@@ -143,7 +143,7 @@ fn a_disk_that_refuses_a_pack_costs_nothing() {
         // Later it is tried again.
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        packing.run(node);
+        packing.run(node, 0);
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(count(node, "packs"), 0);
         let later = crate::clock::milliseconds() + 700_000;
@@ -152,7 +152,7 @@ fn a_disk_that_refuses_a_pack_costs_nothing() {
                 start.elapsed() < Duration::from_secs(20),
                 "it took too long"
             );
-            packing.run_at(later, node);
+            packing.run_at(later, node, 0);
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(answers(node), before);

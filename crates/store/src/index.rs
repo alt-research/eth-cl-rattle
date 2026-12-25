@@ -69,6 +69,8 @@ pub struct Index {
     columns: Table<(Root, u64), u64>,
     /// The slots and the columns of the files that have several, by the block.
     column_sets: Table<Root, Vec<(u64, u128)>>,
+    /// The slot and the columns of each block that are in a pack.
+    packed_columns: Table<Root, (u64, u128)>,
     /// The slots of the blobs, by the block and the blob's index.
     blobs: Table<(Root, u64), u64>,
     /// The numbers of all files with histories, and the newest history that was read or
@@ -89,6 +91,9 @@ pub struct Index {
     /// The numbers of the packs that blocks and blinded envelopes with files of their own would
     /// go into.
     loose: Set<u64>,
+    /// The same for packs of columns.
+    column_packs: Set<u64>,
+    loose_columns: Set<u64>,
     /// The slots of the diffs of the archive, by the block.
     diffs: Table<Root, u64>,
     /// With an archive, how many slots a window has, of which the oldest state stays.
@@ -132,8 +137,12 @@ impl Index {
                 self.blinded.insert(name.root, name.slot);
                 self.loose.insert(window_of(name.slot), ());
             }
-            Kind::Column => self.columns.insert((name.root, name.number), name.slot),
+            Kind::Column => {
+                self.columns.insert((name.root, name.number), name.slot);
+                self.loose_columns.insert(window_of(name.slot), ());
+            }
             Kind::Columns => {
+                self.loose_columns.insert(window_of(name.slot), ());
                 let set = (name.slot, name.columns);
                 match self.column_sets.get_mut(&name.root) {
                     Some(sets) => {
@@ -171,6 +180,7 @@ impl Index {
             }
             Kind::Diff => self.diffs.insert(name.root, name.slot),
             Kind::Pack => self.packs.insert(name.number, ()),
+            Kind::ColumnPack => self.column_packs.insert(name.number, ()),
             // The slasher's files aren't in the node's folder.
             Kind::Cells | Kind::Votes | Kind::Proposals | Kind::Progress => {}
         }
@@ -219,6 +229,7 @@ impl Index {
         let mut light: Set<Root> = Set::new();
         let mut diffs: Set<Root> = Set::new();
         let mut packs: Set<u64> = Set::new();
+        let mut column_packs: Set<u64> = Set::new();
         let mut has_empty_sets = false;
         for name in names {
             match name.kind {
@@ -254,6 +265,7 @@ impl Index {
                 Kind::Period => self.periods.retain(|number| *number != name.number),
                 Kind::Diff => diffs.insert(name.root, ()),
                 Kind::Pack => packs.insert(name.number, ()),
+                Kind::ColumnPack => column_packs.insert(name.number, ()),
                 Kind::Cells | Kind::Votes | Kind::Proposals | Kind::Progress => {}
             }
         }
@@ -262,6 +274,12 @@ impl Index {
         }
         if !packs.is_empty() {
             self.packs.retain(|pack, _| !packs.contains(pack));
+        }
+        if !column_packs.is_empty() {
+            self.column_packs
+                .retain(|pack, _| !column_packs.contains(pack));
+            self.packed_columns
+                .retain(|_, (slot, _)| !column_packs.contains(&window_of(*slot)));
         }
         if !light.is_empty() {
             self.light.retain(|root, _| !light.contains(root));
@@ -335,12 +353,15 @@ impl Index {
         for (number, _) in self.packs.entries() {
             names.push(Name::numbered(Kind::Pack, *number));
         }
+        for (number, _) in self.column_packs.entries() {
+            names.push(Name::numbered(Kind::ColumnPack, *number));
+        }
         names
     }
 
     /// Notes the records that a pack has.
     pub fn add_packed(&mut self, pack: &Name, names: &[Name]) {
-        self.packs.insert(pack.number, ());
+        self.add(pack);
         for name in names {
             match name.kind {
                 // What is known of a block's parent stays known.
@@ -352,6 +373,9 @@ impl Index {
                     self.blocks.insert(name.root, block);
                 }
                 Kind::Blinded => self.blinded.insert(name.root, name.slot),
+                Kind::Columns => self
+                    .packed_columns
+                    .insert(name.root, (name.slot, name.columns)),
                 _ => {}
             }
         }
@@ -359,7 +383,11 @@ impl Index {
 
     /// Notes that the records with files of their own went into this pack, as far as they can.
     pub fn end_packing(&mut self, pack: &Name) {
-        self.loose.retain(|number, _| *number != pack.number);
+        let loose = match pack.kind {
+            Kind::ColumnPack => &mut self.loose_columns,
+            _ => &mut self.loose,
+        };
+        loose.retain(|number, _| *number != pack.number);
     }
 
     /// The oldest packs that can be made, or made again, and at most so many. Each comes with
@@ -367,14 +395,7 @@ impl Index {
     /// restart needs them, and nothing more is to come: the slots are before the anchors of all
     /// pointers that stay, the blocks go back further, and no whole envelope is left.
     pub fn packable(&self, most: usize) -> Vec<(Name, Vec<Name>)> {
-        let before = window_of(self.needed_from(&self.kept_pointers()));
-        let from = match self.history() {
-            // Older blocks may still come.
-            Some(history) if history.parent != NO_ROOT => {
-                window_of(history.oldest.slot).saturating_add(1)
-            }
-            _ => 0,
-        };
+        let (from, before) = self.settled_windows();
         let mut unready: Set<u64> = Set::new();
         for (_, slot) in self.envelopes.entries() {
             unready.insert(window_of(*slot), ());
@@ -413,6 +434,63 @@ impl Index {
         packs
     }
 
+    /// From which window on, and before which, all blocks are here and no restart needs them.
+    fn settled_windows(&self) -> (u64, u64) {
+        let before = window_of(self.needed_from(&self.kept_pointers()));
+        let from = match self.history() {
+            // Older blocks may still come.
+            Some(history) if history.parent != NO_ROOT => {
+                window_of(history.oldest.slot).saturating_add(1)
+            }
+            _ => 0,
+        };
+        (from, before)
+    }
+
+    /// The oldest packs of columns that can be made, or made again, and at most so many, for
+    /// slots after one from which on all columns are here. Each comes with the names of the files
+    /// that go into it.
+    pub fn columns_packable(&self, settled_from: u64, most: usize) -> Vec<(Name, Vec<Name>)> {
+        let (mut from, before) = self.settled_windows();
+        if settled_from > 0 {
+            from = from.max(window_of(settled_from).saturating_add(1));
+        }
+        let mut numbers = Vec::new();
+        for (number, _) in self.loose_columns.entries() {
+            if from <= *number && *number < before {
+                numbers.push(*number);
+            }
+        }
+        numbers.sort_unstable();
+        numbers.truncate(most);
+        if numbers.is_empty() {
+            return Vec::new();
+        }
+        let mut places: Table<u64, usize> = Table::new();
+        let mut packs: Vec<(Name, Vec<Name>)> = Vec::with_capacity(numbers.len());
+        for number in numbers {
+            places.insert(number, packs.len());
+            packs.push((Name::numbered(Kind::ColumnPack, number), Vec::new()));
+        }
+        for ((root, column), slot) in self.columns.entries() {
+            if let Some(place) = places.get(&window_of(*slot))
+                && let Some((_, names)) = packs.get_mut(*place)
+            {
+                names.push(Name::of_column(*slot, *root, *column));
+            }
+        }
+        for (root, sets) in self.column_sets.entries() {
+            for (slot, columns) in sets {
+                if let Some(place) = places.get(&window_of(*slot))
+                    && let Some((_, names)) = packs.get_mut(*place)
+                {
+                    names.push(Name::of_columns(*slot, *root, *columns));
+                }
+            }
+        }
+        packs
+    }
+
     /// The first slot that the blocks from the anchors of some pointers on begin with.
     fn needed_from(&self, kept: &[(u64, Pointers)]) -> u64 {
         let mut needed_from = u64::MAX;
@@ -426,7 +504,8 @@ impl Index {
         needed_from
     }
 
-    /// The file that has a column of a block, alone or with others.
+    /// The file that has a column of a block, alone or with others. If it is in a pack, this is
+    /// the name that a file with the block's columns there would have.
     pub fn column(&self, block: &Root, column: u64) -> Option<Name> {
         if let Some(sets) = self.column_sets.get(block) {
             for (slot, columns) in sets {
@@ -435,8 +514,11 @@ impl Index {
                 }
             }
         }
-        let slot = *self.columns.get(&(*block, column))?;
-        Some(Name::of_column(slot, *block, column))
+        if let Some(slot) = self.columns.get(&(*block, column)) {
+            return Some(Name::of_column(*slot, *block, column));
+        }
+        let (slot, columns) = *self.packed_columns.get(block)?;
+        (columns & bit_of(column) != 0).then(|| Name::of_columns(slot, *block, columns))
     }
 
     pub fn blob(&self, block: &Root, index: u64) -> Option<Name> {
@@ -826,6 +908,11 @@ impl Index {
         for (root, slot) in self.blinded.entries() {
             if is_old(*slot) || lost.contains(root) {
                 names.push(Name::of_block(Kind::Blinded, *slot, *root));
+            }
+        }
+        for (number, _) in self.column_packs.entries() {
+            if *number < window_of(columns_from) {
+                names.push(Name::numbered(Kind::ColumnPack, *number));
             }
         }
         for ((root, column), slot) in self.columns.entries() {

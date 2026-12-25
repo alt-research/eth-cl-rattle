@@ -419,7 +419,7 @@ fn pack(database: &mut Database) -> Vec<u64> {
     let mut numbers = Vec::new();
     for (pack, names) in database.index().packable(100) {
         let names = database.files().pack(&pack, &names).unwrap();
-        database.learn_packed(&pack, &names);
+        database.learn_packed(&pack, &names, &[]);
         numbers.push(pack.number);
     }
     assert!(database.index().packable(100).is_empty());
@@ -618,4 +618,145 @@ fn readers_find_everything_while_it_moves() {
         is_over.store(true, std::sync::atomic::Ordering::SeqCst);
     });
     assert_eq!(count(&scratch.0, "blinded_envelopes"), 22);
+}
+
+/// Makes the packs of columns that can be made, and gives their numbers.
+fn pack_columns(database: &mut Database) -> Vec<u64> {
+    let mut numbers = Vec::new();
+    for (pack, names) in database.index().columns_packable(0, 100) {
+        let (packed, gone) = database.files().pack_columns(&pack, &names).unwrap();
+        database.learn_packed(&pack, &packed, &gone);
+        numbers.push(pack.number);
+    }
+    assert!(database.index().columns_packable(0, 100).is_empty());
+    numbers
+}
+
+/// Columns 3 and 5 are there, as `columns` has them.
+fn check_columns(database: &Database, slots: std::ops::RangeInclusive<u8>) {
+    for slot in slots {
+        let root = [slot; 32];
+        assert_eq!(database.column(&root, 3).unwrap(), Some(vec![slot; 80]));
+        let other = (slot % 2 == 1).then(|| vec![slot; 90]);
+        assert_eq!(database.column(&root, 5).unwrap(), other, "{slot}");
+        assert_eq!(database.slot_of_column(&root, 3), Some(slot as u64));
+        assert_eq!(database.column(&root, 4).unwrap(), None);
+    }
+}
+
+#[test]
+fn old_columns_move_into_packs() {
+    let scratch = Scratch::new("column-packs");
+    let mut database = with_old_blocks(&scratch.0);
+    database
+        .save(&(1..=200).map(columns).collect::<Vec<_>>())
+        .unwrap();
+    let path = |name: Name| scratch.0.clone() + "/" + &name.path();
+    let left = fs::read(path(columns(77).name)).unwrap();
+    let jobs = database.index().columns_packable(0, 100);
+    assert_eq!(pack_columns(&mut database), [0, 1]);
+    check_columns(&database, 1..=200);
+    let counts = |of| count(&scratch.0, of);
+    assert_eq!(counts("column_packs"), 2);
+    // Those from slot 128 on are too young.
+    assert_eq!((counts("columns"), counts("column_sets")), (37, 36));
+    drop(database);
+
+    // A file that a crash left goes, and the pack stays.
+    fs::write(path(columns(77).name), &left).unwrap();
+    let pack = Name::numbered(Kind::ColumnPack, 1);
+    let before = fs::read(path(pack)).unwrap();
+    let again = Database::open(&scratch.0, NETWORK).unwrap();
+    assert!(again.broken.is_empty());
+    let mut database = again.database;
+    check_columns(&database, 1..=200);
+    assert_eq!(pack_columns(&mut database), [1]);
+    assert_eq!(counts("column_sets"), 36);
+    assert_eq!(fs::read(path(pack)).unwrap(), before);
+
+    // Between the pack and the news of it, the index still names the files.
+    for (_, names) in &jobs {
+        database.learn(names);
+    }
+    check_columns(&database, 1..=200);
+    for (_, names) in &jobs {
+        database.forget(names);
+    }
+    assert_eq!(pack_columns(&mut database), [0, 1]);
+    check_columns(&database, 1..=200);
+
+    // A column that comes later goes to the others of its block, but not if it is another one
+    // than the pack has.
+    let late = Record::column(90, [90; 32], 100, vec![7; 60]);
+    let wrong = Record::columns(91, [91; 32], vec![(3, vec![1; 80]), (4, vec![1; 80])]).unwrap();
+    database.save(&[late, wrong.clone()]).unwrap();
+    assert_eq!(pack_columns(&mut database), [1]);
+    assert_ne!(fs::read(path(pack)).unwrap(), before);
+    assert_eq!((counts("columns"), counts("column_sets")), (37, 37));
+    assert_eq!(database.column(&[90; 32], 100).unwrap(), Some(vec![7; 60]));
+    assert_eq!(database.column(&[91; 32], 5).unwrap(), Some(vec![91; 90]));
+    assert!(fs::exists(path(wrong.name)).unwrap());
+    check_columns(&database, 1..=90);
+    check_columns(&database, 92..=200);
+
+    // A pack goes once all of it is old, and the blocks stay.
+    let keep = |columns_from| Keep {
+        blocks_from: 0,
+        columns_from,
+        periods_from: 0,
+    };
+    database.prune(&keep(127)).unwrap();
+    assert_eq!(counts("column_packs"), 1);
+    check_columns(&database, 92..=200);
+    assert_eq!(database.column(&[63; 32], 3).unwrap(), None);
+    database.prune(&keep(128)).unwrap();
+    assert_eq!((counts("column_packs"), counts("column_sets")), (0, 36));
+    assert_eq!(database.slot_of_column(&[127; 32], 3), None);
+    check_columns(&database, 128..=200);
+    check_all(&database, 1..=200);
+}
+
+#[test]
+fn a_damaged_pack_of_columns_gives_nothing_wrong() {
+    let scratch = Scratch::new("damaged-columns");
+    let mut database = with_old_blocks(&scratch.0);
+    database
+        .save(&(1..=200).map(columns).collect::<Vec<_>>())
+        .unwrap();
+    // A file that can't be read stays where it is.
+    let broken = Path::new(&scratch.0).join(columns(20).name.path());
+    fs::write(&broken, b"broken").unwrap();
+    pack_columns(&mut database);
+    assert_eq!(fs::read(&broken).unwrap(), b"broken");
+    assert_eq!(database.column(&[20; 32], 3).unwrap(), None);
+    check_columns(&database, 21..=200);
+    drop(database);
+    let name = Name::numbered(Kind::ColumnPack, 1);
+    let path = Path::new(&scratch.0).join(name.path());
+    let good = fs::read(&path).unwrap();
+    let change = |place: usize| {
+        let mut bytes = good.clone();
+        bytes[place] ^= 1;
+        fs::write(&path, bytes).unwrap();
+        Database::open(&scratch.0, NETWORK).unwrap()
+    };
+    // The last byte is of a column of slot 127, and all else can still be read.
+    let restart = change(good.len() - 1);
+    assert!(restart.broken.is_empty());
+    let database = restart.database;
+    assert_eq!(database.column(&[127; 32], 5).unwrap(), None);
+    assert_eq!(database.column(&[127; 32], 3).unwrap(), Some(vec![127; 80]));
+    check_columns(&database, 21..=126);
+    drop(database);
+    // Without the table, nothing is known of what is in it, and nothing takes its place.
+    let restart = change(150);
+    assert_eq!(restart.broken, [name]);
+    let mut database = restart.database;
+    assert_eq!(database.slot_of_column(&[100; 32], 3), None);
+    check_columns(&database, 128..=200);
+    database.save(&[columns(100)]).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    pack_columns(&mut database);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    check_columns(&database, 100..=100);
 }

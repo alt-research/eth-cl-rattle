@@ -412,7 +412,8 @@ impl<'a> Chain<'a> {
                 blinding.run(&mut self.node, &self.orders);
             }
             if let Some(packing) = &mut self.packing {
-                packing.run(&mut self.node);
+                let settled_from = self.backfill.columns_settled_from(&self.node);
+                packing.run(&mut self.node, settled_from);
             }
             self.show();
             self.publish_light(now);

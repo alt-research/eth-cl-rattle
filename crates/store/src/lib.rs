@@ -3,6 +3,7 @@
 // itself. `database` does what this says.
 
 mod actions;
+mod column_pack;
 mod columns;
 pub mod era;
 mod history;
@@ -14,6 +15,7 @@ mod record;
 mod recovery;
 
 pub use actions::{Action, removals, writes, writes_together};
+pub use column_pack::{ColumnPack, Packed, Section, unpack_column};
 pub use columns::Part;
 pub use history::History;
 pub use index::{Index, Keep, Missing, Place};

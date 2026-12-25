@@ -305,6 +305,16 @@ impl Backfiller {
         earliest.max(blocks_from)
     }
 
+    /// The slot after which the blocks on the disk have all columns that the node keeps, or zero
+    /// if all have them that the specs want.
+    pub fn columns_settled_from(&self, node: &Node) -> u64 {
+        if self.custody_from > Backfiller::windows(node).columns_from {
+            self.custody_from
+        } else {
+            0
+        }
+    }
+
     /// The node keeps more columns, from a slot on. Until those of older blocks are here,
     /// `earliest` says that only later slots have all. Older blocks that are fetched now
     /// come with all.

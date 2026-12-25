@@ -38,6 +38,8 @@ pub enum Kind {
     Blinded,
     /// Final blocks and blinded payloads of 64 slots, by which 64 they are.
     Pack,
+    /// The old columns of 64 slots, by which 64 they are.
+    ColumnPack,
     /// The slasher keeps these four in a folder of its own. A part of its table of votes,
     /// by the number of its validators and of its epochs.
     Cells,
@@ -52,7 +54,7 @@ pub enum Kind {
 }
 
 /// One folder for each kind.
-pub const FOLDERS: [&str; 14] = [
+pub const FOLDERS: [&str; 15] = [
     "states",
     "blocks",
     "envelopes",
@@ -67,12 +69,13 @@ pub const FOLDERS: [&str; 14] = [
     "diffs",
     "blinded_envelopes",
     "packs",
+    "column_packs",
 ];
 
 /// The folders of the slasher, which are in another folder than the node's.
 pub const SLASHER_FOLDERS: [&str; 4] = ["cells", "votes", "proposals", "progress"];
 
-const KINDS: [Kind; 18] = [
+const KINDS: [Kind; 19] = [
     Kind::State,
     Kind::Block,
     Kind::Envelope,
@@ -87,6 +90,7 @@ const KINDS: [Kind; 18] = [
     Kind::Diff,
     Kind::Blinded,
     Kind::Pack,
+    Kind::ColumnPack,
     Kind::Cells,
     Kind::Votes,
     Kind::Proposals,
@@ -113,6 +117,7 @@ impl Kind {
             Kind::Diff => "diffs",
             Kind::Blinded => "blinded_envelopes",
             Kind::Pack => "packs",
+            Kind::ColumnPack => "column_packs",
             Kind::Cells => "cells",
             Kind::Votes => "votes",
             Kind::Proposals => "proposals",
@@ -136,6 +141,7 @@ impl Kind {
             Kind::Diff => "diff",
             Kind::Blinded => "blinded",
             Kind::Pack => "pack",
+            Kind::ColumnPack => "columnpack",
             Kind::Cells => "cells",
             Kind::Votes => "votes",
             Kind::Proposals => "proposals",
@@ -160,6 +166,7 @@ impl Kind {
             Kind::Diff => 12,
             Kind::Blinded => 13,
             Kind::Pack => 14,
+            Kind::ColumnPack => 15,
             Kind::Cells => 16,
             Kind::Votes => 17,
             Kind::Proposals => 18,
@@ -241,6 +248,9 @@ impl Name {
     pub fn pack(&self) -> Option<Name> {
         match self.kind {
             Kind::Block | Kind::Blinded => Some(Name::numbered(Kind::Pack, window_of(self.slot))),
+            Kind::Column | Kind::Columns => {
+                Some(Name::numbered(Kind::ColumnPack, window_of(self.slot)))
+            }
             _ => None,
         }
     }
@@ -298,6 +308,7 @@ impl Name {
             | Kind::History
             | Kind::Period
             | Kind::Pack
+            | Kind::ColumnPack
             | Kind::Proposals
             | Kind::Progress => {
                 format!("{:020}.{ending}", self.number)
@@ -351,6 +362,7 @@ impl Name {
             | Kind::History
             | Kind::Period
             | Kind::Pack
+            | Kind::ColumnPack
             | Kind::Proposals
             | Kind::Progress => Name::numbered(kind, first),
         };

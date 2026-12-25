@@ -200,8 +200,13 @@ impl Disk {
         let mut recovered = recovery.finish();
         // As `Database` does it, with the start of each pack.
         for pack in recovered.index.packs() {
-            match table_of(&pack, &self.read(&pack).unwrap()) {
-                Some(table) => recovered.index.add_packed(&pack, &table.names()),
+            let bytes = self.read(&pack).unwrap();
+            let names = match pack.kind {
+                Kind::ColumnPack => column_table_of(&pack, &bytes).map(|table| table.names()),
+                _ => table_of(&pack, &bytes).map(|table| table.names()),
+            };
+            match names {
+                Some(names) => recovered.index.add_packed(&pack, &names),
                 None => recovered.broken.push(pack),
             }
         }
@@ -213,6 +218,22 @@ impl Disk {
 fn table_of(pack: &Name, bytes: &[u8]) -> Option<Pack> {
     let end = Pack::table_end(bytes.get(..Pack::START as usize)?)?;
     Pack::read(pack, bytes.get(..end as usize)?).ok()
+}
+
+fn column_table_of(pack: &Name, bytes: &[u8]) -> Option<ColumnPack> {
+    let end = ColumnPack::table_end(bytes.get(..ColumnPack::START as usize)?)?;
+    ColumnPack::read(pack, bytes.get(..end as usize)?).ok()
+}
+
+/// A column from a pack, with only the rows of its block, as `Database` reads it.
+fn one_packed_column(pack: &Name, bytes: &[u8], block: &Root, column: u64) -> Option<Vec<u8>> {
+    let section = column_table_of(pack, bytes)?.section(block)?;
+    let (offset, size) = section.rows();
+    let rows = bytes.get(offset as usize..(offset + size) as usize)?;
+    let part = section.find(rows, column)?;
+    let packed = bytes.get(part.offset as usize..part.offset.checked_add(part.size)? as usize)?;
+    part.is_whole(packed)
+        .then(|| unpack_column(packed).unwrap())
 }
 
 /// A record from a pack, with only the group that it is in, as `Database` reads it.
@@ -1443,6 +1464,7 @@ fn before_packing(slots: u64) -> (Disk, BTreeMap<String, Record>) {
         let kept = match record.name.kind {
             Kind::Block => record,
             Kind::Envelope => blinded_of(&record.name),
+            Kind::Column | Kind::Columns => record,
             _ => continue,
         };
         // Those that lost to a fork are gone, and the newest envelopes are whole.
@@ -1454,10 +1476,46 @@ fn before_packing(slots: u64) -> (Disk, BTreeMap<String, Record>) {
     (disk, wanted)
 }
 
+/// The packs that can be made, of blocks and of columns.
+fn packable(index: &Index, most: usize) -> Vec<(Name, Vec<Name>)> {
+    let mut jobs = index.packable(most);
+    jobs.extend(index.columns_packable(0, most));
+    jobs
+}
+
+/// What `Files::pack_columns` does.
+fn column_actions(disk: &Disk, pack: &Name, names: &[Name]) -> Vec<Action> {
+    let mut blocks = match disk.read(pack) {
+        Some(bytes) => ColumnPack::blocks(&Record::read(pack, bytes).unwrap()).unwrap(),
+        None => Vec::new(),
+    };
+    let mut alone = Vec::new();
+    let mut is_new = false;
+    for name in names {
+        if let Some(bytes) = disk.read(name) {
+            let record = Record::read(name, bytes).unwrap();
+            is_new |= ColumnPack::add(&mut blocks, &record).unwrap();
+            alone.push(*name);
+        }
+    }
+    let mut actions = Vec::new();
+    if is_new {
+        let made = ColumnPack::make(pack.number, blocks).unwrap();
+        assert_eq!(made.name, *pack);
+        actions.extend(writes(&[made]));
+    }
+    actions.extend(removals(&alone));
+    actions
+}
+
 /// What `Files::pack` does, one pack after the other, with what the disk has.
 fn packing_actions(disk: &Disk, jobs: &[(Name, Vec<Name>)]) -> Vec<Action> {
     let mut actions = Vec::new();
     for (pack, names) in jobs {
+        if pack.kind == Kind::ColumnPack {
+            actions.extend(column_actions(disk, pack, names));
+            continue;
+        }
         let mut records = match disk.read(pack) {
             Some(bytes) => Pack::records(&Record::read(pack, bytes).unwrap()).unwrap(),
             None => Vec::new(),
@@ -1485,6 +1543,20 @@ fn packing_actions(disk: &Disk, jobs: &[(Name, Vec<Name>)]) -> Vec<Action> {
     actions
 }
 
+/// A column as `Database` looks for it: first in the file that the index names, and then in the
+/// pack.
+fn column_of(disk: &Disk, index: &Index, block: &Root, column: u64) -> Option<Vec<u8>> {
+    let name = index.column(block, column)?;
+    if let Some(bytes) = disk.read(&name) {
+        let record = Record::read(&name, bytes).ok()?;
+        let columns = record.all_columns()?;
+        let (_, ssz) = columns.iter().find(|(number, _)| *number == column)?;
+        return Some(ssz.to_vec());
+    }
+    let pack = name.pack()?;
+    one_packed_column(&pack, &disk.read(&pack)?, block, column)
+}
+
 /// Whether all of `wanted` from a slot on can be read, each from its own file or from a pack,
 /// as it was written.
 fn check_packed(
@@ -1502,6 +1574,14 @@ fn check_packed(
     for (path, record) in wanted {
         let name = record.name;
         if name.slot < from {
+            continue;
+        }
+        if let Some(columns) = record.all_columns() {
+            for (column, ssz) in columns {
+                if column_of(disk, &recovered.index, &name.root, column).as_deref() != Some(ssz) {
+                    return Err(format!("column {column} of {path} is lost"));
+                }
+            }
             continue;
         }
         let known = match name.kind {
@@ -1562,11 +1642,11 @@ fn crash_while(
 #[test]
 fn a_crash_while_packing_loses_nothing() {
     let (mut disk, wanted) = before_packing(210);
-    let mut index = disk.recover().index;
-    let jobs = index.packable(8);
+    let index = disk.recover().index;
+    let jobs = packable(&index, 8);
     // The anchor is in the fourth pack.
     let numbers: Vec<u64> = jobs.iter().map(|(pack, _)| pack.number).collect();
-    assert_eq!(numbers, [0, 1, 2]);
+    assert_eq!(numbers, [0, 1, 2, 0, 1, 2]);
     let actions = packing_actions(&disk, &jobs);
     let (mut crashes, wrong) = crash_while(&mut disk, &actions, &wanted, 0);
     assert!(
@@ -1577,13 +1657,8 @@ fn a_crash_while_packing_loses_nothing() {
     );
 
     // Nothing is left to do, and no file is left that a pack has.
-    for (pack, names) in &jobs {
-        index.add_packed(pack, names);
-        index.end_packing(pack);
-    }
-    assert!(index.packable(8).is_empty());
     let mut index = disk.recover().index;
-    assert!(index.packable(8).is_empty());
+    assert!(packable(&index, 8).is_empty());
     for record in wanted.values() {
         let is_alone = record.name.slot >= 3 * PACK_SLOTS;
         assert_eq!(disk.read(&record.name).is_some(), is_alone);
@@ -1592,17 +1667,15 @@ fn a_crash_while_packing_loses_nothing() {
     // A pack goes once all of its slots are old, and until then all of it stays.
     let keep = Keep {
         blocks_from: 130,
-        columns_from: 20,
+        columns_from: 70,
         periods_from: 0,
     };
     let names = index.prunable(&keep);
-    let packs: Vec<&Name> = names
-        .iter()
-        .filter(|name| name.kind == Kind::Pack)
-        .collect();
-    assert_eq!(packs.len(), 2);
+    let of_kind = |kind| names.iter().filter(|name| name.kind == kind).count();
+    assert_eq!((of_kind(Kind::Pack), of_kind(Kind::ColumnPack)), (2, 1));
     let is_old = |name: &Name| match name.kind {
         Kind::Pack => name.number < 2,
+        Kind::ColumnPack => name.number < 1,
         Kind::Block | Kind::Blinded => name.slot < 128,
         // The deeds end without a prune, so these are left from the last anchors.
         Kind::Pointers | Kind::State => true,
@@ -1618,9 +1691,27 @@ fn a_crash_while_packing_loses_nothing() {
     assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong[0]);
     crashes += more;
     index.remove_all(&names);
-    assert_eq!(index.packs(), [Name::numbered(Kind::Pack, 2)]);
+    let left = index.packs();
+    for (kind, number) in [
+        (Kind::Pack, 2),
+        (Kind::ColumnPack, 1),
+        (Kind::ColumnPack, 2),
+    ] {
+        assert!(left.contains(&Name::numbered(kind, number)));
+    }
+    assert_eq!(left.len(), 3);
     assert!(index.prunable(&keep).is_empty());
     assert_eq!(index.blocks_between(0, 127), []);
+    let mut columns = 0;
+    for record in wanted.values() {
+        for (column, ssz) in record.all_columns().unwrap_or_default() {
+            let there = column_of(&disk, &index, &record.name.root, column);
+            let is_kept = record.name.slot >= PACK_SLOTS;
+            assert_eq!(there.as_deref(), is_kept.then_some(ssz));
+            columns += is_kept as usize;
+        }
+    }
+    assert!(columns > 100, "only {columns}");
     // An archive keeps them all.
     let mut index = disk.recover().index;
     index.keep_archive(16);
@@ -1628,7 +1719,7 @@ fn a_crash_while_packing_loses_nothing() {
     assert!(
         !names
             .iter()
-            .any(|name| name.pack().is_some() || name.kind == Kind::Pack)
+            .any(|name| matches!(name.kind, Kind::Block | Kind::Blinded | Kind::Pack))
     );
     assert!(crashes > 5_000, "only {crashes}");
     println!("{crashes} crashes");
@@ -1638,19 +1729,30 @@ fn a_crash_while_packing_loses_nothing() {
 #[test]
 fn packing_without_a_sync_is_noticed() {
     let (disk, wanted) = before_packing(140);
-    let jobs = disk.clone().recover().index.packable(1);
-    let actions = packing_actions(&disk, &jobs);
+    let index = disk.clone().recover().index;
+    for jobs in [index.packable(1), index.columns_packable(0, 1)] {
+        assert_eq!(jobs.len(), 1);
+        packs_need_their_syncs(&disk, &wanted, &jobs);
+    }
+}
+
+fn packs_need_their_syncs(
+    disk: &Disk,
+    wanted: &BTreeMap<String, Record>,
+    jobs: &[(Name, Vec<Name>)],
+) {
+    let actions = packing_actions(disk, jobs);
     let wrong = |keeps: &dyn Fn(&Action) -> bool| {
         let mut some = actions.clone();
         some.retain(|action| keeps(action));
         assert_eq!(some.len(), actions.len() - 1);
-        crash_while(&mut disk.clone(), &some, &wanted, 0).1.len()
+        crash_while(&mut disk.clone(), &some, wanted, 0).1.len()
     };
     assert!(wrong(&|action| !matches!(action, Action::Sync { .. })) > 0);
     assert!(wrong(&|action| !matches!(action, Action::SyncFolder { .. })) > 0);
     let mut early = actions.clone();
     early.rotate_right(1);
-    let (_, wrong) = crash_while(&mut disk.clone(), &early, &wanted, 0);
+    let (_, wrong) = crash_while(&mut disk.clone(), &early, wanted, 0);
     assert!(!wrong.is_empty());
 }
 
@@ -1675,9 +1777,9 @@ fn packing_gets_to_its_end_however_often_it_crashes() {
                 disk.perform(&action);
             }
             index.remove_all(&names);
-            let jobs = index.packable(2);
+            let jobs = packable(&index, 2);
             if jobs.is_empty() {
-                assert_eq!(index.packs().len(), 3);
+                assert_eq!(index.packs().len(), 6);
                 break;
             }
             // Some of a pack's records may have files of their own again.
@@ -1902,4 +2004,202 @@ fn changes_in_a_pack_are_noticed() {
         );
         assert!(Pack::records(&wrong).is_err());
     }
+}
+
+/// Columns with so many bytes, half of which look random.
+fn some_columns(slot: u64, numbers: &[u64], size: usize) -> Vec<(u64, Vec<u8>)> {
+    let mut all = Vec::new();
+    for number in numbers {
+        let mut noise = Noise(slot * 1000 + number);
+        let ssz = (0..size)
+            .map(|i| if i % 64 < 32 { noise.next() as u8 } else { 0 })
+            .collect();
+        all.push((*number, ssz));
+    }
+    all
+}
+
+fn packed_of(records: &[Record]) -> Vec<Packed> {
+    let mut blocks = Vec::new();
+    for record in records {
+        assert_eq!(ColumnPack::add(&mut blocks, record), Some(true));
+    }
+    blocks
+}
+
+#[test]
+fn each_column_comes_back_from_a_pack() {
+    let mut records = Vec::new();
+    let mut size = 0;
+    for slot in (128..192).step_by(3) {
+        let columns = some_columns(slot, &[127, 0, 64, 63], 2000 + slot as usize);
+        // Those of one block come in several files, as after the node began to keep more.
+        let (alone, together) = columns.split_first().unwrap();
+        records.push(Record::column(
+            slot,
+            root_of(slot),
+            alone.0,
+            alone.1.clone(),
+        ));
+        records.push(Record::columns(slot, root_of(slot), together.to_vec()).unwrap());
+        size += columns.iter().map(|(_, ssz)| ssz.len()).sum::<usize>();
+    }
+    let blocks = packed_of(&records);
+    let pack = ColumnPack::make(2, blocks.clone()).unwrap();
+    let name = Name::numbered(Kind::ColumnPack, 2);
+    assert_eq!(pack.name, name);
+    let bytes = pack.to_bytes();
+    assert!(bytes.len() < size * 7 / 10, "{} of {size}", bytes.len());
+    assert_eq!(Record::read(&name, bytes.clone()), Ok(pack.clone()));
+    assert_eq!(ColumnPack::blocks(&pack), Ok(blocks.clone()));
+    let table = column_table_of(&name, &bytes).unwrap();
+    assert_eq!(
+        table.names(),
+        blocks.iter().map(Packed::name).collect::<Vec<_>>()
+    );
+    for record in &records {
+        for (column, ssz) in record.all_columns().unwrap() {
+            let found = one_packed_column(&name, &bytes, &record.name.root, column);
+            assert_eq!(found.as_deref(), Some(ssz));
+        }
+    }
+    assert_eq!(one_packed_column(&name, &bytes, &root_of(128), 1), None);
+    assert_eq!(one_packed_column(&name, &bytes, &root_of(129), 0), None);
+
+    // In whatever order they come, the pack is the same, and what it has isn't new.
+    let mut turned = blocks.clone();
+    turned.reverse();
+    assert_eq!(ColumnPack::make(2, turned), Some(pack));
+    let mut again = blocks.clone();
+    for record in &records {
+        assert_eq!(ColumnPack::add(&mut again, record), Some(false));
+    }
+    assert_eq!(again, blocks);
+    // Another column of the same name can't be in it too, nor what isn't a column.
+    let other = Record::column(128, root_of(128), 0, vec![1; 9]);
+    assert_eq!(ColumnPack::add(&mut again, &other), None);
+    let envelope = Record::envelope(130, root_of(130), vec![1; 50]);
+    assert_eq!(ColumnPack::add(&mut again, &envelope), None);
+    assert_eq!(again, blocks);
+    // Those of other slots don't belong into it, nor a block twice, nor one without columns.
+    assert_eq!(ColumnPack::make(1, blocks.clone()), None);
+    let mut twice = blocks.clone();
+    twice.push(blocks[3].clone());
+    assert_eq!(ColumnPack::make(2, twice), None);
+    let mut empty = blocks;
+    empty[5].columns.clear();
+    assert_eq!(ColumnPack::make(2, empty), None);
+    assert_eq!(ColumnPack::make(2, Vec::new()), None);
+}
+
+#[test]
+fn changes_in_a_pack_of_columns_are_noticed() {
+    let mut records = Vec::new();
+    for slot in [64, 65, 127] {
+        records
+            .push(Record::columns(slot, root_of(slot), some_columns(slot, &[2, 9], 90)).unwrap());
+    }
+    let pack = ColumnPack::make(1, packed_of(&records)).unwrap();
+    let name = pack.name;
+    let bytes = pack.to_bytes();
+    let end = ColumnPack::table_end(&bytes).unwrap() as usize;
+    for bit in 0..bytes.len() * 8 {
+        let mut changed = bytes.clone();
+        changed[bit / 8] ^= 1 << (bit % 8);
+        assert!(Record::read(&name, changed.clone()).is_err(), "bit {bit}");
+        let mut spoiled = 0;
+        for record in &records {
+            for (column, ssz) in record.all_columns().unwrap() {
+                match one_packed_column(&name, &changed, &record.name.root, column) {
+                    Some(found) => assert_eq!(found, ssz, "bit {bit}"),
+                    None => spoiled += 1,
+                }
+            }
+        }
+        // In the head and the table it spoils all, and elsewhere at most one block.
+        if bit / 8 < end {
+            assert_eq!(spoiled, 6, "bit {bit}");
+        } else {
+            assert!((1..=2).contains(&spoiled), "bit {bit}: {spoiled}");
+        }
+    }
+    for size in 0..bytes.len() {
+        assert!(Record::read(&name, bytes[..size].to_vec()).is_err());
+    }
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert_eq!(Record::read(&name, longer), Err(Fault::Length));
+    let other = Name::numbered(Kind::ColumnPack, 0);
+    assert_eq!(Record::read(&other, bytes.clone()), Err(Fault::Name));
+    assert!(column_table_of(&other, &bytes).is_none());
+    // Tables that can't be, even with the right checksum.
+    for (place, value) in [
+        (0, u64::MAX),
+        (0, 5000),
+        (0, 2),
+        (0, 4),
+        (8, 1),
+        (64, u64::MAX),
+    ] {
+        let mut wrong = pack.clone();
+        wrong.content[place..place + 8].copy_from_slice(&u64::to_le_bytes(value));
+        assert!(
+            Record::read(&name, wrong.to_bytes()).is_err(),
+            "{place} {value}"
+        );
+        assert!(ColumnPack::blocks(&wrong).is_err());
+    }
+}
+
+#[test]
+fn columns_wait_until_all_of_them_are_here() {
+    let keep = Keep {
+        blocks_from: 0,
+        columns_from: 0,
+        periods_from: 0,
+    };
+    let mut index = done(&deeds(210, &keep)).recover().index;
+    let packs = |index: &Index, from, most| -> Vec<u64> {
+        let jobs = index.columns_packable(from, most);
+        jobs.iter().map(|(pack, _)| pack.number).collect()
+    };
+    // Unlike blocks, they don't wait for whole envelopes.
+    assert_eq!(packs(&index, 0, 8), [0, 1, 2]);
+    assert_eq!(packs(&index, 0, 2), [0, 1]);
+    // While older blocks lack columns that the node keeps now, those next to them wait.
+    assert_eq!(packs(&index, 1, 8), [1, 2]);
+    assert_eq!(packs(&index, 70, 8), [2]);
+    assert!(packs(&index, 128, 8).is_empty());
+    for (pack, names) in index.columns_packable(0, 8) {
+        assert!(names.len() > 40);
+        for name in names {
+            assert_eq!(name.pack(), Some(pack));
+            assert_eq!(index.column(&name.root, 17), Some(name));
+        }
+    }
+    let history = History {
+        oldest: Place {
+            slot: 70,
+            root: root_of(70),
+        },
+        parent: root_of(69),
+    };
+    index.add_record(&Record::history(90_000, &history));
+    assert_eq!(packs(&index, 0, 8), [2]);
+
+    // Once they are packed, one name stands for all columns of a block, until the pack goes.
+    let (pack, names) = index.columns_packable(0, 1).remove(0);
+    let block = names[0].root;
+    let packed = Name::of_columns(names[0].slot, block, 1 << 17 | 1 << 90);
+    index.add_packed(&pack, &[packed]);
+    index.remove_all(&names);
+    index.end_packing(&pack);
+    assert!(packs(&index, 0, 8).is_empty());
+    assert_eq!(index.column(&block, 90), Some(packed));
+    assert_eq!(index.columns(&block, &[3, 17, 90]), [17, 90]);
+    index.remove(&pack);
+    assert_eq!(index.column(&block, 90), None);
+    // A file that comes later makes its pack wait for it.
+    index.add(&Name::of_column(names[0].slot, block, 4));
+    assert_eq!(packs(&index, 0, 8), [2]);
 }
