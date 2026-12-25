@@ -306,11 +306,10 @@ fn listen(made: &Arc<Mutex<Made>>, is_builder: bool) -> String {
     url
 }
 
-/// A genesis in Electra, whose first slot starts in six seconds. A builder is only asked in the first
-/// ones of a slot, so the node has to be ready by then, also on a busy machine.
+/// A genesis in Electra, whose first slot starts in two seconds.
 fn genesis(s: &Spec) -> BeaconState {
     let mut state = BeaconState::zero(s);
-    state.genesis_time = milliseconds() / 1000 + 6 - SLOT_MS / 1000;
+    state.genesis_time = milliseconds() / 1000 + 2 - SLOT_MS / 1000;
     state.fork.current_version = s.version_of(Fork::Electra);
     state.fork.previous_version = state.fork.current_version;
     state.latest_execution_payload_header.block_hash = HEADER_HASH;
@@ -362,6 +361,9 @@ fn proposer(chain: &mut Chain, slot: u64) -> u64 {
 /// Asks for a block, as the builder answers in a way.
 fn ask(chain: &mut Chain, made: &Arc<Mutex<Made>>, slot: u64, way: Way, boost: u64) -> NewBlock {
     made.lock().unwrap().way = way;
+    // A builder is only asked in a slot's first seconds, which a busy machine may need for the
+    // blocks before this one. So for the node, the slot has just begun.
+    chain.node.store.genesis_time_ms = milliseconds() - slot * SLOT_MS;
     let index = proposer(chain, slot);
     let randao = sign(chain, index, &0u64, DOMAIN_RANDAO);
     let wishes = Wishes {
