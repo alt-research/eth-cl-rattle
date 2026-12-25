@@ -1601,9 +1601,12 @@ fn a_crash_while_packing_loses_nothing() {
         .filter(|name| name.kind == Kind::Pack)
         .collect();
     assert_eq!(packs.len(), 2);
-    let is_young =
-        |name: &Name| name.slot >= 128 || !matches!(name.kind, Kind::Block | Kind::Blinded);
-    assert!(names.iter().all(|name| !is_young(name)));
+    let is_old = |name: &Name| match name.kind {
+        Kind::Pack => name.number < 2,
+        Kind::Block | Kind::Blinded => name.slot < 128,
+        _ => false,
+    };
+    assert!(names.iter().all(is_old));
     let (more, wrong) = crash_while(&mut disk, &removals(&names), &wanted, 128);
     assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong[0]);
     crashes += more;
@@ -1648,12 +1651,23 @@ fn packing_without_a_sync_is_noticed() {
 #[test]
 fn packing_gets_to_its_end_however_often_it_crashes() {
     let (first, wanted) = before_packing(210);
+    let keep = Keep {
+        blocks_from: 0,
+        columns_from: 20,
+        periods_from: 0,
+    };
     let mut noise = Noise(13);
     let (mut crashes, mut again) = (0, 0);
     for _ in 0..40 {
         let mut disk = first.clone();
         loop {
-            let index = disk.recover().index;
+            // A whole envelope that came back beside its blinded one goes first, as in a node.
+            let mut index = disk.recover().index;
+            let names = index.prunable(&keep);
+            for action in removals(&names) {
+                disk.perform(&action);
+            }
+            index.remove_all(&names);
             let jobs = index.packable(2);
             if jobs.is_empty() {
                 assert_eq!(index.packs().len(), 3);
