@@ -312,6 +312,27 @@ front of the command gives it 32 for the public keys. Lighthouse's is the fastes
 one block, with its caches built before. Teku and Nimbus got two blocks of each network
 with their `transition` commands, as above, and reach the same states.
 
+### Validators by their public keys
+
+Requests from the execution layer, deposits and a builder's registrations name validators by their public
+keys. A key that a node hasn't met yet has to be looked for, and one that no validator has would
+be looked for each time. Now all keys that a block, an epoch or a call of the Beacon API names are
+looked for in one pass, and a state's step remembers which ones aren't there.
+
+With 1,740,000 validators, about as many as Hoodi has, on one thread of an Intel Xeon at 2.2 GHz, as
+the median of seven:
+
+| | One after the other, as before | All at once |
+|---|---|---|
+| 16 keys that no validator has, as many as a block may have withdrawal requests | 498 ms | 31 ms |
+| 1,000 keys of validators, such as a pool's registrations for a builder | 15.3 s | 37 ms |
+
+- **Why it matters.** Anyone can send a withdrawal request for a key that doesn't exist, so each
+  block could have cost half a second more. Registrations held up the chain's thread for as long as the table says.
+- **To repeat it:** `cargo test --release -p transition times_with -- --ignored --nocapture`.
+- **Tests:** each key is found where a plain search finds it, also when validators are added in between, and
+  when another state has other validators at the same places.
+
 ## The states of many blocks
 
 `speed keep` applies saved blocks and keeps the state after each of them, as fork choice

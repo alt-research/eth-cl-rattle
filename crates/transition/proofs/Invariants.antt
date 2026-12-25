@@ -39,6 +39,8 @@ orbit-has = record {
 
 abbrev pub deposits-impl-Step-a-process_pending_deposits {𝓁} : deposits-impl-Step-a-process_pending_deposits-given {𝓁, _}
 deposits-impl-Step-a-process_pending_deposits = record {
+  loop-deposit = λ now. ⊤;
+  loop-deposit-measure = λ now. length now.deposit-iterator;
   loop-next = λ now. ⊤;
   loop-next-measure = λ now. length now.deposits - now.next;
 }
