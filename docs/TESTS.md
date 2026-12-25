@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 195433a5ac9b96f6d0a467f23ccb166e5e0b2189a146b5335cf00c795757791d
+# a5579be915a6e0176b2de6896b6decce80ba751f26e95783ed5fe4a974dff93c
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 33b6eed41005e98578d6cdcc2a5842a0bcbe1fdb2a0e0c0c7137538ff86f855e
-# 59a368321112d01d5d642440465440046ab3c14091b0eaae82a8e0b6adb052cb
+# c54f8f676ce8f81795f75baf4d4cb8b5eace9b07ba9e994f4fec4200a6a19f59
+# 07bc7b699f3ad7fc988e829ea823f07ee9776717ac11c0a741111b184c4b97d3
 # fa8267c75d7a13926862af6ded0356d161b17ebea81f923c9a2720a95d3873cf
 # 40899de7826be4b043702993d622d24fa0e21e9e2aa70c91a36fd15b69c9db68
 ```
@@ -901,9 +901,10 @@ was killed, both times, and its third start ended the fill. Node C had saved the
 out needs no columns, and none were fetched for it.
 
 The first build checked each column by itself, on the chain's thread. During its fill, node B
-fell 7 slots behind, and Lighthouse banned it when its requests by root timed out. This build
-checks the columns of a block that came in one answer together, on all threads, as the node
-does when it syncs forward. During its fill, from slot 431 to 440, node C named each head 201 to
+fell 7 slots behind, and Lighthouse banned it when its requests by root timed out. The build of
+this run checked the columns of a block that came in one answer together, on all threads, as the
+node does when it syncs forward. Since then, those of all blocks of an answer are checked
+[together and beside the chain](#less-cpu-at-the-head). During its fill, from slot 431 to 440, node C named each head 201 to
 525 ms after the start of its slot, as in the 29 slots before (326 ms in the median). The one
 exception was the slot of its restart.
 
@@ -2915,6 +2916,55 @@ of two minutes of each round, in % of a core:
 test the new rules. Of thirteen mistakes made in the new rules on purpose, the tests notice twelve.
 The last one looks for the final block also before any epoch is final, which neither our own nor the
 official tests notice. That rule is the specification's and as it was.
+
+**Older columns and payloads beside the chain.** A new node takes part at the head within a minute, and
+then fetches weeks of older blocks, columns and payloads. In a profile of 17 minutes on Hoodi, the proofs of
+these older columns took 67 % of the time that the chain's thread spent in steps of over 3 ms, since it checked them
+one at a time. Now:
+
+- The columns of all blocks of an answer are proved together, on a thread of their own. If that fails,
+  each block is checked alone, and then each column, so that only the node that sent a wrong one
+  is blamed, and the right ones are kept.
+- The signatures of an answer's older payloads are checked together on that thread too.
+- An older block isn't hashed again for its signature, nor are columns that were checked when they were
+  read from the disk, which leaves three of four times that the packing of columns hashed each one.
+
+One thread of an AMD EPYC 7B12, with 16 blocks of 6 blobs, in ms for each column:
+
+| Columns of each block | One at a time | Those of a block together | Those of all 16 blocks together |
+|---|---|---|---|
+| 1 | 4.78 | the same | 1.63 |
+| 4 | 4.80 | 1.93 | 1.07 |
+| 8 | 4.82 | 1.42 | 0.94 |
+
+Then the version before, one with the first of the changes, and Lodestar, on one machine on Hoodi on December 25,
+2026, for 30 minutes from 21:54 UTC. All three had started new 5 minutes before. The times are after the start
+of a slot, by the median and for nine of ten:
+
+| | Before | Columns beside the chain | Lodestar |
+|---|---|---|---|
+| CPU, % of a core | 67.6 | 53.1 | 69.3 |
+| Memory, MB | 2,194 | 2,195 | 3,317 |
+| Size of its folder at the end, MB | 2,412 | 2,956 | 198 |
+| New head, s | 1.001 / 1.820 | 0.981 / 1.810 | 1.038 / 1.946 |
+| Block, ms after Lodestar's, by the median of 144 | -37.5 | -51.0 | |
+| Payload, ms after Lodestar's, by the median of 143 | -40.0 | -26.0 | |
+
+- **What it brings:** a fifth less CPU, while the node fetched more older data in the same time. In the first
+  minutes, when it fetches the most, the chain's thread took 93 s of CPU where it had taken 163 s.
+- **What it doesn't:** a node that has all older data does nothing of this, so its CPU at the head is as
+  it was. Payloads came 10 ms later than with the version before, by the median (3 to 22 ms with 95 %
+  confidence), and blocks 11 ms sooner (9 to 14 ms). Two nodes with the same program differed by 13 and
+  7.5 ms in a run before, as each has its own peers.
+- **Not measured alone:** the signatures of payloads, and the hashes that are left out. In the profile of
+  the second node while it fetched, those signatures took 5.2 % of a core on the chain's thread, the
+  hashes of blocks 0.6 %, and one hash of each column up to 1 % on the thread that packs them.
+
+`columns_of_several_blocks_at_once`, `wrong_columns_are_found_in_each_block`,
+`an_answer_ends_after_its_columns`, `columns_are_checked_beside_the_chain`,
+`late_columns_belong_to_nobody`, `payloads_of_older_blocks_come_from_others` and
+`a_wrong_payload_leaves_the_others` test the new rules, with nodes that lie about columns, their
+paths, or payloads. Of nineteen mistakes made in the new rules on purpose, the tests notice all.
 
 ## Izar
 
