@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# aaa04da6629b56448e784afdb99a042f13d29e69347648258b4fd2c919de76c5
+# 371e43e972c8898a14b6b6ec2217904da757bfc8eee087c6327816e9459bb853
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # 6f01f5c8a8b650a69fd2f1bed8a494f94237683ade16dca4684c00cf83a094b2
-# 36ef40830ac98040b403ec671deb7aebfd473044699cf012c787759ff5264d89
+# 4811a1d3f692392c641380a69b06e8b4c72e39862490713f51a1d585413fa534
 # cfcb0c5e4b0121403142e413738491635984511c8518c19978f78325a50f5ead
 # b6ecea8ee5e9160e72aeab95697c2311f90b2509a4573842270da7c3411facfb
 ```
@@ -1125,8 +1125,8 @@ since the genesis:
 
 The second row was measured four hours later, when the whole folder had grown by 0.14 GB. Most of
 what is left is columns: this node kept 8 custody groups then, where the others keep 4, and the specs
-want them for 4,096 epochs. [Now it keeps 4 too](#half-the-columns), which saves 0.8 GB. Many final
-blocks and blinded envelopes in one file would save about 0.4 GB more, as [the database](../crates/store/README.md#what-it-learns-from-other-clients) says.
+want them for 4,096 epochs. [Now it keeps 4 too](#half-the-columns), which saves 0.8 GB, and
+[old blocks in packs](#old-blocks-in-packs) save 0.5 GB more.
 
 **What got worse.** An old envelope now needs the execution client. On the local devnet, eth-rattle
 gave the body of one payload, 94 KB of JSON on average, in 1.7 ms (the middle of 96 calls, the
@@ -1143,6 +1143,38 @@ took 0.76 ms in the middle of 200 batches on an Apple M1 Pro, and 0.99 ms at the
 
 The [store's tests](../crates/store/README.md#tests) cut the power of a model of a disk at each
 step of blinding.
+
+## Old blocks in packs
+
+Since December 25, 2026, the node puts old blocks and blinded envelopes of 64 slots each
+[into one file](../crates/store/README.md#the-files). On the public `hegota-devnet-0`, a node with all
+blocks since the genesis and columns of 8 custody groups was stopped at 04:39 UTC that day and started
+with the new version, built with Cargo and the patch for that devnet. In MiB, as `du` gives it:
+
+| | Before | After |
+|---|---|---|
+| Blocks | 75,681 files, 306 | 1,297 files, 15 |
+| Blinded envelopes | 74,314 files, 460 | 7 files, 11 |
+| Packs | | 1,185 files, 249 |
+| The whole folder | 2,645 | 2,156 |
+
+- **How long.** All packs were there within 41 s of the start, while the node came back to the head.
+  By then it had used 30 s of CPU for everything, and at most 98 MB of memory.
+- **Nothing changed.** A script of its own, which knows only the description of the format, read all
+  packs and compared them with copies of the files from before: 148,708 records are the same, byte for
+  byte. The other 1,290 aren't in a pack: 7 have more than 64 KiB, and the rest are too new.
+- **Answers.** For 500 slots at random, the Beacon API gave the same bytes for blocks and for envelopes
+  as another node of ours without packs, 492 of each, and neither had the other 8. `tools/check_backfill.py`
+  reads packs, too: 458 blocks from slot 544 to 700 and from 20,000 to 20,300 are those of Nimbus.
+- **Reading.** 995 blocks in a row took 53 and 54 s from packs, and 57 and 60 s from files. Most of
+  that was [a wait that is gone now](#how-soon-the-beacon-api-answers), so this says only that packs
+  aren't slower by much.
+- **A start** reads the tables of all packs. The next one, with 1,185 of them, took 8.3 s with 433
+  blocks to apply after the saved state. The last two before had taken 3.3 s with 154 blocks and
+  13.5 s with 689.
+
+Columns are most of what is left. [Teku](#beside-five-clients-on-a-public-devnet) still takes less, 1.0
+GB, as it keeps neither old access lists nor more than 4 custody groups.
 
 ## Old states
 
@@ -2992,9 +3024,9 @@ has a README with the commands and the details.
 
 - **[`crates/store`](../crates/store/README.md), the database.** Its tests have a disk that
   loses power before, during and after each step, and loses, zeroes or cuts what wasn't
-  synced. After each of 38,302 such crashes, and 1,995 more in runs that go on after each,
+  synced. After each of 59,602 such crashes, and 3,036 more in runs that go on after each,
   the last pointers were there with all that they need. `store_check`, built with proofs,
-  also wrote the saved chains of four networks and was killed 322 times at random moments,
+  also wrote the saved chains of five networks and was killed 726 times at random moments,
   with nothing lost. These kills stop the program, and not the machine.
 - **[`crates/beacon_api`](../crates/beacon_api/README.md).** The JSON of 43,392 official
   `ssz_static` values, of all forks and both presets, is as it should be. On a Kurtosis

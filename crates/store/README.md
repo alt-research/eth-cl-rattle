@@ -4,7 +4,8 @@ What a node keeps on disk so that a restart doesn't start over: a finalized stat
 blocks after it with their payload envelopes and data columns (or before Fulu their blobs),
 the blocks before it that were fetched later, the decompressed public keys, and pointers to
 the head and the checkpoints. It is a folder of plain files, one for each record, where the
-columns of a block are one record. There is no B-tree, no log and no transactions.
+columns of a block are one record, and old blocks go into packs, one for each 64 slots. There is
+no B-tree, no log and no transactions.
 
 | Part | What it does | What is proved |
 |---|---|---|
@@ -64,6 +65,7 @@ beacon-db/blobs/000010000001-<block root>-002.blob
 beacon-db/pointers/00000000000000000068.pointers
 beacon-db/keys/00000000000000000069.keys
 beacon-db/history/00000000000000000070.history
+beacon-db/packs/00000000000000184906.pack
 ```
 
 A history says how far back the blocks go from before the first state: the oldest block such
@@ -97,6 +99,29 @@ that were checked are saved, and [`keys.rs`](../../bin/beacon/src/keys.rs) says 
 enough. A damaged file counts as missing, so its keys are decompressed again, and the point of a
 key that the registry doesn't have is left out. More than 16 files, or one that is damaged,
 become one file.
+
+**Packs** have the old blocks and blinded envelopes of 64 slots each. A disk gives each file whole
+blocks of 4 KiB, so a block of 1.4 KB in a file of its own takes almost three times as much. And
+neighbours have a lot in common, such as the keys and roots that they repeat, so they are compressed
+together, in groups of at most 64 KiB. That is as far as Snappy looks back. On `hegota-devnet-0`,
+148,708 files became 1,185 packs, and what had taken 766 MiB takes 275.
+[TESTS.md](../../docs/TESTS.md#old-blocks-in-packs) has what else that changed.
+
+- [`pack.rs`](src/pack.rs) describes the format. A table has the slot and root of each record and the
+  SHA-256 of each group, and the head's SHA-256 is only of the table. So a start reads just the
+  tables, and one record is read and checked with only its group.
+- A record is in a file of its own or else in the pack of its slot, and the file is looked for first.
+  The files go only once the pack is written and synced, so after a crash some are there twice, and
+  the next round removes them.
+- A pack is made once all its slots are before the oldest anchor, all older blocks have been fetched
+  up to there, and none of its envelopes is whole any more. So a restart needs no pack.
+  Without an execution client the envelopes stay whole, and then nothing is packed from Gloas on.
+- What has more than 64 KiB stays alone, and so does what is damaged or differs from what the pack
+  has by the same name.
+- `prune` removes a pack once all of its slots are old enough.
+- [`packing.rs`](../../bin/beacon/src/packing.rs) makes them on a thread of its own, 64 packs at a
+  time, so a folder of an older version gets smaller while the node goes on. Older versions don't know
+  packs, and for them, those blocks count as missing.
 
 **Diffs** are only there with `beacon node --archive`. One says how the state after its block
 differs from an older whole state: that state's slot (8 bytes) and its block's root (32), then
@@ -182,6 +207,9 @@ The code is written anew. These ideas were known before:
 | An archive of old states as diffs against whole states, in layers whose sizes are powers of two, with the balances apart from the rest. Here there are two layers, and the rest is a delta of the state's own making. | Lighthouse (`--archive`, `--hierarchy-exponents`) |
 | One file for the columns of a block | Prysm and Lodestar. Theirs grows when another column comes. Here each file is written once. |
 | Era files for history | Nimbus, which made the format |
+| Many old blocks in one file, for a fixed number of slots | Nimbus, whose era files can stand in for its database |
+| Neighbours compressed together | Teku, whose LevelDB or RocksDB does so with what is stored side by side |
+| Snappy for blocks | Prysm, Nimbus and Teku |
 | Final payloads without their transactions, withdrawals and block access list, given again with `engine_getPayloadBodiesByHashV2`, 32 at a time | Lighthouse, Teku, Lodestar, Prysm and Grandine. Lodestar does it once a payload is final, and only if it was found valid. Lighthouse keeps all of them without an execution client. Here the block access list stays. [CLIENTS.md](../../docs/CLIENTS.md#what-they-keep-of-a-payload-once-it-is-final) has the details. |
 
 What was left out, and why:
@@ -197,10 +225,8 @@ What was left out, and why:
 - **Compressing payloads.** Nimbus keeps them in Snappy's frames, and Grandine compresses them
   with zstd. Of the nine envelopes above, zlib kept 94 % of the bytes of their transactions and
   access lists, at level 1 as at level 6, and xz 93.5 %. Snappy compresses less than zlib.
-- **Many records in one file.** A file takes 4 KB of the disk at least, so the 67,989 blocks
-  of that devnet, which have 101 MB, took 281 MB, and blinded envelopes lose about 2 KB each in the
-  same way. One file for many final blocks would save about 0.3 GB for both. It is left for later, since blocks
-  would need another format and another way of writing.
+- **Columns in packs.** The files of columns are large, 40 KB on average on that devnet, so their ends
+  are only 6 % of what they take, and they go after 4,096 epochs.
 - **More than two layers.** Lighthouse has seven. Two make a diff against a state up to
   1,024 epochs older, which on Hoodi took 5.5 MB for 326 epochs.
 
@@ -221,6 +247,8 @@ ERAS=FOLDER cargo test --release -p store_check -- --nocapture
 
 # Blocks, envelopes, columns and states of a real network
 crates/store/check/fetch_chain.py https://beacon.sepolia.ethpandaops.io CHAIN 4
+# The same from 700 slots before the finalized block on, so that some of it gets packed
+crates/store/check/fetch_chain.py URL CHAIN 22 700
 bazel build //crates/store/check:store_check
 C=bazel-bin/crates/store/check/store_check
 $C CHAIN NEW_FOLDER && $C CHAIN NEW_FOLDER
@@ -238,9 +266,15 @@ crates/store/check/kill.py $C CHAIN OTHER_FOLDER 50
   were done is there: the whole one as it was written, or the blinded one as it should be. The
   same test fails if a whole one goes before its blinded one is there, or if one after the
   anchor is blinded.
+- **Packing.** The same disk loses power before, during and after each step of a chain whose old
+  blocks are packed: 7,910 crashes, and 877 more in runs that go on after each. After each, every
+  block and envelope is there, in its own file or in its pack. The same test fails if the packs'
+  folder isn't synced before the files go. Thirteen mistakes put in on purpose, such as files that go
+  before their pack is there, or packs made while older blocks still come, each make a test fail.
 - **Damage.** Each bit of a record is flipped and each length is tried. States, blocks and
   pointers are damaged in a full database, which has to find the next best.
 - **Real chains.** `store_check` writes them as a node would, and compares all that it finds
-  after a restart, byte for byte. `kill.py` kills it at random moments.
+  after a restart, byte for byte. `kill.py` kills it at random moments. With 675 blocks of
+  `hegota-devnet-0`, of which it packed ten times 64 slots, it was killed 404 times, with nothing lost.
 
 The crashes are those of a model of a disk. Nobody pulled the plug of a real one.

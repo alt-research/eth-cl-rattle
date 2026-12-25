@@ -13,7 +13,8 @@ columns from Fulu on if it has any, or COUNT of them. From Gloas on, those are w
 if its payload envelope is here, since the next block can leave the payload out, and each
 envelope that is here has to be the same, if the other client serves envelopes. Each payload
 that the next block builds on has to be here. Columns may be in files of their own, as older
-versions saved them, or several in one file. With --blocks-only, as for `beacon follow`, no
+versions saved them, or several in one file, and old blocks may be in packs. A payload that
+is here without its transactions counts as here. With --blocks-only, as for `beacon follow`, no
 blobs or columns are wanted. It prints what it compared, and ends with 1 if anything differs.
 """
 
@@ -27,12 +28,18 @@ import urllib.error
 import urllib.request
 
 HEAD = 136
+# The numbers of kinds of records, as a pack has them.
+BLOCK = 2
+BLINDED = 13
 NAME = re.compile(r"(\d{12})-(?:0x)?([0-9a-f]{64})(?:-(\d{3}))?\.(\w+)$")
 SET = re.compile(r"(\d{12})-(?:0x)?([0-9a-f]{64})-(?:0x)?([0-9a-f]{32})\.columns$")
 
 
 def content(path):
-    """A record's content, without its head. The store checks the rest when it starts."""
+    """A record's content, without its head. The store checks the rest when it starts. What
+    came from a pack is the content already."""
+    if isinstance(path, bytes):
+        return path
     with open(path, "rb") as file:
         data = file.read()
     if data[:8] != b"ethstore":
@@ -41,6 +48,74 @@ def content(path):
     if len(data) != HEAD + length:
         raise ValueError(f"{path} has another length")
     return data[HEAD:]
+
+
+def unsnappy(data):
+    """Decompresses Snappy's raw format."""
+    size = shift = at = 0
+    while True:
+        byte = data[at]
+        at += 1
+        size |= (byte & 127) << shift
+        shift += 7
+        if byte < 128:
+            break
+    out = bytearray()
+    while at < len(data):
+        tag = data[at]
+        at += 1
+        if tag & 3 == 0:
+            length = tag >> 2
+            if length >= 60:
+                extra = length - 59
+                length = int.from_bytes(data[at : at + extra], "little")
+                at += extra
+            out += data[at : at + length + 1]
+            at += length + 1
+            continue
+        length = (tag >> 2) + 1
+        extra = (0, 1, 2, 4)[tag & 3]
+        back = int.from_bytes(data[at : at + extra], "little")
+        at += extra
+        if tag & 3 == 1:
+            length = (tag >> 2 & 7) + 4
+            back |= tag >> 5 << 8
+        if not 0 < back <= len(out):
+            raise ValueError("a copy from before the start")
+        for _ in range(length):
+            out.append(out[-back])
+    if len(out) != size:
+        raise ValueError("another length")
+    return bytes(out)
+
+
+def packed(data, wanted):
+    """The contents of one kind of records in the packs, by slot and root, as `files` gives
+    paths. `crates/store/src/pack.rs` describes the format."""
+    found = {}
+    place = os.path.join(data, "packs")
+    for name in sorted(os.listdir(place)) if os.path.isdir(place) else []:
+        if not name.endswith(".pack"):
+            continue
+        body = content(os.path.join(place, name))
+        groups, records = struct.unpack_from("<QQ", body)
+        row = 16 + 56 * groups
+        start = row + 48 * records
+        for group in range(groups):
+            kind, count, size = struct.unpack_from("<QQQ", body, 16 + 56 * group)
+            bytes_of = body[start : start + size]
+            start += size
+            if hashlib.sha256(bytes_of).digest() != body[40 + 56 * group : 72 + 56 * group]:
+                raise ValueError(f"{name}: group {group} is damaged")
+            whole = unsnappy(bytes_of) if kind == wanted else b""
+            at = 0
+            for _ in range(count):
+                slot, root, length = struct.unpack_from("<Q32sQ", body, row)
+                row += 48
+                if kind == wanted:
+                    found[(slot, root.hex(), None)] = whole[at : at + length]
+                    at += length
+    return found
 
 
 def files(data, folder):
@@ -127,7 +202,9 @@ def main(arguments):
     data, url = arguments[0], arguments[1].rstrip("/")
     if not url.startswith("http"):
         url = f"http://{url}"
-    blocks = files(data, "blocks")
+    # As in the store, a file of its own counts before a pack.
+    blocks = {**packed(data, BLOCK), **files(data, "blocks")}
+    blinded = {**packed(data, BLINDED), **files(data, "blinded_envelopes")}
     blobs = files(data, "blobs")
     columns = {key: content(path) for key, path in files(data, "columns").items()}
     columns.update(column_sets(data))
@@ -177,9 +254,9 @@ def main(arguments):
         # From Gloas on, the blobs belong to the payload, which the next block may leave out.
         # Then no columns are needed, and nor is its envelope.
         if bid:
-            is_here = (slot, theirs, None) in envelopes
+            is_here = (slot, theirs, None) in envelopes or (slot, theirs, None) in blinded
             bids.append((slot, bid["block_hash"], bid["parent_block_hash"], is_here))
-        if bid and (slot, theirs, None) not in envelopes:
+        if bid and not is_here:
             commitments = 0
         here = {n: path for (s, r, n), path in blobs.items() if s == slot and r == theirs}
         if here:
