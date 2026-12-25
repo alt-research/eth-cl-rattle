@@ -333,13 +333,24 @@ impl Shared {
         }
     }
 
-    /// The index of the validator with a public key.
-    pub fn place(&mut self, validators: &Validators, pubkey: &Pubkey) -> Option<usize> {
+    /// The index of the validator with a public key. `first` says how many validators, from the
+    /// first one on, are known not to have it.
+    pub(crate) fn place(
+        &mut self,
+        validators: &Validators,
+        pubkey: &Pubkey,
+        first: usize,
+    ) -> Option<usize> {
         if let Some(place) = self.known_place(validators, pubkey) {
             return Some(place);
         }
         let mut i = 0usize;
         for page in validators.pages() {
+            let end = i.saturating_add(page.len());
+            if end <= first {
+                i = end;
+                continue;
+            }
             for validator in page.iter() {
                 if validator.pubkey == *pubkey {
                     self.places.insert(*pubkey, i);
@@ -351,8 +362,13 @@ impl Shared {
         None
     }
 
-    /// The index of the validator with a key from Izar on.
-    pub fn pq_place(&mut self, validators: &Validators, key: &PqPubkey) -> Option<usize> {
+    /// The same for a key from Izar on.
+    pub(crate) fn pq_place(
+        &mut self,
+        validators: &Validators,
+        key: &PqPubkey,
+        first: usize,
+    ) -> Option<usize> {
         if let Some(place) = self.pq_places.get(key)
             && let Some(validator) = validators.get(*place)
             && validator.pq_pubkey() == *key
@@ -361,6 +377,11 @@ impl Shared {
         }
         let mut i = 0usize;
         for page in validators.pages() {
+            let end = i.saturating_add(page.len());
+            if end <= first {
+                i = end;
+                continue;
+            }
             for validator in page.iter() {
                 if validator.pq_pubkey() == *key {
                     self.pq_places.insert(*key, i);
@@ -382,8 +403,9 @@ impl Shared {
         }
     }
 
-    /// The same for many keys, with one look at each validator.
-    pub fn places(&mut self, validators: &Validators, pubkeys: &[Pubkey]) -> Outcome<Vec<usize>> {
+    /// Finds the validators with some public keys, for `known_place`, with one look at each
+    /// validator. Gives the keys that none of them has.
+    pub(crate) fn look_for(&mut self, validators: &Validators, pubkeys: &[Pubkey]) -> Vec<Pubkey> {
         // Keys that have to be found, and whether that is done.
         let mut missing: Table<Pubkey, bool> = Table::new();
         for pubkey in pubkeys {
@@ -392,13 +414,25 @@ impl Shared {
             }
         }
         let mut left = missing.len();
+        if left == 0 {
+            return Vec::new();
+        }
+        // Most validators have none of the keys, and two bytes of theirs show it.
+        let mut may_be = vec![false; 1 << 16];
+        for (pubkey, _) in missing.entries() {
+            if let Some(may_be) = may_be.get_mut(two_bytes(pubkey)) {
+                *may_be = true;
+            }
+        }
         let mut i = 0usize;
         for page in validators.pages() {
             if left == 0 {
                 break;
             }
             for validator in page.iter() {
-                if let Some(false) = missing.get(&validator.pubkey) {
+                if let Some(true) = may_be.get(two_bytes(&validator.pubkey))
+                    && let Some(false) = missing.get(&validator.pubkey)
+                {
                     missing.insert(validator.pubkey, true);
                     self.places.insert(validator.pubkey, i);
                     left = left.saturating_sub(1);
@@ -406,6 +440,18 @@ impl Shared {
                 i = i.saturating_add(1);
             }
         }
+        let mut absent = Vec::new();
+        for (pubkey, is_found) in missing.entries() {
+            if !*is_found {
+                absent.push(*pubkey);
+            }
+        }
+        absent
+    }
+
+    /// The indices of the validators with some public keys.
+    pub fn places(&mut self, validators: &Validators, pubkeys: &[Pubkey]) -> Outcome<Vec<usize>> {
+        self.look_for(validators, pubkeys);
         let mut places = Vec::with_capacity(pubkeys.len());
         for pubkey in pubkeys {
             match self.known_place(validators, pubkey) {
@@ -455,6 +501,11 @@ impl Shared {
             committees.forget_key_sums();
         }
     }
+}
+
+/// A part of a public key that differs between most of them. The first byte has flags.
+fn two_bytes(pubkey: &Pubkey) -> usize {
+    u16::from_le_bytes([pubkey[1], pubkey[2]]) as usize
 }
 
 impl Default for Shared {

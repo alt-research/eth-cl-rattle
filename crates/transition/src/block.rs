@@ -197,6 +197,11 @@ impl<'a> Step<'a> {
             !is_izar || self.has_few_from_orbit(body)?,
             "a block has too many votes from the orbit",
         )?;
+        let mut depositors = Vec::with_capacity(body.deposits.len());
+        for deposit in body.deposits.iter() {
+            depositors.push(deposit.data.pubkey);
+        }
+        self.look_for(&depositors);
         for deposit in body.deposits.iter() {
             self.process_deposit(deposit)?;
         }

@@ -166,6 +166,21 @@ impl<'a> Step<'a> {
         for request in requests.deposits.iter() {
             self.process_deposit_request(request);
         }
+        if !self.s.has(Fork::Izar) {
+            // Each could name a validator that doesn't exist.
+            let mut named = Vec::new();
+            for request in requests.withdrawals.iter() {
+                named.push(request.validator_pubkey);
+            }
+            for request in requests.consolidations.iter() {
+                named.push(request.source_pubkey);
+                named.push(request.target_pubkey);
+            }
+            for request in requests.validator_pq_registrations.iter() {
+                named.push(request.validator_pubkey);
+            }
+            self.look_for(&named);
+        }
         for request in requests.withdrawals.iter() {
             self.process_withdrawal_request(request)?;
         }
