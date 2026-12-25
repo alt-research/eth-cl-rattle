@@ -13,9 +13,9 @@ columns from Fulu on if it has any, or COUNT of them. From Gloas on, those are w
 if its payload envelope is here, since the next block can leave the payload out, and each
 envelope that is here has to be the same, if the other client serves envelopes. Each payload
 that the next block builds on has to be here. Columns may be in files of their own, as older
-versions saved them, or several in one file, and old blocks may be in packs. A payload that
-is here without its transactions counts as here. With --blocks-only, as for `beacon follow`, no
-blobs or columns are wanted. It prints what it compared, and ends with 1 if anything differs.
+versions saved them, or several in one file, and old blocks and columns may be in packs. A
+payload that is here without its transactions counts as here. With --blocks-only, as for
+`beacon follow`, no blobs or columns are wanted. It prints what it compared, and ends with 1 if anything differs.
 """
 
 import hashlib
@@ -118,6 +118,30 @@ def packed(data, wanted):
     return found
 
 
+def packed_columns(data, first, last):
+    """The columns of the packs that have a slot from `first` to `last`, by slot, root and number.
+    Each pack has those of 64 slots, and each column in it is compressed by itself."""
+    found = {}
+    place = os.path.join(data, "column_packs")
+    for name in sorted(os.listdir(place)) if os.path.isdir(place) else []:
+        if not name.endswith(".columnpack") or not first // 64 <= int(name.split(".")[0]) <= last // 64:
+            continue
+        body = content(os.path.join(place, name))
+        (groups,) = struct.unpack_from("<Q", body)
+        start = 8 + 64 * groups
+        for group in range(groups):
+            slot, root, mask, size = struct.unpack_from("<Q32s16sQ", body, 8 + 64 * group)
+            one = body[start : start + size]
+            start += size
+            if one[:16] != mask:
+                raise ValueError(f"{name}: slot {slot} has other columns than its table says")
+            for number, column in columns_of(one, f"{name}, slot {slot}").items():
+                found[(slot, root.hex(), number)] = unsnappy(column)
+        if start != len(body):
+            raise ValueError(f"{name} has another length")
+    return found
+
+
 def files(data, folder):
     """The records in a folder, by slot and root (and number)."""
     found = {}
@@ -133,10 +157,25 @@ def files(data, folder):
     return found
 
 
+def columns_of(body, name):
+    """Several columns of a block, by number. A bit for each column that is there comes first,
+    then the size and SHA-256 of each, and the columns in the order of their numbers."""
+    found = {}
+    mask = int.from_bytes(body[:16], "little")
+    numbers = [n for n in range(128) if mask >> n & 1]
+    start = 16 + 40 * len(numbers)
+    for row, number in enumerate(numbers):
+        (size,) = struct.unpack_from("<Q", body, 16 + 40 * row)
+        column = body[start : start + size]
+        if hashlib.sha256(column).digest() != body[24 + 40 * row : 56 + 40 * row]:
+            raise ValueError(f"{name}: column {number} isn't what its table says")
+        found[number] = column
+        start += size
+    return found
+
+
 def column_sets(data):
-    """The columns in files that hold several of a block, by slot, root and number. After
-    the head come a bit for each column that is there, the size and SHA-256 of each, and
-    the columns in the order of their numbers."""
+    """The columns in files that hold several of a block, by slot, root and number."""
     found = {}
     place = os.path.join(data, "column_sets")
     if not os.path.isdir(place):
@@ -146,17 +185,8 @@ def column_sets(data):
         if not match:
             continue
         slot, root = int(match.group(1)), match.group(2)
-        body = content(os.path.join(place, name))
-        mask = int.from_bytes(body[:16], "little")
-        numbers = [n for n in range(128) if mask >> n & 1]
-        start = 16 + 40 * len(numbers)
-        for row, number in enumerate(numbers):
-            (size,) = struct.unpack_from("<Q", body, 16 + 40 * row)
-            column = body[start : start + size]
-            if hashlib.sha256(column).digest() != body[24 + 40 * row : 56 + 40 * row]:
-                raise ValueError(f"{name}: column {number} isn't what its table says")
+        for number, column in columns_of(content(os.path.join(place, name)), name).items():
             found[(slot, root, number)] = column
-            start += size
     return found
 
 
@@ -206,8 +236,6 @@ def main(arguments):
     blocks = {**packed(data, BLOCK), **files(data, "blocks")}
     blinded = {**packed(data, BLINDED), **files(data, "blinded_envelopes")}
     blobs = files(data, "blobs")
-    columns = {key: content(path) for key, path in files(data, "columns").items()}
-    columns.update(column_sets(data))
     envelopes = files(data, "envelopes")
     if len(arguments) == 4:
         first, last = int(arguments[2]), int(arguments[3])
@@ -218,6 +246,9 @@ def main(arguments):
             print("no blocks from before the first state")
             return 1
         first, last = min(older), max(older)
+    columns = packed_columns(data, first, last)
+    columns.update({key: content(path) for key, path in files(data, "columns").items()})
+    columns.update(column_sets(data))
     wrong = 0
     counts = {"blocks": 0, "blobs": 0, "columns": 0, "envelopes": 0, "empty slots": 0}
     unserved = 0

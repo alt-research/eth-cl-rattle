@@ -33,7 +33,9 @@ use types::{
 };
 
 /// A payload has to come within a sixth of a slot, also when other tests take the processor.
-const SLOT_MS: u64 = 12_000;
+/// The first slot has to last for a dozen blocks, also on a busy machine, since a builder is only
+/// asked at a slot's start.
+const SLOT_MS: u64 = 24_000;
 const HEADER_HASH: Root = [0xee; 32];
 /// What the execution client's payloads are worth, in wei.
 const LOCAL_VALUE: u64 = 5;
