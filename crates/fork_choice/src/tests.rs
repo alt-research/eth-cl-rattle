@@ -1,8 +1,10 @@
 // The rules from Izar on that the official tests don't reach. Those cover the rest.
 
 use crate::Store;
+use crate::checkpoints::percent_of;
 use crate::confirmation::View;
 use crate::store::PayloadVote;
+use crate::tree::{add_score, pending};
 use transition::{Shared, Step};
 use types::{
     Aside, Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
@@ -399,6 +401,14 @@ fn who_signed_twice_counts_for_the_block_even_if_slashed() {
     });
     let scores = store.justified_scores().unwrap();
     assert!(store.is_weak(0, &scores).unwrap());
+    // With enough votes, nobody has to be looked for.
+    let (_, per_slot) = store.justified_balances().unwrap();
+    let needed = percent_of(per_slot, s.reorg_head_weight_threshold);
+    for (score, is_weak) in [(needed - 1, true), (needed, false)] {
+        let mut scores = scores.clone();
+        add_score(&mut scores, pending(0), score);
+        assert_eq!(store.is_weak(0, &scores), Ok(is_weak));
+    }
     let committee = store
         .at_block(0, |step| step.slot_committee(0))
         .unwrap()
