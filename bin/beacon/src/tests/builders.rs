@@ -33,9 +33,7 @@ use types::{
 };
 
 /// A payload has to come within a sixth of a slot, also when other tests take the processor.
-/// The first slot has to last for a dozen blocks, also on a busy machine, since a builder is only
-/// asked at a slot's start.
-const SLOT_MS: u64 = 24_000;
+const SLOT_MS: u64 = 12_000;
 const HEADER_HASH: Root = [0xee; 32];
 /// What the execution client's payloads are worth, in wei.
 const LOCAL_VALUE: u64 = 5;
@@ -308,10 +306,11 @@ fn listen(made: &Arc<Mutex<Made>>, is_builder: bool) -> String {
     url
 }
 
-/// A genesis in Electra, whose first slot starts in two seconds.
+/// A genesis in Electra, whose first slot starts in six seconds. A builder is only asked in the first
+/// ones of a slot, so the node has to be ready by then, also on a busy machine.
 fn genesis(s: &Spec) -> BeaconState {
     let mut state = BeaconState::zero(s);
-    state.genesis_time = milliseconds() / 1000 + 2 - SLOT_MS / 1000;
+    state.genesis_time = milliseconds() / 1000 + 6 - SLOT_MS / 1000;
     state.fork.current_version = s.version_of(Fork::Electra);
     state.fork.previous_version = state.fork.current_version;
     state.latest_execution_payload_header.block_hash = HEADER_HASH;
