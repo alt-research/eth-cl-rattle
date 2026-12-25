@@ -317,6 +317,8 @@ struct Network {
     /// The node's name for discovery, which decides about its subnets.
     name: Root,
     random: Random,
+    /// Random bytes for the next answer to a datagram that belongs to no connection.
+    chance: [u8; 32],
     place: Place,
     /// The subnets that validators here need.
     needed: Subnets,
@@ -471,6 +473,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         epoch,
         key,
         name,
+        chance: random.take()?,
         random,
         place,
         needed: Subnets::NONE,
@@ -985,10 +988,12 @@ impl Network {
         };
         let has_some = !arrived.is_empty();
         let mut handshakes = self.quic_handshakes();
+        // Only answers have some of it in them. So the next datagram gets the same as long as
+        // there was none, and the system is asked for more only after one.
+        let mut random = self.chance;
         for (datagram, from) in arrived {
             let datagram = datagram.as_slice();
             let micros = microseconds();
-            let random = self.random.take()?;
             let accepts = self.calls.len() < self.most_calls();
             let Some(quic) = &self.quic else {
                 break;
@@ -1020,7 +1025,11 @@ impl Network {
                     let datagram = datagram.to_vec();
                     self.accept_quic(&accepted, from, &datagram, now)?;
                 }
-                Route::Answer(answer) => quic.send(&answer, from),
+                Route::Answer(answer) => {
+                    quic.send(&answer, from);
+                    random = self.random.take()?;
+                    self.chance = random;
+                }
                 Route::Drop => {}
             }
         }

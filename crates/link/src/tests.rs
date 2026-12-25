@@ -1,6 +1,7 @@
 // The crate's small tests. They are apart from the code, because all of that is proved
 // never to panic, and a test that fails has to.
 
+use crate::link::Transport;
 use crate::*;
 use noise::Entropy;
 use p2p_address::{Multiaddr, SecretKey};
@@ -401,6 +402,14 @@ fn quic_config() -> quic::Config {
     }
 }
 
+/// The timer that a link has noted has to be the one that its connection has now.
+fn check_timer(link: &Link) {
+    let Transport::Quic(connection) = &link.connection else {
+        panic!("it isn't over QUIC");
+    };
+    assert_eq!(link.deadline(), connection.deadline());
+}
+
 /// One round of datagrams between two links over QUIC, each flight in the other order. The
 /// time goes on by a millisecond, or to the next timer when nothing is sent. Gives false
 /// when both are quiet and wait for no timer but idleness.
@@ -412,6 +421,8 @@ fn round_quic(
     news: (&mut Vec<News>, &mut Vec<News>),
 ) -> bool {
     let (at_first, at_second) = news;
+    check_timer(first);
+    check_timer(second);
     *now += 1000;
     at_first.extend(first.tick(s, ROOT, *now));
     at_second.extend(second.tick(s, ROOT, *now));
@@ -423,6 +434,8 @@ fn round_quic(
     while let Some(datagram) = second.transmit(*now) {
         back.push(datagram);
     }
+    check_timer(first);
+    check_timer(second);
     if there.is_empty() && back.is_empty() {
         let next = [first.deadline(), second.deadline()]
             .into_iter()
@@ -587,4 +600,12 @@ fn both_say_who_they_are_and_gossip_over_quic() {
     assert!(matches!(&at_second[0], News::Rpc(rpc) if rpc == b"abc"));
     assert!(matches!(&at_second[1], News::Rpc(rpc) if *rpc == long));
     assert!(first.error().is_none() && second.error().is_none());
+
+    // The end has a timer of its own.
+    let before = first.deadline();
+    first.close();
+    check_timer(&first);
+    assert_ne!(first.deadline(), before);
+    carry_quic(&mut first, &mut second, &s, &mut now);
+    assert!(second.error().is_some());
 }
