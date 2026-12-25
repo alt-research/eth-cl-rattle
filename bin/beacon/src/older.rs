@@ -195,7 +195,7 @@ impl Older {
     fn save(&mut self, node: &mut Node, came: Vec<Came>, trouble: &mut Option<String>) -> usize {
         let mut blocks = Vec::new();
         for one in &came {
-            blocks.push(&one.block.signed);
+            blocks.push(&one.block);
         }
         let good = good_signatures(node, &blocks);
         let mut records = Vec::new();

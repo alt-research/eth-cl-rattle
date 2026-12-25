@@ -1044,7 +1044,7 @@ impl Backfiller {
     fn save(&mut self, node: &mut Node, done: Vec<Done>) {
         let mut blocks = Vec::new();
         for item in &done {
-            blocks.push(&item.block.signed);
+            blocks.push(&item.block);
         }
         let good = good_signatures(node, &blocks);
         let mut records = Vec::new();
@@ -1254,30 +1254,27 @@ pub(crate) fn genesis_root(node: &Node) -> Option<Root> {
 }
 
 /// How many of the blocks, from the first on, are signed by their proposers.
-pub(crate) fn good_signatures(node: &mut Node, blocks: &[&SignedBeaconBlock]) -> usize {
+pub(crate) fn good_signatures(node: &mut Node, blocks: &[&Block]) -> usize {
     let all_good = check_signatures(node, blocks.iter().copied());
     if all_good {
         return blocks.len();
     }
-    for (place, signed) in blocks.iter().enumerate() {
-        if !check_signatures(node, std::iter::once(*signed)) {
+    for (place, block) in blocks.iter().enumerate() {
+        if !check_signatures(node, std::iter::once(*block)) {
             return place;
         }
     }
     blocks.len()
 }
 
-fn check_signatures<'b>(
-    node: &mut Node,
-    blocks: impl Iterator<Item = &'b SignedBeaconBlock>,
-) -> bool {
+fn check_signatures<'b>(node: &mut Node, blocks: impl Iterator<Item = &'b Block>) -> bool {
     let spec = node.settings.spec;
     let genesis_root = node.store.genesis_validators_root;
     let Some(head) = node.store.find(&node.head) else {
         return false;
     };
     let outcome = node.store.at_block(head, |step: &mut Step| {
-        for signed in blocks {
+        for Block { place, signed, .. } in blocks {
             let block = &signed.message;
             // Nobody signs the genesis block.
             if block.slot == 0 {
@@ -1288,7 +1285,7 @@ fn check_signatures<'b>(
             let s = spec.at(fork);
             let domain =
                 signing::domain(&s, DOMAIN_BEACON_PROPOSER, s.version_of(fork), genesis_root);
-            let message = signing::signing_root(&s, block, &domain);
+            let message = signing::signing_root_of(&place.root, &domain);
             let Ok(validator) = step.validator(block.proposer_index) else {
                 return false;
             };
