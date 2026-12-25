@@ -520,6 +520,26 @@ fn large_and_broken_records_stay_alone() {
     check_all(&database, 1..=19);
 }
 
+/// A block's root says nothing of its signature, so another block may have the same name.
+#[test]
+fn another_record_of_the_same_name_isnt_lost() {
+    let scratch = Scratch::new("another");
+    let mut database = with_old_blocks(&scratch.0);
+    assert_eq!(pack(&mut database), [0, 1]);
+    let mut ssz = block(40);
+    ssz[10] = 77;
+    let other = Record::block([40; 32], ssz.clone()).unwrap();
+    database.save(&[other]).unwrap();
+    let path = scratch.0.clone() + "/" + &Name::numbered(Kind::Pack, 0).path();
+    let before = fs::read(&path).unwrap();
+    assert_eq!(pack(&mut database), [0]);
+    // The one in the pack stays there, and the other one stays alone and is found first.
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(count(&scratch.0, "blocks"), 74);
+    assert_eq!(database.block(&[40; 32]).unwrap(), Some(ssz));
+    check_all(&database, 41..=200);
+}
+
 #[test]
 fn a_damaged_pack_gives_nothing_wrong() {
     let scratch = Scratch::new("damaged");
