@@ -25,6 +25,17 @@ fn slot_of(word: u32) -> usize {
     (word.wrapping_mul(0x1e35_a7bd) >> (32 - TABLE_BITS)) as usize
 }
 
+/// A copy, which takes two bytes instead of three if it is short and from near.
+fn put_short_copy(out: &mut Vec<u8>, offset: usize, size: usize) {
+    let more = size.saturating_sub(4);
+    if size >= 4 && more < 8 && offset < 1 << 11 {
+        out.push((offset >> 8 << 5) as u8 | (more << 2) as u8 | 1);
+        out.push(offset as u8);
+    } else {
+        put_copy(out, offset, size);
+    }
+}
+
 /// How many bytes from two places on are the same.
 fn common(input: &[u8], from: usize, at: usize) -> usize {
     let Some(rest) = input.get(at..) else {
@@ -104,7 +115,7 @@ pub fn compress_well(input: &[u8]) -> Vec<u8> {
         }
         put_literal(&mut out, &literal);
         literal.clear();
-        put_copy(&mut out, offset, size);
+        put_short_copy(&mut out, offset, size);
         for next in at.saturating_add(1)..at.saturating_add(size) {
             places.add(input, next);
         }

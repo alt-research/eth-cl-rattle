@@ -34,14 +34,6 @@ pub(crate) fn put_copy(out: &mut Vec<u8>, offset: usize, size: usize) {
     let mut left = size;
     while left > 0 {
         let part = left.min(64);
-        let more = part.saturating_sub(4);
-        if part >= 4 && more < 8 && offset < 1 << 11 {
-            // A short one from near takes two bytes.
-            out.push((offset >> 8 << 5) as u8 | (more << 2) as u8 | 1);
-            out.push(offset as u8);
-            left -= part;
-            continue;
-        }
         out.push(((part - 1) << 2) as u8 | 2);
         out.push(offset as u8);
         out.push((offset >> 8) as u8);
