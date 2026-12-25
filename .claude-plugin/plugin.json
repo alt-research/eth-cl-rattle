@@ -1,6 +1,6 @@
 {
   "name": "eth-cl-rattle",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Apply beacon blocks with a second, independent consensus core, check its proofs, run the official tests, and add EIPs",
   "author": { "name": "the eth-cl-rattle authors" },
   "homepage": "https://github.com/alt-research/eth-cl-rattle",
