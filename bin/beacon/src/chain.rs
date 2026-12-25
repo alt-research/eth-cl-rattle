@@ -204,10 +204,6 @@ pub struct Chain<'a> {
     packing: Option<Packing>,
 }
 
-/// Notes what the execution client said of a payload, which passed its checks. An invalid one
-/// is never added, so fork choice hears of it at once. The others wait for their columns. If
-/// there is no answer, the payload is handed over again later. Gives whether it can still be
-/// valid.
 /// When the state of the next epoch is made, in the last slot before it. Then that slot's block
 /// and votes are here, and the bids of builders, which need this state, only count from then on.
 /// Lighthouse, too, takes three quarters of a slot.
@@ -215,6 +211,10 @@ fn prepare_ms(store: &Store) -> u64 {
     store.moment_ms(store.s.payload_attestation_due_bps)
 }
 
+/// Notes what the execution client said of a payload, which passed its checks. An invalid one
+/// is never added, so fork choice hears of it at once. The others wait for their columns. If
+/// there is no answer, the payload is handed over again later. Gives whether it can still be
+/// valid.
 fn take_verdict(
     node: &mut Node,
     pool: &mut Pool,
