@@ -3,7 +3,7 @@
 
 use super::explorer::{extend, genesis, spec};
 use super::light::with_real_keys;
-use crate::node::{Origin, Settings, Start, open};
+use crate::node::{Origin, Settings, Start, anchor_epochs, open};
 use follow::Genesis;
 use store::Record;
 use types::{FAR_FUTURE, Fork, encode};
@@ -48,6 +48,7 @@ fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64, points_later: bo
         node.points_later = points_later;
         let mut coming: Option<Record> = None;
         let mut next: Option<Start> = None;
+        let mut starts = vec![node.anchor.slot];
         for slot in 1..=slots - 5 {
             if slot != empty {
                 extend(&mut node, slot);
@@ -68,7 +69,13 @@ fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64, points_later: bo
             if let Some(pointers) = node.pointers.take() {
                 coming = Some(node.database.index().point(pointers).unwrap());
             }
+            if starts.last() != Some(&node.anchor.slot) {
+                starts.push(node.anchor.slot);
+            }
         }
+        // With so few validators, one comes every eight epochs.
+        assert_eq!(starts[..4], [0, 64, 128, 192]);
+        assert_eq!(starts.len(), 5);
         if let Some(record) = coming {
             node.database.save(&[record]).unwrap();
         }
@@ -95,6 +102,14 @@ fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64, points_later: bo
     assert!(node.store.finalized.epoch >= before.epoch);
     drop(node);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_large_state_is_saved_less_often() {
+    assert_eq!(anchor_epochs(4000), 8);
+    assert_eq!(anchor_epochs(100_000), 8);
+    assert_eq!(anchor_epochs(100_001), 32);
+    assert_eq!(anchor_epochs(1_000_000), 32);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 // The archive of old states, with --archive: the Beacon API can then ask for the state of
 // any slot since the node's first state, also once it is long final.
 //
-// The node saves its last final state every 32 epochs anyway, to start from it again. The
+// The node saves its last final state every 8 or 32 epochs anyway, to start from it again. The
 // archive keeps the oldest of these in each window of 2 to the 15 slots, as a whole state,
 // and all final blocks. Every 2 to the 8 slots, it also keeps how the last final state
 // differs from the newest whole state before it, which `state_diff` says in a few MB where

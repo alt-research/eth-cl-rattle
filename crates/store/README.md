@@ -146,8 +146,9 @@ envelopes of a node there take 6.4 KB each on the disk on average, as files have
   node asks again for all of those after a day, and only looks at newer ones meanwhile.
 
 - Only envelopes from before the anchors of the pointers that stay are blinded, so a restart
-  never needs one of them. Those after the oldest anchor stay whole, which are those of 1,000
-  to 2,000 slots, as a node saves a new anchor every 32 epochs.
+  never needs one of them. Those after the oldest anchor stay whole. A node saves a new anchor
+  every 32 epochs, so these are those of 1,000 to 2,000 slots. With at most 100,000 validators, a
+  state has less than 20 MB, and the node saves one every 8 epochs, so it is a quarter of them.
 - An envelope is blinded only once the execution client gave the body for its block hash, and
   the blinded one with that body came to the same bytes. Then the blinded one is written and
   synced, and only then is the whole one removed. After a crash in between, both are there,
