@@ -94,6 +94,9 @@ const PING_TIME: u64 = 20 * SECOND;
 /// How often this node looks for others to dial while hardly any is here.
 const HASTE: u64 = 100;
 
+/// The log says why a node left, if it was here for less than this.
+const SHORT_STAY: u64 = 10_000;
+
 /// How long a goodbye may take to get there.
 const FAREWELL: u64 = SECOND;
 
@@ -1967,6 +1970,12 @@ impl Network {
             if let Some(name) = call.name
                 && call.has_arrived
             {
+                let stayed = now.saturating_sub(call.since);
+                if stayed < SHORT_STAY
+                    && let Some(reason) = &call.error
+                {
+                    log(&format!("{} left after {stayed} ms: {reason}", name.text()));
+                }
                 self.gossip.disconnect(&name, now);
                 if call.status.is_some() {
                     self.book.leave(&name, now, call.rest);
