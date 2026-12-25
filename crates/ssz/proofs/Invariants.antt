@@ -156,16 +156,18 @@ tree-join_parts = record {
   loop-part-measure = λ now. length now.part-iterator;
   loop-part-2 = λ now. ⊤;
   loop-part-2-measure = λ now. length now.part-iterator;
-  loop-place = λ now. ⊤;
-  loop-place-measure = λ now. now.place-end - now.place;
+  loop-level = λ now. ⊤;
+  loop-level-measure = λ now. length now.level-iterator;
+  loop-row = λ now. ⊤;
+  loop-row-measure = λ now. length now.row-iterator;
   loop-below = λ now. ⊤;
   loop-below-measure = λ now. 64 - now.done;
 }
 
 abbrev pub tree-impl-Tree-of_parts {𝓁} : tree-impl-Tree-of_parts-given {𝓁, _}
 tree-impl-Tree-of_parts = record {
-  loop-subtree = λ now. ⊤;
-  loop-subtree-measure = λ now. length now.subtree-iterator;
-  loop-taken = λ now. now.taken ≤ length now.rest.now;
-  loop-taken-measure = λ now. length now.rest - now.taken;
+  loop-part = λ now. ⊤;
+  loop-part-measure = λ now. length now.part-iterator;
+  loop-group = λ now. ⊤;
+  loop-group-measure = λ now. length now.group-iterator;
 }

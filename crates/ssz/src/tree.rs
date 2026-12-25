@@ -141,6 +141,14 @@ fn levels_above(chunks: &[Root], height: usize) -> Vec<Pages<Root>> {
     levels
 }
 
+/// The spans of a tree of `count` chunks, which `Tree::of_parts` takes the parts of.
+pub fn spans_for(form: Form, count: usize, wanted: usize) -> Vec<Span> {
+    match form {
+        Form::Binary(_) => spans(count, wanted),
+        Form::Progressive => progressive_spans(count, wanted),
+    }
+}
+
 /// Chunks of a list from a place on, which a part of its tree stands on: at most two to
 /// the power of `height` of them. In a binary tree they start at a multiple of that, and in
 /// a progressive one at such a distance from the start of their subtree.
@@ -181,26 +189,27 @@ fn cut(start: usize, end: usize, height: usize, size: usize, spans: &mut Vec<Spa
 }
 
 /// Spans of one height that cover `count` chunks of a binary tree: as few as there can be
-/// with no more than `wanted` of them, all full but the last. None if one would be enough,
-/// since then there is nothing to share out.
-pub fn spans(count: usize, wanted: usize) -> Vec<Span> {
+/// with no more than `wanted` of them, all full but the last.
+fn spans(count: usize, wanted: usize) -> Vec<Span> {
     let (height, size) = piece_size(count, wanted);
     let mut spans = Vec::new();
     if count > size {
         cut(0, count, height, size, &mut spans);
+    } else if count > 0 {
+        spans.push(Span {
+            start: 0,
+            count,
+            height: depth_for(count as u64),
+        });
     }
     spans
 }
 
 /// Spans that cover `count` chunks of a progressive tree. A subtree that is no larger than
 /// the pieces for `wanted` of them is one span, and the others are cut into such pieces.
-/// None if one piece would be enough.
-pub fn progressive_spans(count: usize, wanted: usize) -> Vec<Span> {
+fn progressive_spans(count: usize, wanted: usize) -> Vec<Span> {
     let (height, size) = piece_size(count, wanted);
     let mut spans = Vec::new();
-    if count <= size {
-        return spans;
-    }
     for subtree in subtrees(count) {
         if subtree.size <= size {
             spans.push(Span {
@@ -286,16 +295,16 @@ impl Part {
 /// The levels of a binary tree over the `size` chunks from `base` on, from parts that follow
 /// each other from there, each of one height and full but the last. Then they are those of
 /// `Levels::of_chunks` with the same chunks. `None` if they don't fit.
-fn join_parts(parts: &[Part], base: usize, size: usize) -> Option<Levels> {
+fn join_parts(parts: Vec<Part>, base: usize, size: usize) -> Option<Levels> {
     let first = parts.first()?;
-    let height = first.height;
+    let (height, top) = (first.height, first.top);
     if height >= 62 {
         return None;
     }
     let width = 1usize << height;
     let mut next = base;
     let mut seen = 0usize;
-    for part in parts {
+    for part in &parts {
         seen = seen.saturating_add(1);
         let is_full = part.count == width;
         if part.start != next || part.height != height || part.count == 0 {
@@ -309,19 +318,25 @@ fn join_parts(parts: &[Part], base: usize, size: usize) -> Option<Levels> {
     if next != base.saturating_add(size) {
         return None;
     }
-    let mut levels = Vec::new();
-    for place in 0..height {
-        let mut pieces = Vec::with_capacity(parts.len());
-        for part in parts {
-            if let Some(level) = part.levels.get(place) {
-                pieces.push(level.clone());
+    // The pieces of each level.
+    let mut rows = Vec::new();
+    rows.resize(height, Vec::new());
+    for part in parts {
+        let mut place = 0usize;
+        for level in part.levels {
+            if let Some(row) = rows.get_mut(place) {
+                row.push(level);
             }
+            place = place.saturating_add(1);
         }
-        levels.push(Pages::joined(&pieces, PAGE_SHIFT));
+    }
+    let mut levels = Vec::new();
+    for row in rows {
+        levels.push(Pages::joined(row, PAGE_SHIFT));
     }
     // The few levels above the parts.
     let mut below = match levels.last() {
-        Some(level) if parts.len() > 1 => level.to_vec(),
+        Some(level) if seen > 1 => level.to_vec(),
         _ => Vec::new(),
     };
     let mut done = height;
@@ -338,7 +353,7 @@ fn join_parts(parts: &[Part], base: usize, size: usize) -> Option<Levels> {
     Some(Levels {
         top: match levels.last() {
             Some(level) => level.node(0),
-            None => first.top,
+            None => top,
         },
         levels,
         size,
@@ -458,16 +473,13 @@ impl Tree {
         }
     }
 
-    /// The tree of `count` chunks from parts of it, in order, which `spans` or
-    /// `progressive_spans` gave for the form. Then it is the same as `of_chunks` with the
-    /// chunks that the parts were made of. `None` if they don't fit, or if there is only one.
+    /// The tree of `count` chunks from parts of it, in order, which `spans_for` gave for the
+    /// form. Then it is the same as `of_chunks` with the chunks that the parts were made of.
+    /// `None` if they don't fit, or if there are none.
     pub fn of_parts(form: Form, count: usize, parts: Vec<Part>) -> Option<Tree> {
-        if parts.len() < 2 {
-            return None;
-        }
         match form {
             Form::Binary(depth) => {
-                let levels = join_parts(&parts, 0, count)?;
+                let levels = join_parts(parts, 0, count)?;
                 Some(Tree {
                     form,
                     root: levels.root(depth),
@@ -476,23 +488,25 @@ impl Tree {
                 })
             }
             Form::Progressive => {
-                let mut rest = parts.as_slice();
+                let subtrees = subtrees(count);
+                // Those of each subtree, which has one that starts where it does.
+                let mut groups: Vec<Vec<Part>> = Vec::with_capacity(subtrees.len());
+                for part in parts {
+                    match subtrees.get(groups.len()) {
+                        Some(next) if next.start == part.start => groups.push(vec![part]),
+                        _ => groups.last_mut()?.push(part),
+                    }
+                }
+                if groups.is_empty() || groups.len() != subtrees.len() {
+                    return None;
+                }
                 let mut joined = Vec::new();
                 let mut roots = Vec::new();
-                for subtree in subtrees(count) {
-                    let end = subtree.start.saturating_add(subtree.size);
-                    let mut taken = 0;
-                    while taken < rest.len() && rest[taken].start < end {
-                        taken += 1;
-                    }
-                    let (own, others) = rest.split_at(taken);
-                    let levels = join_parts(own, subtree.start, subtree.size)?;
+                for group in groups {
+                    let subtree = subtrees.get(joined.len())?;
+                    let levels = join_parts(group, subtree.start, subtree.size)?;
                     roots.push(levels.root(subtree.depth));
                     joined.push(levels);
-                    rest = others;
-                }
-                if !rest.is_empty() {
-                    return None;
                 }
                 Some(Tree {
                     form,

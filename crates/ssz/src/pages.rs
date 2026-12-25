@@ -104,19 +104,19 @@ impl<T: Clone> Pages<T> {
 
     /// The items of some lists, one list after the other, on pages of two to the power of
     /// `shift`. If all lists have pages of that size, and all but the last fill theirs,
-    /// the pages are shared.
-    pub fn joined(lists: &[Pages<T>], shift: u32) -> Pages<T> {
+    /// the pages are taken over as they are.
+    pub fn joined(lists: Vec<Pages<T>>, shift: u32) -> Pages<T> {
         let mut is_whole = true;
         let mut length = 0usize;
         let mut count = 0usize;
-        for list in lists {
+        for list in &lists {
             is_whole = is_whole && list.shift == shift && rest_of(length, shift) == 0;
             length = length.saturating_add(list.length);
             count = count.saturating_add(list.pages.len());
         }
         if !is_whole {
             let mut items = Vec::with_capacity(length);
-            for list in lists {
+            for list in &lists {
                 for page in list.pages() {
                     items.extend_from_slice(page);
                 }
@@ -125,8 +125,11 @@ impl<T: Clone> Pages<T> {
         }
         let mut pages = Vec::with_capacity(count);
         for list in lists {
-            for page in list.pages() {
-                pages.push(page.clone());
+            // Nobody else has pages that were just made. Then this leaves them alone, which
+            // matters if another thread made them: they are still in its core's cache.
+            match Arc::try_unwrap(list.pages) {
+                Ok(mut own) => pages.append(&mut own),
+                Err(shared) => pages.extend_from_slice(&shared),
             }
         }
         Pages {
