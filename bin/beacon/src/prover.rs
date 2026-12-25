@@ -1,11 +1,12 @@
 // Checks the columns that other nodes gave as answers on a thread of its own. That takes longer
 // than most other work for a block, and doesn't depend on the chain. So the chain's thread goes
-// on with blocks meanwhile, which matters most while a node catches up. Older columns, from
-// before the state that the node started with, have a thread of their own, so that those of the
-// head never wait for them.
+// on with blocks meanwhile, which matters most while a node catches up. Older columns and
+// payloads, from before the state that the node started with, have a thread of their own, so
+// that the columns of the head never wait for them.
 
 use crate::proving::{BlockColumns, which_of_blocks_are_proved};
 use crate::queue::{Bell, Queue};
+use bls::{SignatureSet, verify_batch};
 use kzg::Setup;
 use std::sync::Arc;
 use types::{Root, encode};
@@ -14,12 +15,22 @@ use types::{Root, encode};
 /// the chain's end going away, wakes it sooner.
 const REST: u64 = 1000;
 
-/// Columns that came in one answer. They are proved together.
+/// Columns or payloads that came in one answer. They are checked together.
 pub struct Job {
     /// The number of the request that this answers.
     pub number: u64,
     pub from: u64,
     pub blocks: Vec<BlockColumns>,
+    pub payloads: Vec<SignedPayload>,
+}
+
+/// The envelope of an older payload, which is all right if its signature is.
+pub struct SignedPayload {
+    /// The root of its block.
+    pub root: Root,
+    pub ssz: Vec<u8>,
+    /// Its signature, or nothing if the key isn't known any more.
+    pub signatures: Vec<SignatureSet>,
 }
 
 /// The columns of a block that are right.
@@ -34,7 +45,9 @@ pub struct Proved {
     pub number: u64,
     pub from: u64,
     pub blocks: Vec<RightColumns>,
-    /// Whether no other column came with them.
+    /// The payloads that are right: the roots of their blocks, and the envelopes' SSZ.
+    pub payloads: Vec<(Root, Vec<u8>)>,
+    /// Whether nothing else came with them.
     pub are_all_right: bool,
 }
 
@@ -57,13 +70,40 @@ impl Job {
                 columns,
             });
         }
+        let are_signed = which_payloads_are_signed(&self.payloads);
+        let mut payloads = Vec::with_capacity(self.payloads.len());
+        for (payload, is_signed) in self.payloads.into_iter().zip(are_signed) {
+            if is_signed {
+                payloads.push((payload.root, payload.ssz));
+            } else {
+                are_all_right = false;
+            }
+        }
         Proved {
             number: self.number,
             from: self.from,
             blocks,
+            payloads,
             are_all_right,
         }
     }
+}
+
+/// Which payloads have a right signature. If all do, as usual, one check of all shows it, which
+/// takes less time than one for each.
+fn which_payloads_are_signed(payloads: &[SignedPayload]) -> Vec<bool> {
+    let mut all = Vec::with_capacity(payloads.len());
+    for payload in payloads {
+        all.extend_from_slice(&payload.signatures);
+    }
+    if verify_batch(&all) {
+        return vec![true; payloads.len()];
+    }
+    let mut out = Vec::with_capacity(payloads.len());
+    for payload in payloads {
+        out.push(verify_batch(&payload.signatures));
+    }
+    out
 }
 
 /// The end of an answer, some of whose columns are still being checked.

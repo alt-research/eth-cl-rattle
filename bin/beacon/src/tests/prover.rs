@@ -67,6 +67,7 @@ fn an_answer_ends_after_its_columns() {
         number,
         from: 9,
         blocks: vec![of_block(root, sidecars)],
+        payloads: Vec::new(),
     };
     let end = |number: u64| Ended {
         number,
@@ -82,6 +83,7 @@ fn an_answer_ends_after_its_columns() {
         number: 2,
         from: 9,
         blocks: vec![of_block(3, &right[..1]), of_block(4, &partly_wrong[2..5])],
+        payloads: Vec::new(),
     });
     assert!(proving.end(end(3)).is_some_and(|it| it.number == 3));
     assert!(proving.end(end(1)).is_none());

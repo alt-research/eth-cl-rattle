@@ -2,6 +2,7 @@
 // others, which answer as `Library` does. The blocks are signed, and the blobs proved.
 
 use crate::backfill::{Backfiller, kept_epochs};
+use crate::clock::pause;
 use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
@@ -16,7 +17,7 @@ use peers::Fault;
 use produce::blob_sidecars;
 use reqresp::{AnswerReader, Chunk, StatusV2};
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use store::{Place, Record};
 use transition::constants::DOMAIN_BEACON_PROPOSER;
 use transition::{Shared, Step, signing};
@@ -26,9 +27,9 @@ use types::{
     Validator, encode,
 };
 
-static SETUP: LazyLock<Setup> = LazyLock::new(|| {
+pub(super) static SETUP: LazyLock<Arc<Setup>> = LazyLock::new(|| {
     let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
-    Setup::from_json_text(text, false).unwrap()
+    Arc::new(Setup::from_json_text(text, false).unwrap())
 });
 
 /// The slot of the block that the node starts from.
@@ -83,12 +84,22 @@ fn genesis(s: &Spec) -> BeaconState {
 /// Nodes that start from the same genesis, each in its own folder.
 pub(super) fn with_nodes(name: &str, count: usize, look: impl FnOnce(&mut [Node])) {
     let spec = spec();
-    let state = genesis(&spec);
+    with_nodes_from(&spec, &genesis(&spec), name, count, look);
+}
+
+/// The same from any genesis.
+pub(super) fn with_nodes_from(
+    spec: &Spec,
+    state: &BeaconState,
+    name: &str,
+    count: usize,
+    look: impl FnOnce(&mut [Node]),
+) {
     let folder = std::env::temp_dir().join(format!("backfill-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let file = folder.join("genesis.ssz");
-    std::fs::write(&file, encode(&spec, &state)).unwrap();
+    std::fs::write(&file, encode(spec, state)).unwrap();
     let paths: Vec<String> = (0..count)
         .map(|i| {
             folder
@@ -130,7 +141,7 @@ pub(super) fn with_nodes(name: &str, count: usize, look: impl FnOnce(&mut [Node]
 pub(super) struct Made {
     pub(super) signed: SignedBeaconBlock,
     pub(super) root: Root,
-    blobs: Vec<BlobSidecar>,
+    pub(super) blobs: Vec<BlobSidecar>,
 }
 
 /// A chain of signed blocks after the genesis, with blobs in every fourth one. Some slots
@@ -210,7 +221,7 @@ fn save(node: &mut Node, made: &Made) {
 /// Makes a node one that started from the block at `ANCHOR`, without its blobs.
 pub(super) fn start_at_anchor(node: &mut Node, made: &[Made]) {
     let anchor = made.last().unwrap();
-    let s = node.settings.spec.at(Fork::Electra);
+    let s = node.spec_at(anchor.signed.message.slot);
     let record = Record::block(anchor.root, encode(&s, &anchor.signed)).unwrap();
     node.database.save(&[record]).unwrap();
     node.anchor = Place {
@@ -223,7 +234,7 @@ pub(super) fn start_at_anchor(node: &mut Node, made: &[Made]) {
     node.store.time_ms = node.store.genesis_time_ms + (ANCHOR + 40) * ms + ms / 2;
 }
 
-fn status() -> StatusV2 {
+pub(super) fn status() -> StatusV2 {
     StatusV2 {
         fork_digest: [0; 4],
         finalized_root: [0; 32],
@@ -236,12 +247,16 @@ fn status() -> StatusV2 {
 
 /// How a node answers.
 #[derive(Clone, Copy, PartialEq)]
-enum Way {
+pub(super) enum Way {
     Honest,
     /// It sends a block with another signature, as a bad copy of a good block.
     BadSignature,
     /// It sends a blob whose proof is another's.
     BadBlob,
+    /// It sends a payload with another signature.
+    BadPayload,
+    /// It sends a payload that its block didn't promise.
+    OtherPayload,
 }
 
 /// Writes what the backfiller gave its writer and takes it back, as the writer's thread and
@@ -255,7 +270,7 @@ pub(super) fn write(backfill: &mut Backfiller, writer: &Writer, node: &mut Node)
 
 /// Answers what the node asked for, as the others would. Gives how often each was blamed.
 /// Without a writer, nothing is written, as if the disk were too busy.
-fn run(
+pub(super) fn run(
     nodes: &mut [Node],
     ways: &[Way],
     backfill: &mut Backfiller,
@@ -316,6 +331,16 @@ fn run(
                             .compute_blob_kzg_proof(&vec![0; 131_072], &sidecar.kzg_commitment)
                             .unwrap();
                     }
+                    (reqresp::Answer::Payload(signed), Way::BadPayload)
+                        if signed.message.payload.slot_number == 20 =>
+                    {
+                        signed.signature = key(99).sign(b"another").to_bytes();
+                    }
+                    (reqresp::Answer::Payload(signed), Way::OtherPayload)
+                        if signed.message.payload.slot_number == 20 =>
+                    {
+                        signed.message.payload.gas_used ^= 1;
+                    }
                     _ => {}
                 }
                 backfill.take_part(client, &SETUP, ask.number, answer);
@@ -323,6 +348,8 @@ fn run(
             backfill.end(client, &SETUP, ask.number, true, now);
         }
         client.store.time_ms += 1_000;
+        // Others may check what came meanwhile.
+        pause(1);
         if backfill.earliest(client) == 0 {
             break;
         }

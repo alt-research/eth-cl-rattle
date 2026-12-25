@@ -1835,6 +1835,7 @@ impl<'a> Chain<'a> {
                 commitments,
                 sidecars: vec![sidecar],
             }],
+            payloads: Vec::new(),
         });
     }
 

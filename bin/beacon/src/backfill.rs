@@ -20,16 +20,17 @@
 // does the slot that other nodes are told go down, a few blocks at a time, as the specs
 // allow, and the folder's beginning notes it for a restart.
 //
-// The proofs of columns are most of the work. So the columns of all blocks of an answer are
-// gathered and checked together, on a thread of their own, and the answer ends for the plan
-// once that is done.
+// The proofs of columns and the signatures of payloads are most of the work. So the columns or
+// payloads of all blocks of an answer are gathered and checked together, on a thread of their
+// own, and the answer ends for the plan once that is done.
 
 use crate::network::Order;
 use crate::node::{Node, add_data, log};
-use crate::prover::{Ended, Job as Proofs, Proved, Proving};
+use crate::prover::{Ended, Job as Proofs, Proved, Proving, SignedPayload};
 use crate::proving::{BlockColumns, count_columns};
 use crate::queue::Queue;
 use crate::writer::{Job, Outcome, Writer, Writes};
+use bls::{SignatureSet, verify_batch};
 use follow::{Block, Place};
 use kzg::Setup;
 use payload_hash::block_hash;
@@ -167,7 +168,7 @@ pub struct Backfiller {
     fill: Option<Fill>,
     /// The number of the last request of the walks for columns that are over.
     fill_number: u64,
-    /// The columns of answers that haven't ended, which are checked together.
+    /// The columns and payloads of answers that haven't ended, which are checked together.
     gathered: Vec<Proofs>,
     /// The thread that checks them. Without it, the chain's does.
     proving: Option<Proving>,
@@ -806,10 +807,11 @@ impl Backfiller {
 
     /// Takes a part of an answer: a block, a blob, a column or a payload.
     pub fn take_part(&mut self, node: &mut Node, setup: &Setup, number: u64, answer: Answer) {
-        if let Answer::Column(sidecar) = answer {
-            self.gather(node, setup, number, sidecar);
-            return;
-        }
+        let answer = match answer {
+            Answer::Column(sidecar) => return self.gather_column(node, setup, number, sidecar),
+            Answer::Payload(signed) => return self.gather_payload(node, number, &signed),
+            answer => answer,
+        };
         let Some(plan) = self.plan_of(number) else {
             return;
         };
@@ -826,7 +828,6 @@ impl Backfiller {
                 true
             }
             Answer::Blob(sidecar) => take_blob(node, setup, plan, number, &sidecar),
-            Answer::Payload(signed) => take_payload(node, plan, number, &signed),
             _ => false,
         };
         if !is_right {
@@ -870,7 +871,13 @@ impl Backfiller {
 
     /// Keeps a column for the others of the same answer, if it is one that its block has. From
     /// Gloas on, the bid has its commitments.
-    fn gather(&mut self, node: &Node, setup: &Setup, number: u64, sidecar: DataColumnSidecar) {
+    fn gather_column(
+        &mut self,
+        node: &Node,
+        setup: &Setup,
+        number: u64,
+        sidecar: DataColumnSidecar,
+    ) {
         if !self.is_awaited(number) {
             return;
         }
@@ -905,14 +912,7 @@ impl Backfiller {
             plan.blame(number);
             return;
         }
-        if !self.gathered.iter().any(|job| job.number == number) {
-            self.gathered.push(Proofs {
-                number,
-                from: 0,
-                blocks: Vec::new(),
-            });
-        }
-        let Some(job) = self.gathered.iter_mut().find(|job| job.number == number) else {
+        let Some(job) = self.job_of(number) else {
             return;
         };
         match job.blocks.iter_mut().find(|block| block.root == root) {
@@ -929,12 +929,64 @@ impl Backfiller {
                 sidecars: vec![sidecar],
             }),
         }
-        if count_columns(&job.blocks) >= self.most_gathered {
+        let count = count_columns(&job.blocks);
+        if count >= self.most_gathered {
             self.prove(node, setup, number);
         }
     }
 
-    /// Has the gathered columns of an answer checked, on the other thread if there is one.
+    /// Keeps a payload's envelope for the others of the same answer, if it is what its block's
+    /// bid promised, as the specs' `verify_backfilled_execution_payload_envelope` wants. Its
+    /// signature is checked later.
+    fn gather_payload(
+        &mut self,
+        node: &mut Node,
+        number: u64,
+        signed: &SignedExecutionPayloadEnvelope,
+    ) {
+        if !self.is_awaited(number) {
+            return;
+        }
+        let root = signed.message.beacon_block_root;
+        let Some(plan) = self.plan_of(number) else {
+            return;
+        };
+        let Some(block) = plan.block(&root) else {
+            return;
+        };
+        let message = &block.signed.message;
+        let s = node.spec_at(message.slot);
+        let Some(signatures) = signatures_of_payload(node, message, signed) else {
+            // Blamed with the others in the next turn.
+            plan.blame(number);
+            return;
+        };
+        let Some(job) = self.job_of(number) else {
+            return;
+        };
+        if !job.payloads.iter().any(|payload| payload.root == root) {
+            job.payloads.push(SignedPayload {
+                root,
+                ssz: encode(&s, signed),
+                signatures,
+            });
+        }
+    }
+
+    /// What is gathered of an answer.
+    fn job_of(&mut self, number: u64) -> Option<&mut Proofs> {
+        if !self.gathered.iter().any(|job| job.number == number) {
+            self.gathered.push(Proofs {
+                number,
+                from: 0,
+                blocks: Vec::new(),
+                payloads: Vec::new(),
+            });
+        }
+        self.gathered.iter_mut().find(|job| job.number == number)
+    }
+
+    /// Has what is gathered of an answer checked, on the other thread if there is one.
     fn prove(&mut self, node: &Node, setup: &Setup, number: u64) {
         for job in std::mem::take(&mut self.gathered) {
             if job.number != number {
@@ -948,8 +1000,8 @@ impl Backfiller {
         }
     }
 
-    /// Hands the plan the columns that the other thread has checked, and then ends the answers
-    /// that they came in.
+    /// Hands the plan what the other thread has checked, and then ends the answers that it came
+    /// in.
     fn take_proved(&mut self) {
         let Some(proving) = &mut self.proving else {
             return;
@@ -967,7 +1019,7 @@ impl Backfiller {
         }
     }
 
-    /// Hands the plan the right columns of an answer. One that isn't blames the node.
+    /// Hands the plan what is right in an answer. If something isn't, the node is blamed.
     fn use_proved(&mut self, proved: Proved) {
         let number = proved.number;
         let Some(plan) = self.plan_of(number) else {
@@ -980,6 +1032,10 @@ impl Backfiller {
             for (index, ssz) in block.columns {
                 plan.take_data(number, DataKind::Columns, &block.root, index, ssz);
             }
+        }
+        for (root, ssz) in proved.payloads {
+            // A payload that no block builds on may come too, and isn't kept.
+            plan.take_payload(number, &root, ssz);
         }
     }
 
@@ -1288,29 +1344,6 @@ fn take_blob(
     is_right
 }
 
-/// A payload's envelope, if it is what its block's bid promised, as the specs'
-/// `verify_backfilled_execution_payload_envelope` wants.
-fn take_payload(
-    node: &mut Node,
-    plan: &mut Backfill,
-    number: u64,
-    signed: &SignedExecutionPayloadEnvelope,
-) -> bool {
-    let envelope = &signed.message;
-    let root = envelope.beacon_block_root;
-    let Some(block) = plan.block(&root) else {
-        return true;
-    };
-    let message = &block.signed.message;
-    if !is_right_payload(node, message, signed) {
-        return false;
-    }
-    let s = node.spec_at(message.slot);
-    // A payload that no block builds on may come too, and isn't kept.
-    plan.take_payload(number, &root, encode(&s, signed));
-    true
-}
-
 /// Whether an envelope holds the payload that a block's bid promised, signed by its builder
 /// where the key is known.
 pub(crate) fn is_right_payload(
@@ -1318,6 +1351,16 @@ pub(crate) fn is_right_payload(
     message: &BeaconBlock,
     signed: &SignedExecutionPayloadEnvelope,
 ) -> bool {
+    signatures_of_payload(node, message, signed).is_some_and(|signatures| verify_batch(&signatures))
+}
+
+/// The same, except that the signature is still to be checked. Gives none if the key isn't
+/// known, and nothing if the envelope isn't right.
+fn signatures_of_payload(
+    node: &mut Node,
+    message: &BeaconBlock,
+    signed: &SignedExecutionPayloadEnvelope,
+) -> Option<Vec<SignatureSet>> {
     let envelope = &signed.message;
     let s = node.spec_at(message.slot);
     let bid = &message.body.signed_execution_payload_bid.message;
@@ -1337,26 +1380,24 @@ pub(crate) fn is_right_payload(
             &envelope.execution_requests,
         ) == payload.block_hash;
     if !is_right {
-        return false;
+        return None;
     }
     let proposer = message.proposer_index;
     let slot = message.slot;
-    is_signed_envelope(node, signed, proposer, slot)
+    signatures_of_envelope(node, signed, proposer, slot)
 }
 
-/// Whether the builder signed a payload. It is known only for the proposer's own payloads
+/// The builder's signature of a payload. The key is known only for the proposer's own payloads
 /// and for builders who were in the registry then; other payloads are kept as they came.
-fn is_signed_envelope(
+fn signatures_of_envelope(
     node: &mut Node,
     signed: &SignedExecutionPayloadEnvelope,
     proposer: u64,
     slot: u64,
-) -> bool {
+) -> Option<Vec<SignatureSet>> {
     let spec = node.settings.spec;
     let genesis_root = node.store.genesis_validators_root;
-    let Some(head) = node.store.find(&node.head) else {
-        return false;
-    };
+    let head = node.store.find(&node.head)?;
     let epoch = slot.checked_div(spec.slots_per_epoch).unwrap_or(0);
     let fork = spec.fork_at(epoch);
     let s = spec.at(fork);
@@ -1364,29 +1405,29 @@ fn is_signed_envelope(
     let outcome = node.store.at_block(head, |step: &mut Step| {
         if step.s.has(Fork::Izar) && !s.has(Fork::Izar) {
             // The state no longer has the keys from before.
-            return true;
+            return Some(Vec::new());
         }
         let (pubkey, key) = if index == SELF_BUILD {
             match step.validator(proposer) {
                 Ok(validator) => (validator.pubkey, validator.pq_pubkey()),
-                Err(_) => return false,
+                Err(_) => return None,
             }
         } else {
             match step.builder(index) {
                 Ok(builder) if builder.deposit_epoch < epoch => (builder.pubkey, builder.pq_pubkey),
-                Ok(_) => return true,
-                Err(_) => return true,
+                Ok(_) => return Some(Vec::new()),
+                Err(_) => return Some(Vec::new()),
             }
         };
         let domain = signing::domain(&s, DOMAIN_BEACON_BUILDER, s.version_of(fork), genesis_root);
         let message = signing::signing_root(&s, &signed.message, &domain);
         if s.has(Fork::Izar) {
             step.expect_pq_signature(&key, &message, &signed.pq_signature);
-            return step.settle().is_ok();
+            return step.settle().is_ok().then(Vec::new);
         }
         step.expect_signature(&[pubkey], &message, &signed.signature)
-            .is_ok()
-            && step.settle().is_ok()
+            .ok()?;
+        Some(step.take_signatures())
     });
-    outcome == Ok(true)
+    outcome.ok().flatten()
 }
