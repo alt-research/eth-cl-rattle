@@ -285,10 +285,11 @@ crates/store/check/kill.py $C CHAIN OTHER_FOLDER 50
   same test fails if a whole one goes before its blinded one is there, or if one after the
   anchor is blinded.
 - **Packing.** The same disk loses power before, during and after each step of a chain whose old
-  blocks are packed: 7,910 crashes, and 877 more in runs that go on after each. After each, every
-  block and envelope is there, in its own file or in its pack. The same test fails if the packs'
-  folder isn't synced before the files go. Thirteen mistakes put in on purpose, such as files that go
-  before their pack is there, or packs made while older blocks still come, each make a test fail.
+  blocks and columns are packed: 10,164 crashes, and 908 more in runs that go on after each. After each,
+  every block, envelope and column is there, in its own file or in its pack. The same test fails if the
+  packs' folder isn't synced before the files go. Mistakes put in on purpose, such as files that go
+  before their pack is there, or packs made while older blocks still come, make tests fail: 13 of 13 for
+  blocks, and [14 of 15](../../docs/TESTS.md#old-columns-in-packs) for columns and what came with them.
 - **Damage.** Each bit of a record is flipped and each length is tried. States, blocks and
   pointers are damaged in a full database, which has to find the next best.
 - **Real chains.** `store_check` writes them as a node would, and compares all that it finds

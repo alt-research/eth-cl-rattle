@@ -1198,8 +1198,6 @@ at 08:21 UTC, now with the columns of 45,686 blocks, many of 8 custody groups. I
 - **Mistakes on purpose.** Of 15 in the code of this change, 14 make a test fail. The last one leaves out a
   comparison that no input can fail as long as the rest is right.
 
-FRESH_FOLDER
-
 ### Columns that wait for the disk
 
 On December 25, 2026, our node with validators on `hegota-devnet-0` took 4.5 GB of memory. More ETH for them had
