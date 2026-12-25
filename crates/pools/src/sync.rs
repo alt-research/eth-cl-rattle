@@ -1,10 +1,10 @@
 // Signatures of the sync committee for the head.
 
-use crate::votes::Group;
+use crate::votes::{Group, decoded};
 use bls::Signature;
 use table::Table;
 use transition::constants::{INFINITY_SIGNATURE, SYNC_COMMITTEE_SUBNET_COUNT};
-use transition::{Invalid, Outcome, Step, ensure};
+use transition::{Outcome, Step, ensure};
 use types::network::{SyncCommitteeContribution, SyncCommitteeMessage};
 use types::{Fork, Root, Spec, Ssz, SyncAggregate, shape};
 
@@ -33,13 +33,6 @@ fn part_size(s: &Spec) -> usize {
     (s.sync_committee_size / SYNC_COMMITTEE_SUBNET_COUNT) as usize
 }
 
-pub(crate) fn decompress(signature: &types::Signature) -> Outcome<Signature> {
-    match Signature::from_bytes(signature) {
-        Some(signature) => Ok(signature),
-        None => Err(Invalid("a signature is no valid point")),
-    }
-}
-
 impl SyncSignatures {
     pub fn new() -> SyncSignatures {
         SyncSignatures {
@@ -64,13 +57,14 @@ impl SyncSignatures {
     }
 
     /// Adds the signature of one member, which came on a subnet. Whoever has
-    /// several places in that part of the committee signs for each of them. Says
-    /// whether it's new.
+    /// several places in that part of the committee signs for each of them. `known` is
+    /// the signature if it is decoded already. Says whether it's new.
     pub fn add_message(
         &mut self,
         step: &Step,
         signed: &SyncCommitteeMessage,
         subnet: u64,
+        known: Option<Signature>,
     ) -> Outcome<bool> {
         ensure(
             subnet < SYNC_COMMITTEE_SUBNET_COUNT,
@@ -89,7 +83,7 @@ impl SyncSignatures {
             }
         }
         ensure(!places.is_empty(), "a validator isn't in the subcommittee")?;
-        let signature = decompress(&signed.signature)?;
+        let signature = decoded(&signed.signature, known)?;
         let key = (signed.slot, signed.beacon_block_root, subnet);
         let Some(group) = self.group(&step.s, key) else {
             return Ok(false);
@@ -103,17 +97,18 @@ impl SyncSignatures {
         Ok(is_new)
     }
 
-    /// Adds signatures that are put together already.
+    /// Adds signatures that are put together already. `known` is their sum if it is decoded.
     pub fn add_contribution(
         &mut self,
         s: &Spec,
         contribution: &SyncCommitteeContribution,
+        known: Option<Signature>,
     ) -> Outcome<bool> {
         ensure(
             contribution.subcommittee_index < SYNC_COMMITTEE_SUBNET_COUNT,
             "there is no such subcommittee",
         )?;
-        let signature = decompress(&contribution.signature)?;
+        let signature = decoded(&contribution.signature, known)?;
         let key = (
             contribution.slot,
             contribution.beacon_block_root,

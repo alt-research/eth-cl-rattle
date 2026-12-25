@@ -29,20 +29,18 @@ impl Store {
         }
     }
 
-    /// Whether a block that nothing builds on agrees with what is justified and
-    /// final.
-    fn is_leaf_viable(&self, place: usize) -> bool {
+    /// Whether a block that nothing builds on agrees with what is justified.
+    fn is_leaf_justified(&self, place: usize) -> bool {
         let source = self.voting_source(place);
-        let is_justified = self.justified.epoch == 0
+        self.justified.epoch == 0
             || source == self.justified.epoch
-            || source.saturating_add(2) >= self.current_epoch();
-        let is_final = self.finalized.epoch == 0 || self.has_checkpoint(place, &self.finalized);
-        is_justified && is_final
+            || source.saturating_add(2) >= self.current_epoch()
     }
 
     /// For each node, whether the head can be there or further on.
     fn viable_nodes(&self) -> PerNode<bool> {
         let count = self.entries.len();
+        let has_final = self.all_with_checkpoint(&self.finalized);
         let mut viable = vec![[false; 3]; count];
         let mut has_children = vec![[false; 3]; count];
         let mut place = count;
@@ -59,7 +57,8 @@ impl Store {
                 *own = [false; 3];
                 continue;
             }
-            let is_leaf_viable = self.is_leaf_viable(place);
+            let is_final = self.finalized.epoch == 0 || has_final.get(place) == Some(&true);
+            let is_leaf_viable = is_final && self.is_leaf_justified(place);
             let [empty, full, rest] = *children;
             if entry.has_late_payload() {
                 own[0] |= !empty && is_leaf_viable;

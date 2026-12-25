@@ -56,6 +56,8 @@ best on plain functions and loops.
 | All rewards and penalties of an epoch in one pass over the validators | Lighthouse (`single_pass.rs`) | `reward` in [rewards.rs](../crates/transition/src/rewards.rs) |
 | All votes counted in one pass, when many have moved since the last count | Lodestar (`computeDeltas`, which always goes through all) | `count_votes` in [attestations.rs](../crates/fork_choice/src/attestations.rs) |
 | Votes wait a moment for others, to be checked in one batch | Nimbus (10 ms, up to 72 signatures), Lodestar (100 ms at most, 32 signatures) | `GATHER`, 10 ms, and `MOST_SIGNATURES`, 32, in [news.rs](../bin/beacon/src/news.rs) |
+| A vote's signature decoded once: what blocks are made from takes it as the check left it | Nimbus (`CookedSig`), Teku (`BLSSignature`, which keeps what it decoded). Lodestar decodes it again, without the check for the subgroup | `decoded` in [votes.rs](../crates/pools/src/votes.rs), only for a signature with the same bytes |
+| Whether the final block is in a block's chain, not looked for block by block each time that the head is chosen | Nimbus, which notes it for each block (`sharedFinalizedEpoch`) | `all_with_checkpoint` in [tree.rs](../crates/fork_choice/src/tree.rs), one pass over all blocks |
 | Blocks of fork choice in one list, each after its parent | The proto-array, by protolambda, which most clients use | [tree.rs](../crates/fork_choice/src/tree.rs) |
 | Keeping only the newest messages for slashing protection | EIP-3076's minimal strategy | [slashing_protection](../crates/slashing_protection/src) |
 | Running the official vectors as the main test | All clients | [tests/conformance](../tests/conformance) |
@@ -91,6 +93,7 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Proving all columns of a block together | Lighthouse |
 | QUIC on the UDP port of the same number as TCP's, `--quic-port` for another one, and `--disable-quic` | ethlambda and Prysm for the number; Lighthouse, Grandine and Nimbus for the option of the port; Lighthouse, Prysm and Grandine for the other |
 | Dialing a node over QUIC when its record has `quic`, and over TCP if QUIC gives no answer | Lighthouse, which waits 250 ms before it also tries TCP; Lodestar and ethlambda |
+| No answer for a minute to new connections from the address of a node that was just turned away | go-libp2p, which limits new connections by address before any handshake; ethlambda, which limits those of one address |
 | Counting peers by direction and transport, in `libp2p_peers_multi` | Lighthouse, Grandine |
 | A block counts once the columns that this node checks are here and proved | All clients |
 | Answering `status/2` and `metadata/3` before Fulu as well, since Nimbus asks for no others | Lighthouse |

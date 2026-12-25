@@ -2,6 +2,7 @@
 // never to panic, and a test that fails has to. `produce` tests whole chains of blocks
 // from these pools.
 
+use crate::votes::decoded;
 use crate::*;
 use bls::{SecretKey, Signature};
 use transition::constants::*;
@@ -206,25 +207,49 @@ fn groups_are_limited() {
 }
 
 #[test]
+fn a_decoded_signature_only_counts_for_its_own_bytes() {
+    let own = signature(1);
+    let bytes = own.to_bytes();
+    for known in [None, Some(own), Some(signature(2))] {
+        assert_eq!(decoded(&bytes, known), Ok(own));
+        assert!(decoded(&[1; 96], known).is_err());
+    }
+
+    // The same for a vote that comes into a pool.
+    let (s, mut state, mut shared) = network(Fork::Electra);
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    let vote = single(&mut step, 9, 1, 0);
+    let root = data(&step, 9).root(&s);
+    let right = Signature::from_bytes(&vote.signature).unwrap();
+    for known in [right, Signature::aggregate(&[right, right])] {
+        let mut pool = Attestations::new();
+        let added = pool.add_single(&mut step, &vote, Some(known));
+        assert_eq!(added, Ok(true));
+        let made = pool.aggregate(&step, &root, 1).unwrap();
+        assert_eq!(made.signature, vote.signature);
+    }
+}
+
+#[test]
 fn votes_of_all_committees_go_together() {
     let (s, mut state, mut shared) = network(Fork::Electra);
     let mut step = Step::new(&s, &mut state, &mut shared);
     let mut pool = Attestations::new();
     for (index, place) in [(1, 0), (1, 3), (0, 2)] {
         let vote = single(&mut step, 9, index, place);
-        assert_eq!(pool.add_single(&mut step, &vote), Ok(true));
-        assert_eq!(pool.add_single(&mut step, &vote), Ok(false));
+        assert_eq!(pool.add_single(&mut step, &vote, None), Ok(true));
+        assert_eq!(pool.add_single(&mut step, &vote, None), Ok(false));
     }
     // Votes of others don't come in.
     let mut wrong = single(&mut step, 9, 1, 1);
     wrong.attester_index = step.committee(9, 0).unwrap()[0];
-    assert!(pool.add_single(&mut step, &wrong).is_err());
+    assert!(pool.add_single(&mut step, &wrong, None).is_err());
     wrong = single(&mut step, 9, 1, 1);
     wrong.committee_index = 2;
-    assert!(pool.add_single(&mut step, &wrong).is_err());
+    assert!(pool.add_single(&mut step, &wrong, None).is_err());
     wrong = single(&mut step, 9, 1, 1);
     wrong.signature = [1; 96];
-    assert!(pool.add_single(&mut step, &wrong).is_err());
+    assert!(pool.add_single(&mut step, &wrong, None).is_err());
 
     // An aggregator puts the votes of its committee together.
     let root = data(&step, 9).root(&s);
@@ -242,8 +267,8 @@ fn votes_of_all_committees_go_together() {
     assert!(pool.list(&s, None, Some(2)).is_empty());
     // What it makes can be added too, but says nothing new to a pool that has it all.
     let mut other = Attestations::new();
-    assert_eq!(other.add(&mut step, &aggregate), Ok(true));
-    assert_eq!(other.add(&mut step, &aggregate), Ok(false));
+    assert_eq!(other.add(&mut step, &aggregate, None), Ok(true));
+    assert_eq!(other.add(&mut step, &aggregate, None), Ok(false));
 
     let chosen = pool.choose(&mut step).unwrap();
     assert_eq!(chosen.len(), 1);
@@ -274,11 +299,11 @@ fn the_best_votes_come_first() {
             vote = single(&mut step, 8, 0, 0);
         }
         vote.data.beacon_block_root = [other; 32];
-        assert_eq!(pool.add_single(&mut step, &vote), Ok(true));
+        assert_eq!(pool.add_single(&mut step, &vote, None), Ok(true));
         if other == 8 {
             let mut second = single(&mut step, 8, 0, 1);
             second.data = vote.data;
-            assert_eq!(pool.add_single(&mut step, &second), Ok(true));
+            assert_eq!(pool.add_single(&mut step, &second, None), Ok(true));
         }
     }
     assert_eq!(pool.len(), 9);
@@ -290,9 +315,9 @@ fn the_best_votes_come_first() {
     // One committee's member can't gain twice.
     let mut pool = Attestations::new();
     let mut vote = single(&mut step, 9, 0, 0);
-    pool.add_single(&mut step, &vote).unwrap();
+    pool.add_single(&mut step, &vote, None).unwrap();
     vote.data.beacon_block_root = [9; 32];
-    pool.add_single(&mut step, &vote).unwrap();
+    pool.add_single(&mut step, &vote, None).unwrap();
     assert_eq!(pool.choose(&mut step).unwrap().len(), 1);
 }
 
@@ -305,7 +330,7 @@ fn votes_that_a_block_cannot_have() {
         let mut vote = good.clone();
         change(&mut vote.data);
         let mut pool = Attestations::new();
-        match pool.add_single(&mut step, &vote) {
+        match pool.add_single(&mut step, &vote, None) {
             Ok(_) => pool.choose(&mut step).unwrap().len(),
             Err(_) => 99,
         }
@@ -320,14 +345,14 @@ fn votes_that_a_block_cannot_have() {
     let mut vote = good.clone();
     vote.data.slot = 11;
     vote.attester_index = step.committee(11, 0).unwrap()[0];
-    pool.add_single(&mut step, &vote).unwrap();
+    pool.add_single(&mut step, &vote, None).unwrap();
     assert!(pool.choose(&mut step).unwrap().is_empty());
 
     // On a chain with other committees, the bits would stand for others.
     step.process_slots(19).unwrap();
     let good = single(&mut step, 17, 0, 0);
     let mut pool = Attestations::new();
-    pool.add_single(&mut step, &good).unwrap();
+    pool.add_single(&mut step, &good, None).unwrap();
     assert_eq!(pool.choose(&mut step).unwrap().len(), 1);
     let mut fork = step.state.clone();
     let count = fork.block_roots.len();
@@ -350,7 +375,7 @@ fn before_electra_each_committee_is_alone() {
             attestation.aggregation_bits = bits(set);
             attestation.signature = signature(index).to_bytes();
             assert_eq!(
-                pool.add(&mut step, &attestation),
+                pool.add(&mut step, &attestation, None),
                 Ok(true),
                 "{fork:?} {set}"
             );
@@ -385,7 +410,7 @@ fn old_votes_go() {
     let mut pool = Attestations::new();
     for slot in [0, 7, 8, 10] {
         let vote = single(&mut step, slot, 0, 0);
-        pool.add_single(&mut step, &vote).unwrap();
+        pool.add_single(&mut step, &vote, None).unwrap();
     }
     for (slot, left) in [(15, 4), (16, 2), (23, 2), (24, 0)] {
         pool.prune(slot, s.slots_per_epoch);
@@ -395,7 +420,7 @@ fn old_votes_go() {
     for i in 0..300u64 {
         let mut vote = single(&mut step, 9, 0, 0);
         vote.data.beacon_block_root[..8].copy_from_slice(&i.to_le_bytes());
-        assert_eq!(pool.add_single(&mut step, &vote), Ok(i < 256));
+        assert_eq!(pool.add_single(&mut step, &vote, None), Ok(i < 256));
     }
 }
 
@@ -422,9 +447,9 @@ fn sync_signatures() {
         .find(|i| step.state.validators.get(*i).unwrap().pubkey == member)
         .unwrap() as u64;
     message.signature = signature(1).to_bytes();
-    assert_eq!(pool.add_message(&step, &message, 1), Ok(true));
-    assert_eq!(pool.add_message(&step, &message, 1), Ok(false));
-    assert!(pool.add_message(&step, &message, 4).is_err());
+    assert_eq!(pool.add_message(&step, &message, 1, None), Ok(true));
+    assert_eq!(pool.add_message(&step, &message, 1, None), Ok(false));
+    assert!(pool.add_message(&step, &message, 4, None).is_err());
     let made = pool.contribution(10, &root, 1).unwrap();
     assert_eq!(made.aggregation_bits.count(), count);
     assert_eq!(
@@ -441,10 +466,10 @@ fn sync_signatures() {
     for (set, number) in [("11000000", 2), ("01110000", 3)] {
         contribution.aggregation_bits = bits(set);
         contribution.signature = signature(number).to_bytes();
-        assert_eq!(pool.add_contribution(&s, &contribution), Ok(true));
+        assert_eq!(pool.add_contribution(&s, &contribution, None), Ok(true));
     }
     contribution.subcommittee_index = 4;
-    assert!(pool.add_contribution(&s, &contribution).is_err());
+    assert!(pool.add_contribution(&s, &contribution, None).is_err());
     let aggregate = pool.choose(&s, 10, &root);
     let set = text(&aggregate.sync_committee_bits);
     assert_eq!(set[..size], *"00000000");
@@ -464,7 +489,7 @@ fn sync_signatures() {
     for (set, signature) in [("10000000", signature(1).to_bytes()), ("01000000", point)] {
         contribution.aggregation_bits = bits(set);
         contribution.signature = signature;
-        pool.add_contribution(&s, &contribution).unwrap();
+        pool.add_contribution(&s, &contribution, None).unwrap();
     }
     assert!(pool.choose(&s, 10, &root) == empty);
 }
@@ -635,18 +660,18 @@ fn payload_attestations() {
         };
     let mut pools = Pools::new();
     let pool = &mut pools.payloads;
-    assert_eq!(pool.add(&step, &message(8, false, false)), Ok(true));
-    assert_eq!(pool.add(&step, &message(7, true, true)), Ok(true));
-    assert_eq!(pool.add(&step, &message(7, true, true)), Ok(false));
-    assert_eq!(pool.add(&step, &message(9, true, true)), Ok(true));
+    assert_eq!(pool.add(&step, &message(8, false, false), None), Ok(true));
+    assert_eq!(pool.add(&step, &message(7, true, true), None), Ok(true));
+    assert_eq!(pool.add(&step, &message(7, true, true), None), Ok(false));
+    assert_eq!(pool.add(&step, &message(9, true, true), None), Ok(true));
     // Not in the committee, or in one that isn't known.
-    assert!(pool.add(&step, &message(6, true, true)).is_err());
+    assert!(pool.add(&step, &message(6, true, true), None).is_err());
     let mut late = message(7, true, true);
     late.data.slot = 40;
-    assert!(pool.add(&step, &late).is_err());
+    assert!(pool.add(&step, &late, None).is_err());
     let mut other = message(9, true, true);
     other.data.beacon_block_root = [9; 32];
-    assert_eq!(pool.add(&step, &other), Ok(true));
+    assert_eq!(pool.add(&step, &other, None), Ok(true));
 
     let chosen = pool.choose(&s, 10, &root);
     assert_eq!(chosen.len(), 2);
@@ -911,7 +936,7 @@ fn from_izar_on_slashings_are_only_of_those_who_broke_the_rules() {
     for place in 0..4 {
         for index in 0..2 {
             let vote = pq_single(&mut step, 18, index, place);
-            assert!(pools.add_vote(&mut step, &vote).unwrap());
+            assert!(pools.add_vote(&mut step, &vote, None).unwrap());
         }
     }
     // The larger one fills the block, so nobody can be slashed by the other one.

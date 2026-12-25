@@ -345,7 +345,8 @@ pub fn network(config: &str, state: &str, folder: &str) -> Done<()> {
             for attestation in blocks[seen].message.body.attestations.iter() {
                 // Those of an epoch that this state can't know yet come later.
                 for part in split(&mut step, attestation).unwrap_or_default() {
-                    pool.add(&mut step, &part).map_err(|e| e.0.to_string())?;
+                    pool.add(&mut step, &part, None)
+                        .map_err(|e| e.0.to_string())?;
                 }
             }
             seen += 1;

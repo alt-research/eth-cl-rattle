@@ -1,8 +1,8 @@
 // What the payload committee says of a block's payload: whether it was there in time, and
 // whether its blobs were (EIP-7732).
 
-use crate::sync::decompress;
-use crate::votes::Group;
+use crate::votes::{Group, decoded};
+use bls::Signature;
 use table::Table;
 use transition::{Outcome, Step, ensure};
 use types::network::PayloadAttestationMessage;
@@ -71,9 +71,14 @@ impl PayloadAttestations {
     }
 
     /// Adds the signature of one member. Whoever has several places in the committee
-    /// signs for each of them. The state has to know the committee of the slot. Says
-    /// whether the signature is new.
-    pub fn add(&mut self, step: &Step, signed: &PayloadAttestationMessage) -> Outcome<bool> {
+    /// signs for each of them. The state has to know the committee of the slot. `known`
+    /// is the signature if it is decoded already. Says whether it is new.
+    pub fn add(
+        &mut self,
+        step: &Step,
+        signed: &PayloadAttestationMessage,
+        known: Option<Signature>,
+    ) -> Outcome<bool> {
         let data = &signed.data;
         let committee = step.ptc(data.slot)?;
         let size = committee.len();
@@ -89,7 +94,7 @@ impl PayloadAttestations {
             !places.is_empty(),
             "a validator isn't in the payload committee",
         )?;
-        let signature = decompress(&signed.signature)?;
+        let signature = decoded(&signed.signature, known)?;
         let key = key(data);
         if !self.entries.contains(&key) {
             let mut count = 0usize;

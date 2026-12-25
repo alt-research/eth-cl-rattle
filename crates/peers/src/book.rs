@@ -253,8 +253,21 @@ impl Book {
         }
     }
 
+    /// Whether a node would be let in now: it isn't here already, and isn't banned.
+    pub fn lets_in(&self, name: &PeerId, now: u64) -> bool {
+        for entry in &self.entries {
+            if entry.contact.name == *name {
+                return !entry.is_here && entry.banned_until <= now;
+            }
+        }
+        true
+    }
+
     /// A node has proved its name on a new connection. Gives whether it may stay.
     pub fn arrive(&mut self, name: &PeerId, now: u64) -> bool {
+        if !self.lets_in(name, now) {
+            return false;
+        }
         if self.find(name).is_none() {
             let contact = Contact {
                 name: *name,
@@ -270,9 +283,6 @@ impl Book {
         }
         match self.find(name) {
             Some(entry) => {
-                if entry.is_here || entry.banned_until > now {
-                    return false;
-                }
                 entry.is_here = true;
                 entry.arrived_at = now;
                 true

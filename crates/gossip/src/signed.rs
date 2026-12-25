@@ -3,7 +3,7 @@
 
 use crate::gate::{Gate, Verdict, or_known, or_reject};
 use crate::seen::{Signed, Votes, has_all, note};
-use bls::{Hashes, SignatureSet, verify_batch, verify_batch_kept};
+use bls::{Hashes, Signature, SignatureSet, verify_batch, verify_batch_kept};
 use transition::{PqCheck, Step};
 use types::{IndexedAttestation, Root};
 
@@ -51,6 +51,16 @@ pub struct Unsettled {
     pub(crate) note: Note,
     /// The vote as a slasher takes it, if one watches.
     pub(crate) vote: Option<IndexedAttestation>,
+}
+
+impl Unsettled {
+    /// The signature that a pool keeps of the message, decoded: a vote's own, and that of the
+    /// votes in a message that puts some together. `None` from Izar on.
+    pub fn decoded(&self) -> Option<Signature> {
+        // Whoever puts votes together signs twice for that, and those come first.
+        let set = self.signatures.sets.last()?;
+        Some(set.signature)
+    }
 }
 
 /// Whether all signatures from before Izar are right.

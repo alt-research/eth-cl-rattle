@@ -94,6 +94,71 @@ fn only_the_core_counts_once_izar_starts() {
     assert_eq!(per_slot, CORE * BALANCE / slots);
 }
 
+/// The head is found with this for all blocks at once.
+#[test]
+fn a_checkpoint_is_found_for_all_blocks_at_once() {
+    let s = spec(5);
+    let mut number = 1u64;
+    let mut draw = move |below: u64| {
+        number = number
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (number >> 33) % below
+    };
+    let (mut with, mut without) = (0, 0);
+    for _ in 0..20 {
+        let mut store = store(&s, |_| {});
+        for i in 1..60u8 {
+            // Forks, and empty slots, also at the start of an epoch.
+            let parent = store.entries.len() - 1 - draw(4.min(i as u64)) as usize;
+            let mut block = BeaconBlock::zero(&s);
+            block.slot = store.entries[parent].slot + 1 + draw(3);
+            block.parent_root = store.entries[parent].root;
+            let state = store.entries[0].state.clone();
+            let mut entry = store.new_entry([i; 32], &block, state, Some(parent));
+            // Someone may have the first block's root and yet no parent.
+            if draw(30) == 0 {
+                entry.parent = None;
+            }
+            store.insert(entry);
+        }
+        for epoch in [0, 1, 2, 3, 5, 9, u64::MAX] {
+            for of in 0..store.entries.len() {
+                let root = store.entries[of].root;
+                let checkpoint = Checkpoint { epoch, root };
+                let found = store.all_with_checkpoint(&checkpoint);
+                assert_eq!(found.len(), store.entries.len());
+                for (place, found) in found.into_iter().enumerate() {
+                    assert_eq!(found, store.has_checkpoint(place, &checkpoint), "{place}");
+                    if found {
+                        with += 1;
+                    } else {
+                        without += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(with > 5000 && without > 5000, "{with} and {without}");
+}
+
+/// The official tests pass without this rule, since what is justified builds on what is final.
+#[test]
+fn the_head_builds_on_the_final_block() {
+    let s = spec(5);
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, 3);
+    let block = first_block(&store, 1);
+    let state = store.entries[0].state.clone();
+    let entry = store.new_entry(block.root(&s), &block, state, Some(0));
+    store.insert(entry);
+    assert_eq!(store.head().unwrap().place, 1);
+    for (root, place) in [([9; 32], 0), (store.entries[1].root, 1)] {
+        store.finalized = Checkpoint { epoch: 1, root };
+        assert_eq!(store.head().unwrap().place, place);
+    }
+}
+
 #[test]
 fn who_is_far_behind_counts_as_the_chain_did() {
     let s = spec(5);

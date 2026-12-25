@@ -955,7 +955,7 @@ impl Validating for Api<'_, '_> {
                 }
                 self.publish(Topic::Vote(subnet), epoch, encode(&s, &vote));
                 let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
-                self.desk.keep_vote(&mut gate, &vote);
+                self.desk.keep_vote(&mut gate, &vote, None);
             }
             Handed::Aggregate(signed) => {
                 if !is_new(self.gate().aggregate(&signed))? {
@@ -966,7 +966,7 @@ impl Validating for Api<'_, '_> {
                 let epoch = aggregate.data.target.epoch;
                 self.publish(Topic::Aggregate, epoch, encode(&s, &signed));
                 let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
-                self.desk.keep_aggregate(&mut gate, aggregate);
+                self.desk.keep_aggregate(&mut gate, aggregate, None);
                 self.votes.push(signed.message.aggregate);
             }
             Handed::SyncMessage(message) => {
@@ -982,7 +982,7 @@ impl Validating for Api<'_, '_> {
                     }
                     self.publish(Topic::SyncMessage(subnet), epoch, encode(&s, &message));
                     let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
-                    self.desk.keep_sync(&mut gate, &message, subnet);
+                    self.desk.keep_sync(&mut gate, &message, subnet, None);
                 }
             }
             Handed::Contribution(signed) => {
@@ -993,7 +993,7 @@ impl Validating for Api<'_, '_> {
                 let s = self.node.spec_at(contribution.slot);
                 let epoch = self.epoch_of(contribution.slot);
                 self.publish(Topic::Contribution, epoch, encode(&s, &signed));
-                self.desk.keep_contribution(&s, contribution);
+                self.desk.keep_contribution(&s, contribution, None);
             }
             Handed::Exit(signed) => {
                 if !is_new(self.gate().voluntary_exit(&signed))? {
@@ -1014,7 +1014,7 @@ impl Validating for Api<'_, '_> {
                 // It was checked, so it counts.
                 let _ = self.node.store.on_checked_payload_vote(&message);
                 let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
-                self.desk.keep_payload_vote(&mut gate, &message);
+                self.desk.keep_payload_vote(&mut gate, &message, None);
             }
             Handed::Bid(signed) => {
                 if !is_new(self.gate().bid(&signed))? {

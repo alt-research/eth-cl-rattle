@@ -70,6 +70,12 @@ const QUIC_REST: u64 = HOUR;
 /// How many nodes are remembered as having no QUIC.
 const MOST_WITHOUT_QUIC: usize = 1024;
 
+/// How long no new connection over QUIC is looked at from the address of a node that wasn't
+/// let in, in milliseconds, and how many such addresses are remembered. Not for longer, as
+/// another node could have the address by then.
+const AWAY_REST: u64 = 60 * SECOND;
+const MOST_TURNED_AWAY: usize = 256;
+
 /// With more handshakes over QUIC than this at once, new clients have to come back with a
 /// token, which proves that they are at their address (RFC 9000, section 8.1).
 const MOST_HANDSHAKES: usize = 16;
@@ -350,6 +356,9 @@ struct Network {
     quic: Option<Quic>,
     /// The nodes whose QUIC didn't answer, and until when they are dialed over TCP only.
     without_quic: Vec<(PeerId, u64)>,
+    /// The addresses over QUIC of nodes that dialed but weren't let in, and until when no
+    /// new connection from there is looked at, unless the node would be let in again.
+    turned_away: Vec<(SocketAddr, PeerId, u64)>,
     /// What the router passes on to this node, when it says.
     outside: Option<Queue<Outside>>,
     /// What all that comes rings: orders, dialed and accepted connections, what comes over
@@ -497,6 +506,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         record: String::new(),
         quic,
         without_quic: Vec::new(),
+        turned_away: Vec::new(),
         outside: settings.outside,
         bell,
         door,
@@ -980,6 +990,32 @@ impl Network {
         }
     }
 
+    /// Whether a node that wasn't let in dialed from this address a short while ago, and
+    /// wouldn't be let in now either.
+    fn is_turned_away(&self, from: SocketAddr, now: u64) -> bool {
+        for (address, name, until) in &self.turned_away {
+            if *address == from && *until > now && !self.book.lets_in(name, now) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// A node that dialed over QUIC isn't let in. Without this, it could dial again at
+    /// once, and each handshake costs about 2 ms of CPU.
+    fn turn_away(&mut self, from: SocketAddr, name: PeerId, now: u64) {
+        let all = std::mem::take(&mut self.turned_away);
+        for (address, other, until) in all {
+            if address != from && until > now && self.turned_away.len() < MOST_TURNED_AWAY {
+                self.turned_away.push((address, other, until));
+            }
+        }
+        if self.turned_away.len() < MOST_TURNED_AWAY {
+            self.turned_away
+                .push((from, name, now.saturating_add(AWAY_REST)));
+        }
+    }
+
     /// Takes in the datagrams that have come over QUIC. Gives whether there were any.
     fn take_datagrams(&mut self, now: u64) -> Result<bool, String> {
         let arrived = match &self.quic {
@@ -994,7 +1030,7 @@ impl Network {
         for (datagram, from) in arrived {
             let datagram = datagram.as_slice();
             let micros = microseconds();
-            let accepts = self.calls.len() < self.most_calls();
+            let accepts = self.calls.len() < self.most_calls() && !self.is_turned_away(from, now);
             let Some(quic) = &self.quic else {
                 break;
             };
@@ -1413,6 +1449,11 @@ impl Network {
                     name != self.key.public().peer_id() && self.book.arrive(&name, now);
                 if !call.has_arrived {
                     call.fail("it is here already, or isn't let in");
+                    if call.dialed.is_none()
+                        && let Some(from) = call.quic_address()
+                    {
+                        self.turn_away(from, name, now);
+                    }
                 } else if let Some(suite) = call.link.suite() {
                     log(&format!("{} is here over QUIC, with {suite}", name.text()));
                 }

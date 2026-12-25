@@ -4,7 +4,7 @@ use crate::cases::{Case, fixed, member, number};
 use crate::resources::Resources;
 use crate::states;
 use fork_choice::{Execution, Store, Verdict};
-use gossip::{Gate, Refusal, Seen};
+use gossip::{Gate, Refusal, Seen, Unsettled};
 use json::Json;
 use kzg::Setup;
 use sidecars::are_columns_proved;
@@ -177,6 +177,22 @@ fn check_columns_together(sidecar: DataColumnSidecar, setup: &Setup) -> Result<(
     }
 }
 
+/// The node keeps the signature of a vote as it was decoded for the check. This is whether that
+/// is the one that `gossip` gives.
+fn check_decoded(
+    name: &str,
+    message: Result<Unsettled, Refusal>,
+    signature: &Signature,
+) -> Result<(), String> {
+    match message.map(|message| message.decoded()) {
+        Ok(Some(decoded)) if decoded.to_bytes() != *signature => {
+            Err(format!("{name}: another signature was decoded"))
+        }
+        // From Izar on there is none.
+        _ => Ok(()),
+    }
+}
+
 fn validate(
     case: &Case,
     s: &Spec,
@@ -204,11 +220,24 @@ fn validate(
             }
             result
         }
-        "attestation" => gate.attestation(&case.value::<Attestation>(s, name)?, subnet),
-        "single_attestation" => {
-            gate.single_attestation(&case.value::<SingleAttestation>(s, name)?, subnet)
+        "attestation" => {
+            let vote: Attestation = case.value(s, name)?;
+            let checked = gate.attestation_unsettled(&vote, subnet);
+            check_decoded(name, checked, &vote.signature)?;
+            gate.attestation(&vote, subnet)
         }
-        "aggregate" => gate.aggregate(&case.value::<SignedAggregateAndProof>(s, name)?),
+        "single_attestation" => {
+            let vote: SingleAttestation = case.value(s, name)?;
+            let checked = gate.single_attestation_unsettled(&vote, subnet);
+            check_decoded(name, checked, &vote.signature)?;
+            gate.single_attestation(&vote, subnet)
+        }
+        "aggregate" => {
+            let signed: SignedAggregateAndProof = case.value(s, name)?;
+            let checked = gate.aggregate_unsettled(&signed);
+            check_decoded(name, checked, &signed.message.aggregate.signature)?;
+            gate.aggregate(&signed)
+        }
         "voluntary_exit" => gate.voluntary_exit(&case.value::<SignedVoluntaryExit>(s, name)?),
         "proposer_slashing" => gate.proposer_slashing(&case.value::<ProposerSlashing>(s, name)?),
         "attester_slashing" => gate.attester_slashing(&case.value::<AttesterSlashing>(s, name)?),
@@ -216,9 +245,17 @@ fn validate(
             gate.credentials_change(&case.value::<SignedBlsToExecutionChange>(s, name)?)
         }
         "sync_committee_message" => {
-            gate.sync_message(&case.value::<SyncCommitteeMessage>(s, name)?, subnet)
+            let signed: SyncCommitteeMessage = case.value(s, name)?;
+            let checked = gate.sync_message_unsettled(&signed, subnet);
+            check_decoded(name, checked, &signed.signature)?;
+            gate.sync_message(&signed, subnet)
         }
-        "contribution" => gate.contribution(&case.value::<SignedContributionAndProof>(s, name)?),
+        "contribution" => {
+            let signed: SignedContributionAndProof = case.value(s, name)?;
+            let checked = gate.contribution_unsettled(&signed);
+            check_decoded(name, checked, &signed.message.contribution.signature)?;
+            gate.contribution(&signed)
+        }
         "blob_sidecar" => {
             let sidecar: BlobSidecar = case.value(s, name)?;
             gate.blob(&sidecar, subnet, resources.setup()?)
@@ -246,7 +283,10 @@ fn validate(
             gate.proposer_preferences(&case.value::<SignedProposerPreferences>(s, name)?)
         }
         "payload_attestation_message" => {
-            gate.payload_attestation(&case.value::<PayloadAttestationMessage>(s, name)?)
+            let signed: PayloadAttestationMessage = case.value(s, name)?;
+            let checked = gate.payload_attestation_unsettled(&signed);
+            check_decoded(name, checked, &signed.signature)?;
+            gate.payload_attestation(&signed)
         }
         _ => return Err(format!("no message {kind}")),
     })

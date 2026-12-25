@@ -133,6 +133,26 @@ impl Store {
         }
     }
 
+    /// For each block, whether a checkpoint is in its chain. It is what `has_checkpoint` says,
+    /// but takes one step for each block and not one for each block of its chain.
+    pub(crate) fn all_with_checkpoint(&self, checkpoint: &Checkpoint) -> Vec<bool> {
+        let slot = checkpoint.epoch.checked_mul(self.s.slots_per_epoch);
+        let mut found: Vec<bool> = Vec::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            let mut has_it = false;
+            if let Some(slot) = slot {
+                if entry.slot <= slot {
+                    has_it = entry.root == checkpoint.root;
+                } else if let Some(parent) = entry.parent {
+                    // It comes before those that build on it.
+                    has_it = found.get(parent).copied().unwrap_or(false);
+                }
+            }
+            found.push(has_it);
+        }
+        found
+    }
+
     /// The last vote of a validator.
     pub(crate) fn last_message(&self, validator: usize) -> Option<Message> {
         *self.messages.get(validator)?

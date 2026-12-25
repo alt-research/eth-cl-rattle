@@ -192,6 +192,15 @@ impl Feed<'_, '_> {
         self.client.payloads.lock().unwrap().clone()
     }
 
+    /// The same, waiting up to so long for the first one.
+    fn wait_for_handed(&self, most: u64) -> Vec<(u64, u64)> {
+        let end = milliseconds() + most;
+        while self.handed().is_empty() && milliseconds() < end {
+            pause(5);
+        }
+        self.handed()
+    }
+
     /// Copies the node's data as it is now on the disk, which is what a kill would leave.
     fn copy_data(&self, to: &Path) {
         copy_all(&self.folder.join("data"), &to.join("data"));
@@ -622,14 +631,14 @@ fn a_payload_comes_before_its_block() {
         feed.send(Topic::Payload, &made.payload);
         pause(200);
         feed.send(Topic::Block, &made.block);
-        pause(200);
+        // A machine with much else to do can take a while.
+        let handed = feed.wait_for_handed(2000);
+        assert_eq!(handed.len(), 1);
         assert!(feed.when("block", &made.root).is_some());
         assert!(
             feed.when("execution_payload_available", &made.root)
                 .is_none()
         );
-        let handed = feed.handed();
-        assert_eq!(handed.len(), 1);
         let last = feed.send_columns(&made);
         assert!(handed[0].1 < last);
         let available = feed.wait_for("execution_payload_available", &made.root, 2000);

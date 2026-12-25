@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 90279931993283caa5a36950eb5ce75976073640e3aa15b8ffdad1d1f7d1aaf3
+# 195433a5ac9b96f6d0a467f23ccb166e5e0b2189a146b5335cf00c795757791d
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 316907c1014bba697a3d74e2b0bf30e3998c380c2d13e86a7bedd46a65d212ae
-# bb8fdef11c9925cfd5a685fc61fc445e17182df5d8d8aae3974f1017b12e37a4
+# 33b6eed41005e98578d6cdcc2a5842a0bcbe1fdb2a0e0c0c7137538ff86f855e
+# 59a368321112d01d5d642440465440046ab3c14091b0eaae82a8e0b6adb052cb
 # fa8267c75d7a13926862af6ded0356d161b17ebea81f923c9a2720a95d3873cf
 # 40899de7826be4b043702993d622d24fa0e21e9e2aa70c91a36fd15b69c9db68
 ```
@@ -2604,6 +2604,44 @@ one that wasn't counted:
 
 In the round that wasn't counted, this node took 23.4 s, and ethlambda 10.5.
 
+### Seven clients at Hoodi's head
+
+On December 25, 2026 (UTC), this node and six others started at the same moment from the same
+checkpoint of Hoodi, a public network with more than a million validators, on one machine with 32
+vCPUs. Each had a geth of its own without peers, so all of them followed the head without running
+its payloads, and kept its data in memory in place of a disk. Ours was 72ce56c as Rattle builds it,
+with proofs. The others were Lighthouse v8.4.0-rc.2, Teku 26.12.0, Lodestar v2.0.0, Nimbus 26.12.0,
+Grandine 3.0.0-rc.5, and the image `unstable` of ethlambda.
+
+**To the head** it took this node 30 s, Lodestar 67, Lighthouse 209, Teku 225, Grandine 363, Nimbus
+378 and ethlambda 565. That is one start, with all seven at work at the same time.
+
+**An hour at the head,** from 18:52, over the same 277 blocks. In seconds after the start of the
+slot, as the median and as the time that nine of ten had:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB | Received, KB/s |
+|---|---|---|---|---|---|
+| This node | 1.00 / 1.74 | 1.76 / 3.23 | 70 | 1,993 | 1,389 |
+| Lodestar | 1.07 / 1.82 | 1.70 / 3.17 | 82 | 3,671 | 573 |
+| ethlambda | 1.12 / 1.90 | 1.75 / 3.20 | 126 | 1,828 | 399 |
+| Grandine | 1.16 / 1.96 | 1.83 / 3.20 | 80 | 4,793 | 478 |
+| Lighthouse | 1.37 / 2.16 | 1.79 / 3.19 | 164 | 4,610 | 1,189 |
+| Nimbus | 1.95 / 2.89 | 2.64 / 3.82 | 101 | 3,352 | 13,481 |
+| Teku | 2.36 / 3.23 | – | 35 | 9,526 | 31 |
+
+- **Blocks:** this node was the first of all with 275 of 296 blocks, and 48 ms ahead of Lodestar by
+  the median, slot by slot.
+- **Payloads: behind.** It was the first with only 7 of them, and by the median 27 ms after Lodestar
+  and 28 ms after ethlambda in the same slot. Little of that is its own work: in another run, which
+  logged each step, it announced half of 44 payloads within 7 ms of their last piece, and nine of ten
+  within 20 ms. So the payloads came to it later, and why isn't known yet.
+- **CPU:** the clients also fetched older blocks in that hour, some much more than others, as the
+  last column shows. So this isn't the cost of the head alone.
+- **Memory:** ethlambda took 165 MB less.
+- **Teku** had 17 peers and got next to nothing from them by gossip, so its row doesn't show what it
+  takes to follow the head.
+- **One hour on one machine:** which peers a node finds decides much of when a block comes.
+
 ### Validators on a public devnet
 
 Since December 23, 2026, validators of our own vote and propose on the public `hegota-devnet-0`: 4219 and 4220 at
@@ -2837,6 +2875,46 @@ that peers send make as much of a difference, and per packet the second round do
 
 `round_quic` in the tests of `crates/link` compares the timer that is kept with a new one before and
 after each flight. With the update left out in any one of its five places, tests fail.
+
+**Nothing twice.** Four changes from December 25, 2026, each for work that the profile of a node on
+the public `hegota-devnet-0` showed twice or for nothing:
+
+- **Connections with nothing to send** (quic-rattle 6c57b49). The network's thread asks each QUIC
+  connection for datagrams in each of its turns, 400 times a second for each of 24 connections, to
+  send 275 datagrams a second in all. Now one with nothing to send says so at once.
+- **A vote's signature is decoded once** (a7eea2b). The check of the gossip decoded it, and the pool
+  from which blocks are made did so again.
+- **The final block is looked for once** when a head is chosen, and not again for each block
+  (a7eea2b).
+- **A node that dials again while it is here** gets no answer (554c285). Two nodes of the devnet did
+  so, together about four times a second. Each time, both sides did a full handshake, about 2 ms of
+  CPU for this node, only to find that they were connected. Now, once a node was turned away, new
+  connections from its address get no answer for a minute, unless the node may come in again. In 14 minutes with that, 12 were turned away, where 150 had been in 40 seconds.
+
+Two nodes without validators on the same devnet, one with 63b3590, the older version, and one with
+the first three changes, for 20 minutes, and then the other way round. The parts are from profiles
+of two minutes of each round, in % of a core:
+
+| | Before | Now |
+|---|---|---|
+| First round: CPU, packets in and out a second | 3.86, 135 and 135 | 3.50, 119 and 114 |
+| Second round | 3.84, 138 and 137 | 5.33, 388 and 239 |
+| Asking connections for datagrams, both rounds | 0.24, 0.19 | 0.06, 0.16 |
+| Choosing the head, both rounds | 0.035, 0.037 | 0.012, 0.010 |
+
+- **The second round** went against the new version: it got almost three times the packets of the
+  other node, for no more gossip and nothing more on its disk. The reason isn't known. A third run,
+  with all four changes, was made to catch that again, with the packets by peer. In 41 minutes there
+  was nothing like it: the new version took 3.62 % and the older one 3.81 %, with 122 and 128
+  packets in a second, and the new one took less in 35 of the 41 minutes.
+- **Decoding once** doesn't show here, as only a node with validators has that pool. In the profile
+  of one with eleven, the second decoding was 2.7 % of its CPU.
+
+`a_decoded_signature_only_counts_for_its_own_bytes`, `a_checkpoint_is_found_for_all_blocks_at_once`,
+`the_head_builds_on_the_final_block` and `a_node_that_is_here_cannot_make_work_by_dialing_again`
+test the new rules. Of thirteen mistakes made in the new rules on purpose, the tests notice twelve.
+The last one looks for the final block also before any epoch is final, which neither our own nor the
+official tests notice. That rule is the specification's and as it was.
 
 ## Izar
 

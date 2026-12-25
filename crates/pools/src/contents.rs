@@ -6,6 +6,7 @@ use crate::operations::Operations;
 use crate::payloads::PayloadAttestations;
 use crate::signed_votes::SignedVotes;
 use crate::sync::{SyncSignatures, none};
+use bls::Signature;
 use transition::constants::{DOMAIN_BEACON_ATTESTER, DOMAIN_SYNC_COMMITTEE};
 use transition::{Outcome, Step, slashing_signatures};
 use types::network::SingleAttestation;
@@ -188,12 +189,18 @@ impl Pools {
     }
 
     /// Adds the vote of one validator, from Electra on. `step` has a state after the block that
-    /// it votes for, which knows the committees of its epoch. Says whether the vote is new.
-    pub fn add_vote(&mut self, step: &mut Step, vote: &SingleAttestation) -> Outcome<bool> {
+    /// it votes for, which knows the committees of its epoch. `known` is its signature if it is
+    /// decoded already. Says whether the vote is new.
+    pub fn add_vote(
+        &mut self,
+        step: &mut Step,
+        vote: &SingleAttestation,
+        known: Option<Signature>,
+    ) -> Outcome<bool> {
         if step.s.has(Fork::Izar) {
             self.votes.add(step, vote)
         } else {
-            self.attestations.add_single(step, vote)
+            self.attestations.add_single(step, vote, known)
         }
     }
 
