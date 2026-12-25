@@ -90,7 +90,7 @@ struct Stream {
 }
 
 /// The connection under the streams: yamux over Noise on TCP, or QUIC with TLS.
-enum Transport {
+pub(crate) enum Transport {
     Tcp(Connection),
     Quic(p2p_quic::Connection),
 }
@@ -159,7 +159,9 @@ fn quic_failure(error: &p2p_quic::Error) -> &'static str {
 }
 
 pub struct Link {
-    connection: Transport,
+    pub(crate) connection: Transport,
+    /// When QUIC's timers are due next.
+    timer: Option<u64>,
     key: SecretKey,
     agent: Vec<u8>,
     /// Where the other node is.
@@ -279,8 +281,9 @@ impl Link {
         agent: &str,
         accepted: Vec<Vec<u8>>,
     ) -> Link {
-        Link {
+        let mut link = Link {
             connection,
+            timer: None,
             key: *key,
             agent: agent.as_bytes().to_vec(),
             address,
@@ -292,7 +295,9 @@ impl Link {
             held_bytes: 0,
             asked: 0,
             error: None,
-        }
+        };
+        link.set_timer();
+        link
     }
 
     /// Whether it is over QUIC.
@@ -326,10 +331,14 @@ impl Link {
 
     /// The next datagram to send over QUIC, at `now` in microseconds.
     pub fn transmit(&mut self, now: u64) -> Option<Vec<u8>> {
-        match &mut self.connection {
+        let datagram = match &mut self.connection {
             Transport::Tcp(_) => None,
             Transport::Quic(connection) => connection.transmit(now),
+        };
+        if datagram.is_some() {
+            self.set_timer();
         }
+        datagram
     }
 
     /// The cipher suite of a QUIC connection, by its name in TLS, once TLS has agreed on one.
@@ -347,10 +356,16 @@ impl Link {
 
     /// When QUIC's timers want `tick`, in microseconds.
     pub fn deadline(&self) -> Option<u64> {
-        match &self.connection {
+        self.timer
+    }
+
+    /// Notes when QUIC's timers are due. The owner asks for it in each of its turns, and only
+    /// what came, what went, a timer or the end can change it.
+    fn set_timer(&mut self) {
+        self.timer = match &self.connection {
             Transport::Tcp(_) => None,
             Transport::Quic(connection) => connection.deadline(),
-        }
+        };
     }
 
     /// Whether a QUIC connection has ended and has nothing more to send.
@@ -373,6 +388,7 @@ impl Link {
             Transport::Tcp(_) => return Vec::new(),
             Transport::Quic(connection) => connection.receive(datagram, now),
         };
+        self.set_timer();
         self.take_quic(s, genesis_validators_root, result)
     }
 
@@ -382,6 +398,7 @@ impl Link {
             Transport::Tcp(_) => return Vec::new(),
             Transport::Quic(connection) => connection.tick(now),
         };
+        self.set_timer();
         self.take_quic(s, genesis_validators_root, result)
     }
 
@@ -786,5 +803,6 @@ impl Link {
     /// Tells the other side that the connection ends.
     pub fn close(&mut self) {
         self.connection.go_away(0);
+        self.set_timer();
     }
 }
