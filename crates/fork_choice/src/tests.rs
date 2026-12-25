@@ -142,6 +142,23 @@ fn a_checkpoint_is_found_for_all_blocks_at_once() {
     assert!(with > 5000 && without > 5000, "{with} and {without}");
 }
 
+/// The official tests pass without this rule, since what is justified builds on what is final.
+#[test]
+fn the_head_builds_on_the_final_block() {
+    let s = spec(5);
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, 3);
+    let block = first_block(&store, 1);
+    let state = store.entries[0].state.clone();
+    let entry = store.new_entry(block.root(&s), &block, state, Some(0));
+    store.insert(entry);
+    assert_eq!(store.head().unwrap().place, 1);
+    for (root, place) in [([9; 32], 0), (store.entries[1].root, 1)] {
+        store.finalized = Checkpoint { epoch: 1, root };
+        assert_eq!(store.head().unwrap().place, place);
+    }
+}
+
 #[test]
 fn who_is_far_behind_counts_as_the_chain_did() {
     let s = spec(5);
