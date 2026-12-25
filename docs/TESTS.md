@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 1f5ad1473b52ed877475f69f87131fe42c3aa58869239e8b24d946821165ac4d
+# aaa04da6629b56448e784afdb99a042f13d29e69347648258b4fd2c919de76c5
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # 6f01f5c8a8b650a69fd2f1bed8a494f94237683ade16dca4684c00cf83a094b2
-# be248411cb891b7fbb2ef4833e22f8fa0b01e07b930c5531277beab5a2d94d23
+# 36ef40830ac98040b403ec671deb7aebfd473044699cf012c787759ff5264d89
 # cfcb0c5e4b0121403142e413738491635984511c8518c19978f78325a50f5ead
 # b6ecea8ee5e9160e72aeab95697c2311f90b2509a4573842270da7c3411facfb
 ```
@@ -1349,6 +1349,32 @@ clients after each one. On a Mac with a build of Cargo:
 |---|---|---|---|
 | Sepolia | 422 | 4,659 µs | 327 µs, from 280 to 432 µs |
 | Hoodi, 1,737,025 validators | 402 | 40,756 µs | 629 µs, from 454 to 1,213 µs |
+
+## How soon the Beacon API answers
+
+On December 25, 2026, an answer of this node took 100 ms where other clients took 2 to 4. Since
+v0.2.0, the chain's thread sleeps until something rings. It gave the head of an answer to the
+client's connection, went to sleep, and gave the body only after the next ring or its next
+moment. Now all of an answer goes out at once, and so do those to requests that came together, and a
+client that waits for room is let in as soon as there is some.
+
+100 requests to each of seven nodes in turns, on one machine on the public `hegota-devnet-0`, in JSON, with
+a new connection for each, at 05:05 UTC. The middle one, and what 90 % stayed within, in ms:
+
+| Node | Version | Newest block | Vote data | One validator |
+|---|---|---|---|---|
+| This one before, as in v0.2.0 | 101.8, 102.2 | 101.9, 102.3 | 101.9, 102.4 | 101.9, 102.3 |
+| This one now | 2.0, 2.2 | 2.0, 2.2 | 2.1, 2.5 | 2.1, 2.5 |
+| Nimbus 26.12.0 | 1.8, 2.3 | 2.1, 2.4 | 2.0, 2.6 | 2.1, 2.6 |
+| Lighthouse 8.4.0-rc.2 | 2.1, 2.3 | 2.2, 2.6 | 2.7, 3.0 | 2.6, 3.0 |
+| ethlambda 2.0.1 | 2.6, 3.0 | 2.8, 3.2 | 3.0, 3.4 | 3.5, 3.9 |
+| Lodestar 2.0.0 | 2.8, 3.2 | 3.4, 3.8 | 3.1, 3.6 | 3.1, 3.8 |
+| Teku 26.11.1 | 2.8, 3.4 | 3.2, 3.6 | 4.0, 4.8 | 3.4, 3.9 |
+
+The slowest answer of this node took 120 ms, and Teku's slowest 51 ms: a request that comes while a
+block is being applied waits for it. The tests hadn't noticed, as their server looked for work every
+millisecond. `tests/answers.rs` now has one that sleeps as the node does. All three of its tests, and
+the one of the API over TLS, fail with the server as it was.
 
 ## Validators
 
