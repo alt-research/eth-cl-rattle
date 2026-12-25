@@ -487,7 +487,8 @@ impl Chain<'_> {
         for order in self.published.take() {
             match order {
                 Order::Publish { topic, epoch, data } if topic == wanted => {
-                    assert_eq!(epoch, 1);
+                    // Nothing here is from before Gloas, or from later than now.
+                    assert!((1..=self.node.store.current_epoch()).contains(&epoch));
                     found.push(data);
                 }
                 order => self.published.put(order),
