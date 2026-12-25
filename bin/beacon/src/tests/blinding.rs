@@ -444,32 +444,40 @@ fn payloads_that_stay_whole_are_tried_again_after_a_day() {
     });
 }
 
-#[test]
-fn payloads_of_fetched_blocks_are_blinded_within_seconds() {
-    let client = Client::new("fetched");
+/// Saves blocks after the first look, which finds nothing, and gives how many of their payloads are
+/// blinded 3 s, 13 s and 10 minutes later.
+fn blinded_after(name: &str, is_fetching: bool) -> [u64; 3] {
+    let client = Client::new(name);
     let engine = Some((client.url.as_str(), client.secret.as_str()));
-    with_gloas("fetched", engine, 1, |node| {
+    let mut counts = [0; 3];
+    with_gloas(name, engine, 1, |node| {
         let (blinder, mut blinding) = node.blinder().unwrap();
         let orders = Queue::new();
         let thread = std::thread::spawn(move || blinder.run());
-        let mut now = 1_000_000;
-        // Lets so many seconds go by, with time for the thread after each.
-        let mut pass = |node: &mut Node, blinding: &mut Blinding, seconds: u64, fetches: bool| {
-            for _ in 0..seconds {
-                now += 1000;
-                blinding.run_at(now, node, &orders, fetches);
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        };
-        // Nothing is there at the first look, and then older blocks come.
-        pass(node, &mut blinding, 1, true);
+        blinding.run_at(1_000_000, node, &orders, is_fetching);
+        std::thread::sleep(Duration::from_millis(100));
+        blinding.run_at(1_000_100, node, &orders, is_fetching);
         let (_, envelopes) = save_chain(node);
         *client.bodies.lock().unwrap() = Some(bodies(&envelopes));
-        pass(node, &mut blinding, 3, true);
-        assert_eq!(files_in(node, "blinded_envelopes").0, 0);
-        pass(node, &mut blinding, 10, true);
-        assert_eq!(files_in(node, "blinded_envelopes").0, OLD);
+        for (seconds, count) in [3, 13, 600].into_iter().zip(&mut counts) {
+            // The thread gets time between the turns.
+            for turn in 0..10 {
+                let now = 1_000_100 + seconds * 1000 + turn;
+                blinding.run_at(now, node, &orders, is_fetching);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            *count = files_in(node, "blinded_envelopes").0 as u64;
+        }
         drop(blinding);
         thread.join().unwrap();
     });
+    counts
+}
+
+#[test]
+fn payloads_of_fetched_blocks_are_blinded_within_seconds() {
+    let all = OLD as u64;
+    assert_eq!(blinded_after("fetched", true), [0, all, all]);
+    // Otherwise there is hardly anything new, so it looks less often.
+    assert_eq!(blinded_after("unfetched", false), [0, 0, all]);
 }

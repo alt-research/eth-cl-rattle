@@ -376,6 +376,7 @@ fn blocks_and_blobs_come_from_another_node() {
     with_nodes("honest", 2, |nodes| {
         let (made, mut backfill, writer) = begin(nodes);
         assert_eq!(backfill.earliest(&nodes[0]), ANCHOR + 1);
+        assert!(backfill.is_fetching());
         let mut blames = HashMap::new();
         let asked = run(
             nodes,
@@ -387,6 +388,7 @@ fn blocks_and_blobs_come_from_another_node() {
         );
         assert!(blames.is_empty());
         assert_eq!(backfill.earliest(&nodes[0]), 0);
+        assert!(!backfill.is_fetching());
         check(&nodes[0], &made);
         // Two ranges of blocks, the blobs, and the genesis by its root.
         assert!(asked <= 12, "{asked}");
