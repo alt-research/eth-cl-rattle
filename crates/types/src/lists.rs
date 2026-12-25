@@ -11,7 +11,7 @@ use ssz::merkle::{
 };
 use ssz::pages::Pages;
 use ssz::parts::{patch_offset, reserve_offset, write_bit_list};
-use ssz::tree::{Form, Nodes, Part, Span, Tree, binary, progressive_spans, spans};
+use ssz::tree::{Form, Nodes, Part, Span, Tree, binary, spans_for};
 use ssz_read::{
     OFFSET, Offsets, check_bit_vector, list_count, list_offsets, read_bit_list, vector_offsets,
 };
@@ -575,7 +575,7 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
     }
 
     /// Whether so many chunks changed that the paths to them are most of the tree. Then it takes
-    /// no longer to hash all of it in one go, and `refresh_in_parts` can share that out.
+    /// no longer to hash all of it in one go, and that can be shared out in parts.
     fn has_many_changes(&self) -> bool {
         let count = self.stale.len();
         count >= MANY_CHANGES && count > self.count_chunks() / 4
@@ -588,6 +588,16 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
             self.count_chunks()
         } else {
             0
+        }
+    }
+
+    /// About how many hashes a chunk takes to make the tree anew: one for the tree, and those
+    /// of an element that has a tree of its own.
+    pub fn hashes_per_chunk(&self, s: &Spec) -> usize {
+        match T::fixed_size(s) {
+            _ if T::PACKED != 0 => 1,
+            Some(size) => (size.saturating_sub(32) / 16).saturating_add(1),
+            None => 8,
         }
     }
 
@@ -616,39 +626,29 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
         chunks
     }
 
-    /// The part of the tree above the chunks of a span, from those that `refresh_in_parts`
-    /// gives. This takes as long as hashing them, and leaves the list as it is.
+    /// The part of the tree above the chunks of a span, from those that `spans_to_hash` gives.
+    /// This takes as long as hashing them, and leaves the list as it is.
     pub fn part(&self, s: &Spec, span: &Span) -> Part {
         Part::of(span, &self.chunks_from(s, span.start, span.count))
     }
 
-    /// As `refresh`, but if the tree has to be made anew, `work_out` gets up to `wanted`
-    /// spans of its chunks and gives the part of each, as `part` does, in their order. So
-    /// they can be worked out on other threads. If the parts don't fit the list, the tree
-    /// is made here.
-    pub fn refresh_in_parts(
-        &mut self,
-        s: &Spec,
-        wanted: usize,
-        work_out: impl FnOnce(&Tracked<T, C>, &[Span]) -> Vec<Part>,
-    ) {
-        let spans = match (self.chunks_to_hash(s), Self::form(s)) {
-            (0, _) => Vec::new(),
-            (count, Form::Binary(_)) => spans(count, wanted),
-            (count, Form::Progressive) => progressive_spans(count, wanted),
-        };
-        if spans.is_empty() {
-            self.refresh(s);
-            return;
+    /// Up to about `wanted` spans of the chunks if the tree has to be made anew, and otherwise
+    /// none. The part of each, as `part` gives it, can be worked out on another thread.
+    /// `take_parts` makes the tree of them.
+    pub fn spans_to_hash(&self, s: &Spec, wanted: usize) -> Vec<Span> {
+        match self.chunks_to_hash(s) {
+            0 => Vec::new(),
+            count => spans_for(Self::form(s), count, wanted),
         }
-        let parts = work_out(self, &spans);
-        match Tree::of_parts(Self::form(s), self.count_chunks(), parts) {
-            Some(tree) => {
-                self.tree = tree;
-                self.stale.clear();
-                self.is_all_stale = false;
-            }
-            None => self.refresh(s),
+    }
+
+    /// Makes the tree anew from the parts of all spans that `spans_to_hash` gave, in their
+    /// order. If they don't fit the list, it stays as it was, and `refresh` makes the tree.
+    pub fn take_parts(&mut self, s: &Spec, parts: Vec<Part>) {
+        if let Some(tree) = Tree::of_parts(Self::form(s), self.count_chunks(), parts) {
+            self.tree = tree;
+            self.stale.clear();
+            self.is_all_stale = false;
         }
     }
 

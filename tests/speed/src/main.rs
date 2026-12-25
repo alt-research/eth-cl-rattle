@@ -44,7 +44,9 @@ use types::{BeaconState, Ssz, encode};
 fn time<T>(name: &str, work: impl FnOnce() -> T) -> T {
     let start = Instant::now();
     let result = work();
-    println!("{name:<52} {:>9} ms", start.elapsed().as_millis());
+    let hundredths = start.elapsed().as_micros() / 10;
+    let taken = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+    println!("{name:<52} {taken:>9} ms");
     result
 }
 

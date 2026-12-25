@@ -19,7 +19,7 @@ use crate::trusted::{check_age, check_root};
 use database::Database;
 use engine::{BuiltPayload, ClientVersion, PayloadAttributes, PayloadId, Status};
 use follow::{Block, Genesis, check_checkpoint, genesis_block, last_block};
-use fork_choice::{Execution, PayloadStatus, Store, Verdict};
+use fork_choice::{CheckpointState, Execution, PayloadStatus, Store, Verdict};
 use json::to_hex;
 use kzg::Setup;
 use payload_hash::block_hash;
@@ -815,18 +815,11 @@ impl Node<'_> {
     fn add_to_store(&mut self, signed: &SignedBeaconBlock) -> Outcome {
         let threads = self.settings.threads.min(MOST_CHECKERS);
         if threads >= 2
-            && let Some(mut ahead) = self.store.epoch_before(&signed.message)
+            && let Some(ahead) = self.store.epoch_before(&signed.message)
         {
-            let s = self.store.s.at(ahead.fork);
-            let shared = &mut self.store.shared;
-            ahead.fork = cores::start_epoch(&s, &mut ahead.state, shared, &ahead.totals, threads)?;
-            ahead.totals = Totals::unknown();
-            if ahead.state.slot < signed.message.slot {
-                // The epoch's first slot is empty, so the next one needs this state's root.
-                let s = self.store.s.at(ahead.fork);
-                cores::refresh_state(&s, &mut ahead.state, threads / 2);
-            }
-            self.store.keep_ahead(ahead);
+            // If the epoch's first slot is empty, the next one needs this state's root.
+            let has_later_slot = self.starts_epoch_before(&ahead, signed.message.slot);
+            self.start_epoch(ahead, has_later_slot)?;
         }
         let Some(mut begun) = self.store.begin_block(signed, true)? else {
             return Ok(());
@@ -839,6 +832,38 @@ impl Node<'_> {
             threads,
         )?;
         self.store.finish_block(signed, begun, &mut self.payloads)
+    }
+
+    /// Whether an epoch starts before a slot.
+    fn starts_epoch_before(&self, ahead: &CheckpointState, slot: u64) -> bool {
+        let per_epoch = self.settings.spec.slots_per_epoch;
+        ahead.checkpoint.epoch.saturating_mul(per_epoch) < slot
+    }
+
+    /// Moves a state on to the start of its next epoch, on several threads, and keeps it for a
+    /// block or a checkpoint. If its root is needed, that is worked out too.
+    fn start_epoch(&mut self, mut ahead: CheckpointState, needs_root: bool) -> Outcome {
+        let threads = self.settings.threads.min(MOST_CHECKERS);
+        let s = self.store.s.at(ahead.fork);
+        let shared = &mut self.store.shared;
+        ahead.fork = cores::start_epoch(&s, &mut ahead.state, shared, &ahead.totals, threads)?;
+        ahead.totals = Totals::unknown();
+        if needs_root {
+            let s = self.store.s.at(ahead.fork);
+            cores::refresh_state(&s, &mut ahead.state, threads / 2);
+        }
+        self.store.keep_ahead(ahead);
+        Ok(())
+    }
+
+    /// Makes the state that the next epoch starts with, before its first block comes.
+    pub fn prepare_epoch(&mut self) -> Outcome<bool> {
+        if self.settings.threads >= 2
+            && let Some(ahead) = self.store.epoch_after_head()
+        {
+            self.start_epoch(ahead, true)?;
+        }
+        self.store.prepare_epoch()
     }
 
     /// The block whose payload has to be here before another block can be added, if it isn't
