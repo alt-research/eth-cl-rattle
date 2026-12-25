@@ -253,9 +253,9 @@ pub(super) enum Way {
     BadSignature,
     /// It sends a blob whose proof is another's.
     BadBlob,
-    /// It sends a payload with another signature.
+    /// It sends some payloads with another signature.
     BadPayload,
-    /// It sends a payload that its block didn't promise.
+    /// It sends some payloads that their blocks didn't promise.
     OtherPayload,
 }
 
@@ -332,12 +332,12 @@ pub(super) fn run(
                             .unwrap();
                     }
                     (reqresp::Answer::Payload(signed), Way::BadPayload)
-                        if signed.message.payload.slot_number == 20 =>
+                        if signed.message.payload.slot_number % 4 == 2 =>
                     {
                         signed.signature = key(99).sign(b"another").to_bytes();
                     }
                     (reqresp::Answer::Payload(signed), Way::OtherPayload)
-                        if signed.message.payload.slot_number == 20 =>
+                        if signed.message.payload.slot_number % 4 == 2 =>
                     {
                         signed.message.payload.gas_used ^= 1;
                     }
