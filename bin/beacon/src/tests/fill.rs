@@ -313,8 +313,11 @@ fn new_columns_of_older_blocks_come_from_others() {
             assert_eq!(backfill.earliest(&nodes[0]), 0);
             backfill.keep_columns(NOW.to_vec(), CHANGE);
             assert_eq!(backfill.earliest(&nodes[0]), CHANGE);
+            // Until they are here, older columns aren't packed.
+            assert_eq!(backfill.columns_settled_from(&nodes[0]), CHANGE);
             let (blames, _) = run(nodes, &ways, &mut backfill, Some(&writer), made, 300);
             assert_eq!(backfill.earliest(&nodes[0]), 0);
+            assert_eq!(backfill.columns_settled_from(&nodes[0]), 0);
             check(&nodes[0], made);
             // As a restart would read it.
             let text = std::fs::read_to_string(beginning).unwrap();
