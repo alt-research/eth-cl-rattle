@@ -1604,9 +1604,16 @@ fn a_crash_while_packing_loses_nothing() {
     let is_old = |name: &Name| match name.kind {
         Kind::Pack => name.number < 2,
         Kind::Block | Kind::Blinded => name.slot < 128,
+        // The deeds end without a prune, so these are left from the last anchors.
+        Kind::Pointers | Kind::State => true,
         _ => false,
     };
-    assert!(names.iter().all(is_old));
+    let young: Vec<String> = names
+        .iter()
+        .filter(|name| !is_old(name))
+        .map(Name::path)
+        .collect();
+    assert!(young.is_empty(), "{young:?}");
     let (more, wrong) = crash_while(&mut disk, &removals(&names), &wanted, 128);
     assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong[0]);
     crashes += more;
