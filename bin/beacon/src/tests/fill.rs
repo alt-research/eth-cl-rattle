@@ -31,8 +31,8 @@ const BEFORE: [u64; 2] = [10, 70];
 const NOW: [u64; 4] = [10, 33, 70, 101];
 
 /// The slot of the newest block, and the first slot from which the node kept all of `NOW`.
-/// More blocks have blobs than are saved at once.
-const LAST: u64 = 80;
+/// More blocks have blobs than are saved at once, or read in two turns.
+const LAST: u64 = 120;
 const CHANGE: u64 = LAST + 1;
 
 fn spec() -> Spec {
@@ -132,7 +132,8 @@ fn has_all_from(node: &Node, made: &[Made], from: u64) -> bool {
 
 /// Answers what the node asks for, as the others would, until it says that it has all.
 /// Meanwhile what it says is never more than it has. Gives how often each was blamed.
-/// Without a writer, nothing is written, as if the disk were too busy.
+/// Without a writer, nothing is written, as if the disk were too busy. Gives the lowest slot,
+/// too, that it asked for.
 fn run(
     nodes: &mut [Node],
     ways: &[Way],
@@ -140,11 +141,12 @@ fn run(
     writer: Option<&Writer>,
     made: &[Made],
     rounds: usize,
-) -> HashMap<u64, usize> {
+) -> (HashMap<u64, usize>, u64) {
     let (client, servers) = nodes.split_first_mut().unwrap();
     let orders = Queue::new();
     let all: Vec<u64> = (0..128).collect();
     let mut blames = HashMap::new();
+    let mut lowest = u64::MAX;
     let mut earliest = backfill.earliest(client);
     for _ in 0..rounds {
         let now = client.store.time_ms;
@@ -162,7 +164,10 @@ fn run(
                 }
                 _ => continue,
             };
-            assert!(matches!(ask.request, reqresp::Request::ColumnsByRange(_)));
+            let reqresp::Request::ColumnsByRange(range) = &ask.request else {
+                panic!("not columns");
+            };
+            lowest = lowest.min(range.start_slot);
             let server = &servers[ask.peer as usize - 1];
             let library = Library {
                 node: server,
@@ -205,7 +210,7 @@ fn run(
             break;
         }
     }
-    blames
+    (blames, lowest)
 }
 
 /// A client and servers from the same genesis, each in its own folder. The client kept
@@ -308,7 +313,7 @@ fn new_columns_of_older_blocks_come_from_others() {
             assert_eq!(backfill.earliest(&nodes[0]), 0);
             backfill.keep_columns(NOW.to_vec(), CHANGE);
             assert_eq!(backfill.earliest(&nodes[0]), CHANGE);
-            let blames = run(nodes, &ways, &mut backfill, Some(&writer), made, 300);
+            let (blames, _) = run(nodes, &ways, &mut backfill, Some(&writer), made, 300);
             assert_eq!(backfill.earliest(&nodes[0]), 0);
             check(&nodes[0], made);
             // As a restart would read it.
@@ -360,8 +365,11 @@ fn columns_are_told_only_once_they_are_written() {
         backfill.keep_columns(NOW.to_vec(), CHANGE);
         write(&mut backfill, &writer, &mut nodes[0]);
         // Then the writer writes nothing, as if the disk were too busy. What came waits,
-        // and what the node tells stays where it was.
-        run(nodes, &[Way::Honest], &mut backfill, None, made, 50);
+        // and what the node tells stays where it was. Once some wait, it asks for no more.
+        backfill.most_waiting = 1;
+        let (_, lowest) = run(nodes, &[Way::Honest], &mut backfill, None, made, 50);
+        assert!(lowest > LAST / 4, "it asked down to slot {lowest}");
+        backfill.most_waiting = usize::MAX;
         assert_eq!(backfill.earliest(&nodes[0]), CHANGE);
         assert!(!has_all_from(&nodes[0], made, 0));
         // Once the writer has written a job, the node hears of it, and tells it.

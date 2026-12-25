@@ -532,6 +532,21 @@ impl Index {
         Some(Name::of_block(Kind::Light, slot, *block))
     }
 
+    /// The newest blocks before a slot that have such data, the oldest of them first.
+    pub fn lights_before(&self, slot: u64, most: usize) -> Vec<Place> {
+        let mut places = Vec::new();
+        for (root, at) in self.light.entries() {
+            if *at < slot {
+                places.push(Place {
+                    slot: *at,
+                    root: *root,
+                });
+            }
+        }
+        places.sort_unstable_by_key(|place| (place.slot, place.root));
+        places.split_off(places.len().saturating_sub(most))
+    }
+
     /// The data of light clients for a period, if it was saved.
     pub fn period(&self, period: u64) -> Option<Name> {
         self.periods

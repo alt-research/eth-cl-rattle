@@ -469,7 +469,7 @@ pub fn open_with<'a>(
     if let Some(light) = &mut light
         && let Some(entry) = store.entries.first()
     {
-        light.start(&block.message, entry.state());
+        light.start(&block.message, entry.state(), &database);
     }
     let mut node = Node {
         settings,
@@ -1356,7 +1356,13 @@ impl Node<'_> {
             return Ok(());
         }
         let per_epoch = self.settings.spec.slots_per_epoch;
-        let old = self.anchor.slot.checked_div(per_epoch).unwrap_or(0);
+        // The anchor is the last block up to an epoch's start, whose first slot may be empty.
+        let old = self
+            .anchor
+            .slot
+            .saturating_add(per_epoch.saturating_sub(1))
+            .checked_div(per_epoch)
+            .unwrap_or(0);
         if self.store.finalized.epoch < old.saturating_add(SMALL_ANCHOR_EPOCHS) {
             return Ok(());
         }

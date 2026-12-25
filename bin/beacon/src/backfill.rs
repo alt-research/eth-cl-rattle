@@ -62,6 +62,10 @@ const FILL_READS: usize = 32;
 const FILL_SAVED: usize = 16;
 const FILL_PAUSE: u64 = 1_000;
 
+/// No more blocks are read for the walk while columns of so many bytes wait to be saved. They
+/// may come faster than the disk takes them, and there can be tens of gigabytes.
+const FILL_WAITING: usize = 1 << 26;
+
 /// After columns couldn't be saved, how long it is until the walk begins again.
 const FILL_REST: u64 = 60_000;
 
@@ -169,6 +173,8 @@ pub struct Backfiller {
     fill: Option<Fill>,
     /// No walk for columns begins before this time.
     fill_after: u64,
+    /// How many bytes of columns may wait to be saved before the walk pauses.
+    pub most_waiting: usize,
     /// The thread that writes what came, and what its job is.
     writes: Writes,
     writer: Option<Writer>,
@@ -231,6 +237,7 @@ impl Backfiller {
                 statuses: Vec::new(),
                 fill: None,
                 fill_after: 0,
+                most_waiting: FILL_WAITING,
                 writes,
                 writer: Some(writer),
                 writing: Writing::Nothing,
@@ -274,6 +281,7 @@ impl Backfiller {
             statuses: Vec::new(),
             fill: None,
             fill_after: 0,
+            most_waiting: FILL_WAITING,
             writes,
             writer: Some(writer),
             writing: Writing::Nothing,
@@ -468,7 +476,8 @@ impl Backfiller {
         let Some(fill) = &mut self.fill else {
             return;
         };
-        if may_ask {
+        fill.ready.extend(fill.plan.take_done());
+        if may_ask && waiting_bytes(&fill.ready) < self.most_waiting {
             read_for_fill(
                 fill,
                 node,
@@ -483,7 +492,6 @@ impl Backfiller {
         for (peer, _) in fill.plan.take_blames() {
             orders.put(Order::Blame(peer, Fault::Wrong));
         }
-        fill.ready.extend(fill.plan.take_done());
         if may_ask && !self.writes.is_busy() && now >= fill.saved_at.saturating_add(FILL_PAUSE) {
             fill.saved_at = now;
             self.save_fill(now);
@@ -920,6 +928,17 @@ impl Backfiller {
             }
         }
     }
+}
+
+/// How many bytes the columns of blocks have that wait to be saved.
+fn waiting_bytes(ready: &[Done]) -> usize {
+    let mut size = 0usize;
+    for done in ready {
+        for (_, ssz) in &done.data {
+            size = size.saturating_add(ssz.len());
+        }
+    }
+    size
 }
 
 /// Reads blocks down the chain, and gives those from before `custody_from` to the plan, with

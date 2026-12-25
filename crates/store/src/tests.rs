@@ -1113,6 +1113,15 @@ fn data_of_light_clients_goes_when_it_is_old() {
     index.add_record(&Record::period(2, vec![3; 9]));
     assert_eq!(index.periods(), [1, 2, 3]);
     assert_eq!(index.light(&root_of(20)).map(|name| name.slot), Some(20));
+    let before = |slot, most| -> Vec<u64> {
+        let places = index.lights_before(slot, most);
+        places.iter().map(|place| place.slot).collect()
+    };
+    let all = before(u64::MAX, 100);
+    assert!(all.len() > 2 && all.is_sorted());
+    assert_eq!(before(all[2], 100), all[..2]);
+    assert_eq!(before(all[2], 1), all[1..2]);
+    assert!(before(all[0], 100).is_empty() && before(u64::MAX, 0).is_empty());
     assert_eq!(index.period(4), None);
     // Without pointers nothing goes, as for all else.
     assert!(
