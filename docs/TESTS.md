@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# b77339d5b61e6f22155169c95069a03d5a47784d69f3664e30e0aad135137c38
+# b98109d0c73b50229fb47e9e78c61794c82bb8127a0b8e5a960cc58a82afacb5
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# b8d743edb9ad78e93675268302f4021479cc28e054220143c91493e504780700
-# 25233523eb11a5717b952d90f92e00ad870ce2b34821b0b9d18fba1b73767e1f
+# 316907c1014bba697a3d74e2b0bf30e3998c380c2d13e86a7bedd46a65d212ae
+# f06507171a31c2516f13c988609955aadce9813f7eda29cc6c260fc9848ba865
 # df4e971b8851dc383fbcd0efad52d95c6be40303bf9e755d192df6ec99e6dffd
-# b0437c7df2e66fdb9f3e70eda74a7dbf85ca8752b6de80fc0b10c3ba2f58e5e9
+# 40899de7826be4b043702993d622d24fa0e21e9e2aa70c91a36fd15b69c9db68
 ```
 
 ## The vectors
@@ -329,6 +329,8 @@ the median of seven:
 
 - **Why it matters.** Anyone can send a withdrawal request for a key that doesn't exist, so each
   block could have cost half a second more. Registrations held up the chain's thread for as long as the table says.
+- **Ordinary blocks** take as long as before: over 109 blocks of Hoodi on 16 threads, in three turns each, applying one took 6.9 to 7.0 ms
+  in the middle, and 7.1 to 7.7 without this change.
 - **To repeat it:** `cargo test --release -p transition times_with -- --ignored --nocapture`.
 - **Tests:** each key is found where a plain search finds it, also when validators are added in between, and
   when another state has other validators at the same places.
@@ -1228,6 +1230,18 @@ faster than it saved them, 16 blocks a second. Nothing limited how many waited. 
 while 64 MiB wait. Lighthouse doesn't ask for more either while enough batches wait. In
 [`fill.rs`](../bin/beacon/src/tests/fill.rs), a node whose disk takes nothing has stopped asking
 before it gets to the oldest quarter of the slots, and gets those once the disk works again. Without the limit, that test fails.
+
+### The whole chain in a new folder
+
+On December 25, 2026, a node of `hegota-devnet-0` with an empty folder and 4 custody groups began at a checkpoint at 08:21 UTC,
+and fetched all blocks back to slot 0. It was restarted at 08:54 with a newer build, had all of them by 09:04, and by 09:13 its old
+blocks, payloads and columns were in packs.
+
+- **The same as Nimbus.** PENDING_CHECKS
+- **Too large on the way.** At 09:04, the folder took 4,093 MiB, and 1,041 at 09:13. Fetched payloads stayed whole for up to 10
+  minutes, since that is how often the node looked for old ones once it had found none. Now it looks every 5 s while it fetches. PENDING_PEAK
+- **Lighthouse** stores such payloads [without their transactions at once](CLIENTS.md#what-they-keep-of-a-payload-once-it-is-final). Here they are saved whole first, and lose them only once
+  the execution client has shown that it has them.
 
 ## Old states
 
@@ -2546,6 +2560,41 @@ times are the median and what nine of ten had, in seconds:
   70,000. Nimbus has been running since December 23, and 876 MiB of Lighthouse's folder are logs.
 - **This node keeps too much:** most of its older columns are of 8 groups, from before
   [it kept 4](#half-the-columns). They stay in an old folder, though nobody needs them.
+
+**Another hour on that day,** from 09:14 UTC, over the same 284 blocks, with the code of [pull request
+60](https://github.com/alt-research/eth-cl-rattle/pull/60) in this node. Its folder was new: it had begun at a checkpoint an hour
+before and [fetched all older blocks](#the-whole-chain-in-a-new-folder) since. In MiB, as `du` gave them at the end:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB | Folder, MiB |
+|---|---|---|---|---|---|
+| This node | 0.183 / 0.657 | 0.563 / 1.023 | 4.2 | 219 | 1,052 |
+| Nimbus | 0.173 / 0.638 | 0.608 / 1.073 | 5.3 | 386 | 9,282 |
+| ethlambda | 0.171 / 0.641 | 0.534 / 1.013 | 41.5 | 431 | 1,707 |
+| Lodestar | 0.175 / 0.642 | 0.567 / 1.036 | 22.9 | 1,683 | 583 |
+| Teku | 0.185 / 0.662 | 0.532 / 1.089 | 10.9 | 1,745 | 978 |
+| Lighthouse | 0.179 / 0.641 | 0.555 / 1.011 | 14.1 | 1,908 | 996 |
+
+- **Least CPU and memory** of the six. It took more memory than in the hour before, and why it differs so much between
+  hours, we don't know yet.
+- **Not first with blocks:** by the medians, it is fifth with blocks, 12 ms after the first, and fourth with payloads, 31 ms
+  after the first.
+- **The folders don't hold the same.** Asked for eight slots from 5,000 to 78,540, this node and Nimbus gave all blocks and
+  payloads. Teku gave all blocks, but no payload of slot 60,001 or older. Lighthouse, Lodestar and ethlambda had none of those
+  blocks. This node gets the transactions of old payloads from its execution client, and Nimbus stores them.
+
+**From a checkpoint to the head** again, from 10:25 UTC with the same build, one client at a time with an empty folder, in three rounds after
+one that wasn't counted:
+
+| Node | Seconds | Median | Memory then, MB |
+|---|---|---|---|
+| This node | 7.7, 9.4, 8.4 | 8.4 | 47 to 58 |
+| ethlambda | 9.8, 12.2, 13.0 | 12.2 | 267 to 278 |
+| Lodestar | 12.3, 19.7, 19.2 | 19.2 | 1,785 to 1,799 |
+| Lighthouse | 23.7, 28.1, 28.2 | 28.1 | 280 to 318 |
+| Teku | 38.8, 46.3, 45.1 | 45.1 | 1,302 to 1,331 |
+| Nimbus | 71.5, 66.9, 103.7 | 71.5 | 170 to 174 |
+
+In the round that wasn't counted, this node took 23.4 s, and ethlambda 10.5.
 
 ### Validators on a public devnet
 

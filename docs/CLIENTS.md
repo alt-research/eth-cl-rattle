@@ -264,7 +264,7 @@ access list, which the execution client has too, and ask the execution client fo
 
 | Client | What stays | Checked against | If the execution client can't answer |
 |---|---|---|---|
-| Lighthouse 8.4.0-rc.2 | The rest, once the payload is final. The bodies stay with `--prune-payloads false`, and always without an execution client (`migrate.rs`, `config.rs`) | The block hash, worked out again (`payload_envelope_streamer`) | `ResourceUnavailable`, or a server error for a range |
+| Lighthouse 8.4.0-rc.2 | The rest, once the payload is final, and at once for those that it fetches from before its checkpoint (`historical_blocks.rs`). The bodies stay with `--prune-payloads false`, and always without an execution client (`migrate.rs`, `config.rs`) | The block hash, worked out again (`payload_envelope_streamer`) | `ResourceUnavailable`, or a server error for a range |
 | Teku 26.11 | The rest, from the start. Whole ones only in memory (`StoreTransactionUpdatesFactory.java`) | The roots of the three lists in the header that it keeps | The envelope is left out, or a server error if the client is away |
 | Lodestar 2.0.0 | The rest, with the roots of the three lists, once it is final and was found valid. Payloads that were still optimistic stay whole, and all with `--chain.dedupePayloads false` (`archiveBlocks.ts`) | Those roots (`headerEnvelope.ts`) | The answer ends there, or is `ResourceUnavailable` |
 | Prysm | Not even the header, from the start: the block hash, and the rest of the envelope (`execution_payload_envelope.go`) | That the block it gets has the hash | A server error, or by root the envelope is left out |
