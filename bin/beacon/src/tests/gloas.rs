@@ -366,6 +366,14 @@ impl Chain<'_> {
         self.node.settle().unwrap();
     }
 
+    /// Whose turn a slot is. That is validator 0 as long as the genesis says so, for two epochs. On
+    /// a slow machine, the clock may be past them.
+    fn proposer(&mut self, slot: u64) -> u64 {
+        let duties = self.api(|api| api.block_duties(slot / 8, 1)).unwrap();
+        let duty = duties.list.iter().find(|duty| duty.slot == slot).unwrap();
+        duty.validator_index
+    }
+
     /// Has a block made, signed and published, and adds it. Gives the payload to sign.
     pub(super) fn propose(
         &mut self,
@@ -381,7 +389,8 @@ impl Chain<'_> {
         wishes: &beacon_api::Wishes,
     ) -> (Root, SignedBeaconBlock, ExecutionPayloadEnvelope) {
         let epoch = slot / 8;
-        let randao = self.sign(0, &epoch, DOMAIN_RANDAO, slot);
+        let proposer = self.proposer(slot);
+        let randao = self.sign(proposer, &epoch, DOMAIN_RANDAO, slot);
         let new = self
             .api(|api| api.new_block(slot, types::Reveal::Signature(randao), &[9; 32], wishes))
             .unwrap();
@@ -389,7 +398,7 @@ impl Chain<'_> {
         assert_eq!(new.payload_value[31], 5);
         let s = self.node.spec_at(slot);
         let root = new.block.root(&s);
-        let signature = self.sign(0, &new.block, DOMAIN_BEACON_PROPOSER, slot);
+        let signature = self.sign(proposer, &new.block, DOMAIN_BEACON_PROPOSER, slot);
         let signed = SignedBeaconBlock {
             message: new.block,
             signature,
@@ -399,7 +408,7 @@ impl Chain<'_> {
         // A block with a wrong state passes gossip, but not a stricter check.
         let mut wrong = signed.clone();
         wrong.message.state_root = [1; 32];
-        wrong.signature = self.sign(0, &wrong.message, DOMAIN_BEACON_PROPOSER, slot);
+        wrong.signature = self.sign(proposer, &wrong.message, DOMAIN_BEACON_PROPOSER, slot);
         let refused = self.api(|api| api.take_block(alone(&wrong), Level::Consensus));
         assert!(matches!(refused, Err(Refusal::Bad(_))));
         assert!(self.published.take().is_empty());
@@ -426,7 +435,13 @@ impl Chain<'_> {
     }
 
     pub(super) fn envelope(&self, slot: u64, message: ExecutionPayloadEnvelope) -> SignedEnvelope {
-        let signature = self.sign(0, &message, DOMAIN_BEACON_BUILDER, slot);
+        let store = &self.node.store;
+        let block = store.find(&message.beacon_block_root).unwrap();
+        let proposer = store.entries[block]
+            .state()
+            .latest_block_header
+            .proposer_index;
+        let signature = self.sign(proposer, &message, DOMAIN_BEACON_BUILDER, slot);
         SignedEnvelope {
             fork: Fork::Gloas,
             signed: SignedExecutionPayloadEnvelope {
