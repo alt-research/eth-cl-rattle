@@ -157,7 +157,12 @@ fn scores() {
     book.leave(&name(1), 1001 * MINUTE, 0);
     assert!(!book.arrive(&name(1), 1030 * MINUTE));
     assert!(book.to_dial(1030 * MINUTE, 1, &|_| true).is_empty());
+    assert!(!book.lets_in(&name(1), 1030 * MINUTE));
+    assert!(book.lets_in(&name(1), 1031 * MINUTE));
     assert!(book.arrive(&name(1), 1031 * MINUTE));
+    // It is here now. Nodes that aren't known are let in.
+    assert!(!book.lets_in(&name(1), 1031 * MINUTE));
+    assert!(book.lets_in(&name(5), 1031 * MINUTE));
 }
 
 #[test]

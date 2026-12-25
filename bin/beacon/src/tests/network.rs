@@ -1,23 +1,29 @@
 // The network: its subnets, its messages, and two nodes that talk to each other.
 
 use super::free_port;
-use crate::clock::{milliseconds, pause};
+use crate::clock::{microseconds, milliseconds, pause};
 use crate::join::{first_whole_slot, groups_to_keep};
 use crate::network::discover::contact;
 use crate::network::place::Place;
 use crate::network::rules::{Beacon, pack, rating, topics, unpack};
 use crate::network::subnets::{Joined, Subnets, long_lived};
-use crate::network::{Clock, Event, Order, Queues, Settings, Share, custody_columns, run};
+use crate::network::{
+    Clock, Event, Order, Queues, Random, Settings, Share, custody_columns, run, udp,
+};
 use crate::queue::Queue;
 use crate::threads::both;
 use beacon_api::MetaData;
 use enr::Builder;
 use gossip::Topic;
 use gossipsub::{Gossipsub, Rules, Verdict};
+use link::Link;
 use p2p_address::{PeerId, SecretKey};
+use p2p_quic::Connection;
 use peers::Contact;
 use reqresp::StatusV2;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, UdpSocket};
+use std::time::Duration;
+use tls::Identity;
 use types::{Fork, Root, Spec};
 
 /// From hexadecimal digits.
@@ -910,6 +916,124 @@ fn nodes_talk_over_quic() {
                     }
                 },
             )
+        },
+    );
+}
+
+/// A node that this test plays, with one socket for all its connections over QUIC.
+struct Dialer {
+    socket: UdpSocket,
+    identity: Identity,
+    random: Random,
+    connections: Vec<Connection>,
+    /// How many datagrams came for each connection.
+    answers: Vec<usize>,
+}
+
+impl Dialer {
+    fn new(secret: u8) -> Dialer {
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(5)))
+            .unwrap();
+        let key = SecretKey::new(&[secret; 32], &[9; 32]).unwrap();
+        let mut random = Random::new().unwrap();
+        let [first, second, third] = [(); 3].map(|()| random.take().unwrap());
+        Dialer {
+            socket,
+            identity: p2p_quic::identity(&key, &first, &second, &third).unwrap(),
+            random,
+            connections: Vec::new(),
+            answers: Vec::new(),
+        }
+    }
+
+    /// Dials once more, and gives the connection's place.
+    fn dial(&mut self, port: u16) -> usize {
+        self.socket.connect(("127.0.0.1", port)).unwrap();
+        let connection = Connection::dial(
+            &self.identity,
+            None,
+            &udp::entropy(&mut self.random).unwrap(),
+            // The other side hangs up if it can't send its gossip.
+            Link::protocols(&clock().rules(milliseconds())),
+            udp::CONFIG,
+            udp::new_cid(&mut self.random).unwrap(),
+            udp::new_cid(&mut self.random).unwrap(),
+            microseconds(),
+        );
+        self.connections.push(connection.unwrap());
+        self.answers.push(0);
+        self.connections.len() - 1
+    }
+
+    /// Runs all connections for so many milliseconds, or until there is what is waited for.
+    fn run(&mut self, ms: u64, is_done: impl Fn(&Dialer) -> bool) -> bool {
+        let end = milliseconds() + ms;
+        let mut buffer = [0; 2048];
+        while milliseconds() < end {
+            for connection in &mut self.connections {
+                let _ = connection.tick(microseconds());
+                while let Some(datagram) = connection.transmit(microseconds()) {
+                    let _ = self.socket.send(&datagram);
+                }
+            }
+            if let Ok(size) = self.socket.recv(&mut buffer) {
+                let datagram = &buffer[..size];
+                // Behind the first byte, and the version if the header is a long one.
+                let start = if datagram[0] & 0x80 == 0 { 1 } else { 6 };
+                for (place, connection) in self.connections.iter_mut().enumerate() {
+                    if datagram[start..].starts_with(connection.local_cid().as_slice()) {
+                        self.answers[place] += 1;
+                        let _ = connection.receive(datagram, microseconds());
+                    }
+                }
+            }
+            if is_done(self) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether a connection is there and stays for a while.
+    fn is_let_in(&mut self, place: usize) -> bool {
+        assert!(self.run(9000, |all| all.connections[place].is_ready()));
+        !self.run(300, |all| {
+            let connection = &all.connections[place];
+            connection.is_closed() || !connection.is_ready()
+        })
+    }
+}
+
+#[test]
+fn a_node_that_is_here_cannot_make_work_by_dialing_again() {
+    let port = free_port();
+    let (mut settings, queues, ends) = node(2, free_port());
+    settings.quic = Some(port);
+    both(
+        move || run(settings, queues),
+        move || {
+            ends.orders.put(genesis_status());
+            let mut dialer = Dialer::new(7);
+            let first = dialer.dial(port);
+            assert!(dialer.is_let_in(first));
+            // The second time, the other side has to find out who it is.
+            let second = dialer.dial(port);
+            assert!(!dialer.is_let_in(second));
+            // It knows from then on, and doesn't even answer.
+            let third = dialer.dial(port);
+            assert!(!dialer.run(1000, |all| all.answers[third] > 0));
+            assert!(dialer.connections[first].is_ready());
+            // Another node at another address can come meanwhile.
+            let mut other = Dialer::new(8);
+            let place = other.dial(port);
+            assert!(other.is_let_in(place));
+            // When the first connection is over, the node is let in again. It needn't even
+            // dial again, as it repeats its first datagram.
+            dialer.run(50, |_| false);
+            dialer.connections[first].go_away(0);
+            assert!(dialer.is_let_in(third));
         },
     );
 }
