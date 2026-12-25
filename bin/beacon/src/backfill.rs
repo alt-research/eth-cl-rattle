@@ -18,13 +18,16 @@
 // from the newest final block, and fetches what each block lacks, as far back as the specs
 // want columns served. Another file of the same block holds them. Only once they are saved
 // does the slot that other nodes are told go down, a few blocks at a time, as the specs
-// allow, and the folder's beginning notes it for a restart. A block can lack 120 columns,
-// so those that come in one answer are checked together, on all threads, and the chain's
-// thread waits for the proofs of one block at a time.
+// allow, and the folder's beginning notes it for a restart.
+//
+// The proofs of columns are most of the work. So the columns of all blocks of an answer are
+// gathered and checked together, on a thread of their own, and the answer ends for the plan
+// once that is done.
 
 use crate::network::Order;
 use crate::node::{Node, add_data, log};
-use crate::proving::which_are_proved;
+use crate::prover::{Ended, Job as Proofs, Proved, Proving};
+use crate::proving::{BlockColumns, count_columns};
 use crate::queue::Queue;
 use crate::writer::{Job, Outcome, Writer, Writes};
 use follow::{Block, Place};
@@ -32,9 +35,7 @@ use kzg::Setup;
 use payload_hash::block_hash;
 use peers::{Backfill, Bid, DataKind, Done, Fault, Link, Needs, Windows};
 use reqresp::{Answer, StatusV2};
-use sidecars::{
-    is_blob_included, is_blob_proved, is_column_included, is_column_proved, is_column_whole,
-};
+use sidecars::{is_blob_included, is_blob_proved, is_column_included, is_column_whole};
 use store::{History, Record};
 use transition::constants::{DOMAIN_BEACON_BUILDER, DOMAIN_BEACON_PROPOSER, SELF_BUILD};
 use transition::{Step, signing};
@@ -65,6 +66,10 @@ const FILL_PAUSE: u64 = 1_000;
 /// No more blocks are read for the walk while columns of so many bytes wait to be saved. They
 /// may come faster than the disk takes them, and there can be tens of gigabytes.
 const FILL_WAITING: usize = 1 << 26;
+
+/// Once so many columns of an answer are here, they are checked, and those after them later.
+/// With 21 blobs in each block they take 11 MB.
+const MOST_GATHERED: usize = 256;
 
 /// After columns couldn't be saved, how long it is until the walk begins again.
 const FILL_REST: u64 = 60_000;
@@ -132,17 +137,6 @@ struct Fill {
     /// Blocks that have their columns and wait to be saved, the newest first.
     ready: Vec<Done>,
     saved_at: u64,
-    /// Columns of one block from one answer, which are checked together.
-    unproved: Vec<Unproved>,
-}
-
-/// Columns of a block that came in one answer, and whose proofs aren't checked yet.
-struct Unproved {
-    number: u64,
-    slot: u64,
-    root: Root,
-    commitments: Vec<Pubkey>,
-    sidecars: Vec<DataColumnSidecar>,
 }
 
 /// Where fetching stands.
@@ -171,6 +165,12 @@ pub struct Backfiller {
     /// What the nodes told of themselves, for plans that begin later.
     statuses: Vec<(u64, StatusV2, Vec<u64>)>,
     fill: Option<Fill>,
+    /// The number of the last request of the walks for columns that are over.
+    fill_number: u64,
+    /// The columns of answers that haven't ended, which are checked together.
+    gathered: Vec<Proofs>,
+    /// The thread that checks them. Without it, the chain's does.
+    proving: Option<Proving>,
     /// No walk for columns begins before this time.
     fill_after: u64,
     /// How many bytes of columns may wait to be saved before the walk pauses.
@@ -236,6 +236,9 @@ impl Backfiller {
                 custody_from,
                 statuses: Vec::new(),
                 fill: None,
+                fill_number: 0,
+                gathered: Vec::new(),
+                proving: None,
                 fill_after: 0,
                 most_waiting: FILL_WAITING,
                 writes,
@@ -280,6 +283,9 @@ impl Backfiller {
             custody_from,
             statuses: Vec::new(),
             fill: None,
+            fill_number: 0,
+            gathered: Vec::new(),
+            proving: None,
             fill_after: 0,
             most_waiting: FILL_WAITING,
             writes,
@@ -293,6 +299,10 @@ impl Backfiller {
     /// The writer's end, once. It has to run on a thread of its own, or nothing is saved.
     pub fn take_writer(&mut self) -> Option<Writer> {
         self.writer.take()
+    }
+
+    pub fn set_proving(&mut self, proving: Option<Proving>) {
+        self.proving = proving;
     }
 
     /// The slot from which on the node has all blocks and all that the specs want kept of
@@ -338,7 +348,7 @@ impl Backfiller {
         self.columns = columns;
         self.custody_from = self.custody_from.max(from);
         // What the walk saved stays. It begins again, for all columns, from the top.
-        self.fill = None;
+        self.stop_fill();
         self.fill_after = 0;
         if let Writing::Columns { .. } = self.writing {
             self.writing = Writing::Stale;
@@ -412,6 +422,11 @@ impl Backfiller {
         if let Some(fill) = &mut self.fill {
             fill.plan.remove(peer, now);
         }
+        for job in std::mem::take(&mut self.gathered) {
+            if self.is_awaited(job.number) {
+                self.gathered.push(job);
+            }
+        }
     }
 
     /// What is due in a turn. `may_ask` is false while the head needs the other nodes.
@@ -429,6 +444,7 @@ impl Backfiller {
             / 100;
         let may_ask = may_ask && in_slot >= head_time;
         self.take_written(node, now);
+        self.take_proved();
         match &mut self.stage {
             Stage::Walking { oldest, steps } => {
                 let (oldest, steps) = (*oldest, *steps);
@@ -503,6 +519,14 @@ impl Backfiller {
         }
     }
 
+    fn stop_fill(&mut self) {
+        if let Some(fill) = self.fill.take() {
+            self.fill_number = fill.plan.last_number();
+        }
+        self.gathered
+            .retain(|job| !Backfill::is_for_columns(job.number));
+    }
+
     /// Begins to walk down the chain if blocks lack columns that the node keeps now, and
     /// those before the change are final, so that the blocks on the disk are the chain's.
     fn begin_fill(&self, node: &Node, now: u64) -> Option<Fill> {
@@ -518,7 +542,7 @@ impl Backfiller {
         {
             return None;
         }
-        let mut plan = Backfill::for_columns(self.columns.clone());
+        let mut plan = Backfill::for_columns(self.columns.clone(), self.fill_number);
         for (peer, status, columns) in &self.statuses {
             plan.update(*peer, *status, columns.clone());
         }
@@ -535,7 +559,6 @@ impl Backfiller {
             is_bottom: false,
             ready: Vec::new(),
             saved_at: 0,
-            unproved: Vec::new(),
         })
     }
 
@@ -641,13 +664,13 @@ impl Backfiller {
                 log(&format!(
                     "Columns of older blocks can't be saved: {trouble}"
                 ));
-                self.fill = None;
+                self.stop_fill();
                 self.fill_after = now.saturating_add(FILL_REST);
                 return;
             }
         }
         if is_over {
-            self.fill = None;
+            self.stop_fill();
             if is_bottom {
                 log("The new columns of older blocks are here, as far back as needed");
             } else {
@@ -779,14 +802,8 @@ impl Backfiller {
 
     /// Takes a part of an answer: a block, a blob, a column or a payload.
     pub fn take_part(&mut self, node: &mut Node, setup: &Setup, number: u64, answer: Answer) {
-        // A block of the fill has many columns, which are checked together, and on other
-        // threads.
-        if Backfill::is_for_columns(number)
-            && let Answer::Column(sidecar) = answer
-        {
-            if let Some(fill) = &mut self.fill {
-                gather(node, setup, fill, number, sidecar);
-            }
+        if let Answer::Column(sidecar) = answer {
+            self.gather(node, setup, number, sidecar);
             return;
         }
         let Some(plan) = self.plan_of(number) else {
@@ -805,7 +822,6 @@ impl Backfiller {
                 true
             }
             Answer::Blob(sidecar) => take_blob(node, setup, plan, number, &sidecar),
-            Answer::Column(sidecar) => take_column(node, setup, plan, number, &sidecar),
             Answer::Payload(signed) => take_payload(node, plan, number, &signed),
             _ => false,
         };
@@ -816,13 +832,150 @@ impl Backfiller {
     }
 
     pub fn end(&mut self, node: &Node, setup: &Setup, number: u64, is_good: bool, now: u64) {
-        if Backfill::is_for_columns(number)
-            && let Some(fill) = &mut self.fill
-        {
-            prove_gathered(node, setup, fill, number, None);
+        if self.is_awaited(number) {
+            self.prove(node, setup, number);
+        } else {
+            self.gathered.retain(|job| job.number != number);
         }
-        if let Some(plan) = self.plan_of(number) {
-            plan.end(number, is_good, now);
+        let ended = Ended {
+            number,
+            is_good,
+            at: now,
+        };
+        // Until its last columns are checked, the plan would take them for missing.
+        let ended = match &mut self.proving {
+            Some(proving) => proving.end(ended),
+            None => Some(ended),
+        };
+        if let Some(ended) = ended {
+            self.end_in_plan(&ended);
+        }
+    }
+
+    fn end_in_plan(&mut self, ended: &Ended) {
+        if let Some(plan) = self.plan_of(ended.number) {
+            plan.end(ended.number, ended.is_good, ended.at);
+        }
+    }
+
+    /// Whether a plan still waits for the answer to a request for data.
+    fn is_awaited(&mut self, number: u64) -> bool {
+        self.plan_of(number)
+            .is_some_and(|plan| plan.kind_of(number).is_some())
+    }
+
+    /// Keeps a column for the others of the same answer, if it is one that its block has. From
+    /// Gloas on, the bid has its commitments.
+    fn gather(&mut self, node: &Node, setup: &Setup, number: u64, sidecar: DataColumnSidecar) {
+        if !self.is_awaited(number) {
+            return;
+        }
+        let (slot, root) = if sidecar.beacon_block_root != NO_ROOT {
+            (sidecar.slot, sidecar.beacon_block_root)
+        } else {
+            let header = &sidecar.signed_block_header.message;
+            (header.slot, header.root(&node.spec_at(header.slot)))
+        };
+        let s = node.spec_at(slot);
+        let Some(plan) = self.plan_of(number) else {
+            return;
+        };
+        let Some(block) = plan.block(&root) else {
+            return;
+        };
+        let body = &block.signed.message.body;
+        let commitments: Vec<Pubkey> = if s.has(Fork::Gloas) {
+            body.signed_execution_payload_bid
+                .message
+                .blob_kzg_commitments
+                .to_vec()
+        } else {
+            body.blob_kzg_commitments.to_vec()
+        };
+        let is_right = block.place.slot == slot
+            && s.has(Fork::Fulu)
+            && is_column_whole(&s, &sidecar, &commitments)
+            && (s.has(Fork::Gloas) || is_column_included(&s, &sidecar));
+        if !is_right {
+            // Blamed with the others in the next turn.
+            plan.blame(number);
+            return;
+        }
+        if !self.gathered.iter().any(|job| job.number == number) {
+            self.gathered.push(Proofs {
+                number,
+                from: 0,
+                blocks: Vec::new(),
+            });
+        }
+        let Some(job) = self.gathered.iter_mut().find(|job| job.number == number) else {
+            return;
+        };
+        match job.blocks.iter_mut().find(|block| block.root == root) {
+            Some(block) => {
+                // The same column again is of no use.
+                if !block.sidecars.iter().any(|it| it.index == sidecar.index) {
+                    block.sidecars.push(sidecar);
+                }
+            }
+            None => job.blocks.push(BlockColumns {
+                root,
+                s,
+                commitments,
+                sidecars: vec![sidecar],
+            }),
+        }
+        if count_columns(&job.blocks) >= MOST_GATHERED {
+            self.prove(node, setup, number);
+        }
+    }
+
+    /// Has the gathered columns of an answer checked, on the other thread if there is one.
+    fn prove(&mut self, node: &Node, setup: &Setup, number: u64) {
+        for job in std::mem::take(&mut self.gathered) {
+            if job.number != number {
+                self.gathered.push(job);
+            } else if let Some(proving) = &mut self.proving {
+                proving.start(job);
+            } else {
+                let proved = job.run(setup, node.settings.threads);
+                self.use_proved(proved);
+            }
+        }
+    }
+
+    /// Hands the plan the columns that the other thread has checked, and then ends the answers
+    /// that they came in.
+    fn take_proved(&mut self) {
+        let Some(proving) = &mut self.proving else {
+            return;
+        };
+        let done = proving.take();
+        if done.is_empty() {
+            return;
+        }
+        let all_ended = proving.take_ended();
+        for proved in done {
+            self.use_proved(proved);
+        }
+        for ended in all_ended {
+            self.end_in_plan(&ended);
+        }
+    }
+
+    /// Hands the plan the right columns of an answer. One that isn't blames the node.
+    fn use_proved(&mut self, proved: Proved) {
+        let number = proved.number;
+        let Some(plan) = self.plan_of(number) else {
+            return;
+        };
+        if !proved.are_all_right {
+            plan.blame(number);
+        }
+        for (root, columns) in proved.blocks {
+            for (index, ssz) in columns {
+                plan.take_data(number, DataKind::Columns, &root, index, ssz);
+            }
         }
     }
 
@@ -1129,138 +1282,6 @@ fn take_blob(
         );
     }
     is_right
-}
-
-/// A column, if it is one of its block's. From Gloas on, the bid has its commitments.
-fn take_column(
-    node: &Node,
-    setup: &Setup,
-    plan: &mut Backfill,
-    number: u64,
-    sidecar: &DataColumnSidecar,
-) -> bool {
-    let (slot, root) = if sidecar.beacon_block_root != NO_ROOT {
-        (sidecar.slot, sidecar.beacon_block_root)
-    } else {
-        let header = &sidecar.signed_block_header.message;
-        (header.slot, header.root(&node.spec_at(header.slot)))
-    };
-    let s = node.spec_at(slot);
-    let Some(block) = plan.block(&root) else {
-        return true;
-    };
-    if block.place.slot != slot {
-        return false;
-    }
-    let body = &block.signed.message.body;
-    let commitments: Vec<Pubkey> = if s.has(Fork::Gloas) {
-        body.signed_execution_payload_bid
-            .message
-            .blob_kzg_commitments
-            .to_vec()
-    } else {
-        body.blob_kzg_commitments.to_vec()
-    };
-    let is_right = s.has(Fork::Fulu)
-        && is_column_whole(&s, sidecar, &commitments)
-        && (s.has(Fork::Gloas) || is_column_included(&s, sidecar))
-        && is_column_proved(setup, sidecar, &commitments);
-    if is_right {
-        plan.take_data(
-            number,
-            DataKind::Columns,
-            &root,
-            sidecar.index,
-            encode(&s, sidecar),
-        );
-    }
-    is_right
-}
-
-/// Keeps a column of the fill for the others of its block in the same answer, if it is one
-/// that the block has. A part of another block lets those before it be checked.
-fn gather(node: &Node, setup: &Setup, fill: &mut Fill, number: u64, sidecar: DataColumnSidecar) {
-    let (slot, root) = if sidecar.beacon_block_root != NO_ROOT {
-        (sidecar.slot, sidecar.beacon_block_root)
-    } else {
-        let header = &sidecar.signed_block_header.message;
-        (header.slot, header.root(&node.spec_at(header.slot)))
-    };
-    let s = node.spec_at(slot);
-    let Some(block) = fill.plan.block(&root) else {
-        return;
-    };
-    let body = &block.signed.message.body;
-    let commitments: Vec<Pubkey> = if s.has(Fork::Gloas) {
-        body.signed_execution_payload_bid
-            .message
-            .blob_kzg_commitments
-            .to_vec()
-    } else {
-        body.blob_kzg_commitments.to_vec()
-    };
-    let is_right = block.place.slot == slot
-        && s.has(Fork::Fulu)
-        && is_column_whole(&s, &sidecar, &commitments)
-        && (s.has(Fork::Gloas) || is_column_included(&s, &sidecar));
-    if !is_right {
-        fill.plan.blame(number);
-        return;
-    }
-    let mut is_later = false;
-    for unproved in fill.unproved.iter_mut() {
-        if unproved.number == number {
-            if unproved.root == root {
-                if !unproved
-                    .sidecars
-                    .iter()
-                    .any(|other| other.index == sidecar.index)
-                {
-                    unproved.sidecars.push(sidecar);
-                }
-                return;
-            }
-            is_later = true;
-        }
-    }
-    if is_later {
-        prove_gathered(node, setup, fill, number, Some(root));
-    }
-    fill.unproved.push(Unproved {
-        number,
-        slot,
-        root,
-        commitments,
-        sidecars: vec![sidecar],
-    });
-}
-
-/// Checks the proofs of the columns of an answer that were gathered, for all blocks but
-/// `except`, and hands those that are right to the plan. One that isn't blames the node.
-fn prove_gathered(node: &Node, setup: &Setup, fill: &mut Fill, number: u64, except: Option<Root>) {
-    let all = std::mem::take(&mut fill.unproved);
-    for unproved in all {
-        if unproved.number != number || except == Some(unproved.root) {
-            fill.unproved.push(unproved);
-            continue;
-        }
-        let threads = node.settings.threads;
-        let proved = which_are_proved(setup, &unproved.sidecars, &unproved.commitments, threads);
-        let s = node.spec_at(unproved.slot);
-        for (sidecar, is_proved) in unproved.sidecars.iter().zip(proved) {
-            if is_proved {
-                fill.plan.take_data(
-                    number,
-                    DataKind::Columns,
-                    &unproved.root,
-                    sidecar.index,
-                    encode(&s, sidecar),
-                );
-            } else {
-                fill.plan.blame(number);
-            }
-        }
-    }
 }
 
 /// A payload's envelope, if it is what its block's bid promised, as the specs'

@@ -5,6 +5,7 @@ use super::news::{block_with_blobs, message, orders_of};
 use crate::clock::{milliseconds, pause};
 use crate::network::{Event, Order};
 use crate::prover::{Ended, Job, Proved, Prover, Proving};
+use crate::proving::{BlockColumns, which_of_blocks_are_proved};
 use gossip::Topic;
 use kzg::{CellProver, Setup};
 use peers::Fault;
@@ -56,13 +57,16 @@ fn an_answer_ends_after_its_columns() {
     let (commitment, right) = columns(&s, &setup, 20);
     let mut partly_wrong = right.clone();
     partly_wrong[3].kzg_proofs = right[4].kzg_proofs.clone();
-    let job = |number: u64, root: u8, sidecars: &[DataColumnSidecar]| Job {
-        number,
-        from: 9,
+    let of_block = |root: u8, sidecars: &[DataColumnSidecar]| BlockColumns {
         root: [root; 32],
         s: s.clone(),
         commitments: vec![commitment],
         sidecars: sidecars.to_vec(),
+    };
+    let job = |number: u64, root: u8, sidecars: &[DataColumnSidecar]| Job {
+        number,
+        from: 9,
+        blocks: vec![of_block(root, sidecars)],
     };
     let end = |number: u64| Ended {
         number,
@@ -74,7 +78,11 @@ fn an_answer_ends_after_its_columns() {
     // Nobody checks anything yet.
     proving.start(job(1, 1, &right));
     proving.start(job(1, 2, &partly_wrong));
-    proving.start(job(2, 3, &right[..1]));
+    proving.start(Job {
+        number: 2,
+        from: 9,
+        blocks: vec![of_block(3, &right[..1]), of_block(4, &partly_wrong[2..5])],
+    });
     assert!(proving.end(end(3)).is_some_and(|it| it.number == 3));
     assert!(proving.end(end(1)).is_none());
     assert!(proving.take().is_empty() && proving.take_ended().is_empty());
@@ -87,20 +95,61 @@ fn an_answer_ends_after_its_columns() {
     assert_eq!((ended[0].number, ended[0].at), (1, 5));
     assert!(proving.end(end(2)).is_some() && proving.take_ended().is_empty());
 
-    let numbers = |proved: &Proved| -> Vec<u64> {
-        for (index, ssz) in &proved.columns {
+    let numbers = |proved: &Proved, place: usize, root: u8| -> Vec<u64> {
+        let (of, columns) = &proved.blocks[place];
+        assert_eq!(*of, [root; 32]);
+        for (index, ssz) in columns {
             assert!(*ssz == encode(&s, &right[*index as usize]));
         }
-        proved.columns.iter().map(|(index, _)| *index).collect()
+        columns.iter().map(|(index, _)| *index).collect()
     };
-    assert_eq!(done[0].root, [1; 32]);
-    assert!(done[0].are_all_right && numbers(&done[0]) == (0..20).collect::<Vec<_>>());
+    assert!(done[0].are_all_right && done[0].blocks.len() == 1);
+    assert_eq!(numbers(&done[0], 0, 1), (0..20).collect::<Vec<_>>());
     let others: Vec<u64> = (0..20).filter(|index| *index != 3).collect();
-    assert!(!done[1].are_all_right && numbers(&done[1]) == others);
-    assert!(done[2].are_all_right && numbers(&done[2]) == [0]);
+    assert!(!done[1].are_all_right && done[1].blocks.len() == 1);
+    assert_eq!(numbers(&done[1], 0, 2), others);
+    // Only the wrong column of one block is left out.
+    assert!(!done[2].are_all_right && done[2].blocks.len() == 2);
+    assert_eq!(numbers(&done[2], 0, 3), [0]);
+    assert_eq!(numbers(&done[2], 1, 4), [2, 4]);
     // The thread ends with the chain.
     drop(proving);
     thread.join().unwrap();
+}
+
+/// Columns of several blocks give the same on any number of threads, and wrong ones are told
+/// apart in each block.
+#[test]
+fn wrong_columns_are_found_in_each_block() {
+    let s = Spec::minimal(Fork::Fulu);
+    let setup = setup();
+    let (commitment, right) = columns(&s, &setup, 60);
+    for wrong in [vec![], vec![(1, 7)], vec![(0, 0), (2, 59), (2, 3)]] {
+        let mut blocks = Vec::new();
+        let mut expected = Vec::new();
+        for (place, count) in [60, 60, 60, 0, 1].into_iter().enumerate() {
+            let mut sidecars = right[..count].to_vec();
+            let mut are_right = vec![true; count];
+            for (_, index) in wrong.iter().filter(|(block, _)| *block == place) {
+                sidecars[*index].kzg_proofs = right[(*index + 1) % 60].kzg_proofs.clone();
+                are_right[*index] = false;
+            }
+            blocks.push(BlockColumns {
+                root: [place as u8; 32],
+                s: s.clone(),
+                commitments: vec![commitment],
+                sidecars,
+            });
+            expected.push(are_right);
+        }
+        for threads in [1, 2, 5] {
+            assert_eq!(
+                which_of_blocks_are_proved(&setup, &blocks, threads),
+                expected
+            );
+        }
+    }
+    assert!(which_of_blocks_are_proved(&setup, &[], 4).is_empty());
 }
 
 /// A wrong column among those that came is asked for again, of another node, and the others
