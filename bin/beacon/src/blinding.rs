@@ -42,6 +42,10 @@ const PAUSE_MS: u64 = 100;
 /// it didn't have.
 const LOOK_AGAIN_MS: u64 = 600_000;
 
+/// It looks again so soon while older blocks are fetched, which come with whole payloads, many of
+/// them each second. They would take a few GB before the next look.
+const LOOK_SOON_MS: u64 = 5_000;
+
 /// Envelopes that couldn't be blinded are tried again after so long, a day. Each has to be read
 /// and asked for, and an execution client without old bodies seldom gets them.
 const TRY_AGAIN_MS: u64 = 86_400_000;
@@ -135,13 +139,14 @@ impl Blinding {
         self.done.ring(bell);
     }
 
-    /// Takes what the thread did, and hands it more. `orders` go to the network.
-    pub fn run(&mut self, node: &mut Node, orders: &Queue<Order>) {
-        self.run_at(milliseconds(), node, orders);
+    /// Takes what the thread did, and hands it more. `orders` go to the network. While the node
+    /// fetches older blocks, it looks for more payloads sooner.
+    pub fn run(&mut self, node: &mut Node, orders: &Queue<Order>, is_fetching: bool) {
+        self.run_at(milliseconds(), node, orders, is_fetching);
     }
 
     /// The same at some time.
-    pub fn run_at(&mut self, now: u64, node: &mut Node, orders: &Queue<Order>) {
+    pub fn run_at(&mut self, now: u64, node: &mut Node, orders: &Queue<Order>, is_fetching: bool) {
         // The Beacon API had a round for those that came last time.
         while self.kept.len() > MOST_KEPT {
             self.kept.remove(0);
@@ -224,7 +229,12 @@ impl Blinding {
         if self.is_able && !self.is_blinding && now >= self.next_ms {
             let names = node.database.index().blindable(self.after, self.most);
             if names.is_empty() {
-                self.next_ms = now.saturating_add(LOOK_AGAIN_MS);
+                let wait = if is_fetching {
+                    LOOK_SOON_MS
+                } else {
+                    LOOK_AGAIN_MS
+                };
+                self.next_ms = now.saturating_add(wait);
                 self.end_look(now);
             } else {
                 self.is_blinding = true;

@@ -173,7 +173,7 @@ fn run_until(
             start.elapsed() < Duration::from_secs(20),
             "it took too long"
         );
-        blinding.run(node, orders);
+        blinding.run(node, orders, false);
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -425,7 +425,7 @@ fn payloads_that_stay_whole_are_tried_again_after_a_day() {
         let mut pass = |node: &mut Node, blinding: &mut Blinding, minutes: u64| {
             for _ in 0..minutes {
                 now += MINUTE;
-                blinding.run_at(now, node, &orders);
+                blinding.run_at(now, node, &orders, false);
                 std::thread::sleep(Duration::from_millis(if minutes < 100 { 20 } else { 1 }));
             }
         };
@@ -439,6 +439,36 @@ fn payloads_that_stay_whole_are_tried_again_after_a_day() {
         pass(node, &mut blinding, 90);
         assert_eq!(files_in(node, "blinded_envelopes").0, OLD);
         assert_eq!(client.asked_bodies.load(SeqCst), OLD + 3);
+        drop(blinding);
+        thread.join().unwrap();
+    });
+}
+
+#[test]
+fn payloads_of_fetched_blocks_are_blinded_within_seconds() {
+    let client = Client::new("fetched");
+    let engine = Some((client.url.as_str(), client.secret.as_str()));
+    with_gloas("fetched", engine, 1, |node| {
+        let (blinder, mut blinding) = node.blinder().unwrap();
+        let orders = Queue::new();
+        let thread = std::thread::spawn(move || blinder.run());
+        let mut now = 1_000_000;
+        // Lets so many seconds go by, with time for the thread after each.
+        let mut pass = |node: &mut Node, blinding: &mut Blinding, seconds: u64, fetches: bool| {
+            for _ in 0..seconds {
+                now += 1000;
+                blinding.run_at(now, node, &orders, fetches);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // Nothing is there at the first look, and then older blocks come.
+        pass(node, &mut blinding, 1, true);
+        let (_, envelopes) = save_chain(node);
+        *client.bodies.lock().unwrap() = Some(bodies(&envelopes));
+        pass(node, &mut blinding, 3, true);
+        assert_eq!(files_in(node, "blinded_envelopes").0, 0);
+        pass(node, &mut blinding, 10, true);
+        assert_eq!(files_in(node, "blinded_envelopes").0, OLD);
         drop(blinding);
         thread.join().unwrap();
     });
