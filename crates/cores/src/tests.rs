@@ -1,7 +1,7 @@
 // Trees made on several threads have to be the trees of one thread: the same root, and the
 // same roots after later changes, which only hash the paths to them.
 
-use crate::trees::{best_count, refresh_with};
+use crate::trees::{best_count, count_hashes, make_trees, refresh_with};
 use crate::{
     FEWEST_KEYS, HASHES_TO_START, are_signed, check_block, find_places, refresh_state, start_epoch,
     sums_of,
@@ -362,6 +362,21 @@ fn a_state_has_the_same_root_on_any_number_of_threads() {
             }
             state.refresh(&s);
             assert_eq!(state.root(&s), changed.root(&s));
+        }
+    }
+}
+
+/// The threads leave nothing to `refresh`, which would give the same root, but on one thread.
+#[test]
+fn threads_make_all_trees_of_a_new_state() {
+    for fork in [Fork::Phase0, Fork::Altair, Fork::Fulu, Fork::Gloas] {
+        let s = Spec::mainnet(fork);
+        let plain = state(&s, 40 * 1024);
+        assert!(count_hashes(&s, &plain) > 40 * 1024);
+        for threads in [2, 5, 32] {
+            let mut state = plain.clone();
+            make_trees(&s, &mut state, threads, 1);
+            assert_eq!(count_hashes(&s, &state), 0, "{threads}, {}", fork.name());
         }
     }
 }

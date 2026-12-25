@@ -460,27 +460,31 @@ of a run:
 ### The root of a state that was just read
 
 A node that starts from a saved state, like `beacon state`, hashes all of its lists first.
-This program does it on all cores. Each long list is cut into many parts, and a thread that is
-done with one takes the next. From Gloas on the lists have progressive trees, which are cut where
-their subtrees meet. `speed root` times only that, as Lighthouse's `lcli state-root` does. Both
-ran in turns on an EPYC 7B12, whose 32 threads run on 16 cores. Each time is the best of three
-rounds, for Lighthouse of its releases 8.3.3 and 8.4.0-rc.2:
+This program does it on all cores. Its lists are cut into many parts, and a thread that is
+done with one takes the next, whichever list it is of. From Gloas on the lists have progressive
+trees, which are cut where their subtrees meet. `speed root` times only that, as Lighthouse's `lcli
+state-root` does. Both ran in turns on an EPYC 7B12, whose 32 threads run on 16 cores. The first row is
+the best of three rounds, of December 24, 2026. The others are medians of the next day, of nine rounds for
+this program and three for Lighthouse. For Lighthouse, it is the better one of its releases 8.3.3 and
+8.4.0-rc.2:
 
 | | Validators | This program, 1 thread | 16 | 32 | Lighthouse, 1 thread | 16 | 32 |
 |---|---|---|---|---|---|---|---|
 | The made-up state, in Fulu | 1,000,000 | 1.00 s | 83 ms | 80 ms | 1.71 s | 118 ms | 79 ms |
-| Hoodi, in Gloas | 1,737,025 | 1.76 s | 142 ms | 124 ms | 3.04 s | 197 ms | 124 ms |
-| Sepolia, in Gloas | 2,089 | 13 ms | 9 ms | 10 ms | 27 ms | 6 ms | 9 ms |
+| Hoodi, in Gloas | 1,737,025 | 1.78 s | 131 ms | 100 ms | 3.05 s | 206 ms | 124 ms |
+| Sepolia, in Gloas | 2,089 | 13.5 ms | 4.0 ms | 4.0 ms | 27.2 ms | 6.7 ms | 8.7 ms |
 
-Lighthouse is still faster with a small state on many threads, and as fast with large ones on
-32. Its hashing picks the processor's SHA instructions, which this one has and Rattle's
+Lighthouse's hashing picks the processor's SHA instructions, which this one has and Rattle's
 library doesn't offer yet. On a 2.2 GHz Intel Xeon that lacks them, the same root of Hoodi's
-state took this program 2.08 s on one thread, 188 ms on 16 and 177 ms on 32, and Lighthouse
-8.3.3 9.93 s, 733 ms and 640 ms.
+state took an earlier version of this program 2.08 s on one thread, 188 ms on 16 and 177 ms on 32, and
+Lighthouse 8.3.3 9.93 s, 733 ms and 640 ms.
 
 Two changes on December 24, 2026 made this program faster: before, the first two rows took 1.48
 and 2.59 s on one thread, and 103 and 167 ms on 32. The public keys of eight validators are now
-hashed at a time, like all other nodes, and hashing copies fewer words around.
+hashed at a time, like all other nodes, and hashing copies fewer words around. Until December 25, each
+list started threads of its own, about 31 for one root on 16 threads. With Sepolia's small state, that
+took longer than the hashing, and Lighthouse was faster. Now they start once for the whole state, and
+only as many as there is work for.
 
 [docs/TESTS.md](docs/TESTS.md#against-other-clients) has the commands.
 

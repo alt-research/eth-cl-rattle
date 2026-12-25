@@ -41,6 +41,13 @@ pub(crate) fn best_count(hashes: usize, threads: usize, to_start: usize) -> usiz
 
 /// The same, where starting a thread costs as much as `to_start` hashes.
 pub(crate) fn refresh_with(s: &Spec, state: &mut BeaconState, threads: usize, to_start: usize) {
+    make_trees(s, state, threads, to_start);
+    state.refresh(s);
+}
+
+/// Makes the trees that have to be made anew, if that is worth more than one thread. A tree whose
+/// parts don't fit stays as it was, for `refresh`.
+pub(crate) fn make_trees(s: &Spec, state: &mut BeaconState, threads: usize, to_start: usize) {
     let hashes = count_hashes(s, state);
     let using = best_count(hashes, threads, to_start);
     if using >= 2 {
@@ -49,7 +56,6 @@ pub(crate) fn refresh_with(s: &Spec, state: &mut BeaconState, threads: usize, to
         let parts = work(s, state, &Queue::new(&tasks), using);
         take_parts(s, state, group(&tasks, parts));
     }
-    state.refresh(s);
 }
 
 /// A span of one of the lists, of which each has a number.
@@ -127,7 +133,7 @@ macro_rules! lists {
         const LISTS: usize = $count;
 
         /// About how many hashes the trees take that have to be made anew.
-        fn count_hashes(s: &Spec, state: &BeaconState) -> usize {
+        pub(crate) fn count_hashes(s: &Spec, state: &BeaconState) -> usize {
             let mut hashes = 0usize;
             $(
                 let chunks = state.$list.chunks_to_hash(s);
