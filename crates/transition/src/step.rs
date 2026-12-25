@@ -11,6 +11,7 @@ use crate::totals::Targets;
 use crate::votes::VoteCheck;
 use bls::{KeySum, SignatureSet};
 use hashes::{Hasher, sha256};
+use table::Table;
 use types::{
     BeaconState, Fork, NewPayloadRequest, PqPubkey, PqSignature, Pubkey, Root, Signature, Spec,
     Ssz, Validator, Validators,
@@ -131,6 +132,11 @@ pub struct Step<'a> {
     pub(crate) active: Option<Active>,
     pub(crate) targets: Option<Targets>,
     pub(crate) proposer: Option<u64>,
+    /// Public keys that no validator had, with how many validators there were. Later ones may
+    /// have them.
+    pub(crate) absent: Table<Pubkey, usize>,
+    /// The same from Izar on.
+    pq_absent: Table<PqPubkey, usize>,
     /// The last epoch in which validators leave, and how many do, before
     /// Electra.
     pub(crate) exit_queue: Option<(u64, u64)>,
@@ -162,6 +168,8 @@ impl<'a> Step<'a> {
             active: None,
             targets: None,
             proposer: None,
+            absent: Table::new(),
+            pq_absent: Table::new(),
             exit_queue: None,
             last_block: None,
             duties: None,
@@ -385,12 +393,39 @@ impl<'a> Step<'a> {
 
     /// The place of the validator with a public key.
     pub fn find(&mut self, pubkey: &Pubkey) -> Option<usize> {
-        self.shared.place(&self.state.validators, pubkey)
+        let first = self.absent.get(pubkey).copied().unwrap_or(0);
+        let validators = &self.state.validators;
+        let place = self.shared.place(validators, pubkey, first);
+        if place.is_none() {
+            self.absent.insert(*pubkey, validators.len());
+        }
+        place
+    }
+
+    /// Looks for the validators with some public keys at once. After it, `find` needn't go
+    /// through all validators for each of them.
+    pub fn look_for(&mut self, pubkeys: &[Pubkey]) {
+        let mut new = Vec::new();
+        for pubkey in pubkeys {
+            if !self.absent.contains(pubkey) {
+                new.push(*pubkey);
+            }
+        }
+        let validators = &self.state.validators;
+        for pubkey in self.shared.look_for(validators, &new) {
+            self.absent.insert(pubkey, validators.len());
+        }
     }
 
     /// The same from Izar on.
     pub fn find_pq(&mut self, key: &PqPubkey) -> Option<usize> {
-        self.shared.pq_place(&self.state.validators, key)
+        let first = self.pq_absent.get(key).copied().unwrap_or(0);
+        let validators = &self.state.validators;
+        let place = self.shared.pq_place(validators, key, first);
+        if place.is_none() {
+            self.pq_absent.insert(*key, validators.len());
+        }
+        place
     }
 
     pub(crate) fn increase_balance(&mut self, place: usize, amount: u64) -> Outcome {

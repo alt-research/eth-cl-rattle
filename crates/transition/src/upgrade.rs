@@ -192,6 +192,13 @@ impl<'a> Step<'a> {
     /// Makes builders of those whose deposits say so.
     fn onboard_builders(&mut self) -> Outcome {
         let deposits = self.state.pending_deposits.to_vec();
+        let mut depositors = Vec::new();
+        for deposit in &deposits {
+            if deposit.withdrawal_credentials[0] == BUILDER_WITHDRAWAL {
+                depositors.push(deposit.pubkey);
+            }
+        }
+        self.look_for(&depositors);
         let mut kept: Vec<PendingDeposit> = Vec::new();
         for deposit in &deposits {
             if deposit.withdrawal_credentials[0] != BUILDER_WITHDRAWAL {

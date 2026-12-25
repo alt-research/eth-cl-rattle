@@ -409,7 +409,8 @@ impl<'a> Chain<'a> {
                 archive.run(&mut self.node);
             }
             if let Some(blinding) = &mut self.blinding {
-                blinding.run(&mut self.node, &self.orders);
+                let is_fetching = self.backfill.is_fetching();
+                blinding.run(&mut self.node, &self.orders, is_fetching);
             }
             if let Some(packing) = &mut self.packing {
                 let settled_from = self.backfill.columns_settled_from(&self.node);

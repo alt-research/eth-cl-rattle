@@ -313,6 +313,11 @@ impl Backfiller {
         earliest.max(blocks_from)
     }
 
+    /// Whether blocks from before the node's first state are still to come.
+    pub fn is_fetching(&self) -> bool {
+        matches!(self.stage, Stage::Fetching(_))
+    }
+
     /// The slot after which the blocks on the disk have all columns that the node keeps, or zero
     /// if all have them that the specs want.
     pub fn columns_settled_from(&self, node: &Node) -> u64 {

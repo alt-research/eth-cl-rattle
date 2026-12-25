@@ -824,10 +824,14 @@ impl Validating for Api<'_, '_> {
         let s = self.node.settings.spec.clone();
         let known = answered(self.gate().at_head(|step| {
             let epoch = step.current_epoch();
-            let mut known = Vec::new();
+            let mut pubkeys = Vec::with_capacity(registrations.len());
             for signed in registrations {
-                let pubkey = &signed.message.pubkey;
-                let place = step.shared.place(&step.state.validators, pubkey);
+                pubkeys.push(signed.message.pubkey);
+            }
+            step.look_for(&pubkeys);
+            let mut known = Vec::with_capacity(pubkeys.len());
+            for pubkey in &pubkeys {
+                let place = step.find(pubkey);
                 let validator = place.and_then(|place| step.state.validators.get(place));
                 known.push(validator.is_some_and(|validator| validator.exit_epoch > epoch));
             }

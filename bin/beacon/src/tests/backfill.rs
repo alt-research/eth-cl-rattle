@@ -377,14 +377,16 @@ fn blocks_and_blobs_come_from_another_node() {
         let (made, mut backfill, writer) = begin(nodes);
         assert_eq!(backfill.earliest(&nodes[0]), ANCHOR + 1);
         let mut blames = HashMap::new();
-        let asked = run(
-            nodes,
-            &[Way::Honest],
-            &mut backfill,
-            Some(&writer),
-            200,
-            &mut blames,
-        );
+        let mut turns = |nodes: &mut [Node], backfill: &mut Backfiller, rounds: usize| {
+            let ways = [Way::Honest];
+            run(nodes, &ways, backfill, Some(&writer), rounds, &mut blames)
+        };
+        let mut asked = turns(nodes, &mut backfill, 1);
+        assert!(backfill.is_fetching());
+        asked += turns(nodes, &mut backfill, 200);
+        // It notices in its next turn that it has all.
+        asked += turns(nodes, &mut backfill, 1);
+        assert!(!backfill.is_fetching());
         assert!(blames.is_empty());
         assert_eq!(backfill.earliest(&nodes[0]), 0);
         check(&nodes[0], &made);

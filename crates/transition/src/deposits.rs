@@ -170,6 +170,18 @@ impl<'a> Step<'a> {
         let waits_for_bridge = !self.s.has(Fork::Fulu)
             && self.state.eth1_deposit_index < self.state.deposit_requests_start_index;
         let deposits = self.state.pending_deposits.to_vec();
+        if !self.s.has(Fork::Izar) {
+            let mut depositors = Vec::new();
+            for deposit in &deposits {
+                if depositors.len() as u64 >= self.s.max_pending_deposits_per_epoch
+                    || deposit.slot > finalized_slot
+                {
+                    break;
+                }
+                depositors.push(deposit.pubkey);
+            }
+            self.look_for(&depositors);
+        }
         let mut processed = 0;
         let mut is_full = false;
         let mut postponed = Vec::new();
