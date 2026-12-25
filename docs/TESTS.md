@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 2db330cb10c4e83621dce33a02db238dcde89491c397f0d33fd491c1cede3908
+# b77339d5b61e6f22155169c95069a03d5a47784d69f3664e30e0aad135137c38
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 3f7b50ea621ae975657de5331c9c2ceb8822f8c0298d6de7c2fb8e24efef5131
-# faa1d87bf28e84336320cdfa3b541b44e11462c072e53f8cc4d99f0f053a9dc0
+# b8d743edb9ad78e93675268302f4021479cc28e054220143c91493e504780700
+# 25233523eb11a5717b952d90f92e00ad870ce2b34821b0b9d18fba1b73767e1f
 # df4e971b8851dc383fbcd0efad52d95c6be40303bf9e755d192df6ec99e6dffd
-# 9c8baba234dc89ad72d8f31bba94ff854da7a2ded1627bfb584b5aa3c27e9baa
+# b0437c7df2e66fdb9f3e70eda74a7dbf85ca8752b6de80fc0b10c3ba2f58e5e9
 ```
 
 ## The vectors
@@ -264,7 +264,8 @@ docker run --rm -v $PWD/hoodi:/d -v $PWD/hoodi-settings:/s sigp/lcli:v8.3.3 \
 
 `hoodi-settings` is the folder that the next section describes. The tests of `crates/cores`
 compare the roots made on 1 to 32 threads with the one made on none, for binary and
-progressive lists of many lengths, and for whole states of four forks.
+progressive lists of many lengths, and for whole states of four forks. One of them checks that the threads
+leave no tree to be made on one thread, which would give the same root and only take longer.
 
 **They agree.** With a million validators:
 
