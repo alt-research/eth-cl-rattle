@@ -120,6 +120,19 @@ fn times_with_many_validators() {
     let s = spec(Fork::Electra);
     let mut state = state(&s);
     add(&mut state, 0..1_740_000);
+    // Two bytes of these are as good as random, like those of real keys.
+    let pubkey = |number: u64| {
+        let mut pubkey = pubkey(number);
+        let mixed = number.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32;
+        pubkey[1..3].copy_from_slice(&(mixed as u16).to_le_bytes());
+        pubkey
+    };
+    for index in state.validators.len() - 1_740_000..state.validators.len() {
+        let validator = state.validators.get_mut(index).unwrap();
+        let mut number = [0; 8];
+        number.copy_from_slice(&validator.pubkey[40..]);
+        validator.pubkey = pubkey(u64::from_be_bytes(number));
+    }
     let time = |name: &str, act: &mut dyn FnMut(&mut Step)| {
         let mut times = Vec::new();
         for _ in 0..7 {
