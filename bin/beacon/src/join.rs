@@ -14,6 +14,7 @@ use crate::files;
 use crate::network::mapping::{Mapper, Ports, stop_on_signal};
 use crate::network::{self, Clock, Dialer, Queues, Random, Share, custody_name, run_with};
 use crate::node::{Node, Origin, Settings, insist, log, open_with};
+use crate::packing::Packer;
 use crate::prover::Prover;
 use crate::queue::Queue;
 use crate::saver::Saver;
@@ -482,6 +483,7 @@ fn join_with(
         None => (None, None),
     };
     let (saver, saving) = Saver::new(node.database.files());
+    let (packer, packing) = Packer::new(node.database.files());
     let threads = node.settings.threads;
     // The splitter's end is on the network's side, so that the network stops once the chain has.
     let (splitter, splitting) = Splitter::new(Arc::clone(&setup), threads, orders.other_end());
@@ -517,6 +519,7 @@ fn join_with(
         executing.done.ring(&bell);
     }
     saving.ring(&bell);
+    packing.ring(&bell);
     if let Some(blinding) = &blinding {
         blinding.ring(&bell);
     }
@@ -538,6 +541,7 @@ fn join_with(
     chain.set_proving(Some(proving));
     chain.set_archive(archive);
     chain.set_blinding(blinding);
+    chain.set_packing(Some(packing));
     let writer = chain.take_backfill_writer();
     chain.set_slashing(slashing);
     let (_, outcome) = both(
@@ -571,7 +575,12 @@ fn join_with(
                                                     both(
                                                         move || {
                                                             both(
-                                                                move || saver.run(),
+                                                                move || {
+                                                                    both(
+                                                                        move || saver.run(),
+                                                                        move || packer.run(),
+                                                                    );
+                                                                },
                                                                 move || {
                                                                     if let Some(blinder) = blinder {
                                                                         blinder.run();

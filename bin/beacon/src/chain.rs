@@ -18,6 +18,7 @@ use crate::join::save_groups;
 use crate::network::{Event, Order, Share};
 use crate::news::News;
 use crate::node::{NO_ROOT, Node, log, payload_records};
+use crate::packing::Packing;
 use crate::prover::{Ended, Job, Proved, Proving};
 use crate::proving::which_are_proved;
 use crate::queue::Queue;
@@ -204,6 +205,7 @@ pub struct Chain<'a> {
     archive: Option<Archive>,
     /// Keeps old payloads without their bodies, with an execution client.
     blinding: Option<Blinding>,
+    packing: Option<Packing>,
 }
 
 /// Notes what the execution client said of a payload, which passed its checks. An invalid one
@@ -319,6 +321,7 @@ impl<'a> Chain<'a> {
             prepared: [0; 32],
             archive: None,
             blinding: None,
+            packing: None,
         }
     }
 
@@ -358,6 +361,10 @@ impl<'a> Chain<'a> {
 
     pub fn set_blinding(&mut self, blinding: Option<Blinding>) {
         self.blinding = blinding;
+    }
+
+    pub fn set_packing(&mut self, packing: Option<Packing>) {
+        self.packing = packing;
     }
 
     /// The thread that writes older blocks, which has to run beside the chain's.
@@ -403,6 +410,9 @@ impl<'a> Chain<'a> {
             }
             if let Some(blinding) = &mut self.blinding {
                 blinding.run(&mut self.node, &self.orders);
+            }
+            if let Some(packing) = &mut self.packing {
+                packing.run(&mut self.node);
             }
             self.show();
             self.publish_light(now);
