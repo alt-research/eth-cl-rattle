@@ -11,7 +11,7 @@ use crate::prover::Prover;
 use payload_hash::block_hash;
 use std::collections::HashMap;
 use std::sync::Arc;
-use store::Record;
+use store::{Place, Record};
 use transition::constants::{DOMAIN_BEACON_BUILDER, DOMAIN_BEACON_PROPOSER, SELF_BUILD};
 use transition::signing;
 use types::{
@@ -171,6 +171,11 @@ fn payloads_of_older_blocks_come_from_others() {
                         }
                         server.database.save(&records).unwrap();
                     }
+                    // So that it knows which block comes after a range's last payload.
+                    server.anchor = Place {
+                        slot: ANCHOR,
+                        root: made.last().unwrap().root,
+                    };
                 }
                 start_at_anchor(&mut nodes[0], &made);
                 let mut backfill = Backfiller::new(&nodes[0], Vec::new(), 0);
