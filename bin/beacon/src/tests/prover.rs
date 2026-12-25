@@ -1,18 +1,20 @@
 // The columns that others give as answers are checked beside the chain.
 
+use super::backfill::{SETUP, key};
 use super::execution::Client;
 use super::news::{block_with_blobs, message, orders_of};
 use crate::clock::{milliseconds, pause};
 use crate::network::{Event, Order};
-use crate::prover::{Ended, Job, Proved, Prover, Proving};
+use crate::prover::{Ended, Job, Proved, Prover, Proving, SignedPayload};
 use crate::proving::{BlockColumns, which_of_blocks_are_proved};
+use bls::SignatureSet;
 use gossip::Topic;
 use kzg::{CellProver, Setup};
 use peers::Fault;
 use reqresp::{Answer, Request, StatusV2};
 use std::sync::{Arc, Mutex};
 use types::network::DataColumnSidecar;
-use types::{Fork, Pubkey, Seq, Spec, Ssz, encode};
+use types::{Fork, Pubkey, Root, Seq, Spec, Ssz, encode};
 
 fn setup() -> Arc<Setup> {
     let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
@@ -246,4 +248,39 @@ fn only_a_wrong_column_is_asked_for_again() {
         }
     }
     assert!(blamed.contains(&liar), "{blamed:?}");
+}
+
+#[test]
+fn a_wrong_payload_leaves_the_others() {
+    let sign = |by: u64, message: &[u8; 32]| {
+        let signature = key(by).sign(message).to_bytes();
+        SignatureSet::new(&[key(1).public_key()], message, &signature).unwrap()
+    };
+    // Signed by the right key, by another one, and by one that nobody knows any more.
+    let kinds = [Some(1), None, Some(2), Some(1)];
+    for count in 0..=kinds.len() {
+        let mut payloads = Vec::new();
+        for (i, by) in kinds.iter().take(count).enumerate() {
+            let root = [i as u8; 32];
+            payloads.push(SignedPayload {
+                root,
+                ssz: vec![i as u8],
+                signatures: by.iter().map(|by| sign(*by, &root)).collect(),
+            });
+        }
+        let job = Job {
+            number: 5,
+            from: 9,
+            blocks: Vec::new(),
+            payloads,
+        };
+        let proved = job.run(&SETUP, 2);
+        let right: Vec<(Root, Vec<u8>)> = (0..count as u8)
+            .filter(|i| *i != 2)
+            .map(|i| ([i; 32], vec![i]))
+            .collect();
+        assert!(proved.payloads == right, "{count}");
+        assert_eq!(proved.are_all_right, count < 3);
+        assert!(proved.blocks.is_empty());
+    }
 }

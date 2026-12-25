@@ -337,7 +337,7 @@ pub(super) fn run(
                         signed.signature = key(99).sign(b"another").to_bytes();
                     }
                     (reqresp::Answer::Payload(signed), Way::OtherPayload)
-                        if signed.message.payload.slot_number % 4 == 2 =>
+                        if signed.message.payload.slot_number % 3 == 1 =>
                     {
                         signed.message.payload.gas_used ^= 1;
                     }
