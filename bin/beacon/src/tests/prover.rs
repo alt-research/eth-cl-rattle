@@ -123,15 +123,16 @@ fn an_answer_ends_after_its_columns() {
 fn wrong_columns_are_found_in_each_block() {
     let s = Spec::minimal(Fork::Fulu);
     let setup = setup();
-    let (commitment, right) = columns(&s, &setup, 60);
-    for wrong in [vec![], vec![(1, 7)], vec![(0, 0), (2, 59), (2, 3)]] {
+    let (commitment, right) = columns(&s, &setup, 70);
+    // Enough in both halves for a thread each.
+    for wrong in [vec![], vec![(1, 7)], vec![(0, 0), (2, 69), (2, 3)]] {
         let mut blocks = Vec::new();
         let mut expected = Vec::new();
-        for (place, count) in [60, 60, 60, 0, 1].into_iter().enumerate() {
+        for (place, count) in [70, 70, 70, 0, 1].into_iter().enumerate() {
             let mut sidecars = right[..count].to_vec();
             let mut are_right = vec![true; count];
             for (_, index) in wrong.iter().filter(|(block, _)| *block == place) {
-                sidecars[*index].kzg_proofs = right[(*index + 1) % 60].kzg_proofs.clone();
+                sidecars[*index].kzg_proofs = right[(*index + 1) % 70].kzg_proofs.clone();
                 are_right[*index] = false;
             }
             blocks.push(BlockColumns {
