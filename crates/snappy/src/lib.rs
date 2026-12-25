@@ -55,6 +55,27 @@ mod tests {
         assert!(compress(&inputs[2]).len() < 10_000);
     }
 
+    /// A copy's offset has two bytes.
+    #[test]
+    fn repeats_as_far_back_as_a_copy_reaches() {
+        let mut state = 1u64;
+        let mut noise = |size: usize| -> Vec<u8> {
+            let next = |_| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (state >> 56) as u8
+            };
+            (0..size).map(next).collect()
+        };
+        let sizes = [65_534, 65_535, 65_536, 65_537].map(|offset| {
+            let mut input = noise(offset);
+            input.extend_from_within(..100);
+            let packed = compress_well(&input);
+            assert!(decompress(&packed, input.len()).as_ref() == Ok(&input));
+            packed.len() < offset + 50
+        });
+        assert_eq!(sizes, [true, true, false, false]);
+    }
+
     #[test]
     fn copies_that_overlap() {
         let packed = [7, 1 << 2, b'a', b'b', 1 | 1 << 2, 2];
