@@ -1,0 +1,129 @@
+// When the answers of the Beacon API go out, if the server's thread sleeps until its bell rings,
+// as the chain's thread does. Whatever needs another round without a ring comes too late here.
+
+use super::explorer::{Rest, genesis, spec, with_client};
+use super::free_port;
+use crate::queue::{Bell, Queue};
+use crate::server::Server;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::time::Duration;
+use types::Fork;
+
+/// How long the server's thread sleeps if nothing rings, in milliseconds.
+const SLEEP: u64 = 20_000;
+/// How long a client waits for each piece of its answer, in seconds.
+const PATIENCE: u64 = 5;
+
+const VERSION: &str = "GET /eth/v1/node/version HTTP/1.1\r\nHost: x\r\n\r\n";
+const LAST: &str = "GET /eth/v1/node/version HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+const STATE: &str = "GET /eth/v2/debug/beacon/states/head HTTP/1.1\r\nHost: x\r\n\
+                     Accept: application/octet-stream\r\n\r\n";
+
+fn connect(port: u16) -> TcpStream {
+    let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let patience = Some(Duration::from_secs(PATIENCE));
+    stream.set_read_timeout(patience).unwrap();
+    stream
+}
+
+/// Reads one answer whose length its head says, and gives its status and body.
+fn answer(stream: &mut TcpStream) -> (String, Vec<u8>) {
+    let mut head = Vec::new();
+    let mut byte = [0];
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).unwrap();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("Content-Length: "))
+        .unwrap();
+    let mut body = vec![0; length.parse().unwrap()];
+    stream.read_exact(&mut body).unwrap();
+    (head.lines().next().unwrap().to_string(), body)
+}
+
+/// Runs a client beside a server for `most_clients` at once, whose thread sleeps.
+fn beside(name: &str, most_clients: usize, client: impl FnOnce(u16) + Send + 'static) {
+    let s = spec(Fork::Altair);
+    // Enough validators that the state is larger than what goes with a head.
+    let mut state = genesis(&s, 34);
+    let first = state.validators.get(0).unwrap().clone();
+    for index in 0..2000u32 {
+        let mut validator = first.clone();
+        validator.pubkey[..4].copy_from_slice(&index.to_be_bytes());
+        validator.pubkey[4] = 0xee;
+        state.validators.push(validator);
+        state.balances.push(32_000_000_000);
+        state.previous_epoch_participation.push(0);
+        state.current_epoch_participation.push(0);
+        state.inactivity_scores.push(0);
+    }
+    with_client(name, &s, &state, None, |node| {
+        let mut rest = Rest::new();
+        let bell = Bell::new();
+        let port = free_port();
+        let mut server = Server::new("127.0.0.1", Some(port), None, None, &bell).unwrap();
+        server.most_clients = most_clients;
+        let done = Queue::new();
+        done.ring(&bell);
+        let done_there = done.other_end();
+        let thread = std::thread::spawn(move || {
+            client(port);
+            done_there.put(());
+        });
+        while done.take_one().is_none() && !done.is_alone() {
+            server.round(&mut rest.api(node), &|_| String::new(), 0);
+            if !server.has_more() {
+                bell.listen(SLEEP);
+            }
+        }
+        thread.join().unwrap();
+    });
+}
+
+#[test]
+fn small_and_large_answers_need_no_other_ring() {
+    beside("answers", 8, |port| {
+        let mut stream = connect(port);
+        for _ in 0..3 {
+            stream.write_all(VERSION.as_bytes()).unwrap();
+            assert_eq!(answer(&mut stream).0, "HTTP/1.1 200 OK");
+            stream.write_all(STATE.as_bytes()).unwrap();
+            let (status, body) = answer(&mut stream);
+            assert_eq!(status, "HTTP/1.1 200 OK");
+            assert!(body.len() > 1 << 16, "{}", body.len());
+        }
+        stream.write_all(LAST.as_bytes()).unwrap();
+        assert!(!answer(&mut stream).1.is_empty());
+        assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    });
+}
+
+#[test]
+fn requests_that_come_together_are_all_answered() {
+    beside("together", 8, |port| {
+        let mut stream = connect(port);
+        stream.write_all(VERSION.repeat(50).as_bytes()).unwrap();
+        for _ in 0..50 {
+            assert_eq!(answer(&mut stream).0, "HTTP/1.1 200 OK");
+        }
+    });
+}
+
+#[test]
+fn clients_are_let_in_once_there_is_room() {
+    beside("clients", 1, |port| {
+        // Each gets in only once the one before is gone, and then nobody rings for it.
+        let mut streams: Vec<TcpStream> = (0..5).map(|_| connect(port)).collect();
+        for stream in &mut streams {
+            stream.write_all(LAST.as_bytes()).unwrap();
+        }
+        for mut stream in streams {
+            assert_eq!(answer(&mut stream).0, "HTTP/1.1 200 OK");
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        }
+    });
+}
