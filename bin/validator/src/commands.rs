@@ -19,7 +19,7 @@ use validator_core::builders::{DEFINITIONS, Definitions};
 use validator_core::per_key::Defaults;
 
 /// What `--version` says.
-pub const VERSION: &str = "eth-cl-rattle/v0.2.0/x86_64-linux";
+pub const VERSION: &str = "eth-cl-rattle/v0.2.1/x86_64-linux";
 
 const USAGE: &str =
     "usage: validator run --beacon-nodes URL[,URL...] [--beacon-nodes-tls-certs FILE[,FILE...]]

@@ -24,7 +24,7 @@ use types::{
 };
 
 /// What `--version` and the Beacon API say.
-pub const VERSION: &str = "eth-cl-rattle/v0.2.0/x86_64-linux";
+pub const VERSION: &str = "eth-cl-rattle/v0.2.1/x86_64-linux";
 
 /// The chain, for one round of requests.
 pub struct Api<'n, 'a> {
