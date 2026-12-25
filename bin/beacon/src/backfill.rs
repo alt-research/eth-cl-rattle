@@ -175,6 +175,8 @@ pub struct Backfiller {
     fill_after: u64,
     /// How many bytes of columns may wait to be saved before the walk pauses.
     pub most_waiting: usize,
+    /// How many columns of an answer may be gathered before they are checked.
+    pub most_gathered: usize,
     /// The thread that writes what came, and what its job is.
     writes: Writes,
     writer: Option<Writer>,
@@ -241,6 +243,7 @@ impl Backfiller {
                 proving: None,
                 fill_after: 0,
                 most_waiting: FILL_WAITING,
+                most_gathered: MOST_GATHERED,
                 writes,
                 writer: Some(writer),
                 writing: Writing::Nothing,
@@ -288,6 +291,7 @@ impl Backfiller {
             proving: None,
             fill_after: 0,
             most_waiting: FILL_WAITING,
+            most_gathered: MOST_GATHERED,
             writes,
             writer: Some(writer),
             writing: Writing::Nothing,
@@ -925,7 +929,7 @@ impl Backfiller {
                 sidecars: vec![sidecar],
             }),
         }
-        if count_columns(&job.blocks) >= MOST_GATHERED {
+        if count_columns(&job.blocks) >= self.most_gathered {
             self.prove(node, setup, number);
         }
     }
@@ -972,9 +976,9 @@ impl Backfiller {
         if !proved.are_all_right {
             plan.blame(number);
         }
-        for (root, columns) in proved.blocks {
-            for (index, ssz) in columns {
-                plan.take_data(number, DataKind::Columns, &root, index, ssz);
+        for block in proved.blocks {
+            for (index, ssz) in block.columns {
+                plan.take_data(number, DataKind::Columns, &block.root, index, ssz);
             }
         }
     }

@@ -121,6 +121,8 @@ enum Way {
     Honest,
     /// Its column 33 has a proof that isn't that column's.
     BadProof,
+    /// Its column 33 doesn't show that the block has its commitments.
+    BadPath,
 }
 
 /// What the node did while others answered it.
@@ -202,12 +204,21 @@ fn run(
                     continue;
                 };
                 if let Answer::Column(sidecar) = &mut answer
-                    && ways[ask.peer as usize - 1] == Way::BadProof
                     && sidecar.index == 33
                 {
-                    let mut proofs = sidecar.kzg_proofs.to_vec();
-                    proofs[0] = sidecar.kzg_commitments.to_vec()[0];
-                    sidecar.kzg_proofs = Seq::new(proofs);
+                    match ways[ask.peer as usize - 1] {
+                        Way::Honest => {}
+                        Way::BadProof => {
+                            let mut proofs = sidecar.kzg_proofs.to_vec();
+                            proofs[0] = sidecar.kzg_commitments.to_vec()[0];
+                            sidecar.kzg_proofs = Seq::new(proofs);
+                        }
+                        Way::BadPath => {
+                            let mut path = sidecar.kzg_commitments_inclusion_proof.to_vec();
+                            path[0][0] ^= 1;
+                            sidecar.kzg_commitments_inclusion_proof = Seq::new(path);
+                        }
+                    }
                 }
                 backfill.take_part(client, &SETUP, ask.number, answer);
             }
@@ -321,7 +332,11 @@ fn check(client: &Node, made: &[Made]) {
 
 #[test]
 fn new_columns_of_older_blocks_come_from_others() {
-    for ways in [vec![Way::Honest], vec![Way::BadProof, Way::Honest]] {
+    for ways in [
+        vec![Way::Honest],
+        vec![Way::BadProof, Way::Honest],
+        vec![Way::BadPath, Way::Honest],
+    ] {
         with_nodes("columns", ways.len() + 1, |nodes, made, beginning| {
             let mut backfill = Backfiller::new(&nodes[0], BEFORE.to_vec(), 0);
             let writer = backfill.take_writer().unwrap();
@@ -425,6 +440,8 @@ fn columns_are_checked_beside_the_chain() {
         let writer = backfill.take_writer().unwrap();
         let (prover, proving) = Prover::new(Arc::clone(&SETUP), 2);
         backfill.set_proving(Some(proving));
+        // Those of one answer are checked in several parts, and it ends after the last.
+        backfill.most_gathered = 3;
         for peer in 1..=2 {
             backfill.update(peer, status(), (0..128).collect());
         }

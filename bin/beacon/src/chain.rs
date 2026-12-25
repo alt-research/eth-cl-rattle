@@ -1878,14 +1878,14 @@ impl<'a> Chain<'a> {
         if !proved.are_all_right {
             self.orders.put(Order::Blame(proved.from, Fault::Wrong));
         }
-        for (root, columns) in proved.blocks {
-            for (index, ssz) in columns {
+        for block in proved.blocks {
+            for (index, ssz) in block.columns {
                 // They can have come from someone else meanwhile.
-                if self.pool.needs_column(&root, index) {
-                    self.pool.take_column(&root, index, ssz);
+                if self.pool.needs_column(&block.root, index) {
+                    self.pool.take_column(&block.root, index, ssz);
                 }
             }
-            self.announce(&root);
+            self.announce(&block.root);
         }
     }
 

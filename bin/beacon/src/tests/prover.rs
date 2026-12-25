@@ -96,12 +96,12 @@ fn an_answer_ends_after_its_columns() {
     assert!(proving.end(end(2)).is_some() && proving.take_ended().is_empty());
 
     let numbers = |proved: &Proved, place: usize, root: u8| -> Vec<u64> {
-        let (of, columns) = &proved.blocks[place];
-        assert_eq!(*of, [root; 32]);
-        for (index, ssz) in columns {
+        let block = &proved.blocks[place];
+        assert_eq!(block.root, [root; 32]);
+        for (index, ssz) in &block.columns {
             assert!(*ssz == encode(&s, &right[*index as usize]));
         }
-        columns.iter().map(|(index, _)| *index).collect()
+        block.columns.iter().map(|(index, _)| *index).collect()
     };
     assert!(done[0].are_all_right && done[0].blocks.len() == 1);
     assert_eq!(numbers(&done[0], 0, 1), (0..20).collect::<Vec<_>>());

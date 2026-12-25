@@ -22,12 +22,18 @@ pub struct Job {
     pub blocks: Vec<BlockColumns>,
 }
 
+/// The columns of a block that are right.
+pub struct RightColumns {
+    pub root: Root,
+    /// Their numbers, and their SSZ.
+    pub columns: Vec<(u64, Vec<u8>)>,
+}
+
 /// A job that was done.
 pub struct Proved {
     pub number: u64,
     pub from: u64,
-    /// For each block, the numbers of the columns that are right, and their SSZ.
-    pub blocks: Vec<(Root, Vec<(u64, Vec<u8>)>)>,
+    pub blocks: Vec<RightColumns>,
     /// Whether no other column came with them.
     pub are_all_right: bool,
 }
@@ -46,7 +52,10 @@ impl Job {
                     are_all_right = false;
                 }
             }
-            blocks.push((block.root, columns));
+            blocks.push(RightColumns {
+                root: block.root,
+                columns,
+            });
         }
         Proved {
             number: self.number,
