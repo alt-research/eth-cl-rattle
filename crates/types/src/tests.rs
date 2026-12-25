@@ -174,6 +174,8 @@ fn items_hashed_side_by_side_have_their_own_roots() {
     let s = Spec::minimal(Fork::Gloas);
     let key = |i: u64| -> [u8; 48] { std::array::from_fn(|k| (i as usize * 7 + k) as u8) };
     for count in (0..20).chain([255, 256, 257, 600]) {
+        // Keys by themselves, as in a sync committee.
+        same_roots(&s, count, key);
         same_roots(&s, count, |i| Validator {
             pubkey: key(i),
             effective_balance: i,
