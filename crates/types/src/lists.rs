@@ -390,6 +390,14 @@ fn page_shift<T: Ssz>() -> u32 {
     }
 }
 
+/// The height of the lowest nodes of the hash tree that a list keeps. All those above 32 chunks
+/// would take as much memory as a page of numbers does, and a block changes most pages of what
+/// validators took part in. So of these, only one is kept for each kilobyte. An element that has a
+/// tree of its own takes longer to hash again, so all nodes above such elements are kept.
+fn lowest<T: Ssz>() -> usize {
+    if T::PACKED == 0 { 1 } else { 5 }
+}
+
 /// With fewer changes, a tree is always brought up to date, and never made anew.
 const MANY_CHANGES: usize = 1024;
 
@@ -421,7 +429,8 @@ impl<T, C> Tracked<T, C> {
     fn of(items: Pages<T>) -> Tracked<T, C> {
         Tracked {
             items,
-            tree: Tree::new(Form::Binary(0)),
+            // `refresh` makes the right one.
+            tree: Tree::new(Form::Binary(0), 1),
             stale: Vec::new(),
             is_all_stale: true,
             shape: PhantomData,
@@ -578,7 +587,9 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
     /// no longer to hash all of it in one go, and that can be shared out in parts.
     fn has_many_changes(&self) -> bool {
         let count = self.stale.len();
-        count >= MANY_CHANGES && count > self.count_chunks() / 4
+        // If each change takes all nodes above 32 chunks, fewer are enough.
+        let share = if T::PACKED == 0 { 4 } else { 16 };
+        count >= MANY_CHANGES && count > self.count_chunks() / share
     }
 
     /// How many chunks `refresh` would hash to make the tree anew, and zero if it only has
@@ -629,7 +640,11 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
     /// The part of the tree above the chunks of a span, from those that `spans_to_hash` gives.
     /// This takes as long as hashing them, and leaves the list as it is.
     pub fn part(&self, s: &Spec, span: &Span) -> Part {
-        Part::of(span, &self.chunks_from(s, span.start, span.count))
+        Part::of(
+            span,
+            lowest::<T>(),
+            &self.chunks_from(s, span.start, span.count),
+        )
     }
 
     /// Up to about `wanted` spans of the chunks if the tree has to be made anew, and otherwise
@@ -638,14 +653,15 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
     pub fn spans_to_hash(&self, s: &Spec, wanted: usize) -> Vec<Span> {
         match self.chunks_to_hash(s) {
             0 => Vec::new(),
-            count => spans_for(Self::form(s), count, wanted),
+            count => spans_for(Self::form(s), lowest::<T>(), count, wanted),
         }
     }
 
     /// Makes the tree anew from the parts of all spans that `spans_to_hash` gave, in their
     /// order. If they don't fit the list, it stays as it was, and `refresh` makes the tree.
     pub fn take_parts(&mut self, s: &Spec, parts: Vec<Part>) {
-        if let Some(tree) = Tree::of_parts(Self::form(s), self.count_chunks(), parts) {
+        let count = self.count_chunks();
+        if let Some(tree) = Tree::of_parts(Self::form(s), lowest::<T>(), count, parts) {
             self.tree = tree;
             self.stale.clear();
             self.is_all_stale = false;
@@ -738,7 +754,7 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Ssz for Tracked<T, C> {
         }
         let count = self.count_chunks();
         if self.is_all_stale {
-            self.tree = Tree::of_chunks(form, &self.chunks_from(s, 0, count));
+            self.tree = Tree::of_chunks(form, lowest::<T>(), &self.chunks_from(s, 0, count));
             self.stale.clear();
             self.is_all_stale = false;
             return;
