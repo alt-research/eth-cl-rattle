@@ -6,11 +6,13 @@ mod compress;
 mod crc;
 mod decompress;
 mod frames;
+mod search;
 
 pub use compress::compress;
 pub use crc::{crc32c, masked_crc32c};
 pub use decompress::{SnappyError, decompress, decompressed_length};
 pub use frames::{FrameError, STREAM_IDENTIFIER, Unframer, frame, max_compressed_len, unframe};
+pub use search::compress_well;
 
 #[cfg(test)]
 mod tests {
@@ -31,9 +33,24 @@ mod tests {
             inputs.push(noise);
             inputs.push(text);
         }
+        // Repeats from near and far, of all sizes, and more in a row than a literal can have.
+        let mut mixed = inputs[inputs.len() - 2].clone();
+        mixed.extend_from_slice(&inputs[inputs.len() - 2]);
+        for size in 1..300 {
+            let from = size * 977 % (mixed.len() - size);
+            let again = mixed[from..from + size].to_vec();
+            mixed.extend_from_slice(&again);
+            let near = mixed[mixed.len() - size - 1000..][..size].to_vec();
+            mixed.extend_from_slice(&near);
+            mixed.push(size as u8);
+        }
+        inputs.push(mixed);
         for input in &inputs {
             let packed = compress(input);
             assert!(decompress(&packed, input.len()).as_ref() == Ok(input));
+            let smaller = compress_well(input);
+            assert!(decompress(&smaller, input.len()).as_ref() == Ok(input));
+            assert!(smaller.len() <= packed.len());
         }
         assert!(compress(&inputs[2]).len() < 10_000);
     }

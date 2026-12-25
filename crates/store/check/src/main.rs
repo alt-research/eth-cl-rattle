@@ -228,7 +228,12 @@ fn tidy(database: &mut Database) -> Result<usize, String> {
     let mut packs = 0;
     for (pack, names) in database.index().packable(usize::MAX) {
         let names = files.pack(&pack, &names)?;
-        database.learn_packed(&pack, &names);
+        database.learn_packed(&pack, &names, &[]);
+        packs += 1;
+    }
+    for (pack, names) in database.index().columns_packable(0, usize::MAX) {
+        let (names, gone) = files.pack_columns(&pack, &names)?;
+        database.learn_packed(&pack, &names, &gone);
         packs += 1;
     }
     Ok(packs)
@@ -269,17 +274,17 @@ fn run(chain: &str, folder: &str) -> Result<(), String> {
             let mut count = 0;
             for block in &blocks {
                 let Place { slot, root } = block.place;
-                // Those before the anchor may be in packs. Of them, blocks and envelopes stay.
+                // Those before the anchor may be in packs. Of them, blocks and envelopes stay,
+                // and columns until they are too old.
                 if restart.blocks.contains(&block.place) && slot <= found.pointers.head.slot {
                     count += compare_block(&database, block)?;
                 } else if slot < found.pointers.anchor.slot {
                     if database.index().block(&root).is_none() && is_lost(&blocks, block) {
                         continue;
                     }
-                    let old = Block {
-                        columns: Vec::new(),
-                        ..block.clone()
-                    };
+                    let mut old = block.clone();
+                    old.columns
+                        .retain(|(column, _)| database.index().column(&root, *column).is_some());
                     count += compare_block(&database, &old)?;
                 }
             }

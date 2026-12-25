@@ -1,7 +1,7 @@
 // Old, final blocks and blinded payloads in one file for each 64 slots. A disk gives each file
 // whole blocks of 4 KiB, so a file of its own for a block of 1.4 KB takes three times as much
 // as the block. And neighbours have a lot in common, which Snappy finds if they are compressed
-// together. After the head that all records have come a table and the groups:
+// together. A pack is written about once, so it takes the time for a longer search. After the head that all records have come a table and the groups:
 //
 //      0  8  how many groups there are
 //      8  8  how many records there are
@@ -18,14 +18,17 @@
 use crate::names::{Kind, Name, Root};
 use crate::record::{Fault, HEAD, Record, block_place, check_head, number_at, root_at};
 use hashes::sha256;
-use snappy::{compress, decompress};
+use snappy::{compress_well, decompress};
 
 /// How many slots a pack is for.
 pub const PACK_SLOTS: u64 = 64;
 
-/// A group has at most so many bytes before it is compressed, which is as far as Snappy looks
-/// back. So a larger record stays in a file of its own, where the last 4 KiB matter less.
+/// A larger record stays in a file of its own, where the last 4 KiB matter less.
 pub const MOST_PACKED: usize = 1 << 16;
+
+/// A group has at most so many bytes before it is compressed. All of it is decompressed for
+/// one record, which takes about a millisecond at most.
+pub const MOST_GROUP: usize = 1 << 20;
 
 /// No table has more rows, even if there are many forks.
 const MOST_ROWS: u64 = 1 << 12;
@@ -96,7 +99,7 @@ struct Packing {
 
 impl Packing {
     fn close(&mut self, kind: Kind, count: u64, contents: &[u8]) {
-        let body = compress(contents);
+        let body = compress_well(contents);
         self.rows
             .extend_from_slice(&(kind.number() as u64).to_le_bytes());
         self.rows.extend_from_slice(&count.to_le_bytes());
@@ -319,7 +322,7 @@ impl Pack {
                 return None;
             }
             if let Some(last) = last
-                && (last.kind != name.kind || contents.len().saturating_add(size) > MOST_PACKED)
+                && (last.kind != name.kind || contents.len().saturating_add(size) > MOST_GROUP)
             {
                 packing.close(last.kind, count, &contents);
                 contents.clear();

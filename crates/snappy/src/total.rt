@@ -9,8 +9,10 @@ mod compress;
 mod crc;
 mod decompress;
 mod frames;
+mod search;
 
 pub use compress::compress;
 pub use crc::{crc32c, masked_crc32c};
 pub use decompress::{SnappyError, decompress, decompressed_length};
 pub use frames::{FrameError, STREAM_IDENTIFIER, Unframer, frame, max_compressed_len, unframe};
+pub use search::compress_well;

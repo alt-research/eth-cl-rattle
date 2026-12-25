@@ -1872,8 +1872,12 @@ fn each_record_comes_back_from_a_pack() {
     let mut records = Vec::new();
     for slot in 128..192 {
         // Together they have several groups of each kind, and one is as large as can be.
-        let block = if slot == 150 { MOST_PACKED - 148 } else { 1500 };
-        records.extend(records_of(slot, [block, 5000]));
+        let block = if slot == 150 {
+            MOST_PACKED - 148
+        } else {
+            20_000
+        };
+        records.extend(records_of(slot, [block, 50_000]));
     }
     let largest = records.iter().map(|record| record.content.len()).max();
     assert_eq!(largest, Some(MOST_PACKED));
@@ -1897,7 +1901,8 @@ fn each_record_comes_back_from_a_pack() {
     }
     groups.sort_unstable();
     groups.dedup();
-    assert!(groups.len() >= 8, "{} groups", groups.len());
+    // Those of one kind have 1.3 and 3.2 MB.
+    assert_eq!(groups.len(), 2 + 4);
     assert_eq!(
         one_packed(&name, &bytes, &records_of(127, [0, 0])[0].name),
         None
