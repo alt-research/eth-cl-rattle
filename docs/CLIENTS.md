@@ -93,6 +93,7 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Proving all columns of a block together | Lighthouse |
 | QUIC on the UDP port of the same number as TCP's, `--quic-port` for another one, and `--disable-quic` | ethlambda and Prysm for the number; Lighthouse, Grandine and Nimbus for the option of the port; Lighthouse, Prysm and Grandine for the other |
 | Dialing a node over QUIC when its record has `quic`, and over TCP if QUIC gives no answer | Lighthouse, which waits 250 ms before it also tries TCP; Lodestar and ethlambda |
+| No answer for a minute to new connections from the address of a node that was just turned away | go-libp2p, which limits new connections by address before any handshake; ethlambda, which limits those of one address |
 | Counting peers by direction and transport, in `libp2p_peers_multi` | Lighthouse, Grandine |
 | A block counts once the columns that this node checks are here and proved | All clients |
 | Answering `status/2` and `metadata/3` before Fulu as well, since Nimbus asks for no others | Lighthouse |
