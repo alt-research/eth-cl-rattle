@@ -137,7 +137,7 @@ block of the disk that is half empty on average, and Snappy takes a fifth off th
   missing, and the others of its pack don't.
 - A pack is made once all its slots are before the oldest anchor and nothing more is to come: while the
   node fetches older blocks, or more columns of them, those slots wait. If more columns come after the
-  pack was made, they are in files of their own beside it.
+  pack was made, it is made again with them.
 - Columns go once they are older than `Keep` says, and packs only as a whole, so some stay up to 64
   slots longer.
 

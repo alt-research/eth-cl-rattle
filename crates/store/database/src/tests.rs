@@ -716,6 +716,49 @@ fn old_columns_move_into_packs() {
     check_all(&database, 1..=200);
 }
 
+/// If the disk doesn't take a pack, all stays in its own files.
+#[test]
+fn records_wait_for_their_pack() {
+    let scratch = Scratch::new("no-pack");
+    let mut database = with_old_blocks(&scratch.0);
+    database
+        .save(&(1..=200).map(columns).collect::<Vec<_>>())
+        .unwrap();
+    let folders = ["blocks", "blinded_envelopes", "columns", "column_sets"];
+    let counts = || folders.map(|folder| count(&scratch.0, folder));
+    let before = counts();
+    let files = database.files();
+    let blocks = database.index().packable(100);
+    let columns = database.index().columns_packable(0, 100);
+    let try_all = || {
+        let mut done = Vec::new();
+        for (pack, names) in &blocks {
+            done.push(files.pack(pack, names).is_ok());
+        }
+        for (pack, names) in &columns {
+            done.push(files.pack_columns(pack, names).is_ok());
+        }
+        done
+    };
+    // Nothing can be written where a folder is.
+    let mut in_the_way = Vec::new();
+    for (pack, _) in blocks.iter().chain(&columns) {
+        in_the_way.push(Path::new(&scratch.0).join(pack.path() + ".part"));
+    }
+    for path in &in_the_way {
+        fs::create_dir(path).unwrap();
+    }
+    assert_eq!(try_all(), [false; 4]);
+    assert_eq!(counts(), before);
+    check_all(&database, 1..=200);
+    check_columns(&database, 1..=200);
+    for path in &in_the_way {
+        fs::remove_dir(path).unwrap();
+    }
+    assert_eq!(try_all(), [true; 4]);
+    assert!(counts().iter().zip(&before).all(|(now, old)| now < old));
+}
+
 #[test]
 fn a_damaged_pack_of_columns_gives_nothing_wrong() {
     let scratch = Scratch::new("damaged-columns");
