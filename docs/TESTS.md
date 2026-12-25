@@ -2474,6 +2474,26 @@ tools/side_by_side.py FOLDER start
 tools/side_by_side.py FOLDER measure 3600 OUT.json
 ```
 
+**An hour on December 25, 2026,** from 05:28 UTC, over the same 286 blocks. One of our nodes had the code
+of [pull request 52](https://github.com/alt-research/eth-cl-rattle/pull/52), and the other 54b3ce7, which answers the Beacon API at once and packs old blocks. The
+times are the median and what nine of ten had, in seconds:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB | Folder, MB |
+|---|---|---|---|---|---|
+| This node, 54b3ce7 | 0.165 / 0.648 | 0.555 / 1.048 | 4.5 | 115 | 2,330 |
+| This node, pull request 52 | 0.163 / 0.647 | 0.534 / 1.020 | 4.9 | 164 | 2,905 |
+| Nimbus | 0.167 / 0.650 | 0.634 / 1.137 | 5.0 | 386 | 9,590 |
+| ethlambda | 0.169 / 0.657 | 0.565 / 1.065 | 46.8 | 459 | 1,652 |
+| Lodestar | 0.176 / 0.681 | 0.567 / 1.072 | 21.5 | 1,708 | 566 |
+| Teku | 0.190 / 0.707 | 0.585 / 1.145 | 10.1 | 1,738 | 1,012 |
+| Lighthouse | 0.198 / 0.672 | 0.568 / 1.063 | 11.9 | 1,884 | 1,003 |
+
+- **The folders don't hold the same.** Only this node, Teku and Nimbus gave the blocks of slots 700 to
+  60,001 when asked at 07:35 UTC. Lodestar, Lighthouse and ethlambda had none of them, but did have slot
+  70,000. Nimbus has been running since December 23, and 876 MiB of Lighthouse's folder are logs.
+- **This node keeps too much:** most of its older columns are of 8 groups, from before
+  [it kept 4](#half-the-columns). They stay in an old folder, though nobody needs them.
+
 ### Validators on a public devnet
 
 Since December 23, 2026, validators of our own vote and propose on the public `hegota-devnet-0`: 4219 and 4220 at
@@ -2688,6 +2708,25 @@ folder of the node that had fetched them, with its own key, in the same runs:
 - **Builds:** all were built by Cargo with both patches for this devnet's
   [older rules](NETWORKS.md#public-networks), so they have no proofs. Built by Rattle, f898794,
   fe932be and 52f002b have them.
+
+**Timers and random bytes only when something needs them.** The network's thread worked out the timer of
+each QUIC connection twice in each of its turns, and read 32 bytes from the system's random device for each
+datagram. Now a connection's timer is worked out again only after something came or went, a timer ran,
+or the connection ended, and new random bytes are read only after an answer had some of them in it. Two
+nodes on the public `hegota-devnet-0` on December 25, 2026, from 06:30 UTC, one with each version, 20 minutes
+each way:
+
+| | Before | Now |
+|---|---|---|
+| First round, CPU in % of a core, and per packet | 4.49, 167 µs | 4.21, 159 µs |
+| Second round, with the nodes swapped | 4.72, 172 µs | 4.53, 189 µs |
+| The two functions alone, in 120 s of each round | 0.14, 0.19 | 0.02, 0.01 |
+
+So the two functions are nearly free now. The whole node took less in both rounds, but the packets
+that peers send make as much of a difference, and per packet the second round doesn't show it.
+
+`round_quic` in the tests of `crates/link` compares the timer that is kept with a new one before and
+after each flight. With the update left out in any one of its five places, tests fail.
 
 ## Izar
 
