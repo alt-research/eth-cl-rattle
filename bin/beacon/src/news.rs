@@ -13,8 +13,8 @@ use gossip::Topic;
 /// signed the same, each of them takes about a tenth of the time that it takes alone.
 pub const MOST_SIGNATURES: usize = 32;
 
-/// How long a vote waits for others at most, in milliseconds.
-pub const GATHER: u64 = 10;
+/// How long a vote waits for others at most, in milliseconds. Lodestar waits up to 100.
+pub const GATHER: u64 = 50;
 
 /// Things in the order in which they came.
 struct Line<T> {
