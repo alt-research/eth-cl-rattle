@@ -17,6 +17,10 @@ const MOST_WAITING: usize = 4 << 20;
 /// is being made. Reading them shows whether the client is still there.
 const MOST_EARLY: usize = 1 << 16;
 
+/// Up to so many bytes, an answer's body goes together with its head, so that both are written
+/// at once and small answers are one packet.
+const MOST_TOGETHER: usize = 1 << 16;
+
 /// What a client is told that waits before it sends a body.
 const GO_ON: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 
@@ -211,6 +215,10 @@ impl Connection {
         } else {
             response.body
         };
+        if self.body.len() <= MOST_TOGETHER {
+            self.head.extend_from_slice(&self.body);
+            self.body = Vec::new();
+        }
         self.is_closing = !keeps_alive;
     }
 

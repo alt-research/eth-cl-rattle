@@ -356,6 +356,11 @@ impl Door {
     pub fn take(&self) -> Option<TcpStream> {
         self.came.take_one()
     }
+
+    /// Whether a connection that came isn't taken yet.
+    pub fn has_more(&self) -> bool {
+        !self.came.is_empty()
+    }
 }
 
 /// Wakes the thread from `accept` with a connection of its own, as other systems than Linux

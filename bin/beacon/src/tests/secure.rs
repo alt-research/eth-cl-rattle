@@ -5,7 +5,7 @@ use super::explorer::{Rest, genesis, spec, with_client};
 use super::free_port;
 use crate::builders::Builders;
 use crate::connection::Connection;
-use crate::queue::Bell;
+use crate::queue::{Bell, Queue};
 use crate::secure::server_config;
 use crate::server::Server;
 use crate::source::Source;
@@ -18,6 +18,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tls::{Entropy, Identity, ServerConfig, Session, SigningKey, Suite, Verify};
 use tls_x509::{Params, self_signed};
 use types::Fork;
+
+/// How long the server's thread sleeps if nothing rings, in milliseconds. Its clients wait for
+/// less.
+const SLEEP: u64 = 20_000;
 
 fn seconds() -> u64 {
     SystemTime::now()
@@ -221,15 +225,10 @@ fn api_with_tls() {
     assert!(server_config(&cert, &format!("{dir}/none.pem")).is_err());
     let config = server_config(&cert, &key).unwrap();
     let (plain_port, secure_port) = (free_port(), free_port());
-    let mut plain = Server::new("127.0.0.1", Some(plain_port), None, None, &Bell::new()).unwrap();
-    let mut secure = Server::new(
-        "127.0.0.1",
-        Some(secure_port),
-        None,
-        Some(config),
-        &Bell::new(),
-    )
-    .unwrap();
+    let bell = Bell::new();
+    let mut plain = Server::new("127.0.0.1", Some(plain_port), None, None, &bell).unwrap();
+    let mut secure =
+        Server::new("127.0.0.1", Some(secure_port), None, Some(config), &bell).unwrap();
     let paths = [
         ("/eth/v1/node/version", "application/json"),
         ("/eth/v1/beacon/genesis", "application/json"),
@@ -255,6 +254,9 @@ fn api_with_tls() {
     }
     with_client("tls", &s, &state, None, |node| {
         let mut rest = Rest::new();
+        let answered = Queue::new();
+        answered.ring(&bell);
+        let answered_there = answered.other_end();
         let client = thread::spawn(move || {
             // Plain HTTP on the port of TLS gets an alert and the end, and holds up nobody.
             let mut tcp = std::net::TcpStream::connect(("127.0.0.1", secure_port)).unwrap();
@@ -285,15 +287,25 @@ fn api_with_tls() {
                     answers.push(connection.ask(&get(&address, path, format), 10_000));
                 }
             }
-            answers
+            answered_there.put(answers);
         });
-        while !client.is_finished() {
+        // As the chain's thread, this sleeps until the bell rings. Without that, an answer
+        // that needs another round would come too late for the client.
+        let answers = loop {
             let mut api = rest.api(node);
             plain.round(&mut api, &|_| String::new(), seconds());
             secure.round(&mut api, &|_| String::new(), seconds());
-            thread::sleep(Duration::from_millis(1));
-        }
-        let answers = client.join().unwrap();
+            if let Some(answers) = answered.take_one() {
+                break answers;
+            }
+            if answered.is_alone() {
+                break Vec::new();
+            }
+            if !plain.has_more() && !secure.has_more() {
+                bell.listen(SLEEP);
+            }
+        };
+        client.join().unwrap();
         let (over_tcp, rest) = answers.split_at(paths.len());
         let (over_tls, wrong_name) = rest.split_at(paths.len());
         for (one, other) in over_tcp.iter().zip(over_tls) {

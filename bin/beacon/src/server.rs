@@ -24,6 +24,8 @@ const MOST_SECONDS: u64 = 30;
 /// How many full buffers are read from a client at once, so that a large block doesn't wait
 /// for the chain between its parts, and other clients still get their turn.
 const MOST_READS: usize = 64;
+/// How many requests of a client are answered in a row before the others have their turn.
+const MOST_ANSWERS: usize = 8;
 /// How long a client may take to close, too, once all is said.
 const LAST_SECONDS: u64 = 2;
 /// How long a client may wait for an answer that is being made, such as an old state.
@@ -83,6 +85,8 @@ struct Client {
     written: u64,
     /// Whether the client was told that nothing more comes.
     is_shut: bool,
+    /// Whether it may have sent more requests already than were answered in its last round.
+    is_behind: bool,
     is_gone: bool,
 }
 
@@ -156,12 +160,32 @@ impl Server {
         }
     }
 
-    /// Whether something came from a client that isn't read yet, though the client is read
-    /// now.
+    /// Whether there is something to do for the next round already, so that the owner must not
+    /// sleep, since nobody rings the bell for it again: a client can be let in, or something
+    /// came from one that isn't read yet, though the client is read now, or not answered.
     pub fn has_more(&self) -> bool {
-        self.clients
-            .iter()
-            .any(|client| client.stream.has_more() && client.reads())
+        let has_more = |door: &Option<Door>| door.as_ref().is_some_and(Door::has_more);
+        (has_more(&self.api) || has_more(&self.metrics)) && self.has_room(self.waiting())
+            || self
+                .clients
+                .iter()
+                .any(|client| client.is_behind || client.stream.has_more() && client.reads())
+    }
+
+    /// How many clients wait for an answer that is being made.
+    fn waiting(&self) -> usize {
+        let mut waiting = 0usize;
+        for client in &self.clients {
+            if client.talk.is_waiting() {
+                waiting = waiting.saturating_add(1);
+            }
+        }
+        waiting
+    }
+
+    /// Whether one more client can be let in, if so many wait. Those leave room for others.
+    fn has_room(&self, waiting: usize) -> bool {
+        self.clients.len().saturating_sub(waiting) < self.most_clients
     }
 
     fn add(&mut self, stream: Pipe, secure: Option<Box<Secure>>, talk: Talk, now: u64) {
@@ -171,6 +195,7 @@ impl Server {
             talk,
             written: now,
             is_shut: false,
+            is_behind: false,
             is_gone: false,
         });
     }
@@ -182,13 +207,8 @@ impl Server {
         metrics: &impl Fn(&N) -> String,
         now: u64,
     ) {
-        let mut waiting = 0usize;
-        for client in &self.clients {
-            if client.talk.is_waiting() {
-                waiting = waiting.saturating_add(1);
-            }
-        }
-        if self.clients.len().saturating_sub(waiting) < self.most_clients {
+        let mut waiting = self.waiting();
+        if self.has_room(waiting) {
             if let Some(stream) = accept(self.api.as_ref(), &self.bell) {
                 let secure = match &self.tls {
                     None => Some(None),
@@ -380,8 +400,7 @@ impl Client {
                 }
             }
         }
-        self.talk.serve(node, metrics);
-        self.write(now);
+        self.answer(node, metrics, now);
         if self.talk.is_over() && !self.is_shut {
             // Closing at once could throw away what the client hasn't read yet.
             self.is_shut = true;
@@ -440,8 +459,8 @@ impl Client {
         if !plain.is_empty() {
             self.talk.receive(&plain);
         }
-        self.talk.serve(node, metrics);
-        if !self.seal() {
+        self.answer(node, metrics, now);
+        if self.is_gone {
             return;
         }
         let Some(secure) = self.secure.as_mut() else {
@@ -466,24 +485,54 @@ impl Client {
         self.wait(now);
     }
 
-    /// Writes to the socket what waits, as far as it takes it now.
+    /// Answers the requests that are there, one after another, as far as the socket takes the
+    /// answers now. Once it has room again it rings the bell, but nothing does for what could
+    /// have been done here.
+    fn answer<N: Node + Validating + Exploring>(
+        &mut self,
+        node: &mut N,
+        metrics: &impl Fn(&N) -> String,
+        now: u64,
+    ) {
+        self.is_behind = false;
+        for _ in 0..MOST_ANSWERS {
+            self.talk.serve(node, metrics);
+            let has_answer = !self.talk.to_send().is_empty();
+            self.send(now);
+            if !has_answer || self.is_gone || !self.talk.to_send().is_empty() {
+                return;
+            }
+        }
+        self.is_behind = true;
+    }
+
+    /// Writes to the socket what waits, as far as it takes it now. That can take several
+    /// writes, as a large answer's head and body are apart.
     fn write(&mut self, now: u64) {
-        let waiting = self.talk.to_send();
-        if !waiting.is_empty() {
+        loop {
+            let waiting = self.talk.to_send();
+            if waiting.is_empty() {
+                return;
+            }
             match self.stream.write(waiting) {
+                Ok(0) => return,
                 Ok(count) => {
                     self.talk.sent(count);
                     self.written = now;
                 }
-                Err(error) => self.is_gone |= !is_only_early(error.kind()),
+                Err(error) => {
+                    self.is_gone |= !is_only_early(error.kind());
+                    return;
+                }
             }
         }
     }
 
-    /// With TLS, hands the session what waits. Gives whether the client is still there.
-    fn seal(&mut self) -> bool {
+    /// With TLS, hands the session what waits, up to a limit. Gives how much that was, and
+    /// nothing if the client is gone.
+    fn seal(&mut self) -> Option<usize> {
         let Some(secure) = self.secure.as_mut() else {
-            return true;
+            return Some(0);
         };
         let waiting = self.talk.to_send();
         if !waiting.is_empty() && secure.session.is_ready() && secure.waiting().len() < MOST_SEALED
@@ -495,11 +544,12 @@ impl Client {
                 .is_err()
             {
                 self.is_gone = true;
-                return false;
+                return None;
             }
             self.talk.sent(count);
+            return Some(count);
         }
-        true
+        Some(0)
     }
 
     /// Then writes to the socket what the session has sealed.
@@ -520,12 +570,21 @@ impl Client {
         }
     }
 
-    /// Sends what waits, and nothing else.
+    /// Sends what waits, as far as the socket takes it now, and nothing else.
     fn send(&mut self, now: u64) {
         if self.secure.is_none() {
             self.write(now);
-        } else if self.seal() {
+            return;
+        }
+        while let Some(count) = self.seal() {
             self.write_sealed(now);
+            let is_full = match &self.secure {
+                Some(secure) => !secure.waiting().is_empty(),
+                None => true,
+            };
+            if count == 0 || is_full || self.is_gone {
+                return;
+            }
         }
     }
 
