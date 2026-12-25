@@ -19,5 +19,25 @@ mod disk {
     }
 }
 
+/// The lock of Rattle's library, for Cargo's builds, as in `bin/beacon`: it can't fail.
+mod locks {
+    use std::sync::{self, MutexGuard};
+
+    pub struct Mutex<T>(sync::Mutex<T>);
+
+    impl<T> Mutex<T> {
+        pub fn new(value: T) -> Mutex<T> {
+            Mutex(sync::Mutex::new(value))
+        }
+
+        pub fn lock(&self) -> MutexGuard<'_, T> {
+            match self.0.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

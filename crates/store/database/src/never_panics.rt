@@ -30,3 +30,8 @@ mod disk {
         }
     }
 }
+
+/// The library's own lock, whose contract says that it never panics.
+mod locks {
+    pub use std::lang::rust::native::sync::Mutex;
+}

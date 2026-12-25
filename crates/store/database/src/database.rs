@@ -54,6 +54,13 @@ impl Database {
                 }
             }
         }
+        // What is in packs isn't needed for the start, but others ask for it.
+        for pack in recovered.index.packs() {
+            match folder.packed(&pack).unwrap_or(None) {
+                Some(names) => recovered.index.add_packed(&pack, &names),
+                None => recovered.broken.push(pack),
+            }
+        }
         Ok(Restart {
             database: Database {
                 folder,
@@ -122,13 +129,7 @@ impl Database {
         let Some(name) = name else {
             return Ok(None);
         };
-        Ok(match self.folder.read(&name)? {
-            Some(bytes) => match Record::read(&name, bytes) {
-                Ok(record) => Some(record.content),
-                Err(_) => None,
-            },
-            None => None,
-        })
+        Ok(self.folder.record(&name)?.map(|record| record.content))
     }
 
     /// A signed block in SSZ, by the block's root.
@@ -289,6 +290,14 @@ impl Database {
     /// Notes that another thread removed records, with `Files`.
     pub fn forget(&mut self, names: &[Name]) {
         self.index.remove_all(names);
+    }
+
+    /// Notes that another thread put records into a pack, with `Files`.
+    pub fn learn_packed(&mut self, pack: &Name, names: &[Name]) {
+        if !names.is_empty() {
+            self.index.add_packed(pack, names);
+        }
+        self.index.end_packing(pack);
     }
 
     /// Removes the payload of a block, which turned out to be invalid.

@@ -2,6 +2,7 @@
 // blocks/000004627609-<block root>.block, for example.
 
 use crate::columns::bit_of;
+use crate::pack::window_of;
 
 /// The root of a block, or of what else has one.
 pub type Root = [u8; 32];
@@ -35,6 +36,8 @@ pub enum Kind {
     /// A final payload without its transactions, withdrawals and block access list, which the
     /// execution client has. `Record::blinded` says what else is in it.
     Blinded,
+    /// Final blocks and blinded payloads of 64 slots, by which 64 they are.
+    Pack,
     /// The slasher keeps these four in a folder of its own. A part of its table of votes,
     /// by the number of its validators and of its epochs.
     Cells,
@@ -49,7 +52,7 @@ pub enum Kind {
 }
 
 /// One folder for each kind.
-pub const FOLDERS: [&str; 13] = [
+pub const FOLDERS: [&str; 14] = [
     "states",
     "blocks",
     "envelopes",
@@ -63,12 +66,13 @@ pub const FOLDERS: [&str; 13] = [
     "column_sets",
     "diffs",
     "blinded_envelopes",
+    "packs",
 ];
 
 /// The folders of the slasher, which are in another folder than the node's.
 pub const SLASHER_FOLDERS: [&str; 4] = ["cells", "votes", "proposals", "progress"];
 
-const KINDS: [Kind; 17] = [
+const KINDS: [Kind; 18] = [
     Kind::State,
     Kind::Block,
     Kind::Envelope,
@@ -82,6 +86,7 @@ const KINDS: [Kind; 17] = [
     Kind::Columns,
     Kind::Diff,
     Kind::Blinded,
+    Kind::Pack,
     Kind::Cells,
     Kind::Votes,
     Kind::Proposals,
@@ -107,6 +112,7 @@ impl Kind {
             Kind::Columns => "column_sets",
             Kind::Diff => "diffs",
             Kind::Blinded => "blinded_envelopes",
+            Kind::Pack => "packs",
             Kind::Cells => "cells",
             Kind::Votes => "votes",
             Kind::Proposals => "proposals",
@@ -129,6 +135,7 @@ impl Kind {
             Kind::Columns => "columns",
             Kind::Diff => "diff",
             Kind::Blinded => "blinded",
+            Kind::Pack => "pack",
             Kind::Cells => "cells",
             Kind::Votes => "votes",
             Kind::Proposals => "proposals",
@@ -152,6 +159,7 @@ impl Kind {
             Kind::Columns => 11,
             Kind::Diff => 12,
             Kind::Blinded => 13,
+            Kind::Pack => 14,
             Kind::Cells => 16,
             Kind::Votes => 17,
             Kind::Proposals => 18,
@@ -169,8 +177,9 @@ pub struct Name {
     pub slot: u64,
     pub root: Root,
     /// Which column or blob it is, or which of the pointers, keys or histories. Later ones
-    /// have higher numbers. For a period it is the period's. For the slasher's files it is
-    /// the second number of their names, or the only one. For all others it is zero.
+    /// have higher numbers. For a period or a pack it is the period's or the pack's. For the
+    /// slasher's files it is the second number of their names, or the only one. For all others it
+    /// is zero.
     pub number: u64,
     /// Which columns were saved together, with a bit for each. For all others it is zero.
     pub columns: u128,
@@ -228,6 +237,14 @@ impl Name {
             }
     }
 
+    /// The pack that a record may be in instead of a file of its own.
+    pub fn pack(&self) -> Option<Name> {
+        match self.kind {
+            Kind::Block | Kind::Blinded => Some(Name::numbered(Kind::Pack, window_of(self.slot))),
+            _ => None,
+        }
+    }
+
     /// The name of a file of the slasher with two numbers: cells or votes.
     pub fn of_slasher(kind: Kind, first: u64, second: u64) -> Name {
         Name {
@@ -239,7 +256,7 @@ impl Name {
         }
     }
 
-    /// The name of pointers, keys or a history.
+    /// The name of pointers, keys, a history, a period or a pack.
     pub fn numbered(kind: Kind, number: u64) -> Name {
         Name {
             kind,
@@ -280,6 +297,7 @@ impl Name {
             | Kind::Keys
             | Kind::History
             | Kind::Period
+            | Kind::Pack
             | Kind::Proposals
             | Kind::Progress => {
                 format!("{:020}.{ending}", self.number)
@@ -332,6 +350,7 @@ impl Name {
             | Kind::Keys
             | Kind::History
             | Kind::Period
+            | Kind::Pack
             | Kind::Proposals
             | Kind::Progress => Name::numbered(kind, first),
         };

@@ -18,10 +18,12 @@ use std::time::Instant;
 use store::{Checkpoint, Keep, Place, Pointers, Record, Root, block_place};
 use types::{SignedBeaconBlock, Spec, Ssz};
 
-/// How far the anchor is behind the head, and how far it moves at once.
+/// How far the anchor is behind the head, and how far it moves at once. Blocks before the anchor
+/// stay, blinded and in packs.
 const DISTANCE: usize = 32;
 
 /// A block of the chain, with the files that belong to it.
+#[derive(Clone)]
 struct Block {
     place: Place,
     ssz: Vec<u8>,
@@ -157,6 +159,13 @@ fn first_state(chain: &str, blocks: &[Block]) -> Result<(Root, Vec<u8>), String>
     Err("the state before the first block isn't there".to_string())
 }
 
+/// Whether nothing builds on a block, so that it isn't of the final chain once it is old.
+fn is_lost(blocks: &[Block], block: &Block) -> bool {
+    !blocks
+        .iter()
+        .any(|other| block_place(&other.ssz).is_some_and(|(_, parent)| parent == block.place.root))
+}
+
 fn compare(what: &str, slot: u64, there: Option<Vec<u8>>, wanted: &[u8]) -> Result<(), String> {
     match there {
         Some(bytes) if bytes == wanted => Ok(()),
@@ -165,13 +174,27 @@ fn compare(what: &str, slot: u64, there: Option<Vec<u8>>, wanted: &[u8]) -> Resu
     }
 }
 
+/// An envelope, whole or blinded, in the form in which it is there.
+fn envelope_of(database: &Database, root: &Root, whole: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    if let Some(there) = database.envelope(root)? {
+        return Ok(Some(there));
+    }
+    let wanted = blind(0, *root, whole).content;
+    // It stands for the whole one, and isn't compared as such if it's another.
+    Ok(database.blinded(root)?.map(|there| match there == wanted {
+        true => whole.to_vec(),
+        false => there,
+    }))
+}
+
 /// Compares a block and all that belongs to it with what the database has.
 fn compare_block(database: &Database, block: &Block) -> Result<usize, String> {
     let Place { slot, root } = block.place;
     compare("block", slot, database.block(&root)?, &block.ssz)?;
     let mut count = 1;
     if let Some(envelope) = &block.envelope {
-        compare("envelope", slot, database.envelope(&root)?, envelope)?;
+        let there = envelope_of(database, &root, envelope)?;
+        compare("envelope", slot, there, envelope)?;
         count += 1;
     }
     for (column, ssz) in &block.columns {
@@ -179,6 +202,36 @@ fn compare_block(database: &Database, block: &Block) -> Result<usize, String> {
         count += 1;
     }
     Ok(count)
+}
+
+/// What stands for a blinded envelope here. The first bytes of the whole one are enough, since
+/// nothing here fills it again.
+fn blind(slot: u64, root: Root, whole: &[u8]) -> Record {
+    let size = whole.len().min(4096);
+    Record::blinded(slot, root, whole, &whole[..size])
+}
+
+/// Blinds the old envelopes, and puts old records into packs, as the threads of a node do it.
+/// Gives how many packs were written.
+fn tidy(database: &mut Database) -> Result<usize, String> {
+    let files = database.files();
+    let wholes = database.index().blindable(None, usize::MAX);
+    let mut blinded = Vec::new();
+    for name in &wholes {
+        let whole = files.read(name)?.ok_or("an envelope can't be read")?;
+        blinded.push(blind(name.slot, name.root, &whole.content));
+    }
+    files.write(&blinded)?;
+    database.learn_records(&blinded);
+    database.forget(&wholes);
+    files.remove(&wholes)?;
+    let mut packs = 0;
+    for (pack, names) in database.index().packable(usize::MAX) {
+        let names = files.pack(&pack, &names)?;
+        database.learn_packed(&pack, &names);
+        packs += 1;
+    }
+    Ok(packs)
 }
 
 fn run(chain: &str, folder: &str) -> Result<(), String> {
@@ -214,11 +267,20 @@ fn run(chain: &str, folder: &str) -> Result<(), String> {
             };
             compare("state", place.slot, Some(found.state), &wanted)?;
             let mut count = 0;
-            for place in &restart.blocks {
-                for block in &blocks {
-                    if block.place == *place && place.slot <= found.pointers.head.slot {
-                        count += compare_block(&database, block)?;
+            for block in &blocks {
+                let Place { slot, root } = block.place;
+                // Those before the anchor may be in packs. Of them, blocks and envelopes stay.
+                if restart.blocks.contains(&block.place) && slot <= found.pointers.head.slot {
+                    count += compare_block(&database, block)?;
+                } else if slot < found.pointers.anchor.slot {
+                    if database.index().block(&root).is_none() && is_lost(&blocks, block) {
+                        continue;
                     }
+                    let old = Block {
+                        columns: Vec::new(),
+                        ..block.clone()
+                    };
+                    count += compare_block(&database, &old)?;
                 }
             }
             say(&format!(
@@ -266,6 +328,7 @@ fn run(chain: &str, folder: &str) -> Result<(), String> {
     let mut saved = 0;
     let mut lost = 0;
     let mut pruned = 0;
+    let mut packed = 0;
     for (i, block) in blocks.iter().enumerate() {
         let Place { slot, root } = block.place;
         if slot <= from {
@@ -315,15 +378,17 @@ fn run(chain: &str, folder: &str) -> Result<(), String> {
         say(&format!("done {slot}"))?;
         if moved {
             pruned += database.prune(&Keep {
-                blocks_from: u64::MAX,
+                blocks_from: 0,
                 columns_from: u64::MAX,
                 periods_from: u64::MAX,
             })?;
+            packed += tidy(&mut database)?;
         }
     }
     let time = start.elapsed().as_millis();
     say(&format!(
-        "finished: {saved} records in {time} ms, {lost} blocks without a parent, {pruned} files pruned"
+        "finished: {saved} records in {time} ms, {lost} blocks without a parent, {pruned} files pruned, \
+         {packed} packs written"
     ))
 }
 

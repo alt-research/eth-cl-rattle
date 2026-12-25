@@ -1,10 +1,12 @@
 // The folder on the disk. Each function here does one thing that `store` asks for.
 
 use crate::disk::sync;
+use crate::locks::Mutex;
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use store::{
-    Action, FOLDERS, Name, Record, SLASHER_FOLDERS, is_unfinished, removals, writes_together,
+    Action, FOLDERS, Kind, MOST_PACKED, Name, Pack, Record, SLASHER_FOLDERS, is_unfinished,
+    removals, writes, writes_together,
 };
 
 /// While it's locked, no other program that asks can use the folder.
@@ -15,6 +17,9 @@ pub struct Folder {
     path: String,
     /// The folders in it that hold records: the node's, or the slasher's.
     folders: &'static [&'static str],
+    /// The groups of packs that were read last, one for each kind of record. Whoever asks for
+    /// a block often asks for its neighbours, too.
+    opened: Mutex<Vec<Opened>>,
     /// The lock ends when this file is closed, even if the program is killed.
     _lock: File,
 }
@@ -59,6 +64,7 @@ impl Folder {
         Ok(Folder {
             path: path.to_string(),
             folders,
+            opened: Mutex::new(Vec::new()),
             _lock: lock,
         })
     }
@@ -94,6 +100,35 @@ impl Folder {
     /// The bytes of a file. `None` if there is none.
     pub fn read(&self, name: &Name) -> Result<Option<Vec<u8>>, String> {
         read(&self.path, name)
+    }
+
+    /// A record, if it is there and whole, in its own file or in a pack.
+    pub fn record(&self, name: &Name) -> Result<Option<Record>, String> {
+        for opened in self.opened.lock().iter() {
+            if let Some(record) = opened.record(name) {
+                return Ok(Some(record));
+            }
+        }
+        if let Some(record) = read_alone(&self.path, name)? {
+            return Ok(Some(record));
+        }
+        let Some(opened) = open_packed(&self.path, name)? else {
+            return Ok(None);
+        };
+        let record = opened.record(name);
+        let mut last = self.opened.lock();
+        last.retain(|other| other.kind != opened.kind);
+        last.push(opened);
+        Ok(record)
+    }
+
+    /// The names of all records in a pack. `None` if it can't be read.
+    pub fn packed(&self, pack: &Name) -> Result<Option<Vec<Name>>, String> {
+        let path = format!("{}/{}", self.path, pack.path());
+        let Some(mut file) = open(&path)? else {
+            return Ok(None);
+        };
+        Ok(read_table(&mut file, pack, &path)?.map(|table| table.names()))
     }
 
     /// The folder for another thread.
@@ -143,12 +178,68 @@ impl Folder {
 }
 
 impl Files {
-    /// A record, if its file is there and whole.
+    /// A record, if it is there and whole, in its own file or in a pack.
     pub fn read(&self, name: &Name) -> Result<Option<Record>, String> {
-        Ok(match read(&self.path, name)? {
-            Some(bytes) => Record::read(name, bytes).ok(),
+        if let Some(record) = read_alone(&self.path, name)? {
+            return Ok(Some(record));
+        }
+        Ok(match open_packed(&self.path, name)? {
+            Some(opened) => opened.record(name),
             None => None,
         })
+    }
+
+    /// Puts records that have files of their own into a pack, and then removes those files. What
+    /// the pack had already stays in it. Large ones stay as they are, and so do those that
+    /// can't be read. Gives the names of the records that are in the pack now.
+    ///
+    /// Whoever reads one of them meanwhile finds it: its own file goes once the pack is on the
+    /// disk, and is looked for first.
+    pub fn pack(&self, pack: &Name, names: &[Name]) -> Result<Vec<Name>, String> {
+        let mut records = Vec::new();
+        if let Some(bytes) = read(&self.path, pack)? {
+            let there = Record::read(pack, bytes).and_then(|pack| Pack::records(&pack));
+            match there {
+                Ok(there) => records = there,
+                // Then nothing takes its place, as someone may still get something out of it.
+                Err(_) => return Ok(Vec::new()),
+            }
+        }
+        let mut packed = Vec::new();
+        for record in &records {
+            packed.push(record.name);
+        }
+        let mut done = Vec::new();
+        let mut is_new = false;
+        for name in names {
+            if !is_small(&self.path, name)? {
+                continue;
+            }
+            let Some(record) = read_alone(&self.path, name)? else {
+                continue;
+            };
+            match records.iter().find(|other| other.name == *name) {
+                // A crash came before its own file was gone.
+                Some(other) if *other == record => {}
+                Some(_) => continue,
+                None => {
+                    records.push(record);
+                    packed.push(*name);
+                    is_new = true;
+                }
+            }
+            done.push(*name);
+        }
+        if is_new {
+            let Some(record) = Pack::make(pack.number, records) else {
+                return Err(format!("{} can't be made", pack.path()));
+            };
+            for action in writes(&[record]) {
+                perform(&self.path, &action)?;
+            }
+        }
+        self.remove(&done)?;
+        Ok(packed)
     }
 
     /// Writes records as the database does. When this returns, they outlast a crash.
@@ -172,6 +263,111 @@ impl Files {
             perform(&self.path, &action)?;
         }
         Ok(())
+    }
+}
+
+/// The contents of a group of a pack.
+struct Opened {
+    kind: Kind,
+    table: Pack,
+    group: usize,
+    contents: Vec<u8>,
+}
+
+impl Opened {
+    fn record(&self, name: &Name) -> Option<Record> {
+        if self.table.group_of(name) != Some(self.group) {
+            return None;
+        }
+        self.table.record(name, &self.contents)
+    }
+}
+
+/// Opens a file. `None` if there is none.
+fn open(path: &str) -> Result<Option<File>, String> {
+    match File::open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{path}: {error}")),
+    }
+}
+
+/// Some bytes of a file. `None` if it ends before.
+fn read_at(file: &mut File, offset: u64, size: u64, path: &str) -> Result<Option<Vec<u8>>, String> {
+    let mut bytes = vec![0; size as usize];
+    let read = file
+        .seek(SeekFrom::Start(offset))
+        .and_then(|_| file.read_exact(&mut bytes));
+    match read {
+        Ok(()) => Ok(Some(bytes)),
+        Err(error) if error.kind() == ErrorKind::UnexpectedEof => Ok(None),
+        Err(error) => Err(format!("{path}: {error}")),
+    }
+}
+
+/// The table of a pack. `None` if it isn't whole.
+fn read_table(file: &mut File, pack: &Name, path: &str) -> Result<Option<Pack>, String> {
+    let Some(start) = read_at(file, 0, Pack::START, path)? else {
+        return Ok(None);
+    };
+    let Some(end) = Pack::table_end(&start) else {
+        return Ok(None);
+    };
+    Ok(match read_at(file, 0, end, path)? {
+        Some(bytes) => Pack::read(pack, &bytes).ok(),
+        None => None,
+    })
+}
+
+/// The group that has a record, if the record is in a pack that can be read. All of it comes
+/// from one file, even if another takes that file's place meanwhile.
+fn open_packed(folder: &str, name: &Name) -> Result<Option<Opened>, String> {
+    let Some(pack) = name.pack() else {
+        return Ok(None);
+    };
+    let path = format!("{folder}/{}", pack.path());
+    let Some(mut file) = open(&path)? else {
+        return Ok(None);
+    };
+    let Some(table) = read_table(&mut file, &pack, &path)? else {
+        return Ok(None);
+    };
+    let Some(group) = table.group_of(name) else {
+        return Ok(None);
+    };
+    let Some((offset, size)) = table.place(group) else {
+        return Ok(None);
+    };
+    let Some(bytes) = read_at(&mut file, offset, size, &path)? else {
+        return Ok(None);
+    };
+    Ok(match table.open(group, &bytes) {
+        Ok(contents) => Some(Opened {
+            kind: name.kind,
+            table,
+            group,
+            contents,
+        }),
+        Err(_) => None,
+    })
+}
+
+/// A record, if it has a file of its own that is whole.
+fn read_alone(folder: &str, name: &Name) -> Result<Option<Record>, String> {
+    Ok(match read(folder, name)? {
+        Some(bytes) => Record::read(name, bytes).ok(),
+        None => None,
+    })
+}
+
+/// Whether a record has a file of its own, and is small enough for a pack.
+fn is_small(folder: &str, name: &Name) -> Result<bool, String> {
+    let path = format!("{folder}/{}", name.path());
+    match fs::metadata(&path) {
+        // The content comes after a head.
+        Ok(data) => Ok(data.len() <= MOST_PACKED as u64),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("{path}: {error}")),
     }
 }
 

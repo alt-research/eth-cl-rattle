@@ -13,11 +13,12 @@
 //    104 32  the SHA-256 of the 104 bytes before, followed by that of the content
 //    136     the content
 //
-// `columns.rs` says what is different for the columns of a block.
+// `columns.rs` and `pack.rs` say what is different for the columns of a block and for packs.
 
 use crate::columns::{check_columns, table};
 use crate::history::History;
 use crate::names::{Kind, Name, Root};
+use crate::pack::{check_groups, pack_table};
 use hashes::{Hasher, sha256};
 
 const MAGIC: &[u8; 8] = b"ethstore";
@@ -218,8 +219,10 @@ impl Record {
             return Err(Fault::Length);
         }
         check_head(name, head, checked_part(name.kind, content))?;
-        if name.kind == Kind::Columns {
-            check_columns(name, content)?;
+        match name.kind {
+            Kind::Columns => check_columns(name, content)?,
+            Kind::Pack => check_groups(name, content)?,
+            _ => {}
         }
         // The content moves to the front, so that a large state isn't there twice.
         bytes.drain(..HEAD);
@@ -240,10 +243,10 @@ pub fn blinded_parts(content: &[u8]) -> Option<(Root, &[u8])> {
 
 /// The part of a record's content that the checksum in its head is of.
 fn checked_part(kind: Kind, content: &[u8]) -> &[u8] {
-    if kind == Kind::Columns {
-        table(content)
-    } else {
-        content
+    match kind {
+        Kind::Columns => table(content),
+        Kind::Pack => pack_table(content),
+        _ => content,
     }
 }
 

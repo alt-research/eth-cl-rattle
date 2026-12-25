@@ -23,6 +23,7 @@ mod network;
 mod news;
 mod node;
 mod older;
+mod packing;
 mod pipe;
 mod prover;
 mod proving;

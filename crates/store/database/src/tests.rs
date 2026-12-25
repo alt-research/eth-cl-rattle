@@ -392,3 +392,230 @@ fn another_thread_writes_and_removes() {
     assert_eq!(database.envelope(&[20; 32]).unwrap(), None);
     assert_eq!(database.envelope(&[19; 32]).unwrap(), Some(vec![19; 70]));
 }
+
+fn blinded(slot: u8) -> Record {
+    Record::blinded(slot as u64, [slot; 32], &[slot; 70], &[slot; 40])
+}
+
+/// A database with blocks up to slot 200 and blinded payloads up to 149. The anchor's slot is
+/// 150, so the first two packs can be made.
+fn with_old_blocks(path: &str) -> Database {
+    let mut database = Database::open(path, NETWORK).unwrap().database;
+    let mut records = Vec::new();
+    for slot in 1..=200 {
+        records.push(Record::block([slot; 32], block(slot)).unwrap());
+        if slot < 150 {
+            records.push(blinded(slot));
+        }
+    }
+    records.push(Record::state([150; 32], state(150)).unwrap());
+    database.save(&records).unwrap();
+    database.point(pointers(150, 200)).unwrap();
+    database
+}
+
+/// Makes the packs that can be made, as the node's thread does, and gives their numbers.
+fn pack(database: &mut Database) -> Vec<u64> {
+    let mut numbers = Vec::new();
+    for (pack, names) in database.index().packable(100) {
+        let names = database.files().pack(&pack, &names).unwrap();
+        database.learn_packed(&pack, &names);
+        numbers.push(pack.number);
+    }
+    assert!(database.index().packable(100).is_empty());
+    numbers
+}
+
+fn check_all(database: &Database, slots: std::ops::RangeInclusive<u8>) {
+    for slot in slots {
+        let root = [slot; 32];
+        assert_eq!(database.block(&root).unwrap(), Some(block(slot)), "{slot}");
+        assert_eq!(database.slot_of_block(&root), Some(slot as u64));
+        let payload = (slot < 150).then(|| blinded(slot).content);
+        assert_eq!(database.blinded(&root).unwrap(), payload, "{slot}");
+        // The threads of the node read without the database.
+        let name = Name::of_block(Kind::Block, slot as u64, root);
+        let record = database.files().read(&name).unwrap().unwrap();
+        assert_eq!(Some(record), Record::block(root, block(slot)));
+    }
+}
+
+fn count(path: &str, folder: &str) -> usize {
+    fs::read_dir(Path::new(path).join(folder)).unwrap().count()
+}
+
+#[test]
+fn old_blocks_move_into_packs() {
+    let scratch = Scratch::new("packs");
+    let mut database = with_old_blocks(&scratch.0);
+    let single = scratch.0.clone() + "/" + &blinded(77).name.path();
+    let bytes = fs::read(&single).unwrap();
+    assert_eq!(pack(&mut database), [0, 1]);
+    check_all(&database, 1..=200);
+    let counts = |of| count(&scratch.0, of);
+    assert_eq!(counts("packs"), 2);
+    assert_eq!((counts("blocks"), counts("blinded_envelopes")), (73, 22));
+    drop(database);
+
+    // A restart knows what is in them. A file that a crash left goes, and the pack stays.
+    fs::write(&single, &bytes).unwrap();
+    let packs = [0, 1].map(|n| scratch.0.clone() + "/" + &Name::numbered(Kind::Pack, n).path());
+    let before = fs::read(&packs[1]).unwrap();
+    let again = Database::open(&scratch.0, NETWORK).unwrap();
+    assert!(again.broken.is_empty());
+    assert_eq!(again.blocks.len(), 51);
+    let mut database = again.database;
+    check_all(&database, 1..=200);
+    assert_eq!(pack(&mut database), [1]);
+    assert_eq!(counts("blinded_envelopes"), 22);
+    assert_eq!(fs::read(&packs[1]).unwrap(), before);
+    check_all(&database, 1..=200);
+
+    // A record that comes later goes into the pack that is there.
+    let late = Record::block([250; 32], block(90)).unwrap();
+    database.save(std::slice::from_ref(&late)).unwrap();
+    assert_eq!(pack(&mut database), [1]);
+    assert_ne!(fs::read(&packs[1]).unwrap(), before);
+    assert_eq!(counts("blocks"), 73);
+    assert_eq!(database.block(&[250; 32]).unwrap(), Some(block(90)));
+    check_all(&database, 1..=200);
+
+    // A pack goes once all of it is old.
+    let keep = |blocks_from| Keep {
+        blocks_from,
+        columns_from: 0,
+        periods_from: 0,
+    };
+    database.prune(&keep(127)).unwrap();
+    assert_eq!(counts("packs"), 1);
+    check_all(&database, 64..=200);
+    assert_eq!(database.block(&[63; 32]).unwrap(), None);
+    database.prune(&keep(128)).unwrap();
+    assert_eq!(counts("packs"), 0);
+    check_all(&database, 128..=200);
+    assert_eq!(database.blocks_between(0, 127), []);
+    drop(database);
+    let database = Database::open(&scratch.0, NETWORK).unwrap().database;
+    check_all(&database, 128..=200);
+    assert_eq!(database.block(&[127; 32]).unwrap(), None);
+}
+
+#[test]
+fn large_and_broken_records_stay_alone() {
+    let scratch = Scratch::new("alone");
+    let mut database = with_old_blocks(&scratch.0);
+    let mut ssz = block(9);
+    ssz.resize(70_000, 5);
+    let large = Record::block([251; 32], ssz.clone()).unwrap();
+    database.save(&[large]).unwrap();
+    let path = |name: Name| Path::new(&scratch.0).join(name.path());
+    let broken = path(blinded(20).name);
+    fs::write(&broken, b"broken").unwrap();
+    assert_eq!(pack(&mut database), [0, 1]);
+    assert_eq!(database.block(&[251; 32]).unwrap(), Some(ssz));
+    assert_eq!(count(&scratch.0, "blocks"), 74);
+    assert_eq!(fs::read(&broken).unwrap(), b"broken");
+    assert_eq!(database.blinded(&[20; 32]).unwrap(), None);
+    check_all(&database, 21..=200);
+    check_all(&database, 1..=19);
+}
+
+/// A block's root says nothing of its signature, so another block may have the same name.
+#[test]
+fn another_record_of_the_same_name_isnt_lost() {
+    let scratch = Scratch::new("another");
+    let mut database = with_old_blocks(&scratch.0);
+    assert_eq!(pack(&mut database), [0, 1]);
+    let mut ssz = block(40);
+    ssz[10] = 77;
+    let other = Record::block([40; 32], ssz.clone()).unwrap();
+    database.save(&[other]).unwrap();
+    let path = scratch.0.clone() + "/" + &Name::numbered(Kind::Pack, 0).path();
+    let before = fs::read(&path).unwrap();
+    assert_eq!(pack(&mut database), [0]);
+    // The one in the pack stays there, and the other one stays alone and is found first.
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(count(&scratch.0, "blocks"), 74);
+    assert_eq!(database.block(&[40; 32]).unwrap(), Some(ssz));
+    check_all(&database, 41..=200);
+}
+
+#[test]
+fn a_damaged_pack_gives_nothing_wrong() {
+    let scratch = Scratch::new("damaged");
+    let mut database = with_old_blocks(&scratch.0);
+    pack(&mut database);
+    drop(database);
+    let name = Name::numbered(Kind::Pack, 1);
+    let path = Path::new(&scratch.0).join(name.path());
+    let good = fs::read(&path).unwrap();
+    let change = |place: usize| {
+        let mut bytes = good.clone();
+        bytes[place] ^= 1;
+        fs::write(&path, bytes).unwrap();
+        Database::open(&scratch.0, NETWORK).unwrap()
+    };
+    // The last group has payloads, and all else can still be read.
+    let restart = change(good.len() - 1);
+    assert!(restart.broken.is_empty());
+    let database = restart.database;
+    assert_eq!(database.blinded(&[100; 32]).unwrap(), None);
+    assert_eq!(database.block(&[100; 32]).unwrap(), Some(block(100)));
+    drop(database);
+    // Without the table, nothing is known of what is in it.
+    let restart = change(150);
+    assert_eq!(restart.broken, [name]);
+    let mut database = restart.database;
+    assert_eq!(database.slot_of_block(&[100; 32]), None);
+    check_all(&database, 128..=200);
+    check_all(&database, 1..=63);
+    // Nothing takes its place, and what would go into it stays where it is.
+    let record = Record::block([100; 32], block(100)).unwrap();
+    database.save(&[record]).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    pack(&mut database);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(database.block(&[100; 32]).unwrap(), Some(block(100)));
+    // It goes when it is old, like the others.
+    let keep = Keep {
+        blocks_from: 128,
+        columns_from: 0,
+        periods_from: 0,
+    };
+    database.prune(&keep).unwrap();
+    assert_eq!(count(&scratch.0, "packs"), 0);
+}
+
+/// Threads read while another one packs, and always find what they look for.
+#[test]
+fn readers_find_everything_while_it_moves() {
+    let scratch = Scratch::new("moving");
+    let database = with_old_blocks(&scratch.0);
+    let files = database.files();
+    let jobs = database.index().packable(100);
+    let is_over = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for start in 0..4 {
+            let (files, is_over) = (database.files(), &is_over);
+            scope.spawn(move || {
+                let mut rounds = 0;
+                while !is_over.load(std::sync::atomic::Ordering::SeqCst) || rounds < 3 {
+                    for i in 0..149 {
+                        let slot = (i * 7 + start * 31) % 149 + 1;
+                        let record = files.read(&blinded(slot as u8).name).unwrap();
+                        assert_eq!(record, Some(blinded(slot as u8)), "slot {slot}");
+                    }
+                    rounds += 1;
+                }
+            });
+        }
+        // Again and again, with records that come one after the other.
+        for (pack, names) in &jobs {
+            for some in 1..=names.len() {
+                files.pack(pack, &names[..some]).unwrap();
+            }
+        }
+        is_over.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    assert_eq!(count(&scratch.0, "blinded_envelopes"), 22);
+}
