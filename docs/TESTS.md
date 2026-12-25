@@ -1247,7 +1247,7 @@ fetched all blocks back to slot 0 while it followed the head. That was done twic
   [without their transactions at once](CLIENTS.md#what-they-keep-of-a-payload-once-it-is-final). Here they are saved whole first,
   and lose them only once the execution client has shown that it has them.
 - **The same as others have.** The first folder had the blocks of slots 1 to 200 and 20,000 to 20,300 as Nimbus gives them, and of 500
-  random old payloads, 492 are the same as from Nimbus and 8 are of empty slots. The second one has 77,657 blocks. In four ranges from
+  random old payloads, 492 are the same as from Nimbus, and neither has the other 8. The second one has 77,657 blocks. In four ranges from
   slot 1 to 78,040, 177 blocks are the same as those that the devnet's own node gives, which was a Silver then, and it has none for the 6 empty slots.
 - **To repeat it:** `tools/check_backfill.py` reads such a folder, also its packs of columns.
 
