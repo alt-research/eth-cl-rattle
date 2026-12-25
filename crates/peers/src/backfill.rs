@@ -256,16 +256,23 @@ impl Backfill {
     }
 
     /// Fetches only the columns of blocks that `add_wanted` gives it, which are on the disk.
-    /// Its requests have other numbers than those of `new`.
-    pub fn for_columns(columns: Vec<u64>) -> Backfill {
+    /// Its requests have other numbers than those of `new`, and than those of an earlier plan
+    /// for columns, whose last one is `after`. So what still comes for that one isn't taken for
+    /// an answer to this one.
+    pub fn for_columns(columns: Vec<u64>, after: u64) -> Backfill {
         let none = Link {
             slot: 0,
             root: NO_ROOT,
             parent: NO_ROOT,
         };
         let mut plan = Backfill::new(none, None, 0, None, columns);
-        plan.number = FILL_NUMBER;
+        plan.number = FILL_NUMBER.max(after);
         plan
+    }
+
+    /// The number of the newest request.
+    pub fn last_number(&self) -> u64 {
+        self.number
     }
 
     /// Whether the answer to a request belongs to a plan, of either kind.

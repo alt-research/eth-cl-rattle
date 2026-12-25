@@ -26,7 +26,12 @@ pub fn fork_data_root(s: &Spec, current_version: [u8; 4], genesis_validators_roo
 
 /// The message that is signed for an object.
 pub fn signing_root<T: Ssz>(s: &Spec, object: &T, domain: &Root) -> Root {
-    sha256_pair(&object.root(s), domain)
+    signing_root_of(&object.root(s), domain)
+}
+
+/// The same for an object whose root is known.
+pub fn signing_root_of(root: &Root, domain: &Root) -> Root {
+    sha256_pair(root, domain)
 }
 
 /// Names the rules of an epoch on the network.

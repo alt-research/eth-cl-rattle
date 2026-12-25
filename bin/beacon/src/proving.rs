@@ -3,12 +3,70 @@
 use crate::threads::both;
 use kzg::Setup;
 use produce::proved_cells;
-use sidecars::which_columns_are_proved;
-use types::Pubkey;
+use sidecars::{are_blocks_proved, which_columns_are_proved};
 use types::network::DataColumnSidecar;
+use types::{Pubkey, Root, Spec};
 
 /// With fewer columns than this for a thread, checking them together saves too little.
 const FEWEST_COLUMNS: usize = 8;
+
+/// The same for columns of several blocks. They aren't urgent, and the more are checked
+/// together, the less each takes.
+const FEWEST_OF_BLOCKS: usize = 64;
+
+/// Columns of one block, and what they should stand for.
+pub struct BlockColumns {
+    pub root: Root,
+    /// The rules of the block's fork.
+    pub s: Spec,
+    pub commitments: Vec<Pubkey>,
+    pub sidecars: Vec<DataColumnSidecar>,
+}
+
+/// How many columns there are of these blocks.
+pub fn count_columns(blocks: &[BlockColumns]) -> usize {
+    let mut count = 0usize;
+    for block in blocks {
+        count = count.saturating_add(block.sidecars.len());
+    }
+    count
+}
+
+/// Which columns of each of these blocks are right, on up to `threads` threads. If all are, as
+/// usual, they are checked together. If not, each block's are.
+pub fn which_of_blocks_are_proved(
+    setup: &Setup,
+    blocks: &[BlockColumns],
+    threads: usize,
+) -> Vec<Vec<bool>> {
+    let half = blocks.len() / 2;
+    if threads >= 2
+        && let (Some(left), Some(right)) = (blocks.get(..half), blocks.get(half..))
+        && count_columns(left) >= FEWEST_OF_BLOCKS
+        && count_columns(right) >= FEWEST_OF_BLOCKS
+    {
+        let (mut proved, mut more) = both(
+            || which_of_blocks_are_proved(setup, left, threads / 2),
+            || which_of_blocks_are_proved(setup, right, threads - threads / 2),
+        );
+        proved.append(&mut more);
+        return proved;
+    }
+    let mut parts: Vec<(&[Pubkey], &[DataColumnSidecar])> = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        parts.push((&block.commitments, &block.sidecars));
+    }
+    let are_proved = blocks.len() > 1 && are_blocks_proved(setup, &parts);
+    let mut out = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        out.push(if are_proved {
+            vec![true; block.sidecars.len()]
+        } else {
+            which_are_proved(setup, &block.sidecars, &block.commitments, threads)
+        });
+    }
+    out
+}
 
 /// Which of these columns of one block are what its commitments stand for, on up to `threads`
 /// threads.

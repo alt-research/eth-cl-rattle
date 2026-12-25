@@ -492,7 +492,7 @@ fn has_columns(one: &Slot) -> bool {
 fn columns_of_blocks_on_the_disk() {
     let mut world = World::new(300, 100, 200, 0, &[Way::Honest, Way::NoData, Way::Honest]);
     // The node kept 40 and 120, and keeps 3 and 77 as well now.
-    let mut plan = Backfill::for_columns(COLUMNS.to_vec());
+    let mut plan = Backfill::for_columns(COLUMNS.to_vec(), 0);
     for peer in 1..=3 {
         let columns = if peer == 2 {
             Vec::new()

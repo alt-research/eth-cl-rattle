@@ -4,8 +4,10 @@
 use super::backfill::write;
 use super::gloas::genesis;
 use crate::backfill::Backfiller;
+use crate::clock::pause;
 use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
+use crate::prover::Prover;
 use crate::queue::Queue;
 use crate::serve::{Library, Piece};
 use crate::writer::Writer;
@@ -16,14 +18,14 @@ use peers::Fault;
 use produce::column_sidecars;
 use reqresp::{Answer, AnswerReader, Chunk, StatusV2};
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use store::Record;
 use types::network::DataColumnSidecar;
 use types::{Checkpoint, FAR_FUTURE, FORKS, Fork, Root, Seq, SignedBeaconBlock, Spec, Ssz, encode};
 
-static SETUP: LazyLock<Setup> = LazyLock::new(|| {
+static SETUP: LazyLock<Arc<Setup>> = LazyLock::new(|| {
     let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
-    Setup::from_json_text(text, true).unwrap()
+    Arc::new(Setup::from_json_text(text, true).unwrap())
 });
 
 /// The columns that the node kept, and those that it keeps now.
@@ -119,6 +121,17 @@ enum Way {
     Honest,
     /// Its column 33 has a proof that isn't that column's.
     BadProof,
+    /// Its column 33 doesn't show that the block has its commitments.
+    BadPath,
+}
+
+/// What the node did while others answered it.
+struct Seen {
+    /// How often it blamed each of them.
+    blames: HashMap<u64, usize>,
+    /// The lowest slot that it asked for, and the number of its requests.
+    lowest: u64,
+    asked: usize,
 }
 
 /// The blocks from `from` on that have blobs have all columns of `NOW`.
@@ -131,9 +144,8 @@ fn has_all_from(node: &Node, made: &[Made], from: u64) -> bool {
 }
 
 /// Answers what the node asks for, as the others would, until it says that it has all.
-/// Meanwhile what it says is never more than it has. Gives how often each was blamed.
-/// Without a writer, nothing is written, as if the disk were too busy. Gives the lowest slot,
-/// too, that it asked for.
+/// Meanwhile what it says is never more than it has. Without a writer, nothing is written, as
+/// if the disk were too busy.
 fn run(
     nodes: &mut [Node],
     ways: &[Way],
@@ -141,12 +153,13 @@ fn run(
     writer: Option<&Writer>,
     made: &[Made],
     rounds: usize,
-) -> (HashMap<u64, usize>, u64) {
+) -> Seen {
     let (client, servers) = nodes.split_first_mut().unwrap();
     let orders = Queue::new();
     let all: Vec<u64> = (0..128).collect();
     let mut blames = HashMap::new();
     let mut lowest = u64::MAX;
+    let mut asked = 0;
     let mut earliest = backfill.earliest(client);
     for _ in 0..rounds {
         let now = client.store.time_ms;
@@ -168,6 +181,7 @@ fn run(
                 panic!("not columns");
             };
             lowest = lowest.min(range.start_slot);
+            asked += 1;
             let server = &servers[ask.peer as usize - 1];
             let library = Library {
                 node: server,
@@ -190,18 +204,29 @@ fn run(
                     continue;
                 };
                 if let Answer::Column(sidecar) = &mut answer
-                    && ways[ask.peer as usize - 1] == Way::BadProof
                     && sidecar.index == 33
                 {
-                    let mut proofs = sidecar.kzg_proofs.to_vec();
-                    proofs[0] = sidecar.kzg_commitments.to_vec()[0];
-                    sidecar.kzg_proofs = Seq::new(proofs);
+                    match ways[ask.peer as usize - 1] {
+                        Way::Honest => {}
+                        Way::BadProof => {
+                            let mut proofs = sidecar.kzg_proofs.to_vec();
+                            proofs[0] = sidecar.kzg_commitments.to_vec()[0];
+                            sidecar.kzg_proofs = Seq::new(proofs);
+                        }
+                        Way::BadPath => {
+                            let mut path = sidecar.kzg_commitments_inclusion_proof.to_vec();
+                            path[0][0] ^= 1;
+                            sidecar.kzg_commitments_inclusion_proof = Seq::new(path);
+                        }
+                    }
                 }
                 backfill.take_part(client, &SETUP, ask.number, answer);
             }
             backfill.end(client, &SETUP, ask.number, true, now);
         }
         client.store.time_ms += 1_000;
+        // Others may check columns meanwhile.
+        pause(1);
         let told = backfill.earliest(client);
         assert!(told <= earliest, "{told} after {earliest}");
         assert!(has_all_from(client, made, told), "{told}");
@@ -210,7 +235,11 @@ fn run(
             break;
         }
     }
-    (blames, lowest)
+    Seen {
+        blames,
+        lowest,
+        asked,
+    }
 }
 
 /// A client and servers from the same genesis, each in its own folder. The client kept
@@ -303,7 +332,11 @@ fn check(client: &Node, made: &[Made]) {
 
 #[test]
 fn new_columns_of_older_blocks_come_from_others() {
-    for ways in [vec![Way::Honest], vec![Way::BadProof, Way::Honest]] {
+    for ways in [
+        vec![Way::Honest],
+        vec![Way::BadProof, Way::Honest],
+        vec![Way::BadPath, Way::Honest],
+    ] {
         with_nodes("columns", ways.len() + 1, |nodes, made, beginning| {
             let mut backfill = Backfiller::new(&nodes[0], BEFORE.to_vec(), 0);
             let writer = backfill.take_writer().unwrap();
@@ -315,7 +348,7 @@ fn new_columns_of_older_blocks_come_from_others() {
             assert_eq!(backfill.earliest(&nodes[0]), CHANGE);
             // Until they are here, older columns aren't packed.
             assert_eq!(backfill.columns_settled_from(&nodes[0]), CHANGE);
-            let (blames, _) = run(nodes, &ways, &mut backfill, Some(&writer), made, 300);
+            let blames = run(nodes, &ways, &mut backfill, Some(&writer), made, 300).blames;
             assert_eq!(backfill.earliest(&nodes[0]), 0);
             assert_eq!(backfill.columns_settled_from(&nodes[0]), 0);
             check(&nodes[0], made);
@@ -370,7 +403,7 @@ fn columns_are_told_only_once_they_are_written() {
         // Then the writer writes nothing, as if the disk were too busy. What came waits,
         // and what the node tells stays where it was. Once some wait, it asks for no more.
         backfill.most_waiting = 1;
-        let (_, lowest) = run(nodes, &[Way::Honest], &mut backfill, None, made, 50);
+        let lowest = run(nodes, &[Way::Honest], &mut backfill, None, made, 50).lowest;
         assert!(lowest > LAST / 4, "it asked down to slot {lowest}");
         backfill.most_waiting = usize::MAX;
         assert_eq!(backfill.earliest(&nodes[0]), CHANGE);
@@ -396,4 +429,75 @@ fn columns_are_told_only_once_they_are_written() {
         let words: Vec<&str> = text.split_whitespace().collect();
         assert_eq!(words[2..], ["0", "10", "33", "70", "101"]);
     });
+}
+
+/// Another thread checks the columns, and an answer ends for the plan only after that.
+#[test]
+fn columns_are_checked_beside_the_chain() {
+    with_nodes("beside", 3, |nodes, made, _| {
+        let ways = [Way::BadProof, Way::Honest];
+        let mut backfill = Backfiller::new(&nodes[0], BEFORE.to_vec(), 0);
+        let writer = backfill.take_writer().unwrap();
+        let (prover, proving) = Prover::new(Arc::clone(&SETUP), 2);
+        backfill.set_proving(Some(proving));
+        // Those of one answer are checked in several parts, and it ends after the last.
+        backfill.most_gathered = 3;
+        for peer in 1..=2 {
+            backfill.update(peer, status(), (0..128).collect());
+        }
+        backfill.keep_columns(NOW.to_vec(), CHANGE);
+        // As long as nobody checks them, each node has one request, and none is asked twice.
+        let seen = run(nodes, &ways, &mut backfill, Some(&writer), made, 40);
+        assert_eq!(seen.asked, 2);
+        assert!(seen.blames.is_empty());
+        assert_eq!(backfill.earliest(&nodes[0]), CHANGE);
+
+        let thread = std::thread::spawn(move || prover.run());
+        let seen = run(nodes, &ways, &mut backfill, Some(&writer), made, 20_000);
+        assert_eq!(backfill.earliest(&nodes[0]), 0);
+        check(&nodes[0], made);
+        assert!(seen.blames.get(&1).is_some_and(|count| *count > 0));
+        assert!(!seen.blames.contains_key(&2));
+        // The thread ends with the chain.
+        drop(backfill);
+        thread.join().unwrap();
+    });
+}
+
+/// What was asked before the walk began again, or of a node that is gone, is of no use to
+/// anyone, and nobody else is blamed for it.
+#[test]
+fn late_columns_belong_to_nobody() {
+    for is_gone in [false, true] {
+        with_nodes("nobody", 3, |nodes, made, _| {
+            let mut backfill = Backfiller::new(&nodes[0], BEFORE.to_vec(), 0);
+            let writer = backfill.take_writer().unwrap();
+            let (prover, proving) = Prover::new(Arc::clone(&SETUP), 2);
+            backfill.set_proving(Some(proving));
+            backfill.update(1, status(), (0..128).collect());
+            backfill.keep_columns(NOW.to_vec(), CHANGE);
+            let lies = [Way::BadProof, Way::BadProof];
+            assert_eq!(
+                run(nodes, &lies, &mut backfill, Some(&writer), made, 10).asked,
+                1
+            );
+            if is_gone {
+                backfill.remove(1, nodes[0].store.time_ms);
+            } else {
+                backfill.keep_columns(NOW.to_vec(), CHANGE);
+            }
+            backfill.update(2, status(), (0..128).collect());
+            let honest = [Way::Honest, Way::Honest];
+            // Its first requests are out before the late columns are checked.
+            let seen = run(nodes, &honest, &mut backfill, Some(&writer), made, 10);
+            assert!(seen.asked > 0);
+            let thread = std::thread::spawn(move || prover.run());
+            let seen = run(nodes, &honest, &mut backfill, Some(&writer), made, 20_000);
+            assert!(seen.blames.is_empty(), "{:?}", seen.blames);
+            assert_eq!(backfill.earliest(&nodes[0]), 0);
+            check(&nodes[0], made);
+            drop(backfill);
+            thread.join().unwrap();
+        });
+    }
 }

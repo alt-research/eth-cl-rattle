@@ -24,6 +24,7 @@ mod network;
 mod news;
 mod older;
 mod packing;
+mod payloads;
 mod pipe;
 mod prover;
 mod proving;

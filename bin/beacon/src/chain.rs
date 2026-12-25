@@ -20,7 +20,7 @@ use crate::news::News;
 use crate::node::{NO_ROOT, Node, log, payload_records};
 use crate::packing::Packing;
 use crate::prover::{Ended, Job, Proved, Proving};
-use crate::proving::which_are_proved;
+use crate::proving::{BlockColumns, which_are_proved};
 use crate::queue::Queue;
 use crate::saver::{After, Job as SaveJob, Saving};
 use crate::serve::Library;
@@ -340,6 +340,11 @@ impl<'a> Chain<'a> {
 
     pub fn set_proving(&mut self, proving: Option<Proving>) {
         self.proving = proving;
+    }
+
+    /// The thread that checks older columns. Without it, this one does.
+    pub fn set_older_proving(&mut self, proving: Option<Proving>) {
+        self.backfill.set_proving(proving);
     }
 
     pub fn set_saving(&mut self, saving: Option<Saving>) {
@@ -1802,14 +1807,17 @@ impl<'a> Chain<'a> {
         let mut is_next_block = false;
         for unproved in self.unproved.iter_mut() {
             if unproved.number == number {
-                if unproved.root == root {
-                    for other in &unproved.sidecars {
-                        if other.index == sidecar.index {
-                            return;
+                // A job has one block here, since the head may wait for its columns.
+                for block in unproved.blocks.iter_mut() {
+                    if block.root == root {
+                        for other in &block.sidecars {
+                            if other.index == sidecar.index {
+                                return;
+                            }
                         }
+                        block.sidecars.push(sidecar);
+                        return;
                     }
-                    unproved.sidecars.push(sidecar);
-                    return;
                 }
                 is_next_block = true;
             }
@@ -1821,10 +1829,13 @@ impl<'a> Chain<'a> {
         self.unproved.push(Job {
             number,
             from,
-            root,
-            s: self.node.spec_at(slot),
-            commitments,
-            sidecars: vec![sidecar],
+            blocks: vec![BlockColumns {
+                root,
+                s: self.node.spec_at(slot),
+                commitments,
+                sidecars: vec![sidecar],
+            }],
+            payloads: Vec::new(),
         });
     }
 
@@ -1868,13 +1879,15 @@ impl<'a> Chain<'a> {
         if !proved.are_all_right {
             self.orders.put(Order::Blame(proved.from, Fault::Wrong));
         }
-        for (index, ssz) in proved.columns {
-            // They can have come from someone else meanwhile.
-            if self.pool.needs_column(&proved.root, index) {
-                self.pool.take_column(&proved.root, index, ssz);
+        for block in proved.blocks {
+            for (index, ssz) in block.columns {
+                // They can have come from someone else meanwhile.
+                if self.pool.needs_column(&block.root, index) {
+                    self.pool.take_column(&block.root, index, ssz);
+                }
             }
+            self.announce(&block.root);
         }
-        self.announce(&proved.root);
     }
 
     fn final_slot(&self) -> u64 {

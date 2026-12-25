@@ -11,7 +11,7 @@
 //
 // The checksum in the head is only that of the table, and each part has those of its columns.
 
-use crate::columns::{Part, bit_of, parts, slices, table_size as rows_size};
+use crate::columns::{Part, bit_of, check_columns, parts, slices, table_size as rows_size};
 use crate::names::{Kind, Name, Root};
 use crate::pack::window_of;
 use crate::record::{Fault, HEAD, Record, check_head, number_at, root_at};
@@ -180,7 +180,7 @@ impl ColumnPack {
             .copied()
     }
 
-    /// All that is in a pack that was read whole. Each column is checked.
+    /// All that is in a pack that was read whole, and so was checked.
     pub fn blocks(pack: &Record) -> Result<Vec<Packed>, Fault> {
         let mut blocks = Vec::new();
         for (name, columns) in contents(pack.name.number, &pack.content)? {
@@ -266,7 +266,8 @@ impl ColumnPack {
         content.extend_from_slice(&sections);
         let pack = Record::plain(Name::numbered(Kind::ColumnPack, window), content);
         // The files go once the pack is on the disk, so this is looked at before.
-        is_all_of(&pack, &blocks).then_some(pack)
+        let is_right = check_sections(&pack.name, &pack.content).is_ok();
+        (is_right && is_all_of(&pack, &blocks)).then_some(pack)
     }
 }
 
@@ -294,9 +295,19 @@ fn is_all_of(pack: &Record, blocks: &[Packed]) -> bool {
     true
 }
 
-/// The blocks in the content of a pack and their columns, each of which is checked.
+/// The blocks in the content of a pack and their columns.
 #[allow(clippy::type_complexity)]
 fn contents(window: u64, content: &[u8]) -> Result<Vec<(Name, Vec<(u64, &[u8])>)>, Fault> {
+    let mut blocks = Vec::new();
+    for (name, bytes) in sections(window, content)? {
+        blocks.push((name, slices(&name, bytes)?));
+    }
+    Ok(blocks)
+}
+
+/// The blocks in the content of a pack, each with its part, which is like the content of a
+/// file with its columns.
+fn sections(window: u64, content: &[u8]) -> Result<Vec<(Name, &[u8])>, Fault> {
     let table = column_pack_table(content);
     let pack = ColumnPack::parse(window, table)?;
     let mut blocks = Vec::with_capacity(pack.sections.len());
@@ -307,7 +318,7 @@ fn contents(window: u64, content: &[u8]) -> Result<Vec<(Name, Vec<(u64, &[u8])>)
         let Some(bytes) = content.get(first..end) else {
             return Err(Fault::Length);
         };
-        blocks.push((section.name, slices(&section.name, bytes)?));
+        blocks.push((section.name, bytes));
     }
     if end == content.len() {
         Ok(blocks)
@@ -318,5 +329,8 @@ fn contents(window: u64, content: &[u8]) -> Result<Vec<(Name, Vec<(u64, &[u8])>)
 
 /// Checks the columns in the content of a file whose table is right.
 pub(crate) fn check_sections(name: &Name, content: &[u8]) -> Result<(), Fault> {
-    contents(name.number, content).map(|_| ())
+    for (name, bytes) in sections(name.number, content)? {
+        check_columns(&name, bytes)?;
+    }
+    Ok(())
 }

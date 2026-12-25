@@ -114,7 +114,7 @@ pub(crate) fn parts(columns: u128, table: &[u8]) -> Result<Vec<(u64, Part)>, Fau
     Ok(parts)
 }
 
-/// The columns in the content of a file whose table is right. Each is checked.
+/// The columns in the content of a record, which was checked when it was read.
 pub(crate) fn slices<'a>(name: &Name, content: &'a [u8]) -> Result<Vec<(u64, &'a [u8])>, Fault> {
     let mut slices = Vec::new();
     let mut end = table_size(name.columns) as u64;
@@ -123,8 +123,8 @@ pub(crate) fn slices<'a>(name: &Name, content: &'a [u8]) -> Result<Vec<(u64, &'a
         let first = part.offset.saturating_sub(HEAD as u64);
         end = first.saturating_add(part.size);
         match content.get(first as usize..end as usize) {
-            Some(bytes) if part.is_whole(bytes) => slices.push((column, bytes)),
-            _ => return Err(Fault::Checksum),
+            Some(bytes) => slices.push((column, bytes)),
+            None => return Err(Fault::Checksum),
         }
     }
     if end == content.len() as u64 {
@@ -136,7 +136,13 @@ pub(crate) fn slices<'a>(name: &Name, content: &'a [u8]) -> Result<Vec<(u64, &'a
 
 /// Checks all columns in the content of a file whose table is right.
 pub(crate) fn check_columns(name: &Name, content: &[u8]) -> Result<(), Fault> {
-    slices(name, content).map(|_| ())
+    let slices = slices(name, content)?;
+    for ((_, part), (_, bytes)) in parts(name.columns, content)?.iter().zip(&slices) {
+        if !part.is_whole(bytes) {
+            return Err(Fault::Checksum);
+        }
+    }
+    Ok(())
 }
 
 impl Record {

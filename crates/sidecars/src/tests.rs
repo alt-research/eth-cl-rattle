@@ -1,6 +1,6 @@
 // How many custody groups validators need, and which columns are proved.
 
-use crate::{Custody, validators_custody_requirement, which_columns_are_proved};
+use crate::{Custody, are_blocks_proved, validators_custody_requirement, which_columns_are_proved};
 use kzg::{CellProver, Setup};
 use types::network::DataColumnSidecar;
 use types::{Fork, Seq, Spec, Ssz};
@@ -97,4 +97,58 @@ fn wrong_columns_are_found_among_right_ones() {
     sidecars[1].column.push(cell);
     sidecars[1].kzg_proofs.push(proof);
     assert_eq!(which(&sidecars), [false, false, true]);
+}
+
+/// Columns of two blocks with their own blobs, checked at once.
+#[test]
+fn columns_of_several_blocks_at_once() {
+    let s = Spec::minimal(Fork::Gloas);
+    let text = include_str!("../../kzg/trusted_setup_4096.json");
+    let setup = Setup::from_json_text(text, true).unwrap();
+    let prover = CellProver::new(&setup);
+    let mut commitments = Vec::new();
+    let mut blobs = Vec::new();
+    for i in 1..4 {
+        let mut blob = vec![0; 131_072];
+        blob[1] = i;
+        commitments.push(setup.blob_to_kzg_commitment(&blob).unwrap());
+        blobs.push(prover.compute_cells_and_kzg_proofs(&setup, &blob).unwrap());
+    }
+    // A column with the cells of some of the blobs.
+    let column = |index: usize, which: &[usize]| {
+        let mut sidecar = DataColumnSidecar::zero(&s);
+        sidecar.index = index as u64;
+        for i in which {
+            sidecar.column.push(Seq::new(blobs[*i].0[index].clone()));
+            sidecar.kzg_proofs.push(blobs[*i].1[index]);
+        }
+        sidecar
+    };
+    let first = [column(5, &[0, 1]), column(90, &[0, 1])];
+    let second = [column(5, &[2]), column(6, &[2]), column(127, &[2])];
+    let (of_first, of_second) = (&commitments[..2], &commitments[2..]);
+    assert!(are_blocks_proved(&setup, &[]));
+    assert!(are_blocks_proved(
+        &setup,
+        &[(of_first, &first), (of_second, &second)]
+    ));
+    // Each with the other's commitments.
+    assert!(!are_blocks_proved(
+        &setup,
+        &[(of_second, &first), (of_first, &second)]
+    ));
+    let mut wrong = second.clone();
+    wrong[1].kzg_proofs = second[0].kzg_proofs.clone();
+    assert!(!are_blocks_proved(
+        &setup,
+        &[(of_first, &first), (of_second, &wrong)]
+    ));
+    // A cell of the first block that came in the second one's column. In one list, all cells
+    // would be right.
+    let less = [column(5, &[0])];
+    let more = [column(5, &[1, 2])];
+    assert!(!are_blocks_proved(
+        &setup,
+        &[(of_first, &less), (of_second, &more)]
+    ));
 }
