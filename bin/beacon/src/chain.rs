@@ -583,7 +583,7 @@ impl<'a> Chain<'a> {
             return;
         }
         self.prepared = self.node.head;
-        if let Err(invalid) = self.node.store.prepare_epoch() {
+        if let Err(invalid) = self.node.prepare_epoch() {
             log(&format!("The next epoch isn't prepared: {}", invalid.0));
         }
     }

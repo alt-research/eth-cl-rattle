@@ -70,16 +70,33 @@ impl Store {
         if !is_first || self.check_place(block).is_err() {
             return None;
         }
-        let (fork, state, totals) = self.state_before(parent, block.slot).ok()?;
         let s = self.s.at(self.s.fork_at(epoch));
-        if self.epoch_of(state.slot).saturating_add(1) != epoch
-            || self.find(&block.root(&s)).is_some()
-        {
+        if self.find(&block.root(&s)).is_some() {
+            return None;
+        }
+        self.last_before(parent, block.slot)
+    }
+
+    /// The same for the next epoch before any block of it is here, for `prepare_epoch`. `None` if
+    /// that has its state already.
+    pub fn epoch_after_head(&mut self) -> Option<CheckpointState> {
+        let head = self.head().ok()?.place;
+        let epoch = self.current_epoch().saturating_add(1);
+        let start = epoch.checked_mul(self.s.slots_per_epoch)?;
+        self.last_before(head, start)
+    }
+
+    /// The state after the block at a place, or a later one without blocks in between, if it is
+    /// in the epoch before that of a slot.
+    fn last_before(&self, place: usize, slot: u64) -> Option<CheckpointState> {
+        let epoch = self.epoch_of(slot);
+        let (fork, state, totals) = self.state_before(place, slot).ok()?;
+        if self.epoch_of(state.slot).saturating_add(1) != epoch {
             return None;
         }
         let checkpoint = Checkpoint {
             epoch,
-            root: block.parent_root,
+            root: self.entry(place).ok()?.root,
         };
         Some(CheckpointState {
             checkpoint,
@@ -89,7 +106,8 @@ impl Store {
         })
     }
 
-    /// Takes the state at an epoch's start, for the block that `epoch_before` was called with.
+    /// Takes the state at an epoch's start, for the block that `epoch_before` was called with or
+    /// for `prepare_epoch`.
     pub fn keep_ahead(&mut self, ahead: CheckpointState) {
         self.ahead = Some(ahead);
     }
