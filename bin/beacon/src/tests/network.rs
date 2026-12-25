@@ -1039,6 +1039,45 @@ fn a_node_that_is_here_cannot_make_work_by_dialing_again() {
 }
 
 #[test]
+fn a_node_that_hangs_up_at_once_gets_a_rest() {
+    let port = free_port();
+    let (mut settings, queues, ends) = node(2, free_port());
+    settings.quic = Some(port);
+    both(
+        move || run(settings, queues),
+        move || {
+            ends.orders.put(genesis_status());
+            let mut dialer = Dialer::new(7);
+            let hang_up_at_once = |dialer: &mut Dialer| {
+                let place = dialer.dial(port);
+                assert!(dialer.run(9000, |all| all.connections[place].is_ready()));
+                // Until the other side has seen the end of the handshake too.
+                dialer.run(100, |_| false);
+                dialer.connections[place].go_away(0);
+                dialer.run(100, |_| false);
+            };
+            // Twice may happen, and a longer stay makes good for it.
+            hang_up_at_once(&mut dialer);
+            hang_up_at_once(&mut dialer);
+            let longer = dialer.dial(port);
+            assert!(dialer.is_let_in(longer));
+            dialer.run(1000, |_| false);
+            dialer.connections[longer].go_away(0);
+            dialer.run(100, |_| false);
+            for _ in 0..3 {
+                hang_up_at_once(&mut dialer);
+            }
+            let next = dialer.dial(port);
+            assert!(!dialer.run(1000, |all| all.answers[next] > 0));
+            // Another node at another address can come.
+            let mut other = Dialer::new(8);
+            let place = other.dial(port);
+            assert!(other.is_let_in(place));
+        },
+    );
+}
+
+#[test]
 fn a_node_without_quic_is_dialed_over_tcp() {
     // Its record names a port for QUIC, but nothing answers there.
     let tcp = free_port();

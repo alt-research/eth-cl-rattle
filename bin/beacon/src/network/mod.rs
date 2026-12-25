@@ -76,6 +76,11 @@ const MOST_WITHOUT_QUIC: usize = 1024;
 const AWAY_REST: u64 = 60 * SECOND;
 const MOST_TURNED_AWAY: usize = 256;
 
+/// The same rest is for a node that dials and hangs up so many times in a row, each time
+/// before it was here for `GLIMPSE`. One of ethlambda did so about once a second for hours.
+const MOST_GLIMPSES: u64 = 3;
+const GLIMPSE: u64 = SECOND;
+
 /// With more handshakes over QUIC than this at once, new clients have to come back with a
 /// token, which proves that they are at their address (RFC 9000, section 8.1).
 const MOST_HANDSHAKES: usize = 16;
@@ -362,6 +367,9 @@ struct Network {
     /// The addresses over QUIC of nodes that dialed but weren't let in, and until when no
     /// new connection from there is looked at, unless the node would be let in again.
     turned_away: Vec<(SocketAddr, PeerId, u64)>,
+    /// The addresses over QUIC of nodes that dialed and hung up at once: how many times in a
+    /// row, and until when that counts.
+    glimpses: Vec<(SocketAddr, u64, u64)>,
     /// What the router passes on to this node, when it says.
     outside: Option<Queue<Outside>>,
     /// What all that comes rings: orders, dialed and accepted connections, what comes over
@@ -510,6 +518,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         quic,
         without_quic: Vec::new(),
         turned_away: Vec::new(),
+        glimpses: Vec::new(),
         outside: settings.outside,
         bell,
         door,
@@ -994,8 +1003,13 @@ impl Network {
     }
 
     /// Whether a node that wasn't let in dialed from this address a short while ago, and
-    /// wouldn't be let in now either.
+    /// wouldn't be let in now either, or one that hung up at once each time.
     fn is_turned_away(&self, from: SocketAddr, now: u64) -> bool {
+        for (address, times, until) in &self.glimpses {
+            if *address == from && *until > now && *times >= MOST_GLIMPSES {
+                return true;
+            }
+        }
         for (address, name, until) in &self.turned_away {
             if *address == from && *until > now && !self.book.lets_in(name, now) {
                 return true;
@@ -1016,6 +1030,26 @@ impl Network {
         if self.turned_away.len() < MOST_TURNED_AWAY {
             self.turned_away
                 .push((from, name, now.saturating_add(AWAY_REST)));
+        }
+    }
+
+    /// A node that dialed over QUIC from this address has left. `stayed` says how long after.
+    fn note_stay(&mut self, from: SocketAddr, stayed: u64, now: u64) {
+        let mut times = 0u64;
+        let all = std::mem::take(&mut self.glimpses);
+        for (address, seen, until) in all {
+            if until <= now {
+                continue;
+            }
+            if address == from {
+                times = seen;
+            } else if self.glimpses.len() < MOST_TURNED_AWAY {
+                self.glimpses.push((address, seen, until));
+            }
+        }
+        if stayed < GLIMPSE && self.glimpses.len() < MOST_TURNED_AWAY {
+            let until = now.saturating_add(AWAY_REST);
+            self.glimpses.push((from, times.saturating_add(1), until));
         }
     }
 
@@ -1975,6 +2009,11 @@ impl Network {
                     && let Some(reason) = &call.error
                 {
                     log(&format!("{} left after {stayed} ms: {reason}", name.text()));
+                }
+                if call.dialed.is_none()
+                    && let Some(from) = call.quic_address()
+                {
+                    self.note_stay(from, stayed, now);
                 }
                 self.gossip.disconnect(&name, now);
                 if call.status.is_some() {
