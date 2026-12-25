@@ -1434,7 +1434,9 @@ fn a_crash_while_blinding_loses_no_envelope() {
 /// A disk with a chain of so many slots, whose old envelopes are all blinded, and everything
 /// that belongs into packs, by its path.
 fn before_packing(slots: u64) -> (Disk, BTreeMap<String, Record>) {
-    let deeds = blinding_deeds(slots);
+    let mut deeds = blinding_deeds(slots);
+    // The chain above blinds fewer than come.
+    deeds.push(Deed::Blind(usize::MAX));
     let mut disk = done(&deeds);
     let mut wanted = BTreeMap::new();
     for record in written(&deeds).into_values() {
