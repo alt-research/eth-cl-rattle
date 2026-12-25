@@ -221,6 +221,14 @@ impl<const N: usize> Ssz for [u8; N] {
         Some((first, second))
     }
 
+    /// One that takes two chunks counts as a single chunk, which is their hash. So the hashes
+    /// of many are worked out side by side.
+    fn tree_into(&self, _s: &Spec, level: &mut Level) -> Option<usize> {
+        let (first, second) = self.halves()?;
+        level.add_halves(first, second);
+        Some(0)
+    }
+
     fn compare(&self, other: &[u8; N], _s: &Spec, place: &str, found: &mut Vec<Difference>) {
         compare_bytes(self, other, false, place, found);
     }
@@ -464,14 +472,17 @@ impl Level {
             return;
         }
         match value.halves() {
-            Some((first, second)) => {
-                self.places.push(self.chunks.len());
-                self.halves.push(first);
-                self.halves.push(second);
-                self.chunks.push(ZERO_ROOT);
-            }
+            Some((first, second)) => self.add_halves(first, second),
             None => self.chunks.push(value.root(s)),
         }
+    }
+
+    /// Adds a chunk that is the hash of two others.
+    fn add_halves(&mut self, first: Root, second: Root) {
+        self.places.push(self.chunks.len());
+        self.halves.push(first);
+        self.halves.push(second);
+        self.chunks.push(ZERO_ROOT);
     }
 
     /// Ends a container whose first field is at a place, and gives the depth of its tree.

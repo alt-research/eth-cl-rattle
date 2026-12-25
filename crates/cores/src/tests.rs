@@ -1,14 +1,15 @@
 // Trees made on several threads have to be the trees of one thread: the same root, and the
 // same roots after later changes, which only hash the paths to them.
 
-use crate::trees::{flags, numbers, old_roots, roots, validators};
+use crate::trees::{best_count, refresh_with};
 use crate::{
-    FEWEST_CHUNKS, FEWEST_KEYS, are_signed, check_block, find_places, refresh_state, start_epoch,
+    FEWEST_KEYS, HASHES_TO_START, are_signed, check_block, find_places, refresh_state, start_epoch,
     sums_of,
 };
 use bls::{SecretKey, SignatureSet};
+use ssz::tree::Part;
 use transition::{PqCheck, Shared, Step, Totals, Unchecked};
-use types::shape::{HistoricalRoots, RandaoMixes, Registry};
+use types::shape::{RandaoMixes, Registry};
 use types::{Aside, BeaconState, Capacity, Fork, PqSignature, Root, Spec, Ssz, Tracked, Validator};
 
 fn spec() -> Spec {
@@ -75,21 +76,51 @@ fn plain_root<T: Ssz + Clone + PartialEq, C: Capacity>(s: &Spec, items: &[T]) ->
     Tracked::<T, C>::new(items.to_vec()).root(s)
 }
 
-/// One of the functions that make a type of list's tree on threads.
-type OnThreads<T, C> = fn(&Spec, &mut Tracked<T, C>, usize, usize);
+/// One of a state's lists.
+type ListOf<T, C> = fn(&mut BeaconState) -> &mut Tracked<T, C>;
 
-fn check<T, C>(s: &Spec, items: &[T], refresh_with: OnThreads<T, C>, change: impl Fn(u64) -> T)
+/// A state without validators, whose trees are all made.
+fn with_trees(s: &Spec) -> BeaconState {
+    let mut state = BeaconState::zero(s);
+    state.refresh(s);
+    state
+}
+
+/// Makes the tree of a list with these items on so many threads, however few hashes that takes.
+/// The state's other trees are there already.
+fn on_threads<T, C>(
+    s: &Spec,
+    others: &BeaconState,
+    items: &[T],
+    list_of: ListOf<T, C>,
+    threads: usize,
+) -> Tracked<T, C>
 where
     T: Ssz + Clone + PartialEq,
     C: Capacity,
 {
+    let mut state = others.clone();
+    *list_of(&mut state) = Tracked::new(items.to_vec());
+    refresh_with(s, &mut state, threads, 0);
+    list_of(&mut state).clone()
+}
+
+fn check<T, C>(
+    s: &Spec,
+    others: &BeaconState,
+    items: &[T],
+    list_of: ListOf<T, C>,
+    change: impl Fn(u64) -> T,
+) where
+    T: Ssz + Clone + PartialEq,
+    C: Capacity,
+{
     let expected = plain_root::<T, C>(s, items);
-    let mut one = Tracked::<T, C>::new(items.to_vec());
-    refresh_with(s, &mut one, 1, 1);
+    let one = on_threads(s, others, items, list_of, 1);
     assert_eq!(one.root(s), expected, "one thread, {} items", items.len());
     for threads in [2, 3, 5, 8, 32] {
-        let mut many = Tracked::<T, C>::new(items.to_vec());
-        refresh_with(s, &mut many, threads, 1);
+        let many = on_threads(s, others, items, list_of, threads);
+        assert_eq!(many.chunks_to_hash(s), 0);
         assert_eq!(
             many.root(s),
             expected,
@@ -138,12 +169,76 @@ where
     }
 }
 
+/// The parts of all spans fit together to a tree, so that `refresh` has nothing left to do.
+#[test]
+fn parts_of_any_size_make_the_tree() {
+    for s in specs() {
+        for length in lengths(5000) {
+            let items: Vec<u64> = (0..4 * length as u64).map(mix).collect();
+            let expected = plain_root::<u64, Registry>(&s, &items);
+            for wanted in [0, 1, 2, 3, 7, 100, 10_000] {
+                let mut list = Tracked::<u64, Registry>::new(items.clone());
+                let spans = list.spans_to_hash(&s, wanted);
+                let parts = |list: &Tracked<u64, Registry>| {
+                    spans.iter().map(|span| list.part(&s, span)).collect()
+                };
+                let mut made: Vec<Part> = parts(&list);
+                list.take_parts(&s, made);
+                assert_eq!(list.chunks_to_hash(&s), 0, "{length} chunks, {wanted}");
+                assert_eq!(list.root(&s), expected, "{length} chunks, {wanted}");
+
+                // Without the last one, or in another order, they aren't taken.
+                let mut other = Tracked::<u64, Registry>::new(items.clone());
+                made = parts(&other);
+                made.pop();
+                other.take_parts(&s, made);
+                assert_eq!(other.chunks_to_hash(&s), length);
+                made = parts(&other);
+                made.reverse();
+                other.take_parts(&s, made);
+                let is_taken = other.chunks_to_hash(&s) == 0;
+                assert_eq!(is_taken, spans.len() < 2, "{length} chunks, {wanted}");
+                other.refresh(&s);
+                assert_eq!(other.root(&s), expected);
+            }
+        }
+    }
+}
+
+/// The work and the starts of the threads together take the least time, or nearly.
+#[test]
+fn a_small_state_gets_few_threads() {
+    let cost = |hashes: usize, threads: usize| hashes / threads + threads * HASHES_TO_START;
+    for hashes in [0, 1, 2799, 2800, 10_000, 100_000, 1_000_000, 20_000_000] {
+        for most in [0, 1, 2, 3, 16, 32, 100] {
+            let using = best_count(hashes, most, HASHES_TO_START);
+            assert!(using >= 1 && using <= most.max(1));
+            for other in 1..=most {
+                let least = cost(hashes, other) + 2 * HASHES_TO_START;
+                assert!(cost(hashes, using) <= least, "{hashes} {using} {other}");
+            }
+        }
+    }
+    assert_eq!(best_count(2799, 32, HASHES_TO_START), 1);
+    assert_eq!(best_count(2800, 32, HASHES_TO_START), 2);
+    assert_eq!(best_count(20_000_000, 32, HASHES_TO_START), 32);
+    assert_eq!(best_count(5, 32, 0), 32);
+    assert_eq!(best_count(usize::MAX, 32, usize::MAX), 32);
+}
+
 #[test]
 fn numbers_have_the_same_root_on_any_number_of_threads() {
     for s in specs() {
+        let others = with_trees(&s);
         for length in lengths(100_000) {
             let items: Vec<u64> = (0..length as u64).map(mix).collect();
-            check::<u64, Registry>(&s, &items, numbers, |i| mix(i) ^ 1);
+            check(
+                &s,
+                &others,
+                &items,
+                |state| &mut state.balances,
+                |i| mix(i) ^ 1,
+            );
         }
     }
 }
@@ -151,9 +246,16 @@ fn numbers_have_the_same_root_on_any_number_of_threads() {
 #[test]
 fn bytes_have_the_same_root_on_any_number_of_threads() {
     for s in specs() {
+        let others = with_trees(&s);
         for length in lengths(100_000) {
             let items: Vec<u8> = (0..length as u64).map(|i| mix(i) as u8 & 7).collect();
-            check::<u8, Registry>(&s, &items, flags, |i| (i % 8) as u8);
+            check(
+                &s,
+                &others,
+                &items,
+                |state| &mut state.current_epoch_participation,
+                |i| (i % 8) as u8,
+            );
         }
     }
 }
@@ -161,9 +263,16 @@ fn bytes_have_the_same_root_on_any_number_of_threads() {
 #[test]
 fn roots_have_the_same_root_on_any_number_of_threads() {
     for s in specs() {
+        let others = with_trees(&s);
         for length in lengths(33_333) {
             let items: Vec<Root> = (0..length as u64).map(root_of).collect();
-            check::<Root, HistoricalRoots>(&s, &items, old_roots, |i| root_of(i + 7));
+            check(
+                &s,
+                &others,
+                &items,
+                |state| &mut state.historical_roots,
+                |i| root_of(i + 7),
+            );
         }
     }
 }
@@ -171,9 +280,16 @@ fn roots_have_the_same_root_on_any_number_of_threads() {
 #[test]
 fn validators_have_the_same_root_on_any_number_of_threads() {
     for s in specs() {
+        let others = with_trees(&s);
         for length in lengths(10_000) {
             let items: Vec<Validator> = (0..length as u64).map(validator).collect();
-            check::<Validator, Registry>(&s, &items, validators, |i| validator(i + 3));
+            check(
+                &s,
+                &others,
+                &items,
+                |state| &mut state.validators,
+                |i| validator(i + 3),
+            );
         }
     }
 }
@@ -185,8 +301,13 @@ fn a_vector_has_the_same_root_on_any_number_of_threads() {
     let items: Vec<Root> = (0..length as u64).map(root_of).collect();
     let expected = plain_root::<Root, RandaoMixes>(&s, &items);
     for threads in [1, 2, 7, 32] {
-        let mut mixes = Tracked::<Root, RandaoMixes>::new(items.clone());
-        roots(&s, &mut mixes, threads, 1);
+        let mixes = on_threads(
+            &s,
+            &with_trees(&s),
+            &items,
+            |state| &mut state.randao_mixes,
+            threads,
+        );
         assert_eq!(mixes.root(&s), expected);
     }
 }
@@ -217,7 +338,7 @@ fn state(s: &Spec, count: u64) -> BeaconState {
 fn a_state_has_the_same_root_on_any_number_of_threads() {
     for fork in [Fork::Phase0, Fork::Altair, Fork::Fulu, Fork::Gloas] {
         let s = Spec::mainnet(fork);
-        let count = 40 * FEWEST_CHUNKS as u64;
+        let count = 40 * 1024;
         let plain = state(&s, count);
         let expected = plain.root(&s);
         for threads in [1, 2, 6, 32] {
@@ -250,7 +371,7 @@ fn a_state_has_the_same_root_on_any_number_of_threads() {
 fn many_changes_give_the_same_root_on_any_number_of_threads() {
     for fork in [Fork::Altair, Fork::Gloas] {
         let s = Spec::mainnet(fork);
-        let count = 32 * 5 * FEWEST_CHUNKS as u64;
+        let count = 32 * 5 * 1024;
         let mut before = state(&s, count);
         before.refresh(&s);
         for voters in [1000, 1300, 5000, count / 32, count] {
