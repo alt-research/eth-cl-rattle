@@ -156,6 +156,7 @@ code here is written anew.
 | Telling other nodes the oldest slot as it moves, as `earliest_available_slot` | Lighthouse, Teku, Grandine; the consensus specs |
 | Blobs by range before Fulu within their window, checked against the block's commitments, their inclusion proof and KZG | Lighthouse, Prysm, Teku |
 | Columns by range from nodes that keep them, and only those that this node keeps | Prysm, Nimbus |
+| No more is fetched while enough waits to be saved | Lighthouse (a few batches at most are fetched or being imported) |
 | From Gloas on, a payload only if the bid of the block after it builds on it, checked against the bid and its hash | The consensus specs, Lighthouse, Prysm, Teku |
 | A payload's signature only where the key is known: the proposer's own, or a builder that was in the registry before | The consensus specs, Prysm (`DepositEpoch`), Lighthouse checks only the proposer's own |
 | Neither the execution client nor the fork choice hears of older blocks | All clients |

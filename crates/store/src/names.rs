@@ -33,8 +33,8 @@ pub enum Kind {
     Columns,
     /// How the state after a block differs from an older state, which the archive keeps.
     Diff,
-    /// A final payload without its transactions, withdrawals and block access list, which the
-    /// execution client has. `Record::blinded` says what else is in it.
+    /// A final payload without its transactions and withdrawals, which the execution client
+    /// has. `Record::blinded` says what else is in it.
     Blinded,
     /// Final blocks and blinded payloads of 64 slots, by which 64 they are.
     Pack,

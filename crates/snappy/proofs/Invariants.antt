@@ -2,9 +2,10 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.snappy.crate.given use
-    compress-compress-given, compress-compress_block-given, compress-put_copy-given, crc-crc32c-given,
-    crc-tables-given, decompress-decompress-given, decompress-number-given, decompress-read_length-given,
-    frames-frame-given, frames-unframe-given
+    compress-compress-given, compress-compress_block-given, compress-put_copy-given,
+    compress-put_length-given, crc-crc32c-given, crc-tables-given, decompress-decompress-given,
+    decompress-number-given, decompress-read_length-given, frames-frame-given, frames-unframe-given,
+    search-compress_well-given
 from RattleGenerated.Prelude use List, Some, length, ℕ, ⊤, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌≡◌, ◌<◌
 from native.List use get_elem?
 
@@ -36,10 +37,21 @@ compress-put_copy = record {
   loop-left-measure = λ now. now.left;
 }
 
-abbrev pub compress-compress {𝓁} : compress-compress-given {𝓁, _}
-compress-compress = record {
+abbrev pub compress-put_length {𝓁} : compress-put_length-given {𝓁, _}
+compress-put_length = record {
   loop-length = λ now. ⊤;
   loop-length-measure = λ now. now.length;
+}
+
+abbrev pub search-compress_well {𝓁} : search-compress_well-given {𝓁, _}
+search-compress_well = record {
+  loop-input = λ now. ⊤;
+  loop-input-measure = λ now. length now.input - now.at;
+  loop-next = λ now. ⊤;
+}
+
+abbrev pub compress-compress {𝓁} : compress-compress-given {𝓁, _}
+compress-compress = record {
   loop-start = λ now. now.start ≤ length now.input.now;
   loop-start-measure = λ now. length now.input - now.start;
 }

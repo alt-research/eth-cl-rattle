@@ -4,8 +4,8 @@ What a node keeps on disk so that a restart doesn't start over: a finalized stat
 blocks after it with their payload envelopes and data columns (or before Fulu their blobs),
 the blocks before it that were fetched later, the decompressed public keys, and pointers to
 the head and the checkpoints. It is a folder of plain files, one for each record, where the
-columns of a block are one record, and old blocks go into packs, one for each 64 slots. There is
-no B-tree, no log and no transactions.
+columns of a block are one record, and old blocks and columns go into packs, one of each kind for 64
+slots. There is no B-tree, no log and no transactions.
 
 | Part | What it does | What is proved |
 |---|---|---|
@@ -66,6 +66,7 @@ beacon-db/pointers/00000000000000000068.pointers
 beacon-db/keys/00000000000000000069.keys
 beacon-db/history/00000000000000000070.history
 beacon-db/packs/00000000000000184906.pack
+beacon-db/column_packs/00000000000000184906.columnpack
 ```
 
 A history says how far back the blocks go from before the first state: the oldest block such
@@ -103,8 +104,9 @@ become one file.
 **Packs** have the old blocks and blinded envelopes of 64 slots each. A disk gives each file whole
 blocks of 4 KiB, so a block of 1.4 KB in a file of its own takes almost three times as much. And
 neighbours have a lot in common, such as the keys and roots that they repeat, so they are compressed
-together, in groups of at most 64 KiB. That is as far as Snappy looks back. On `hegota-devnet-0`,
-148,708 files became 1,185 packs, and what had taken 766 MiB takes 275.
+together, all blocks of a pack in one group and all envelopes in another, up to 1 MiB each. Snappy
+looks back 64 KiB, so more in a group saves nothing, but costs each reader of a record. On
+`hegota-devnet-0`, 148,708 files became 1,185 packs, and what had taken 766 MiB takes 275.
 [TESTS.md](../../docs/TESTS.md#old-blocks-in-packs) has what else that changed.
 
 - [`pack.rs`](src/pack.rs) describes the format. A table has the slot and root of each record and the
@@ -122,6 +124,22 @@ together, in groups of at most 64 KiB. That is as far as Snappy looks back. On `
 - [`packing.rs`](../../bin/beacon/src/packing.rs) makes them on a thread of its own, 64 packs at a
   time, so a folder of an older version gets smaller while the node goes on. Older versions don't know
   packs, and for them, those blocks count as missing.
+
+**Packs of columns** have the old columns of 64 slots each. A file for the columns of a block ends in a
+block of the disk that is half empty on average, and Snappy takes a fifth off the columns of
+`hegota-devnet-0`.
+
+- [`column_pack.rs`](src/column_pack.rs) describes the format. Each column is compressed by itself, since
+  those of a block have little in common, and has its size and SHA-256 in a row. The head's SHA-256 is
+  only of the table of blocks. So a start reads just the tables, and one column is read and checked
+  without the others.
+- What comes back is the column as it was saved, byte for byte. A column that is damaged counts as
+  missing, and the others of its pack don't.
+- A pack is made once all its slots are before the oldest anchor and nothing more is to come: while the
+  node fetches older blocks, or more columns of them, those slots wait. If more columns come after the
+  pack was made, they are in files of their own beside it.
+- Columns go once they are older than `Keep` says, and packs only as a whole, so some stay up to 64
+  slots longer.
 
 **Diffs** are only there with `beacon node --archive`. One says how the state after its block
 differs from an older whole state: that state's slot (8 bytes) and its block's root (32), then
@@ -211,6 +229,7 @@ The code is written anew. These ideas were known before:
 | Many old blocks in one file, for a fixed number of slots | Nimbus, whose era files can stand in for its database |
 | Neighbours compressed together | Teku, whose LevelDB or RocksDB does so with what is stored side by side |
 | Snappy for blocks | Prysm, Nimbus and Teku |
+| Old columns compressed | Nimbus, which has each in Snappy's frames; Teku and ethlambda, whose databases compress what is in them |
 | Final payloads without their transactions, withdrawals and block access list, given again with `engine_getPayloadBodiesByHashV2`, 32 at a time | Lighthouse, Teku, Lodestar, Prysm and Grandine. Lodestar does it once a payload is final, and only if it was found valid. Lighthouse keeps all of them without an execution client. Here the block access list stays. [CLIENTS.md](../../docs/CLIENTS.md#what-they-keep-of-a-payload-once-it-is-final) has the details. |
 
 What was left out, and why:
@@ -226,8 +245,6 @@ What was left out, and why:
 - **Compressing payloads.** Nimbus keeps them in Snappy's frames, and Grandine compresses them
   with zstd. Of the nine envelopes above, zlib kept 94 % of the bytes of their transactions and
   access lists, at level 1 as at level 6, and xz 93.5 %. Snappy compresses less than zlib.
-- **Columns in packs.** The files of columns are large, 40 KB on average on that devnet, so their ends
-  are only 6 % of what they take, and they go after 4,096 epochs.
 - **More than two layers.** Lighthouse has seven. Two make a diff against a state up to
   1,024 epochs older, which on Hoodi took 5.5 MB for 326 epochs.
 

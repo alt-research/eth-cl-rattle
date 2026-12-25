@@ -1,7 +1,8 @@
 // Old, final blocks and blinded payloads in one file for each 64 slots. A disk gives each file
 // whole blocks of 4 KiB, so a file of its own for a block of 1.4 KB takes three times as much
 // as the block. And neighbours have a lot in common, which Snappy finds if they are compressed
-// together. A pack is written about once, so it takes the time for a longer search. After the head that all records have come a table and the groups:
+// together. A pack is written about once, so it takes the time for a longer search. After the
+// head that all records have come a table and the groups:
 //
 //      0  8  how many groups there are
 //      8  8  how many records there are
