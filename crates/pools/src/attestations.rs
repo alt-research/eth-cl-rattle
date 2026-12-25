@@ -1,6 +1,6 @@
 // Attestations until Izar: who voted for what, and which votes a block gains the most by.
 
-use crate::votes::{Choice, Group};
+use crate::votes::{Choice, Group, decoded};
 use bls::Signature;
 use table::Table;
 use transition::constants::FLAG_WEIGHTS;
@@ -79,13 +79,6 @@ fn committee_of(attestation: &Attestation) -> Outcome<u64> {
         }
     }
     Ok(index)
-}
-
-fn decompress(signature: &types::Signature) -> Outcome<Signature> {
-    match Signature::from_bytes(signature) {
-        Some(signature) => Ok(signature),
-        None => Err(Invalid("a signature is no valid point")),
-    }
 }
 
 /// Most votes of a committee as one attestation.
@@ -367,8 +360,13 @@ impl Attestations {
 
     /// Adds the vote of one validator, from Electra on. The state is one after
     /// the block that it votes for, and has to know the committees of its epoch.
-    /// Says whether the vote is new.
-    pub fn add_single(&mut self, step: &mut Step, vote: &SingleAttestation) -> Outcome<bool> {
+    /// `known` is its signature if it is decoded already. Says whether the vote is new.
+    pub fn add_single(
+        &mut self,
+        step: &mut Step,
+        vote: &SingleAttestation,
+        known: Option<Signature>,
+    ) -> Outcome<bool> {
         let members = step.committee(vote.data.slot, vote.committee_index)?;
         let mut place = members.len();
         let mut i = 0usize;
@@ -379,7 +377,7 @@ impl Attestations {
             i = i.saturating_add(1);
         }
         ensure(place < members.len(), "an attester isn't in the committee")?;
-        let signature = decompress(&vote.signature)?;
+        let signature = decoded(&vote.signature, known)?;
         match self.group(step, &vote.data, vote.committee_index, members.len())? {
             Some(group) => Ok(group.add_single(place, signature)),
             None => Ok(false),
@@ -388,7 +386,12 @@ impl Attestations {
 
     /// The same for votes of one committee that are put together, or before
     /// Electra for a single one, too.
-    pub fn add(&mut self, step: &mut Step, attestation: &Attestation) -> Outcome<bool> {
+    pub fn add(
+        &mut self,
+        step: &mut Step,
+        attestation: &Attestation,
+        known: Option<Signature>,
+    ) -> Outcome<bool> {
         let data = &attestation.data;
         let index = committee_of(attestation)?;
         let count = step.committee(data.slot, index)?.len();
@@ -396,7 +399,7 @@ impl Attestations {
             attestation.aggregation_bits.len() == count,
             "an attestation's bits don't fit its committee",
         )?;
-        let signature = decompress(&attestation.signature)?;
+        let signature = decoded(&attestation.signature, known)?;
         match self.group(step, data, index, count)? {
             Some(group) => Ok(group.add_aggregate(&attestation.aggregation_bits, signature)),
             None => Ok(false),

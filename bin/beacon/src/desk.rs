@@ -15,6 +15,7 @@ use crate::direct::Direct;
 use crate::node::{Node, log};
 use crate::splitter::Splitting;
 use beacon_api::{NewBlock, Refusal, SyncWish, Wishes};
+use bls::Signature;
 use builder::{
     BID_MS, Breaker, BuilderUrl, Choice, Expected, Wei, beats_local, bid_total, check_bid, choose,
     gas_limit_towards, read_direct_bid, weight,
@@ -324,43 +325,70 @@ impl Desk {
     }
 
     // What the gossip has accepted goes into the pools. If that fails, a block or an
-    // aggregate has less, which is no reason to refuse the message.
+    // aggregate has less, which is no reason to refuse the message. `known` is the signature if
+    // it was decoded before.
 
-    pub fn keep_vote(&mut self, gate: &mut Gate, vote: &SingleAttestation) {
+    pub fn keep_vote(
+        &mut self,
+        gate: &mut Gate,
+        vote: &SingleAttestation,
+        known: Option<Signature>,
+    ) {
         if self.is_open {
             let pools = &mut self.pools;
             let _ = gate.at_duties(vote.data.target.epoch, |step| {
-                Ok(pools.add_vote(step, vote).is_ok())
+                Ok(pools.add_vote(step, vote, known).is_ok())
             });
         }
     }
 
-    pub fn keep_aggregate(&mut self, gate: &mut Gate, aggregate: &Attestation) {
+    pub fn keep_aggregate(
+        &mut self,
+        gate: &mut Gate,
+        aggregate: &Attestation,
+        known: Option<Signature>,
+    ) {
         if self.is_open {
             let votes = &mut self.pools.attestations;
             let _ = gate.at_duties(aggregate.data.target.epoch, |step| {
-                Ok(votes.add(step, aggregate).is_ok())
+                Ok(votes.add(step, aggregate, known).is_ok())
             });
         }
     }
 
-    pub fn keep_sync(&mut self, gate: &mut Gate, message: &SyncCommitteeMessage, subnet: u64) {
+    pub fn keep_sync(
+        &mut self,
+        gate: &mut Gate,
+        message: &SyncCommitteeMessage,
+        subnet: u64,
+        known: Option<Signature>,
+    ) {
         if self.is_open {
             let sync = &mut self.pools.sync;
-            let _ = gate.at_head(|step| Ok(sync.add_message(step, message, subnet).is_ok()));
+            let _ = gate.at_head(|step| Ok(sync.add_message(step, message, subnet, known).is_ok()));
         }
     }
 
-    pub fn keep_contribution(&mut self, s: &Spec, contribution: &SyncCommitteeContribution) {
+    pub fn keep_contribution(
+        &mut self,
+        s: &Spec,
+        contribution: &SyncCommitteeContribution,
+        known: Option<Signature>,
+    ) {
         if self.is_open {
-            let _ = self.pools.sync.add_contribution(s, contribution);
+            let _ = self.pools.sync.add_contribution(s, contribution, known);
         }
     }
 
-    pub fn keep_payload_vote(&mut self, gate: &mut Gate, message: &PayloadAttestationMessage) {
+    pub fn keep_payload_vote(
+        &mut self,
+        gate: &mut Gate,
+        message: &PayloadAttestationMessage,
+        known: Option<Signature>,
+    ) {
         if self.is_open {
             let votes = &mut self.pools.payloads;
-            let _ = gate.at_head(|step| Ok(votes.add(step, message).is_ok()));
+            let _ = gate.at_head(|step| Ok(votes.add(step, message, known).is_ok()));
         }
     }
 

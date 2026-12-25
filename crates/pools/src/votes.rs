@@ -5,10 +5,28 @@
 // decided for a block which of them to join.
 
 use bls::Signature;
+use transition::{Invalid, Outcome};
 use types::Bits;
 
 /// How many aggregates are kept for one committee.
 const MOST_AGGREGATES: usize = 16;
+
+/// A signature as a point. `known` is one that was decoded before, as when it was checked. If
+/// it has the same bytes, it is the same point, and nothing has to be decoded again.
+pub(crate) fn decoded(
+    signature: &types::Signature,
+    known: Option<Signature>,
+) -> Outcome<Signature> {
+    if let Some(known) = known {
+        if known.to_bytes() == *signature {
+            return Ok(known);
+        }
+    }
+    match Signature::from_bytes(signature) {
+        Some(signature) => Ok(signature),
+        None => Err(Invalid("a signature is no valid point")),
+    }
+}
 
 struct Aggregate<C> {
     bits: Bits<C>,

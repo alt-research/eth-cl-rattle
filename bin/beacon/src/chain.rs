@@ -30,7 +30,7 @@ use crate::splitter::{Columns, Splitting};
 use crate::votes::Vote;
 use crate::writer::Writer;
 use beacon_api::{Identity, Peer};
-use bls::Hashes;
+use bls::{Hashes, Signature};
 use follow::{Block, Place};
 use fork_choice::{Execution, Verdict as PayloadVerdict};
 use gossip::{Gate, Refusal, Seen, Topic, which_are_signed};
@@ -1486,36 +1486,38 @@ impl<'a> Chain<'a> {
         }
         let signed = which_are_signed(&unsettled, &mut self.hashes);
         for (((id, s, vote), message), is_signed) in votes.into_iter().zip(unsettled).zip(signed) {
+            let known = message.decoded();
             let result = self.gate().settle(message, is_signed);
             if result.is_ok() {
-                self.use_vote(&s, vote);
+                self.use_vote(&s, vote, known);
             }
             self.orders.put(Order::Verdict(id, verdict(&result)));
         }
     }
 
-    /// Uses a vote that was checked.
-    fn use_vote(&mut self, s: &Spec, vote: Vote) {
+    /// Uses a vote that was checked. `known` is its signature, decoded.
+    fn use_vote(&mut self, s: &Spec, vote: Vote, known: Option<Signature>) {
         if let Vote::Payload(message) = &vote {
             // It was checked, so it counts.
             let _ = self.node.store.on_checked_payload_vote(message);
         }
         let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
         match vote {
-            Vote::Early(vote, _) => self.desk.keep_aggregate(&mut gate, &vote),
-            Vote::One(vote, _) => self.desk.keep_vote(&mut gate, &vote),
+            Vote::Early(vote, _) => self.desk.keep_aggregate(&mut gate, &vote, known),
+            Vote::One(vote, _) => self.desk.keep_vote(&mut gate, &vote, known),
             Vote::Aggregate(signed) => {
                 let aggregate = signed.message.aggregate;
-                self.desk.keep_aggregate(&mut gate, &aggregate);
+                self.desk.keep_aggregate(&mut gate, &aggregate, known);
                 if self.votes.len() < MOST_VOTES {
                     self.votes.push(aggregate);
                 }
             }
-            Vote::Sync(message, subnet) => self.desk.keep_sync(&mut gate, &message, subnet),
+            Vote::Sync(message, subnet) => self.desk.keep_sync(&mut gate, &message, subnet, known),
             Vote::Contribution(signed) => {
-                self.desk.keep_contribution(s, &signed.message.contribution);
+                self.desk
+                    .keep_contribution(s, &signed.message.contribution, known);
             }
-            Vote::Payload(message) => self.desk.keep_payload_vote(&mut gate, &message),
+            Vote::Payload(message) => self.desk.keep_payload_vote(&mut gate, &message, known),
         }
     }
 

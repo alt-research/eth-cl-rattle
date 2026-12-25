@@ -295,7 +295,7 @@ impl Network {
                 signature: self.keys[member as usize].sign(&message).to_bytes(),
                 pq_signature: types::Seq::new(Vec::new()),
             };
-            assert_eq!(self.pools.payloads.add(&step, &signed), Ok(true));
+            assert_eq!(self.pools.payloads.add(&step, &signed, None), Ok(true));
         }
     }
 
@@ -341,14 +341,14 @@ impl Network {
                         signature,
                         pq_signature: PqSignature::zero(&self.s),
                     };
-                    self.pools.add_vote(&mut step, &vote)
+                    self.pools.add_vote(&mut step, &vote, None)
                 } else {
                     let mut vote = Attestation::zero(&self.s);
                     vote.aggregation_bits = Bits::zeros(members.len());
                     vote.aggregation_bits.set(place, true);
                     vote.data = data;
                     vote.signature = signature;
-                    self.pools.attestations.add(&mut step, &vote)
+                    self.pools.attestations.add(&mut step, &vote, None)
                 };
                 assert_eq!(is_new, Ok(true));
             }
@@ -376,7 +376,10 @@ impl Network {
                         signature: self.keys[index as usize].sign(&message).to_bytes(),
                     };
                     let sync = &mut self.pools.sync;
-                    assert_eq!(sync.add_message(&step, &signed, subnet as u64), Ok(true));
+                    assert_eq!(
+                        sync.add_message(&step, &signed, subnet as u64, None),
+                        Ok(true)
+                    );
                 }
             }
         }

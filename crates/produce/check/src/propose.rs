@@ -238,14 +238,14 @@ impl Proposer {
         let votes = self.beacon.attestations(s)?;
         let mut count = 0;
         for vote in &votes {
-            if let Ok(true) = self.pools.attestations.add(&mut step, vote) {
+            if let Ok(true) = self.pools.attestations.add(&mut step, vote, None) {
                 count += 1;
             }
         }
         for index in 0..4 {
             let contribution = self.beacon.contribution(s, slot - 1, head, index);
             if let Ok(Some(contribution)) = contribution {
-                let _ = self.pools.sync.add_contribution(s, &contribution);
+                let _ = self.pools.sync.add_contribution(s, &contribution, None);
             }
         }
         self.pools.on_slot(s, slot);
