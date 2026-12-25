@@ -145,15 +145,32 @@ fn parts_with_other_levels_are_refused() {
     assert!(Tree::of_parts(form, 3, 100, parts(3, 3)).is_some());
     assert!(Tree::of_parts(form, 3, 100, parts(2, 3)).is_none());
     assert!(Tree::of_parts(form, 5, 100, parts(5, 5)).is_some());
-    // Pieces that are lower than the lowest level that is kept.
-    let low = Span {
-        start: 0,
-        count: 50,
-        height: 4,
+    // One part for everything, where nothing but its own levels tells.
+    let whole = |lowest: usize| {
+        let spans = spans_for(form, 3, 100, 1);
+        spans
+            .iter()
+            .map(|span| Part::of(span, lowest, &chunks))
+            .collect()
     };
-    let two = |start: usize| Span { start, ..low };
-    let of = |span: Span| Part::of(&span, 5, &chunks[span.start..span.start + 16]);
-    assert!(Tree::of_parts(form, 5, 32, vec![of(two(0)), of(two(16))]).is_none());
+    assert!(Tree::of_parts(form, 3, 100, whole(3)).is_some());
+    for other in [1, 2, 4, 5] {
+        assert!(Tree::of_parts(form, 3, 100, whole(other)).is_none());
+    }
+    // Pieces that are lower than the lowest level that is kept, so that they have none.
+    for height in [1, 2, 3, 4] {
+        let count = 1 << height;
+        let of = |start: usize| {
+            let span = Span {
+                start,
+                count,
+                height,
+            };
+            Part::of(&span, 5, &chunks[start..start + count])
+        };
+        assert!(Tree::of_parts(form, 5, count, vec![of(0)]).is_some());
+        assert!(Tree::of_parts(form, 5, 2 * count, vec![of(0), of(count)]).is_none());
+    }
 }
 
 /// A paged list and a plain one go through the same random changes, and so do copies of
