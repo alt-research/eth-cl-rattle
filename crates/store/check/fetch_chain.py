@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Saves the newest part of a network's chain, for `store_check`.
 
-    crates/store/check/fetch_chain.py URL FOLDER [STATES]
+    crates/store/check/fetch_chain.py URL FOLDER [STATES [SLOTS]]
 
 URL is a node's Beacon API. FOLDER gets the settings, the blocks from the finalized one
 up to the head, their payload envelopes and data columns, and up to STATES states: the
-finalized one, and then one for every 32nd block. Public nodes are for all, so go easy.
+finalized one, and then one for every 32nd block. With SLOTS, it starts so many slots before
+the finalized block, if the node still has the states. Public nodes are for all, so go easy.
 """
 
 import os
@@ -44,6 +45,13 @@ def main():
         save(f"/eth/v1/debug/beacon/data_column_sidecars/{root}", f"columns/{slot:08}.ssz")
 
     first, last = header("finalized"), header("head")
+    before = int(sys.argv[4]) if len(sys.argv) > 4 else 0
+    # The slot itself may be empty.
+    for slot in range(first[0] - before, first[0]):
+        found = header(slot)
+        if found:
+            first = found
+            break
     with ThreadPoolExecutor(4) as pool:
         blocks = [found for found in pool.map(header, range(first[0], last[0] + 1)) if found]
         list(pool.map(save_block, blocks[1:]))
