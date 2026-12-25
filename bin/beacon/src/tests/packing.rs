@@ -9,15 +9,17 @@ use std::time::{Duration, Instant};
 use store::{Checkpoint, Place, Pointers, Record};
 use types::{BeaconState, Fork, Root, SignedBeaconBlock, Ssz, encode};
 
-/// The last block. It is in the third pack, so the first two can be made.
+/// The first slot of Gloas, and the last block. That is in the third pack, so the first two can
+/// be made.
+const FIRST: u64 = 8;
 const LAST: u64 = 140;
 
-/// Saves blocks in the slots from 1 on, each on the one before, and pointers whose anchors are
+/// Saves blocks in the slots from `FIRST` on, each on the one before, and pointers whose anchors are
 /// the last two, as a node keeps the pointers of the anchor before.
 fn save_chain(node: &mut Node) -> Vec<Root> {
     let s = node.settings.spec.at(Fork::Gloas);
     let mut roots: Vec<Root> = Vec::new();
-    for slot in 1..=LAST {
+    for slot in FIRST..=LAST {
         let mut signed = SignedBeaconBlock::zero(&s);
         signed.message.slot = slot;
         signed.message.parent_root = roots.last().copied().unwrap_or([0; 32]);
@@ -29,7 +31,7 @@ fn save_chain(node: &mut Node) -> Vec<Root> {
     for slot in [LAST - 1, LAST] {
         let anchor = Place {
             slot,
-            root: roots[slot as usize - 1],
+            root: roots[(slot - FIRST) as usize],
         };
         let mut state = BeaconState::zero(&s);
         state.slot = slot;
@@ -99,7 +101,7 @@ fn old_blocks_are_packed_and_given_out_as_before() {
     with_gloas("packing", None, 1, |node| {
         let roots = save_chain(node);
         let before = answers(node);
-        assert_eq!(before.len(), LAST as usize);
+        assert_eq!(before.len(), roots.len());
         let (packer, mut packing) = Packer::new(node.database.files());
         let thread = std::thread::spawn(move || packer.run());
         run_until(node, &mut packing, |node| {
@@ -109,7 +111,10 @@ fn old_blocks_are_packed_and_given_out_as_before() {
         assert_eq!(count(node, "blocks"), 13);
         assert_eq!(answers(node), before);
         for (place, root) in roots.iter().enumerate() {
-            assert_eq!(node.database.slot_of_block(root), Some(place as u64 + 1));
+            assert_eq!(
+                node.database.slot_of_block(root),
+                Some(place as u64 + FIRST)
+            );
         }
         drop(packing);
         thread.join().unwrap();
@@ -119,7 +124,7 @@ fn old_blocks_are_packed_and_given_out_as_before() {
 #[test]
 fn a_disk_that_refuses_a_pack_costs_nothing() {
     with_gloas("no-packs", None, 1, |node| {
-        save_chain(node);
+        let roots = save_chain(node);
         let before = answers(node);
         // Where the packs would go, there is a file.
         let path = format!("{}/packs", node.settings.folder);
@@ -132,7 +137,7 @@ fn a_disk_that_refuses_a_pack_costs_nothing() {
             packing.run(node);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(count(node, "blocks"), LAST as usize);
+        assert_eq!(count(node, "blocks"), roots.len());
         assert_eq!(answers(node), before);
 
         // Later it is tried again.
