@@ -177,8 +177,9 @@ pub struct Name {
     pub slot: u64,
     pub root: Root,
     /// Which column or blob it is, or which of the pointers, keys or histories. Later ones
-    /// have higher numbers. For a period or a pack it is the period's or the pack's. For the slasher's files it is
-    /// the second number of their names, or the only one. For all others it is zero.
+    /// have higher numbers. For a period or a pack it is the period's or the pack's. For the
+    /// slasher's files it is the second number of their names, or the only one. For all others it
+    /// is zero.
     pub number: u64,
     /// Which columns were saved together, with a bit for each. For all others it is zero.
     pub columns: u128,

@@ -23,8 +23,9 @@ use store::Name;
 /// the chain's end going away, wakes it sooner.
 const REST: u64 = 1000;
 
-/// The thread gets so many packs at once.
-const AT_ONCE: usize = 8;
+/// The thread gets so many packs at once. For each time, the chain's thread looks through the
+/// names of all blocks.
+const AT_ONCE: usize = 64;
 
 /// After them, the next ones wait so long, in milliseconds, so that the disk has time for others.
 const PAUSE_MS: u64 = 100;
