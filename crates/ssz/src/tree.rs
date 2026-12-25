@@ -59,7 +59,17 @@ const CHUNKS_AT_ONCE: usize = 256;
 
 /// How many chunks are below a node of some height.
 fn chunks_below(height: usize) -> usize {
-    1usize.wrapping_shl(height as u32).max(1)
+    1usize.wrapping_shl(height as u32)
+}
+
+/// How many nodes of some height there are above so many chunks.
+fn nodes_above(count: usize, height: usize) -> usize {
+    let full = count.wrapping_shr(height as u32);
+    if full.wrapping_shl(height as u32) < count {
+        full.saturating_add(1)
+    } else {
+        full
+    }
 }
 
 /// How many levels are kept of a tree of some height, where `lowest` is the height of the
@@ -104,7 +114,7 @@ impl Levels {
         let mut width = size;
         let mut count = 0;
         while count < 64 && (count == 0 || width > 1) {
-            let above = width.div_ceil(if count == 0 { chunks_below(lowest) } else { 2 });
+            let above = nodes_above(width, if count == 0 { lowest } else { 1 });
             if self.levels.len() <= count {
                 self.levels.push(Pages::new(Vec::new(), PAGE_SHIFT));
             }
@@ -314,7 +324,7 @@ impl Part {
 
     /// Whether each level is as long as it has to be over the chunks.
     fn is_whole(&self) -> bool {
-        let mut width = self.count.div_ceil(chunks_below(self.lowest));
+        let mut width = nodes_above(self.count, self.lowest);
         for level in &self.levels {
             if level.len() != width {
                 return false;
@@ -427,15 +437,14 @@ fn join_groups(
     lowest: usize,
     changed: &mut Vec<usize>,
 ) {
-    let each = chunks_below(lowest);
     let mut places: Vec<usize> = Vec::with_capacity(changed.len());
     for chunk in changed.iter() {
-        let place = *chunk / each;
+        let place = chunk.wrapping_shr(lowest as u32);
         if places.last() != Some(&place) {
             places.push(place);
         }
     }
-    for some in places.chunks((CHUNKS_AT_ONCE / each).max(1)) {
+    for some in places.chunks(CHUNKS_AT_ONCE.wrapping_shr(lowest as u32).max(1)) {
         level.put(some, &groups(chunks, size, lowest, some));
     }
     *changed = places;
