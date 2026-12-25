@@ -1371,8 +1371,8 @@ a new connection for each, at 05:05 UTC. The middle one, and what 90 % stayed wi
 | Lodestar 2.0.0 | 2.8, 3.2 | 3.4, 3.8 | 3.1, 3.6 | 3.1, 3.8 |
 | Teku 26.11.1 | 2.8, 3.4 | 3.2, 3.6 | 4.0, 4.8 | 3.4, 3.9 |
 
-The slowest answer of this node took 120 ms, and Teku's slowest 51 ms: a request that comes while a
-block is being applied waits for it. The tests hadn't noticed, as their server looked for work every
+The slowest answer of this node took 120 ms, and Teku's slowest 51 ms. The chain's thread gives the
+answers, so a request waits while that applies a block, which is probably why. The tests hadn't noticed, as their server looked for work every
 millisecond. `tests/answers.rs` now has one that sleeps as the node does. All three of its tests, and
 the one of the API over TLS, fail with the server as it was.
 
