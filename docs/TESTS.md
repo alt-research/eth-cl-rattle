@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 0b7494bd311714f7947d3e0424009fccfff19e24be91ce0ee79883049df2d65c
+# b71dcbd91f530a2cc3c38a12225d9805976cc78be445c26a18adade65b899872
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # 6fb7d3526c2d4028416e80f459b38bf74ec224f485d9e7c0cf8a4a797f1fc352
-# 167ad3056674258578e5db4cd4d289f82694cd38d72bcc91eac4f5ec3496c9a2
+# 5b287cb5a839c6ce49191087315f33bd846f3940a95c030b9a5a584a9c17a3e7
 # ea8833fa2e5d286924781b2826efcf1de717370e97091b97f32eb93415b238d4
 # a8ab0eeaeb3efdba417fecc31800229a4c63b7c1be0f11ee8bc0468ecb7fdb5c
 ```
@@ -3047,6 +3047,43 @@ reached the head. The version before also wrote down its long steps:
 `a_late_block_stays_for_the_proposers_of_others`, `who_hands_in_preferences_works_here`,
 `a_proposer_that_the_head_does_not_know_may_be_ours` and `an_epoch_is_started_once` test the new rules. Of six mistakes
 made in them on purpose, the tests notice all.
+
+**Older blocks' signatures beside the chain.** A node that starts new checks the proposers' signatures of all older blocks
+that it fetches, which took 3.9 % of a core on the chain's thread. Now the thread that proves their columns checks
+them, all those of an answer together, and only if that fails one by one, up to the first bad one. Blocks are saved
+once they are checked, and one batch waits at a time.
+
+**Votes without a state of their own.** A few validators miss an epoch's first block, and vote for the one before it as the
+epoch's start. To find their committees, the chain's thread worked out the epoch again from that block: 799 and 809 ms at the
+start of a slot in two nodes on Hoodi, and one more large state in memory. Now it asks the state after
+that block for its committees, which knows them one epoch ahead. Only votes for a block from two epochs before or
+more, or from before a fork, still need a state of their own.
+
+Two runs on one machine on Hoodi on December 26, 2026, each for 30 minutes with nodes that had started new about 25 minutes
+before, from 06:23 UTC beside one node with the version before, and from 08:19 UTC beside two of them. These are Cargo's
+builds. The times are by the median, and those after Lodestar's are of the same blocks:
+
+| | Before, first run | Now, first run | Before, second run | Now, second run |
+|---|---|---|---|---|
+| CPU of the chain's thread, s | 311 | 305 | 368 and 360 | 329 |
+| CPU, % of a core | 33.9 | 36.0 | 49.9 and 48.4 | 47.6 |
+| Received, KB/s | 620 | 772 | 1,320 and 1,284 | 1,234 |
+| Block, ms after Lodestar's | -8 | -24 | -50 and -36 | -50 |
+| Payload, ms after Lodestar's | 65 | 91.5 | 41.5 and 55.5 | 1.5 |
+
+- **What it brings:** the chain's thread did 9 % less in the second run, and 2 % less in the first one, in which the node
+  with this version fetched a quarter more older data.
+- **What it doesn't:** the whole node takes about as much CPU as before, since the work moved to another thread. It is
+  no faster with payloads either. They came 33 ms later than with the version before in the first run, and 41 ms
+  sooner than with one of the two in the second. Three nodes with the same code differed by 35 ms in a run between these two.
+- **Not measured:** how long the long steps are now, since none of these nodes noted them.
+
+`older_blocks_wait_for_their_signatures`, `checked_blocks_wait_for_the_writer`, `blocks_count_until_one_is_not_signed`,
+`signatures_count_up_to_an_unknown_proposer`, `a_checked_vote_seldom_needs_its_checkpoint_s_state` and
+`a_checked_vote_across_izar_needs_its_checkpoint_s_state` test the new rules, with nodes that send blocks with wrong
+signatures. Of nine mistakes made on purpose in the signatures, the
+tests notice eight. The ninth doesn't wake the thread for new blocks, so that they only wait longer. They notice all six
+made in the votes.
 
 ## Izar
 
