@@ -1,7 +1,7 @@
 // A node that started from a block of Electra fetches the blocks and blobs before it from
 // others, which answer as `Library` does. The blocks are signed, and the blobs proved.
 
-use crate::backfill::{Backfiller, kept_epochs};
+use crate::backfill::{Backfiller, good_signatures, kept_epochs};
 use crate::clock::pause;
 use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
@@ -12,7 +12,7 @@ use crate::writer::Writer;
 use bls::SecretKey;
 use database::Database;
 use engine::BlobsBundle;
-use follow::Genesis;
+use follow::{Block, Genesis};
 use kzg::Setup;
 use peers::Fault;
 use produce::blob_sidecars;
@@ -482,6 +482,76 @@ fn older_blocks_wait_for_their_signatures() {
         check(&nodes[0], &made);
         drop(backfill);
         thread.join().unwrap();
+    });
+}
+
+/// The writer takes one job at a time, so blocks that were checked wait while it has another.
+#[test]
+fn checked_blocks_wait_for_the_writer() {
+    with_nodes("writer", 2, |nodes| {
+        let (made, mut backfill, writer) = begin(nodes);
+        let (prover, proving) = Prover::new(Arc::clone(&SETUP), 2);
+        backfill.set_proving(Some(proving));
+        let mut blames = HashMap::new();
+        let ways = [Way::Honest];
+        run(nodes, &ways, &mut backfill, Some(&writer), 100, &mut blames);
+        // Now the newest block is to be checked, whose blobs came. Before that is done, the
+        // writer gets a note of the columns that are kept.
+        backfill.keep_columns(vec![0, 1, 2, 3], 0);
+        run(nodes, &ways, &mut backfill, None, 1, &mut blames);
+        let thread = std::thread::spawn(move || prover.run());
+        run(nodes, &ways, &mut backfill, None, 300, &mut blames);
+        // It writes all that it has, which is only the note.
+        assert!(writer.work());
+        let now = nodes[0].store.time_ms;
+        backfill.take_written(&mut nodes[0], now);
+        let newest = made.last().unwrap().root;
+        let has_blob = |node: &Node| node.database.blob(&newest, 0).unwrap().is_some();
+        assert!(!has_blob(&nodes[0]));
+        run(
+            nodes,
+            &ways,
+            &mut backfill,
+            Some(&writer),
+            9999,
+            &mut blames,
+        );
+        assert!(has_blob(&nodes[0]));
+        assert!(blames.is_empty());
+        check(&nodes[0], &made);
+        drop(backfill);
+        thread.join().unwrap();
+    });
+}
+
+/// Good signatures are counted up to the first block that isn't signed, or that nobody can have
+/// signed, as its proposer isn't known.
+#[test]
+fn signatures_count_up_to_an_unknown_proposer() {
+    with_nodes("proposer", 1, |nodes| {
+        let mut made = chain(&nodes[0], 5);
+        let s = nodes[0].spec_at(1);
+        let mut good = |made: &[Made]| {
+            let blocks: Vec<Block> = made
+                .iter()
+                .map(|one| Block {
+                    place: follow::Place {
+                        slot: one.signed.message.slot,
+                        root: one.root,
+                    },
+                    signed: one.signed.clone(),
+                    ssz: encode(&s, &one.signed),
+                })
+                .collect();
+            let blocks: Vec<&Block> = blocks.iter().collect();
+            good_signatures(&mut nodes[0], &blocks)
+        };
+        // Slot 3 has no block.
+        assert_eq!(good(&made), 4);
+        made[1].signed.message.proposer_index = 99;
+        assert_eq!(good(&made), 1);
+        made[0].signed.signature = made[2].signed.signature;
+        assert_eq!(good(&made), 0);
     });
 }
 
