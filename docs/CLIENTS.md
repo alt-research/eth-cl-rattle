@@ -48,7 +48,8 @@ best on plain functions and loops.
 | Effective balances next to each other in small numbers, for picking committees by balance | Lodestar (`EffectiveBalanceIncrements`, 16 bits each), Lighthouse (`EpochCache`) | `increments` in [committees.rs](../crates/transition/src/committees.rs) |
 | Hash trees that remember the parts that didn't change | All clients, each in its own way | [tree.rs](../crates/ssz/src/tree.rs) |
 | Threads that share out all of a state's lists, rather than one list after the other | Lighthouse (rayon's one pool of threads splits every tree). Here they are started for each state, and as many as there is work for | `refresh_state` in [trees.rs](../crates/cores/src/trees.rs) |
-| The next epoch's state made before its first block comes | Lighthouse (`state_advance_timer.rs`), and the others in ways of their own | `prepare_epoch` in [node.rs](../bin/beacon/src/node.rs) |
+| The next epoch's state made before its first block comes, once, when a quarter of the slot is left | Lighthouse (`state_advance_timer.rs`), and the others in ways of their own | `prepare_epoch` in [node.rs](../bin/beacon/src/node.rs), at `prepare_ms` in [chain.rs](../bin/beacon/src/chain.rs) |
+| Payloads prepared only for proposers that work through this node | Lighthouse (`prepare_beacon_proposer`), Lodestar (`prepareNextSlot.ts`) | `look_for_proposer` in [desk.rs](../bin/beacon/src/desk.rs) |
 | States that share the parts that are the same | All clients, each in its own way: see [below](#how-many-states-fit-in-memory) | [pages.rs](../crates/ssz/src/pages.rs) |
 | Shuffling a whole list at once, and not each index alone | Lighthouse, and most others | [shuffle.rs](../crates/transition/src/shuffle.rs) |
 | What the active validators hold, and how much of that has voted for the right target, summed up once and kept until the epoch ends, instead of counted again for each block | Lighthouse (`ProgressiveBalancesCache`), Teku, Lodestar | [totals.rs](../crates/transition/src/totals.rs) |
@@ -91,9 +92,11 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Checking the proposer's signature before keeping a block whose parent isn't known, since the root doesn't say which signature is with it | Teku, Prysm |
 | Waiting a little for columns by gossip before asking for them | Teku |
 | Proving all columns of a block together | Lighthouse |
+| Proving the columns of all older blocks of an answer together, beside the chain | Lighthouse; ethlambda proves a block's columns in groups, on other threads |
+| Checking the signatures of an answer's older payloads together | Prysm |
 | QUIC on the UDP port of the same number as TCP's, `--quic-port` for another one, and `--disable-quic` | ethlambda and Prysm for the number; Lighthouse, Grandine and Nimbus for the option of the port; Lighthouse, Prysm and Grandine for the other |
 | Dialing a node over QUIC when its record has `quic`, and over TCP if QUIC gives no answer | Lighthouse, which waits 250 ms before it also tries TCP; Lodestar and ethlambda |
-| No answer for a minute to new connections from the address of a node that was just turned away | go-libp2p, which limits new connections by address before any handshake; ethlambda, which limits those of one address |
+| No answer for a minute to new connections from the address of a node that was just turned away, or that hung up at once three times in a row | go-libp2p, which limits new connections by address before any handshake; ethlambda, which limits those of one address |
 | Counting peers by direction and transport, in `libp2p_peers_multi` | Lighthouse, Grandine |
 | A block counts once the columns that this node checks are here and proved | All clients |
 | Answering `status/2` and `metadata/3` before Fulu as well, since Nimbus asks for no others | Lighthouse |
@@ -244,6 +247,8 @@ clients were looked at again for how they do that:
 | Lodestar | The SSZ tree itself, whose nodes are shared | 64, and the checkpoints of 3 epochs |
 | Grandine | Trees whose nodes are shared, with several items in a leaf | Those of the newest slots. Older ones go to the database |
 
+ethlambda's trees also have several items in a leaf, and keep one hash for each leaf (its `ssz-tree`, modeled on milhouse).
+
 Here, each long list is cut into pages of 32 to 1,024 items, and each level of its hash tree
 into pages of 16 nodes. A copy of a state shares them all, and a change copies only the page
 that it is on. That is what the trees of the others come to, but with one step from the list
@@ -251,6 +256,8 @@ to an item instead of a walk through a tree:
 
 - Rattle's prover is at its best with loops over lists. A tree of shared nodes needs recursion,
   and a proof for each that it ends.
+- As in milhouse and `ssz-tree`, a list of numbers has no hashes below a certain size, which is one kilobyte
+  here. They are worked out again when a number in it changes.
 - Going through all validators stays as fast as with a plain list, as the items of a page
   are next to each other.
 - Working states out again saves more memory, but costs time when they are needed, and needs

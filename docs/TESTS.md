@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 195433a5ac9b96f6d0a467f23ccb166e5e0b2189a146b5335cf00c795757791d
+# 0b7494bd311714f7947d3e0424009fccfff19e24be91ce0ee79883049df2d65c
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 33b6eed41005e98578d6cdcc2a5842a0bcbe1fdb2a0e0c0c7137538ff86f855e
-# 59a368321112d01d5d642440465440046ab3c14091b0eaae82a8e0b6adb052cb
-# fa8267c75d7a13926862af6ded0356d161b17ebea81f923c9a2720a95d3873cf
-# 40899de7826be4b043702993d622d24fa0e21e9e2aa70c91a36fd15b69c9db68
+# 6fb7d3526c2d4028416e80f459b38bf74ec224f485d9e7c0cf8a4a797f1fc352
+# 167ad3056674258578e5db4cd4d289f82694cd38d72bcc91eac4f5ec3496c9a2
+# ea8833fa2e5d286924781b2826efcf1de717370e97091b97f32eb93415b238d4
+# a8ab0eeaeb3efdba417fecc31800229a4c63b7c1be0f11ee8bc0468ecb7fdb5c
 ```
 
 ## The vectors
@@ -901,9 +901,10 @@ was killed, both times, and its third start ended the fill. Node C had saved the
 out needs no columns, and none were fetched for it.
 
 The first build checked each column by itself, on the chain's thread. During its fill, node B
-fell 7 slots behind, and Lighthouse banned it when its requests by root timed out. This build
-checks the columns of a block that came in one answer together, on all threads, as the node
-does when it syncs forward. During its fill, from slot 431 to 440, node C named each head 201 to
+fell 7 slots behind, and Lighthouse banned it when its requests by root timed out. The build of
+this run checked the columns of a block that came in one answer together, on all threads, as the
+node does when it syncs forward. Since then, those of all blocks of an answer are checked
+[together and beside the chain](#less-cpu-at-the-head). During its fill, from slot 431 to 440, node C named each head 201 to
 525 ms after the start of its slot, as in the 29 slots before (326 ms in the median). The one
 exception was the slot of its restart.
 
@@ -2915,6 +2916,137 @@ of two minutes of each round, in % of a core:
 test the new rules. Of thirteen mistakes made in the new rules on purpose, the tests notice twelve.
 The last one looks for the final block also before any epoch is final, which neither our own nor the
 official tests notice. That rule is the specification's and as it was.
+
+**Older columns and payloads beside the chain.** A new node takes part at the head within a minute, and
+then fetches weeks of older blocks, columns and payloads. In a profile of 17 minutes on Hoodi, the proofs of
+these older columns took 67 % of the time that the chain's thread spent in steps of over 3 ms, since it checked them
+one at a time. Now:
+
+- The columns of all blocks of an answer are proved together, on a thread of their own. If that fails,
+  each block is checked alone, and then each column, so that only the node that sent a wrong one
+  is blamed, and the right ones are kept.
+- The signatures of an answer's older payloads are checked together on that thread too.
+- An older block isn't hashed again for its signature, nor are columns that were checked when they were
+  read from the disk, which leaves three of four times that the packing of columns hashed each one.
+
+One thread of an AMD EPYC 7B12, with 16 blocks of 6 blobs, in ms for each column:
+
+| Columns of each block | One at a time | Those of a block together | Those of all 16 blocks together |
+|---|---|---|---|
+| 1 | 4.78 | the same | 1.63 |
+| 4 | 4.80 | 1.93 | 1.07 |
+| 8 | 4.82 | 1.42 | 0.94 |
+
+Then the version before, one with the first of the changes, and Lodestar, on one machine on Hoodi on December 25,
+2026, for 30 minutes from 21:54 UTC. All three had started new 5 minutes before. The times are after the start
+of a slot, by the median and for nine of ten:
+
+| | Before | Columns beside the chain | Lodestar |
+|---|---|---|---|
+| CPU, % of a core | 67.6 | 53.1 | 69.3 |
+| Memory, MB | 2,194 | 2,195 | 3,317 |
+| Size of its folder at the end, MB | 2,412 | 2,956 | 198 |
+| New head, s | 1.001 / 1.820 | 0.981 / 1.810 | 1.038 / 1.946 |
+| Block, ms after Lodestar's, by the median of 144 | -37.5 | -51.0 | |
+| Payload, ms after Lodestar's, by the median of 143 | -40.0 | -26.0 | |
+
+- **What it brings:** a fifth less CPU, while the node fetched more older data in the same time. In the first
+  minutes, when it fetches the most, the chain's thread took 93 s of CPU where it had taken 163 s.
+- **What it doesn't:** a node that has all older data does nothing of this, so its CPU at the head is as
+  it was. Payloads came 10 ms later than with the version before, by the median (3 to 22 ms with 95 %
+  confidence), and blocks 11 ms sooner (9 to 14 ms). Two nodes with the same program differed by 13 and
+  7.5 ms in a run before, as each has its own peers.
+- **Not measured alone:** the signatures of payloads, and the hashes that are left out. In the profile of
+  the second node while it fetched, those signatures took 5.2 % of a core on the chain's thread, the
+  hashes of blocks 0.6 %, and one hash of each column up to 1 % on the thread that packs them.
+
+`columns_of_several_blocks_at_once`, `wrong_columns_are_found_in_each_block`,
+`an_answer_ends_after_its_columns`, `columns_are_checked_beside_the_chain`,
+`late_columns_belong_to_nobody`, `payloads_of_older_blocks_come_from_others` and
+`a_wrong_payload_leaves_the_others` test the new rules, with nodes that lie about columns, their
+paths, or payloads. Of nineteen mistakes made in the new rules on purpose, the tests notice all.
+
+**Less memory with large states.** The hash tree of a long list kept all of its hashes, from those of two chunks on. For
+lists of numbers, such as balances, the lowest four levels took almost as much memory as the numbers. Now the tree of such
+a list keeps its hashes from the fifth level on, one for each kilobyte of numbers, and works out those below
+again where a number changes. Lists of validators and of other items are as before.
+
+With 110 blocks of Hoodi and all 111 states kept, as [above](#the-states-of-many-blocks), on an Intel Xeon at 2.2 GHz. Two
+runs of each gave the same memory:
+
+| | Before | Now |
+|---|---|---|
+| Memory with one state, MB | 678 | 646 |
+| Memory with all 111, MB | 1,544 | 1,149 |
+| Applying a block, by the median of three runs, ms | 6.9, 6.7, 7.0 | 7.1, 6.5, 6.9 |
+| Checking a block, by the median of three runs, ms | 16.4, 16.7, 16.4 | 16.5, 16.4, 16.0 |
+
+Then the version before, this one, Lodestar and ethlambda, on one machine on Hoodi on December 26, 2026, for 30
+minutes from 00:03 UTC, 15 minutes after the last of them had reached the head. The times are after the start of a
+slot, by the median and for nine of ten:
+
+| | Before | Now | Lodestar | ethlambda |
+|---|---|---|---|---|
+| Memory, MB, by the median and at most | 2,402 / 2,525 | 1,899 / 1,922 | 3,631 / 3,698 | 1,797 / 2,371 |
+| CPU, % of a core | 42.6 | 42.1 | 73.6 | 115.7 |
+| New head, s | 1.079 / 1.789 | 1.129 / 1.788 | 1.147 / 1.808 | 1.202 / 1.857 |
+| Block, ms after Lodestar's, by the median of 141 | -19 | -14 | | 56 |
+| Payload, ms after Lodestar's, by the median of 141 | 15 | -2 | | 1 |
+
+- **What it brings:** 503 MB less, a fifth, for the same CPU.
+- **What it doesn't:** ethlambda still took 102 MB less by the median. At most, it took 449 MB more.
+- **Arrival times** say nothing about the change. Between the two versions of this node, blocks differ by 4 ms and
+  payloads by 9 ms. Two nodes with the same program differed by 13 and 7.5 ms in a run before.
+
+A third version of this node gathered votes for up to 50 ms instead of 10, to check more signatures together. Its
+chain's thread took 4 % less CPU, but the whole node took 46.4 % of a core and also received more data, and
+payloads came 42 ms later than with 10 ms. So it stays at 10.
+
+`updates_agree_with_roots_from_scratch`, `whole_trees_can_be_changed_later` and `parts_with_other_levels_are_refused`
+test trees that keep their hashes from each of the eight levels on. Of eight mistakes made on purpose, the tests notice
+six. The other two change no result, only the memory or the time.
+
+**A node that hangs up at once.** A node of the public `hegota-devnet-0` dialed ours again and again over QUIC, and
+hung up itself after about 68 ms, one round trip: 364 times in 28 minutes. Each time costs both sides a full
+handshake. Now, once a node has left three times in a row within a second, new connections from its address get
+no answer for a minute. `a_node_that_hangs_up_at_once_gets_a_rest` tests that, and notices all four mistakes made in it on
+purpose.
+
+**Payloads only for this node's own validators.** From Gloas on, all proposers tell by gossip what they want of their
+payloads, on Hoodi for 31 slots at once. This node took each of them for a validator of its own. So in every
+slot it moved a state on and had the execution client begin a payload that nobody would ask for, and it could hold back
+a late head to build on the one before. Now only validators count that were handed in over the Beacon API, with their fee
+recipient or their preferences.
+
+**An epoch started once.** At the end of each epoch, the chain's thread worked out the next epoch twice: 8 s into the last
+slot for such a payload, and again for the first bid. In between, votes and blocks waited. Now it does that once, at
+three quarters of the slot, or sooner if a bid or a validator of this node needs it.
+
+**Weak heads.** To see whether a late head is weak, the node looked through its slot's committees for validators who had
+signed twice, in each count of the votes, which took 1.6 % of a core in a profile. Those can only make a head stronger, so
+now it only looks for them if the head is weak without them.
+
+The version before, an earlier version of these changes (its commits up to 144b0e8) and Lodestar, on one machine (an
+Intel Xeon at 2.2 GHz) on Hoodi on December 26, 2026, for 30 minutes from 05:22 UTC, 15 minutes after the last of them had
+reached the head. The version before also wrote down its long steps:
+
+| | Before | Now | Lodestar |
+|---|---|---|---|
+| The next epoch, ms on the chain's thread, by the median of 5 epochs | 1,919 (1,780 to 2,090) | 594 (589 to 676) | |
+| CPU, % of a core | 54.1 | 50.5 | 71.3 |
+| Memory, MB, by the median and at most | 1,793 / 1,860 | 1,784 / 1,873 | 3,502 / 3,726 |
+| New head, s, by the median and for nine of ten | 1.009 / 1.611 | 1.000 / 1.642 | 1.014 / 1.634 |
+| Block, ms after Lodestar's, by the median of 144 | -19 | -10.5 | |
+| Payload, ms after Lodestar's, by the median of 144 | 15.5 | 6 | |
+
+- **The next epoch's times** in the second column are those of a version that wrote down its long steps, too, and lacked
+  only the change for weak heads. It ran beside the others and took 53.1 % of a core.
+- **Both versions were still fetching older data**, which is most of the difference to the 42 % above.
+- **Arrival times** are as before: these differences are no larger than those between two nodes with the same program.
+
+`a_late_block_stays_for_the_proposers_of_others`, `who_hands_in_preferences_works_here`,
+`a_proposer_that_the_head_does_not_know_may_be_ours` and `an_epoch_is_started_once` test the new rules. Of six mistakes
+made in them on purpose, the tests notice all.
 
 ## Izar
 
