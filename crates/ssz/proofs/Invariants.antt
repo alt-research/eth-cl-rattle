@@ -100,8 +100,8 @@ proof-progressive_index = record {
 
 abbrev pub tree-impl-Levels-update {𝓁} : (g : _) → tree-impl-Levels-update-given {𝓁, _} g
 tree-impl-Levels-update _ = record {
-  loop-height = λ now. (now.height ≤ 64) × (now.height ≤ length now.self.old.levels);
-  loop-height-measure = λ now. 64 - now.height;
+  loop-count = λ now. (now.count ≤ 64) × (now.count ≤ length now.self.old.levels);
+  loop-count-measure = λ now. 64 - now.count;
 }
 
 abbrev pub tree-join_changed {𝓁} : (g : _) → tree-join_changed-given {𝓁, _} g

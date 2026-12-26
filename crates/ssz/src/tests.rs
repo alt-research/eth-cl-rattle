@@ -6,7 +6,7 @@ use crate::merkle::{
     root_at_depth, zero_root,
 };
 use crate::pages::Pages;
-use crate::tree::{Form, Tree, binary};
+use crate::tree::{Form, Part, Span, Tree, binary, spans_for};
 use hashes::sha256_pair;
 
 #[test]
@@ -49,8 +49,9 @@ fn roots_follow_the_definition() {
 
 #[test]
 fn updates_agree_with_roots_from_scratch() {
-    for form in [binary(128), Form::Progressive] {
-        let mut tree = Tree::new(form);
+    let forms = [binary(128), Form::Progressive];
+    for (form, lowest) in forms.iter().flat_map(|form| (1..=8).map(|it| (*form, it))) {
+        let mut tree = Tree::new(form, lowest);
         let mut chunks: Vec<Root> = Vec::new();
         let mut random = 1u64;
         for step in 0..400u64 {
@@ -75,8 +76,100 @@ fn updates_agree_with_roots_from_scratch() {
                 Form::Binary(_) => merkleize(&chunks, 128),
                 Form::Progressive => merkleize_progressive(&chunks),
             };
-            assert_eq!(tree.root(), expected, "step {step}");
+            assert_eq!(tree.root(), expected, "step {step}, lowest {lowest}");
         }
+    }
+}
+
+/// Trees that were made in one go or from parts have all that later changes need.
+#[test]
+fn whole_trees_can_be_changed_later() {
+    let from_scratch = |form: Form, chunks: &[Root]| match form {
+        Form::Binary(_) => merkleize(chunks, 1024),
+        Form::Progressive => merkleize_progressive(chunks),
+    };
+    for form in [binary(1024), Form::Progressive] {
+        for lowest in 1..=8 {
+            for count in [1, 2, 5, 21, 31, 32, 33, 85, 100, 256, 341, 342, 700, 980] {
+                let mut chunks: Vec<Root> = (0..count).map(|i| number_chunk(i + 1)).collect();
+                let count = chunks.len();
+                let mut trees = vec![Tree::of_chunks(form, lowest, &chunks)];
+                for wanted in [1, 2, 3, 7, 40] {
+                    let spans = spans_for(form, lowest, count, wanted);
+                    let parts = spans.iter().map(|span| {
+                        let end = span.start + span.count;
+                        Part::of(span, lowest, &chunks[span.start..end])
+                    });
+                    let tree = Tree::of_parts(form, lowest, count, parts.collect());
+                    trees.push(tree.expect("the parts fit"));
+                }
+                let root = from_scratch(form, &chunks);
+                for tree in &trees {
+                    assert_eq!(tree.root(), root, "{count} chunks, lowest {lowest}");
+                    assert_eq!(tree.count(), count);
+                }
+                // One chunk changes, and then there are more, and then fewer.
+                chunks[count / 2] = number_chunk(9999);
+                let one = chunks.clone();
+                chunks.extend((0..40).map(number_chunk));
+                let more = chunks.clone();
+                let new: Vec<usize> = (count..count + 40).collect();
+                let fewer = &chunks[..count / 3];
+                for tree in &mut trees {
+                    tree.update(count, &[count / 2], &one);
+                    assert_eq!(tree.root(), from_scratch(form, &one));
+                    tree.update(count + 40, &new, &more);
+                    let expected = from_scratch(form, &more);
+                    assert_eq!(tree.root(), expected, "{count} chunks, lowest {lowest}");
+                    tree.update(fewer.len(), &[], &fewer.to_vec());
+                    assert_eq!(tree.root(), from_scratch(form, fewer));
+                }
+            }
+        }
+    }
+}
+
+/// Parts that were made for a tree with other levels aren't taken.
+#[test]
+fn parts_with_other_levels_are_refused() {
+    let chunks: Vec<Root> = (0..100).map(number_chunk).collect();
+    let form = binary(128);
+    let parts = |lowest: usize, cut: usize| -> Vec<Part> {
+        let spans = spans_for(form, cut, 100, 4);
+        let of = |span: &Span| {
+            let end = span.start + span.count;
+            Part::of(span, lowest, &chunks[span.start..end])
+        };
+        spans.iter().map(of).collect()
+    };
+    assert!(Tree::of_parts(form, 3, 100, parts(3, 3)).is_some());
+    assert!(Tree::of_parts(form, 3, 100, parts(2, 3)).is_none());
+    assert!(Tree::of_parts(form, 5, 100, parts(5, 5)).is_some());
+    // One part for everything, where nothing but its own levels tells.
+    let whole = |lowest: usize| {
+        let spans = spans_for(form, 3, 100, 1);
+        spans
+            .iter()
+            .map(|span| Part::of(span, lowest, &chunks))
+            .collect()
+    };
+    assert!(Tree::of_parts(form, 3, 100, whole(3)).is_some());
+    for other in [1, 2, 4, 5] {
+        assert!(Tree::of_parts(form, 3, 100, whole(other)).is_none());
+    }
+    // Pieces that are lower than the lowest level that is kept, so that they have none.
+    for height in [1, 2, 3, 4] {
+        let count = 1 << height;
+        let of = |start: usize| {
+            let span = Span {
+                start,
+                count,
+                height,
+            };
+            Part::of(&span, 5, &chunks[start..start + count])
+        };
+        assert!(Tree::of_parts(form, 5, count, vec![of(0)]).is_some());
+        assert!(Tree::of_parts(form, 5, 2 * count, vec![of(0), of(count)]).is_none());
     }
 }
 

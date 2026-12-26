@@ -1,5 +1,9 @@
 // A hash tree that remembers its nodes, so that a change costs only the path
 // from the changed chunk to the root. Copies of a tree share the nodes that are the same.
+//
+// The levels just above the chunks have most of the nodes. A tree can leave some of them out,
+// so that it takes less memory. Then a change costs all of those that are above the same few
+// chunks.
 
 use crate::merkle::{Root, ZERO_ROOT, close_spine, depth_for, pad, zero_root};
 use crate::pages::Pages;
@@ -49,21 +53,46 @@ impl<C: Nodes> Nodes for From<'_, C> {
 /// groups to count. With more, a change copies more.
 const PAGE_SHIFT: u32 = 4;
 
-/// One binary tree. `levels[0]` holds the parents of the chunks, and the last level one
-/// node. There are none for a single chunk.
+/// How many chunks are hashed at once where levels are left out. With more, more parents of the
+/// same height are worked out together.
+const CHUNKS_AT_ONCE: usize = 256;
+
+/// How many chunks are below a node of some height.
+fn chunks_below(height: usize) -> usize {
+    1usize.wrapping_shl(height as u32)
+}
+
+/// How many nodes of some height there are above so many chunks.
+fn nodes_above(count: usize, height: usize) -> usize {
+    let full = count.wrapping_shr(height as u32);
+    if full.wrapping_shl(height as u32) < count {
+        full.saturating_add(1)
+    } else {
+        full
+    }
+}
+
+/// How many levels are kept of a tree of some height, where `lowest` is the height of the
+/// lowest one that is.
+fn count_levels(lowest: usize, height: usize) -> usize {
+    height.saturating_add(1).saturating_sub(lowest)
+}
+
+/// One binary tree. `levels[0]` holds the nodes of the lowest height that is kept, and the
+/// last level one node. There are none if the chunks need less than that.
 #[derive(Clone, Default)]
 struct Levels {
     levels: Vec<Pages<Root>>,
     /// How many chunks there are.
     size: usize,
-    /// The node that is above all chunks, at the height of the last level.
+    /// The node that is above all chunks, and no higher than it has to be.
     top: Root,
 }
 
 impl Levels {
     /// Sets the number of chunks to `size` and works out the nodes above those that
-    /// changed. Their places are in order.
-    fn update(&mut self, size: usize, mut changed: Vec<usize>, chunks: &impl Nodes) {
+    /// changed. Their places are in order. No level below the height `lowest` is kept.
+    fn update(&mut self, lowest: usize, size: usize, mut changed: Vec<usize>, chunks: &impl Nodes) {
         let before = self.size;
         if changed.is_empty() && before == size {
             return;
@@ -73,28 +102,40 @@ impl Levels {
             changed.push(size - 1);
         }
         self.size = size;
+        let depth = depth_for(size as u64);
+        if depth < lowest {
+            self.levels.clear();
+            self.top = match groups(chunks, size, depth, &[0]).first() {
+                Some(top) => *top,
+                None => ZERO_ROOT,
+            };
+            return;
+        }
         let mut width = size;
-        let mut height = 0;
-        while height < 64 && width > 1 {
-            let above = width.div_ceil(2);
-            if self.levels.len() <= height {
+        let mut count = 0;
+        while count < 64 && (count == 0 || width > 1) {
+            let above = nodes_above(width, if count == 0 { lowest } else { 1 });
+            if self.levels.len() <= count {
                 self.levels.push(Pages::new(Vec::new(), PAGE_SHIFT));
             }
-            let (below, rest) = self.levels.split_at_mut(height);
+            let (below, rest) = self.levels.split_at_mut(count);
             if let Some(level) = rest.first_mut() {
                 level.resize(above, ZERO_ROOT);
                 match below.last() {
-                    Some(below) => join_changed(below, width, level, height, &mut changed),
-                    None => join_changed(chunks, width, level, height, &mut changed),
+                    Some(below) => {
+                        let height = lowest.saturating_add(count).saturating_sub(1);
+                        join_changed(below, width, level, height, &mut changed);
+                    }
+                    None => join_groups(chunks, size, level, lowest, &mut changed),
                 }
             }
             width = above;
-            height += 1;
+            count += 1;
         }
-        self.levels.truncate(height);
+        self.levels.truncate(count);
         self.top = match self.levels.last() {
             Some(top) => top.node(0),
-            None => chunks.node(0),
+            None => ZERO_ROOT,
         };
     }
 
@@ -102,30 +143,27 @@ impl Levels {
         if self.size == 0 {
             return zero_root(depth);
         }
-        pad(self.top, self.levels.len(), depth)
+        pad(self.top, depth_for(self.size as u64), depth)
     }
 
     /// The levels over chunks, made anew. They are the same as those of `update` with
     /// every chunk changed, and quicker to make, since each level is hashed in one go.
-    fn of_chunks(chunks: &[Root]) -> Levels {
-        let levels = levels_above(chunks, depth_for(chunks.len() as u64));
+    fn of_chunks(lowest: usize, chunks: &[Root]) -> Levels {
+        let (levels, top) = levels_above(lowest, chunks, depth_for(chunks.len() as u64));
         Levels {
-            top: match levels.last() {
-                Some(top) => top.node(0),
-                None => chunks.first().copied().unwrap_or(ZERO_ROOT),
-            },
             levels,
             size: chunks.len(),
+            top,
         }
     }
 }
 
-/// The first `height` levels above some chunks, the parents of the chunks first. A level of
-/// one node has a parent too, with a tree of zeros beside it.
-fn levels_above(chunks: &[Root], height: usize) -> Vec<Pages<Root>> {
-    let mut levels = Vec::with_capacity(height);
+/// The levels above some chunks up to a height, without those below `lowest`, and the first
+/// node at that height. A level of one node has a parent too, with a tree of zeros beside it.
+fn levels_above(lowest: usize, chunks: &[Root], height: usize) -> (Vec<Pages<Root>>, Root) {
+    let mut levels = Vec::with_capacity(count_levels(lowest, height));
     if height == 0 {
-        return levels;
+        return (levels, chunks.first().copied().unwrap_or(ZERO_ROOT));
     }
     let mut level = Vec::with_capacity(chunks.len() / 2 + 1);
     sha256_level(chunks, &ZERO_ROOT, &mut level);
@@ -133,19 +171,24 @@ fn levels_above(chunks: &[Root], height: usize) -> Vec<Pages<Root>> {
     while done < height && done < 64 {
         let mut above = Vec::with_capacity(level.len() / 2 + 1);
         sha256_level(&level, &zero_root(done), &mut above);
-        levels.push(Pages::new(level, PAGE_SHIFT));
-        level = above;
+        let below = std::mem::replace(&mut level, above);
+        if done >= lowest {
+            levels.push(Pages::new(below, PAGE_SHIFT));
+        }
         done += 1;
     }
-    levels.push(Pages::new(level, PAGE_SHIFT));
-    levels
+    let top = level.first().copied().unwrap_or(ZERO_ROOT);
+    if done >= lowest {
+        levels.push(Pages::new(level, PAGE_SHIFT));
+    }
+    (levels, top)
 }
 
 /// The spans of a tree of `count` chunks, which `Tree::of_parts` takes the parts of.
-pub fn spans_for(form: Form, count: usize, wanted: usize) -> Vec<Span> {
+pub fn spans_for(form: Form, lowest: usize, count: usize, wanted: usize) -> Vec<Span> {
     match form {
-        Form::Binary(_) => spans(count, wanted),
-        Form::Progressive => progressive_spans(count, wanted),
+        Form::Binary(_) => spans(lowest, count, wanted),
+        Form::Progressive => progressive_spans(lowest, count, wanted),
     }
 }
 
@@ -160,10 +203,10 @@ pub struct Span {
 }
 
 /// The height and size of pieces for `count` chunks: the fewest chunks, a power of two,
-/// such that no more than `wanted` pieces cover them.
-fn piece_size(count: usize, wanted: usize) -> (usize, usize) {
-    let mut height = 1;
-    let mut size: usize = 2;
+/// such that no more than `wanted` pieces cover them, and each has a level that is kept.
+fn piece_size(lowest: usize, count: usize, wanted: usize) -> (usize, usize) {
+    let mut height = lowest.max(1);
+    let mut size = chunks_below(height);
     while height < 62 && size.saturating_mul(wanted) < count {
         height += 1;
         size = size.saturating_mul(2);
@@ -190,8 +233,8 @@ fn cut(start: usize, end: usize, height: usize, size: usize, spans: &mut Vec<Spa
 
 /// Spans of one height that cover `count` chunks of a binary tree: as few as there can be
 /// with no more than `wanted` of them, all full but the last.
-fn spans(count: usize, wanted: usize) -> Vec<Span> {
-    let (height, size) = piece_size(count, wanted);
+fn spans(lowest: usize, count: usize, wanted: usize) -> Vec<Span> {
+    let (height, size) = piece_size(lowest, count, wanted);
     let mut spans = Vec::new();
     if count > size {
         cut(0, count, height, size, &mut spans);
@@ -207,8 +250,8 @@ fn spans(count: usize, wanted: usize) -> Vec<Span> {
 
 /// Spans that cover `count` chunks of a progressive tree. A subtree that is no larger than
 /// the pieces for `wanted` of them is one span, and the others are cut into such pieces.
-fn progressive_spans(count: usize, wanted: usize) -> Vec<Span> {
-    let (height, size) = piece_size(count, wanted);
+fn progressive_spans(lowest: usize, count: usize, wanted: usize) -> Vec<Span> {
+    let (height, size) = piece_size(lowest, count, wanted);
     let mut spans = Vec::new();
     for subtree in subtrees(count) {
         if subtree.size <= size {
@@ -257,48 +300,48 @@ pub struct Part {
     /// How many chunks it was made of.
     count: usize,
     height: usize,
-    /// The parents of the chunks, theirs, and so on, `height` levels of them.
+    /// The height of the lowest level that is kept.
+    lowest: usize,
+    /// The levels from there up to `height`.
     levels: Vec<Pages<Root>>,
-    /// The first node of the last level, or the first chunk if there are no levels.
+    /// The first node at that height.
     top: Root,
 }
 
 impl Part {
     /// The part above a span's chunks, which are given.
-    pub fn of(span: &Span, chunks: &[Root]) -> Part {
-        let levels = levels_above(chunks, span.height);
+    pub fn of(span: &Span, lowest: usize, chunks: &[Root]) -> Part {
+        let (levels, top) = levels_above(lowest, chunks, span.height);
         Part {
             start: span.start,
             count: chunks.len(),
             height: span.height,
-            top: match levels.last() {
-                Some(level) => level.node(0),
-                None => chunks.first().copied().unwrap_or(ZERO_ROOT),
-            },
+            lowest,
             levels,
+            top,
         }
     }
 
     /// Whether each level is as long as it has to be over the chunks.
     fn is_whole(&self) -> bool {
-        let mut width = self.count;
+        let mut width = nodes_above(self.count, self.lowest);
         for level in &self.levels {
-            width = width.div_ceil(2);
             if level.len() != width {
                 return false;
             }
+            width = width.div_ceil(2);
         }
-        self.levels.len() == self.height
+        self.levels.len() == count_levels(self.lowest, self.height)
     }
 }
 
 /// The levels of a binary tree over the `size` chunks from `base` on, from parts that follow
 /// each other from there, each of one height and full but the last. Then they are those of
 /// `Levels::of_chunks` with the same chunks. `None` if they don't fit.
-fn join_parts(parts: Vec<Part>, base: usize, size: usize) -> Option<Levels> {
+fn join_parts(lowest: usize, parts: Vec<Part>, base: usize, size: usize) -> Option<Levels> {
     let first = parts.first()?;
     let (height, top) = (first.height, first.top);
-    if height >= 62 {
+    if height >= 62 || height < lowest && parts.len() > 1 {
         return None;
     }
     let width = 1usize << height;
@@ -308,6 +351,9 @@ fn join_parts(parts: Vec<Part>, base: usize, size: usize) -> Option<Levels> {
         seen = seen.saturating_add(1);
         let is_full = part.count == width;
         if part.start != next || part.height != height || part.count == 0 {
+            return None;
+        }
+        if part.lowest != lowest {
             return None;
         }
         if part.count > width || !(is_full || seen == parts.len()) || !part.is_whole() {
@@ -320,7 +366,7 @@ fn join_parts(parts: Vec<Part>, base: usize, size: usize) -> Option<Levels> {
     }
     // The pieces of each level.
     let mut rows = Vec::new();
-    rows.resize(height, Vec::new());
+    rows.resize(count_levels(lowest, height), Vec::new());
     for part in parts {
         let mut place = 0usize;
         for level in part.levels {
@@ -347,7 +393,7 @@ fn join_parts(parts: Vec<Part>, base: usize, size: usize) -> Option<Levels> {
         below = above;
         done += 1;
     }
-    if levels.len() != depth_for(size as u64) {
+    if levels.len() != count_levels(lowest, depth_for(size as u64)) {
         return None;
     }
     Some(Levels {
@@ -358,6 +404,50 @@ fn join_parts(parts: Vec<Part>, base: usize, size: usize) -> Option<Levels> {
         levels,
         size,
     })
+}
+
+/// The nodes at some height above some groups of chunks, of which there are `size`.
+fn groups(chunks: &impl Nodes, size: usize, height: usize, places: &[usize]) -> Vec<Root> {
+    let each = chunks_below(height);
+    let mut nodes = Vec::with_capacity(places.len().saturating_mul(each));
+    for place in places {
+        let start = place.saturating_mul(each);
+        for chunk in start..start.saturating_add(each) {
+            nodes.push(if chunk < size {
+                chunks.node(chunk)
+            } else {
+                ZERO_ROOT
+            });
+        }
+    }
+    for _ in 0..height {
+        let mut above = Vec::with_capacity(nodes.len() / 2 + 1);
+        sha256_level(&nodes, &ZERO_ROOT, &mut above);
+        nodes = above;
+    }
+    nodes
+}
+
+/// Works out the nodes of the lowest level that is kept, above changed chunks, and lists them
+/// in their place.
+fn join_groups(
+    chunks: &impl Nodes,
+    size: usize,
+    level: &mut Pages<Root>,
+    lowest: usize,
+    changed: &mut Vec<usize>,
+) {
+    let mut places: Vec<usize> = Vec::with_capacity(changed.len());
+    for chunk in changed.iter() {
+        let place = chunk.wrapping_shr(lowest as u32);
+        if places.last() != Some(&place) {
+            places.push(place);
+        }
+    }
+    for some in places.chunks(CHUNKS_AT_ONCE.wrapping_shr(lowest as u32).max(1)) {
+        level.put(some, &groups(chunks, size, lowest, some));
+    }
+    *changed = places;
 }
 
 /// Hashes the parents of changed nodes, and lists those in their place. There are `width`
@@ -423,15 +513,20 @@ fn children(below: &impl Nodes, width: usize, parent: usize, spare: &Root) -> (R
 #[derive(Clone)]
 pub struct Tree {
     form: Form,
+    /// The height of the lowest level that is kept, where the chunks have the height zero.
+    lowest: usize,
     parts: Vec<Levels>,
     count: usize,
     root: Root,
 }
 
 impl Tree {
-    pub fn new(form: Form) -> Tree {
+    /// A tree without chunks. It keeps the nodes from the height `lowest` on, which is one for
+    /// all of them. That is at most eight.
+    pub fn new(form: Form, lowest: usize) -> Tree {
         Tree {
             form,
+            lowest: lowest.clamp(1, 8),
             parts: Vec::new(),
             count: 0,
             root: match form {
@@ -443,12 +538,14 @@ impl Tree {
 
     /// A tree made anew over its chunks. It is the same as a new tree after `update` with
     /// all of them.
-    pub fn of_chunks(form: Form, chunks: &[Root]) -> Tree {
+    pub fn of_chunks(form: Form, lowest: usize, chunks: &[Root]) -> Tree {
+        let lowest = lowest.clamp(1, 8);
         match form {
             Form::Binary(depth) => {
-                let levels = Levels::of_chunks(chunks);
+                let levels = Levels::of_chunks(lowest, chunks);
                 Tree {
                     form,
+                    lowest,
                     root: levels.root(depth),
                     parts: vec![levels],
                     count: chunks.len(),
@@ -459,12 +556,14 @@ impl Tree {
                 let mut roots = Vec::new();
                 for subtree in subtrees(chunks.len()) {
                     let end = subtree.start.saturating_add(subtree.size);
-                    let levels = Levels::of_chunks(chunks.get(subtree.start..end).unwrap_or(&[]));
+                    let own = chunks.get(subtree.start..end).unwrap_or(&[]);
+                    let levels = Levels::of_chunks(lowest, own);
                     roots.push(levels.root(subtree.depth));
                     parts.push(levels);
                 }
                 Tree {
                     form,
+                    lowest,
                     root: close_spine(&roots),
                     parts,
                     count: chunks.len(),
@@ -476,12 +575,13 @@ impl Tree {
     /// The tree of `count` chunks from parts of it, in order, which `spans_for` gave for the
     /// form. Then it is the same as `of_chunks` with the chunks that the parts were made of.
     /// `None` if they don't fit, or if there are none.
-    pub fn of_parts(form: Form, count: usize, parts: Vec<Part>) -> Option<Tree> {
+    pub fn of_parts(form: Form, lowest: usize, count: usize, parts: Vec<Part>) -> Option<Tree> {
         match form {
             Form::Binary(depth) => {
-                let levels = join_parts(parts, 0, count)?;
+                let levels = join_parts(lowest, parts, 0, count)?;
                 Some(Tree {
                     form,
+                    lowest,
                     root: levels.root(depth),
                     parts: vec![levels],
                     count,
@@ -504,12 +604,13 @@ impl Tree {
                 let mut roots = Vec::new();
                 for group in groups {
                     let subtree = subtrees.get(joined.len())?;
-                    let levels = join_parts(group, subtree.start, subtree.size)?;
+                    let levels = join_parts(lowest, group, subtree.start, subtree.size)?;
                     roots.push(levels.root(subtree.depth));
                     joined.push(levels);
                 }
                 Some(Tree {
                     form,
+                    lowest,
                     root: close_spine(&roots),
                     parts: joined,
                     count,
@@ -541,7 +642,7 @@ impl Tree {
                     self.parts.push(Levels::default());
                 }
                 let levels = &mut self.parts[0];
-                levels.update(count, changes.to_vec(), chunks);
+                levels.update(self.lowest, count, changes.to_vec(), chunks);
                 self.root = levels.root(depth);
             }
             Form::Progressive => self.update_spine(count, changes, chunks),
@@ -567,7 +668,7 @@ impl Tree {
                 end += 1;
             }
             let levels = &mut self.parts[part];
-            levels.update(size, changed, &From { chunks, start });
+            levels.update(self.lowest, size, changed, &From { chunks, start });
             roots.push(levels.root(depth));
             rest = &rest[end..];
             start += size;

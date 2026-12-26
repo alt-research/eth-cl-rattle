@@ -34,7 +34,7 @@ pub fn genesis_state(
     state.randao_mixes.replace(vec![*eth1_block_hash; mixes]);
 
     // Each deposit's proof is for the tree that ends with it.
-    let mut tree = Tree::new(Form::Binary(DEPOSIT_TREE_DEPTH));
+    let mut tree = Tree::new(Form::Binary(DEPOSIT_TREE_DEPTH), 1);
     let mut step = Step::new(s, &mut state, shared);
     let mut leaves = Vec::with_capacity(deposits.len());
     let mut i = 0;
