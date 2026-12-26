@@ -5,6 +5,7 @@ use crate::backfill::{Backfiller, kept_epochs};
 use crate::clock::pause;
 use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
+use crate::prover::Prover;
 use crate::queue::Queue;
 use crate::serve::{Library, Piece};
 use crate::writer::Writer;
@@ -251,6 +252,8 @@ pub(super) enum Way {
     Honest,
     /// It sends a block with another signature, as a bad copy of a good block.
     BadSignature,
+    /// The same, but the signature is no point of the curve.
+    NoSignature,
     /// It sends a blob whose proof is another's.
     BadBlob,
     /// It sends some payloads with another signature.
@@ -325,6 +328,11 @@ pub(super) fn run(
                         if signed.message.slot == 20 =>
                     {
                         signed.signature = key(99).sign(b"another").to_bytes();
+                    }
+                    (reqresp::Answer::Block(signed), Way::NoSignature)
+                        if signed.message.slot == 20 =>
+                    {
+                        signed.signature = [0xff; 96];
                     }
                     (reqresp::Answer::Blob(sidecar), Way::BadBlob) if sidecar.index == 0 => {
                         sidecar.kzg_proof = SETUP
@@ -424,18 +432,57 @@ fn blocks_and_blobs_come_from_another_node() {
 
 #[test]
 fn bad_copies_are_refused_and_fetched_again() {
-    for way in [Way::BadSignature, Way::BadBlob] {
-        with_nodes("bad", 3, |nodes| {
-            let (made, mut backfill, writer) = begin(nodes);
-            let mut blames = HashMap::new();
-            let ways = [way, Way::Honest];
-            run(nodes, &ways, &mut backfill, Some(&writer), 500, &mut blames);
-            assert_eq!(backfill.earliest(&nodes[0]), 0);
-            check(&nodes[0], &made);
-            assert!(blames.get(&1).is_some_and(|count| *count > 0));
-            assert!(!blames.contains_key(&2));
-        });
+    for way in [Way::BadSignature, Way::NoSignature, Way::BadBlob] {
+        for is_beside in [false, true] {
+            with_nodes("bad", 3, |nodes| {
+                let (made, mut backfill, writer) = begin(nodes);
+                let mut blames = HashMap::new();
+                let ways = [way, Way::Honest];
+                let mut thread = None;
+                if is_beside {
+                    let (prover, proving) = Prover::new(Arc::clone(&SETUP), 2);
+                    backfill.set_proving(Some(proving));
+                    thread = Some(std::thread::spawn(move || prover.run()));
+                }
+                let writer = Some(&writer);
+                run(nodes, &ways, &mut backfill, writer, 10_000, &mut blames);
+                assert_eq!(backfill.earliest(&nodes[0]), 0);
+                check(&nodes[0], &made);
+                assert!(blames.get(&1).is_some_and(|count| *count > 0));
+                assert!(!blames.contains_key(&2));
+                drop(backfill);
+                if let Some(thread) = thread {
+                    thread.join().unwrap();
+                }
+            });
+        }
     }
+}
+
+/// The chain goes on while another thread checks the blocks' signatures. They are only saved
+/// after that, and the node doesn't take them for saved before.
+#[test]
+fn older_blocks_wait_for_their_signatures() {
+    with_nodes("signatures", 2, |nodes| {
+        let (made, mut backfill, writer) = begin(nodes);
+        let (prover, proving) = Prover::new(Arc::clone(&SETUP), 2);
+        backfill.set_proving(Some(proving));
+        let mut blames = HashMap::new();
+        let ways = [Way::Honest];
+        let writer = Some(&writer);
+        // Nobody checks them yet.
+        run(nodes, &ways, &mut backfill, writer, 100, &mut blames);
+        assert!(backfill.is_fetching());
+        assert_eq!(backfill.earliest(&nodes[0]), ANCHOR + 1);
+        assert!(knows_none(&nodes[0].database, &made[..made.len() - 1]));
+        let thread = std::thread::spawn(move || prover.run());
+        run(nodes, &ways, &mut backfill, writer, 10_000, &mut blames);
+        run(nodes, &ways, &mut backfill, writer, 1, &mut blames);
+        assert!(!backfill.is_fetching() && blames.is_empty());
+        check(&nodes[0], &made);
+        drop(backfill);
+        thread.join().unwrap();
+    });
 }
 
 #[test]
