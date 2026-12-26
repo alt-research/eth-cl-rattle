@@ -2,6 +2,7 @@
 
 use super::explorer::{extend, genesis, spec};
 use super::light::with_real_keys;
+use crate::chain::release_due;
 use crate::node::{Origin, Settings, open};
 use follow::Genesis;
 use types::{BeaconState, Fork, Ssz, encode};
@@ -73,4 +74,21 @@ fn the_next_epoch_is_the_same_on_several_threads() {
         assert!(several == one, "{threads}");
         assert_eq!(several.root(&s), one.root(&s));
     }
+}
+
+/// Once in each epoch, but not in its first slot, whose block is still to come.
+#[test]
+fn memory_is_given_back_once_an_epoch() {
+    let mut last = None;
+    let mut slots = Vec::new();
+    // The node starts in the middle of an epoch, and is too busy in slots 9 and 10.
+    for slot in [3, 4, 7, 8, 11, 12, 15, 16, 17, 24, 25] {
+        if let Some(epoch) = release_due(slot, 8, last) {
+            assert_eq!(epoch, slot / 8);
+            last = Some(epoch);
+            slots.push(slot);
+        }
+    }
+    assert_eq!(slots, [3, 11, 17, 25]);
+    assert_eq!(release_due(5, 0, None), None);
 }

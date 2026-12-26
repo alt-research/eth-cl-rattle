@@ -15,6 +15,7 @@ use crate::executor::Executing;
 use crate::fetcher::{Fetching, Find, Wish};
 use crate::files::parse_block;
 use crate::join::save_groups;
+use crate::memory::release_kept;
 use crate::network::{Event, Order, Share};
 use crate::news::News;
 use crate::node::{NO_ROOT, Node, log, payload_records};
@@ -198,6 +199,8 @@ pub struct Chain<'a> {
     custody_counted: (u64, usize),
     /// The last head for which the next epoch's state was made.
     prepared: Root,
+    /// The epoch in which freed memory was given back last.
+    released: Option<u64>,
     archive: Option<Archive>,
     /// Keeps old payloads without their bodies, with an execution client.
     blinding: Option<Blinding>,
@@ -209,6 +212,20 @@ pub struct Chain<'a> {
 /// Lighthouse, too, takes three quarters of a slot.
 fn prepare_ms(store: &Store) -> u64 {
     store.moment_ms(store.s.payload_attestation_due_bps)
+}
+
+/// The epoch of this slot, if freed memory should be given back in it, and `last` is the epoch in
+/// which that was done last. With the block of an epoch's first slot, most lists of the epoch
+/// before are dropped, so that has to be over. A large network's states have hundreds of megabytes
+/// of them.
+pub(crate) fn release_due(slot: u64, per_epoch: u64, last: Option<u64>) -> Option<u64> {
+    let epoch = slot.checked_div(per_epoch)?;
+    let is_first = slot.checked_rem(per_epoch) == Some(0);
+    if is_first || last == Some(epoch) {
+        None
+    } else {
+        Some(epoch)
+    }
 }
 
 /// Notes what the execution client said of a payload, which passed its checks. An invalid one
@@ -322,6 +339,7 @@ impl<'a> Chain<'a> {
             subnet_peers: Vec::new(),
             custody_counted: (u64::MAX, 0),
             prepared: [0; 32],
+            released: None,
             archive: None,
             blinding: None,
             packing: None,
@@ -428,6 +446,7 @@ impl<'a> Chain<'a> {
             self.publish_light(now);
             self.serve_validators();
             self.prepare_epoch();
+            self.release_memory();
             self.send_made();
             if let Some(link) = &mut self.slashing {
                 let (seen, node, desk) = (&mut self.seen, &mut self.node, &mut self.desk);
@@ -594,6 +613,19 @@ impl<'a> Chain<'a> {
         self.prepared = self.node.head;
         if let Err(invalid) = self.node.prepare_epoch() {
             log(&format!("The next epoch isn't prepared: {}", invalid.0));
+        }
+    }
+
+    /// Gives freed memory back once in each epoch, late in a slot.
+    fn release_memory(&mut self) {
+        let store = &self.node.store;
+        if !self.follows || store.time_into_slot_ms() < prepare_ms(store) {
+            return;
+        }
+        let per_epoch = self.node.settings.spec.slots_per_epoch;
+        if let Some(epoch) = release_due(store.current_slot(), per_epoch, self.released) {
+            self.released = Some(epoch);
+            release_kept();
         }
     }
 

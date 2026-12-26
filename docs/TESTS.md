@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# b71dcbd91f530a2cc3c38a12225d9805976cc78be445c26a18adade65b899872
+# 6dda9f415521ab5329c143273c2047cbf73bfc91a3cd1e398c11ba8ef24a5c86
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # 6fb7d3526c2d4028416e80f459b38bf74ec224f485d9e7c0cf8a4a797f1fc352
-# 5b287cb5a839c6ce49191087315f33bd846f3940a95c030b9a5a584a9c17a3e7
+# 1a05caca266b64ebd8133a0ea0dc5f98104260d0e2b6fb5bfe523df5ba625e74
 # ea8833fa2e5d286924781b2826efcf1de717370e97091b97f32eb93415b238d4
 # a8ab0eeaeb3efdba417fecc31800229a4c63b7c1be0f11ee8bc0468ecb7fdb5c
 ```
@@ -3005,6 +3005,37 @@ payloads came 42 ms later than with 10 ms. So it stays at 10.
 `updates_agree_with_roots_from_scratch`, `whole_trees_can_be_changed_later` and `parts_with_other_levels_are_refused`
 test trees that keep their hashes from each of the eight levels on. Of eight mistakes made on purpose, the tests notice
 six. The other two change no result, only the memory or the time.
+
+**Memory that was freed.** All numbers for Hoodi above are of Cargo's builds, whose allocator is that of glibc. The
+programs with proofs have Rattle's. Both keep much of what the node has freed: of about 1,900 MB that a Cargo build took,
+1,193 were in use. The program with proofs now gives freed memory back to Linux once an epoch, on the chain's thread,
+late in a slot after the epoch's first. For Cargo's builds, `MALLOC_ARENA_MAX=2` in the environment does more.
+
+Three runs on one machine on Hoodi on December 26, 2026, each for 30 minutes, from 07:23, 09:13 and 10:02 UTC. Memory in MB,
+by the median and at most:
+
+| Node | First run | Second run | Third run |
+|---|---|---|---|
+| With proofs, before | 1,580 / 1,622 | 1,568 / 1,600 | 1,522 / 1,570 and 1,548 / 1,640 |
+| With proofs, now | – | 1,399 / 1,506 | 1,378 / 1,454 |
+| Cargo's build | 1,864 / 1,885 | – | – |
+| Cargo's build with `MALLOC_ARENA_MAX=2` | 1,125 / 1,184 | 1,151 / 1,168 | – |
+| ethlambda | 1,811 / 2,410 | 1,778 / 2,369 | – |
+| Lodestar | 3,791 / 3,818 | 3,561 / 3,647 | 3,422 / 3,718 |
+
+The version in the second run did the same as this one, but had no test yet. The one in the third run also noted how
+long it took to give memory back.
+
+- **What it brings:** 144 to 170 MB less, about a tenth.
+- **What it costs:** 19 to 32 ms on the chain's thread, seven times in the third run and the 10 minutes before it, once in each
+  epoch. The whole node took 39.3 % of a core there, and the two with the version before took 38.8 and 40.2.
+- **What it doesn't:** it still takes about 250 MB more than Cargo's build with that setting. Only the chain's thread
+  gives back what it freed itself, and small pieces that are in use keep whole blocks of 2 MiB.
+- **Time:** by the median, blocks came 37 and 28.5 ms before Lodestar's in the two runs, and with the version before
+  46, 41.5 and 26 ms. Payloads came 11 ms before Lodestar's and 5.5 ms after, and with the version before 15 and 1 ms
+  before, and 7 ms after. That is within what nodes with the same program differ by.
+
+`memory_is_given_back_once_an_epoch` tests when that happens, and notices all three mistakes made in it on purpose.
 
 **A node that hangs up at once.** A node of the public `hegota-devnet-0` dialed ours again and again over QUIC, and
 hung up itself after about 68 ms, one round trip: 364 times in 28 minutes. Each time costs both sides a full
