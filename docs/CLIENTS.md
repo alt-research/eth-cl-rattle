@@ -92,6 +92,7 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | After an answer that ends too early, asking for the slots after its last block, as long as that brings more | Teku |
 | Checking the proposer's signature before keeping a block whose parent isn't known, since the root doesn't say which signature is with it | Teku, Prysm |
 | Waiting a little for columns by gossip before asking for them | Teku |
+| Swapping slow peers of a mesh for others, half of them by chance | The paper on [Perigee](https://arxiv.org/abs/2006.14186), and a post on [ethresear.ch](https://ethresear.ch/t/selecting-optimal-outbound-neighbors-soon-for-fast-bandwidth-efficient-propagation-in-p2p-networks/23358) |
 | Proving all columns of a block together | Lighthouse |
 | Proving the columns of all older blocks of an answer together, beside the chain | Lighthouse; ethlambda proves a block's columns in groups, on other threads |
 | Checking the signatures of an answer's older payloads together | Prysm |

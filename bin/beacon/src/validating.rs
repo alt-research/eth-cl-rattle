@@ -239,7 +239,19 @@ impl Api<'_, '_> {
 /// What a vote for a block has to name as justified, in an epoch that starts with this slot.
 /// Only the state knows it: the fork choice takes the first block itself as justified.
 pub fn justified_at(gate: &mut Gate, place: usize, start: u64) -> Verdict<Checkpoint> {
-    let look = |step: &mut Step| Ok(step.state.current_justified_checkpoint);
+    since(gate, place, start, |step| {
+        Ok(step.state.current_justified_checkpoint)
+    })
+}
+
+/// Looks at the state after a block, or at the epoch's first one if the block is older. The
+/// epoch starts with this slot.
+fn since<T>(
+    gate: &mut Gate,
+    place: usize,
+    start: u64,
+    look: impl FnOnce(&mut Step) -> Verdict<T>,
+) -> Verdict<T> {
     if gate
         .store
         .entries
@@ -287,15 +299,20 @@ impl Validating for Api<'_, '_> {
         };
         let mut answer = self.gate().at_duties(epoch, look);
         if answer.is_err() {
-            // Before Fulu, only a state of the epoch itself knows its proposers.
-            let start = epoch.saturating_mul(self.node.settings.spec.slots_per_epoch);
-            let place = self
-                .node
-                .store
-                .find(&self.node.head)
-                .ok_or_else(|| failed("there is no head"))?;
-            if epoch == self.node.store.current_epoch() {
-                answer = self.gate().at_later_slot(place, start, look);
+            // Before Fulu, only a state of the epoch itself knows its proposers, and later ones
+            // never do.
+            let length = self.node.settings.spec.slots_per_epoch;
+            let start = epoch.saturating_mul(length);
+            let head = head_node(self.node).map_err(Refusal::Failed)?;
+            let now = self.node.store.current_epoch();
+            if epoch == now {
+                answer = self.gate().at_later_slot(head.place, start, look);
+            } else if epoch < now {
+                let last = start.saturating_add(length).saturating_sub(1);
+                let Some(node) = self.node.store.ancestor(head, last) else {
+                    return Err(bad("the epoch is over for too long"));
+                };
+                answer = since(&mut self.gate(), node.place, start, look);
             }
         }
         let (dependent, found) = answered(answer)?;

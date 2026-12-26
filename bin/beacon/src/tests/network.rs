@@ -241,6 +241,23 @@ fn bad_votes_cost_as_much_as_bad_blocks() {
     }
 }
 
+/// Slow peers are swapped where the node waits for messages, and only there.
+#[test]
+fn what_a_block_consists_of_is_timed() {
+    let s = Spec::mainnet(Fork::Gloas);
+    let clock = gossipsub::Clock::mainnet();
+    for (topic, is_timed) in [
+        (Topic::Block, true),
+        (Topic::Payload, true),
+        (Topic::Column(5), true),
+        (Topic::Vote(1), false),
+        (Topic::PayloadVote, false),
+        (Topic::Exit, false),
+    ] {
+        assert_eq!(rating(&s, topic, &clock).is_timed, is_timed);
+    }
+}
+
 /// All nodes are in the one subnet of votes, and in none of what has ended.
 #[test]
 fn topics_from_izar_on() {

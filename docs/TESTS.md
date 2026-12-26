@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# c1679dd9b753dc45b6071653a9ca2d6bafbf157b866fb557a275952a658765c7
+# 71b7f9282805ad52e555308788d146e4d186a5b871b4d2e8a288679805f9f015
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # 03c96d0982bcdfdb89133bf8f703874def12983bfb006c52091ac7548e2eec5d
-# 7778c94bdfcd757d156fa75c940358170d6d06bc23c2a59637f1db50f971534c
+# 5c8a90640c9d14240993750b0ededc65b2d65a12bb0e8919e488ea0249e54f98
 # b848575118184a7facee0286dfc2455eb932202fb792f19db2e13bec009261ad
 # 28943a566bcf90fc86b676d2bff08f557803dbe8cfd6f3b5ac692f9e72b58050
 ```
@@ -2635,13 +2635,60 @@ slot, as the median and as the time that nine of ten had:
 - **Payloads: behind.** It was the first with only 7 of them, and by the median 27 ms after Lodestar
   and 28 ms after ethlambda in the same slot. Little of that is its own work: in another run, which
   logged each step, it announced half of 44 payloads within 7 ms of their last piece, and nine of ten
-  within 20 ms. So the payloads came to it later, and why isn't known yet.
+  within 20 ms. So the payloads came to it later, from slow peers, which are
+  [swapped now](#slow-peers-swapped).
 - **CPU:** the clients also fetched older blocks in that hour, some much more than others, as the
   last column shows. So this isn't the cost of the head alone.
 - **Memory:** ethlambda took 165 MB less.
 - **Teku** had 17 peers and got next to nothing from them by gossip, so its row doesn't show what it
   takes to follow the head.
 - **One hour on one machine:** which peers a node finds decides much of when a block comes.
+
+### Slow peers swapped
+
+A node gets each block, payload and column from a mesh of about eight peers. It chose them by
+chance and kept them, also if they were slow. Take the five peers that were longest in the mesh for
+blocks of the node without the change, in the second hour below: one never sent a block, and two had
+half of them more than 100 ms after one of our three nodes. Now the slowest peer of such a mesh is
+swapped about once a minute, if it is 40 ms slower on average than the fastest.
+[libp2p-rattle's design](https://github.com/jiayaoqijia/libp2p-rattle/blob/main/docs/DESIGN.md)
+has the rules, and whose idea it was.
+
+On December 26, 2026 (UTC), five nodes followed Hoodi's head on one machine, started together as
+[above](#seven-clients-at-hoodis-head): three of this one, Lodestar and ethlambda. After 40 minutes, an hour
+was measured. This was done three times, each time with one more step of the change. This is how
+much later than Lodestar a node had a block or a payload in the same slot, as the median with its
+95 % interval, in ms. Less than zero is sooner:
+
+| Hour | Node | Blocks | Payloads | CPU, % of a core | Received, KB/s |
+|---|---|---|---|---|---|
+| 1, 16:59 | As before | +1 [-7, 11] | -7 [-14, 1] | 42 | 943 |
+| | Swaps, new peers by chance | -29 [-34, -26] | -20 [-25, -16] | 44 | 1,063 |
+| | The same | -27 [-31, -24] | -14 [-19, -10] | 37 | 772 |
+| | ethlambda | +77 [73, 81] | -1 [-5, 3] | 114 | 423 |
+| 2, 18:52 | As before | +21 [1, 30] | -3 [-9, 5] | 38 | 770 |
+| | Swaps, new peers by chance | -19 [-23, -15] | -12 [-17, -7] | 38 | 769 |
+| | Swaps, half of the new peers known to be fast | -24 [-25, -21] | -17 [-21, -14] | 37 | 727 |
+| | ethlambda | +78 [75, 83] | -3 [-10, 3] | 116 | 401 |
+| 3, 20:40 | As before | -1 [-9, 7] | +35 [28, 43] | 44 | 1,073 |
+| | Swaps, half of the new peers known to be fast | -38 [-43, -34] | -47 [-53, -39] | 50 | 1,263 |
+| | **Swaps, the library's code** | **-39 [-44, -35]** | **-53 [-60, -49]** | 46 | 1,093 |
+| | ethlambda | +62 [58, 64] | -33 [-44, -25] | 118 | 451 |
+
+- **In each hour,** all of our nodes that swapped were ahead of the one that didn't, of Lodestar and of
+  ethlambda, with blocks and with payloads. With the library's code, the median block came 0.98 s
+  after the start of its slot, and Lodestar's 1.03 s. For payloads it was 1.75 and 1.86 s.
+- **Hours differ:** the node without the change was 7 ms before Lodestar with payloads in the first hour
+  and 35 ms after it in the third. So compare within an hour.
+- **CPU and memory:** swapping made no difference beyond what equal nodes differ by. Lodestar took 76 to
+  79 % of a core and 3,690 to 3,770 MB. Our nodes had 1,860 to 2,000 MB, and ethlambda 1,809 to
+  1,845 MB, which is still less.
+- **Traffic:** our nodes received 727 to 1,263 KB/s, Lodestar 485 to 507 and ethlambda 401 to 451. Ours
+  also fetched the columns of older blocks in these hours.
+- **What ran:** all of ours were Cargo builds that also log each step. The
+  library's code is that of [its pull request 4](https://github.com/jiayaoqijia/libp2p-rattle/pull/4).
+  Between 284 and 292 blocks were compared in each hour.
+- **What it can't do:** a peer that says that it has a block and never sends one still looks fast.
 
 ### Validators on a public devnet
 
