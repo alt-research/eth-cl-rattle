@@ -20,17 +20,17 @@
 // does the slot that other nodes are told go down, a few blocks at a time, as the specs
 // allow, and the folder's beginning notes it for a restart.
 //
-// The proofs of columns and the signatures of payloads are most of the work. So the columns or
-// payloads of all blocks of an answer are gathered and checked together, on a thread of their
-// own, and the answer ends for the plan once that is done.
+// The proofs of columns and the signatures are most of the work. So the columns or payloads of
+// all blocks of an answer are gathered and checked together, on a thread of their own, and the
+// answer ends for the plan once that is done. Blocks that have all that they need wait for the
+// same thread to check their signatures, and are written then.
 
 use crate::network::Order;
 use crate::node::{Node, add_data, log};
-use crate::prover::{Ended, Job as Proofs, Proved, Proving, SignedPayload};
+use crate::prover::{Ended, Job as Proofs, Proved, Proving, Signed, SignedPayload, count_right};
 use crate::proving::{BlockColumns, count_columns};
 use crate::queue::Queue;
 use crate::writer::{Job, Outcome, Writer, Writes};
-use bls::{SignatureSet, verify_batch};
 use follow::{Block, Place};
 use kzg::Setup;
 use payload_hash::block_hash;
@@ -39,11 +39,11 @@ use reqresp::{Answer, StatusV2};
 use sidecars::{is_blob_included, is_blob_proved, is_column_included, is_column_whole};
 use store::{History, Record};
 use transition::constants::{DOMAIN_BEACON_BUILDER, DOMAIN_BEACON_PROPOSER, SELF_BUILD};
-use transition::{Step, signing};
+use transition::{PqCheck, Step, signing};
 use types::network::{BlobSidecar, DataColumnSidecar};
 use types::{
-    BeaconBlock, Fork, Pubkey, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz,
-    encode,
+    BeaconBlock, Fork, PqPubkey, PqSignature, Pubkey, Root, Signature, SignedBeaconBlock,
+    SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
 };
 
 const NO_ROOT: Root = [0; 32];
@@ -170,8 +170,11 @@ pub struct Backfiller {
     fill_number: u64,
     /// The columns and payloads of answers that haven't ended, which are checked together.
     gathered: Vec<Proofs>,
-    /// The thread that checks them. Without it, the chain's does.
+    /// The thread that checks them, and the blocks' signatures. Without it, the chain's does.
     proving: Option<Proving>,
+    /// Blocks whose signatures are being checked there, the newest first. They are saved once
+    /// that is done.
+    checking: Option<Vec<Done>>,
     /// No walk for columns begins before this time.
     fill_after: u64,
     /// How many bytes of columns may wait to be saved before the walk pauses.
@@ -242,6 +245,7 @@ impl Backfiller {
                 fill_number: 0,
                 gathered: Vec::new(),
                 proving: None,
+                checking: None,
                 fill_after: 0,
                 most_waiting: FILL_WAITING,
                 most_gathered: MOST_GATHERED,
@@ -290,6 +294,7 @@ impl Backfiller {
             fill_number: 0,
             gathered: Vec::new(),
             proving: None,
+            checking: None,
             fill_after: 0,
             most_waiting: FILL_WAITING,
             most_gathered: MOST_GATHERED,
@@ -450,6 +455,7 @@ impl Backfiller {
         let may_ask = may_ask && in_slot >= head_time;
         self.take_written(node, now);
         self.take_proved();
+        self.take_checked(node);
         match &mut self.stage {
             Stage::Walking { oldest, steps } => {
                 let (oldest, steps) = (*oldest, *steps);
@@ -468,17 +474,19 @@ impl Backfiller {
                     };
                     orders.put(Order::Blame(peer, fault));
                 }
-                // What came waits in the plan while the writer is busy.
-                let done = if self.writes.is_busy() {
+                // What came waits in the plan while the blocks before it are checked and written.
+                let is_busy = self.checking.is_some() || self.writes.is_busy();
+                let done = if is_busy {
                     Vec::new()
                 } else {
                     plan.take_done()
                 };
                 let is_done = plan.is_done();
                 if !done.is_empty() {
-                    self.save(node, done);
+                    self.check(node, done);
                 }
                 if is_done
+                    && self.checking.is_none()
                     && !self.writes.is_busy()
                     && let Stage::Fetching(_) = self.stage
                 {
@@ -956,7 +964,7 @@ impl Backfiller {
         };
         let message = &block.signed.message;
         let s = node.spec_at(message.slot);
-        let Some(signatures) = signatures_of_payload(node, message, signed) else {
+        let Some(signature) = signature_of_payload(node, message, signed) else {
             // Blamed with the others in the next turn.
             plan.blame(number);
             return;
@@ -968,7 +976,7 @@ impl Backfiller {
             job.payloads.push(SignedPayload {
                 root,
                 ssz: encode(&s, signed),
-                signatures,
+                signature,
             });
         }
     }
@@ -1039,14 +1047,38 @@ impl Backfiller {
         }
     }
 
-    /// Saves blocks that have all that they need, the newest first, once their signatures
-    /// are checked.
-    fn save(&mut self, node: &mut Node, done: Vec<Done>) {
+    /// Has the signatures checked of blocks that have all that they need, the newest first, on
+    /// the other thread if there is one. Then they are saved.
+    fn check(&mut self, node: &mut Node, done: Vec<Done>) {
         let mut blocks = Vec::new();
         for item in &done {
             blocks.push(&item.block);
         }
-        let good = good_signatures(node, &blocks);
+        let signed = signatures_of_blocks(node, &blocks);
+        if let Some(proving) = &self.proving {
+            proving.count(signed);
+            self.checking = Some(done);
+        } else {
+            self.save(node, done, count_right(&signed));
+        }
+    }
+
+    /// Saves the blocks whose signatures the other thread has checked, once the writer has time.
+    fn take_checked(&mut self, node: &mut Node) {
+        if self.writes.is_busy() {
+            return;
+        }
+        let Some(good) = self.proving.as_ref().and_then(Proving::take_count) else {
+            return;
+        };
+        if let Some(done) = self.checking.take() {
+            self.save(node, done, good);
+        }
+    }
+
+    /// Saves blocks that have all that they need, the newest first. The first ones are signed,
+    /// and `good` says how many.
+    fn save(&mut self, node: &mut Node, done: Vec<Done>, good: usize) {
         let mut records = Vec::new();
         let mut oldest = None;
         let mut bad = None;
@@ -1255,29 +1287,24 @@ pub(crate) fn genesis_root(node: &Node) -> Option<Root> {
 
 /// How many of the blocks, from the first on, are signed by their proposers.
 pub(crate) fn good_signatures(node: &mut Node, blocks: &[&Block]) -> usize {
-    let all_good = check_signatures(node, blocks.iter().copied());
-    if all_good {
-        return blocks.len();
-    }
-    for (place, block) in blocks.iter().enumerate() {
-        if !check_signatures(node, std::iter::once(*block)) {
-            return place;
-        }
-    }
-    blocks.len()
+    count_right(&signatures_of_blocks(node, blocks))
 }
 
-fn check_signatures<'b>(node: &mut Node, blocks: impl Iterator<Item = &'b Block>) -> bool {
+/// The proposers' signatures of blocks, which are still to be checked. They end before the first
+/// block that nobody can have signed.
+fn signatures_of_blocks(node: &mut Node, blocks: &[&Block]) -> Vec<Signed> {
     let spec = node.settings.spec;
     let genesis_root = node.store.genesis_validators_root;
     let Some(head) = node.store.find(&node.head) else {
-        return false;
+        return Vec::new();
     };
     let outcome = node.store.at_block(head, |step: &mut Step| {
+        let mut all = Vec::with_capacity(blocks.len());
         for Block { place, signed, .. } in blocks {
             let block = &signed.message;
             // Nobody signs the genesis block.
             if block.slot == 0 {
+                all.push(Signed::Unchecked);
                 continue;
             }
             let epoch = block.slot.checked_div(spec.slots_per_epoch).unwrap_or(0);
@@ -1287,27 +1314,42 @@ fn check_signatures<'b>(node: &mut Node, blocks: impl Iterator<Item = &'b Block>
                 signing::domain(&s, DOMAIN_BEACON_PROPOSER, s.version_of(fork), genesis_root);
             let message = signing::signing_root_of(&place.root, &domain);
             let Ok(validator) = step.validator(block.proposer_index) else {
-                return false;
+                break;
             };
-            if step.s.has(Fork::Izar) {
-                // The keys from before are gone. Their blocks still have the right roots.
-                if s.has(Fork::Izar) {
-                    let key = validator.pq_pubkey();
-                    step.expect_pq_signature(&key, &message, &signed.pq_signature);
-                }
-                continue;
-            }
-            let pubkey = [validator.pubkey];
-            if step
-                .expect_signature(&pubkey, &message, &signed.signature)
-                .is_err()
-            {
-                return false;
-            }
+            let keys = (validator.pubkey, validator.pq_pubkey());
+            let signatures = (&signed.signature, &signed.pq_signature);
+            let Some(one) = signature_by(step, &s, keys, message, signatures) else {
+                break;
+            };
+            all.push(one);
         }
-        step.settle().is_ok()
+        all
     });
-    outcome == Ok(true)
+    outcome.unwrap_or_default()
+}
+
+/// What is to be checked of an old message, given its signer's keys. `None` if the key is none.
+fn signature_by(
+    step: &mut Step,
+    s: &Spec,
+    keys: (Pubkey, PqPubkey),
+    message: Root,
+    signatures: (&Signature, &PqSignature),
+) -> Option<Signed> {
+    let is_izar = s.has(Fork::Izar);
+    // The keys from before Izar are gone then. The messages still have the right roots.
+    if !s.checks_signatures || step.s.has(Fork::Izar) && !is_izar {
+        return Some(Signed::Unchecked);
+    }
+    if is_izar {
+        let check = PqCheck::new(&keys.1, &message, signatures.1);
+        return Some(Signed::PostQuantum(check));
+    }
+    Some(Signed::Bls {
+        key: step.shared.key(&keys.0)?,
+        message,
+        signature: *signatures.0,
+    })
 }
 
 /// A blob from before Fulu, if it is one of its block's.
@@ -1348,16 +1390,16 @@ pub(crate) fn is_right_payload(
     message: &BeaconBlock,
     signed: &SignedExecutionPayloadEnvelope,
 ) -> bool {
-    signatures_of_payload(node, message, signed).is_some_and(|signatures| verify_batch(&signatures))
+    signature_of_payload(node, message, signed)
+        .is_some_and(|signature| count_right(&[signature]) == 1)
 }
 
-/// The same, except that the signature is still to be checked. Gives none if the key isn't
-/// known, and nothing if the envelope isn't right.
-fn signatures_of_payload(
+/// The same, except that the signature is still to be checked. `None` if the envelope isn't right.
+fn signature_of_payload(
     node: &mut Node,
     message: &BeaconBlock,
     signed: &SignedExecutionPayloadEnvelope,
-) -> Option<Vec<SignatureSet>> {
+) -> Option<Signed> {
     let envelope = &signed.message;
     let s = node.spec_at(message.slot);
     let bid = &message.body.signed_execution_payload_bid.message;
@@ -1381,17 +1423,17 @@ fn signatures_of_payload(
     }
     let proposer = message.proposer_index;
     let slot = message.slot;
-    signatures_of_envelope(node, signed, proposer, slot)
+    signature_of_envelope(node, signed, proposer, slot)
 }
 
 /// The builder's signature of a payload. The key is known only for the proposer's own payloads
 /// and for builders who were in the registry then; other payloads are kept as they came.
-fn signatures_of_envelope(
+fn signature_of_envelope(
     node: &mut Node,
     signed: &SignedExecutionPayloadEnvelope,
     proposer: u64,
     slot: u64,
-) -> Option<Vec<SignatureSet>> {
+) -> Option<Signed> {
     let spec = node.settings.spec;
     let genesis_root = node.store.genesis_validators_root;
     let head = node.store.find(&node.head)?;
@@ -1400,31 +1442,19 @@ fn signatures_of_envelope(
     let s = spec.at(fork);
     let index = signed.message.builder_index;
     let outcome = node.store.at_block(head, |step: &mut Step| {
-        if step.s.has(Fork::Izar) && !s.has(Fork::Izar) {
-            // The state no longer has the keys from before.
-            return Some(Vec::new());
-        }
-        let (pubkey, key) = if index == SELF_BUILD {
-            match step.validator(proposer) {
-                Ok(validator) => (validator.pubkey, validator.pq_pubkey()),
-                Err(_) => return None,
-            }
+        let keys = if index == SELF_BUILD {
+            let validator = step.validator(proposer).ok()?;
+            (validator.pubkey, validator.pq_pubkey())
         } else {
             match step.builder(index) {
                 Ok(builder) if builder.deposit_epoch < epoch => (builder.pubkey, builder.pq_pubkey),
-                Ok(_) => return Some(Vec::new()),
-                Err(_) => return Some(Vec::new()),
+                _ => return Some(Signed::Unchecked),
             }
         };
         let domain = signing::domain(&s, DOMAIN_BEACON_BUILDER, s.version_of(fork), genesis_root);
         let message = signing::signing_root(&s, &signed.message, &domain);
-        if s.has(Fork::Izar) {
-            step.expect_pq_signature(&key, &message, &signed.pq_signature);
-            return step.settle().is_ok().then(Vec::new);
-        }
-        step.expect_signature(&[pubkey], &message, &signed.signature)
-            .ok()?;
-        Some(step.take_signatures())
+        let signatures = (&signed.signature, &signed.pq_signature);
+        signature_by(step, &s, keys, message, signatures)
     });
     outcome.ok().flatten()
 }

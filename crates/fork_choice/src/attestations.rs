@@ -82,10 +82,34 @@ impl Store {
     pub fn on_checked_attestation(&mut self, attestation: &Attestation) -> Outcome {
         let data = &attestation.data;
         let place = self.check_vote(data, false)?;
-        let attesters =
-            self.at_checkpoint(&data.target, |step| step.index_attestation(attestation))??;
+        let attesters = self.index_checked(attestation, place)?;
         self.count_votes(data, place, &attesters.attesting_indices);
         Ok(())
+    }
+
+    /// Who voted for the block at a place. The state at the vote's checkpoint has the committees.
+    /// If that isn't there, making it can be as much work as an epoch's end, and the state after
+    /// the block has the same ones: they are fixed an epoch before, by the chain of both.
+    fn index_checked(
+        &mut self,
+        attestation: &Attestation,
+        place: usize,
+    ) -> Outcome<IndexedAttestation> {
+        let target = &attestation.data.target;
+        let fork = self.s.fork_at(target.epoch);
+        if !self.has_state_of(target) && self.entry(place)?.fork == fork {
+            let found = self.at_block(place, |step| {
+                if step.knows_committees(target.epoch) {
+                    Some(step.index_attestation(attestation))
+                } else {
+                    None
+                }
+            })?;
+            if let Some(attesters) = found {
+                return attesters;
+            }
+        }
+        self.at_checkpoint(target, |step| step.index_attestation(attestation))?
     }
 
     /// Counts the votes in a block that was just added, and stops counting those that it

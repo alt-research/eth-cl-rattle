@@ -5,9 +5,8 @@ use super::execution::Client;
 use super::news::{block_with_blobs, message, orders_of};
 use crate::clock::{milliseconds, pause};
 use crate::network::{Event, Order};
-use crate::prover::{Ended, Job, Proved, Prover, Proving, SignedPayload};
+use crate::prover::{Ended, Job, Proved, Prover, Proving, Signed, SignedPayload, count_right};
 use crate::proving::{BlockColumns, which_of_blocks_are_proved};
-use bls::SignatureSet;
 use gossip::Topic;
 use kzg::{CellProver, Setup};
 use peers::Fault;
@@ -250,14 +249,68 @@ fn only_a_wrong_column_is_asked_for_again() {
     assert!(blamed.contains(&liar), "{blamed:?}");
 }
 
+/// Who signed something.
+#[derive(Clone, Copy)]
+enum By {
+    Right,
+    Other,
+    /// The signature is no point of the curve.
+    Nobody,
+    Unknown,
+}
+
+fn signed(by: By, message: Root) -> Signed {
+    let signature = match by {
+        By::Unknown => return Signed::Unchecked,
+        By::Right => key(1).sign(&message).to_bytes(),
+        By::Other => key(2).sign(&message).to_bytes(),
+        By::Nobody => [0xff; 96],
+    };
+    Signed::Bls {
+        key: key(1).public_key(),
+        message,
+        signature,
+    }
+}
+
+#[test]
+fn blocks_count_until_one_is_not_signed() {
+    let cases: [(&[By], usize); 8] = [
+        (&[], 0),
+        (&[By::Unknown], 1),
+        (&[By::Right, By::Unknown, By::Right], 3),
+        (&[By::Right, By::Right, By::Other, By::Right], 2),
+        (&[By::Right, By::Nobody, By::Right, By::Right], 1),
+        (&[By::Nobody, By::Right], 0),
+        (&[By::Other], 0),
+        (&[By::Unknown, By::Right, By::Nobody, By::Other], 2),
+    ];
+    let (prover, proving) = Prover::new(Arc::clone(&SETUP), 2);
+    let thread = std::thread::spawn(move || prover.run());
+    for (kinds, count) in cases {
+        let all = || {
+            let numbered = kinds.iter().enumerate();
+            numbered.map(|(i, by)| signed(*by, [i as u8; 32])).collect()
+        };
+        let here: Vec<Signed> = all();
+        assert_eq!(count_right(&here), count);
+        assert_eq!(proving.take_count(), None);
+        proving.count(all());
+        let mut counted = None;
+        while counted.is_none() {
+            counted = proving.take_count();
+            pause(1);
+        }
+        assert_eq!(counted, Some(count));
+    }
+    drop(proving);
+    thread.join().unwrap();
+}
+
 #[test]
 fn a_wrong_payload_leaves_the_others() {
-    let sign = |by: u64, message: &[u8; 32]| {
-        let signature = key(by).sign(message).to_bytes();
-        SignatureSet::new(&[key(1).public_key()], message, &signature).unwrap()
-    };
-    // Signed by the right key, by another one, and by one that nobody knows any more.
-    let kinds = [Some(1), None, Some(2), Some(1)];
+    // By the right key, by one that nobody knows any more, by another one, and by none.
+    let kinds = [By::Right, By::Unknown, By::Other, By::Right, By::Nobody];
     for count in 0..=kinds.len() {
         let mut payloads = Vec::new();
         for (i, by) in kinds.iter().take(count).enumerate() {
@@ -265,7 +318,7 @@ fn a_wrong_payload_leaves_the_others() {
             payloads.push(SignedPayload {
                 root,
                 ssz: vec![i as u8],
-                signatures: by.iter().map(|by| sign(*by, &root)).collect(),
+                signature: signed(*by, root),
             });
         }
         let job = Job {
@@ -276,7 +329,7 @@ fn a_wrong_payload_leaves_the_others() {
         };
         let proved = job.run(&SETUP, 2);
         let right: Vec<(Root, Vec<u8>)> = (0..count as u8)
-            .filter(|i| *i != 2)
+            .filter(|i| *i != 2 && *i != 4)
             .map(|i| ([i; 32], vec![i]))
             .collect();
         assert!(proved.payloads == right, "{count}");
