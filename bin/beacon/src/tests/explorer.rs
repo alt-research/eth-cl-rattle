@@ -8,6 +8,7 @@ use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
 use beacon_api::{
     AttestationReward, BlockPlace, Exploring, Id, Identity, MetaData, Operation, Refusal, Stored,
+    Validating,
 };
 use follow::{Block, Genesis, Place};
 use gossip::{Seen, Topic};
@@ -218,7 +219,12 @@ pub(super) fn extend(node: &mut Node, slot: u64) -> Root {
         step.state.previous_justified_checkpoint
     };
     let committees = step.committees(epoch).unwrap();
-    let count = committees.per_slot;
+    // From Electra on, votes look different, and these chains do without them.
+    let count = if s.has(Fork::Electra) {
+        0
+    } else {
+        committees.per_slot
+    };
     let mut lengths = Vec::new();
     for index in 0..count {
         lengths.push(committees.get(&s, voted, index).len());
@@ -246,6 +252,15 @@ pub(super) fn extend(node: &mut Node, slot: u64) -> Root {
     for i in 0..20 {
         let bits = &mut block.body.sync_aggregate.sync_committee_bits;
         bits.set(i, true);
+    }
+    if s.has(Fork::Bellatrix) && !s.has(Fork::Gloas) {
+        let payload = &mut block.body.execution_payload;
+        payload.parent_hash = step.state.latest_execution_payload_header.block_hash;
+        payload.prev_randao = step.randao_mix(step.current_epoch()).unwrap();
+        payload.timestamp = step.time_at(slot).unwrap();
+        for withdrawal in step.withdrawals().unwrap() {
+            payload.withdrawals.push(withdrawal);
+        }
     }
     step.process_block(&block).unwrap();
     block.state_root = step.state_root();
@@ -318,6 +333,49 @@ fn with_chain(name: &str, look: impl FnOnce(&mut Node, &Spec, &[Root])) {
         assert_eq!(node.store.finalized.epoch, 2);
         look(node, &spec, &roots);
     });
+}
+
+/// A node tells who had to propose in the epoch before, also if nobody did.
+#[test]
+fn proposers_of_the_last_epoch_are_known() {
+    // The second epoch, from slot 8 on, has all of its blocks, some or none.
+    let epochs = [8..16, 8..11, 13..16, 8..8];
+    for (fork, blocks) in [Fork::Altair, Fork::Fulu]
+        .into_iter()
+        .flat_map(|fork| epochs.clone().map(|blocks| (fork, blocks)))
+    {
+        let s = spec(fork);
+        let name = format!("proposers-{fork:?}-{}-{}", blocks.start, blocks.end);
+        with_genesis(&name, &s, &genesis(&s, 18), |node| {
+            let mut rest = Rest::new();
+            let start = node.store.time_ms - 18 * s.slot_duration_ms;
+            for slot in 1..8 {
+                extend(node, slot);
+            }
+            for slot in blocks.clone() {
+                extend(node, slot);
+            }
+            let mut asked = |node: &mut Node, slot: u64, epoch: u64| {
+                node.store.time_ms = start + slot * s.slot_duration_ms;
+                rest.api(node).block_duties(epoch, 1)
+            };
+            let then = asked(node, 15, 1).unwrap();
+            assert_eq!(then.list.len(), 8);
+            extend(node, 16);
+            extend(node, 17);
+            let later = asked(node, 18, 1).unwrap();
+            assert_eq!(later.dependent_root, then.dependent_root);
+            for (new, old) in later.list.iter().zip(&then.list) {
+                assert_eq!(
+                    (new.slot, new.validator_index, new.pubkey),
+                    (old.slot, old.validator_index, old.pubkey)
+                );
+            }
+            assert_eq!(later.list.len(), 8);
+            assert_eq!(asked(node, 18, 2).unwrap().list.len(), 8);
+            assert!(matches!(asked(node, 18, 0), Err(Refusal::Bad(_))));
+        });
+    }
 }
 
 #[test]
