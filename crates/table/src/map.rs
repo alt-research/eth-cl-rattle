@@ -61,7 +61,7 @@ pub struct Table<K, V> {
     entries: Vec<(K, V)>,
     /// Places in `entries`, counted from one. Zero where there is nothing. At most half
     /// of them are in use, so a search soon meets a zero.
-    slots: Vec<usize>,
+    slots: Vec<u32>,
 }
 
 impl<K: Key, V: Clone> Table<K, V> {
@@ -93,7 +93,7 @@ impl<K: Key, V: Clone> Table<K, V> {
         let mut left = count;
         while left > 0 && slot < count {
             left -= 1;
-            match self.entries.get(slots[slot].wrapping_sub(1)) {
+            match self.entries.get((slots[slot] as usize).wrapping_sub(1)) {
                 Some((known, _)) if *known != *key => {}
                 _ => return slot,
             }
@@ -108,7 +108,7 @@ impl<K: Key, V: Clone> Table<K, V> {
     /// The place in `entries` of a key that is there.
     fn find(&self, key: &K) -> Option<usize> {
         let slot = self.slot_of(key);
-        let place = self.slots.get(slot)?.checked_sub(1)?;
+        let place = (*self.slots.get(slot)? as usize).checked_sub(1)?;
         match self.entries.get(place) {
             Some((known, _)) if *known == *key => Some(place),
             _ => None,
@@ -151,17 +151,21 @@ impl<K: Key, V: Clone> Table<K, V> {
             place += 1;
             let slot = self.slot_of(&key);
             if let Some(slot) = self.slots.get_mut(slot) {
-                *slot = place;
+                *slot = place as u32;
             }
         }
     }
 
-    /// Adds a value, in place of an earlier one with the same key.
+    /// Adds a value, in place of an earlier one with the same key. A table with 2^32 - 1 entries,
+    /// of many gigabytes, takes no more.
     pub fn insert(&mut self, key: K, value: V) {
         if let Some(place) = self.find(&key) {
             if let Some(entry) = self.entries.get_mut(place) {
                 *entry = (key, value);
             }
+            return;
+        }
+        if self.entries.len() >= u32::MAX as usize {
             return;
         }
         if self.entries.len() >= self.slots.len() / 2 {
@@ -171,7 +175,7 @@ impl<K: Key, V: Clone> Table<K, V> {
         self.entries.push((key, value));
         let place = self.entries.len();
         if let Some(slot) = self.slots.get_mut(slot) {
-            *slot = place;
+            *slot = place as u32;
         }
     }
 

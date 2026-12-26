@@ -6,7 +6,7 @@ use crate::committees::Committees;
 use crate::math::{Invalid, Outcome, divide, ensure};
 use crate::validators::is_active;
 use crate::weights::Weights;
-use bls::{KeySum, PublicKey, SignatureSet};
+use bls::{HalfKey, KeySum, PublicKey, SignatureSet};
 use std::sync::Arc;
 use table::Table;
 use types::{Fork, PqPubkey, Pubkey, Root, Signature, Spec, Validator, Validators};
@@ -19,7 +19,9 @@ const COMMITTEES_KEPT: usize = 8;
 const PLACES_KEPT: usize = 1 << 40;
 
 pub struct Shared {
-    keys: Table<Pubkey, Option<PublicKey>>,
+    /// A large network has more than a million, so only the half of each is kept that its bytes
+    /// don't hold.
+    keys: Table<Pubkey, HalfKey>,
     /// Where the key of the validator with each index is among the entries of
     /// `keys`, plus one, or zero. It is checked against the public key whenever
     /// it is used, so it may be out of date.
@@ -103,10 +105,10 @@ impl Shared {
     /// with.
     pub fn key(&mut self, pubkey: &Pubkey) -> Option<PublicKey> {
         if let Some(known) = self.keys.get(pubkey) {
-            return *known;
+            return known.with(pubkey);
         }
         let key = PublicKey::from_bytes(pubkey);
-        self.keys.insert(*pubkey, key);
+        self.keys.insert(*pubkey, HalfKey::of(&key));
         key
     }
 
@@ -115,7 +117,11 @@ impl Shared {
     pub fn known_key_at(&self, index: usize, pubkey: &Pubkey) -> Option<Option<PublicKey>> {
         let place = (*self.key_places.get(index)? as usize).wrapping_sub(1);
         let (known, key) = self.keys.entries().get(place)?;
-        if *known == *pubkey { Some(*key) } else { None }
+        if *known == *pubkey {
+            Some(key.with(pubkey))
+        } else {
+            None
+        }
     }
 
     /// The same, whether it was seen or not.
@@ -236,7 +242,7 @@ impl Shared {
         let mut i = 0;
         while i < new.len() {
             if let Some(key) = keys.get(i) {
-                self.keys.insert(new[i], *key);
+                self.keys.insert(new[i], HalfKey::of(key));
             }
             i += 1;
         }
@@ -262,7 +268,7 @@ impl Shared {
     /// Keeps keys that were decompressed elsewhere.
     pub fn take_keys(&mut self, batch: &KeyBatch) {
         for pair in &batch.pairs {
-            self.keys.insert(pair.0, pair.1);
+            self.keys.insert(pair.0, HalfKey::of(&pair.1));
         }
     }
 

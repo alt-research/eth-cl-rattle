@@ -27,6 +27,38 @@ pub struct PublicKey {
     point: G1Affine,
 }
 
+/// What decompressing a key found, for those who keep the key's bytes as well. The bytes hold x,
+/// so this is only y, half as large as the point. It is zero for bytes that are no valid key, as
+/// no point of the curve has such a y: that would be a point of order two, and the curve's order is
+/// odd.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct HalfKey {
+    y: Fp,
+}
+
+impl HalfKey {
+    pub fn of(key: &Option<PublicKey>) -> HalfKey {
+        match key {
+            Some(key) => HalfKey { y: key.point.y },
+            None => HalfKey { y: Fp::ZERO },
+        }
+    }
+
+    /// The key again, from the bytes that it was decompressed from. That takes one
+    /// multiplication.
+    pub fn with(&self, bytes: &[u8; 48]) -> Option<PublicKey> {
+        if self.y.is_zero() {
+            return None;
+        }
+        let mut rest = *bytes;
+        rest[0] &= 0x1f;
+        let x = Fp::from_bytes(&rest)?;
+        Some(PublicKey {
+            point: Affine { x, y: self.y },
+        })
+    }
+}
+
 impl PublicKey {
     /// Decompresses a key and checks it, like the draft's `KeyValidate`.
     pub fn from_bytes(bytes: &[u8; 48]) -> Option<PublicKey> {
