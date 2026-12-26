@@ -2644,6 +2644,8 @@ slot, as the median and as the time that nine of ten had:
   takes to follow the head.
 - **One hour on one machine:** which peers a node finds decides much of when a block comes.
 
+[Below](#seven-clients-again) is the same comparison a day later.
+
 ### Slow peers swapped
 
 A node gets each block, payload and column from a mesh of about eight peers. It chose them by
@@ -2689,6 +2691,40 @@ much later than Lodestar a node had a block or a payload in the same slot, as th
   library's code is that of [its pull request 4](https://github.com/jiayaoqijia/libp2p-rattle/pull/4).
   Between 284 and 292 blocks were compared in each hour.
 - **What it can't do:** a peer that says that it has a block and never sends one still looks fast.
+
+### Seven clients again
+
+The [comparison of December 25](#seven-clients-at-hoodis-head) was repeated a day later on the same
+machine, with the same versions of the other clients and with 86ac04e of this one, as Rattle builds it,
+with proofs. All seven started at the same moment. The hour began at 22:55 UTC on December 26, 2026, and
+the times are over the same 279 blocks, in seconds after the start of the slot, as the median and as the
+time that nine of ten had:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB | Received, KB/s | To the head, s |
+|---|---|---|---|---|---|---|
+| This node | **0.94 / 1.58** | **1.57 / 3.18** | 39 | **1,391** | 1,065 | **24** |
+| Lodestar | 1.02 / 1.70 | 1.62 / 3.21 | 75 | 3,548 | 409 | 73 |
+| ethlambda | 1.08 / 1.73 | 1.63 / 3.20 | 122 | 1,816 | 387 | 512 |
+| Grandine | 1.13 / 1.81 | 1.76 / 3.21 | 75 | 5,077 | 355 | 427 |
+| Lighthouse | 1.25 / 2.00 | 1.74 / 3.20 | 147 | 4,625 | 957 | 173 |
+| Nimbus | 1.81 / 2.79 | 2.62 / 3.90 | 100 | 3,293 | 14,013 | 373 |
+| Teku | 2.45 / 6.90 | – | 37 | 9,531 | 37 | 224 |
+
+- **First:** this node was the first of all with 285 of 293 blocks and with 185 of 290 payloads. The day
+  before, it was the first with 7 payloads. Grandine was next with 39.
+- **Slot by slot,** the others had a block later than this node by these medians: Lodestar 65 ms,
+  ethlambda 129, Grandine 166, Lighthouse 282, Nimbus 757 and Teku 1,253. With payloads it was
+  ethlambda 24 ms, Lodestar and Grandine 25, Lighthouse 45 and Nimbus 982.
+- **What changed in between:** [slow peers are swapped](#slow-peers-swapped), and [older columns are
+  checked and epochs started with less work](#less-cpu-at-the-head). Freed memory goes back to Linux,
+  and of each decoded key only half is kept.
+- **Not first:** Teku took 2 % of a core less. It had 29 peers and got little from them, and its
+  blocks and payloads came late. Among
+  the late payloads, nine of ten were with the first five nodes within about 20 ms of each other.
+- **Disk:** at the end, this node's folder had 4.9 GB, more than all but Nimbus's with 8.2. Lodestar's had
+  0.2, Grandine's and ethlambda's 1.0 to 1.1, Teku's 2.0 and Lighthouse's 2.9. The clients fetched very
+  different amounts of older blocks, so this says little about what they need in the long run.
+- **One hour on one machine,** in one place. Which peers a node finds still matters.
 
 ### Validators on a public devnet
 

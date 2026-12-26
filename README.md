@@ -460,6 +460,27 @@ of a run:
 - **Only these steps.** The numbers say nothing about a full node, where the network, the
   database and fork choice count too.
 
+### At the head of a large network
+
+Seven clients followed Hoodi, with more than a million validators, for an hour on one machine on
+December 26, 2026. All started at the same moment, and none had an execution client that runs payloads.
+The times are medians over the same 279 blocks, after the start of the slot:
+
+| | Block | Payload | CPU, % of a core | Memory | From a checkpoint to the head |
+|---|---|---|---|---|---|
+| This program | **0.94 s** | **1.57 s** | 39 | **1,391 MB** | **24 s** |
+| Lodestar | 1.02 s | 1.62 s | 75 | 3,548 MB | 73 s |
+| ethlambda | 1.08 s | 1.63 s | 122 | 1,816 MB | 512 s |
+| Grandine | 1.13 s | 1.76 s | 75 | 5,077 MB | 427 s |
+| Lighthouse | 1.25 s | 1.74 s | 147 | 4,625 MB | 173 s |
+| Nimbus | 1.81 s | 2.62 s | 100 | 3,293 MB | 373 s |
+| Teku | 2.45 s | – | 37 | 9,531 MB | 224 s |
+
+It was the first of the seven with 285 of 293 blocks and 185 of 290 payloads. Teku took less CPU, but got
+little by gossip in this setup. The clients also fetched older blocks meanwhile, some many more than
+others, and this program's folder was the second largest. It is one hour in one place.
+[docs/TESTS.md](docs/TESTS.md#seven-clients-again) has the details.
+
 ### The root of a state that was just read
 
 A node that starts from a saved state, like `beacon state`, hashes all of its lists first.
