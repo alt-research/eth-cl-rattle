@@ -253,7 +253,8 @@ pub(super) fn extend(node: &mut Node, slot: u64) -> Root {
         let bits = &mut block.body.sync_aggregate.sync_committee_bits;
         bits.set(i, true);
     }
-    if s.has(Fork::Bellatrix) && !s.has(Fork::Gloas) {
+    // A chain in Bellatrix has no payloads here, as if it hadn't merged yet.
+    if s.has(Fork::Capella) && !s.has(Fork::Gloas) {
         let payload = &mut block.body.execution_payload;
         payload.parent_hash = step.state.latest_execution_payload_header.block_hash;
         payload.prev_randao = step.randao_mix(step.current_epoch()).unwrap();
