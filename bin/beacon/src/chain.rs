@@ -214,6 +214,20 @@ fn prepare_ms(store: &Store) -> u64 {
     store.moment_ms(store.s.payload_attestation_due_bps)
 }
 
+/// The epoch of this slot, if freed memory should be given back in it, and `last` is the epoch in
+/// which that was done last. With the block of an epoch's first slot, most lists of the epoch
+/// before are dropped, so that has to be over. A large network's states have hundreds of megabytes
+/// of them.
+pub(crate) fn release_due(slot: u64, per_epoch: u64, last: Option<u64>) -> Option<u64> {
+    let epoch = slot.checked_div(per_epoch)?;
+    let is_first = slot.checked_rem(per_epoch) == Some(0);
+    if is_first || last == Some(epoch) {
+        None
+    } else {
+        Some(epoch)
+    }
+}
+
 /// Notes what the execution client said of a payload, which passed its checks. An invalid one
 /// is never added, so fork choice hears of it at once. The others wait for their columns. If
 /// there is no answer, the payload is handed over again later. Gives whether it can still be
@@ -602,23 +616,17 @@ impl<'a> Chain<'a> {
         }
     }
 
-    /// Gives freed memory back once in each epoch, late in a slot. The first slot's block is when
-    /// most of the last epoch's lists are dropped, so that has to be over. A large network's
-    /// states have hundreds of megabytes of them.
+    /// Gives freed memory back once in each epoch, late in a slot.
     fn release_memory(&mut self) {
         let store = &self.node.store;
-        let epoch = store.current_epoch();
-        let per_epoch = self.node.settings.spec.slots_per_epoch;
-        let is_first = store.current_slot().checked_rem(per_epoch) == Some(0);
-        if is_first
-            || !self.follows
-            || self.released == Some(epoch)
-            || store.time_into_slot_ms() < prepare_ms(store)
-        {
+        if !self.follows || store.time_into_slot_ms() < prepare_ms(store) {
             return;
         }
-        self.released = Some(epoch);
-        release_kept();
+        let per_epoch = self.node.settings.spec.slots_per_epoch;
+        if let Some(epoch) = release_due(store.current_slot(), per_epoch, self.released) {
+            self.released = Some(epoch);
+            release_kept();
+        }
     }
 
     /// Sends new updates for light clients to other nodes, once this node follows the

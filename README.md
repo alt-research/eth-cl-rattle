@@ -139,7 +139,10 @@ target/release/beacon node --config config.yaml --data-dir data \
 Both work up to Gloas. [docs/NETWORKS.md](docs/NETWORKS.md#following-a-chain) shows them on a
 private network.
 
-What Cargo builds has no proof. For that, see [Checking the proofs](#checking-the-proofs).
+What Cargo builds has no proof. For that, see [Checking the proofs](#checking-the-proofs). On Linux
+it uses the allocator of glibc, which keeps much of the memory that was freed, for each of many
+threads. For a large network, start it with `MALLOC_ARENA_MAX=2` in the environment. On Hoodi, the
+node then took 1,125 MB instead of 1,864.
 
 ### With an AI agent
 
