@@ -311,7 +311,7 @@ fn an_epoch_is_started_once() {
 fn a_proposer_that_the_head_does_not_know_may_be_ours() {
     let client = Client::new("unknown");
     let s = spec(Fork::Fulu);
-    let state = genesis(&s, 4);
+    let state = genesis(&s, 18);
     let engine = Some((client.url.as_str(), client.secret.as_str()));
     with_client("unknown", &s, &state, engine, |node| {
         let mut desk = Desk::new();
