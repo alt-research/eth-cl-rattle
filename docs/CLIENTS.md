@@ -143,6 +143,7 @@ written anew.
 | Giving the newest blocks and columns from memory to those who ask | Lighthouse |
 | Removing the envelope if the execution client finds it invalid | Prysm |
 | Writing new blocks and payloads on a thread of their own, while the chain goes on | Teku |
+| Seeing to it that the allocator gives freed memory back | Lighthouse (jemalloc, or settings for the one of glibc), ethlambda (jemalloc) |
 | Making the columns of the node's own blocks and payloads beside the chain's thread | Lighthouse |
 | Computing their cells as soon as the block is built, while it is still to be signed, for all blobs at once | Prysm |
 | Using these cells when a validator client sends the blobs back with its payload, instead of starting over | Lodestar |
