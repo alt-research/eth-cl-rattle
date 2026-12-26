@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# a5579be915a6e0176b2de6896b6decce80ba751f26e95783ed5fe4a974dff93c
+# 40fa31d997ce2df3eddefcca6434dddf8e9cd8c752071acefa16d639c9b04374
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# c54f8f676ce8f81795f75baf4d4cb8b5eace9b07ba9e994f4fec4200a6a19f59
-# 07bc7b699f3ad7fc988e829ea823f07ee9776717ac11c0a741111b184c4b97d3
-# fa8267c75d7a13926862af6ded0356d161b17ebea81f923c9a2720a95d3873cf
-# 40899de7826be4b043702993d622d24fa0e21e9e2aa70c91a36fd15b69c9db68
+# 602dfec9f3d8c0017a8ca6bfd409960c3e1bb2e550cbf597d65819b00e6d7fdc
+# 012066d7c58d75e82f62e2fa69b6e6e44b9764569d2dbcc25b67ee5d68ed2129
+# ea8833fa2e5d286924781b2826efcf1de717370e97091b97f32eb93415b238d4
+# a8ab0eeaeb3efdba417fecc31800229a4c63b7c1be0f11ee8bc0468ecb7fdb5c
 ```
 
 ## The vectors
@@ -2965,6 +2965,52 @@ of a slot, by the median and for nine of ten:
 `late_columns_belong_to_nobody`, `payloads_of_older_blocks_come_from_others` and
 `a_wrong_payload_leaves_the_others` test the new rules, with nodes that lie about columns, their
 paths, or payloads. Of nineteen mistakes made in the new rules on purpose, the tests notice all.
+
+**Less memory with large states.** The hash tree of a long list kept all of its hashes, from those of two chunks on. For
+lists of numbers, such as balances, the lowest four levels took almost as much memory as the numbers. Now the tree of such
+a list keeps its hashes from the fifth level on, one for each kilobyte of numbers, and works out those below
+again where a number changes. Lists of validators and of other items are as before.
+
+With 110 blocks of Hoodi and all 111 states kept, as [above](#the-states-of-many-blocks), on an Intel Xeon at 2.2 GHz. Two
+runs of each gave the same memory:
+
+| | Before | Now |
+|---|---|---|
+| Memory with one state, MB | 678 | 646 |
+| Memory with all 111, MB | 1,544 | 1,149 |
+| Applying a block, by the median of three runs, ms | 6.9, 6.7, 7.0 | 7.1, 6.5, 6.9 |
+| Checking a block, by the median of three runs, ms | 16.4, 16.7, 16.4 | 16.5, 16.4, 16.0 |
+
+Then the version before, this one, Lodestar and ethlambda, on one machine on Hoodi on December 26, 2026, for 30
+minutes from 00:03 UTC, 15 minutes after the last of them had reached the head. The times are after the start of a
+slot, by the median and for nine of ten:
+
+| | Before | Now | Lodestar | ethlambda |
+|---|---|---|---|---|
+| Memory, MB, by the median and at most | 2,402 / 2,525 | 1,899 / 1,922 | 3,631 / 3,698 | 1,797 / 2,371 |
+| CPU, % of a core | 42.6 | 42.1 | 73.6 | 115.7 |
+| New head, s | 1.079 / 1.789 | 1.129 / 1.788 | 1.147 / 1.808 | 1.202 / 1.857 |
+| Block, ms after Lodestar's, by the median of 141 | -19 | -14 | | 56 |
+| Payload, ms after Lodestar's, by the median of 141 | 15 | -2 | | 1 |
+
+- **What it brings:** 503 MB less, a fifth, for the same CPU.
+- **What it doesn't:** ethlambda still took 102 MB less by the median. At most, it took 449 MB more.
+- **Arrival times** say nothing about the change. Between the two versions of this node, blocks differ by 4 ms and
+  payloads by 9 ms. Two nodes with the same program differed by 13 and 7.5 ms in a run before.
+
+A third version of this node gathered votes for up to 50 ms instead of 10, to check more signatures together. Its
+chain's thread took 4 % less CPU, but the whole node took 46.4 % of a core and also received more data, and
+payloads came 42 ms later than with 10 ms. So it stays at 10.
+
+`updates_agree_with_roots_from_scratch`, `whole_trees_can_be_changed_later` and `parts_with_other_levels_are_refused`
+test trees that keep their hashes from each of the eight levels on. Of eight mistakes made on purpose, the tests notice
+six. The other two change no result, only the memory or the time.
+
+**A node that hangs up at once.** A node of the public `hegota-devnet-0` dialed ours again and again over QUIC, and
+hung up itself after about 68 ms, one round trip: 364 times in 28 minutes. Each time costs both sides a full
+handshake. Now, once a node has left three times in a row within a second, new connections from its address get
+no answer for a minute. `a_node_that_hangs_up_at_once_gets_a_rest` tests that, and notices all four mistakes made in it on
+purpose.
 
 ## Izar
 

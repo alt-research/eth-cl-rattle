@@ -95,7 +95,7 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Checking the signatures of an answer's older payloads together | Prysm |
 | QUIC on the UDP port of the same number as TCP's, `--quic-port` for another one, and `--disable-quic` | ethlambda and Prysm for the number; Lighthouse, Grandine and Nimbus for the option of the port; Lighthouse, Prysm and Grandine for the other |
 | Dialing a node over QUIC when its record has `quic`, and over TCP if QUIC gives no answer | Lighthouse, which waits 250 ms before it also tries TCP; Lodestar and ethlambda |
-| No answer for a minute to new connections from the address of a node that was just turned away | go-libp2p, which limits new connections by address before any handshake; ethlambda, which limits those of one address |
+| No answer for a minute to new connections from the address of a node that was just turned away, or that hung up at once three times in a row | go-libp2p, which limits new connections by address before any handshake; ethlambda, which limits those of one address |
 | Counting peers by direction and transport, in `libp2p_peers_multi` | Lighthouse, Grandine |
 | A block counts once the columns that this node checks are here and proved | All clients |
 | Answering `status/2` and `metadata/3` before Fulu as well, since Nimbus asks for no others | Lighthouse |
@@ -246,6 +246,8 @@ clients were looked at again for how they do that:
 | Lodestar | The SSZ tree itself, whose nodes are shared | 64, and the checkpoints of 3 epochs |
 | Grandine | Trees whose nodes are shared, with several items in a leaf | Those of the newest slots. Older ones go to the database |
 
+ethlambda's trees also have several items in a leaf, and keep one hash for each leaf (its `ssz-tree`, modeled on milhouse).
+
 Here, each long list is cut into pages of 32 to 1,024 items, and each level of its hash tree
 into pages of 16 nodes. A copy of a state shares them all, and a change copies only the page
 that it is on. That is what the trees of the others come to, but with one step from the list
@@ -253,6 +255,8 @@ to an item instead of a walk through a tree:
 
 - Rattle's prover is at its best with loops over lists. A tree of shared nodes needs recursion,
   and a proof for each that it ends.
+- As in milhouse and `ssz-tree`, a list of numbers has no hashes below a certain size, which is one kilobyte
+  here. They are worked out again when a number in it changes.
 - Going through all validators stays as fast as with a plain list, as the items of a page
   are next to each other.
 - Working states out again saves more memory, but costs time when they are needed, and needs
