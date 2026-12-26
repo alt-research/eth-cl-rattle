@@ -142,6 +142,9 @@ pub fn rating(s: &Spec, topic: Topic, clock: &Clock) -> TopicConfig {
         }
         // A quarter of the sync committee, in every slot. Prysm gives all four 0.4.
         Topic::SyncMessage(_) => TopicConfig::ethereum(clock, 0.1, 128.0, 1.0),
+        // A block isn't complete before these have come, so slow peers are swapped, as for
+        // blocks. They have little influence on scores, as the rest has.
+        Topic::Payload | Topic::Column(_) => TopicConfig::ethereum(clock, 0.05, 1.0, 20.0).timed(),
         // These have little influence but for messages that break the rules.
         _ => TopicConfig::ethereum(clock, 0.05, 1.0, 20.0),
     }
