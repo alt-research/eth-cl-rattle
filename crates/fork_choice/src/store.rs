@@ -375,6 +375,19 @@ impl Store {
         self.at_checkpoint(&checkpoint, look)
     }
 
+    /// Whether the state of a checkpoint was made already.
+    pub(crate) fn has_state_of(&self, checkpoint: &Checkpoint) -> bool {
+        for known in &self.checkpoint_states {
+            if known.checkpoint == *checkpoint {
+                return true;
+            }
+        }
+        match &self.ahead {
+            Some(ahead) => ahead.checkpoint == *checkpoint,
+            None => false,
+        }
+    }
+
     /// Where the state of a checkpoint is. Makes it if it isn't there yet.
     pub(crate) fn checkpoint_state(&mut self, checkpoint: &Checkpoint) -> Outcome<usize> {
         let mut i = 0;

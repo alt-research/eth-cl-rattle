@@ -588,6 +588,61 @@ fn start_with_a_block(izar: u64, expected_fork: Fork) {
     assert_eq!(store.take_state_before(0, start).unwrap().1.slot, 0);
 }
 
+/// Validators who didn't see an epoch's first block name the one before it as the epoch's start.
+/// To count their votes, the state of that start isn't made, unless nothing else will do.
+#[test]
+fn a_checked_vote_seldom_needs_its_checkpoint_s_state() {
+    let slots = Spec::minimal(Fork::Heze).slots_per_epoch;
+    for (izar, slot, ahead, made) in [
+        (FAR_FUTURE, slots + 1, None, 0),
+        // It was made already, and is kept, as the checkpoint can be justified.
+        (FAR_FUTURE, slots + 1, Some(true), 1),
+        // One was made for another block.
+        (FAR_FUTURE, slots + 1, Some(false), 0),
+        // The state after the block doesn't know the committees two epochs later.
+        (FAR_FUTURE, 2 * slots + 1, None, 1),
+        // Izar has rules of its own for who votes.
+        (1, slots + 1, None, 1),
+    ] {
+        let s = spec(izar);
+        let mut store = store(&s, |_| {});
+        go_to(&mut store, slot + 1);
+        if let Some(is_for_this) = ahead {
+            let block = first_block(&store, slot);
+            move_on(&mut store, &block);
+            if !is_for_this {
+                store.ahead.as_mut().unwrap().checkpoint.root = [9; 32];
+            }
+        }
+        let data = vote(&store, slot);
+        let target = data.target;
+        let mut attestation = Attestation::zero(&s.at(s.fork_at(target.epoch)));
+        attestation.data = data;
+        attestation.committee_bits.set(0, true);
+        // The committee is looked up in a store of its own, which makes the state.
+        let mut other = self::store(&s, |_| {});
+        go_to(&mut other, slot + 1);
+        let committee = other.at_checkpoint(&target, |step| step.committee(slot, 0));
+        let committee = committee.unwrap().unwrap();
+        attestation.aggregation_bits = Bits::zeros(committee.len());
+        attestation.aggregation_bits.set(1, true);
+
+        let counted = store.on_checked_attestation(&attestation);
+        assert_eq!(store.checkpoint_states.len(), made);
+        assert_eq!(store.ahead.is_some(), ahead == Some(false));
+        if izar == FAR_FUTURE {
+            counted.unwrap();
+            let voter = committee[1] as usize;
+            for validator in 0..COUNT as usize {
+                let message = store.last_message(validator);
+                assert_eq!(message.is_some(), validator == voter, "{validator}");
+            }
+            let message = store.last_message(voter).unwrap();
+            assert_eq!((message.place(), message.slot), (Some(0), slot));
+        }
+    }
+}
+
 /// Two blocks in a row can each have a state that was made ahead. One is never taken for the
 /// other's.
 #[test]
