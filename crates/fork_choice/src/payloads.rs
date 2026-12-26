@@ -229,6 +229,14 @@ impl Store {
     /// Whether a block has so few votes that its successor may replace it.
     /// Validators who signed two blocks count here.
     pub(crate) fn is_weak(&mut self, place: usize, scores: &Scores) -> Outcome<bool> {
+        let (_, per_slot) = self.justified_balances()?;
+        let needed = percent_of(per_slot, self.s.reorg_head_weight_threshold);
+        let mut weight = score_of(scores, place);
+        // They can only add to it. The head is chosen many times in a slot, and looking for them
+        // among all who vote in one takes longer than all the rest of that.
+        if weight >= needed {
+            return Ok(false);
+        }
         let slot = self.entry(place)?.slot;
         let committee = self.at_block(place, |step| step.slot_committee(slot))??;
         let mut suspects = Vec::new();
@@ -237,7 +245,6 @@ impl Store {
                 suspects.push(member as usize);
             }
         }
-        let mut weight = score_of(scores, place);
         if !suspects.is_empty() {
             // Most of them are slashed, and count all the same.
             let checkpoint = self.counted(&self.justified);
@@ -247,9 +254,7 @@ impl Store {
                 weight = weight.saturating_add(balance);
             }
         }
-        let threshold = self.s.reorg_head_weight_threshold;
-        let (_, per_slot) = self.justified_balances()?;
-        Ok(weight < percent_of(per_slot, threshold))
+        Ok(weight < needed)
     }
 
     /// Whether a payload is what its block says, as far as can be said without its blobs and

@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 40fa31d997ce2df3eddefcca6434dddf8e9cd8c752071acefa16d639c9b04374
+# 0b7494bd311714f7947d3e0424009fccfff19e24be91ce0ee79883049df2d65c
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 602dfec9f3d8c0017a8ca6bfd409960c3e1bb2e550cbf597d65819b00e6d7fdc
-# 012066d7c58d75e82f62e2fa69b6e6e44b9764569d2dbcc25b67ee5d68ed2129
+# 6fb7d3526c2d4028416e80f459b38bf74ec224f485d9e7c0cf8a4a797f1fc352
+# 167ad3056674258578e5db4cd4d289f82694cd38d72bcc91eac4f5ec3496c9a2
 # ea8833fa2e5d286924781b2826efcf1de717370e97091b97f32eb93415b238d4
 # a8ab0eeaeb3efdba417fecc31800229a4c63b7c1be0f11ee8bc0468ecb7fdb5c
 ```
@@ -3011,6 +3011,42 @@ hung up itself after about 68 ms, one round trip: 364 times in 28 minutes. Each 
 handshake. Now, once a node has left three times in a row within a second, new connections from its address get
 no answer for a minute. `a_node_that_hangs_up_at_once_gets_a_rest` tests that, and notices all four mistakes made in it on
 purpose.
+
+**Payloads only for this node's own validators.** From Gloas on, all proposers tell by gossip what they want of their
+payloads, on Hoodi for 31 slots at once. This node took each of them for a validator of its own. So in every
+slot it moved a state on and had the execution client begin a payload that nobody would ask for, and it could hold back
+a late head to build on the one before. Now only validators count that were handed in over the Beacon API, with their fee
+recipient or their preferences.
+
+**An epoch started once.** At the end of each epoch, the chain's thread worked out the next epoch twice: 8 s into the last
+slot for such a payload, and again for the first bid. In between, votes and blocks waited. Now it does that once, at
+three quarters of the slot, or sooner if a bid or a validator of this node needs it.
+
+**Weak heads.** To see whether a late head is weak, the node looked through its slot's committees for validators who had
+signed twice, in each count of the votes, which took 1.6 % of a core in a profile. Those can only make a head stronger, so
+now it only looks for them if the head is weak without them.
+
+The version before, an earlier version of these changes (its commits up to 144b0e8) and Lodestar, on one machine (an
+Intel Xeon at 2.2 GHz) on Hoodi on December 26, 2026, for 30 minutes from 05:22 UTC, 15 minutes after the last of them had
+reached the head. The version before also wrote down its long steps:
+
+| | Before | Now | Lodestar |
+|---|---|---|---|
+| The next epoch, ms on the chain's thread, by the median of 5 epochs | 1,919 (1,780 to 2,090) | 594 (589 to 676) | |
+| CPU, % of a core | 54.1 | 50.5 | 71.3 |
+| Memory, MB, by the median and at most | 1,793 / 1,860 | 1,784 / 1,873 | 3,502 / 3,726 |
+| New head, s, by the median and for nine of ten | 1.009 / 1.611 | 1.000 / 1.642 | 1.014 / 1.634 |
+| Block, ms after Lodestar's, by the median of 144 | -19 | -10.5 | |
+| Payload, ms after Lodestar's, by the median of 144 | 15.5 | 6 | |
+
+- **The next epoch's times** in the second column are those of a version that wrote down its long steps, too, and lacked
+  only the change for weak heads. It ran beside the others and took 53.1 % of a core.
+- **Both versions were still fetching older data**, which is most of the difference to the 42 % above.
+- **Arrival times** are as before: these differences are no larger than those between two nodes with the same program.
+
+`a_late_block_stays_for_the_proposers_of_others`, `who_hands_in_preferences_works_here`,
+`a_proposer_that_the_head_does_not_know_may_be_ours` and `an_epoch_is_started_once` test the new rules. Of six mistakes
+made in them on purpose, the tests notice all.
 
 ## Izar
 
