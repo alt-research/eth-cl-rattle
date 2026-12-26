@@ -15,6 +15,7 @@ use crate::executor::Executing;
 use crate::fetcher::{Fetching, Find, Wish};
 use crate::files::parse_block;
 use crate::join::save_groups;
+use crate::memory::release_kept;
 use crate::network::{Event, Order, Share};
 use crate::news::News;
 use crate::node::{NO_ROOT, Node, log, payload_records};
@@ -198,6 +199,8 @@ pub struct Chain<'a> {
     custody_counted: (u64, usize),
     /// The last head for which the next epoch's state was made.
     prepared: Root,
+    /// The epoch in which freed memory was given back last.
+    released: Option<u64>,
     archive: Option<Archive>,
     /// Keeps old payloads without their bodies, with an execution client.
     blinding: Option<Blinding>,
@@ -322,6 +325,7 @@ impl<'a> Chain<'a> {
             subnet_peers: Vec::new(),
             custody_counted: (u64::MAX, 0),
             prepared: [0; 32],
+            released: None,
             archive: None,
             blinding: None,
             packing: None,
@@ -428,6 +432,7 @@ impl<'a> Chain<'a> {
             self.publish_light(now);
             self.serve_validators();
             self.prepare_epoch();
+            self.release_memory();
             self.send_made();
             if let Some(link) = &mut self.slashing {
                 let (seen, node, desk) = (&mut self.seen, &mut self.node, &mut self.desk);
@@ -595,6 +600,25 @@ impl<'a> Chain<'a> {
         if let Err(invalid) = self.node.prepare_epoch() {
             log(&format!("The next epoch isn't prepared: {}", invalid.0));
         }
+    }
+
+    /// Gives freed memory back once in each epoch, late in a slot. The first slot's block is when
+    /// most of the last epoch's lists are dropped, so that has to be over. A large network's
+    /// states have hundreds of megabytes of them.
+    fn release_memory(&mut self) {
+        let store = &self.node.store;
+        let epoch = store.current_epoch();
+        let per_epoch = self.node.settings.spec.slots_per_epoch;
+        let is_first = store.current_slot().checked_rem(per_epoch) == Some(0);
+        if is_first
+            || !self.follows
+            || self.released == Some(epoch)
+            || store.time_into_slot_ms() < prepare_ms(store)
+        {
+            return;
+        }
+        self.released = Some(epoch);
+        release_kept();
     }
 
     /// Sends new updates for light clients to other nodes, once this node follows the

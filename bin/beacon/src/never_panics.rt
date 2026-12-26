@@ -89,6 +89,12 @@ mod threads {
     pub use std::thread::spawn_detached as detach;
 }
 
+/// Rattle's allocator keeps large blocks that were freed, and segments that became empty. This
+/// gives them back to Linux. `main.rs` has a stand-in for Cargo's builds.
+mod memory {
+    pub use std::alloc::release_kept;
+}
+
 /// SIGINT and SIGTERM, which `beacon node` waits for while the router maps its ports, to
 /// take the mappings away before it ends. `main.rs` has a stand-in for Cargo's builds,
 /// whose library can't wait for signals.

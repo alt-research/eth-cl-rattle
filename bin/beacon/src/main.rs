@@ -108,6 +108,12 @@ mod threads {
     }
 }
 
+/// Rattle's allocator can be told to give freed memory back. Rust's library can't tell that to
+/// the allocator of the system.
+mod memory {
+    pub fn release_kept() {}
+}
+
 /// Rattle's library can wait for signals, and Rust's can't. So Cargo's builds never wait
 /// for one, and end at once on SIGINT or SIGTERM, as they always did.
 mod signals {
