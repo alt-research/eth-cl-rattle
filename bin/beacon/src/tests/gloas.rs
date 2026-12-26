@@ -884,6 +884,13 @@ fn validators_go_into_gloas() {
     let handed = Handed::Preferences(wish.clone());
     assert_eq!(chain.api(|api| api.take(handed)), Ok(()));
     assert_eq!(chain.letters(Topic::Preferences).len(), 1);
+    // Its proposer works here then, also if the message has come by gossip before.
+    let desk = std::mem::replace(&mut chain.desk, Desk::new());
+    let handed = Handed::Preferences(wish.clone());
+    assert_eq!(chain.api(|api| api.take(handed)), Ok(()));
+    assert!(chain.desk.is_own(0) && !chain.desk.is_own(1));
+    assert_eq!(chain.letters(Topic::Preferences).len(), 0);
+    chain.desk = desk;
     let known = chain.api(|api| api.preferences(None, Some(&genesis_root)));
     assert!(known.unwrap() == [wish]);
     let known = chain.api(|api| api.preferences(Some(FIRST), None));

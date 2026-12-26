@@ -152,6 +152,8 @@ fn with_late_block(
         assert_eq!(node.own_slots, if is_own { vec![4] } else { vec![] });
         // Only a proposer of ours needs a payload.
         assert_eq!(desk.ready.is_some(), is_own);
+        // It isn't the epoch's last slot, so the next one has time.
+        assert!(node.store.epoch_after_head().is_some());
         let late = add(node, &parent, 3);
         set_time(node, 3, 4500);
         look(node, &mut desk, &client, parent, late);
@@ -303,4 +305,24 @@ fn an_epoch_is_started_once() {
             }
         });
     }
+}
+
+#[test]
+fn a_proposer_that_the_head_does_not_know_may_be_ours() {
+    let client = Client::new("unknown");
+    let s = spec(Fork::Fulu);
+    let state = genesis(&s, 4);
+    let engine = Some((client.url.as_str(), client.secret.as_str()));
+    with_client("unknown", &s, &state, engine, |node| {
+        let mut desk = Desk::new();
+        desk.pay(PROPOSER, [7; 20]);
+        let first = node.head;
+        add(node, &first, 1);
+        node.settle().unwrap();
+        // The state after it knows the proposers of its own epoch and of the next one.
+        set_time(node, 17, 100);
+        desk.prepare(node);
+        assert!(node.own_slots.is_empty());
+        assert!(desk.ready.is_some_and(|ready| ready.slot == 18));
+    });
 }

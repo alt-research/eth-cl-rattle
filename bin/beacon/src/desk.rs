@@ -414,9 +414,14 @@ impl Desk {
     /// Notes that a proposer works through this node, as its preferences were handed in here.
     pub fn note_own_preferences(&mut self, signed: &SignedProposerPreferences) {
         let wanted = &signed.message;
-        if !self.recipients.contains(&wanted.validator_index) {
+        if !self.is_own(wanted.validator_index) {
             self.pay(wanted.validator_index, wanted.fee_recipient);
         }
+    }
+
+    /// Whether a validator proposes through this node.
+    pub fn is_own(&self, validator: u64) -> bool {
+        self.recipients.contains(&validator)
     }
 
     /// Those of a slot, with a dependent root, or all.
@@ -566,7 +571,7 @@ impl Desk {
         let is_own = match answer {
             // The preferences of all proposers come by gossip, so they don't say it.
             Ok(Some(Ok(proposer))) => {
-                let is_own = self.recipients.contains(&proposer);
+                let is_own = self.is_own(proposer);
                 self.is_foreign = !is_own;
                 is_own
             }

@@ -640,7 +640,8 @@ fn a_payload_comes_before_its_block() {
                 .is_none()
         );
         let last = feed.send_columns(&made);
-        assert!(handed[0].1 < last);
+        // Both can be in the same millisecond.
+        assert!(handed[0].1 <= last);
         let available = feed.wait_for("execution_payload_available", &made.root, 2000);
         let added = feed.wait_for("execution_payload", &made.root, 2000);
         assert!(last <= available.unwrap() && available <= added);
