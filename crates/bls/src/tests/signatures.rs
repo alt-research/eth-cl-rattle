@@ -225,3 +225,27 @@ fn keys_come_back_from_their_coordinates() {
     assert!(PublicKey::from_coordinates(&wrong, &outer).is_some());
     assert_eq!(PublicKey::from_bytes(&wrong), None);
 }
+
+#[test]
+fn keys_come_back_from_their_half() {
+    assert_eq!(std::mem::size_of::<HalfKey>(), 48);
+    let mut random = Random::new(25);
+    let mut signs = [0, 0];
+    for _ in 0..40 {
+        let key = secret(&mut random).public_key();
+        let bytes = key.to_bytes();
+        signs[(bytes[0] >> 5 & 1) as usize] += 1;
+        // The key itself, and what decompressing its bytes finds.
+        assert_eq!(HalfKey::of(&Some(key)).with(&bytes), Some(key));
+        let found = PublicKey::from_bytes(&bytes);
+        assert_eq!(HalfKey::of(&found).with(&bytes), Some(key));
+    }
+    assert!(signs[0] > 5 && signs[1] > 5);
+    // Bytes that are no valid key stay so.
+    let infinity = Affine::<Fp>::infinity().to_bytes();
+    for wrong in [outside(&mut random), infinity, [0; 48], [0xff; 48]] {
+        let found = PublicKey::from_bytes(&wrong);
+        assert_eq!(found, None);
+        assert_eq!(HalfKey::of(&found).with(&wrong), None);
+    }
+}
