@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 6dda9f415521ab5329c143273c2047cbf73bfc91a3cd1e398c11ba8ef24a5c86
+# c1679dd9b753dc45b6071653a9ca2d6bafbf157b866fb557a275952a658765c7
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 6fb7d3526c2d4028416e80f459b38bf74ec224f485d9e7c0cf8a4a797f1fc352
-# 1a05caca266b64ebd8133a0ea0dc5f98104260d0e2b6fb5bfe523df5ba625e74
-# ea8833fa2e5d286924781b2826efcf1de717370e97091b97f32eb93415b238d4
-# a8ab0eeaeb3efdba417fecc31800229a4c63b7c1be0f11ee8bc0468ecb7fdb5c
+# 03c96d0982bcdfdb89133bf8f703874def12983bfb006c52091ac7548e2eec5d
+# 7778c94bdfcd757d156fa75c940358170d6d06bc23c2a59637f1db50f971534c
+# b848575118184a7facee0286dfc2455eb932202fb792f19db2e13bec009261ad
+# 28943a566bcf90fc86b676d2bff08f557803dbe8cfd6f3b5ac692f9e72b58050
 ```
 
 ## The vectors
@@ -3036,6 +3036,37 @@ long it took to give memory back.
   before, and 7 ms after. That is within what nodes with the same program differ by.
 
 `memory_is_given_back_once_an_epoch` tests when that happens, and notices all three mistakes made in it on purpose.
+
+**Half of each decoded key.** A node keeps the public keys of all validators as points, since decompressing one takes a
+square root. Hoodi has about 1.74 million. For each, the table held the key's 48 bytes and both coordinates of its point,
+152 bytes in all. But x is in the key's bytes already, and takes one multiplication to get from there. So now only y is
+kept beside them, which makes 96 bytes. The table's places take four bytes each and not eight. That should save
+about 110 MB on Hoodi.
+
+Two runs on one machine on Hoodi on December 26, 2026, each for 30 minutes: from 11:11 UTC with this version beside two nodes
+with the version before, and from 12:24 UTC with two nodes beside one with the version before. All are programs with
+proofs. Those of the second run also noted the steps of each payload:
+
+| | Before, first run | Now, first run | Before, second run | Now, second run |
+|---|---|---|---|---|
+| Memory, MB, by the median | 1,422 and 1,399 | 1,303 | 1,432 | 1,361 and 1,364 |
+| Memory, MB, at most | 1,508 and 1,515 | 1,387 | 1,528 | 1,420 and 1,458 |
+| CPU, % of a core | 46.9 and 47.3 | 42.2 | 44.4 | 40.0 and 39.6 |
+| Received, KB/s | 1,263 and 1,325 | 1,098 | 1,438 | 1,171 and 1,159 |
+| Block, ms after Lodestar's | -23.5 and -34 | 1 | -28 | -31 and -3 |
+| Payload, ms after Lodestar's | 23 and 13.5 | 109 | -3 | -38 and -4 |
+| From a payload's last piece to its announcement, ms | – | – | 5.8 | 5.8 and 6.1 |
+
+- **What it brings:** 68 to 119 MB less. ethlambda took 1,778 and 1,801 MB in these runs, and Lodestar 3,699 and 3,869.
+- **What it costs:** in four runs each over 109 blocks of Hoodi, one after the other, checking a block's signatures took 16.6 to
+  18.7 ms by the median, and 16.2 to 16.9 with the version before. Applying one took the same.
+- **CPU:** the nodes with this version also received less data, so the lower numbers don't show that it takes less.
+- **Late payloads in the first run** weren't this program's doing, as the second run shows: there, both nodes with this
+  version had them no later, and all three took the same time from the last piece to the announcement. The three nodes got a
+  payload's message 23 to 28 ms apart by the median, on the same machine. Each has its own peers.
+
+`keys_come_back_from_their_half` tests that, also with bytes that are no valid key. Of five mistakes made on purpose in the
+half keys and in the table's places, the tests notice all.
 
 **A node that hangs up at once.** A node of the public `hegota-devnet-0` dialed ours again and again over QUIC, and
 hung up itself after about 68 ms, one round trip: 364 times in 28 minutes. Each time costs both sides a full
