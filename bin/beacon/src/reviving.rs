@@ -72,7 +72,7 @@ impl Revived {
 }
 
 /// How far it is to a state that is wanted, in blocks. `None` if it can't be made.
-fn distance(store: &Store, wanted: &Wanted) -> Option<u64> {
+pub fn distance(store: &Store, wanted: &Wanted) -> Option<u64> {
     let place = store.find(&wanted.root)?;
     let from = store.epoch_of(store.entries.get(place)?.slot);
     let start = wanted.epoch.checked_mul(store.s.slots_per_epoch)?;

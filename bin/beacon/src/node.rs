@@ -14,7 +14,7 @@ use crate::files::{parse_block, parse_envelope, parse_state, read};
 use crate::keys::learn_keys;
 use crate::light::{Light, period_of};
 use crate::queue::Queue;
-use crate::reviving::Job;
+use crate::reviving::{Job, distance};
 use crate::source::Source;
 use crate::trusted::{check_age, check_network, check_root};
 use database::Database;
@@ -794,7 +794,14 @@ impl Node<'_> {
     }
 
     fn make_again(&mut self, wanted: &Wanted) -> Result<(), String> {
+        let mut left = None;
         while let Some(job) = Job::toward(&self.store, wanted) {
+            // Each piece brings it nearer.
+            let distance = distance(&self.store, wanted);
+            if left.is_some() && distance >= left {
+                return Err("a state doesn't come back".to_string());
+            }
+            left = distance;
             let database = &self.database;
             let read = |name: &store::Name| database.block(&name.root);
             let revived = job.run(self.settings.spec, &read, &|| false)?;
