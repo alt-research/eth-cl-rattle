@@ -1,6 +1,6 @@
 // The cells of an extended blob, and checking their proofs (EIP-7594).
 
-use crate::blob::{read_blob, read_elements, read_point};
+use crate::blob::{read_blob, read_elements, read_points};
 use crate::fft::{reverse_bits, scale_by_powers};
 use crate::{
     BYTES_PER_CELL, CELLS_PER_EXT_BLOB, Error, FIELD_ELEMENTS_PER_BLOB, FIELD_ELEMENTS_PER_CELL,
@@ -170,15 +170,8 @@ impl Setup {
             return Ok(true);
         }
         let (distinct, commitment_indices) = find_distinct(commitments);
-        let more = count.saturating_add(FIELD_ELEMENTS_PER_CELL);
-        let mut points = Vec::with_capacity(distinct.len().saturating_add(more));
-        for commitment in &distinct {
-            points.push(read_point(commitment)?);
-        }
-        let mut decoded = Vec::with_capacity(count);
-        for proof in proofs {
-            decoded.push(read_point(proof)?);
-        }
+        let points = read_points(&distinct)?;
+        let decoded = read_points(proofs)?;
         let challenge = compute_verify_cell_kzg_proof_batch_challenge(
             &distinct,
             &commitment_indices,

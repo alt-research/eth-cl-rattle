@@ -385,5 +385,5 @@ batch-pass_is_in_subgroup = record {
 abbrev pub batch-are_in_subgroup {𝓁} : batch-are_in_subgroup-given {𝓁, _}
 batch-are_in_subgroup = record {
   loop-pass = λ now. ⊤;
-  loop-pass-measure = λ now. 16 - now.pass;
+  loop-pass-measure = λ now. now.passes - now.pass;
 }
