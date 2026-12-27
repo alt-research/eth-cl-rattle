@@ -584,10 +584,12 @@ fn builders_are_asked_for_bids() {
         builders: vec![builders.honest.entry.clone(), silent.entry.clone()],
         ..Wishes::none()
     };
+    chain.wait_for(slot);
     let new =
         chain.api(|api| api.new_block(slot, types::Reveal::Signature(randao), &[9; 32], &wishes));
-    let Err(Refusal::Later(ticket)) = new else {
-        panic!("it waits for no builder");
+    let ticket = match new {
+        Err(Refusal::Later(ticket)) => ticket,
+        other => panic!("it waits for no builder: {:?}", other.err()),
     };
     for reveal in [transition::constants::INFINITY_SIGNATURE, wrong] {
         let others = Wishes {
