@@ -406,43 +406,69 @@ fn proposers_of_the_last_epoch_are_known() {
     }
 }
 
+/// Compares what the API says of a block's rewards with how the balances changed. Gives
+/// whether anyone of the sync committee lost something, and whether anyone gained.
+fn check_rewards(node: &mut Node, s: &Spec, slot: u64, root: Root, parent: Root) -> [bool; 2] {
+    let after = state_of(node, &root);
+    let before = moved(s, &state_of(node, &parent), slot);
+    let mut rest = Rest::new();
+    let api = &mut rest.api(node);
+    let block = beacon_api::Node::find_block(api, &Id::Root(root)).unwrap();
+    let sync = apart(api, About::SyncCommittee(Id::Root(root))).sync_rewards(&block);
+    let sync = sync.unwrap();
+    // 32 places for 24 validators, each of whom is named once.
+    assert_eq!(sync.len(), 24);
+    let shown = apart(api, About::Proposer(Id::Slot(slot))).block_rewards(&block);
+    let shown = shown.unwrap();
+    let proposer = shown.proposer_index;
+    assert!(shown.attestations > 0 && shown.sync_aggregate > 0);
+    assert_eq!(shown.total, shown.attestations + shown.sync_aggregate);
+    let mut signs = [false; 2];
+    for index in 0..COUNT {
+        let gained = balance(&after, index) - balance(&before, index);
+        let mut wanted = 0;
+        for (member, reward) in &sync {
+            if *member == index {
+                signs[(*reward > 0) as usize] = true;
+                wanted += reward;
+            }
+        }
+        if index == proposer {
+            wanted += shown.total as i64;
+        }
+        assert_eq!(gained, wanted, "slot {slot}, validator {index}");
+    }
+    signs
+}
+
 #[test]
 fn rewards_are_what_the_balances_gain() {
     with_chain("rewards", |node, s, roots| {
-        let mut rest = Rest::new();
         // Two come after an empty slot, and two start an epoch.
         for slot in [24, 32, 34] {
-            let root = roots[slot as usize];
-            let after = state_of(node, &root);
-            let before = moved(s, &state_of(node, &roots[slot as usize - 1]), slot);
-            let api = &mut rest.api(node);
-            let block = beacon_api::Node::find_block(api, &Id::Root(root)).unwrap();
-            let sync = apart(api, About::SyncCommittee(Id::Root(root))).sync_rewards(&block);
-            let sync = sync.unwrap();
-            // 32 places for 24 validators, each of whom is named once.
-            assert_eq!(sync.len(), 24);
-            let shown = apart(api, About::Proposer(Id::Slot(slot))).block_rewards(&block);
-            let shown = shown.unwrap();
-            let proposer = shown.proposer_index;
-            assert!(shown.attestations > 0 && shown.sync_aggregate > 0);
-            assert_eq!(shown.total, shown.attestations + shown.sync_aggregate);
-            let mut signs = [false; 2];
-            for index in 0..COUNT {
-                let gained = balance(&after, index) - balance(&before, index);
-                let mut wanted = 0;
-                for (member, reward) in &sync {
-                    if *member == index {
-                        signs[(*reward > 0) as usize] = true;
-                        wanted += reward;
-                    }
-                }
-                if index == proposer {
-                    wanted += shown.total as i64;
-                }
-                assert_eq!(gained, wanted, "slot {slot}, validator {index}");
-            }
-            assert_eq!(signs, [true; 2]);
+            let (root, parent) = (roots[slot as usize], roots[slot as usize - 1]);
+            assert_eq!(check_rewards(node, s, slot, root, parent), [true; 2]);
         }
+    });
+}
+
+/// Blocks look different after a fork, and the one that begins it builds on one from before.
+#[test]
+fn rewards_of_blocks_around_a_fork() {
+    let mut s = spec(Fork::Altair);
+    s.epochs[Fork::Bellatrix.index()] = 1;
+    let before = s.at(Fork::Altair);
+    with_genesis("rewards-fork", &before, &genesis(&before, 10), |node| {
+        let mut parent = node.head;
+        for slot in 1..=9 {
+            let root = extend(node, slot);
+            if slot >= 7 {
+                let s = node.spec_at(slot - 1);
+                assert_eq!(check_rewards(node, &s, slot, root, parent), [true; 2]);
+            }
+            parent = root;
+        }
+        assert_eq!(node.spec_at(8).fork, Fork::Bellatrix);
     });
 }
 
