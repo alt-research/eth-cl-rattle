@@ -73,6 +73,8 @@ struct Disk {
     /// What is on the disk for sure, and what may be.
     synced: BTreeMap<String, usize>,
     changes: Vec<Change>,
+    /// Whether a start leaves out the syncs of `opening`, as a control.
+    skips_opening: bool,
 }
 
 impl Disk {
@@ -193,6 +195,12 @@ impl Disk {
     }
 
     fn recover(&mut self) -> Recovered {
+        // As `Folder::open` does.
+        if !self.skips_opening {
+            for action in opening(&FOLDERS) {
+                self.perform(&action);
+            }
+        }
         let mut recovery = Recovery::new(NETWORK, &self.list());
         while let Some(name) = recovery.next() {
             recovery.take(self.read(&name));
@@ -2216,4 +2224,147 @@ fn columns_wait_until_all_of_them_are_here() {
     // A file that comes later makes its pack wait for it.
     index.add(&Name::of_column(names[0].slot, block, 4));
     assert_eq!(packs(&index, 0, 8), [2]);
+}
+
+/// Where a node goes on in `deeds` after a start that found these pointers.
+fn place_after(deeds: &[Deed], found: Option<Pointers>) -> usize {
+    match found {
+        Some(head) => {
+            1 + deeds
+                .iter()
+                .position(|deed| matches!(deed, Deed::Point(p) if *p == head))
+                .unwrap()
+        }
+        None => 0,
+    }
+}
+
+/// How many deeds a node does after a start before the power fails.
+const GOES_ON: usize = 12;
+
+/// The program is killed before and during each action, and the kernel keeps all that it did,
+/// synced or not. Then it starts again and goes on for some deeds, and the power fails at some
+/// step of them. Gives how often that was, and what went wrong.
+fn kill_everywhere(deeds: &[Deed], skips_opening: bool) -> (usize, Vec<String>) {
+    let written = written(deeds);
+    let mut noise = Noise(21);
+    let mut disk = Disk {
+        skips_opening,
+        ..Disk::default()
+    };
+    let mut crashes = 0;
+    let mut wrong = Vec::new();
+    for (action, least) in &actions_of(deeds) {
+        for during in [None, Some(action)] {
+            let mut killed = disk.clone();
+            if let Some(action) = during {
+                killed.perform_part(action, &mut noise);
+            }
+            let recovered = killed.recover();
+            let mut index = recovered.index;
+            let place = place_after(deeds, recovered.found.map(|found| found.pointers));
+            let mut ahead = Vec::new();
+            for deed in deeds.iter().skip(place).take(GOES_ON) {
+                let (actions, records, names) = deed_actions(&index, deed);
+                ahead.extend(actions);
+                records.iter().for_each(|record| index.add_record(record));
+                index.remove_all(&names);
+            }
+            for _ in 0..4 {
+                let stop = noise.below(ahead.len() + 1);
+                let mut copy = killed.clone();
+                for action in &ahead[..stop] {
+                    copy.perform(action);
+                }
+                copy.crash(ahead.get(stop), Loss::Random, &mut noise);
+                crashes += 1;
+                if let Err(error) = check_envelopes(&mut copy, least, &written) {
+                    wrong.push(error);
+                }
+            }
+        }
+        disk.perform(action);
+    }
+    (crashes, wrong)
+}
+
+#[test]
+fn a_start_after_a_kill_loses_nothing_if_the_power_fails() {
+    let deeds = blinding_deeds(48);
+    let (crashes, wrong) = kill_everywhere(&deeds, false);
+    assert!(
+        wrong.is_empty(),
+        "{} of {crashes}: {}",
+        wrong.len(),
+        wrong[0]
+    );
+    assert!(crashes > 2_000, "only {crashes}");
+    // Without the syncs of a start, a whole envelope goes while its blinded one may be lost.
+    let (_, wrong) = kill_everywhere(&deeds, true);
+    assert!(!wrong.is_empty());
+    println!("{crashes} crashes");
+}
+
+/// The same while old blocks and columns are packed: after a kill, the start packs again and
+/// removes the files that a pack has, which may not be on the disk yet.
+fn kill_while_packing(skips_opening: bool) -> (usize, Vec<String>) {
+    let (mut disk, wanted) = before_packing(210);
+    disk.skips_opening = skips_opening;
+    let keep = Keep {
+        blocks_from: 0,
+        columns_from: 20,
+        periods_from: 0,
+    };
+    let index = disk.clone().recover().index;
+    let actions = packing_actions(&disk, &packable(&index, 8));
+    let mut noise = Noise(22);
+    let mut crashes = 0;
+    let mut wrong = Vec::new();
+    for action in &actions {
+        for during in [None, Some(action)] {
+            let mut killed = disk.clone();
+            if let Some(action) = during {
+                killed.perform_part(action, &mut noise);
+            }
+            // What a node does then, as in `packing_gets_to_its_end_however_often_it_crashes`.
+            let mut index = killed.recover().index;
+            let names = index.prunable(&keep);
+            let mut ahead = removals(&names);
+            index.remove_all(&names);
+            let mut started = killed.clone();
+            for action in &ahead {
+                started.perform(action);
+            }
+            ahead.extend(packing_actions(&started, &packable(&index, 8)));
+            for _ in 0..2 {
+                let stop = noise.below(ahead.len() + 1);
+                let mut copy = killed.clone();
+                for action in &ahead[..stop] {
+                    copy.perform(action);
+                }
+                copy.crash(ahead.get(stop), Loss::Random, &mut noise);
+                crashes += 1;
+                if let Err(error) = check_packed(&mut copy, &wanted, 0) {
+                    wrong.push(error);
+                }
+            }
+        }
+        disk.perform(action);
+    }
+    (crashes, wrong)
+}
+
+#[test]
+fn packing_again_after_a_kill_loses_nothing_if_the_power_fails() {
+    let (crashes, wrong) = kill_while_packing(false);
+    assert!(
+        wrong.is_empty(),
+        "{} of {crashes}: {}",
+        wrong.len(),
+        wrong[0]
+    );
+    assert!(crashes > 1_000, "only {crashes}");
+    let (_, wrong) = kill_while_packing(true);
+    assert!(!wrong.is_empty());
+    println!("{crashes} crashes");
 }

@@ -6,7 +6,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use store::{
     Action, ColumnPack, FOLDERS, Kind, MOST_PACKED, Name, Pack, Record, SLASHER_FOLDERS,
-    is_unfinished, removals, unpack_column, writes, writes_together,
+    is_unfinished, opening, removals, unpack_column, writes, writes_together,
 };
 
 /// The files whose columns go into one pack have at most so many bytes together, as the pack is
@@ -64,6 +64,10 @@ impl Folder {
             File::open(&folder)
                 .and_then(|file| sync(&file))
                 .map_err(|error| format!("{folder}: {error}"))?;
+        }
+        // A program that was killed may have left names that aren't on the disk yet.
+        for action in opening(folders) {
+            perform(path, &action)?;
         }
         Ok(Folder {
             path: path.to_string(),
