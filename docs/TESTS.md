@@ -2826,9 +2826,9 @@ what came in, beside Lodestar on the same machine:
 
 So two thirds are older data. The specs want a node to have and to serve the columns of the last 18 days and the
 blocks of about five months, and it fetches them after it began at a checkpoint. By the counters of their containers
-over 15 of these minutes, this node received 1,043 KB/s and Lodestar 333. Lodestar's source has nothing that
-fetches older blocks. Without them, this node's share would be about 340, so at the head itself, both receive about
-the same. By size, gossip that the node had already is about three times as much as what was new.
+over 15 of these minutes, this node received 1,043 KB/s and Lodestar 333. Lodestar's newest source (88c64c3)
+has nothing that fetches older blocks. Without them, this node's share would be about 340, so at the head itself,
+both receive about the same. By size, gossip that the node had already is about three times as much as what was new.
 
 ### Validators on a public devnet
 

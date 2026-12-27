@@ -105,4 +105,11 @@ payloads and requests can take so much memory.
   anything is waited for.
 - Low: 64 clients that say nothing could keep all others out of the Beacon API for half a minute. Now the
   one that has been silent for longest makes room after two seconds.
+- Low: 64 clients that get events could keep all others out for as long as they liked. Now they have places of
+  their own.
+- Low: A client that gets events got no sign of life after a block's events until the next one, so that a proxy could
+  end the connection. The server took a time in milliseconds for one in seconds.
+- Low, in Cargo's builds only: ChaCha20-Poly1305 compared a message's tag up to the first byte that
+  differs, so the time that it took said how much of a made-up tag was right. Now it compares all of it. The programs
+  with proofs always did.
 - Low: An error message of the execution client went into the log whole. It is one short line now.
