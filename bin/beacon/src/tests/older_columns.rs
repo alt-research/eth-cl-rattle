@@ -3,6 +3,7 @@
 
 use super::backfill::{SETUP, Way, histories, key, restart, run, with_nodes_from, write};
 use super::gloas::genesis;
+use super::packing::note_anchor;
 use crate::backfill::Backfiller;
 use crate::node::Node;
 use crate::packing::Packer;
@@ -190,8 +191,11 @@ fn alone(node: &Node, made: &[Made]) -> Vec<u64> {
         .collect()
 }
 
-/// Has another thread pack all that can be packed.
-fn pack_the_rest(node: &mut Node) {
+/// Has another thread pack all that no restart needs, once the node has noted where it starts.
+fn pack_the_rest(node: &mut Node, made: &[Made]) {
+    for one in &made[made.len() - 2..] {
+        note_anchor(node, one.slot(), one.root);
+    }
     let (packer, mut packing) = Packer::new(node.database.files());
     let thread = std::thread::spawn(move || packer.run());
     let mut now = 0;
@@ -289,7 +293,7 @@ fn large_blocks_wait_for_no_others() {
         assert!(split.len() > 30, "{split:?}");
         let packs = packs(&nodes[0]);
         assert!(split.iter().all(|slot| !packs.contains(&(slot / 64))));
-        pack_the_rest(&mut nodes[0]);
+        pack_the_rest(&mut nodes[0], made);
         assert_eq!(alone(&nodes[0], made), []);
         check_from(&nodes[0], made, 0);
     });
@@ -423,7 +427,7 @@ fn a_bad_block_splits_its_pack() {
                 thread.join().unwrap();
             }
             // They join the others of their pack later.
-            pack_the_rest(&mut nodes[0]);
+            pack_the_rest(&mut nodes[0], made);
             assert_eq!(alone(&nodes[0], made), []);
             restart(&mut nodes[0]);
             check_from(&nodes[0], made, 0);

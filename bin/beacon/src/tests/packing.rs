@@ -29,30 +29,33 @@ fn save_chain(node: &mut Node) -> Vec<Root> {
         roots.push(root);
     }
     for slot in [LAST - 1, LAST] {
-        let anchor = Place {
-            slot,
-            root: roots[(slot - FIRST) as usize],
-        };
-        let mut state = BeaconState::zero(&s);
-        state.slot = slot;
-        let record = Record::state(anchor.root, encode(&s, &state)).unwrap();
-        node.database.save(&[record]).unwrap();
-        let checkpoint = Checkpoint {
-            epoch: slot / 8,
-            root: anchor.root,
-        };
-        node.database
-            .point(Pointers {
-                network: node.genesis.validators_root,
-                anchor,
-                head: anchor,
-                justified: checkpoint,
-                finalized: checkpoint,
-            })
-            .unwrap();
+        note_anchor(node, slot, roots[(slot - FIRST) as usize]);
     }
     node.anchor.slot = LAST;
     roots
+}
+
+/// Saves a state for a block, and pointers that begin with it.
+pub(super) fn note_anchor(node: &mut Node, slot: u64, root: Root) {
+    let s = node.spec_at(slot);
+    let anchor = Place { slot, root };
+    let mut state = BeaconState::zero(&s);
+    state.slot = slot;
+    let record = Record::state(root, encode(&s, &state)).unwrap();
+    node.database.save(&[record]).unwrap();
+    let checkpoint = Checkpoint {
+        epoch: slot / 8,
+        root,
+    };
+    node.database
+        .point(Pointers {
+            network: node.genesis.validators_root,
+            anchor,
+            head: anchor,
+            justified: checkpoint,
+            finalized: checkpoint,
+        })
+        .unwrap();
 }
 
 /// What another node gets that asks for all blocks.
