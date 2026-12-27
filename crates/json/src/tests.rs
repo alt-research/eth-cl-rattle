@@ -96,7 +96,12 @@ fn one_by_one(text: &str) -> Option<Vec<u8>> {
     if digits.len() % 2 == 1 {
         return None;
     }
-    Some(digits.chunks(2).map(|pair| pair[0] << 4 | pair[1]).collect())
+    Some(
+        digits
+            .chunks(2)
+            .map(|pair| pair[0] << 4 | pair[1])
+            .collect(),
+    )
 }
 
 #[test]

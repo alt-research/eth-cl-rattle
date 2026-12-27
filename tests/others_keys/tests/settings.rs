@@ -241,12 +241,7 @@ fn files_that_teku_refuses() {
         text.insert_str(0, "PRESET_BASE: 'mainnet'\n");
         let read = read(text.as_bytes());
         match name {
-            "missingAltairField" => tally.differs(
-                name,
-                "with the forks of the preset, Altair would start after them",
-                read == Err("a fork starts before the one before it".to_string()),
-            ),
-            "empty" | "almostEmpty" | "missingChurnLimit" => {
+            "empty" | "almostEmpty" | "missingChurnLimit" | "missingAltairField" => {
                 tally.differs(
                     name,
                     "a setting that a file leaves out has the value of the preset, as in Prysm",
@@ -528,8 +523,9 @@ const OLDER: &str = "ALTAIR_FORK_EPOCH: 0\nBELLATRIX_FORK_EPOCH: 0\nCAPELLA_FORK
     GLOAS_FORK_EPOCH: 600000\n";
 
 /// Learned from Lodestar, Grandine and ethlambda, which refuse such schedules. The specs say
-/// that no two entries have the same epoch, that no limit is above
-/// `MAX_BLOB_COMMITMENTS_PER_BLOCK`, and that no gas limit is from before Gloas.
+/// that no two entries have the same epoch, and that no limit is above
+/// `MAX_BLOB_COMMITMENTS_PER_BLOCK`. They also want none from before Fulu or Gloas, which the
+/// networks of Prysm's and Lodestar's tests have, so those are read.
 #[test]
 fn schedules_that_the_specs_forbid() {
     let right = "BLOB_SCHEDULE:\n  - EPOCH: 500000\n    MAX_BLOBS_PER_BLOCK: 4096\nGAS_LIMIT_SCHEDULE:\n  - EPOCH: 600000\n    GAS_LIMIT: 100000000\n";
@@ -545,16 +541,8 @@ fn schedules_that_the_specs_forbid() {
             "BLOB_SCHEDULE:\n  - EPOCH: 500000\n    MAX_BLOBS_PER_BLOCK: 4097\n",
         ),
         (
-            "a blob limit from before Fulu",
-            "BLOB_SCHEDULE:\n  - EPOCH: 499999\n    MAX_BLOBS_PER_BLOCK: 15\n",
-        ),
-        (
             "two gas limits from one epoch on",
             "GAS_LIMIT_SCHEDULE:\n  - EPOCH: 600000\n    GAS_LIMIT: 100000000\n  - EPOCH: 600000\n    GAS_LIMIT: 200000000\n",
-        ),
-        (
-            "a gas limit from before Gloas",
-            "GAS_LIMIT_SCHEDULE:\n  - EPOCH: 599999\n    GAS_LIMIT: 100000000\n",
         ),
     ] {
         if small(&format!("{OLDER}{lines}")).is_ok() {

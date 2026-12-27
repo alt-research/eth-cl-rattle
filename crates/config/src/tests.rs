@@ -46,15 +46,18 @@ fn a_fork_that_the_file_does_not_plan() {
 fn nothing_comes_from_mainnet() {
     let spec = read(TO_ELECTRA.as_bytes()).unwrap();
     assert_eq!(spec.fork_at(u64::MAX - 1), Fork::Electra);
-    assert_eq!((&spec.blob_schedule, &spec.gas_limit_schedule), (&vec![], &vec![]));
+    assert_eq!(
+        (&spec.blob_schedule, &spec.gas_limit_schedule),
+        (&vec![], &vec![])
+    );
     let first = b"PRESET_BASE: 'mainnet'\nALTAIR_FORK_EPOCH: 18446744073709551615\n";
     assert_eq!(read(first).unwrap().fork_at(u64::MAX - 1), Fork::Phase0);
     // Fulu can't come before Altair does.
     assert!(read(b"PRESET_BASE: 'mainnet'\nFULU_FORK_EPOCH: 5\n").is_err());
 }
 
-/// The entries can be in any order. The specs let no two be of one epoch, none be from before
-/// its fork, and no block have more blobs than commitments fit in.
+/// The entries can be in any order. The specs let no two be of one epoch, and no block have more
+/// blobs than commitments fit in.
 #[test]
 fn schedules() {
     let with = |name: &str, entries: &[(u64, u64)]| {
@@ -76,9 +79,11 @@ fn schedules() {
     assert!(blobs(&[(3, 4096)]).is_ok());
     let never = u64::MAX;
     assert!(blobs(&[(3, 9), (never, 0), (never, 0)]).is_ok());
+    // One from before Fulu, which starts at 3. Until then, Electra's limit counts.
+    let early = blobs(&[(1, 4), (2, 5)]).unwrap();
+    assert_eq!((early.max_blobs(2), early.max_blobs(3)), (9, 5));
     for (wrong, reason) in [
         (blobs(&[(3, 4097)]), "4097 blobs"),
-        (blobs(&[(2, 4)]), "epoch 2 is from before"),
         (blobs(&[(5, 6), (4, 6), (5, 9)]), "epoch 5 has two"),
     ] {
         let error = wrong.unwrap_err();
@@ -88,8 +93,8 @@ fn schedules() {
     let spec = gas(&[(6, 200), (5, 100)]).unwrap();
     assert_eq!(spec.scheduled_gas_limit(5), Some(100));
     assert_eq!(spec.scheduled_gas_limit(4), None);
-    assert!(gas(&[(4, 100)]).unwrap_err().contains("epoch 4 is from before"));
-    assert!(gas(&[(5, 1), (5, 2)]).unwrap_err().contains("epoch 5 has two"));
+    let twice = gas(&[(5, 1), (5, 2)]).unwrap_err();
+    assert!(twice.contains("epoch 5 has two"), "{twice}");
 }
 
 /// What a file says can't be lost without a word.

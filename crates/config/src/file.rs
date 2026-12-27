@@ -44,30 +44,23 @@ pub fn read(text: &[u8]) -> Result<Spec, String> {
     if spec.slots_per_epoch == 0 {
         return Err("epochs have to be longer".to_string());
     }
-    check_schedule(
-        "BLOB_SCHEDULE",
-        &spec.blob_schedule,
-        spec.start_of(Fork::Fulu),
-    )?;
+    check_schedule("BLOB_SCHEDULE", &spec.blob_schedule)?;
     for (_, blobs) in &spec.blob_schedule {
         if *blobs > spec.max_blob_commitments_per_block {
             return Err(format!("BLOB_SCHEDULE: a block can't have {blobs} blobs"));
         }
     }
-    let gloas = spec.start_of(Fork::Gloas);
-    check_schedule("GAS_LIMIT_SCHEDULE", &spec.gas_limit_schedule, gloas)?;
+    check_schedule("GAS_LIMIT_SCHEDULE", &spec.gas_limit_schedule)?;
     Ok(spec)
 }
 
-/// The specs let no two entries have the same epoch, and none be from before the fork that has
-/// the schedule. Tools that make networks may list several that never come.
-fn check_schedule(name: &str, schedule: &[(u64, u64)], fork: u64) -> Result<(), String> {
+/// The specs let no two entries have the same epoch. Tools that make networks may list several
+/// that never come, though. Nor do the specs let an entry be from before the fork that has the
+/// schedule, but the test networks of Prysm and Lodestar have such ones. They do no harm: in the
+/// fork, the newest one counts like any other.
+fn check_schedule(name: &str, schedule: &[(u64, u64)]) -> Result<(), String> {
     let mut seen: Vec<u64> = Vec::with_capacity(schedule.len());
     for (epoch, _) in schedule {
-        if *epoch < fork {
-            let reason = "is from before the fork that has it";
-            return Err(format!("{name}: the entry of epoch {epoch} {reason}"));
-        }
         if *epoch != types::FAR_FUTURE && seen.contains(epoch) {
             return Err(format!("{name}: epoch {epoch} has two entries"));
         }
