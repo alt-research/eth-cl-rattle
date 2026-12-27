@@ -33,7 +33,9 @@ use produce::{
 use sidecars::Custody;
 use table::Table;
 use transition::Step;
-use transition::constants::{PAYLOAD_BUILDER_VERSION, SYNC_COMMITTEE_SUBNET_COUNT};
+use transition::constants::{
+    INFINITY_SIGNATURE, PAYLOAD_BUILDER_VERSION, SYNC_COMMITTEE_SUBNET_COUNT,
+};
 use types::SignedExecutionPayloadBid;
 use types::builder::{BuilderEntry, SignedBuilderBid};
 use types::network::{
@@ -668,7 +670,14 @@ impl Desk {
         let Some(place) = store.find(&parent) else {
             return Err("there is no head".to_string());
         };
-        let parent_gas_limit = store.gas_limit(place).unwrap_or(0);
+        // That of the payload that the block builds on. Without the parent's own, it is the
+        // last one before, as gossip checks bids.
+        let built_on = if is_full {
+            Some(place)
+        } else {
+            store.last_payload_before(place)
+        };
+        let parent_gas_limit = store.gas_limit(built_on.unwrap_or(place)).unwrap_or(0);
         let Some(entry) = store.entries.get(place) else {
             return Err("there is no head".to_string());
         };
@@ -755,6 +764,10 @@ impl Desk {
                 "a blinded block of slot {slot} is signed, and a second block would be slashable"
             )));
         }
+        // A block without a reveal only shows what it would be, and nobody can sign it. It
+        // leaves nothing here, so that it takes the place of no block that will be signed.
+        let is_sample =
+            matches!(&reveal, Reveal::Signature(signature) if *signature == INFINITY_SIGNATURE);
         self.looked = None;
         self.make_ready(node, slot).map_err(Refusal::Failed)?;
         if let Some(ready) = &self.ready
@@ -860,10 +873,14 @@ impl Desk {
             match bid_block(ready, shared, &wish, contents.clone(), bid, *total) {
                 Ok(mut new) => {
                     let root = new.block.root(&ready.s);
-                    self.made = Some(root);
+                    if !is_sample {
+                        self.made = Some(root);
+                    }
                     if let Some(url) = url {
                         new.builder_url = Some(url.text.clone());
-                        self.won = Some((root, url.clone()));
+                        if !is_sample {
+                            self.won = Some((root, url.clone()));
+                        }
                     }
                     return Ok(new);
                 }
@@ -886,9 +903,12 @@ impl Desk {
         let made = make_block(&ready.s, &ready.state, shared, &wish, contents, Some(built))
             .map_err(failed)?;
         let root = made.block.root(&ready.s);
-        self.made = Some(root);
+        if !is_sample {
+            self.made = Some(root);
+        }
         if let Some(splitting) = &self.splitting
             && !built.blobs.blobs.is_empty()
+            && !is_sample
         {
             // There is time for it until the block is signed.
             splitting.begin(root, &built.blobs.blobs);
@@ -906,15 +926,17 @@ impl Desk {
                     "the execution client's payload has another hash".to_string(),
                 ));
             }
-            if self.drafts.len() >= MOST_DRAFTS {
-                self.drafts.remove(0);
+            if !is_sample {
+                if self.drafts.len() >= MOST_DRAFTS {
+                    self.drafts.remove(0);
+                }
+                self.drafts.push(Draft {
+                    slot,
+                    root,
+                    envelope: envelope.clone(),
+                    blobs: built.blobs.clone(),
+                });
             }
-            self.drafts.push(Draft {
-                slot,
-                root,
-                envelope: envelope.clone(),
-                blobs: built.blobs.clone(),
-            });
         }
         Ok(NewBlock {
             fork: ready.s.fork,
@@ -1308,7 +1330,7 @@ fn check_direct(
     let s = &ready.s;
     let parent_root = ready.state.latest_block_header.root(s);
     let epoch = slot.checked_div(s.slots_per_epoch).unwrap_or(0);
-    let gas_limit = gas_limit_towards(ready.parent_gas_limit, attributes.target_gas_limit);
+    let gas_limit = ready.wanted_gas_limit(attributes.target_gas_limit);
     let wrong = if bid.slot != slot {
         Some("it is for another slot")
     } else if bid.parent_block_hash != errand.parent_hash {
@@ -1469,7 +1491,23 @@ pub fn start_of(node: &Node, slot: u64) -> u64 {
         .saturating_add(node.store.genesis_time_ms)
 }
 
+#[cfg(test)]
+impl Desk {
+    /// The gas limit that a builder's payload has to have for the block that is ready.
+    pub(crate) fn wanted_gas_limit(&self) -> Option<u64> {
+        let ready = self.ready.as_ref()?;
+        let target = ready.errand.as_ref()?.attributes.target_gas_limit;
+        Some(ready.wanted_gas_limit(target))
+    }
+}
+
 impl Ready {
+    /// The gas limit that a builder's payload has to have, as near as it may come to the
+    /// proposer's target.
+    fn wanted_gas_limit(&self, target: u64) -> u64 {
+        gas_limit_towards(self.parent_gas_limit, target)
+    }
+
     /// What there is to do for the payload, if it isn't here.
     fn next(&self) -> Option<Next> {
         match (&self.built, &self.errand) {
