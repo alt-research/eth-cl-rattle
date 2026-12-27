@@ -483,6 +483,26 @@ fn who_signed_twice_counts_even_if_not_active_at_the_justified_checkpoint() {
     assert!(!store.is_weak(head, &scores).unwrap());
 }
 
+/// A payload that the execution layer called invalid doesn't come back when it says later that
+/// it doesn't know, as it does while it syncs.
+#[test]
+fn an_invalid_payload_stays_invalid() {
+    use crate::execution::{Payload, Verdict};
+    use types::ExecutionRequests;
+
+    let s = spec(FAR_FUTURE);
+    let mut store = store(&s, |_| {});
+    store.entries[0].payload = Payload::Optimistic;
+    let requests = ExecutionRequests::zero(&s);
+    let verdicts = [Verdict::Invalid(None), Verdict::Unknown, Verdict::Valid];
+    for verdict in verdicts {
+        let outcome = store.on_payload_verdict(0, requests.clone(), verdict);
+        assert!(outcome.is_err());
+        assert!(!store.has_payload(0));
+        assert_eq!(store.entries[0].payload, Payload::Invalid);
+    }
+}
+
 #[test]
 fn a_narrow_majority_does_not_keep_a_payload() {
     let s = spec(0);

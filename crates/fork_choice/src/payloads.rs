@@ -338,6 +338,8 @@ impl Store {
         let Some(entry) = self.entries.get_mut(place) else {
             return Err(UNKNOWN);
         };
+        // An invalid payload stays so, whatever the execution layer says later.
+        ensure(entry.payload != Payload::Invalid, "a payload is invalid")?;
         entry.requests = Some(requests);
         if verdict != Verdict::Unknown || entry.payload != Payload::Valid {
             entry.payload = Payload::Optimistic;
