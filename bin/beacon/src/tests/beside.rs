@@ -1,6 +1,6 @@
 // Questions about states that are answered on other threads.
 
-use super::explorer::{EMPTY, Rest, genesis, spec, with_chain, with_genesis};
+use super::explorer::{EMPTY, Rest, extend, genesis, spec, with_chain, with_genesis};
 use crate::apart::{Matter, Question};
 use crate::beside::{Answerers, Beside};
 use crate::node::Node;
@@ -179,13 +179,45 @@ fn small_answers_do_not_wait() {
         for path in ["35/validators", "1/validators"] {
             assert!(asks(path), "{path}");
         }
-        // The state of an empty slot has to be made first, and an unknown root looked for.
-        for path in ["33/root", "33/fork", &format!("{}/fork", hex(&[7; 32]))] {
+        // The state of an empty slot has to be made first.
+        for path in ["33/root", "33/fork", "head/validators", "head/validators/1"] {
             assert!(!asks(path), "{path}");
         }
-        for path in ["head/validators", "head/validators/1"] {
-            assert!(!asks(path), "{path}");
+    });
+}
+
+/// The state at the start of a justified epoch is found by its root, also if that slot has no
+/// block. Whether a root is that one shows only once the state is made.
+#[test]
+fn an_epoch_s_first_state_is_found_by_its_root() {
+    let s = spec(Fork::Altair);
+    with_genesis("first-state", &s, &genesis(&s, 34), |node| {
+        for slot in 1..=34 {
+            if slot != 24 {
+                extend(node, slot);
+            }
         }
+        assert_eq!(node.store.justified.epoch, 3);
+        let (answerers, mut beside) = Answerers::new(&s);
+        let mut ask = |path: &str| {
+            let path = format!("/eth/v1/beacon/states/{path}");
+            let mut there = client("GET", &path, "");
+            assert!(
+                round(node, Some(&mut beside), &mut there).is_none(),
+                "{path}"
+            );
+            assert_eq!(answerers.work(), 1);
+            beside.run();
+            let answer = round(node, Some(&mut beside), &mut there).unwrap();
+            String::from_utf8(answer).unwrap()
+        };
+        let root = ask("24/root");
+        let root = &root[root.find("0x").unwrap()..][..66];
+        let found = ask(&format!("{root}/finality_checkpoints"));
+        assert!(found.starts_with("HTTP/1.1 200"), "{found}");
+        assert_eq!(found, ask("justified/finality_checkpoints"));
+        let missing = ask(&format!("{}/fork", hex(&[7; 32])));
+        assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
     });
 }
 
