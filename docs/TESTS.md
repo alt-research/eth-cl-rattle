@@ -2814,6 +2814,22 @@ time that nine of ten had:
   different amounts of older blocks, so this says little about what they need in the long run.
 - **One hour on one machine,** in one place. Which peers a node finds still matters.
 
+**What it receives.** On December 27, 2026, a node of this version (78f6346) counted for 21 minutes at Hoodi's head
+what came in, beside Lodestar on the same machine:
+
+| Kind | KB/s |
+|---|---|
+| Older blocks, payloads and columns that it asked for | 600 |
+| Gossip that it had already | 183 |
+| Gossip that was new | 64 |
+| All the rest | 43 |
+
+So two thirds are older data. The specs want a node to have and to serve the columns of the last 18 days and the
+blocks of about five months, and it fetches them after it began at a checkpoint. By the counters of their containers
+over 15 of these minutes, this node received 1,043 KB/s and Lodestar 333. Lodestar's source has nothing that
+fetches older blocks. Without them, this node's share would be about 340, so at the head itself, both receive about
+the same. By size, gossip that the node had already is about three times as much as what was new.
+
 ### Validators on a public devnet
 
 Since December 23, 2026, validators of our own vote and propose on the public `hegota-devnet-0`: 4219 and 4220 at
@@ -3589,7 +3605,7 @@ in 15 milliseconds in the median.
 
 ## HTTPS
 
-TLS 1.3 comes from [tls-rattle](https://github.com/jiayaoqijia/tls-rattle) 1e686ac, whose own tests are in its
+TLS 1.3 comes from [tls-rattle](https://github.com/jiayaoqijia/tls-rattle) b692359, whose own tests are in its
 README: the traces of RFC 8448, Wycheproof, damaged messages, and talks with OpenSSL, curl and
 rustls. Rattle accepts the proofs of its 17 crates. In this repository, on December 22, 2026:
 

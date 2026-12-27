@@ -27,6 +27,8 @@ const GO_ON: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 
 /// What a client is told whose answer is too large for now.
 const TOO_LARGE_NOW: &str = "Other large answers are being sent: ask again later";
+/// What a client is told that wants events when as many others get them as may.
+const TOO_MANY_LISTEN: &str = "Too many clients get events: ask again later";
 /// What a client is told that calls this machine by a name that others could have.
 const OTHER_HOST: &str =
     "The host of a request has to be localhost, an address or a name that this node allows";
@@ -54,6 +56,8 @@ pub struct Connection {
     waiting: Option<Request>,
     /// How long an answer may be now.
     room: usize,
+    /// Whether as many others get events as may.
+    is_full: bool,
     /// If not every name of this machine will do, those that do besides its addresses.
     hosts: Option<Vec<String>>,
 }
@@ -72,6 +76,7 @@ impl Connection {
             is_closing: false,
             waiting: None,
             room: usize::MAX,
+            is_full: false,
             hosts: None,
         }
     }
@@ -80,6 +85,12 @@ impl Connection {
     /// client is told to ask again later, while others take theirs.
     pub fn limit_answers(&mut self, room: usize) {
         self.room = room;
+    }
+
+    /// Says whether as many other clients get events as may. One more is then told to ask again
+    /// later.
+    pub fn limit_events(&mut self, is_full: bool) {
+        self.is_full = is_full;
     }
 
     /// From now on, only answers requests whose `Host` is an address, `localhost` or one of
@@ -145,10 +156,14 @@ impl Connection {
                 return;
             }
             let is_only_head = request.method == "HEAD";
-            let has_events = answer.topics.is_some() && !is_only_head;
+            let mut has_events = answer.topics.is_some() && !is_only_head;
             let keeps_alive =
                 request.keeps_alive && answer.topics.is_none() && !answer.response.has_no_length();
             let mut response = answer.response;
+            if has_events && self.is_full {
+                response = Response::error(503, TOO_MANY_LISTEN);
+                has_events = false;
+            }
             if !is_only_head && response.body.len() > self.room {
                 response = Response::error(503, TOO_LARGE_NOW);
             }

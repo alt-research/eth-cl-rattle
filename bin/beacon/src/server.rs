@@ -17,7 +17,10 @@ const MOST_CLIENTS: usize = 64;
 /// count among the others, so that a validator client still comes in while they wait. One past
 /// them is told at once to ask again later. Lodestar's queue for making states is as long.
 const MOST_WAITING: usize = 256;
-/// What such a client is told.
+/// How many clients may get events. They stay for as long as they like, so they don't count among
+/// the others either: else so many of them would keep everybody else out.
+const MOST_LISTENERS: usize = 64;
+/// What a client is told that would wait past the limit.
 const BUSY: &str = "Other states are being made: ask again later";
 /// How many seconds a client may take for a request, or to read the next part of an
 /// answer.
@@ -119,10 +122,11 @@ pub struct Server {
     /// The client with which the next round begins.
     first: usize,
     buffer: Vec<u8>,
-    /// `MOST_CLIENTS`, `MOST_WAITING`, `ROUND_MS`, `MOST_UNSENT` and `LARGE`, which tests
-    /// make smaller.
+    /// `MOST_CLIENTS`, `MOST_WAITING`, `MOST_LISTENERS`, `ROUND_MS`, `MOST_UNSENT` and `LARGE`,
+    /// which tests make smaller.
     pub(crate) most_clients: usize,
     pub(crate) most_waiting: usize,
+    pub(crate) most_listeners: usize,
     pub(crate) round_ms: u64,
     pub(crate) most_unsent: usize,
     pub(crate) large: usize,
@@ -190,6 +194,7 @@ impl Server {
             buffer: vec![0; 1 << 16],
             most_clients: MOST_CLIENTS,
             most_waiting: MOST_WAITING,
+            most_listeners: MOST_LISTENERS,
             round_ms: ROUND_MS,
             most_unsent: MOST_UNSENT,
             large: LARGE,
@@ -261,9 +266,22 @@ impl Server {
         waiting
     }
 
-    /// Whether one more client can be let in, if so many wait. Those leave room for others.
+    /// How many clients get events.
+    fn listeners(&self) -> usize {
+        let mut listeners = 0usize;
+        for client in &self.clients {
+            if client.talk.has_events() {
+                listeners = listeners.saturating_add(1);
+            }
+        }
+        listeners
+    }
+
+    /// Whether one more client can be let in, if so many wait. Those leave room for others, and so
+    /// do those that get events.
     fn has_room(&self, waiting: usize) -> bool {
-        self.clients.len().saturating_sub(waiting) < self.most_clients
+        let apart = waiting.saturating_add(self.listeners());
+        self.clients.len().saturating_sub(apart) < self.most_clients
     }
 
     fn add(&mut self, stream: Pipe, secure: Option<Box<Secure>>, talk: Talk, now: u64) {
@@ -337,6 +355,7 @@ impl Server {
             most_unsent: self.most_unsent,
             large: self.large,
         };
+        let mut listeners = self.listeners();
         let count = self.clients.len();
         let mut last = None;
         for step in 0..count {
@@ -345,11 +364,16 @@ impl Server {
                 continue;
             };
             let was_waiting = client.talk.is_waiting();
+            let has_listened = client.talk.has_events();
+            client.talk.limit_events(listeners >= self.most_listeners);
             let answers = budget.answers;
             let unsent = client.talk.unsent();
             client.round(node, metrics, now, &mut self.buffer, &mut budget);
             if budget.answers > answers {
                 last = place;
+            }
+            if client.talk.has_events() && !has_listened {
+                listeners = listeners.saturating_add(1);
             }
             budget.unsent = budget.unsent.saturating_sub(unsent);
             budget.unsent = budget.unsent.saturating_add(client.talk.unsent());
@@ -503,6 +527,12 @@ impl Talk {
     fn limit_answers(&mut self, room: usize) {
         if let Talk::Api(connection) = self {
             connection.limit_answers(room);
+        }
+    }
+
+    fn limit_events(&mut self, is_full: bool) {
+        if let Talk::Api(connection) = self {
+            connection.limit_events(is_full);
         }
     }
 

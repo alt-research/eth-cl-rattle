@@ -19,6 +19,7 @@ const PATIENCE: u64 = 5;
 
 const VERSION: &str = "GET /eth/v1/node/version HTTP/1.1\r\nHost: x\r\n\r\n";
 const LAST: &str = "GET /eth/v1/node/version HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+const EVENTS: &str = "GET /eth/v1/events?topics=head HTTP/1.1\r\nHost: x\r\n\r\n";
 const STATE: &str = "GET /eth/v2/debug/beacon/states/head HTTP/1.1\r\nHost: x\r\n\
                      Accept: application/octet-stream\r\n\r\n";
 
@@ -163,7 +164,8 @@ fn silent_clients_make_room_for_others() {
         let mut rest = Rest::new();
         let port = free_port();
         let mut server = Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap();
-        server.most_clients = 3;
+        // The stream of events doesn't count.
+        server.most_clients = 2;
         let mut rounds = |now: u64| {
             for _ in 0..60 {
                 server.round(&mut rest.api(node), &|_| Some(String::new()), now);
@@ -176,8 +178,7 @@ fn silent_clients_make_room_for_others() {
             stream
         };
         let mut events = connect(port);
-        let request = "GET /eth/v1/events?topics=head HTTP/1.1\r\nHost: x\r\n\r\n";
-        events.write_all(request.as_bytes()).unwrap();
+        events.write_all(EVENTS.as_bytes()).unwrap();
         rounds(0);
         let mut half = connect(port);
         half.write_all(b"GET /eth/v1/node").unwrap();
@@ -213,6 +214,39 @@ fn silent_clients_make_room_for_others() {
         let mut head = [0; 12];
         events.read_exact(&mut head).unwrap();
         assert_eq!(&head, b"HTTP/1.1 200");
+    });
+}
+
+/// Clients that get events don't take the places of the others, and have a limit of their own.
+#[test]
+fn streams_of_events_leave_room_for_others() {
+    let set = |server: &mut Server| {
+        server.most_clients = 1;
+        server.most_listeners = 3;
+    };
+    beside_with("streams", 0, set, |port| {
+        let listen = || {
+            let mut stream = connect(port);
+            stream.write_all(EVENTS.as_bytes()).unwrap();
+            stream
+        };
+        let begins = |stream: &mut TcpStream| {
+            let mut head = [0; 12];
+            stream.read_exact(&mut head).unwrap();
+            assert_eq!(&head, b"HTTP/1.1 200");
+        };
+        let mut streams: Vec<TcpStream> = (0..3).map(|_| listen()).collect();
+        for stream in &mut streams {
+            begins(stream);
+        }
+        assert_eq!(answer(&mut listen()).0, "HTTP/1.1 503 Service Unavailable");
+        let mut other = connect(port);
+        other.write_all(LAST.as_bytes()).unwrap();
+        assert_eq!(answer(&mut other).0, "HTTP/1.1 200 OK");
+        // Once one has gone, another may come.
+        drop(streams.pop());
+        std::thread::sleep(Duration::from_millis(300));
+        begins(&mut listen());
     });
 }
 
