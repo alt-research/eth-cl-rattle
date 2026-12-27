@@ -389,8 +389,10 @@ fn requests_of_izar() {
         let back: Vec<String> = list.iter().map(|bytes| json::to_hex(bytes)).collect();
         assert_eq!(back, items);
         assert!(read(fork, &[last.clone(), first.clone()]).is_none());
-        // The sizes that exits and thresholds had in earlier versions of the specs.
-        for (kind, size) in [(7, 40), (8, 68), (9, 40)] {
+        // The sizes that exits and thresholds had in earlier versions of the specs, and one
+        // that the last kind could be taken for.
+        let of_last = BuilderPqRegistrationRequest::fixed_size(&s).unwrap();
+        for (kind, size) in [(7, 40), (8, 68), (9, 40), (7, of_last)] {
             assert!(read(fork, &[of_kind(kind, size)]).is_none(), "{kind}");
         }
     }
