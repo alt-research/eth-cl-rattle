@@ -67,7 +67,7 @@ impl Affine<Fp> {
 
     /// Decompresses many points of G1, any of which may be infinity. `None` unless all of them
     /// are such points, except that it takes a point outside G1 for one of them less than once
-    /// in 2^128 times. With many points, each takes about half as long.
+    /// in 2^128 times. With 640 points, each takes about 60 percent of the time.
     pub fn from_bytes_all(all: &[[u8; 48]]) -> Option<Vec<G1Affine>> {
         let mut points = Vec::with_capacity(all.len());
         for bytes in all {

@@ -36,7 +36,7 @@ pub const MANY: usize = 1024;
 
 /// With fewer points than this, checking them one by one is less work, since
 /// the 128 sums have to be checked too.
-pub const WORTH_TOGETHER: usize = 160;
+pub const WORTH_TOGETHER: usize = 224;
 
 /// A hash of all the points.
 fn seed_of(points: &[G1Affine]) -> [u8; 32] {
