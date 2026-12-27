@@ -227,8 +227,10 @@ pub fn check_token(field: Option<&str>, token: &str) -> Result<(), Refusal> {
     let Some(field) = field else {
         return Err((401, "the token is missing".to_string()));
     };
-    let Some(given) = field.trim().strip_prefix("Bearer ") else {
-        return Err((401, "the token has to come as Bearer".to_string()));
+    // The case of a scheme doesn't matter (RFC 9110, 11.1).
+    let given = match field.trim().split_once(' ') {
+        Some((scheme, given)) if scheme.eq_ignore_ascii_case("Bearer") => given,
+        _ => return Err((401, "the token has to come as Bearer".to_string())),
     };
     let (given, token) = (given.trim().as_bytes(), token.as_bytes());
     let mut differs = given.len() != token.len();

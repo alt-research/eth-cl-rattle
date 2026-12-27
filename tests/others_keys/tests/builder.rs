@@ -384,9 +384,8 @@ fn builders_of_one_key() {
     assert!(wanted(&with_key("not-a-public-key", "    min_bid: 3\n")).is_err());
 }
 
-/// The same tests, where Lighthouse reads the file otherwise.
+/// The same tests, for the builders that a key inherits or names itself.
 #[test]
-#[ignore = "Definitions reads these otherwise, see docs/TESTS.md"]
 fn builders_of_one_key_as_in_lighthouse() {
     let key = format!("0x{}", "ab".repeat(48));
     let mut other = Vec::new();

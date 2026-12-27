@@ -522,12 +522,18 @@ fn numbers_and_names() {
     assert_eq!(wide.terminal_total_difficulty[..16], number);
 }
 
+/// The forks before Fulu, all from the first epoch on.
+const OLDER: &str = "ALTAIR_FORK_EPOCH: 0\nBELLATRIX_FORK_EPOCH: 0\nCAPELLA_FORK_EPOCH: 0\n\
+    DENEB_FORK_EPOCH: 0\nELECTRA_FORK_EPOCH: 0\nFULU_FORK_EPOCH: 500000\n\
+    GLOAS_FORK_EPOCH: 600000\n";
+
 /// Learned from Lodestar, Grandine and ethlambda, which refuse such schedules. The specs say
 /// that no two entries have the same epoch, that no limit is above
 /// `MAX_BLOB_COMMITMENTS_PER_BLOCK`, and that no gas limit is from before Gloas.
 #[test]
-#[ignore = "config::read takes them, see docs/TESTS.md"]
 fn schedules_that_the_specs_forbid() {
+    let right = "BLOB_SCHEDULE:\n  - EPOCH: 500000\n    MAX_BLOBS_PER_BLOCK: 4096\nGAS_LIMIT_SCHEDULE:\n  - EPOCH: 600000\n    GAS_LIMIT: 100000000\n";
+    assert!(small(&format!("{OLDER}{right}")).is_ok());
     let mut taken = Vec::new();
     for (name, lines) in [
         (
@@ -540,18 +546,18 @@ fn schedules_that_the_specs_forbid() {
         ),
         (
             "a blob limit from before Fulu",
-            "FULU_FORK_EPOCH: 500000\nBLOB_SCHEDULE:\n  - EPOCH: 499999\n    MAX_BLOBS_PER_BLOCK: 15\n",
+            "BLOB_SCHEDULE:\n  - EPOCH: 499999\n    MAX_BLOBS_PER_BLOCK: 15\n",
         ),
         (
             "two gas limits from one epoch on",
-            "GLOAS_FORK_EPOCH: 600000\nGAS_LIMIT_SCHEDULE:\n  - EPOCH: 600000\n    GAS_LIMIT: 100000000\n  - EPOCH: 600000\n    GAS_LIMIT: 200000000\n",
+            "GAS_LIMIT_SCHEDULE:\n  - EPOCH: 600000\n    GAS_LIMIT: 100000000\n  - EPOCH: 600000\n    GAS_LIMIT: 200000000\n",
         ),
         (
             "a gas limit from before Gloas",
-            "GLOAS_FORK_EPOCH: 600000\nGAS_LIMIT_SCHEDULE:\n  - EPOCH: 599999\n    GAS_LIMIT: 100000000\n",
+            "GAS_LIMIT_SCHEDULE:\n  - EPOCH: 599999\n    GAS_LIMIT: 100000000\n",
         ),
     ] {
-        if small(lines).is_ok() {
+        if small(&format!("{OLDER}{lines}")).is_ok() {
             taken.push(name);
         }
     }
@@ -561,7 +567,6 @@ fn schedules_that_the_specs_forbid() {
 /// Learned from Teku, Nimbus, Lighthouse and Grandine, in all of which a fork that a file
 /// leaves out never comes. The same holds for the schedules, which are empty then.
 #[test]
-#[ignore = "config::read keeps mainnet's, see docs/TESTS.md"]
 fn forks_that_a_file_leaves_out_never_start() {
     let mut kept = Vec::new();
     if let Err(reason) = small("ALTAIR_FORK_EPOCH: 18446744073709551615") {

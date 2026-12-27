@@ -23,22 +23,21 @@ pub fn to_hex(bytes: &[u8]) -> String {
 /// Stands for a byte that isn't a digit. It has bits that no digit has.
 const NOT: u8 = 0xff;
 
-/// Reads hexadecimal digits, with or without `0x`. An odd number of them counts
-/// as if a zero came first.
+/// Reads hexadecimal digits, with or without `0x`. An odd number of them stands for no bytes.
+/// If a zero were put before them, a key that lost its last digit would be read as another key.
 pub fn hex(text: &str) -> Option<Vec<u8>> {
     let digits = match text.as_bytes() {
         [b'0', b'x' | b'X', digits @ ..] => digits,
         digits => digits,
     };
-    let (first, pairs) = match digits.split_first() {
-        Some((first, rest)) if digits.len() % 2 == 1 => (Some(*first), rest),
-        _ => (None, digits),
-    };
+    let (pairs, rest) = digits.as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
     // Blobs have megabytes of digits. With no return in the loop and pairs of an exact size,
     // the compiler reads many at once, which took a fortieth of the time.
-    let mut bytes = vec![0; pairs.len() / 2];
+    let mut bytes = vec![0; pairs.len()];
     let mut wrong = 0;
-    let (pairs, _) = pairs.as_chunks::<2>();
     for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
         let (high, low) = (value(*high), value(*low));
         wrong |= high | low;
@@ -47,13 +46,7 @@ pub fn hex(text: &str) -> Option<Vec<u8>> {
     if wrong > 15 {
         return None;
     }
-    let Some(first) = first else {
-        return Some(bytes);
-    };
-    let mut out = Vec::with_capacity(bytes.len().saturating_add(1));
-    out.push(digit(first)?);
-    out.extend_from_slice(&bytes);
-    Some(out)
+    Some(bytes)
 }
 
 pub(crate) fn digit(byte: u8) -> Option<u8> {

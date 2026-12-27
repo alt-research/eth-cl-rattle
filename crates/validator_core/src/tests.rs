@@ -1217,6 +1217,7 @@ fn key_manager_requests() {
     let code = |field: Option<&str>| check_token(field, token).err().map(|(status, _)| status);
     assert_eq!(code(Some("Bearer 0123abcd")), None);
     assert_eq!(code(Some(" Bearer 0123abcd ")), None);
+    assert_eq!(code(Some("BEARER 0123abcd")), None);
     assert_eq!(code(None), Some(401));
     assert_eq!(code(Some("Basic 0123abcd")), Some(401));
     // An empty token is none.
@@ -1621,7 +1622,9 @@ validator_configs:
     let two = definitions.of(&[2; 48], 1, 2);
     assert_eq!(two.builder_boost_factor, 90);
     assert_eq!(two.builders[0].builder_boost_factor, Some(90));
-    assert_eq!(two.builders[1].builder_boost_factor, Some(120));
+    // What a key wants comes before what the file has for a builder.
+    assert_eq!(two.builders[1].builder_boost_factor, Some(90));
+    assert_eq!(two.builders[1].min_bid, Some(500_000_000));
 
     // What the options say counts where the file says nothing.
     let none = Definitions::read(b"").unwrap();
@@ -1712,6 +1715,10 @@ validator_configs:
             "validator_configs:\n  \"0x12\":\n    min_bid: 1",
             "isn't a key",
         ),
+        (
+            "builders:\n  - url: \"https://a.example\"\n    max_execution_payment: 1\n  - url: \"https://a.example\"\n    max_execution_payment: 2",
+            "https://a.example twice",
+        ),
         ("[", "YAML"),
     ] {
         let Err(reason) = Definitions::read(wrong.as_bytes()) else {
@@ -1726,4 +1733,43 @@ validator_configs:
         panic!("65 builders were read");
     };
     assert!(reason.contains("more than 64"), "{reason}");
+}
+
+/// A key's own list of builders, whose payments may come from the file's, as in Lighthouse.
+#[test]
+fn builders_of_a_key() {
+    use crate::builders::Definitions;
+    let key = format!("0x{}", "01".repeat(48));
+    let text = format!(
+        r#"builders:
+  - url: "https://a.example"
+    max_execution_payment: 7
+    min_bid: 70
+  - url: "https://off.example"
+    enabled: false
+    max_execution_payment: 9
+validator_configs:
+  "{key}":
+    min_bid: 3
+    builders:
+      - url: "https://a.example"
+      - url: "https://b.example"
+        max_execution_payment: 8
+        min_bid: 80
+      - url: "https://off.example"
+"#
+    );
+    let payments = |text: &str| -> Vec<(u64, Option<u64>)> {
+        let definitions = Definitions::read(text.as_bytes()).unwrap();
+        let wanted = definitions.of(&[1; 48], 1, 2);
+        let builders = wanted.builders.iter();
+        builders
+            .map(|builder| (builder.max_execution_payment, builder.min_bid))
+            .collect()
+    };
+    assert_eq!(payments(&text), [(7, Some(3)), (8, Some(80)), (0, Some(3))]);
+    // With other data to sign, it isn't the same builder.
+    let own = "      - url: \"https://a.example\"\n";
+    let named = text.replace(own, &format!("{own}        auth_data: \"0x01\"\n"));
+    assert_eq!(payments(&named)[0], (0, Some(3)));
 }

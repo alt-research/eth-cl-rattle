@@ -229,7 +229,6 @@ fn odd_requests() {
 
 /// Learned from Nimbus, which takes `BEARER`: by RFC 9110, the case of a scheme doesn't matter.
 #[test]
-#[ignore = "check_token compares the case, see docs/TESTS.md"]
 fn the_case_of_bearer_is_free() {
     for scheme in ["Bearer", "bearer", "BEARER"] {
         assert_eq!(

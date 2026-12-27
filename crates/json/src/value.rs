@@ -56,7 +56,7 @@ impl Json {
     }
 
     /// The bytes that some hexadecimal text stands for, with or without `0x`.
-    /// An odd number of digits counts as if a zero came first.
+    /// An odd number of digits stands for none.
     pub fn bytes(&self) -> Option<Vec<u8>> {
         hex(self.text()?)
     }
