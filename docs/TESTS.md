@@ -310,10 +310,10 @@ out. On December 27, 2026:
 |---|---|---|---|---|---|
 | Derived keys, keystores, deposits | Lighthouse, Teku, Prysm, Nimbus, Grandine | 335 | 324 | 11 | 0 |
 | Slashing protection and its files | Lighthouse, Teku, Nimbus, Lodestar, Grandine | 267 | 254 | 13 | 0 |
-| Settings, presets, fork digests | Lighthouse, Teku, Prysm, Lodestar, ethlambda | 2,395 | 2,362 | 30 | 3 |
+| Settings, presets, fork digests | Lighthouse, Teku, Prysm, Lodestar, ethlambda | 2,509 | 2,479 | 30 | 0 |
 | Calls and answers of the Engine API, tokens | all | 305 | 302 | 3 | 0 |
 | Answers of builders | Teku, Prysm, Grandine, ethlambda | 178 | 174 | 4 | 0 |
-| The keymanager API | Nimbus, Grandine | 43 | 41 | 1 | 1 |
+| The keymanager API | Nimbus, Grandine | 43 | 42 | 1 | 0 |
 | Requests to remote signers | Teku, Nimbus, Grandine | 48 | 39 | 9 | 0 |
 | Answers of beacon nodes to validators | Teku, Nimbus | 40 | 39 | 1 | 0 |
 
@@ -325,29 +325,25 @@ its reason. Most are of these kinds:
   votes and blocks that others sign out of order, and never the other way round.
 - EIP-2335 lets a keystore have more members and lack its public key, which Lighthouse refuses. It
   wants a UUID, which one of Teku's files lacks.
-- A setting that a file leaves out has the preset's value, as in Prysm. Teku refuses such a file.
+- A setting that a file leaves out has the preset's value, as in Prysm. Teku refuses such a file. Forks and
+  schedules that a file leaves out never start, though.
 - Some samples can't exist by the specs: a payload with a commitment but no blob, a block with a
   short graffiti, a request of one byte.
 - Remote signers are asked by `AGGREGATE_AND_PROOF_V2` in all forks, and by the header of blocks
   from before Bellatrix.
 
-What isn't right yet makes the tests fail, and has tests of its own that need no files. They are
-left out unless asked for by `-- --ignored`:
+In their first run, four comparisons were wrong, and each was a mistake of this client. They are fixed, and have
+tests of their own that need no files:
 
-- **`config::read` keeps mainnet's epochs** for the forks that a file leaves out, and mainnet's
-  `BLOB_SCHEDULE` and `GAS_LIMIT_SCHEDULE`. A file that says only `ALTAIR_FORK_EPOCH:
-  18446744073709551615` is refused, and so are three files of Lighthouse and Teku. A private
-  network without `GLOAS_FORK_EPOCH` would go into Gloas with mainnet. In Lighthouse, Teku, Nimbus
-  and Grandine, such a fork never comes. `read_spec` of the validator client does that already.
-- **Schedules aren't checked.** Two entries of one epoch, more blobs than
-  `MAX_BLOB_COMMITMENTS_PER_BLOCK`, and entries from before Fulu or Gloas are taken, though the
-  specs forbid them.
-- **The keymanager API wants `Bearer` in that case**, while RFC 9110 leaves the case of a scheme
-  free, and Nimbus's tests send `BEARER`.
-- **`builder_definitions.yml` isn't read quite as in Lighthouse.** There, a key's own `min_bid` and
-  `builder_boost_factor` come before those of a builder that it inherits, a key's builder may leave
-  out `max_execution_payment` and gets that of the same builder of the file, and one builder can't
-  come twice.
+- Forks and schedules that a `config.yaml` leaves out had mainnet's epochs. In Lighthouse, Teku, Nimbus and Grandine,
+  such a fork never comes.
+- The keymanager API wanted `Bearer` in that case, while RFC 9110 leaves the case of a scheme free.
+
+Reading the tests showed more, which is fixed too: [REVIEW.md](REVIEW.md#what-the-tests-of-other-clients-found)
+lists it. Two rules are still looser or stricter here than elsewhere. Entries of a schedule from before Fulu or Gloas
+are read, though the specs forbid them, since the test networks of Prysm and Lodestar have some. And no list in
+`builder_definitions.yml` may have the same `url` twice, while Lighthouse allows it with other `auth_data`: this
+client signs one request for each `url`.
 
 Two signing roots in Nimbus's examples of the Remote Signing API, for an aggregate of Electra and a
 contribution, aren't those of their messages in any domain or preset. Nimbus only reads and writes
