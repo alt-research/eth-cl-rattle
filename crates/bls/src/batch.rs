@@ -24,9 +24,12 @@ use hashes::{Hasher, sha256_blocks};
 /// How many random bits one pass over many points uses. With few, it uses half of them.
 const BITS: usize = 8;
 
-/// How many passes there are over many points, and half as many as over few. Each uses its
-/// own byte, or half a byte, of a point's random bytes.
-const PASSES: usize = 16;
+/// How many passes there are over many points. Each uses its own byte of a point's random
+/// bytes.
+pub const PASSES: usize = 16;
+
+/// How many there are over few points. Each uses half a byte.
+pub const PASSES_OF_FEW: usize = PASSES * 2;
 
 /// How many buckets a pass has.
 const BUCKETS: usize = 1 << BITS;
@@ -192,7 +195,7 @@ pub fn are_in_subgroup(points: &[G1Affine]) -> bool {
     let passes = if points.len() >= MANY {
         PASSES
     } else {
-        PASSES * 2
+        PASSES_OF_FEW
     };
     let mut pass = 0;
     while pass < passes {

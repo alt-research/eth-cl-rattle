@@ -1,4 +1,4 @@
-use crate::batch::{MANY, WORTH_TOGETHER, bucket_of};
+use crate::batch::{MANY, PASSES, PASSES_OF_FEW, WORTH_TOGETHER, bucket_of};
 use crate::curve::Affine;
 use crate::fp::Fp;
 use crate::fp2::Fp2;
@@ -126,10 +126,10 @@ fn each_random_bit_has_a_sum() {
     }
     for point in 0..6 {
         let bytes = &hashes[point / 2][point % 2 * 16..][..16];
-        let whole: Vec<usize> = (0..16)
+        let whole: Vec<usize> = (0..PASSES)
             .map(|pass| bucket_of(&hashes, point, pass, true))
             .collect();
-        let halves: Vec<usize> = (0..16)
+        let halves: Vec<usize> = (0..PASSES_OF_FEW / 2)
             .map(|pass| {
                 let low = bucket_of(&hashes, point, pass * 2, false);
                 let high = bucket_of(&hashes, point, pass * 2 + 1, false);
@@ -137,6 +137,7 @@ fn each_random_bit_has_a_sum() {
                 low + high * 16
             })
             .collect();
+        assert_eq!((whole.len(), halves.len()), (bytes.len(), bytes.len()));
         assert!(whole.iter().zip(bytes).all(|(a, b)| *a == *b as usize));
         assert_eq!(whole, halves);
     }
