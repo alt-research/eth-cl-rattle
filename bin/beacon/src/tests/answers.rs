@@ -243,6 +243,7 @@ fn streams_of_events_leave_room_for_others() {
         let mut other = connect(port);
         other.write_all(LAST.as_bytes()).unwrap();
         assert_eq!(answer(&mut other).0, "HTTP/1.1 200 OK");
+        drop(other);
         // Once one has gone, another may come.
         drop(streams.pop());
         std::thread::sleep(Duration::from_millis(300));
