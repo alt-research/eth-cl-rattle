@@ -25,8 +25,15 @@ const MOST_BATCHES: usize = 4;
 /// How many blocks may wait for their data or to be saved.
 const MOST_LINKED: usize = 256;
 
-/// How many slots a request for data covers at most.
-const DATA_SPAN: u64 = 16;
+/// How many slots a request for data covers at most. All that comes in one answer is checked
+/// together, and the more that is, the less each column and each signature takes. Lighthouse and
+/// Prysm also take 32 slots of older blocks at a time, and Teku takes 50.
+const DATA_SPAN: u64 = 32;
+
+/// How many columns such a request asks for at most, if it is for more than one block. An answer
+/// stays in memory until it is checked, so a node that keeps all 128 columns asks for those of 16
+/// slots.
+const MOST_COLUMNS: u64 = 2048;
 
 /// How many requests are open at once, for all kinds together. One node gets one at a time.
 const MOST_OPEN: usize = 4;
@@ -1088,8 +1095,14 @@ impl Backfill {
             if !Backfill::can_give(helper, linked, kind, now) {
                 continue;
             }
-            if !roots.is_empty() && newest.saturating_sub(slot) >= DATA_SPAN {
-                break;
+            if !roots.is_empty() {
+                let before = newest.saturating_sub(slot);
+                let asked = before
+                    .saturating_add(1)
+                    .saturating_mul(columns.len() as u64);
+                if before >= DATA_SPAN || asked > MOST_COLUMNS {
+                    break;
+                }
             }
             if roots.is_empty() {
                 newest = slot;

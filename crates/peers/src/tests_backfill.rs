@@ -551,6 +551,62 @@ fn columns_of_blocks_on_the_disk() {
     assert!(world.blames.is_empty());
 }
 
+/// The most slots of one request, if each block of an even slot lacks so many columns.
+fn longest_request(count: u64) -> u64 {
+    let all: Vec<u64> = (0..count).collect();
+    let mut world = World::new(300, 0, 1_000, 0, &[Way::Honest]);
+    let mut plan = Backfill::for_columns(all.clone(), 0);
+    plan.update(1, status(400, 0), all.clone());
+    let chain: Vec<Slot> = world.chain.iter().rev().cloned().collect();
+    for one in &chain {
+        let mut wanted = block(one.slot, 0, one.parent);
+        wanted.place = Place {
+            slot: one.slot,
+            root: root(one.slot, 0),
+        };
+        let missing = if has_columns(one) {
+            all.clone()
+        } else {
+            Vec::new()
+        };
+        plan.add_wanted(wanted, one.needs, missing);
+    }
+    world.backfill = plan;
+    let mut longest = 0;
+    for _ in 0..400 {
+        for ask in world.backfill.next(world.now, &world.windows, true) {
+            let Request::ColumnsByRange(range) = &ask.request else {
+                panic!("only columns are missing");
+            };
+            assert_eq!(range.columns.len() as u64, count);
+            assert!(range.count * count <= 2048);
+            longest = longest.max(range.count);
+            world.answer(ask);
+        }
+        world.done.extend(world.backfill.take_done());
+        if world.backfill.is_done() {
+            break;
+        }
+        world.now += 1_000;
+    }
+    assert!(world.backfill.is_done());
+    assert_eq!(world.done.len(), chain.len());
+    for (done, one) in world.done.iter().zip(&chain) {
+        let expected = if has_columns(one) { count } else { 0 };
+        assert_eq!(done.data.len() as u64, expected, "slot {}", one.slot);
+    }
+    longest
+}
+
+#[test]
+fn a_request_is_as_long_as_its_columns_allow() {
+    // Of 32 slots, the first and the last even one are 31 apart, both counted.
+    assert_eq!(longest_request(4), 31);
+    assert_eq!(longest_request(64), 31);
+    // The limit of columns comes first.
+    assert_eq!(longest_request(128), 15);
+}
+
 #[test]
 fn blocks_that_wait_get_new_columns_too() {
     let mut world = World::new(300, 100, 200, 0, &[Way::Honest]);
