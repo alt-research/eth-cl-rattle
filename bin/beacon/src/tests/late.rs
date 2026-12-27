@@ -87,9 +87,11 @@ fn vote(node: &mut Node, slot: u64, root: Root) {
     }
 }
 
-/// Sets the clock of the fork choice.
+/// Sets the clock of the fork choice, also back: the node has moved it on to the time of day,
+/// which is later, and `on_tick` never turns it back.
 fn set_time(node: &mut Node, slot: u64, ms: u64) {
     let start = node.store.genesis_time_ms + slot * node.settings.spec.slot_duration_ms;
+    node.store.time_ms = node.store.time_ms.min(start + ms);
     node.store.on_tick(start + ms);
 }
 
