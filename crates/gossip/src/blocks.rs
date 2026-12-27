@@ -196,19 +196,27 @@ impl<'a> Gate<'a> {
     }
 
     /// Notes another block of a proposer and a slot, if the proposer has signed it. Anyone can
-    /// send ones that it hasn't signed, so only a few are looked at.
-    fn note_more(&mut self, signed: &SignedBeaconBlock) {
+    /// send ones that it hasn't signed, or copies of one that is known, and those don't count,
+    /// as in Lodestar: one with a wrong signature is refused. A proposer can sign many, so only
+    /// a few of those are noted.
+    fn note_more(&mut self, signed: &SignedBeaconBlock) -> Verdict {
         let key = (signed.message.slot, signed.message.proposer_index);
         let count = match self.seen.more_blocks.get(&key) {
             Some(count) => *count,
             None => 0,
         };
         if count < MOST_MORE_BLOCKS {
-            self.seen.more_blocks.insert(key, count.saturating_add(1));
             let header = self.header_of(signed);
-            // A wrong one isn't noted, and that is all that has to be done about it.
-            let _ = self.check_header(&header);
+            let root = header.message.root(&self.store.s);
+            if !self.seen.headers.contains(&root) {
+                match self.check_header(&header) {
+                    Ok(_) => self.seen.more_blocks.insert(key, count.saturating_add(1)),
+                    Err(Refusal::Reject(reason)) => return Err(Refusal::Reject(reason)),
+                    Err(_) => {}
+                }
+            }
         }
+        or_ignore(false, "a proposer has made another block")
     }
 
     /// Whether the proposer of a block has signed another one of the same slot, as far as this
@@ -276,8 +284,7 @@ impl<'a> Gate<'a> {
         let block = &signed.message;
         let key = (block.slot, block.proposer_index);
         if self.seen.blocks.contains(&key) {
-            self.note_more(signed);
-            return or_ignore(false, "a proposer has made another block");
+            return self.note_more(signed);
         }
         let epoch = self.store.epoch_of(block.slot);
         let fork = self.store.s.fork_at(epoch);

@@ -806,19 +806,31 @@ fn validators_go_into_gloas() {
     let mut own = chain.envelope(FIRST + 1, envelope);
     own.blobs = Some((given.proofs, given.blobs));
 
-    // The proposer signs a second block. That counts only if the signature is right.
+    // The proposer signs a second block. That counts only if the signature is right, and
+    // however many come that aren't signed or are copies of the first, they don't keep it out.
     let mut double = signed.clone();
     double.message.body.graffiti = [8; 32];
     let refused = chain.api(|api| api.take_block(alone(&double), Level::Consensus));
     assert!(matches!(refused, Err(Refusal::Bad(_))));
-    for (signer, is_noted) in [(1, false), (0, true)] {
+    let mut verdicts = Vec::new();
+    for _ in 0..4 {
+        let mut gate = Gate::new(&mut chain.node.store, &mut chain.seen, milliseconds());
+        verdicts.push(gate.block(&signed));
+    }
+    for (signer, is_noted) in [(1, false), (1, false), (1, false), (1, false), (0, true)] {
         double.signature = chain.sign(signer, &double.message, DOMAIN_BEACON_PROPOSER, FIRST + 1);
         let mut gate = Gate::new(&mut chain.node.store, &mut chain.seen, milliseconds());
         let verdict = gate.block(&double);
-        assert!(matches!(verdict, Err(gossip::Refusal::Ignore(_))));
         assert_eq!(gate.has_other_block(FIRST + 1, 0, &first), is_noted);
         assert!(!gate.has_other_block(FIRST + 1, 1, &first));
+        verdicts.push(verdict);
     }
+    let kinds: Vec<_> = verdicts
+        .iter()
+        .map(|verdict| matches!(verdict, Err(gossip::Refusal::Reject(_))))
+        .collect();
+    let rejected = [false, false, false, false, true, true, true, true, false];
+    assert_eq!(kinds, rejected, "{verdicts:?}");
     let strict = Level::ConsensusAndEquivocation;
     let refused = chain.api(|api| api.take_envelope(own.clone(), strict));
     let reason = "the proposer has signed another block of the slot".to_string();
