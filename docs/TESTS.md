@@ -398,6 +398,30 @@ the median of seven:
 - **Tests:** each key is found where a plain search finds it, also when validators are added in between, and
   when another state has other validators at the same places.
 
+### The points of many proofs
+
+Each cell of a blob comes with a proof, which is a point of a curve. Before a batch of cells is checked, each of these
+points has to be in the right group. From 224 points on, that is now checked for all of them together, by 128 random
+sums, as for public keys. With one thread on an AMD EPYC 7B12, in ms, each the best of five, in two rounds that differ by up to 1 percent:
+
+| Cells checked together | Before | Now |
+|---|---|---|
+| 152 | 28.0 | 28.0 |
+| 256 | 44.2 | 41.5 |
+| 320 | 54.3 | 48.2 |
+| 512 | 83.5 | 68.1 |
+| 640 | 102.6 | 81.1 |
+| 768: all 128 columns of a block with 6 blobs | 113.0 | 85.4 |
+
+- **How sure it is:** a point outside the group gets through less than once in 2^128 times, and which points are in which
+  sum depends on all of them.
+- **Few points:** below 1,024 points, the sums are made with 16 buckets instead of 256.
+- **Older columns** are now divided among threads in parts of at least 128 instead of 64. By these times, 256 columns
+  of blocks with 7 blobs need about 12 percent less in two parts than in four. This is worked out and not measured.
+- **To repeat it:** `cargo test --release -p kzg --test speed -- --ignored --nocapture`.
+- **Tests:** wrong points are refused alone and among others, also those of order 3 whose sum is right again, and
+  each of the 128 random bits of a point has a sum of its own.
+
 ## The states of many blocks
 
 `speed keep` applies saved blocks and keeps the state after each of them, as fork choice
