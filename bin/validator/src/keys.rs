@@ -499,6 +499,18 @@ impl Keys {
                     continue;
                 }
             };
+            // The key manager deletes one file of a key, and the other would sign again after
+            // a restart.
+            if let Some(entry) = set.keys.get(&pubkey) {
+                let other = match &entry.place {
+                    Place::Local {
+                        keystore: Some(other),
+                        ..
+                    } => other.as_str(),
+                    _ => "another keystore",
+                };
+                return Err(format!("{} has the same key as {other}", one.path));
+            }
             let place = Place::Local {
                 secret,
                 keystore: Some(one.path.clone()),

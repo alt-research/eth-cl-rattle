@@ -7,6 +7,7 @@ use super::hostile::{
 };
 use super::{folder, free_port};
 use crate::keeper::{Keeper, Start};
+use crate::keys::Keys;
 use crate::running::{Manager, Settings, Signer, run};
 use json::{Json, to_hex};
 use std::fs;
@@ -27,7 +28,7 @@ fn now() -> u64 {
 }
 
 /// Asks the key manager, and gives the status and the body of its answer.
-fn call(
+pub(super) fn call(
     port: u16,
     method: &str,
     path: &str,
@@ -61,7 +62,7 @@ fn parse(text: &str) -> Json {
 }
 
 /// The statuses of an answer.
-fn statuses(text: &str) -> Vec<String> {
+pub(super) fn statuses(text: &str) -> Vec<String> {
     let answer = parse(text);
     let list = answer.get("data").unwrap().items();
     list.iter()
@@ -236,6 +237,29 @@ fn wait_for(what: &str, mut is_done: impl FnMut() -> bool) {
         assert!(begin.elapsed() < Duration::from_secs(20), "no {what}");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn a_key_in_two_files_is_refused() {
+    // The key manager would delete one of them and say that the key is gone, and after a
+    // restart the key would sign here again, while it signs where it was moved to.
+    let base = folder("twice");
+    let (keys, passwords) = (format!("{base}/keys"), format!("{base}/passwords"));
+    write_keystore(&keys, &passwords);
+    fs::create_dir_all(format!("{keys}/two")).unwrap();
+    let copy = format!("{keys}/two/voting-keystore.json");
+    fs::copy(format!("{keys}/one.json"), &copy).unwrap();
+    fs::copy(
+        format!("{passwords}/one.txt"),
+        format!("{passwords}/two.txt"),
+    )
+    .unwrap();
+    let refused = Keys::open(&keys, &passwords, 1, 1000).err().unwrap();
+    assert!(refused.contains("has the same key as"), "{refused}");
+    assert!(
+        refused.contains("one.json") && refused.contains(&copy),
+        "{refused}"
+    );
 }
 
 #[test]

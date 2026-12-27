@@ -48,7 +48,12 @@ pub fn run(board: &Board) {
         if !board.may_sign(slot) {
             continue;
         }
-        let votes = board.facts.lock().duties.votes_at(slot);
+        let votes = {
+            let facts = board.facts.lock();
+            let mut votes = facts.duties.votes_at(slot);
+            votes.retain(|vote| facts.lookout.may_sign(&vote.duty.pubkey));
+            votes
+        };
         if votes.is_empty() {
             continue;
         }

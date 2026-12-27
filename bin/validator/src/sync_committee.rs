@@ -25,7 +25,12 @@ pub fn run(board: &Board) {
             continue;
         }
         let period = board.chain.sync_period(slot);
-        let duties = board.facts.lock().duties.sync_duties(period).to_vec();
+        let duties = {
+            let facts = board.facts.lock();
+            let mut duties = facts.duties.sync_duties(period).to_vec();
+            duties.retain(|duty| facts.lookout.may_sign(&duty.pubkey));
+            duties
+        };
         if duties.is_empty() {
             continue;
         }

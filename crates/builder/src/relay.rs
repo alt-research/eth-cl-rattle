@@ -1,6 +1,7 @@
 // Where a builder listens, and the requests of the builder API, as bytes. MEV-Boost and the
 // relays behind it speak it the same way.
 
+use crate::direct::short;
 use beacon_api::{FromJson, ToJson};
 use json::{Json, to_hex};
 use types::builder::{
@@ -194,11 +195,11 @@ fn versioned<T: FromJson>(s: &Spec, body: &[u8]) -> Result<T, String> {
         .map_err(|misread| format!("its answer can't be read at data{}", misread.0))
 }
 
-/// Why a builder answered with an error, if it said so.
+/// Why a builder answered with an error, if it said so in a few words.
 fn refusal(answer: &Answer) -> String {
     let message = json::parse(&answer.body)
         .ok()
-        .and_then(|body| body.get("message").and_then(Json::text).map(str::to_string));
+        .and_then(|body| body.get("message").and_then(Json::text).map(short));
     match message {
         Some(message) => format!("it answered {}: {message}", answer.status),
         None => format!("it answered {}", answer.status),

@@ -161,6 +161,7 @@ impl Board {
         let pubkeys = self.keys.pubkeys();
         let mut facts = self.facts.lock();
         facts.indices.retain(|(pubkey, _)| pubkeys.contains(pubkey));
+        facts.lookout.keep(&pubkeys);
         facts.is_stale = true;
         facts.has_new_keys = true;
     }
@@ -181,13 +182,11 @@ impl Board {
         self.facts.lock().reason.clone()
     }
 
-    /// Whether anything at all may be signed in a slot.
+    /// Whether anything at all may be signed in a slot. The duties of each key also wait for
+    /// the lookout.
     pub fn may_sign(&self, slot: u64) -> bool {
         let fork = self.chain.spec_at(slot).fork;
-        slot >= self.first_slot
-            && fork >= Fork::Electra
-            && fork <= NEWEST
-            && self.facts.lock().lookout.may_sign()
+        slot >= self.first_slot && fork >= Fork::Electra && fork <= NEWEST
     }
 
     /// The places of the nodes that are of our network, the best first.
