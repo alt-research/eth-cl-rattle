@@ -56,7 +56,20 @@ pub enum Kind {
 pub struct Job {
     kind: Kind,
     request: Vec<u8>,
-    wait_ms: u64,
+    /// In milliseconds since 1970: when the whole answer has to be there. A builder that
+    /// sends a byte now and then would otherwise hold up all the questions after it.
+    until_ms: u64,
+}
+
+impl Job {
+    /// A question whose answer may take so long from now.
+    fn new(kind: Kind, request: Vec<u8>, wait_ms: u64) -> Job {
+        Job {
+            kind,
+            request,
+            until_ms: milliseconds().saturating_add(wait_ms),
+        }
+    }
 }
 
 pub struct Reply {
@@ -83,7 +96,7 @@ impl Courier {
             for job in jobs {
                 let answer = self
                     .connection
-                    .ask(&job.request, job.wait_ms)
+                    .ask_by(&job.request, job.until_ms)
                     .map(|(status, body)| Answer { status, body });
                 self.replies.put(Reply {
                     kind: job.kind,
@@ -175,11 +188,8 @@ impl Builders {
         self.hear();
         if self.asked_status != Some(slot) {
             self.asked_status = Some(slot);
-            self.slow.put(Job {
-                kind: Kind::Status,
-                request: self.relay.status(),
-                wait_ms: SLOW_MS,
-            });
+            self.slow
+                .put(Job::new(Kind::Status, self.relay.status(), SLOW_MS));
         }
     }
 
@@ -244,11 +254,8 @@ impl Builders {
     /// Hands registrations to the builder.
     pub fn register(&mut self, s: &Spec, due: &[SignedValidatorRegistration]) {
         if !due.is_empty() {
-            self.slow.put(Job {
-                kind: Kind::Register,
-                request: self.relay.register(s, due),
-                wait_ms: SLOW_MS,
-            });
+            let request = self.relay.register(s, due);
+            self.slow.put(Job::new(Kind::Register, request, SLOW_MS));
         }
     }
 
@@ -291,11 +298,7 @@ impl Builders {
         let wait = HEADER_MS.min(latest.saturating_sub(now));
         let number = self.number();
         let request = self.relay.header(slot, parent_hash, proposer, now, wait);
-        self.fast.put(Job {
-            kind: Kind::Header(number),
-            request,
-            wait_ms: wait,
-        });
+        self.fast.put(Job::new(Kind::Header(number), request, wait));
         Ok((now.saturating_add(wait), number))
     }
 
@@ -318,11 +321,8 @@ impl Builders {
         is_second: bool,
     ) -> Result<Answer, String> {
         let kind = Kind::Submit(self.number());
-        self.fast.put(Job {
-            kind,
-            request: self.relay.submit(s, signed, is_second),
-            wait_ms: SUBMIT_MS,
-        });
+        let request = self.relay.submit(s, signed, is_second);
+        self.fast.put(Job::new(kind, request, SUBMIT_MS));
         // A little longer than the courier waits, so that its answer is here.
         let until = milliseconds().saturating_add(SUBMIT_MS).saturating_add(500);
         self.wait_for(kind, until)

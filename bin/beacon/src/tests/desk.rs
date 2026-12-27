@@ -1,10 +1,11 @@
 // The desk's small tests, apart from the code as in the crates.
 
+use super::explorer::{Rest, genesis, spec, with_client};
 use crate::clock::milliseconds;
 use crate::desk::Desk;
 use crate::node::{Node, Origin, Settings, open};
 use crate::validating::justified_at;
-use beacon_api::SyncWish;
+use beacon_api::{SyncWish, Validating};
 use follow::Genesis;
 use gossip::{Gate, Seen};
 use types::{Aside, BeaconState, Checkpoint, FORKS, Fork, Spec, Ssz, Validator, encode};
@@ -140,7 +141,7 @@ fn the_first_payload_builds_on_that_of_the_genesis() {
     with_new_chain("payload", |node| {
         let mut desk = Desk::new();
         for validator in 0..64 {
-            desk.pay(validator, [7; 20]);
+            desk.pay(validator, [7; 20], 0);
         }
         // Also if the first block is missing.
         for slot in [1, 2, 9] {
@@ -181,4 +182,40 @@ fn validators_count_for_custody_for_three_epochs() {
     desk.attach(6, 12);
     assert_eq!(desk.custody.validators(14), [6]);
     assert!(desk.custody.validators(15).is_empty());
+}
+
+#[test]
+fn only_validators_of_the_chain_get_fees() {
+    let s = spec(Fork::Fulu);
+    let state = genesis(&s, 1);
+    let count = state.validators.len() as u64;
+    with_client("fees", &s, &state, None, |node| {
+        let mut rest = Rest::new();
+        // As many as a body of 8 MiB names, over and over. Anybody could send them.
+        let named: Vec<(u64, [u8; 20])> = (0..90_000).map(|index| (index, [7; 20])).collect();
+        let began = milliseconds();
+        for _ in 0..3 {
+            assert_eq!(rest.api(node).prepare(&named), Ok(()));
+        }
+        let took = milliseconds().saturating_sub(began);
+        assert!(took < 500, "it took {took} ms");
+        assert!(rest.desk().is_own(count - 1));
+        assert!(!rest.desk().is_own(count));
+        assert!(!rest.desk().is_own(89_999));
+    });
+}
+
+#[test]
+fn fee_recipients_that_are_not_told_again_are_forgotten() {
+    let mut desk = Desk::new();
+    desk.pay(1, [7; 20], 10);
+    desk.pay(2, [7; 20], 11);
+    desk.forget_recipients(13);
+    assert!(desk.is_own(1) && desk.is_own(2));
+    desk.forget_recipients(14);
+    assert!(!desk.is_own(1) && desk.is_own(2));
+    // Who tells it again is kept for longer.
+    desk.pay(1, [8; 20], 14);
+    desk.forget_recipients(15);
+    assert!(desk.is_own(1) && !desk.is_own(2));
 }

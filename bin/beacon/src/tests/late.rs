@@ -137,7 +137,7 @@ fn with_late_block(
     let engine = Some((client.url.as_str(), client.secret.as_str()));
     with_client(name, &s, &state, engine, |node| {
         let mut desk = Desk::new();
-        desk.pay(PROPOSER + u64::from(!is_own), [7; 20]);
+        desk.pay(PROPOSER + u64::from(!is_own), [7; 20], 0);
         // Those of all proposers come by gossip, also of those who work elsewhere.
         desk.keep_preferences(&preferences(4, PROPOSER));
         let first = node.head;
@@ -271,7 +271,7 @@ fn two_blocks_of_a_proposer_are_not_held_back_for_long() {
 #[test]
 fn who_hands_in_preferences_works_here() {
     with_late_block("handed", false, |node, desk, _, _, _| {
-        desk.note_own_preferences(&preferences(4, PROPOSER));
+        desk.note_own_preferences(&preferences(4, PROPOSER), 0);
         desk.prepare(node);
         assert_eq!(node.own_slots, [4]);
         assert!(desk.ready.as_ref().unwrap().errand.is_some());
@@ -290,7 +290,7 @@ fn an_epoch_is_started_once() {
         let engine = Some((client.url.as_str(), client.secret.as_str()));
         with_client(&name, &s, &state, engine, |node| {
             let mut desk = Desk::new();
-            desk.pay(PROPOSER + u64::from(!is_own), [7; 20]);
+            desk.pay(PROPOSER + u64::from(!is_own), [7; 20], 0);
             let first = node.head;
             let head = add(node, &first, 6);
             node.settle().unwrap();
@@ -317,7 +317,7 @@ fn a_proposer_that_the_head_does_not_know_may_be_ours() {
     let engine = Some((client.url.as_str(), client.secret.as_str()));
     with_client("unknown", &s, &state, engine, |node| {
         let mut desk = Desk::new();
-        desk.pay(PROPOSER, [7; 20]);
+        desk.pay(PROPOSER, [7; 20], 0);
         let first = node.head;
         add(node, &first, 1);
         node.settle().unwrap();

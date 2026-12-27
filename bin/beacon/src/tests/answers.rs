@@ -47,11 +47,26 @@ fn answer(stream: &mut TcpStream) -> (String, Vec<u8>) {
 
 /// Runs a client beside a server for `most_clients` at once, whose thread sleeps.
 fn beside(name: &str, most_clients: usize, client: impl FnOnce(u16) + Send + 'static) {
+    beside_with(
+        name,
+        2000,
+        |server| server.most_clients = most_clients,
+        client,
+    );
+}
+
+/// The same with so many more validators, and a server that `set` sets up.
+fn beside_with(
+    name: &str,
+    more: u32,
+    set: impl FnOnce(&mut Server),
+    client: impl FnOnce(u16) + Send + 'static,
+) {
     let s = spec(Fork::Altair);
     // Enough validators that the state is larger than what goes with a head.
     let mut state = genesis(&s, 34);
     let first = state.validators.get(0).unwrap().clone();
-    for index in 0..2000u32 {
+    for index in 0..more {
         let mut validator = first.clone();
         validator.pubkey[..4].copy_from_slice(&index.to_be_bytes());
         validator.pubkey[4] = 0xee;
@@ -66,7 +81,7 @@ fn beside(name: &str, most_clients: usize, client: impl FnOnce(u16) + Send + 'st
         let bell = Bell::new();
         let port = free_port();
         let mut server = Server::new("127.0.0.1", Some(port), None, None, &bell).unwrap();
-        server.most_clients = most_clients;
+        set(&mut server);
         let done = Queue::new();
         done.ring(&bell);
         let done_there = done.other_end();
@@ -125,5 +140,83 @@ fn clients_are_let_in_once_there_is_room() {
             assert_eq!(answer(&mut stream).0, "HTTP/1.1 200 OK");
             assert_eq!(stream.read(&mut [0]).unwrap(), 0);
         }
+    });
+}
+
+/// Whether nothing comes for a while.
+fn is_silent(stream: &mut TcpStream) -> bool {
+    stream
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    let silent = stream.read(&mut [0]).is_err();
+    let patience = Some(Duration::from_secs(PATIENCE));
+    stream.set_read_timeout(patience).unwrap();
+    silent
+}
+
+#[test]
+fn a_round_that_has_taken_long_enough_leaves_the_others_for_the_next() {
+    let s = spec(Fork::Altair);
+    let state = genesis(&s, 2);
+    with_client("budget", &s, &state, None, |node| {
+        let mut rest = Rest::new();
+        let bell = Bell::new();
+        let port = free_port();
+        let mut server = Server::new("127.0.0.1", Some(port), None, None, &bell).unwrap();
+        // Each answer takes all of a round's time, as a state can.
+        server.round_ms = 0;
+        let mut round = |server: &mut Server| {
+            server.round(&mut rest.api(node), &|_| String::new(), 0);
+        };
+        let mut first = connect(port);
+        let mut second = connect(port);
+        // One comes in in each round.
+        for _ in 0..20 {
+            round(&mut server);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        first.write_all(VERSION.repeat(3).as_bytes()).unwrap();
+        second.write_all(VERSION.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        round(&mut server);
+        assert_eq!(answer(&mut first).0, "HTTP/1.1 200 OK");
+        assert!(is_silent(&mut second));
+        assert!(is_silent(&mut first));
+        // The one that had to wait comes first now.
+        round(&mut server);
+        assert_eq!(answer(&mut second).0, "HTTP/1.1 200 OK");
+        assert!(is_silent(&mut first));
+        round(&mut server);
+        round(&mut server);
+        for _ in 0..2 {
+            assert_eq!(answer(&mut first).0, "HTTP/1.1 200 OK");
+        }
+    });
+}
+
+const VALIDATORS: &str = "GET /eth/v1/beacon/states/head/validators HTTP/1.1\r\nHost: x\r\n\r\n";
+
+#[test]
+fn large_answers_wait_while_others_are_sent() {
+    let set = |server: &mut Server| {
+        server.most_unsent = 1;
+        server.large = 1 << 16;
+    };
+    beside_with("unsent", 40_000, set, |port| {
+        // Some megabytes, which a client that reads slowly keeps.
+        let mut first = connect(port);
+        first.write_all(VALIDATORS.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(1000));
+        let mut second = connect(port);
+        second.write_all(VALIDATORS.as_bytes()).unwrap();
+        assert_eq!(answer(&mut second).0, "HTTP/1.1 503 Service Unavailable");
+        second.write_all(VERSION.as_bytes()).unwrap();
+        assert_eq!(answer(&mut second).0, "HTTP/1.1 200 OK");
+        let (status, body) = answer(&mut first);
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        assert!(body.len() > 4 << 20, "{}", body.len());
+        // Now there is room again.
+        second.write_all(VALIDATORS.as_bytes()).unwrap();
+        assert_eq!(answer(&mut second).0, "HTTP/1.1 200 OK");
     });
 }

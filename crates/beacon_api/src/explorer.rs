@@ -236,6 +236,7 @@ fn read_block<N: Node>(
 ) -> Result<SignedBeaconBlock, Response> {
     match node.block(root) {
         Some(Stored::Value(block)) => Ok(block.clone()),
+        Some(Stored::Made(block)) => Ok(*block),
         Some(Stored::Encoded(bytes)) => SignedBeaconBlock::read(s, &bytes)
             .map_err(|_| Response::error(500, "the stored data can't be read")),
         None => Err(Response::error(404, "Block not found")),

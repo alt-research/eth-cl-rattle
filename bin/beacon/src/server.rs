@@ -2,6 +2,7 @@
 // of their own take in the clients and read and write their sockets, and ring a bell when
 // something comes. The API can have TLS.
 
+use crate::clock::milliseconds;
 use crate::pipe::{Door, Pipe};
 use crate::queue::Bell;
 use crate::secure::entropy;
@@ -26,6 +27,18 @@ const MOST_SECONDS: u64 = 30;
 const MOST_READS: usize = 64;
 /// How many requests of a client are answered in a row before the others have their turn.
 const MOST_ANSWERS: usize = 8;
+/// How many bytes of answers may wait to be sent, about two lists of all of a million
+/// validators. A client that reads slowly keeps its answer, and clients that ask for many
+/// such lists could fill the memory. Past it, larger answers than `LARGE` are refused until
+/// enough is sent.
+const MOST_UNSENT: usize = 1 << 30;
+/// Answers up to this size are always given, such as a block with all its blobs, or the
+/// duties or validators of 65536 validators.
+const LARGE: usize = 1 << 26;
+/// How long a round may answer clients, in milliseconds. The chain has its turn after it: a
+/// state or all validators take a second or more to make. The first answer of a round is
+/// made however long it takes, and the next round begins with those that had to wait.
+const ROUND_MS: u64 = 100;
 /// How long a client may take to close, too, once all is said.
 const LAST_SECONDS: u64 = 2;
 /// How long a client may wait for an answer that is being made, such as an old state.
@@ -98,10 +111,41 @@ pub struct Server {
     /// For the API with TLS.
     tls: Option<ServerConfig>,
     clients: Vec<Client>,
+    /// The client with which the next round begins.
+    first: usize,
     buffer: Vec<u8>,
-    /// `MOST_CLIENTS` and `MOST_WAITING`, which tests make smaller.
+    /// `MOST_CLIENTS`, `MOST_WAITING`, `ROUND_MS`, `MOST_UNSENT` and `LARGE`, which tests
+    /// make smaller.
     pub(crate) most_clients: usize,
     pub(crate) most_waiting: usize,
+    pub(crate) round_ms: u64,
+    pub(crate) most_unsent: usize,
+    pub(crate) large: usize,
+}
+
+/// How long a round has to answer, and how many answers it made. And how many bytes of
+/// answers wait to be sent, and how long an answer may be when there are too many.
+struct Budget {
+    until: u64,
+    answers: usize,
+    unsent: usize,
+    most_unsent: usize,
+    large: usize,
+}
+
+impl Budget {
+    fn is_spent(&self) -> bool {
+        self.answers > 0 && milliseconds() >= self.until
+    }
+
+    /// How long an answer may be while so many bytes wait.
+    fn room(&self, unsent: usize) -> usize {
+        if unsent >= self.most_unsent {
+            self.large
+        } else {
+            usize::MAX
+        }
+    }
 }
 
 fn listen(ip: &str, port: Option<u16>, bell: &Bell) -> Result<Option<Door>, String> {
@@ -136,9 +180,13 @@ impl Server {
             bell: bell.clone(),
             tls,
             clients: Vec::new(),
+            first: 0,
             buffer: vec![0; 1 << 16],
             most_clients: MOST_CLIENTS,
             most_waiting: MOST_WAITING,
+            round_ms: ROUND_MS,
+            most_unsent: MOST_UNSENT,
+            large: LARGE,
         })
     }
 
@@ -231,9 +279,33 @@ impl Server {
                 self.add(stream, None, talk, now);
             }
         }
-        for client in &mut self.clients {
+        let mut unsent = 0usize;
+        for client in &self.clients {
+            unsent = unsent.saturating_add(client.talk.unsent());
+        }
+        let mut budget = Budget {
+            until: milliseconds().saturating_add(self.round_ms),
+            answers: 0,
+            unsent,
+            most_unsent: self.most_unsent,
+            large: self.large,
+        };
+        let count = self.clients.len();
+        let mut last = None;
+        for step in 0..count {
+            let place = self.first.saturating_add(step).checked_rem(count);
+            let Some(client) = place.and_then(|place| self.clients.get_mut(place)) else {
+                continue;
+            };
             let was_waiting = client.talk.is_waiting();
-            client.round(node, metrics, now, &mut self.buffer);
+            let answers = budget.answers;
+            let unsent = client.talk.unsent();
+            client.round(node, metrics, now, &mut self.buffer, &mut budget);
+            if budget.answers > answers {
+                last = place;
+            }
+            budget.unsent = budget.unsent.saturating_sub(unsent);
+            budget.unsent = budget.unsent.saturating_add(client.talk.unsent());
             let is_waiting = client.talk.is_waiting();
             if is_waiting && !was_waiting {
                 if waiting >= self.most_waiting {
@@ -244,6 +316,9 @@ impl Server {
             } else if was_waiting && !is_waiting {
                 waiting = waiting.saturating_sub(1);
             }
+        }
+        if let Some(last) = last {
+            self.first = last.saturating_add(1);
         }
         self.clients.retain(|client| !client.is_gone);
     }
@@ -313,6 +388,13 @@ impl Talk {
         }
     }
 
+    fn unsent(&self) -> usize {
+        match self {
+            Talk::Api(connection) => connection.unsent(),
+            Talk::Metrics(..) => self.to_send().len(),
+        }
+    }
+
     fn sent(&mut self, count: usize) {
         match self {
             Talk::Api(connection) => connection.sent(count),
@@ -347,6 +429,12 @@ impl Talk {
         }
     }
 
+    fn limit_answers(&mut self, room: usize) {
+        if let Talk::Api(connection) = self {
+            connection.limit_answers(room);
+        }
+    }
+
     /// Whether the node works on an answer, which it gives in time.
     fn is_parked(&self) -> bool {
         match self {
@@ -373,9 +461,10 @@ impl Client {
         metrics: &impl Fn(&N) -> String,
         now: u64,
         buffer: &mut [u8],
+        budget: &mut Budget,
     ) {
         if self.secure.is_some() {
-            self.secure_round(node, metrics, now, buffer);
+            self.secure_round(node, metrics, now, buffer, budget);
             return;
         }
         for _ in 0..MOST_READS {
@@ -400,7 +489,7 @@ impl Client {
                 }
             }
         }
-        self.answer(node, metrics, now);
+        self.answer(node, metrics, now, budget);
         if self.talk.is_over() && !self.is_shut {
             // Closing at once could throw away what the client hasn't read yet.
             self.is_shut = true;
@@ -418,6 +507,7 @@ impl Client {
         metrics: &impl Fn(&N) -> String,
         now: u64,
         buffer: &mut [u8],
+        budget: &mut Budget,
     ) {
         let Some(secure) = self.secure.as_mut() else {
             return;
@@ -459,7 +549,7 @@ impl Client {
         if !plain.is_empty() {
             self.talk.receive(&plain);
         }
-        self.answer(node, metrics, now);
+        self.answer(node, metrics, now, budget);
         if self.is_gone {
             return;
         }
@@ -486,18 +576,33 @@ impl Client {
     }
 
     /// Answers the requests that are there, one after another, as far as the socket takes the
-    /// answers now. Once it has room again it rings the bell, but nothing does for what could
-    /// have been done here.
+    /// answers now and the round has time. Once it has room again it rings the bell, but
+    /// nothing does for what could have been done here.
     fn answer<N: Node + Validating + Exploring>(
         &mut self,
         node: &mut N,
         metrics: &impl Fn(&N) -> String,
         now: u64,
+        budget: &mut Budget,
     ) {
         self.is_behind = false;
+        // Of the bytes that wait, these were this client's when its round began.
+        let others = budget.unsent.saturating_sub(self.talk.unsent());
         for _ in 0..MOST_ANSWERS {
+            if budget.is_spent() {
+                // The next round begins with it. What is made goes on.
+                self.is_behind = true;
+                self.send(now);
+                return;
+            }
+            let had_answer = !self.talk.to_send().is_empty();
+            let unsent = others.saturating_add(self.talk.unsent());
+            self.talk.limit_answers(budget.room(unsent));
             self.talk.serve(node, metrics);
             let has_answer = !self.talk.to_send().is_empty();
+            if has_answer && !had_answer {
+                budget.answers = budget.answers.saturating_add(1);
+            }
             self.send(now);
             if !has_answer || self.is_gone || !self.talk.to_send().is_empty() {
                 return;

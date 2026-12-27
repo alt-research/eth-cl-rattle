@@ -490,12 +490,14 @@ pub(crate) fn versioned<T: Ssz + ToJson>(
     if kind == Kind::Ssz {
         match stored {
             Stored::Value(value) => value.write(s, &mut body),
+            Stored::Made(value) => value.write(s, &mut body),
             Stored::Encoded(bytes) => body = bytes,
         }
     } else {
         let object = open_data(&mut body, Some(s.fork), is_optimistic, is_finalized);
         match stored {
             Stored::Value(value) => value.put_json(s, &mut body),
+            Stored::Made(value) => value.put_json(s, &mut body),
             Stored::Encoded(bytes) => match T::read(s, &bytes) {
                 Ok(value) => value.put_json(s, &mut body),
                 Err(_) => return Response::error(500, "the stored data can't be read"),
@@ -565,6 +567,7 @@ fn blinded_block<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
     let blinded = match node.block(&place.root) {
         None => return no_block(),
         Some(Stored::Value(signed)) => blind_signed(&s, signed),
+        Some(Stored::Made(signed)) => blind_signed(&s, &signed),
         Some(Stored::Encoded(bytes)) => match SignedBeaconBlock::read(&s, &bytes) {
             Ok(signed) => blind_signed(&s, &signed),
             Err(_) => return Response::error(500, "the stored data can't be read"),
@@ -598,6 +601,7 @@ fn put_header<N: Node>(node: &N, place: &BlockPlace, out: &mut Vec<u8>) -> Optio
     let read;
     let block = match &stored {
         Stored::Value(block) => *block,
+        Stored::Made(block) => block.as_ref(),
         Stored::Encoded(bytes) => {
             read = types::SignedBeaconBlock::read(&s, bytes).ok()?;
             &read
@@ -765,6 +769,7 @@ pub(crate) fn look_at<N: Node, T>(
     let read;
     let state = match &stored {
         Stored::Value(state) => *state,
+        Stored::Made(state) => state.as_ref(),
         Stored::Encoded(bytes) => match BeaconState::read(&s, bytes) {
             Ok(value) => {
                 read = value;

@@ -72,15 +72,44 @@ fn trailers_end(bytes: &[u8], from: usize) -> Result<Option<usize>, Bad> {
     Ok(None)
 }
 
+/// How far a body in chunks has been read: the data of the chunks so far, and where the
+/// next chunk begins. So each byte is read once, however slowly the chunks come, and what
+/// they took is no longer kept.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Progress {
+    body: Vec<u8>,
+    at: usize,
+}
+
+impl Progress {
+    /// How many bytes at the start were read, which the bytes needn't keep any more. The
+    /// next ones that are handed over begin after them.
+    pub(crate) fn take_read(&mut self) -> usize {
+        std::mem::take(&mut self.at)
+    }
+
+    /// How long the body is so far.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.body.len()
+    }
+}
+
 /// Reads a body in chunks from the bytes that have come so far, which begin with it. The body
 /// may be no longer than so.
 pub(crate) fn unchunk(bytes: &[u8], most: usize) -> Result<Chunked, Bad> {
-    // Where each chunk's data is, so that the body is put together only once all of it came.
-    let mut parts: Vec<(usize, usize)> = Vec::new();
-    let mut total: usize = 0;
-    let mut at = 0;
+    unchunk_more(bytes, most, &mut Progress::default())
+}
+
+/// The same, going on from where `progress` has come in these bytes.
+pub(crate) fn unchunk_more(
+    bytes: &[u8],
+    most: usize,
+    progress: &mut Progress,
+) -> Result<Chunked, Bad> {
     // Each chunk takes three bytes at least.
     for _ in 0..=bytes.len() {
+        let at = progress.at;
         let Some(end) = line_end(bytes, at, MOST_LINE)? else {
             return Ok(Chunked::More);
         };
@@ -92,14 +121,11 @@ pub(crate) fn unchunk(bytes: &[u8], most: usize) -> Result<Chunked, Bad> {
             let Some(used) = trailers_end(bytes, data)? else {
                 return Ok(Chunked::More);
             };
-            let mut body = Vec::with_capacity(total);
-            for (start, end) in parts {
-                body.extend_from_slice(bytes.get(start..end).unwrap_or(&[]));
-            }
+            progress.at = 0;
+            let body = std::mem::take(&mut progress.body);
             return Ok(Chunked::Done { body, used });
         }
-        total = total.saturating_add(length);
-        if total > most {
+        if length > most.saturating_sub(progress.body.len()) {
             return Err((413, "the body is too long"));
         }
         let data_end = data.saturating_add(length);
@@ -108,8 +134,10 @@ pub(crate) fn unchunk(bytes: &[u8], most: usize) -> Result<Chunked, Bad> {
             Some(b"\r\n") => {}
             Some(_) => return Err((400, "a chunk doesn't end where its length says")),
         }
-        parts.push((data, data_end));
-        at = data_end.saturating_add(2);
+        progress
+            .body
+            .extend_from_slice(bytes.get(data..data_end).unwrap_or(&[]));
+        progress.at = data_end.saturating_add(2);
     }
     Ok(Chunked::More)
 }
