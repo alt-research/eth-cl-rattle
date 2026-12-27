@@ -16,12 +16,16 @@ pub use answers::{
     read_forkchoice_status, read_payload_status,
 };
 pub use blobs::{GET_BLOBS, get_blobs, read_blobs};
-pub use bodies::{Body, GET_BODIES, MOST_BODIES, get_bodies, read_bodies};
+pub use bodies::{
+    Body, GET_BODIES, GET_BODIES_V3, GET_RANGE_V3, MOST_BODIES, bodies_method, get_bodies,
+    get_bodies_by_range, get_bodies_for, read_bodies, read_bodies_by_range,
+};
 pub use built::{BlobsBundle, BuiltPayload, read_built_payload};
 pub use calls::{
     CustodyColumns, Forkchoice, PayloadAttributes, PayloadId, custody_columns,
     exchange_capabilities, forkchoice_call, forkchoice_updated, forkchoice_updated_with,
-    get_payload, get_payload_version, new_payload, new_payload_version,
+    get_payload, get_payload_version, get_payload_version_for, new_payload, new_payload_version,
+    new_payload_version_for,
 };
 pub use payloads::{read_new_payload, read_payload, read_requests};
 pub use token::token;

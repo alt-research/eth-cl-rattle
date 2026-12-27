@@ -44,6 +44,9 @@ fn epochs(s: &Spec, count: u64) -> u64 {
     s.slots_per_epoch.saturating_mul(count)
 }
 
+/// EIP-8288 DependencyProof is a bounded ByteList, even in a progressive payload.
+pub const MAX_DEPENDENCY_PROOF_BYTES: u64 = 1 << 20;
+
 shapes! {
     // Blocks
     AggregationBits(s) = list(s, signers(s));
@@ -90,6 +93,7 @@ shapes! {
     Transactions(s) = list(s, s.max_transactions_per_payload);
     Withdrawals(s) = list(s, s.max_withdrawals_per_payload);
     BlockAccessList(_s) = Progressive(None);
+    DependencyProof(_s) = List(MAX_DEPENDENCY_PROOF_BYTES);
     DepositRequests(s) = open_list(s, s.max_deposit_requests_per_payload);
     WithdrawalRequests(s) = list(s, s.max_withdrawal_requests_per_payload);
     ConsolidationRequests(s) = list(s, s.max_consolidation_requests_per_payload);

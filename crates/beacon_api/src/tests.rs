@@ -253,6 +253,19 @@ fn settings_are_all_there() {
 }
 
 #[test]
+fn validators_learn_the_proof_setting_before_heze() {
+    let mut node = small(Fork::Gloas);
+    for enabled in [false, true] {
+        node.spec.eip8288 = enabled;
+        let (status, body) = get(&mut node, "/eth/v1/config/spec");
+        assert_eq!(status, 200);
+        let body = json::parse(body.as_bytes()).unwrap();
+        let value = body.get("data").unwrap().get("EIP8288");
+        assert_eq!(value.is_some_and(Json::is_true), enabled);
+    }
+}
+
+#[test]
 fn settings_as_json() {
     let mut node = small(Fork::Gloas);
     let (status, body) = get(&mut node, "/eth/v1/config/spec");

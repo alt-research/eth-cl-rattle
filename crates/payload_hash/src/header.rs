@@ -49,6 +49,17 @@ pub fn block_hash(
     parent_beacon_block_root: &Root,
     requests: &ExecutionRequests,
 ) -> Root {
+    checked_block_hash(s, payload, parent_beacon_block_root, requests).unwrap_or_default()
+}
+
+/// Like block_hash, but refuses a transaction with unreadable EIP-8288 dependencies.
+/// Use this for comparisons so a decoding failure cannot match even a zero hash.
+pub fn checked_block_hash(
+    s: &Spec,
+    payload: &ExecutionPayload,
+    parent_beacon_block_root: &Root,
+    requests: &ExecutionRequests,
+) -> Option<Root> {
     let mut transactions: Vec<&[u8]> = Vec::with_capacity(payload.transactions.len());
     for transaction in payload.transactions.iter() {
         transactions.push(transaction);
@@ -87,7 +98,14 @@ pub fn block_hash(
         put_bytes(&keccak256(&payload.block_access_list), &mut fields);
         put_number(payload.slot_number, &mut fields);
     }
+    if s.has_8288() {
+        if payload.dependency_proof.len() as u64 > types::shape::MAX_DEPENDENCY_PROOF_BYTES {
+            return None;
+        }
+        put_bytes(&keccak256(&payload.dependency_proof), &mut fields);
+        put_bytes(&crate::block_deps_hash(payload)?, &mut fields);
+    }
     let mut header = Vec::new();
     put_list(&fields, &mut header);
-    keccak256(&header)
+    Some(keccak256(&header))
 }

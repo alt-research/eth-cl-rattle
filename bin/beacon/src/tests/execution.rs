@@ -352,3 +352,20 @@ fn the_client_hears_which_columns_are_kept_from_gloas_on() {
     assert!(engine.forkchoice(&s, &[1; 32], &[0; 32], &[0; 32]).is_ok());
     assert!(last().ends_with("null]}"));
 }
+
+#[test]
+fn an_unencodable_proof_does_not_skip_execution_as_valid() {
+    let client = Client::new("proof");
+    let mut s = Spec::minimal(Fork::Heze);
+    let mut request = NewPayloadRequest::zero(&s);
+    let mut payloads = Payloads::new(Some(client.connect(300)));
+    request.execution_payload.dependency_proof.push(1);
+    assert!(payloads.new_payload(&s, &request).is_none());
+    s.eip8288 = true;
+    request.execution_payload.dependency_proof =
+        types::Seq::new(vec![
+            0;
+            types::shape::MAX_DEPENDENCY_PROOF_BYTES as usize + 1
+        ]);
+    assert!(payloads.new_payload(&s, &request).is_none());
+}

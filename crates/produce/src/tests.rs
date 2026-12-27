@@ -855,6 +855,17 @@ fn errands() {
     };
     let start = 1_000_000;
     let new = || Errand::new([3; 32], attributes.clone(), start, 12_000);
+    let mut s = Spec::mainnet(Fork::Heze);
+    assert_eq!(Errand::lead_ms(&s), 4000);
+    s.eip8288 = true;
+    assert_eq!(Errand::lead_ms(&s.at(Fork::Gloas)), 4000);
+    let mut proof = Errand::for_slot(&s, [3; 32], attributes.clone(), start);
+    assert_eq!(proof.next(start - 8001), Next::Wait(1));
+    assert_eq!(proof.next(start - 8000), Next::Order);
+    proof.ordered(start - 7900, [1; 8]);
+    assert_eq!(proof.next(start - 1), Next::Wait(1));
+    assert_eq!(proof.next(start), Next::Fetch([1; 8]));
+    assert_eq!(proof.gives_up_at(), new().gives_up_at());
     // In time: ordered four seconds before the slot, and fetched when it starts.
     let mut errand = new();
     assert_eq!(errand.next(start - 5000), Next::Wait(1000));

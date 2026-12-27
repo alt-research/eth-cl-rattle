@@ -42,6 +42,28 @@ Sepolia and 148,672 on Hoodi. A network whose `config.yaml` has no
 lack it. `--disable-eip-8560` turns it off in `beacon node` and `beacon follow`, as the EIP wants
 it to be possible. Heze has no date, and its EIPs are drafts that can still change.
 
+## EIP-8288 on experimental Heze networks
+
+Set `EIP8288: true` in the network configuration before starting a new test chain.
+Use a distinct fork version and align the Heze activation slot with the execution
+client's proof fork. All nodes must agree on the payload layout. The option is
+off by default and has no effect through Gloas.
+
+The [consensus draft](https://github.com/ethereum/consensus-specs/pull/5858)
+adds `dependency_proof` after `slot_number` in the signed payload envelope.
+The limit is 1 MiB. The [Engine draft](https://github.com/ethereum/execution-apis/pull/1028)
+uses `forkchoiceUpdatedV4`, `getPayloadV8`, `newPayloadV7` and both V3 body
+methods. A body can have a pruned proof (`null`) or an available empty one
+(`"0x"`). The beacon node keeps its signed proof when blinding an envelope.
+
+[Header checks](../crates/payload_hash/src/header.rs) commit to the proof bytes
+and to the distinct [message and key pairs](../crates/payload_hash/src/dependencies.rs)
+for omitted leanSPHINCS signatures. The execution client checks the aggregate
+and runs the transactions. To allow time to aggregate, a local proposer can
+order a build two thirds of a slot ahead, subject to parent availability.
+The time to fetch and the deadline to give up are unchanged. See the
+[interoperability test](TESTS.md#eip-8288-interoperability).
+
 ## Izar
 
 The draft of the fork after Heze, as in v1.7.3 of the consensus specs.

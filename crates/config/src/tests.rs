@@ -109,3 +109,17 @@ fn large_numbers() {
     assert_eq!(wide_number(most), Ok([255; 32]));
     assert!(wide_number(&format!("{most}0")).is_err() && wide_number("1x").is_err());
 }
+
+#[test]
+fn eip8288_needs_an_explicit_heze_network() {
+    let spec = read(b"PRESET_BASE: minimal\nEIP8288: true\n").unwrap();
+    assert!(!spec.at(Fork::Gloas).has_8288());
+    assert!(spec.at(Fork::Heze).has_8288());
+    assert!(
+        !read(b"PRESET_BASE: minimal\n")
+            .unwrap()
+            .at(Fork::Heze)
+            .has_8288()
+    );
+    assert!(read(b"PRESET_BASE: minimal\nEIP8288: perhaps").is_err());
+}

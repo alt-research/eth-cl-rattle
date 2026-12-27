@@ -3,7 +3,7 @@
 
 use crate::gate::{Claim, Gate, Verdict, must, or_ignore, or_known, or_reject, should};
 use crate::signed::{Note, Unsettled};
-use payload_hash::block_hash;
+use payload_hash::checked_block_hash;
 use transition::constants::{
     DOMAIN_PROPOSER_PREFERENCES, DOMAIN_PTC_ATTESTER, PAYLOAD_BUILDER_VERSION,
 };
@@ -95,13 +95,16 @@ impl<'a> Gate<'a> {
                     == state.payload_expected_withdrawals.root(&step.s),
                 "a payload has the wrong withdrawals",
             )?;
-            let hash = block_hash(
+            let hash = checked_block_hash(
                 &step.s,
                 payload,
                 &envelope.parent_beacon_block_root,
                 &envelope.execution_requests,
             );
-            or_reject(hash == payload.block_hash, "a payload has another hash")?;
+            or_reject(
+                hash == Some(payload.block_hash),
+                "a payload has another hash",
+            )?;
             must(step.expect_envelope_signature(signed))?;
             must(step.settle())
         });

@@ -98,6 +98,8 @@ macro_rules! settings {
             pub terminal_total_difficulty: [u8; 32],
             pub terminal_block_hash: [u8; 32],
             pub deposit_contract_address: [u8; 20],
+            /// Opt in to EIP-8288 on experimental Heze networks.
+            pub eip8288: bool,
             /// Whether signatures are checked. Some official vectors hold made
             /// up ones, and say so.
             pub checks_signatures: bool,
@@ -115,6 +117,7 @@ macro_rules! settings {
                     terminal_total_difficulty: MAINNET_DIFFICULTY,
                     terminal_block_hash: [0; 32],
                     deposit_contract_address: MAINNET_DEPOSIT_CONTRACT,
+                    eip8288: false,
                     checks_signatures: true,
                 }
             }
@@ -131,6 +134,7 @@ macro_rules! settings {
                     terminal_total_difficulty: MINIMAL_DIFFICULTY,
                     terminal_block_hash: [0; 32],
                     deposit_contract_address: MINIMAL_DEPOSIT_CONTRACT,
+                    eip8288: false,
                     checks_signatures: true,
                 }
             }
@@ -405,6 +409,11 @@ impl Spec {
         let mut spec = self.clone();
         spec.fork = fork;
         spec
+    }
+
+    /// EIP-8288 is inactive on all forks before Heze.
+    pub fn has_8288(&self) -> bool {
+        self.eip8288 && self.has(Fork::Heze)
     }
 
     /// Whether the rules of a fork apply.

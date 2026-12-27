@@ -185,6 +185,9 @@ pub(crate) fn put_settings(s: &Spec, config: &Json, out: &mut Vec<u8>) {
     for (name, value) in numbers(s) {
         settings.number(out, &name.to_ascii_uppercase(), value);
     }
+    if s.eip8288 && settings.is_new(out, "EIP8288") {
+        crate::text::put_bool(out, true);
+    }
     settings.number(out, "SECONDS_PER_SLOT", s.slot_duration_ms / 1000);
     for fork in FORKS {
         if fork == Fork::Phase0 {

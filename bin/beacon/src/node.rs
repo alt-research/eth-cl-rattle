@@ -23,7 +23,7 @@ use follow::{Block, Genesis, check_checkpoint, genesis_block, last_block};
 use fork_choice::{CheckpointState, Execution, PayloadStatus, RESTING, Store, Verdict, Wanted};
 use json::to_hex;
 use kzg::Setup;
-use payload_hash::block_hash;
+use payload_hash::checked_block_hash;
 use std::io::{Write, stderr};
 use std::sync::Arc;
 use store::{Keep, Pointers, Record};
@@ -1027,7 +1027,7 @@ impl Node<'_> {
             return Err("it is of another block".to_string());
         }
         let (payload, requests) = (&message.payload, &message.execution_requests);
-        if block_hash(&s, payload, &parent, requests) != payload.block_hash {
+        if checked_block_hash(&s, payload, &parent, requests) != Some(payload.block_hash) {
             return Err("it doesn't have the hash that it says".to_string());
         }
         Ok(signed)

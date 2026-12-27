@@ -34,7 +34,7 @@ use crate::queue::Queue;
 use crate::writer::{Job, Outcome, Writer, Writes};
 use follow::{Block, Place};
 use kzg::Setup;
-use payload_hash::block_hash;
+use payload_hash::checked_block_hash;
 use peers::{Backfill, Bid, DataKind, Done, Fault, Link, Needs, Windows};
 use reqresp::{Answer, StatusV2};
 use sidecars::{is_blob_included, is_blob_proved, is_column_included, is_column_whole};
@@ -1489,12 +1489,12 @@ fn signature_of_payload(
         && payload.block_hash == bid.block_hash
         && payload.parent_hash == bid.parent_block_hash
         && envelope.execution_requests.root(&s) == bid.execution_requests_root
-        && block_hash(
+        && checked_block_hash(
             &s,
             payload,
             &message.parent_root,
             &envelope.execution_requests,
-        ) == payload.block_hash;
+        ) == Some(payload.block_hash);
     if !is_right {
         return None;
     }

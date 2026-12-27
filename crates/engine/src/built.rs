@@ -97,7 +97,7 @@ fn wide(value: &Json) -> Option<[u8; 32]> {
 /// which has to be that of the payload's slot.
 pub fn read_built_payload(s: &Spec, text: &[u8]) -> Result<BuiltPayload, EngineError> {
     let result = result(text)?;
-    let version = match crate::get_payload_version(s.fork) {
+    let version = match crate::get_payload_version_for(s) {
         Some(version) => version,
         None => return Err(EngineError::Answer("the fork has no such payloads")),
     };

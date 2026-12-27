@@ -572,7 +572,10 @@ fn answers() {
     assert_eq!(read_error(b"<html>\n"), "<html>");
 
     let text = br#"{"data":{"PRESET_BASE":"minimal","SECONDS_PER_SLOT":"6","SLOT_DURATION_MS":"6000","ELECTRA_FORK_EPOCH":"0","FULU_FORK_EPOCH":"3","SLOTS_PER_EPOCH":"8"}}"#;
+    let proof = read_spec(br#"{"data":{"EIP8288":true,"HEZE_FORK_EPOCH":"4"}}"#).unwrap();
+    assert!(proof.at(Fork::Heze).has_8288());
     let spec = read_spec(text).unwrap();
+    assert!(!spec.eip8288);
     assert_eq!((spec.slots_per_epoch, spec.sync_committee_size), (8, 32));
     assert_eq!(spec.fork_at(2), Fork::Electra);
     assert_eq!(spec.fork_at(1 << 60), Fork::Fulu);

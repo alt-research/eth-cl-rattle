@@ -22,7 +22,7 @@ use crate::node::{Node, log};
 use crate::queue::{Bell, Queue};
 use crate::serve::{MOST_BYTES, Piece};
 use database::Files;
-use engine::{GET_BODIES, MOST_BODIES};
+use engine::{MOST_BODIES, bodies_method};
 use hashes::sha256;
 use json::to_hex;
 use reqresp::{Answer, write_answer};
@@ -433,7 +433,9 @@ impl Blinder {
                 refused: 0,
             };
         }
-        match self.engine.has(GET_BODIES) {
+        // A batch may straddle activation. V3 also carries pre-fork bodies.
+        let s = self.spec_at(names.iter().map(|name| name.slot).max().unwrap_or(0));
+        match self.engine.has(bodies_method(&s)) {
             Ok(true) => {}
             Ok(false) => return Done::Unable,
             Err(_) => {
@@ -445,8 +447,26 @@ impl Blinder {
                 };
             }
         }
-        let s = self.spec_at(names.first().map_or(0, |name| name.slot));
-        let bodies = match self.engine.bodies(&s, &hashes) {
+        // Consecutive finalized blocks can be fetched by number. Never discard
+        // the originals unless filling them reproduces the exact signed bytes.
+        let start = wholes
+            .first()
+            .map_or(0, |item| item.3.message.payload.block_number);
+        let consecutive = s.has_8288()
+            && start > 0
+            && wholes.len() > 1
+            && wholes.iter().enumerate().all(|(i, item)| {
+                Some(item.3.message.payload.block_number) == start.checked_add(i as u64)
+            });
+        let range = if consecutive {
+            self.engine
+                .bodies_by_range(&s, start, hashes.len())
+                .ok()
+                .filter(|items| items.len() == hashes.len())
+        } else {
+            None
+        };
+        let bodies = match range.map_or_else(|| self.engine.bodies(&s, &hashes), Ok) {
             Ok(bodies) => bodies,
             Err(Trouble::Away(reason)) => return Done::Slow { last, reason },
             Err(Trouble::Call(reason)) => {
@@ -594,12 +614,12 @@ impl Blinder {
             }
             read.push((s, envelope));
         }
-        let first = batch.first().map_or(0, |(slot, _)| *slot);
+        let latest = batch.iter().map(|(slot, _)| *slot).max().unwrap_or(0);
         let mut bodies = if hashes.is_empty() {
             Vec::new().into_iter()
         } else {
             self.engine
-                .bodies(&self.spec_at(first), &hashes)?
+                .bodies(&self.spec_at(latest), &hashes)?
                 .into_iter()
         };
         let mut filled = Vec::with_capacity(batch.len());

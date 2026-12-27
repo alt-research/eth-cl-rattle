@@ -109,6 +109,12 @@ pub fn configure(spec: &mut Spec, config: &Json) -> Result<(), String> {
             continue;
         }
         match lower.as_str() {
+            "eip8288" => {
+                let Json::Bool(enabled) = value else {
+                    return Err("EIP8288 must be true or false".to_string());
+                };
+                spec.eip8288 = *enabled;
+            }
             "blob_schedule" => {
                 spec.blob_schedule = schedule(value, "MAX_BLOBS_PER_BLOCK")?;
             }

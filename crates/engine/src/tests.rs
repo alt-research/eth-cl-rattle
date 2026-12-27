@@ -819,3 +819,127 @@ fn bodies_of_old_payloads() {
         Err(EngineError::Call(..))
     ));
 }
+
+#[test]
+fn eip8288_transport_and_fork_boundary() {
+    let (mut s, mut req) = request(Fork::Heze);
+    let old = types::encode(&s, &req.execution_payload);
+    assert_eq!(
+        parameters_of(&new_payload(&s, &req, 1).unwrap()),
+        "engine_newPayloadV5"
+    );
+    assert_eq!(
+        parameters_of(&get_payload(&s, &[0; 8], 1).unwrap()),
+        "engine_getPayloadV6"
+    );
+    assert_eq!(bodies_method(&s), GET_BODIES);
+    s.eip8288 = true;
+    assert_eq!(new_payload_version_for(&s.at(Fork::Gloas)), Some(5));
+    assert_eq!(
+        parameters_of(&get_payload(&s, &[0; 8], 1).unwrap()),
+        "engine_getPayloadV8"
+    );
+    assert_eq!(
+        parameters_of(&get_bodies_for(&s, &[[1; 32]], 2)),
+        GET_BODIES_V3
+    );
+    for method in [
+        "engine_getPayloadV8",
+        "engine_newPayloadV7",
+        GET_BODIES_V3,
+        GET_RANGE_V3,
+    ] {
+        assert!(exchange_capabilities(0).contains(method));
+    }
+    assert!(types::ExecutionPayload::read(&s, &old).is_err());
+    let empty = req.execution_payload.root(&s);
+    for proof in [vec![], vec![0, 1, 2, 0xff]] {
+        req.execution_payload.dependency_proof = types::Seq::new(proof.clone());
+        let (method, params) = parameters(&new_payload(&s, &req, 1).unwrap());
+        assert_eq!(method, "engine_newPayloadV7");
+        assert_eq!(params.len(), 4);
+        assert_eq!(
+            params[0].get("dependencyProof").unwrap().text().unwrap(),
+            json::to_hex(&proof)
+        );
+        assert!(read_new_payload(&s, &params).unwrap() == req);
+        let ssz = types::encode(&s, &req.execution_payload);
+        assert_eq!(ssz.len(), old.len() + 4 + proof.len());
+        assert!(types::ExecutionPayload::read(&s, &ssz).unwrap() == req.execution_payload);
+        assert_eq!(empty == req.execution_payload.root(&s), proof.is_empty());
+    }
+    s.eip8288 = false;
+    assert!(new_payload(&s, &req, 1).is_none());
+}
+
+#[test]
+fn eip8288_requires_bounded_data() {
+    let (mut s, req) = request(Fork::Heze);
+    let original = new_payload(&s, &req, 1).unwrap();
+    s.eip8288 = true;
+    assert!(read_new_payload(&s, &parameters(&original).1).is_none());
+    let call = new_payload(&s, &req, 1).unwrap();
+    let built = |data: &str| {
+        let text = call.replace(
+            r#""dependencyProof":"0x""#,
+            &format!(r#""dependencyProof":{data}"#),
+        );
+        let payload = json::write(&parameters(&text).1[0]);
+        let answer = format!(
+            r#"{{"result":{{"executionPayload":{payload},"blockValue":"0x0","blobsBundle":{{"commitments":[],"proofs":[],"blobs":[]}},"executionRequests":[]}}}}"#
+        );
+        read_built_payload(&s, answer.as_bytes())
+    };
+    for data in [
+        "null",
+        "true",
+        r#""""#,
+        r#""01""#,
+        r#""0x1""#,
+        r#""0xgg""#,
+        r#""0X00""#,
+    ] {
+        assert!(built(data).is_err(), "{data}");
+    }
+    let max = types::shape::MAX_DEPENDENCY_PROOF_BYTES as usize;
+    let mut payload = built(&format!(r#""0x{}""#, "ab".repeat(max)))
+        .unwrap()
+        .payload;
+    assert_eq!(payload.dependency_proof.len(), max);
+    payload.dependency_proof.push(1);
+    assert!(types::ExecutionPayload::read(&s, &types::encode(&s, &payload)).is_err());
+    assert!(built(&format!(r#""0x{}""#, "ab".repeat(max + 1))).is_err());
+}
+
+#[test]
+fn eip8288_body_availability() {
+    let mut s = Spec::minimal(Fork::Heze);
+    s.eip8288 = true;
+    let (method, params) = parameters(&get_bodies_by_range(&s, 10, 3, 9).unwrap());
+    assert_eq!(method, GET_RANGE_V3);
+    assert_eq!(params[0].text(), Some("0xa"));
+    assert_eq!(params[1].text(), Some("0x3"));
+    for (start, count) in [(0, 1), (1, 0), (1, MOST_BODIES + 1), (u64::MAX, 2)] {
+        assert!(get_bodies_by_range(&s, start, count, 1).is_none());
+    }
+    let response=br#"{"result":[null,{"transactions":[],"dependencyProof":null},{"transactions":[],"dependencyProof":"0x"}]}"#;
+    let bodies = read_bodies_by_range(&s, 4, response).unwrap();
+    assert!(bodies[0].is_none());
+    assert!(bodies[1].as_ref().unwrap().dependency_proof.is_none());
+    assert!(
+        bodies[2]
+            .as_ref()
+            .unwrap()
+            .dependency_proof
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(read_bodies_by_range(&s, 2, response).is_err());
+    assert!(read_bodies(&s, 4, response).is_err());
+    assert!(read_bodies(&s, 1, br#"{"result":[{"transactions":[]}]}"#).is_err());
+    let mut payload = types::ExecutionPayload::zero(&s);
+    payload.dependency_proof.push(7);
+    bodies[1].clone().unwrap().fill(&mut payload);
+    assert_eq!(&payload.dependency_proof[..], &[7]);
+}

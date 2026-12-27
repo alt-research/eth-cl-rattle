@@ -14,7 +14,7 @@ use crate::trusted::read_checkpoint;
 use engine::Status;
 use enr::Record;
 use json::{Json, to_hex};
-use payload_hash::block_hash;
+use payload_hash::checked_block_hash;
 use std::env;
 use std::io::{Write, stderr, stdout};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -859,7 +859,9 @@ fn read_payload(step: &mut Step, path: &str, root: &Root) -> Result<NewPayloadRe
     let request = fork_choice::verify_envelope(step, &signed, root, &parent, slot)
         .map_err(|invalid| format!("{path}: {}", invalid.0))?;
     let payload = &request.execution_payload;
-    if block_hash(&step.s, payload, &parent, &request.execution_requests) != payload.block_hash {
+    if checked_block_hash(&step.s, payload, &parent, &request.execution_requests)
+        != Some(payload.block_hash)
+    {
         return Err(format!("{path}: its payload has another hash"));
     }
     Ok(request)
@@ -901,7 +903,8 @@ pub fn check_payload_hash(s: &Spec, signed: &SignedBeaconBlock) -> Result<(), &'
         return Ok(());
     }
     let parent = &signed.message.parent_root;
-    if block_hash(s, payload, parent, &body.execution_requests) == payload.block_hash {
+    if checked_block_hash(s, payload, parent, &body.execution_requests) == Some(payload.block_hash)
+    {
         Ok(())
     } else {
         Err("its payload has another hash")

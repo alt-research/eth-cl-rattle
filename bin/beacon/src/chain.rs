@@ -734,7 +734,9 @@ impl<'a> Chain<'a> {
             store.moment_ms(s.sync_message_due_bps),
             store.moment_ms(s.sync_message_due_bps_gloas),
             store.moment_ms(s.payload_due_bps).saturating_add(LATE),
-            duration.saturating_sub(duration / 3),
+            duration.saturating_sub(produce::Errand::lead_ms(
+                &self.node.spec_at(store.current_slot().saturating_add(1)),
+            )),
             prepare_ms(store),
             duration,
         ];

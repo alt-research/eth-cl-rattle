@@ -199,7 +199,7 @@ impl Proposer {
             let (parent, finalized) = self.hashes(place);
             let errand = match &mut errand {
                 Some(errand) if errand.is_for(&parent, &attributes) => errand,
-                other => other.insert(Errand::new(parent, attributes, start, s.slot_duration_ms)),
+                other => other.insert(Errand::for_slot(&s, parent, attributes, start)),
             };
             match errand.next(now()) {
                 // Often enough to see another head.
@@ -359,7 +359,10 @@ impl Proposer {
             let next = now().saturating_sub(genesis) / duration + 1;
             let start = genesis + next * duration;
             // The block of this slot should be there before the next one is prepared.
-            if next <= done || now() + duration / 3 < start {
+            let next_spec = self
+                .base
+                .at(self.base.fork_at(next / self.base.slots_per_epoch));
+            if next <= done || now() + Errand::lead_ms(&next_spec) < start {
                 continue;
             }
             done = next;

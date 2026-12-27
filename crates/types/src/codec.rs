@@ -521,6 +521,13 @@ macro_rules! presence {
     ($s:expr) => {
         $crate::spec::Presence::Here
     };
+    ($s:expr, eip8288) => {
+        if $s.has_8288() {
+            $crate::spec::Presence::Here
+        } else {
+            $crate::spec::Presence::Never
+        }
+    };
     ($s:expr, from $from:ident) => {
         $s.presence($crate::spec::Fork::$from, None)
     };

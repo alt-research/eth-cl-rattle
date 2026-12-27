@@ -3671,3 +3671,34 @@ consensus specs, if `SPECS` names a checkout of them:
 ```sh
 SPECS=../consensus-specs cargo test --release -p config --test settings -- --nocapture
 ```
+
+## EIP-8288 interoperability
+
+[The live test](../bin/beacon/src/tests/eip8288.rs) changes the canonical head
+of both execution clients. Use disposable local chains with identical genesis
+blocks, a gas limit of 60 million, a genesis time of 1800000000 and all execution
+forks through the proof fork active. Fund the builder with frame transactions
+for leanVM protocol 13. Leave the other transaction pool empty.
+
+Set `BUILDER_URL` and `IMPORTER_URL` to authenticated Engine endpoints.
+`BUILDER_JWT` and `IMPORTER_JWT` are paths to the corresponding secret files.
+Set `GENESIS_HASH` to the common execution genesis hash and `TX_COUNT` to the
+expected transaction count. The default requires a nonempty aggregate.
+Set `ALLOW_INLINE=1` to also accept a block with inline signatures.
+
+```sh
+cargo test --release --locked -p beacon tests::eip8288::signed_heze_payload \
+  -- --exact --ignored --nocapture
+```
+
+For multiple consecutive blocks set `TEST_SLOTS` to the block count. At each
+`READY n` the roles swap. Check both canonical heads, submit the next nonce
+batch to the new builder, then write `ready` and a newline to standard input.
+
+The test advances a minimal beacon state and uses the beacon node's Engine
+connection and build schedule. It signs and decodes the block and envelope,
+applies the block on a second state and verifies the envelope. A modified
+signed envelope must fail locally. The importer must reject a changed proof
+even with a recomputed execution hash, then accept the original payload.
+Both clients must accept the head and return the same bodies by hash and by
+range. This test uses local state transitions and does not start peer discovery.

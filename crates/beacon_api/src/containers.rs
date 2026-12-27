@@ -193,6 +193,7 @@ members! {
         excess_blob_gas [from Deneb];
         block_access_list [from Gloas];
         slot_number [from Gloas];
+        dependency_proof [eip8288];
     }
     ExecutionPayloadHeader {
         parent_hash;

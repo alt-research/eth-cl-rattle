@@ -47,6 +47,17 @@ pub(crate) fn data(value: &Json) -> Option<Vec<u8>> {
     hex(value.text()?)
 }
 
+/// Engine DATA is prefixed and byte-aligned. Check the bound before allocating.
+pub(crate) fn proof(value: &Json) -> Option<Vec<u8>> {
+    let digits = value.text()?.strip_prefix("0x")?;
+    if !digits.len().is_multiple_of(2)
+        || digits.len() / 2 > types::shape::MAX_DEPENDENCY_PROOF_BYTES as usize
+    {
+        return None;
+    }
+    data(value)
+}
+
 pub(crate) fn fixed<const N: usize>(value: &Json) -> Option<[u8; N]> {
     <[u8; N]>::try_from(data(value)?.as_slice()).ok()
 }
@@ -66,7 +77,9 @@ pub(crate) fn withdrawal(value: &Json) -> Option<Withdrawal> {
 
 /// How many members a payload has in its version of the Engine API.
 fn member_count(s: &Spec) -> usize {
-    if s.has(Fork::Gloas) {
+    if s.has_8288() {
+        20
+    } else if s.has(Fork::Gloas) {
         19
     } else if s.has(Fork::Deneb) {
         17
@@ -131,6 +144,11 @@ pub(crate) fn read_open_payload(s: &Spec, value: &Json) -> Option<ExecutionPaylo
         payload.block_access_list = Seq::new(data(field(value, "blockAccessList")?)?);
         payload.slot_number = quantity(field(value, "slotNumber")?)?;
     }
+    if s.has_8288() {
+        payload.dependency_proof = Seq::new(proof(field(value, "dependencyProof")?)?);
+    } else if value.get("dependencyProof").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
     // Reading its bytes again checks every limit on a list.
     ExecutionPayload::read(s, &encode(s, &payload)).ok()
 }
@@ -183,7 +201,7 @@ pub fn read_requests(s: &Spec, values: &[Json]) -> Option<ExecutionRequests> {
 /// The parameters of a call of `engine_newPayload`, as the version for the
 /// fork of `s` takes them.
 pub fn read_new_payload(s: &Spec, parameters: &[Json]) -> Option<NewPayloadRequest> {
-    let version = crate::new_payload_version(s.fork)?;
+    let version = crate::new_payload_version_for(s)?;
     let count = match version {
         1 | 2 => 1,
         3 => 3,

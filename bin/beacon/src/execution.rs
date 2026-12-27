@@ -176,6 +176,13 @@ impl Engine {
     ) -> Result<Option<PayloadStatus>, Trouble> {
         let id = self.id();
         let Some(body) = engine::new_payload(s, request, id) else {
+            // Only pre-merge calls may skip the engine. The caller treats a
+            // skipped call as valid, so an encoding error must be explicit.
+            if engine::new_payload_version_for(s).is_some() {
+                return Err(Trouble::Call(
+                    "cannot encode the execution payload".to_string(),
+                ));
+            }
             return Ok(None);
         };
         let answer = self.call(&body, self.wait_ms)?;
@@ -245,8 +252,22 @@ impl Engine {
     /// at most `MOST_BODIES` at a time. `None` for one that the client doesn't have.
     pub fn bodies(&mut self, s: &Spec, hashes: &[Root]) -> Result<Vec<Option<Body>>, Trouble> {
         let id = self.id();
-        let answer = self.call(&engine::get_bodies(hashes, id), BODIES_MS)?;
+        let answer = self.call(&engine::get_bodies_for(s, hashes, id), BODIES_MS)?;
         engine::read_bodies(s, hashes.len(), &answer)
+            .map_err(|error| Trouble::Call(format!("{error:?}")))
+    }
+
+    /// A canonical range may be short when the EL is catching up.
+    pub fn bodies_by_range(
+        &mut self,
+        s: &Spec,
+        start: u64,
+        count: usize,
+    ) -> Result<Vec<Option<Body>>, Trouble> {
+        let call = engine::get_bodies_by_range(s, start, count, self.id())
+            .ok_or_else(|| Trouble::Call("invalid payload range".to_string()))?;
+        let answer = self.call(&call, BODIES_MS)?;
+        engine::read_bodies_by_range(s, count, &answer)
             .map_err(|error| Trouble::Call(format!("{error:?}")))
     }
 

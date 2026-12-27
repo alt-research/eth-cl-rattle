@@ -1,7 +1,7 @@
 // The calls that the consensus layer makes, as JSON-RPC requests.
 
 use crate::blobs::GET_BLOBS;
-use crate::bodies::GET_BODIES;
+use crate::bodies::{GET_BODIES, GET_BODIES_V3, GET_RANGE, GET_RANGE_V3};
 use json::{Json, to_hex, write};
 use transition::requests_list;
 use types::{Address, ExecutionPayload, Fork, NewPayloadRequest, Root, Spec, Withdrawal};
@@ -100,6 +100,23 @@ pub fn get_payload_version(fork: Fork) -> Option<u64> {
     }
 }
 
+/// EIP-8288 is a network option, independent of the other Heze changes.
+pub fn new_payload_version_for(s: &Spec) -> Option<u64> {
+    if s.has_8288() {
+        Some(7)
+    } else {
+        new_payload_version(s.fork)
+    }
+}
+
+pub fn get_payload_version_for(s: &Spec) -> Option<u64> {
+    if s.has_8288() {
+        Some(8)
+    } else {
+        get_payload_version(s.fork)
+    }
+}
+
 /// The version of `engine_forkchoiceUpdated` for a fork.
 fn forkchoice_version(fork: Fork) -> u64 {
     match fork {
@@ -162,6 +179,9 @@ fn payload_json(s: &Spec, payload: &ExecutionPayload) -> Json {
         members.push(member("blockAccessList", data(&payload.block_access_list)));
         members.push(member("slotNumber", quantity(payload.slot_number)));
     }
+    if s.has_8288() {
+        members.push(member("dependencyProof", data(&payload.dependency_proof)));
+    }
     Json::Object(members)
 }
 
@@ -177,7 +197,13 @@ pub(crate) fn call(id: u64, method: String, parameters: Vec<Json>) -> String {
 /// The call that hands a payload to the execution layer, or none before
 /// Bellatrix.
 pub fn new_payload(s: &Spec, request: &NewPayloadRequest, id: u64) -> Option<String> {
-    let version = new_payload_version(s.fork)?;
+    let version = new_payload_version_for(s)?;
+    let proof = &request.execution_payload.dependency_proof;
+    if proof.len() as u64 > types::shape::MAX_DEPENDENCY_PROOF_BYTES
+        || (!s.has_8288() && !proof.is_empty())
+    {
+        return None;
+    }
     let mut parameters = vec![payload_json(s, &request.execution_payload)];
     if version >= 3 {
         let mut hashes = Vec::new();
@@ -258,7 +284,7 @@ pub fn forkchoice_call(
     ]);
     let attributes = match attributes {
         Some(attributes) => {
-            get_payload_version(s.fork)?;
+            get_payload_version_for(s)?;
             attributes_json(s, attributes)
         }
         None => Json::Null,
@@ -305,7 +331,7 @@ pub fn forkchoice_updated_with(
 /// The call for a payload that was asked for before, or none if the fork has no
 /// version of it.
 pub fn get_payload(s: &Spec, payload: &PayloadId, id: u64) -> Option<String> {
-    let version = get_payload_version(s.fork)?;
+    let version = get_payload_version_for(s)?;
     Some(call(
         id,
         format!("engine_getPayloadV{version}"),
@@ -325,6 +351,15 @@ pub fn exchange_capabilities(id: u64) -> String {
     }
     for version in 1..=6 {
         methods.push(Json::Text(format!("engine_getPayloadV{version}")));
+    }
+    for method in [
+        "engine_newPayloadV7",
+        "engine_getPayloadV8",
+        GET_BODIES_V3,
+        GET_RANGE,
+        GET_RANGE_V3,
+    ] {
+        methods.push(Json::Text(method.to_string()));
     }
     methods.push(Json::Text(GET_BLOBS.to_string()));
     methods.push(Json::Text(GET_BODIES.to_string()));

@@ -24,7 +24,7 @@ use engine::{BlobsBundle, BuiltPayload};
 use follow::Block;
 use fork_choice::PayloadStatus;
 use gossip::Gate;
-use payload_hash::block_hash;
+use payload_hash::checked_block_hash;
 use pools::{Bids, Contents, Pools};
 use produce::{
     Errand, Next, Offer, Wish, make_blinded_block, make_block, make_block_with_bid, parent_hash,
@@ -545,10 +545,9 @@ impl Desk {
         {
             return;
         }
-        let duration = node.settings.spec.slot_duration_ms;
         let slot = node.store.current_slot().saturating_add(1);
         let start = start_of(node, slot);
-        if milliseconds().saturating_add(duration / 3) < start {
+        if milliseconds().saturating_add(Errand::lead_ms(&node.spec_at(slot))) < start {
             return;
         }
         if self.failed == Some((slot, node.head)) {
@@ -724,12 +723,12 @@ impl Desk {
                     .unwrap_or(parent_gas_limit);
                 let attributes = payload_attributes(&step, &recipient, gas_limit)
                     .map_err(|e| e.0.to_string())?;
-                Some(Errand::new(
+                Some(Errand::for_slot(
+                    &s,
                     // Not from the block, since that of the genesis doesn't say it.
                     parent_hash(&step),
                     attributes,
                     start,
-                    s.slot_duration_ms,
                 ))
             }
             None => None,
@@ -918,13 +917,13 @@ impl Desk {
             splitting.begin(root, &built.blobs.blobs);
         }
         if let Some(envelope) = &made.envelope {
-            let hash = block_hash(
+            let hash = checked_block_hash(
                 &ready.s,
                 &envelope.payload,
                 &envelope.parent_beacon_block_root,
                 &envelope.execution_requests,
             );
-            if hash != envelope.payload.block_hash {
+            if hash != Some(envelope.payload.block_hash) {
                 // Nobody would take it.
                 return Err(Refusal::Failed(
                     "the execution client's payload has another hash".to_string(),

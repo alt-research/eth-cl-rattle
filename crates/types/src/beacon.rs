@@ -234,6 +234,7 @@ container! {
         excess_blob_gas: u64 [from Deneb];
         block_access_list: Seq<u8, shape::BlockAccessList> [from Gloas];
         slot_number: u64 [from Gloas];
+        dependency_proof: Seq<u8, shape::DependencyProof> [eip8288];
     }
 }
 

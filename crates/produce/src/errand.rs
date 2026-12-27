@@ -2,7 +2,7 @@
 // times are in milliseconds since any one moment.
 
 use engine::{PayloadAttributes, PayloadId};
-use types::Root;
+use types::{Root, Spec};
 
 /// How long an execution client gets to put transactions into a payload, if it was asked
 /// late. The first one that it makes is mostly empty.
@@ -63,6 +63,24 @@ impl Errand {
             failures: 0,
             pause_until: 0,
         }
+    }
+
+    /// On proof networks leave the EL two thirds of a slot for aggregation.
+    /// A change of head can still require a fresh order. Fetch and expiry stay
+    /// at the same instants even when the proof is still being built.
+    pub fn lead_ms(s: &Spec) -> u64 {
+        let third = s.slot_duration_ms / 3;
+        if s.has_8288() {
+            third.saturating_mul(2)
+        } else {
+            third
+        }
+    }
+
+    pub fn for_slot(s: &Spec, parent: Root, attributes: PayloadAttributes, start: u64) -> Errand {
+        let mut errand = Self::new(parent, attributes, start, s.slot_duration_ms);
+        errand.order_from = start.saturating_sub(Self::lead_ms(s));
+        errand
     }
 
     /// Whether the payload would still be right. If not, a new errand has to start.

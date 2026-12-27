@@ -10,6 +10,7 @@ mod blinding;
 mod builders;
 mod desk;
 mod direct;
+mod eip8288;
 mod epochs;
 mod execution;
 mod explorer;
