@@ -46,6 +46,32 @@ fn a_schedule_with_an_epoch_twice() {
     assert_eq!(spec.blob_parameters(99), (5, 6));
 }
 
+/// What a file says can't be lost without a word.
+#[test]
+fn odd_settings() {
+    let base = "PRESET_BASE: 'mainnet'\n";
+    let read_with = |more: &str| read(format!("{base}{more}").as_bytes());
+    // Files from before SLOT_DURATION_MS.
+    assert_eq!(
+        read_with("SECONDS_PER_SLOT: 6\n").unwrap().slot_duration_ms,
+        6000
+    );
+    let both = "SECONDS_PER_SLOT: 6\nSLOT_DURATION_MS: 4000\n";
+    assert_eq!(read_with(both).unwrap().slot_duration_ms, 4000);
+    // Numbers that don't fit, or aren't numbers.
+    for wrong in ["18446744073709551616", "12#3", "0x10", "-1"] {
+        assert!(read_with(&format!("SHARD_COMMITTEE_PERIOD: {wrong}\n")).is_err());
+    }
+    // Settings that this client doesn't know can be anything.
+    assert!(read_with("CONFIG_NAME: 'mine'\nSOMETHING_NEW: 0x10\n").is_ok());
+    // Forks out of order.
+    assert!(read_with("ALTAIR_FORK_EPOCH: 5\nBELLATRIX_FORK_EPOCH: 4\n").is_err());
+    let in_order = "ALTAIR_FORK_EPOCH: 0\nBELLATRIX_FORK_EPOCH: 0\nCAPELLA_FORK_EPOCH: 0\n\
+        DENEB_FORK_EPOCH: 0\nELECTRA_FORK_EPOCH: 0\nFULU_FORK_EPOCH: 0\nGLOAS_FORK_EPOCH: 3\n\
+        HEZE_FORK_EPOCH: 18446744073709551615\nIZAR_FORK_EPOCH: 18446744073709551615\n";
+    assert!(read_with(in_order).is_ok());
+}
+
 #[test]
 fn large_numbers() {
     let most = "115792089237316195423570985008687907853269984665640564039457584007913129639935";
