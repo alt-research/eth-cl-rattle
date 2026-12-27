@@ -20,7 +20,7 @@ use peers::Pool;
 use transition::{Shared, Step};
 use types::{
     Attestation, BeaconState, Checkpoint, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope,
-    Spec, Ssz, encode,
+    Spec, Ssz,
 };
 
 /// What `--version` and the Beacon API say.
@@ -457,8 +457,9 @@ impl beacon_api::Node for Api<'_, '_> {
             let entry = store.entries.get(store.find(&block)?)?;
             return Some(Stored::Value(entry.state()));
         }
-        let (s, state) = self.state_of_empty_slot(place)?;
-        Some(Stored::Encoded(encode(&s, &state)))
+        // As SSZ, it would only be read again, and both take longer than making it.
+        let (_, state) = self.state_of_empty_slot(place)?;
+        Some(Stored::Made(Box::new(state)))
     }
 }
 
