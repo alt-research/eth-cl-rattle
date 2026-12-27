@@ -15,7 +15,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
   <br>
   <a href="docs/EIPS.md"><img src="https://img.shields.io/badge/forks-Phase_0_to_Heze-627eea.svg?logo=ethereum&logoColor=white" alt="Forks: Phase 0 to Heze"></a>
-  <a href="docs/TESTS.md"><img src="https://img.shields.io/badge/official_tests-98%2C184_passed-brightgreen.svg?logo=ethereum&logoColor=white" alt="Official tests: 98,184 passed"></a>
+  <a href="docs/TESTS.md"><img src="https://img.shields.io/badge/official_tests-97%2C952_passed-brightgreen.svg?logo=ethereum&logoColor=white" alt="Official tests: 97,952 passed"></a>
   <a href="#quickstart"><img src="https://img.shields.io/badge/builds_with-stable_Rust-b7410e.svg?logo=rust&logoColor=white" alt="Builds with stable Rust"></a>
   <a href="#checking-the-proofs"><img src="https://img.shields.io/badge/proofs-x86--64_Linux-333333.svg?logo=linux&logoColor=white" alt="Proofs: x86-64 Linux"></a>
   <a href="#design"><img src="https://img.shields.io/badge/dependencies-none-lightgrey.svg" alt="Dependencies: none"></a>
@@ -51,7 +51,7 @@ it builds.
 |---|---|
 | No run has undefined behavior, whatever its input | **Proved** by Rattle, for whole programs |
 | No message, block or file makes it panic or run forever | **Proved**, for [all 36 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
-| It follows Ethereum's rules | **Tested** with all 98,184 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
+| It follows Ethereum's rules | **Tested** with all 97,952 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
 
 ## Features
 
@@ -307,8 +307,8 @@ All of these were run with the program built with proofs:
 
 | | Official tests | Forks | Passed |
 |---|---|---|---|
-| ✅ | [Consensus specs v1.7.3][specs], minimal preset | Phase 0 to Izar | 74,854 of 74,854 |
-| ✅ | The same, mainnet preset | Phase 0 to Izar | 11,418 of 11,418 |
+| ✅ | [Consensus specs v1.7.3][specs], minimal preset | Phase 0 to Izar | 74,620 of 74,620 |
+| ✅ | The same, mainnet preset | Phase 0 to Izar | 11,420 of 11,420 |
 | ✅ | The same, for BLS signatures | Altair | 21 of 21 |
 | ✅ | Compliance of fork choice, from v1.7.3 | Altair to Gloas | 10,304 of 10,304 |
 | ✅ | [SSZ specs v0.2.0](https://github.com/ethereum/ssz-specs) | | 575 of 575 |
@@ -319,7 +319,7 @@ All of these were run with the program built with proofs:
 
 ```sh
 tools/run_suites.sh bazel-bin/tests/conformance/conformance VECTORS LOGS
-# 307 suites: 98184 passed, 0 failed, 0 not run
+# 307 suites: 97952 passed, 0 failed, 0 not run
 ```
 
 - [docs/NETWORKS.md](docs/NETWORKS.md): the same program on real blocks, from Hoodi with its

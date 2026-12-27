@@ -40,7 +40,7 @@ about 11 GB.
 
 ```sh
 tools/run_suites.sh bazel-bin/tests/conformance/conformance VECTORS LOGS
-# 307 suites: 98184 passed, 0 failed, 0 not run
+# 307 suites: 97952 passed, 0 failed, 0 not run
 ```
 
 That takes about four minutes on 32 vCPUs. The script exits with a nonzero status
@@ -76,16 +76,16 @@ Every case of every archive runs, and passes:
 
 | Suite | Minimal | Mainnet | What it compares |
 |---|---|---|---|
-| `ssz_static` | 63,736 | 2,848 | Encoding and root of each container |
-| `operations` | 3,242 | 3,041 | The state after one operation |
+| `ssz_static` | 63,482 | 2,830 | Encoding and root of each container |
+| `operations` | 3,225 | 3,024 | The state after one operation |
 | `epoch_processing` | 1,248 | 1,120 | The state after one step of an epoch |
 | `sanity`, `finality`, `random` | 1,065 | 975 | The state after slots and blocks |
 | `rewards` | 463 | 463 | Each validator's rewards |
-| `fork`, `transition` | 504 | 438 | The step from one fork to the next |
+| `fork`, `transition` | 503 | 437 | The step from one fork to the next |
 | `genesis`, `shuffling` | 310 | 300 | |
-| `fork_choice`, `sync` | 632 | 352 | The head, checkpoints and more after each step |
+| `fork_choice`, `sync` | 635 | 355 | The head, checkpoints and more after each step |
 | `fast_confirmation` | 1,686 | – | |
-| `networking` | 1,845 | 1,842 | Accept, ignore or reject for each message, and the custody of columns |
+| `networking` | 1,880 | 1,877 | Accept, ignore or reject for each message, and the custody of columns |
 | `light_client`, `merkle_proof` | 123 | 39 | |
 | `fork_choice_compliance` | 10,304 | – | As `fork_choice`, for chains that were made at random |
 
@@ -104,10 +104,10 @@ Of `minimal`, `mainnet` and the compliance tests:
 | Capella | 8,808 |
 | Deneb | 9,207 |
 | Electra | 10,664 |
-| Fulu | 11,337 |
-| Gloas | 13,684 |
-| Heze | 12,502 |
-| Izar | 9,612 |
+| Fulu | 11,345 |
+| Gloas | 13,710 |
+| Heze | 12,528 |
+| Izar | 9,320 |
 
 ## How some suites are run
 
@@ -3250,8 +3250,8 @@ made in the votes.
 
 ## Izar
 
-Izar is the draft of the fork after Heze. v1.7.2 is the first release of the specs with tests
-for it. All 9,612 pass, with the program built with proofs, and they are counted [above](#results)
+Izar is the draft of the fork after Heze. The specs have tests for it since v1.7.2. All 9,320 of
+v1.7.3 pass, with the program built with proofs, and they are counted [above](#results)
 too:
 
 ```sh
@@ -3260,15 +3260,15 @@ bazel-bin/tests/conformance/conformance consensus VECTORS/consensus/tests '*/iza
 
 | Suite | Minimal | Mainnet |
 |---|---|---|
-| `ssz_static` | 6,857 | 367 |
-| `operations` | 411 | 370 |
+| `ssz_static` | 6,603 | 349 |
+| `operations` | 394 | 353 |
 | `epoch_processing` | 159 | 148 |
 | `sanity`, `finality`, `random` | 102 | 93 |
 | `rewards` | 46 | 46 |
-| `fork`, `transition` | 78 | 73 |
+| `fork`, `transition` | 77 | 72 |
 | `fork_choice` | 96 | 66 |
 | `fast_confirmation` | 196 | – |
-| `networking` | 252 | 252 |
+| `networking` | 260 | 260 |
 
 - **What such cases don't notice:** before the release, we made 8,185 with the specs' own generator,
   for the minimal preset. Then we broke twelve rules of Izar's fork choice on purpose, one at a time,
