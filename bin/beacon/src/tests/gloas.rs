@@ -444,10 +444,7 @@ impl Chain<'_> {
     pub(super) fn envelope(&self, slot: u64, message: ExecutionPayloadEnvelope) -> SignedEnvelope {
         let store = &self.node.store;
         let block = store.find(&message.beacon_block_root).unwrap();
-        let proposer = store.entries[block]
-            .state()
-            .latest_block_header
-            .proposer_index;
+        let proposer = store.entries[block].proposer_index;
         let signature = self.sign(proposer, &message, DOMAIN_BEACON_BUILDER, slot);
         SignedEnvelope {
             fork: Fork::Gloas,

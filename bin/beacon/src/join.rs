@@ -17,6 +17,7 @@ use crate::node::{Node, Origin, Settings, insist, log, open_with};
 use crate::packing::Packer;
 use crate::prover::Prover;
 use crate::queue::Queue;
+use crate::reviving::Reviver;
 use crate::saver::Saver;
 use crate::secure::server_config;
 use crate::server::Server;
@@ -480,6 +481,7 @@ fn join_with(
     };
     let (saver, saving) = Saver::new(node.database.files());
     let (packer, packing) = Packer::new(node.database.files());
+    let (reviver, reviving) = Reviver::new(spec, node.database.files());
     let threads = node.settings.threads;
     // The splitter's end is on the network's side, so that the network stops once the chain has.
     let (splitter, splitting) = Splitter::new(Arc::clone(&setup), threads, orders.other_end());
@@ -517,6 +519,7 @@ fn join_with(
     }
     saving.ring(&bell);
     packing.ring(&bell);
+    reviving.ring(&bell);
     if let Some(blinding) = &blinding {
         blinding.ring(&bell);
     }
@@ -544,6 +547,7 @@ fn join_with(
     chain.set_archive(archive);
     chain.set_blinding(blinding);
     chain.set_packing(Some(packing));
+    chain.set_reviving(Some(reviving));
     let writer = chain.take_backfill_writer();
     chain.set_slashing(slashing);
     let (_, outcome) = both(
@@ -580,7 +584,16 @@ fn join_with(
                                                                 move || {
                                                                     both(
                                                                         move || saver.run(),
-                                                                        move || packer.run(),
+                                                                        move || {
+                                                                            both(
+                                                                                move || {
+                                                                                    packer.run()
+                                                                                },
+                                                                                move || {
+                                                                                    reviver.run()
+                                                                                },
+                                                                            );
+                                                                        },
                                                                     );
                                                                 },
                                                                 move || {

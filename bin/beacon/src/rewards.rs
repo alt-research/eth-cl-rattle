@@ -80,7 +80,7 @@ impl Api<'_, '_> {
             .and_then(|entry| store.entries.get(entry.parent?))
             .ok_or_else(no_state)?;
         let s = self.node.settings.spec.at(parent.fork);
-        let mut state = parent.state().clone();
+        let mut state = parent.state().ok_or_else(no_state)?.clone();
         let mut step = Step::new(&s, &mut state, &mut store.shared);
         failed(step.process_slots(block.slot))?;
         let rewards = failed(step.block_rewards(&signed.message))?;
@@ -143,7 +143,7 @@ impl Api<'_, '_> {
         let entry = store.entries.get(place).ok_or_else(no_state)?;
         let s = self.node.settings.spec.at(entry.fork);
         // The rules change what the state says of finality, so they get their own.
-        let mut state = entry.state().clone();
+        let mut state = entry.state().ok_or_else(no_state)?.clone();
         let mut step = Step::new(&s, &mut state, &mut store.shared);
         if step.state.slot < slot {
             failed(step.process_slots(slot))?;

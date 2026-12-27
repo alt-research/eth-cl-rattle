@@ -1355,7 +1355,7 @@ pub(crate) fn genesis_root(node: &Node) -> Option<Root> {
     let entry = store
         .find(&node.head)
         .and_then(|place| store.entries.get(place))?;
-    let state = entry.state();
+    let state = entry.state()?;
     if state.slot > node.settings.spec.slots_per_historical_root {
         return None;
     }

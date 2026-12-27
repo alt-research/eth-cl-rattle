@@ -11,8 +11,8 @@ use std::sync::atomic::Ordering::SeqCst;
 use transition::{Shared, Step};
 use types::network::{ProposerPreferences, SignedProposerPreferences};
 use types::{
-    Attestation, AttestationData, BeaconBlock, Bits, Checkpoint, Fork, Root, Seq,
-    SignedBeaconBlock, Ssz,
+    Attestation, AttestationData, BeaconBlock, BeaconState, Bits, Checkpoint, Fork, Root, Seq,
+    SignedBeaconBlock, Spec, Ssz,
 };
 
 /// The proposer of every slot, since the lookahead of the genesis is empty.
@@ -27,11 +27,26 @@ fn add(node: &mut Node, parent: &Root, slot: u64) -> Root {
 fn add_marked(node: &mut Node, parent: &Root, slot: u64, mark: u8) -> Root {
     let s = node.spec_at(slot);
     let place = node.store.find(parent).unwrap();
-    let mut state = node.store.state(place).unwrap().clone();
+    let state = node.store.state(place).unwrap().clone();
+    let (root, signed, _) = make(&s, state, parent, slot, mark);
+    node.add(&signed).unwrap();
+    save(node, &s, root, signed, Vec::new());
+    root
+}
+
+/// Makes a block without votes on another one, whose state is given. Also gives the state after
+/// it.
+pub(super) fn make(
+    s: &Spec,
+    mut state: BeaconState,
+    parent: &Root,
+    slot: u64,
+    mark: u8,
+) -> (Root, SignedBeaconBlock, BeaconState) {
     let mut shared = Shared::new();
-    let mut step = Step::new(&s, &mut state, &mut shared);
+    let mut step = Step::new(s, &mut state, &mut shared);
     step.process_slots(slot).unwrap();
-    let mut block = BeaconBlock::zero(&s);
+    let mut block = BeaconBlock::zero(s);
     block.slot = slot;
     block.proposer_index = step.proposer().unwrap();
     block.parent_root = *parent;
@@ -42,15 +57,13 @@ fn add_marked(node: &mut Node, parent: &Root, slot: u64, mark: u8) -> Root {
     let mix = (epoch % s.epochs_per_historical_vector) as usize;
     payload.prev_randao = *step.state.randao_mixes.get(mix).unwrap();
     payload.timestamp = step.time_at(slot).unwrap();
-    payload.block_hash = block_hash(&s, payload, parent, &block.body.execution_requests);
+    payload.block_hash = block_hash(s, payload, parent, &block.body.execution_requests);
     step.process_block(&block).unwrap();
     block.state_root = step.state_root();
-    let root = block.root(&s);
-    let mut signed = SignedBeaconBlock::zero(&s);
+    let root = block.root(s);
+    let mut signed = SignedBeaconBlock::zero(s);
     signed.message = block;
-    node.add(&signed).unwrap();
-    save(node, &s, root, signed, Vec::new());
-    root
+    (root, signed, state)
 }
 
 /// All validators of a slot vote for a block.

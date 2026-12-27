@@ -65,9 +65,18 @@ pub(crate) fn score_of(scores: &Scores, place: usize) -> u64 {
 }
 
 impl Entry {
-    /// The state after the block.
-    pub fn state(&self) -> &BeaconState {
-        &self.state
+    /// The state after the block. `None` if it has left the memory.
+    pub fn state(&self) -> Option<&BeaconState> {
+        self.state.as_ref()
+    }
+
+    /// The slot of the state. That after the first block may have gone through empty slots
+    /// since, and stays.
+    pub fn state_slot(&self) -> u64 {
+        match &self.state {
+            Some(state) => state.slot,
+            None => self.slot,
+        }
     }
 
     /// Whether the payload comes apart from the block.

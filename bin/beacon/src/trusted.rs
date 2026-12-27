@@ -77,7 +77,7 @@ pub fn check_root(store: &Store, trusted: &Checkpoint) -> Result<bool, String> {
         .find(&store.finalized.root)
         .and_then(|place| store.entries.get(place))
         .ok_or("the final block isn't known")?;
-    let state = entry.state();
+    let state = entry.state().ok_or("the final state isn't here")?;
     let slot = trusted.epoch.saturating_mul(store.s.slots_per_epoch);
     let kept = store.s.slots_per_historical_root;
     let root = if slot >= state.slot {

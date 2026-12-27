@@ -161,10 +161,12 @@ impl Api<'_, '_> {
     fn advanced(&self, block: &Root, slot: u64) -> Option<(Spec, BeaconState)> {
         let store = &self.node.store;
         let entry = store.entries.get(store.find(block)?)?;
-        if entry.state().slot >= slot {
+        // One that has left the memory isn't made again for a client.
+        let before = entry.state()?;
+        if before.slot >= slot {
             return None;
         }
-        let mut state = entry.state().clone();
+        let mut state = before.clone();
         let mut shared = Shared::new();
         let s = self.node.settings.spec.at(entry.fork);
         let mut step = Step::new(&s, &mut state, &mut shared);
@@ -177,10 +179,10 @@ impl Api<'_, '_> {
     fn state_of(&self, root: &Root) -> Option<StatePlace> {
         let block = self.of_root(root)?;
         let state = self.node.store.find(root)?;
-        let state = self.node.store.entries.get(state)?.state();
+        let entry = self.node.store.entries.get(state)?;
         Some(StatePlace {
             root: self.node.state_root_of(root)?,
-            slot: state.slot,
+            slot: entry.state_slot(),
             is_finalized: block.is_finalized,
             is_optimistic: block.is_optimistic,
         })
@@ -455,7 +457,7 @@ impl beacon_api::Node for Api<'_, '_> {
         let store = &self.node.store;
         if let Some(block) = self.node.block_of_state(&place.root) {
             let entry = store.entries.get(store.find(&block)?)?;
-            return Some(Stored::Value(entry.state()));
+            return entry.state().map(Stored::Value);
         }
         // As SSZ, it would only be read again, and both take longer than making it.
         let (_, state) = self.state_of_empty_slot(place)?;
@@ -619,7 +621,10 @@ fn last_before(node: &Node, entry: &Entry, epoch: u64) -> Root {
     let s = node.settings.spec;
     let start = epoch.saturating_mul(s.slots_per_epoch);
     let slot = start.saturating_sub(1);
-    let state = entry.state();
+    // That of the head doesn't leave the memory.
+    let Some(state) = entry.state() else {
+        return NO_ROOT;
+    };
     if slot >= state.slot {
         return entry.root;
     }

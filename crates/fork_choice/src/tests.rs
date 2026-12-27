@@ -1,11 +1,12 @@
 // The rules from Izar on that the official tests don't reach. Those cover the rest.
 
-use crate::Store;
 use crate::checkpoints::percent_of;
 use crate::confirmation::View;
-use crate::store::PayloadVote;
+use crate::resting::stays_long;
+use crate::store::{CheckpointState, PayloadVote};
 use crate::tree::{add_score, pending};
-use transition::{Invalid, Shared, Step};
+use crate::{RESTING, Store, Wanted};
+use transition::{Invalid, Shared, Step, Totals};
 use types::{
     Aside, Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
     Bits, Checkpoint, Extra, FAR_FUTURE, Fork, PqSignature, Root, Seq, SignedBeaconBlock, Spec,
@@ -133,7 +134,7 @@ fn a_checkpoint_is_found_for_all_blocks_at_once() {
             let mut block = BeaconBlock::zero(&s);
             block.slot = store.entries[parent].slot + 1 + draw(3);
             block.parent_root = store.entries[parent].root;
-            let state = store.entries[0].state.clone();
+            let state = store.entries[0].state.clone().unwrap();
             let mut entry = store.new_entry([i; 32], &block, state, Some(parent));
             // Someone may have the first block's root and yet no parent.
             if draw(30) == 0 {
@@ -168,7 +169,7 @@ fn the_head_builds_on_the_final_block() {
     let mut store = store(&s, |_| {});
     go_to(&mut store, 3);
     let block = first_block(&store, 1);
-    let state = store.entries[0].state.clone();
+    let state = store.entries[0].state.clone().unwrap();
     let entry = store.new_entry(block.root(&s), &block, state, Some(0));
     store.insert(entry);
     assert_eq!(store.head().unwrap().place, 1);
@@ -290,7 +291,7 @@ fn committees_come_from_the_chain_as_it_was() {
     let slots = s.slots_per_epoch;
     let mut store = changing_core(&s);
     // A later block's state, which only has the committees of later epochs.
-    let mut state = store.entries[0].state.clone();
+    let mut state = store.entries[0].state.clone().unwrap();
     state.slot = 4 * slots;
     for (place, epoch) in [(0, 3), (1, 4), (2, 5)] {
         state.attesting_sets.get_mut(place).unwrap().epoch = epoch;
@@ -336,7 +337,7 @@ fn a_block_s_votes_go_to_its_own_voters() {
     block.parent_root = store.entries[0].root;
     block.body.attestations = Seq::new(votes);
     let root = block.root(&s);
-    let state = store.entries[0].state.clone();
+    let state = store.entries[0].state.clone().unwrap();
     let entry = store.new_entry(root, &block, state, Some(0));
     store.insert(entry);
     let mut given = |kept| {
@@ -359,7 +360,7 @@ fn totals_follow_the_votes() {
     let mut store = store(&s, |_| ());
     for slot in 1..3 {
         let block = first_block(&store, slot);
-        let state = store.entries[0].state.clone();
+        let state = store.entries[0].state.clone().unwrap();
         let entry = store.new_entry(block.root(&s), &block, state, Some(0));
         store.insert(entry);
     }
@@ -458,7 +459,7 @@ fn who_signed_twice_counts_even_if_not_active_at_the_justified_checkpoint() {
                 .activation_epoch = 1;
         }
     });
-    let mut state = store.entries[0].state.clone();
+    let mut state = store.entries[0].state.clone().unwrap();
     state.slot = slots;
     let mut block = BeaconBlock::zero(&s);
     block.slot = slots;
@@ -516,7 +517,7 @@ fn a_narrow_majority_does_not_keep_a_payload() {
     block.parent_root = root;
     let bid = &mut block.body.signed_execution_payload_bid.message;
     bid.parent_block_hash = [9; 32];
-    let state = store.entries[0].state.clone();
+    let state = store.entries[0].state.clone().unwrap();
     let entry = store.new_entry([7; 32], &block, state, Some(0));
     let child = store.insert(entry);
     store.entries[0].payload = crate::execution::Payload::Valid;
@@ -814,4 +815,160 @@ fn blocks_that_slash_attesters_are_refused_for_a_while() {
         let with = store.begin_block(&signed, true).err();
         assert_eq!(with == Some(refusal), is_refused, "{end} {epoch}: {with:?}");
     }
+}
+
+/// Of a chain that isn't final for years, a few dozen old states stay, and any other one can be
+/// made from one that isn't much older.
+#[test]
+fn fewer_states_stay_of_older_windows() {
+    let mut stays: Vec<u64> = Vec::new();
+    let mut most = 0;
+    for now in 0..5000u64 {
+        stays.push(now);
+        // One that went once is never needed later on.
+        let kept: Vec<u64> = (0..=now)
+            .filter(|window| stays_long(*window, now - window))
+            .collect();
+        assert!(kept.iter().all(|window| stays.contains(window)), "{now}");
+        stays = kept;
+        most = most.max(stays.len());
+        for pair in stays.windows(2) {
+            let (gap, age) = (pair[1] - pair[0], now - pair[0]);
+            assert!(gap == 1 || gap * 4 <= age, "{now}: {pair:?}");
+        }
+        assert_eq!(stays[0], 0);
+        assert_eq!(stays.last(), Some(&now));
+    }
+    assert!(most > 30 && most < 60, "{most}");
+}
+
+/// A store whose first block has blocks on top of it, one in each slot. Nobody made their states,
+/// so they have the first one's.
+fn grown(rests: bool, slots: u64) -> Store {
+    let s = spec(FAR_FUTURE);
+    let mut store = store(&s, |_| {});
+    store.rests = rests;
+    go_to(&mut store, slots);
+    for slot in 1..=slots {
+        let parent = store.entries.len() - 1;
+        let mut block = BeaconBlock::zero(&s);
+        block.slot = slot;
+        block.parent_root = store.entries[parent].root;
+        let state = store.entries[0].state.clone().unwrap();
+        let root = [(slot / 200) as u8 + 1, (slot % 200) as u8, 1].repeat(11)[..32]
+            .try_into()
+            .unwrap();
+        let entry = store.new_entry(root, &block, state, Some(parent));
+        store.insert(entry);
+        store.newest_slot = slot;
+        store.rest(&root);
+    }
+    store
+}
+
+#[test]
+fn only_a_node_that_asks_for_it_lets_states_go() {
+    let awake = |store: &Store| store.entries.iter().filter(|e| e.state.is_some()).count();
+    let slots = Spec::minimal(Fork::Heze).slots_per_epoch as usize;
+    let all = grown(false, 600);
+    assert_eq!(awake(&all), 601);
+    let few = grown(true, 600);
+    // Those of four epochs, the one before them, the first one, and one for each eight epochs.
+    let count = awake(&few);
+    assert!(
+        count > 4 * slots && count <= 4 * slots + 2 + 600 / (8 * slots),
+        "{count}"
+    );
+    // The shortest chain keeps all.
+    assert_eq!(awake(&grown(true, 4 * slots as u64 - 1)), 4 * slots);
+}
+
+#[test]
+fn a_state_that_left_is_asked_for_once() {
+    let slots = Spec::minimal(Fork::Heze).slots_per_epoch;
+    let mut store = grown(true, 40 * slots);
+    let place = 100;
+    let (root, epoch) = (store.entries[place].root, 100 / slots);
+    assert!(store.state(place).err() == Some(RESTING));
+    for _ in 0..3 {
+        assert_eq!(store.at_block(place, |step| step.state.slot), Err(RESTING));
+        assert!(!store.has_or_wants(place));
+    }
+    let wanted = Wanted { root, epoch };
+    assert!(!store.is_awake(&wanted));
+    assert_eq!(store.take_wanted(), [wanted]);
+    assert_eq!(store.take_wanted(), []);
+    // It can be made from the nearest one before it, with the blocks after that.
+    let (from, way) = store.way_to(place).unwrap();
+    assert!(store.entries[from].state.is_some() && from < place);
+    assert_eq!(way, (from + 1..=place).collect::<Vec<_>>());
+    let state = store.entries[from].state.clone().unwrap();
+    store.bring_back(&root, Some(state.clone()), None);
+    assert!(store.is_awake(&wanted) && store.has_or_wants(place));
+    assert_eq!(store.way_to(place), Some((place, Vec::new())));
+    // Six of those that came back stay when the next block comes.
+    for other in 101..=107 {
+        let root = store.entries[other].root;
+        store.bring_back(&root, Some(state.clone()), None);
+    }
+    let newest = store.entries.last().unwrap().root;
+    store.rest(&newest);
+    let awake = |place: usize| store.entries[place].state.is_some();
+    assert!((102..=107).all(awake) && !awake(100) && !awake(101));
+    // Nobody waits for the state of a block that isn't there.
+    store.bring_back(&[9; 32], Some(state), None);
+    assert!(store.is_awake(&Wanted {
+        root: [9; 32],
+        epoch
+    }));
+    assert_eq!(store.take_wanted(), []);
+}
+
+/// A vote for a block after which there was none for many epochs would have the chain's thread
+/// go through all of them.
+#[test]
+fn many_epochs_are_left_to_others() {
+    let slots = Spec::minimal(Fork::Heze).slots_per_epoch;
+    let s = spec(FAR_FUTURE);
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, 20 * slots);
+    let root = store.entries[0].root;
+    let checkpoint = |epoch: u64| Checkpoint { epoch, root };
+    store.rests = true;
+    // What counts the votes is made in any case.
+    store.justified = checkpoint(5);
+    assert_eq!(store.checkpoint_state(&checkpoint(5)), Ok(0));
+    // One epoch is no trouble, and neither is one whose state is here.
+    assert_eq!(store.checkpoint_state(&checkpoint(1)), Ok(1));
+    assert_eq!(
+        store.state_before(0, 6 * slots + 1).unwrap().1.slot,
+        5 * slots
+    );
+    assert_eq!(store.take_wanted(), []);
+    assert_eq!(store.checkpoint_state(&checkpoint(9)), Err(RESTING));
+    assert!(store.state_before(0, 7 * slots).is_err());
+    let wanted = |epoch: u64| Wanted { root, epoch };
+    assert_eq!(store.take_wanted(), [wanted(9), wanted(7)]);
+    // Another thread made it, and it stays though the newest block is far ahead.
+    let (fork, mut state, _) = store.nearest(0, 9 * slots).unwrap();
+    assert_eq!(state.slot, 5 * slots);
+    let mut step = Step::new(&s.at(fork), &mut state, &mut store.shared);
+    step.process_slots(9 * slots).unwrap();
+    let fork = step.s.fork;
+    let ahead = CheckpointState {
+        checkpoint: checkpoint(9),
+        fork,
+        state: state.clone(),
+        totals: Totals::unknown(),
+    };
+    store.newest_slot = 20 * slots;
+    store.bring_back(&root, None, Some(ahead));
+    assert!(store.is_awake(&wanted(9)) && !store.is_awake(&wanted(7)));
+    assert!(store.checkpoint_state(&checkpoint(9)).is_ok());
+    assert!(store.state_before(0, 10 * slots).unwrap().1 == state);
+    // The first epoch's state went meanwhile. Without `rests`, all is made here.
+    assert!(!store.has_state_of(&checkpoint(1)));
+    store.rests = false;
+    assert!(store.checkpoint_state(&checkpoint(7)).is_ok());
+    assert_eq!(store.take_wanted(), []);
 }

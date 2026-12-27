@@ -627,6 +627,11 @@ impl Pool {
         self.shelf.unchecked(is_known)
     }
 
+    /// The blocks of the same payloads.
+    pub fn unchecked_roots(&self, is_known: &impl Fn(&Root) -> bool) -> Vec<Root> {
+        self.shelf.unchecked_roots(is_known)
+    }
+
     /// A payload that came by request isn't that of its block, so whoever sent it is to
     /// blame, and others are asked.
     pub fn refuse_unchecked(&mut self, root: &Root, now: u64) {
@@ -825,6 +830,14 @@ impl Pool {
             ready_at,
             filled_from: None,
         });
+    }
+
+    /// What was missing for some of the blocks that were put back is here, so all of them can be
+    /// tried again now.
+    pub fn retry_now(&mut self) {
+        for held in self.held.iter_mut() {
+            held.ready_at = 0;
+        }
     }
 
     fn take_held(&mut self, root: &Root) -> Option<Held> {

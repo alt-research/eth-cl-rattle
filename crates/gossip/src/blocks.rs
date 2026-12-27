@@ -229,10 +229,7 @@ impl<'a> Gate<'a> {
             }
         }
         for entry in &self.store.entries {
-            if entry.slot == slot
-                && entry.root != *root
-                && entry.state().latest_block_header.proposer_index == proposer
-            {
+            if entry.slot == slot && entry.root != *root && entry.proposer_index == proposer {
                 return true;
             }
         }
@@ -325,13 +322,15 @@ impl<'a> Gate<'a> {
                     status != PayloadStatus::Full || self.store.has_payload(parent),
                     "the payload before a block isn't known",
                 )?;
-                let entry = self.entry(parent)?;
-                let state = entry.state();
-                let last_hash = if entry.fork < Fork::Gloas {
-                    state.latest_execution_payload_header.block_hash
-                } else {
-                    state.latest_block_hash
-                };
+                let is_older = self.entry(parent)?.fork < Fork::Gloas;
+                let last_hash = should(self.store.at_block(parent, |step| {
+                    let state = &step.state;
+                    if is_older {
+                        state.latest_execution_payload_header.block_hash
+                    } else {
+                        state.latest_block_hash
+                    }
+                }))?;
                 or_reject(
                     status == PayloadStatus::Full || bid.parent_block_hash == last_hash,
                     "a block's bid builds on another payload",
