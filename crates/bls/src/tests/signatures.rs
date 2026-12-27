@@ -115,6 +115,50 @@ fn outside(random: &mut Random) -> [u8; 48] {
     }
 }
 
+/// Points as proofs of blobs have them, which can be infinity.
+#[test]
+fn many_points_at_once() {
+    let mut random = Random::new(29);
+    let infinity = Affine::<Fp>::infinity().to_bytes();
+    let mut points: Vec<[u8; 48]> = (0..700)
+        .map(|_| secret(&mut random).public_key().to_bytes())
+        .collect();
+    for place in [0, 5, 6, 511, 699] {
+        points[place] = infinity;
+    }
+    let one_by_one = |points: &[[u8; 48]]| -> Option<Vec<Affine<Fp>>> {
+        points.iter().map(Affine::<Fp>::from_bytes).collect()
+    };
+    for count in [0, 1, 20, 511, 512, 700] {
+        let all = Affine::<Fp>::from_bytes_all(&points[..count]);
+        assert!(all.is_some());
+        assert_eq!(all, one_by_one(&points[..count]));
+    }
+    assert!(Affine::<Fp>::from_bytes_all(&vec![infinity; 600]).is_some());
+    // The point (0, 2) has order 3, which is the smallest of any point outside G1.
+    let mut of_three = [0; 48];
+    of_three[0] = 0x80;
+    let point = Affine::<Fp>::from_bytes_unchecked(&of_three).unwrap();
+    assert!(!point.is_infinity() && !point.is_in_subgroup());
+    let triple = point.to_jacobian().double().add_affine(&point);
+    assert!(triple.is_infinity());
+    for bad in [outside(&mut random), of_three, [0xff; 48]] {
+        for count in [20, 700] {
+            for place in [0, 5, count - 1] {
+                let mut changed = points[..count].to_vec();
+                changed[place] = bad;
+                assert_eq!(Affine::<Fp>::from_bytes_all(&changed), None);
+            }
+        }
+        // The sum of three is in G1 again, for the one of order 3.
+        let mut changed = points.clone();
+        for place in [100, 200, 300] {
+            changed[place] = bad;
+        }
+        assert_eq!(Affine::<Fp>::from_bytes_all(&changed), None);
+    }
+}
+
 #[test]
 fn many_keys_at_once() {
     let mut random = Random::new(23);

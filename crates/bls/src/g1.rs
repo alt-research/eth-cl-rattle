@@ -1,5 +1,6 @@
 // The group G1, of points over the base field.
 
+use crate::batch::{WORTH_TOGETHER, are_in_subgroup};
 use crate::constants::{BETA, G1_X, G1_Y, X_SQUARED, X_SQUARED_RECIPROCAL};
 use crate::curve::{Affine, Jacobian};
 use crate::field::Ring;
@@ -62,6 +63,28 @@ impl Affine<Fp> {
         } else {
             None
         }
+    }
+
+    /// Decompresses many points of G1, any of which may be infinity. `None` unless all of them
+    /// are such points, except that it takes a point outside G1 for one of them less than once
+    /// in 2^128 times. With many points, each takes about half as long.
+    pub fn from_bytes_all(all: &[[u8; 48]]) -> Option<Vec<G1Affine>> {
+        let mut points = Vec::with_capacity(all.len());
+        for bytes in all {
+            points.push(Affine::<Fp>::from_bytes_unchecked(bytes)?);
+        }
+        if points.len() >= WORTH_TOGETHER {
+            if !are_in_subgroup(&points) {
+                return None;
+            }
+            return Some(points);
+        }
+        for point in &points {
+            if !point.is_in_subgroup() {
+                return None;
+            }
+        }
+        Some(points)
     }
 
     pub fn to_bytes(&self) -> [u8; 48] {

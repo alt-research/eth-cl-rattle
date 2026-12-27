@@ -65,8 +65,6 @@ abbrev pub cells-impl-Setup-verify_cell_kzg_proof_batch {𝓁} : cells-impl-Setu
 cells-impl-Setup-verify_cell_kzg_proof_batch = record {
   loop-i = λ now. (now.count ≡ length now.cells.now) × (now.count ≡ length now.cell_indices.now);
   loop-i-measure = λ now. now.count - now.i;
-  loop-commitment = λ now. ⊤;
-  loop-proof = λ now. ⊤;
 }
 
 abbrev pub cells-find_distinct {𝓁} : cells-find_distinct-given {𝓁, _}
