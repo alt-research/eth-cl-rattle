@@ -4,7 +4,7 @@
 use crate::clock::milliseconds;
 use fork_choice::Store;
 use json::{hex, to_hex};
-use types::Checkpoint;
+use types::{BeaconState, Checkpoint, Spec};
 
 /// Reads ROOT:EPOCH, as the specification writes it.
 pub fn read_checkpoint(text: &str) -> Option<Checkpoint> {
@@ -13,6 +13,36 @@ pub fn read_checkpoint(text: &str) -> Option<Checkpoint> {
         epoch: epoch.parse::<u64>().ok()?,
         root: <[u8; 32]>::try_from(hex(root)?.as_slice()).ok()?,
     })
+}
+
+/// Checks that a state is of the network that the node is set up for, as Lodestar does: the
+/// version of its fork is the one that the configuration gives the fork of that epoch, and no
+/// other fork has begun since. A source or a folder of another network would else give a chain
+/// whose rules and names aren't those of the configuration.
+pub fn check_network(spec: &Spec, state: &BeaconState) -> Result<(), String> {
+    let fork = spec.fork_at(state.fork.epoch);
+    let version = spec.version_of(fork);
+    if state.fork.current_version != version {
+        return Err(format!(
+            "the state is of another network: its fork version from epoch {} on is {}, and the \
+             configuration's is {} ({}). Check --network and --checkpoint-sync-url",
+            state.fork.epoch,
+            to_hex(&state.fork.current_version),
+            to_hex(&version),
+            fork.name()
+        ));
+    }
+    let epoch = state.slot.checked_div(spec.slots_per_epoch).unwrap_or(0);
+    let now = spec.fork_at(epoch);
+    if now != fork {
+        return Err(format!(
+            "the state is of another network: it is still in {} at epoch {epoch}, and the \
+             configuration has {} there. Check --network and --checkpoint-sync-url",
+            fork.name(),
+            now.name()
+        ));
+    }
+    Ok(())
 }
 
 /// Checks that the last block that a node knew isn't too old, given the state that it starts
