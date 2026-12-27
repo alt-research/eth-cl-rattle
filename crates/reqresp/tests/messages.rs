@@ -28,7 +28,7 @@ fn blocks(count: u64) -> Request {
 }
 
 fn digest(s: &Spec, fork: Fork) -> [u8; 4] {
-    fork_digest(s, s.epochs[fork as usize], GENESIS_ROOT)
+    fork_digest(s, s.start_of(fork), GENESIS_ROOT)
 }
 
 #[test]
@@ -559,4 +559,36 @@ fn big_block() {
         };
         assert!(encode(&s.at(Fork::Bellatrix), block) == data);
     }
+}
+
+#[test]
+fn proof_fork_range_uses_each_envelopes_own_schema_and_digest() {
+    let mut s = network(Fork::Izar);
+    s.proof_epoch = s.start_of(Fork::Heze) + 1;
+    let first = s.proof_epoch * s.slots_per_epoch;
+    let request = Request::PayloadsByRange(reqresp::SlotRange {
+        start_slot: first - 1,
+        count: 2,
+    });
+    let mut wire = Vec::new();
+    let mut expected = Vec::new();
+    for (slot, fork) in [(first - 1, Fork::Heze), (first, Fork::Eip8288)] {
+        let mut envelope = types::SignedExecutionPayloadEnvelope::zero(&s.at(fork));
+        envelope.message.payload.slot_number = slot;
+        if fork == Fork::Eip8288 {
+            envelope.message.payload.dependency_proof = Seq::new(vec![
+                0x42;
+                types::shape::MAX_DEPENDENCY_PROOF_BYTES
+                    as usize
+            ]);
+        }
+        let sent = Answer::Payload(envelope);
+        let bytes = write_answer(&s, GENESIS_ROOT, &sent);
+        assert_eq!(&bytes[1..5], &digest(&s, fork));
+        wire.extend(bytes);
+        expected.push(Chunk::Data(fork, sent));
+    }
+    let (got, fault) = read_answer(&s, &request, &wire, || 127);
+    assert!(fault.is_none());
+    assert!(got == expected);
 }

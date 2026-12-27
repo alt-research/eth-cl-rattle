@@ -27,7 +27,7 @@ fn mixed(inline: bool) -> Vec<u8> {
     let mut fields = vec![1, 0xc0, 0x80];
     put_bytes(&[1; 20], &mut fields);
     put_list(&frames, &mut fields);
-    fields.extend_from_slice(&[0xc0, 0xc0]);
+    fields.extend_from_slice(&[0xc2, 1, 1, 0xc0]);
     let mut tx = vec![6];
     put_list(&fields, &mut tx);
     tx
@@ -69,4 +69,16 @@ fn reject_invalid_lengths_only_when_active() {
         s.eip8288 = false;
         assert!(checked_block_hash(&s, &payload, &[0; 32], &requests).is_some());
     }
+}
+
+#[test]
+fn no_claims_do_not_excuse_a_truncated_frame_transaction() {
+    let mut s = Spec::minimal(Fork::Heze);
+    s.eip8288 = true;
+    let mut p = ExecutionPayload::zero(&s);
+    // Five fields with no frames and no fee or blob lists.
+    p.transactions.push(Transaction::new(
+        [&[6, 0xd9, 1, 0xc0, 0x80, 0x94][..], &[1; 20], &[0xc0]].concat(),
+    ));
+    assert_eq!(block_deps_hash(&p), None);
 }

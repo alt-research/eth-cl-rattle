@@ -123,3 +123,31 @@ fn eip8288_needs_an_explicit_heze_network() {
     );
     assert!(read(b"PRESET_BASE: minimal\nEIP8288: perhaps").is_err());
 }
+
+#[test]
+fn separate_proof_fork_does_not_change_heze_or_izar_versions() {
+    let base = "PRESET_BASE: minimal\nALTAIR_FORK_EPOCH: 0\nBELLATRIX_FORK_EPOCH: 0\nCAPELLA_FORK_EPOCH: 0\nDENEB_FORK_EPOCH: 0\nELECTRA_FORK_EPOCH: 0\nFULU_FORK_EPOCH: 0\nGLOAS_FORK_EPOCH: 0\nHEZE_FORK_EPOCH: 1\nIZAR_FORK_EPOCH: 4\n";
+    let plain = read(base.as_bytes()).unwrap();
+    let spec =
+        read(format!("{base}EIP8288_FORK_EPOCH: 2\nEIP8288_FORK_VERSION: 0x11223344\n").as_bytes())
+            .unwrap();
+    assert_eq!(spec.fork_at(1), Fork::Heze);
+    assert!(!spec.at(spec.fork_at(1)).has_8288());
+    let proof = spec.fork_at(2);
+    assert_eq!(proof.name(), "eip8288");
+    assert_eq!(spec.start_of(proof), 2);
+    assert_eq!(spec.version_of(proof), [17, 34, 51, 68]);
+    assert!(spec.at(proof).has_8288());
+    assert_eq!(spec.fork_at(4), Fork::Izar);
+    assert!(spec.at(Fork::Izar).has_8288());
+    assert!(!plain.at(Fork::Izar).has_8288());
+    assert_eq!(spec.version_of(Fork::Izar), [9, 0, 0, 1]);
+    for extra in [
+        "EIP8288_FORK_EPOCH: 0",
+        "EIP8288_FORK_EPOCH: 4",
+        "EIP8288_FORK_EPOCH: 2\nEIP8288: true",
+        "EIP8288_FORK_EPOCH: 2\nEIP8288_FORK_VERSION: 0x08000001",
+    ] {
+        assert!(read(format!("{base}{extra}").as_bytes()).is_err());
+    }
+}

@@ -3,7 +3,7 @@
 use crate::edit::Edit;
 use crate::math::{Outcome, ensure, remainder};
 use crate::step::{Step, Unchecked};
-use types::{FORKS, Root, SignedBeaconBlock, Ssz};
+use types::{Root, SignedBeaconBlock, Ssz};
 
 impl<'a> Step<'a> {
     /// The root of the state. Remembers all parts that don't change.
@@ -70,7 +70,7 @@ impl<'a> Step<'a> {
     fn upgrade_if_due(&mut self) -> Outcome {
         let epoch = self.current_epoch();
         let now = self.s.fork;
-        for fork in FORKS {
+        for &fork in self.s.forks() {
             if fork > now {
                 if self.s.start_of(fork) != epoch {
                     break;

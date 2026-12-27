@@ -13,7 +13,12 @@ use types::{
 impl<'a> Step<'a> {
     /// Makes a state of the next fork out of one of the fork before.
     pub fn upgrade(&mut self, fork: Fork) -> Outcome {
-        ensure(self.s.fork.next() == Some(fork), "forks can't be left out")?;
+        ensure(
+            fork > self.s.fork
+                && self.s.previous_fork(fork) == self.s.fork
+                && self.s.forks().contains(&fork),
+            "forks can't be left out",
+        )?;
         let quorum = if fork == Fork::Izar {
             // By the rules of the fork before.
             self.builder_quorum()?

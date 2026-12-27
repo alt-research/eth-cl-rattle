@@ -40,7 +40,7 @@ impl Noise {
 pub fn network(fork: Fork) -> Spec {
     let mut s = Spec::mainnet(fork);
     s.epochs[Fork::Heze as usize] = s.epochs[Fork::Gloas as usize] + 10_000;
-    s.epochs[Fork::Izar as usize] = s.epochs[Fork::Heze as usize] + 10_000;
+    s.epochs[Fork::Izar.index()] = s.epochs[Fork::Heze as usize] + 10_000;
     s
 }
 
@@ -112,7 +112,7 @@ pub fn request(s: &Spec, protocol: Protocol, most: usize, noise: &mut Noise) -> 
 /// An answer from `fork`, or `None` if that fork has none.
 pub fn answer(s: &Spec, protocol: Protocol, fork: Fork, noise: &mut Noise) -> Option<Answer> {
     let at = s.at(fork);
-    let slot = s.epochs[fork as usize] * s.slots_per_epoch + noise.next() % 1000;
+    let slot = s.start_of(fork) * s.slots_per_epoch + noise.next() % 1000;
     reqresp::answer_limits(&at, protocol)?;
     let mut plain = |size: usize| {
         let bytes: Vec<u8> = (0..size).map(|_| noise.next() as u8).collect();

@@ -9,7 +9,7 @@ use crate::signing::{Chain, Message};
 use beacon_api::to_json;
 use json::to_hex;
 use slashing_protection::Pubkey;
-use types::{FORKS, Root, Signature, Spec};
+use types::{Root, Signature, Spec};
 
 /// Where a signer lists its keys.
 pub const PUBLIC_KEYS: &str = "/api/v1/eth2/publicKeys";
@@ -23,10 +23,7 @@ pub fn sign_path(pubkey: &Pubkey) -> String {
 fn fork_info(chain: &Chain, epoch: u64) -> String {
     let s = &chain.spec;
     let fork = s.fork_at(epoch);
-    let before = match fork.index().checked_sub(1) {
-        Some(index) => FORKS.get(index).copied().unwrap_or(fork),
-        None => fork,
-    };
+    let before = s.previous_fork(fork);
     format!(
         r#"{{"fork":{{"previous_version":"{}","current_version":"{}","epoch":"{}"}},"genesis_validators_root":"{}"}}"#,
         to_hex(&s.version_of(before)),

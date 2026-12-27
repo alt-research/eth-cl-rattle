@@ -3,7 +3,7 @@
 
 use crate::text::{Object, put_hex, put_number, put_text, put_wide_number};
 use json::Json;
-use types::{FORKS, Fork, Spec};
+use types::{Fork, Spec};
 
 /// Names the settings that are whole numbers. A test compares them with the
 /// fields of `Spec`.
@@ -189,7 +189,7 @@ pub(crate) fn put_settings(s: &Spec, config: &Json, out: &mut Vec<u8>) {
         crate::text::put_bool(out, true);
     }
     settings.number(out, "SECONDS_PER_SLOT", s.slot_duration_ms / 1000);
-    for fork in FORKS {
+    for &fork in s.forks() {
         if fork == Fork::Phase0 {
             settings.hex(out, "GENESIS_FORK_VERSION", &s.version_of(fork));
         } else {

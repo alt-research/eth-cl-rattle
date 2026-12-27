@@ -30,6 +30,9 @@ impl From<String> for Failure {
 pub fn spec(case: &Case) -> Result<Spec, String> {
     let mut s = case.spec()?;
     if !case.has("config.yaml") {
+        if case.fork == Fork::Eip8288 {
+            s.proof_epoch = 0;
+        }
         for fork in FORKS {
             if s.has(fork) {
                 s.epochs[fork.index()] = 0;
@@ -150,13 +153,13 @@ pub fn run_sanity(case: &Case) -> Result<(), String> {
 /// Blocks on both sides of a fork.
 pub fn run_transition(case: &Case) -> Result<(), String> {
     let meta = case.yaml("meta.yaml")?;
-    let before = FORKS[case.fork.index() - 1];
     let last_before = match meta.get("fork_block") {
         Some(last) => Some(number(last)?),
         None => None,
     };
     let mut s = spec(case)?;
-    s.epochs[case.fork.index()] = number(member(&meta, "fork_epoch")?)?;
+    s.set_start(case.fork, number(member(&meta, "fork_epoch")?)?);
+    let before = s.previous_fork(case.fork);
     let is_before = |i: u64| match last_before {
         Some(last) => i <= last,
         None => false,
@@ -167,10 +170,10 @@ pub fn run_transition(case: &Case) -> Result<(), String> {
 
 pub fn run_fork(case: &Case) -> Result<(), String> {
     let mut s = spec(case)?;
-    let before = FORKS[case.fork.index() - 1];
+    let before = s.previous_fork(case.fork);
     let state: BeaconState = case.value(&s.at(before), "pre")?;
     if !case.has("config.yaml") {
-        s.epochs[case.fork.index()] = state.slot / s.slots_per_epoch;
+        s.set_start(case.fork, state.slot / s.slots_per_epoch);
     }
     check(case, &s.at(before), "pre", "post", |step| {
         Ok(step.upgrade(case.fork)?)

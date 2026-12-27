@@ -1482,3 +1482,22 @@ fn a_node_is_dialed_at_its_other_address() {
         },
     );
 }
+
+#[test]
+fn eip8288_changes_the_advertised_next_fork_and_digest() {
+    let mut c = clock();
+    c.spec.epochs.fill(0);
+    c.spec.epochs[Fork::Izar.index()] = 8;
+    c.spec.blob_schedule.clear();
+    c.spec.proof_epoch = 3;
+    c.spec.proof_version = [0x11, 0x22, 0x33, 0x44];
+    let (previous, next) = c.fork_id(2);
+    assert_eq!(previous.next_epoch, 3);
+    assert_eq!(previous.next_version, c.spec.proof_version);
+    assert_eq!(next, c.digest(3));
+    assert_eq!(c.fork_of(next), Some(Fork::Eip8288));
+    let (proof, after) = c.fork_id(3);
+    assert_eq!(proof.next_epoch, 8);
+    assert_eq!(proof.next_version, c.spec.version_of(Fork::Izar));
+    assert_eq!(c.fork_of(after), Some(Fork::Izar));
+}

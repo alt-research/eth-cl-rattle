@@ -44,10 +44,22 @@ it to be possible. Heze has no date, and its EIPs are drafts that can still chan
 
 ## EIP-8288 on experimental Heze networks
 
-Set `EIP8288: true` in the network configuration before starting a new test chain.
-Use a distinct fork version and align the Heze activation slot with the execution
-client's proof fork. All nodes must agree on the payload layout. The option is
-off by default and has no effect through Gloas.
+All nodes on a chain must agree on the payload layout and fork version.
+The default schedule leaves the feature disabled. Two configurations are supported.
+
+- For the separate upgrade in the draft, set `EIP8288_FORK_EPOCH` and
+  `EIP8288_FORK_VERSION`. The epoch must be at or after Heze and before Izar.
+  The default versions are `0xe8288000` on the mainnet preset and `0xe8288001`
+  on minimal. The version must be distinct from all regular fork versions.
+  The new fork changes the state's fork record, signing domain and network digest.
+- For existing test chains that added the field directly to Heze, keep
+  `EIP8288: true` and leave the separate fork unscheduled. These chains retain
+  their Heze signing domain. Switching modes changes consensus history.
+
+Align the first proof-enabled slot with the execution client's proof fork.
+Both modes keep the field through Izar. A `VALID` answer to `newPayloadV7`
+must identify the submitted payload in `latestValidHash` and carry no error.
+An inconsistent answer counts as an engine failure.
 
 The [consensus draft](https://github.com/ethereum/consensus-specs/pull/5858)
 adds `dependency_proof` after `slot_number` in the signed payload envelope.

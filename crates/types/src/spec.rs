@@ -12,9 +12,11 @@ pub enum Fork {
     Fulu,
     Gloas,
     Heze,
+    Eip8288,
     Izar,
 }
 
+/// The regular schedule, without the optional proof fork.
 pub const FORKS: [Fork; 10] = [
     Fork::Phase0,
     Fork::Altair,
@@ -25,6 +27,20 @@ pub const FORKS: [Fork; 10] = [
     Fork::Fulu,
     Fork::Gloas,
     Fork::Heze,
+    Fork::Izar,
+];
+
+const PROOF_FORKS: [Fork; 11] = [
+    Fork::Phase0,
+    Fork::Altair,
+    Fork::Bellatrix,
+    Fork::Capella,
+    Fork::Deneb,
+    Fork::Electra,
+    Fork::Fulu,
+    Fork::Gloas,
+    Fork::Heze,
+    Fork::Eip8288,
     Fork::Izar,
 ];
 
@@ -40,11 +56,15 @@ impl Fork {
             Fork::Fulu => "fulu",
             Fork::Gloas => "gloas",
             Fork::Heze => "heze",
+            Fork::Eip8288 => "eip8288",
             Fork::Izar => "izar",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Fork> {
+        if name == "eip8288" {
+            return Some(Fork::Eip8288);
+        }
         let mut i = 0;
         while i < FORKS.len() {
             if FORKS[i].name() == name {
@@ -55,13 +75,20 @@ impl Fork {
         None
     }
 
-    /// The fork's place in `FORKS`.
+    /// Stable storage index. Optional forks follow the regular schedule.
     pub fn index(&self) -> usize {
-        *self as usize
+        match self {
+            Fork::Izar => 9,
+            Fork::Eip8288 => 10,
+            _ => *self as usize,
+        }
     }
 
     /// The fork after this one.
     pub fn next(&self) -> Option<Fork> {
+        if *self == Fork::Eip8288 {
+            return Some(Fork::Izar);
+        }
         FORKS.get(self.index().saturating_add(1)).copied()
     }
 }
@@ -100,6 +127,9 @@ macro_rules! settings {
             pub deposit_contract_address: [u8; 20],
             /// Opt in to EIP-8288 on experimental Heze networks.
             pub eip8288: bool,
+            /// A separate upgrade after Heze, independent of the combined test fork.
+            pub proof_epoch: u64,
+            pub proof_version: [u8;4],
             /// Whether signatures are checked. Some official vectors hold made
             /// up ones, and say so.
             pub checks_signatures: bool,
@@ -118,6 +148,8 @@ macro_rules! settings {
                     terminal_block_hash: [0; 32],
                     deposit_contract_address: MAINNET_DEPOSIT_CONTRACT,
                     eip8288: false,
+                    proof_epoch: u64::MAX,
+                    proof_version: [0xe8,0x28,0x80,0],
                     checks_signatures: true,
                 }
             }
@@ -135,6 +167,8 @@ macro_rules! settings {
                     terminal_block_hash: [0; 32],
                     deposit_contract_address: MINIMAL_DEPOSIT_CONTRACT,
                     eip8288: false,
+                    proof_epoch: u64::MAX,
+                    proof_version: [0xe8,0x28,0x80,1],
                     checks_signatures: true,
                 }
             }
@@ -382,8 +416,20 @@ fn versions(last: u8) -> [[u8; 4]; 10] {
 }
 
 impl Spec {
+    /// Set a start epoch without changing any regular fork's storage index.
+    pub fn set_start(&mut self, fork: Fork, epoch: u64) {
+        if fork == Fork::Eip8288 {
+            self.proof_epoch = epoch;
+        } else if let Some(planned) = self.epochs.get_mut(fork.index()) {
+            *planned = epoch;
+        }
+    }
+
     /// The version that a fork has on this network.
     pub fn version_of(&self, fork: Fork) -> [u8; 4] {
+        if fork == Fork::Eip8288 {
+            return self.proof_version;
+        }
         match self.versions.get(fork.index()) {
             Some(version) => *version,
             None => [0; 4],
@@ -392,6 +438,9 @@ impl Spec {
 
     /// The first epoch of a fork.
     pub fn start_of(&self, fork: Fork) -> u64 {
+        if fork == Fork::Eip8288 {
+            return self.proof_epoch;
+        }
         match self.epochs.get(fork.index()) {
             Some(epoch) => *epoch,
             None => crate::FAR_FUTURE,
@@ -413,11 +462,36 @@ impl Spec {
 
     /// EIP-8288 is inactive on all forks before Heze.
     pub fn has_8288(&self) -> bool {
-        self.eip8288 && self.has(Fork::Heze)
+        (self.eip8288 && self.fork >= Fork::Heze)
+            || self.fork == Fork::Eip8288
+            || (self.proof_epoch != crate::FAR_FUTURE && self.fork >= Fork::Izar)
+    }
+
+    /// Iterate in upgrade order. The optional fork has no effect on other networks.
+    pub fn forks(&self) -> &'static [Fork] {
+        if self.proof_epoch != crate::FAR_FUTURE {
+            &PROOF_FORKS
+        } else {
+            &FORKS
+        }
+    }
+
+    pub fn previous_fork(&self, fork: Fork) -> Fork {
+        let mut before = Fork::Phase0;
+        for candidate in self.forks() {
+            if *candidate >= fork {
+                break;
+            }
+            before = *candidate;
+        }
+        before
     }
 
     /// Whether the rules of a fork apply.
     pub fn has(&self, fork: Fork) -> bool {
+        if fork == Fork::Eip8288 {
+            return self.has_8288();
+        }
         self.fork >= fork
     }
 
@@ -457,6 +531,10 @@ impl Spec {
                 found = FORKS[i];
             }
             i += 1;
+        }
+        if found == Fork::Heze && self.proof_epoch != crate::FAR_FUTURE && epoch >= self.proof_epoch
+        {
+            return Fork::Eip8288;
         }
         found
     }

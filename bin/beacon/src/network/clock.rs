@@ -63,6 +63,7 @@ impl Clock {
     /// The epochs in which the rules change, which can also be the number of blobs.
     fn changes(&self) -> Vec<u64> {
         let mut changes = self.spec.epochs.to_vec();
+        changes.push(self.spec.proof_epoch);
         for (start, _) in &self.spec.blob_schedule {
             if *start >= self.spec.start_of(Fork::Fulu) {
                 changes.push(*start);

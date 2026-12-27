@@ -106,7 +106,7 @@ impl<'a> Step<'a> {
         }
         // Heze added requests, which older payloads don't have. Izar has the same as Heze.
         let is_older = self.epoch_of(parent.slot) < self.s.start_of(Fork::Heze);
-        let root = if self.s.fork == Fork::Heze && is_older {
+        let root = if self.s.has(Fork::Heze) && is_older {
             ensure(
                 requests.validator_pq_registrations.is_empty()
                     && requests.builder_pq_registrations.is_empty(),

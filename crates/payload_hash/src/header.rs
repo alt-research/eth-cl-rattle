@@ -60,6 +60,11 @@ pub fn checked_block_hash(
     parent_beacon_block_root: &Root,
     requests: &ExecutionRequests,
 ) -> Option<Root> {
+    if payload.dependency_proof.len() as u64 > types::shape::MAX_DEPENDENCY_PROOF_BYTES
+        || (!s.has_8288() && !payload.dependency_proof.is_empty())
+    {
+        return None;
+    }
     let mut transactions: Vec<&[u8]> = Vec::with_capacity(payload.transactions.len());
     for transaction in payload.transactions.iter() {
         transactions.push(transaction);
@@ -99,9 +104,6 @@ pub fn checked_block_hash(
         put_number(payload.slot_number, &mut fields);
     }
     if s.has_8288() {
-        if payload.dependency_proof.len() as u64 > types::shape::MAX_DEPENDENCY_PROOF_BYTES {
-            return None;
-        }
         put_bytes(&keccak256(&payload.dependency_proof), &mut fields);
         put_bytes(&crate::block_deps_hash(payload)?, &mut fields);
     }

@@ -80,10 +80,22 @@ pub fn with_gloas(
     epoch: u64,
     look: impl FnOnce(&mut Node),
 ) {
+    with_schedule(name, engine, epoch, types::FAR_FUTURE, look);
+}
+
+pub(super) fn with_schedule(
+    name: &str,
+    engine: Option<(&str, &str)>,
+    epoch: u64,
+    proof_epoch: u64,
+    look: impl FnOnce(&mut Node),
+) {
     let mut spec = Spec::minimal(Fork::Electra);
+    spec.proof_epoch = proof_epoch;
     for fork in FORKS {
         spec.epochs[fork.index()] = match fork {
             Fork::Fulu | Fork::Gloas => epoch,
+            Fork::Heze if proof_epoch != types::FAR_FUTURE => epoch,
             _ if fork < Fork::Fulu => 0,
             _ => types::FAR_FUTURE,
         };

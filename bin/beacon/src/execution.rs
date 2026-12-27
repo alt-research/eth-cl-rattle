@@ -186,9 +186,18 @@ impl Engine {
             return Ok(None);
         };
         let answer = self.call(&body, self.wait_ms)?;
-        engine::read_payload_status(&answer)
-            .map(Some)
-            .map_err(|error| Trouble::Call(format!("{error:?}")))
+        let status = engine::read_payload_status(&answer)
+            .map_err(|error| Trouble::Call(format!("{error:?}")))?;
+        if s.has_8288()
+            && status.status == Status::Valid
+            && (status.latest_valid_hash != Some(request.execution_payload.block_hash)
+                || status.error.is_some())
+        {
+            return Err(Trouble::Call(
+                "inconsistent VALID answer to newPayloadV7".to_string(),
+            ));
+        }
+        Ok(Some(status))
     }
 
     /// Makes a payload the head, and says which ones are safe and final. Zeros stand for

@@ -155,6 +155,13 @@ pub fn check_network(theirs: &Root, ours: Option<&Root>) -> Result<(), Why> {
 
 /// Whether the node's settings are those of a file, in all that an exit depends on.
 pub fn check_settings(theirs: &Spec, ours: &Spec) -> Result<(), Why> {
+    if theirs.proof_epoch != ours.proof_epoch
+        || (ours.proof_epoch != FAR_FUTURE && theirs.proof_version != ours.proof_version)
+    {
+        return Err(Why::OtherSettings(
+            "different EIP-8288 schedule".to_string(),
+        ));
+    }
     for fork in FORKS {
         if theirs.version_of(fork) != ours.version_of(fork) {
             return Err(Why::OtherSettings(format!(

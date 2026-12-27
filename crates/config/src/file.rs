@@ -89,9 +89,7 @@ pub fn configure(spec: &mut Spec, config: &Json) -> Result<(), String> {
             && let Some(fork) = Fork::from_name(fork)
         {
             let epoch = number(value)?;
-            if let Some(planned) = spec.epochs.get_mut(fork.index()) {
-                *planned = epoch;
-            }
+            spec.set_start(fork, epoch);
             continue;
         }
         if let Some(fork) = lower.strip_suffix("_fork_version") {
@@ -102,7 +100,9 @@ pub fn configure(spec: &mut Spec, config: &Json) -> Result<(), String> {
             };
             if let Some(fork) = fork {
                 let version = fixed(value)?;
-                if let Some(known) = spec.versions.get_mut(fork.index()) {
+                if fork == Fork::Eip8288 {
+                    spec.proof_version = version;
+                } else if let Some(known) = spec.versions.get_mut(fork.index()) {
                     *known = version;
                 }
             }
@@ -133,6 +133,20 @@ pub fn configure(spec: &mut Spec, config: &Json) -> Result<(), String> {
                     spec.set(&lower, number);
                 }
             }
+        }
+    }
+    if spec.proof_epoch != types::FAR_FUTURE {
+        if spec.eip8288
+            || spec.proof_epoch < spec.start_of(Fork::Heze)
+            || spec.proof_epoch >= spec.start_of(Fork::Izar)
+        {
+            return Err(
+                "EIP8288_FORK_EPOCH requires Heze, precedes Izar and conflicts with EIP8288: true"
+                    .to_string(),
+            );
+        }
+        if spec.versions.contains(&spec.proof_version) {
+            return Err("EIP8288_FORK_VERSION must be distinct".to_string());
         }
     }
     Ok(())

@@ -277,7 +277,7 @@ fn keys_open_from_their_caches() {
 fn each_fork_has_its_own_keys() {
     // Heze before epoch 1, and Izar from then on.
     let mut chain = chain();
-    chain.spec.epochs[Fork::Izar as usize] = 1;
+    chain.spec.epochs[Fork::Izar.index()] = 1;
     let mut data = AttestationData::zero(&chain.spec);
     let mut asked = types::builder::BuilderRequestAuth::zero(&chain.spec);
     for (slot, is_izar) in [(7, false), (8, true)] {

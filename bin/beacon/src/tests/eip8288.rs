@@ -36,11 +36,18 @@ fn signed_heze_payload() {
         .try_into()
         .unwrap();
     let expected: usize = env::var("TX_COUNT").unwrap().parse().unwrap();
-    let mut spec = config::read(b"PRESET_BASE: minimal\nEIP8288: true\nSLOT_DURATION_MS: 12000\n")
-        .unwrap()
-        .at(Fork::Fulu);
-    spec.epochs.fill(0);
-    spec.epochs[Fork::Izar.index()] = u64::MAX;
+    let activation = if env::var_os("TEST_SEPARATE_8288").is_some() {
+        "EIP8288_FORK_EPOCH: 0\nEIP8288_FORK_VERSION: 0xe8288001"
+    } else {
+        "EIP8288: true"
+    };
+    let file = format!(
+        "PRESET_BASE: minimal\nSLOT_DURATION_MS: 12000\n\
+        ALTAIR_FORK_EPOCH: 0\nBELLATRIX_FORK_EPOCH: 0\nCAPELLA_FORK_EPOCH: 0\n\
+        DENEB_FORK_EPOCH: 0\nELECTRA_FORK_EPOCH: 0\nFULU_FORK_EPOCH: 0\n\
+        GLOAS_FORK_EPOCH: 0\nHEZE_FORK_EPOCH: 0\n{activation}\n"
+    );
+    let spec = config::read(file.as_bytes()).unwrap().at(Fork::Fulu);
     assert!(spec.checks_signatures);
     let mut state = genesis(&spec);
     state.genesis_time = 1_800_000_000;
@@ -50,7 +57,15 @@ fn signed_heze_payload() {
     let mut step = Step::new(&spec, &mut state, &mut shared);
     step.upgrade(Fork::Gloas).unwrap();
     step.upgrade(Fork::Heze).unwrap();
+    if spec.fork_at(0) == Fork::Eip8288 {
+        step.upgrade(Fork::Eip8288).unwrap();
+    }
     let s = step.s.clone();
+    println!(
+        "fork {:?} version {}",
+        s.fork,
+        to_hex(&s.version_of(s.fork))
+    );
     let mut requests = ExecutionRequests::zero(&s);
     step.state
         .latest_execution_payload_bid
@@ -227,4 +242,40 @@ fn signed_heze_payload() {
         chain = before;
         std::mem::swap(&mut builder, &mut importer);
     }
+}
+
+#[test]
+fn separate_8288_transition_changes_digest_and_payload_together() {
+    let mut s = types::Spec::minimal(Fork::Fulu);
+    s.epochs.fill(0);
+    s.epochs[Fork::Izar.index()] = u64::MAX;
+    s.proof_epoch = 1;
+    let mut state = genesis(&s);
+    let root = state.genesis_validators_root;
+    let mut shared = Shared::new();
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    step.upgrade(Fork::Gloas).unwrap();
+    step.upgrade(Fork::Heze).unwrap();
+    step.process_slots(s.slots_per_epoch - 1).unwrap();
+    let old = step.s.clone();
+    let before = types::ExecutionPayload::zero(&old);
+    assert_eq!(engine::new_payload_version_for(&old), Some(5));
+    assert_eq!(engine::get_payload_version_for(&old), Some(6));
+    step.process_slots(s.slots_per_epoch).unwrap();
+    let new = &step.s;
+    assert_eq!(new.fork, Fork::Eip8288);
+    assert_eq!(step.state.fork.previous_version, s.version_of(Fork::Heze));
+    assert_eq!(step.state.fork.current_version, [0xe8, 0x28, 0x80, 1]);
+    assert_eq!(step.state.fork.epoch, 1);
+    assert_eq!(engine::new_payload_version_for(new), Some(7));
+    assert_eq!(engine::get_payload_version_for(new), Some(8));
+    assert_eq!(engine::bodies_method(new), engine::GET_BODIES_V3);
+    let digest = transition::signing::fork_digest(new, 1, root);
+    assert_ne!(digest, transition::signing::fork_digest(&old, 0, root));
+    assert_eq!(
+        transition::signing::fork_of_digest(new, digest, root),
+        Some(Fork::Eip8288)
+    );
+    assert!(types::ExecutionPayload::read(new, &encode(&old, &before)).is_err());
+    assert!(types::ExecutionPayload::read(&old, &encode(new, &before)).is_err());
 }

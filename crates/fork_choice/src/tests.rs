@@ -22,7 +22,7 @@ const CORE: u64 = 40;
 fn spec(start: u64) -> Spec {
     let mut s = Spec::minimal(Fork::Heze);
     s.epochs = [0; 10];
-    s.epochs[Fork::Izar as usize] = start;
+    s.epochs[Fork::Izar.index()] = start;
     s.core_size = CORE;
     s.orbit_size = 8;
     s.checks_signatures = false;

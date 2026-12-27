@@ -59,6 +59,7 @@ pub fn fork_digest(s: &Spec, epoch: u64, genesis_validators_root: Root) -> [u8; 
 /// The fork whose rules a digest names.
 pub fn fork_of_digest(s: &Spec, digest: [u8; 4], genesis_validators_root: Root) -> Option<Fork> {
     let mut epochs = s.epochs.to_vec();
+    epochs.push(s.proof_epoch);
     for (epoch, _) in s.blob_schedule.iter() {
         epochs.push(*epoch);
     }

@@ -73,6 +73,9 @@ fn spec_at(s: &Spec, slot: u64) -> Spec {
 }
 
 fn fork_of(byte: u8) -> Option<Fork> {
+    if byte as usize == Fork::Eip8288.index() {
+        return Some(Fork::Eip8288);
+    }
     FORKS.get(byte as usize).copied()
 }
 

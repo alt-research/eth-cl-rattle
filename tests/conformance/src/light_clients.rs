@@ -15,9 +15,7 @@ use std::collections::HashMap;
 use transition::signing::fork_of_digest;
 use transition::{Shared, Step};
 use types::light::{LightClientBootstrap, LightClientHeader, LightClientUpdate};
-use types::{
-    BeaconBlock, BeaconBlockBody, BeaconState, FORKS, Fork, Root, SignedBeaconBlock, Spec, Ssz,
-};
+use types::{BeaconBlock, BeaconBlockBody, BeaconState, Fork, Root, SignedBeaconBlock, Spec, Ssz};
 
 fn text(value: &Json) -> Result<&str, String> {
     value.text().ok_or_else(|| "expected a name".to_string())
@@ -92,7 +90,7 @@ fn body_proof(s: &Spec, case: &Case, body: BeaconBlockBody) -> Result<(Root, Vec
         let mut block = BeaconBlock::zero(s);
         block.body = body;
         // The rules of the header follow its slot.
-        block.slot = s.epochs[s.fork.index()].saturating_mul(s.slots_per_epoch);
+        block.slot = s.start_of(s.fork).saturating_mul(s.slots_per_epoch);
         let header = light::header_of(s, &block);
         return Ok((execution_root(s, &header), header.execution_branch.to_vec()));
     }
@@ -140,10 +138,10 @@ fn named(s: &Spec, digest: &Json, root: Root) -> Result<Spec, String> {
 
 fn of_version(s: &Spec, version: &Json) -> Result<Fork, String> {
     let version: [u8; 4] = fixed(version)?;
-    FORKS
+    s.forks()
         .iter()
         .copied()
-        .find(|fork| s.versions[fork.index()] == version)
+        .find(|fork| s.version_of(*fork) == version)
         .ok_or_else(|| "no such fork version".to_string())
 }
 

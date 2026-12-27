@@ -3685,6 +3685,11 @@ Set `BUILDER_URL` and `IMPORTER_URL` to authenticated Engine endpoints.
 Set `GENESIS_HASH` to the common execution genesis hash and `TX_COUNT` to the
 expected transaction count. The default requires a nonempty aggregate.
 Set `ALLOW_INLINE=1` to also accept a block with inline signatures.
+Set `TEST_SEPARATE_8288=1` to exercise the dedicated proof fork from genesis.
+Without that variable the test uses the combined Heze configuration.
+The regular offline tests also activate the upgrade at an epoch boundary,
+check the next fork digest, send mixed envelopes with a maximum-size proof,
+and recover signed bytes after the execution client has pruned its copy.
 
 ```sh
 cargo test --release --locked -p beacon tests::eip8288::signed_heze_payload \

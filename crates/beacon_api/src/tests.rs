@@ -810,3 +810,33 @@ fn part_of_an_event_is_sent() {
     }
     assert_eq!(found, wanted);
 }
+
+#[test]
+fn schedule_includes_the_optional_proof_fork_in_epoch_order() {
+    let mut node = small(Fork::Heze);
+    node.spec.proof_epoch = 2;
+    node.spec.proof_version = [0x11, 0x22, 0x33, 0x44];
+    node.spec.epochs[Fork::Izar.index()] = 4;
+    let (status, body) = get(&mut node, "/eth/v1/config/spec");
+    assert_eq!(status, 200);
+    let config = json::parse(body.as_bytes()).unwrap();
+    let data = config.get("data").unwrap();
+    assert_eq!(data.get("EIP8288_FORK_EPOCH").unwrap().text(), Some("2"));
+    assert_eq!(
+        data.get("EIP8288_FORK_VERSION").unwrap().text(),
+        Some("0x11223344")
+    );
+    let (status, body) = get(&mut node, "/eth/v1/config/fork_schedule");
+    assert_eq!(status, 200);
+    let schedule = json::parse(body.as_bytes()).unwrap();
+    let all = schedule.get("data").unwrap().items();
+    assert_eq!(all.len(), 11);
+    assert_eq!(
+        all[9].get("current_version").unwrap().text(),
+        Some("0x11223344")
+    );
+    assert_eq!(
+        all[10].get("previous_version").unwrap().text(),
+        Some("0x11223344")
+    );
+}

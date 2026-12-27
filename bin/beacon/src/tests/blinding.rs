@@ -27,10 +27,14 @@ const OLD: usize = 5;
 /// anchors are the last two blocks, as a node keeps the pointers of the anchor before. Gives
 /// the blocks' roots and the envelopes.
 fn save_chain(node: &mut Node) -> (Vec<Root>, Vec<SignedExecutionPayloadEnvelope>) {
-    let s = node.settings.spec.at(Fork::Gloas);
+    save_from(node, FIRST)
+}
+
+fn save_from(node: &mut Node, first: u64) -> (Vec<Root>, Vec<SignedExecutionPayloadEnvelope>) {
     let (mut roots, mut envelopes) = (Vec::new(), Vec::new());
     let mut parent_hash = [0xee; 32];
-    for slot in FIRST..FIRST + COUNT {
+    for slot in first..first + COUNT {
+        let s = node.spec_at(slot);
         let mut signed = SignedBeaconBlock::zero(&s);
         signed.message.slot = slot;
         signed.message.parent_root = roots.last().copied().unwrap_or([0; 32]);
@@ -45,6 +49,9 @@ fn save_chain(node: &mut Node) -> (Vec<Root>, Vec<SignedExecutionPayloadEnvelope
         let payload = &mut envelope.message.payload;
         payload.slot_number = slot;
         payload.block_number = slot;
+        if s.has_8288() {
+            payload.dependency_proof = Seq::new(vec![slot as u8; 1000]);
+        }
         payload.block_hash = [slot as u8; 32];
         for i in 0..20 {
             let bytes = vec![slot as u8 ^ i as u8; 500 + i];
@@ -67,9 +74,10 @@ fn save_chain(node: &mut Node) -> (Vec<Root>, Vec<SignedExecutionPayloadEnvelope
     }
     for i in OLD..roots.len() {
         let anchor = Place {
-            slot: FIRST + i as u64,
+            slot: first + i as u64,
             root: roots[i],
         };
+        let s = node.spec_at(anchor.slot);
         let mut state = BeaconState::zero(&s);
         state.slot = anchor.slot;
         let record = Record::state(anchor.root, encode(&s, &state)).unwrap();
@@ -88,7 +96,7 @@ fn save_chain(node: &mut Node) -> (Vec<Root>, Vec<SignedExecutionPayloadEnvelope
             })
             .unwrap();
     }
-    node.anchor.slot = FIRST + COUNT;
+    node.anchor.slot = first + COUNT;
     (roots, envelopes)
 }
 
@@ -480,4 +488,34 @@ fn payloads_of_fetched_blocks_are_blinded_within_seconds() {
     assert_eq!(blinded_after("fetched", true), [0, all, all]);
     // Otherwise there is hardly anything new, so it looks less often.
     assert_eq!(blinded_after("unfetched", false), [0, 0, all]);
+}
+
+#[test]
+fn eip8288_blinded_range_keeps_proofs_across_activation_and_pruning() {
+    let client = Client::new("blinding-8288");
+    let engine = Some((client.url.as_str(), client.secret.as_str()));
+    super::desk::with_schedule("blinding-8288", engine, 1, 2, |node| {
+        // Slot 16 switches layouts in the middle of the archive batch.
+        let (roots, envelopes) = save_from(node, 14);
+        assert!(envelopes[1].message.payload.dependency_proof.is_empty());
+        assert_eq!(envelopes[2].message.payload.dependency_proof.len(), 1000);
+        let mut pruned = bodies(&envelopes);
+        for (_, body) in &mut pruned {
+            body.pop();
+            body.push_str(r#","dependencyProof":null}"#);
+        }
+        *client.bodies.lock().unwrap() = Some(pruned);
+        let query = Request::PayloadsByRoot(Seq::new(roots.clone()));
+        let before = ready(pieces(node, &query));
+        assert_eq!(before.len(), roots.len());
+        let (blinder, mut blinding) = node.blinder().unwrap();
+        let orders = Queue::new();
+        let thread = std::thread::spawn(move || blinder.run());
+        run_until(node, &mut blinding, &orders, |node, _| {
+            files_in(node, "blinded_envelopes").0 == OLD
+        });
+        assert_eq!(answer(node, &mut blinding, &orders, &query), before);
+        drop(blinding);
+        thread.join().unwrap();
+    });
 }

@@ -15,7 +15,7 @@ use crate::{choice, light, pools, rewards, state_parts};
 use json::Json;
 use types::Shape::List;
 use types::network::DataColumnSidecar;
-use types::{FAR_FUTURE, FORKS, Fork, ForkRecord, Seq, SignedBeaconBlock, Spec, Ssz, shapes};
+use types::{FAR_FUTURE, Fork, ForkRecord, Seq, SignedBeaconBlock, Spec, Ssz, shapes};
 
 shapes! {
     /// The columns of a block.
@@ -175,7 +175,7 @@ pub(crate) fn post<N: Node + Exploring>(
 fn fork_schedule(s: &Spec) -> Response {
     let mut forks = Vec::new();
     let mut previous = s.version_of(Fork::Phase0);
-    for fork in FORKS {
+    for &fork in s.forks() {
         let epoch = s.start_of(fork);
         if epoch == FAR_FUTURE {
             continue;

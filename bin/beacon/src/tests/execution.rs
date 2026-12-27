@@ -108,7 +108,7 @@ impl Client {
                                 None => String::new(),
                             };
                             if kept.lock().unwrap().is_some() {
-                                more.push_str(",\"engine_getPayloadBodiesByHashV2\"");
+                                more.push_str(r#","engine_getPayloadBodiesByHashV2","engine_getPayloadBodiesByHashV3","engine_getPayloadBodiesByRangeV3""#);
                             }
                             format!("\"result\":[\"engine_newPayloadV4\"{more}]")
                         } else if asked.contains("getClientVersion") {
@@ -116,7 +116,12 @@ impl Client {
                                 .to_string()
                         } else if now == Mood::Confused {
                             "\"error\":{\"code\":-32603,\"message\":\"I'm confused\"}".to_string()
-                        } else if asked.contains("getPayloadBodiesByHashV2") {
+                        } else if asked.contains("getPayloadBodiesByRangeV3") {
+                            // The EL can have a shorter canonical chain.
+                            r#""result":[]"#.to_string()
+                        } else if asked.contains("getPayloadBodiesByHashV2")
+                            || asked.contains("getPayloadBodiesByHashV3")
+                        {
                             let kept = kept.lock().unwrap().clone().expect("it has no such method");
                             let hashes = hashes_in(&asked);
                             body_count.fetch_add(hashes.len(), SeqCst);
@@ -368,4 +373,17 @@ fn an_unencodable_proof_does_not_skip_execution_as_valid() {
             types::shape::MAX_DEPENDENCY_PROOF_BYTES as usize + 1
         ]);
     assert!(payloads.new_payload(&s, &request).is_none());
+}
+
+#[test]
+fn an_8288_valid_answer_must_identify_the_payload() {
+    let client = Client::new("proof-hash");
+    let mut s = Spec::minimal(Fork::Heze);
+    s.eip8288 = true;
+    let mut request = NewPayloadRequest::zero(&s);
+    request.execution_payload.block_hash = [2; 32];
+    // The stub answers VALID with latestValidHash null.
+    let mut payloads = Payloads::new(Some(client.connect(300)));
+    assert!(payloads.new_payload(&s, &request).is_none());
+    assert!(payloads.lacks_answer);
 }

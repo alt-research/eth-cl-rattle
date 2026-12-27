@@ -21,7 +21,7 @@ const EARLY_PROPOSER: u64 = 63;
 fn store_before_izar() -> Store {
     let mut s = Spec::minimal(Fork::Heze);
     s.epochs = [0; 10];
-    s.epochs[Fork::Izar as usize] = 1;
+    s.epochs[Fork::Izar.index()] = 1;
     s.core_size = 40;
     s.orbit_size = 8;
     s.checks_signatures = false;

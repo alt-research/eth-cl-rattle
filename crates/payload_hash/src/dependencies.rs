@@ -42,6 +42,15 @@ fn take<'a>(input: &mut &'a [u8], list: bool) -> Option<(&'a [u8], &'a [u8])> {
     Some((raw, data))
 }
 
+/// RLP integers do not have leading zero bytes, including zero itself.
+fn number<'a>(fields: &mut &'a [u8], limit: usize) -> Option<(&'a [u8], &'a [u8])> {
+    let (raw, data) = take(fields, false)?;
+    if data.len() > limit || data.first() == Some(&0) {
+        return None;
+    }
+    Some((raw, data))
+}
+
 /// EIP-8141 signs the encoding where every PROOF frame carries the original
 /// length in place of the signature. Elided frames already have this form.
 fn frame(
@@ -50,23 +59,34 @@ fn frame(
     signed: &mut Vec<u8>,
     claims: &mut Vec<[u8; 80]>,
 ) -> Option<()> {
-    let (_, mode) = take(&mut fields, false)?;
+    let (_, mode) = number(&mut fields, 1)?;
+    let (_, flags) = number(&mut fields, 1)?;
+    let (target, to) = take(&mut fields, false)?;
+    let (limits, mut gas) = take(&mut fields, true)?;
+    number(&mut gas, 8)?;
+    number(&mut gas, 8)?;
+    let (value, _) = number(&mut fields, 32)?;
+    let (_, data) = take(&mut fields, false)?;
+    if !fields.is_empty() || !gas.is_empty() || (!to.is_empty() && to.len() != 20) {
+        return None;
+    }
     if mode != [3] {
+        if !matches!(mode, [] | [1..=2]) || !matches!(flags, [] | [1..=7]) {
+            return None;
+        }
         signed.extend_from_slice(raw);
         return Some(());
-    }
-    let (_, flags) = take(&mut fields, false)?;
-    let (target, _) = take(&mut fields, false)?;
-    let (limits, _) = take(&mut fields, true)?;
-    let (value, _) = take(&mut fields, false)?;
-    let (_, data) = take(&mut fields, false)?;
-    if !fields.is_empty() {
-        return None;
     }
     let [key, message, ..] = data else {
         return None;
     };
     let size = 2 + *key as usize + *message as usize;
+    if !(32..=64).contains(key)
+        || !(32..=64).contains(message)
+        || data.get(2..2 + *key as usize)?.iter().all(|b| *b == 0)
+    {
+        return None;
+    }
     let claim = data.get(..size)?;
     let proof = data.get(size..)?;
     if flags == [0x40] {
@@ -103,9 +123,18 @@ fn transaction(mut bytes: &[u8], all: &mut Vec<[u8; 80]>) -> Option<()> {
         return None;
     }
     let mut encoded = Vec::new();
-    for list in [false, true, false, false] {
-        encoded.extend_from_slice(take(&mut fields, list)?.0);
+    encoded.extend_from_slice(number(&mut fields, 8)?.0);
+    let (keys, nonces) = take(&mut fields, true)?;
+    if !nonces.is_empty() {
+        return None;
     }
+    encoded.extend_from_slice(keys);
+    encoded.extend_from_slice(number(&mut fields, 8)?.0);
+    let (sender, address) = take(&mut fields, false)?;
+    if address.len() != 20 {
+        return None;
+    }
+    encoded.extend_from_slice(sender);
     let (_, mut frames) = take(&mut fields, true)?;
     let mut signed = Vec::new();
     let mut claims = Vec::new();
@@ -117,16 +146,27 @@ fn transaction(mut bytes: &[u8], all: &mut Vec<[u8; 80]>) -> Option<()> {
         let (raw, parts) = take(&mut frames, true)?;
         frame(raw, parts, &mut signed, &mut claims)?;
     }
+    let (fees, mut prices) = take(&mut fields, true)?;
+    number(&mut prices, 32)?;
+    number(&mut prices, 32)?;
+    let (blobs, mut hashes) = take(&mut fields, true)?;
+    if !fields.is_empty() || !prices.is_empty() {
+        return None;
+    }
+    for _ in 0..hashes.len() {
+        if hashes.is_empty() {
+            break;
+        }
+        if take(&mut hashes, false)?.1.len() != 32 {
+            return None;
+        }
+    }
     if claims.is_empty() {
         return Some(());
     }
     put_list(&signed, &mut encoded);
-    for _ in 0..2 {
-        encoded.extend_from_slice(take(&mut fields, true)?.0);
-    }
-    if !fields.is_empty() {
-        return None;
-    }
+    encoded.extend_from_slice(fees);
+    encoded.extend_from_slice(blobs);
     let mut message = vec![6];
     put_list(&encoded, &mut message);
     let hash = shake256::<40>(&message);
