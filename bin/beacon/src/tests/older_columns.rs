@@ -6,12 +6,14 @@ use super::gloas::genesis;
 use crate::backfill::Backfiller;
 use crate::node::Node;
 use crate::packing::Packer;
+use crate::prover::Prover;
 use crate::writer::Writer;
 use kzg::CellProver;
 use produce::column_sidecars;
 use reqresp::StatusV2;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use store::{Kind, Name, Place, Record};
 use transition::constants::DOMAIN_BEACON_PROPOSER;
 use transition::signing;
@@ -178,6 +180,30 @@ fn packs(node: &Node) -> Vec<u64> {
     numbers
 }
 
+/// The slots before the anchor's pack whose columns have a file of their own.
+fn alone(node: &Node, made: &[Made]) -> Vec<u64> {
+    let mask = KEPT.iter().fold(0, |mask, column| mask | 1 << column);
+    made.iter()
+        .filter(|one| path_of(node, Name::of_columns(one.slot(), one.root, mask)).exists())
+        .map(Made::slot)
+        .filter(|slot| *slot < 256)
+        .collect()
+}
+
+/// Has another thread pack all that can be packed.
+fn pack_the_rest(node: &mut Node) {
+    let (packer, mut packing) = Packer::new(node.database.files());
+    let thread = std::thread::spawn(move || packer.run());
+    let mut now = 0;
+    for _ in 0..200 {
+        packing.run_at(now, node, 0);
+        now += 100_000;
+        crate::clock::pause(1);
+    }
+    drop(packing);
+    thread.join().unwrap();
+}
+
 /// All blocks from a slot on are there, byte for byte, with the columns that the node keeps.
 fn check_from(node: &Node, made: &[Made], from: u64) {
     let s = node.settings.spec.at(Fork::Fulu);
@@ -258,19 +284,14 @@ fn large_blocks_wait_for_no_others() {
         assert!(blames.is_empty());
         check_from(&nodes[0], made, 0);
         assert!(files(&nodes[0], Kind::Columns).len() > 40);
-        // As if the chain had gone on for long, and no restart needed them.
-        let node = &mut nodes[0];
-        let (packer, mut packing) = Packer::new(node.database.files());
-        let thread = std::thread::spawn(move || packer.run());
-        let mut now = 0;
-        for _ in 0..200 {
-            packing.run_at(now, node, 0);
-            now += 100_000;
-            crate::clock::pause(1);
-        }
-        drop(packing);
-        thread.join().unwrap();
-        check_from(node, made, 0);
+        // No pack was written before all of it were here.
+        let split = alone(&nodes[0], made);
+        assert!(split.len() > 30, "{split:?}");
+        let packs = packs(&nodes[0]);
+        assert!(split.iter().all(|slot| !packs.contains(&(slot / 64))));
+        pack_the_rest(&mut nodes[0]);
+        assert_eq!(alone(&nodes[0], made), []);
+        check_from(&nodes[0], made, 0);
     });
 }
 
@@ -364,29 +385,50 @@ fn a_broken_pack_stays_and_costs_nothing() {
     });
 }
 
-/// A block of the first pack comes with a wrong signature. Those after it are saved, and the rest
-/// come from another node.
+/// A block comes with a wrong signature while others below it wait for their pack. Those after it
+/// are saved. It and all below it come again from another node, and each only once.
 #[test]
 fn a_bad_block_splits_its_pack() {
-    with_nodes("bad", 3, |nodes, made| {
-        let (mut backfill, writer) = begin(nodes);
-        let mut blames = HashMap::new();
-        let ways = [Way::BadSignature, Way::Honest];
-        run(
-            nodes,
-            &ways,
-            &mut backfill,
-            Some(&writer),
-            5_000,
-            &mut blames,
-        );
-        assert_eq!(backfill.earliest(&nodes[0]), 0);
-        assert!(!blames.contains_key(&2));
-        check_from(&nodes[0], made, 0);
-        assert!(packs(&nodes[0]).ends_with(&[1, 2, 3]));
-        restart(&mut nodes[0]);
-        check_from(&nodes[0], made, 0);
-    });
+    for is_beside in [false, true] {
+        with_nodes("bad", 3, |nodes, made| {
+            let (mut backfill, writer) = begin(nodes);
+            let mut thread = None;
+            if is_beside {
+                let (prover, proving) = Prover::new(Arc::clone(&SETUP), 2);
+                backfill.set_proving(Some(proving));
+                thread = Some(std::thread::spawn(move || prover.run()));
+            }
+            let mut blames = HashMap::new();
+            let ways = [Way::BadBlock(151), Way::Honest];
+            let mut told = Vec::new();
+            for _ in 0..10_000 {
+                run(nodes, &ways, &mut backfill, Some(&writer), 1, &mut blames);
+                let earliest = backfill.earliest(&nodes[0]);
+                if told.last() != Some(&earliest) {
+                    told.push(earliest);
+                }
+                if !backfill.is_fetching() {
+                    break;
+                }
+            }
+            assert!(told.is_sorted_by(|a, b| a > b), "{told:?}");
+            assert!(told.contains(&152) && told.last() == Some(&0), "{told:?}");
+            assert!(blames.contains_key(&1) && !blames.contains_key(&2));
+            check_from(&nodes[0], made, 0);
+            assert_eq!(packs(&nodes[0]), [0, 1, 2, 3]);
+            let split: Vec<u64> = (128..152).step_by(4).filter(|slot| slot % 7 != 3).collect();
+            assert_eq!(alone(&nodes[0], made), split);
+            drop(backfill);
+            if let Some(thread) = thread {
+                thread.join().unwrap();
+            }
+            // They join the others of their pack later.
+            pack_the_rest(&mut nodes[0]);
+            assert_eq!(alone(&nodes[0], made), []);
+            restart(&mut nodes[0]);
+            check_from(&nodes[0], made, 0);
+        });
+    }
 }
 
 /// If the disk refuses a pack, none of its blocks count, and they are fetched again.

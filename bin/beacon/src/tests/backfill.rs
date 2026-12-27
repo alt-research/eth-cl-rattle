@@ -254,6 +254,8 @@ pub(super) enum Way {
     BadSignature,
     /// The same, but the signature is no point of the curve.
     NoSignature,
+    /// As the first, for the block of this slot.
+    BadBlock(u64),
     /// It sends a blob whose proof is another's.
     BadBlob,
     /// It sends some payloads with another signature.
@@ -327,6 +329,11 @@ pub(super) fn run(
                 match (&mut answer, way) {
                     (reqresp::Answer::Block(signed), Way::BadSignature)
                         if signed.message.slot == 20 =>
+                    {
+                        signed.signature = key(99).sign(b"another").to_bytes();
+                    }
+                    (reqresp::Answer::Block(signed), Way::BadBlock(slot))
+                        if signed.message.slot == slot =>
                     {
                         signed.signature = key(99).sign(b"another").to_bytes();
                     }

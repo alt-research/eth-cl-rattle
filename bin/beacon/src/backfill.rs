@@ -1132,14 +1132,11 @@ impl Backfiller {
     /// and `good` says how many.
     fn save(&mut self, node: &mut Node, batch: Batch, good: usize) {
         // Columns go into a pack at once if all of it are in this batch: not those of a pack
-        // that blocks from before belong into, too, or of one of which others will come.
+        // that blocks from before belong into, too, or of one of which others will come. Those
+        // get files, so that no pack is written again and again.
         let above = column_pack(self.saved.slot);
-        let below = match batch.blocks.get(good) {
-            Some(item) => Some(item),
-            None if batch.is_cut => batch.blocks.last(),
-            None => None,
-        };
-        let below = below.map(|item| column_pack(item.block.place.slot));
+        let last = batch.blocks.last().filter(|_| batch.is_cut);
+        let below = last.map(|item| column_pack(item.block.place.slot));
         let mut packs: Vec<(Name, Vec<Loose>)> = Vec::new();
         let mut records = Vec::new();
         let mut oldest = None;
