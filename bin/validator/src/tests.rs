@@ -296,6 +296,77 @@ fn killed_at_any_time() {
     fs::remove_dir_all(&path).unwrap();
 }
 
+/// Not a test of its own: what `a_full_disk_stops_all_signing` starts, where files can't grow
+/// beyond a few kilobytes. It signs until the journal can't be written, and then tries once
+/// more.
+#[test]
+fn child_on_a_full_disk() {
+    let Ok(path) = std::env::var("VALIDATOR_TEST_FULL") else {
+        return;
+    };
+    let (mut keeper, _) = open(&path, Start::OldOrNew).unwrap();
+    for epoch in 2..100_000 {
+        let promises = [vote(1, epoch - 1, epoch, 1), block(1, epoch, 1)];
+        let line = match keeper.approve(&promises) {
+            Ok(answers) => {
+                assert!(answers.iter().all(|answer| answer.is_ok()));
+                format!("signed {epoch}\n")
+            }
+            Err(error) => {
+                let next = keeper.approve(&[vote(1, epoch, epoch + 1, 1)]);
+                assert!(next.is_err(), "it signs after {error}");
+                format!("failed {epoch}: {error}\n")
+            }
+        };
+        stdout().write_all(line.as_bytes()).unwrap();
+        stdout().flush().unwrap();
+        if line.starts_with("failed") {
+            return;
+        }
+    }
+    panic!("the journal never filled the disk");
+}
+
+/// A journal that can't be written stops all signing, and what was signed before is known at
+/// the next start, while the part that didn't fit is taken as cut off.
+#[test]
+fn a_full_disk_stops_all_signing() {
+    let path = folder("full");
+    // With SIGXFSZ ignored, a write beyond the limit fails as on a full disk.
+    let script = "trap '' XFSZ; ulimit -f 16; exec \"$0\" --exact tests::child_on_a_full_disk \
+                  --nocapture";
+    let output = Command::new("sh")
+        .args(["-c", script])
+        .arg(std::env::current_exe().unwrap())
+        .env("VALIDATOR_TEST_FULL", &path)
+        .stderr(Stdio::inherit())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.status);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let mut last = 0;
+    let mut failure = None;
+    for line in text.lines() {
+        if let Some(at) = line.find("signed ") {
+            last = line[at + 7..].parse::<u64>().unwrap();
+        }
+        if let Some(at) = line.find("failed ") {
+            failure = Some(line[at..].to_string());
+        }
+    }
+    let failure = failure.expect("no write failed");
+    println!("signed up to epoch {last}, then {failure}");
+    assert!(last > 10, "{text}");
+    let (mut keeper, was_cut) = open(&path, Start::Old).unwrap();
+    println!("the last frame was cut: {was_cut}");
+    let answers = keeper
+        .approve(&[vote(1, last - 1, last, 2), block(1, last, 2)])
+        .unwrap();
+    assert!(answers.iter().all(|answer| answer.is_err()), "epoch {last}");
+    assert!(approves(&mut keeper, vote(1, last + 1, last + 2, 2)));
+    fs::remove_dir_all(&path).unwrap();
+}
+
 #[test]
 fn an_option_can_be_joined_with_its_value() {
     let parted = |text: &str| crate::commands::parted(text.to_string());
