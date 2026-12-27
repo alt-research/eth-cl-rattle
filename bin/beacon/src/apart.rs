@@ -51,12 +51,20 @@ pub struct Question {
 impl Question {
     /// Whether a state has to be moved on first, which can take long.
     pub fn moves(&self) -> bool {
-        let moves = |base: &Base| base.slot > base.state.slot;
+        self.has(|base| base.slot > base.state.slot)
+    }
+
+    /// Whether the root of a state has to be found first, which takes a moment.
+    pub fn hashes(&self) -> bool {
+        matches!(self.matter, Matter::State(..)) && self.has(|base| base.root.is_none())
+    }
+
+    fn has(&self, fits: impl Fn(&Base) -> bool) -> bool {
         match &self.matter {
-            Matter::State(bases, _) => bases.iter().any(moves),
+            Matter::State(bases, _) => bases.iter().any(fits),
             Matter::Coming => false,
-            Matter::Epoch(base) => base.as_ref().is_ok_and(moves),
-            Matter::Block(_, found) => found.as_ref().is_ok_and(|(base, _)| moves(base)),
+            Matter::Epoch(base) => base.as_ref().is_ok_and(fits),
+            Matter::Block(_, found) => found.as_ref().is_ok_and(|(base, _)| fits(base)),
         }
     }
 
@@ -177,8 +185,14 @@ fn validators_of(step: &mut Step, epoch: u64) -> Result<Vec<u64>, Refusal> {
 }
 
 impl Base {
-    /// Moves the state on to its slot, epoch by epoch, and gives its rules there.
-    fn moved(self, spec: &Spec, stops: &impl Fn() -> bool) -> Result<At, Refusal> {
+    /// Moves the state on to its slot, epoch by epoch, and gives its rules there. Its root is
+    /// only right if the caller needs it.
+    fn moved(
+        self,
+        spec: &Spec,
+        needs_root: bool,
+        stops: &impl Fn() -> bool,
+    ) -> Result<At, Refusal> {
         let mut at = At {
             place: StatePlace {
                 root: [0; 32],
@@ -206,7 +220,8 @@ impl Base {
         at.place.slot = at.state.slot;
         at.place.root = match root {
             Some(root) => root,
-            None => at.state.root(&at.s),
+            None if needs_root => at.state.root(&at.s),
+            None => [0; 32],
         };
         Ok(at)
     }
@@ -234,7 +249,7 @@ impl<'a> Apart<'a> {
         match matter {
             Matter::State(bases, root) => {
                 for base in bases {
-                    let at = base.moved(self.spec, stops)?;
+                    let at = base.moved(self.spec, true, stops)?;
                     if root.is_none_or(|root| root == at.place.root) {
                         self.at = Some(at);
                         break;
@@ -242,7 +257,7 @@ impl<'a> Apart<'a> {
                 }
             }
             Matter::Coming => self.is_coming = true,
-            Matter::Epoch(base) => self.at = Some(base?.moved(self.spec, stops)?),
+            Matter::Epoch(base) => self.at = Some(base?.moved(self.spec, false, stops)?),
             Matter::Block(place, found) => {
                 self.block = place;
                 let (base, ssz) = found?;
@@ -253,7 +268,7 @@ impl<'a> Apart<'a> {
                 let signed = SignedBeaconBlock::read(&s, &ssz)
                     .map_err(|_| Refusal::Failed("the stored block can't be read".to_string()))?;
                 self.signed = Some(signed);
-                self.at = Some(base.moved(self.spec, stops)?);
+                self.at = Some(base.moved(self.spec, false, stops)?);
             }
         }
         Ok(())
