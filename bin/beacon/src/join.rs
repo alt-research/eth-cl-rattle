@@ -4,11 +4,10 @@
 // that the network goes on while the chain waits for the execution client. A few more open
 // connections.
 
-use crate::api::Told;
 use crate::archive::{Archive, Layers};
 use crate::beside::Answerers;
 use crate::builders::Builders;
-use crate::chain::{Chain, Front};
+use crate::chain::Chain;
 use crate::connection::Reach;
 use crate::direct::{Courier, Direct};
 use crate::files;
@@ -17,7 +16,8 @@ use crate::network::{self, Clock, Dialer, Queues, Random, Share, custody_name, r
 use crate::node::{Node, Origin, Settings, insist, log, open_with};
 use crate::packing::Packer;
 use crate::prover::Prover;
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
+use crate::reception::Reception;
 use crate::reviving::Reviver;
 use crate::saver::Saver;
 use crate::secure::server_config;
@@ -397,31 +397,30 @@ fn join_with(
 
     let (events, orders, dialed) = (Queue::new(), Queue::new(), Queue::new());
     // The chain's thread sleeps until news comes from the network, an answer from another
-    // thread or a client of the API, which all ring one bell.
+    // thread or a request of a client of the API, which all ring one bell.
     let bell = events.bell();
-    let front = match place.shows {
-        Some(shows) => Some(Front {
-            server: {
-                let tls = match &shows.tls {
-                    Some((cert, key)) => Some(server_config(cert, key)?),
-                    None => None,
-                };
-                let mut server = Server::new(&shows.ip, shows.api, shows.metrics, tls, &bell)?;
-                server.hosts = shows.hosts;
-                server
-            },
-            config: shows.config,
-            numbers: Vec::new(),
-            peers: Vec::new(),
-            identity: identity(
+    let (reception, front) = match place.shows {
+        Some(shows) => {
+            let tls = match &shows.tls {
+                Some((cert, key)) => Some(server_config(cert, key)?),
+                None => None,
+            };
+            let own_bell = Bell::new();
+            let mut server = Server::new(&shows.ip, shows.api, shows.metrics, tls, &own_bell)?;
+            server.hosts = shows.hosts;
+            let identity = identity(
                 &peer.text(),
                 (place.ip, place.ip6),
                 (place.tcp, place.udp, place.quic),
                 groups,
-            ),
-            told: Told::default(),
-        }),
-        None => None,
+            );
+            let spec = node.settings.spec;
+            let (reception, front) =
+                Reception::new(server, &own_bell, spec, shows.config, identity);
+            front.ring(&bell);
+            (Some(reception), Some(front))
+        }
+        None => (None, None),
     };
 
     let mut dialers = Vec::new();
@@ -675,7 +674,20 @@ fn join_with(
                                                                 },
                                                             )
                                                         },
-                                                        move || run_couriers(direct_couriers),
+                                                        move || {
+                                                            both(
+                                                                move || {
+                                                                    run_couriers(direct_couriers)
+                                                                },
+                                                                move || {
+                                                                    if let Some(reception) =
+                                                                        reception
+                                                                    {
+                                                                        reception.run();
+                                                                    }
+                                                                },
+                                                            )
+                                                        },
                                                     )
                                                 },
                                             )

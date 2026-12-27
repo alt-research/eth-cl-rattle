@@ -1,6 +1,6 @@
 // One client's connection. Who has the socket passes bytes in and out.
 
-use crate::answers::answer;
+use crate::answers::{answer, respond};
 use crate::chunks::{Chunked, Progress, unchunk_more};
 use crate::events::{Event, Topics};
 use crate::exploring::Exploring;
@@ -27,6 +27,8 @@ const GO_ON: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 
 /// What a client is told whose answer is too large for now.
 const TOO_LARGE_NOW: &str = "Other large answers are being sent: ask again later";
+/// What a client is told that wants events when as many others get them as may.
+const TOO_MANY_LISTEN: &str = "Too many clients get events: ask again later";
 /// What a client is told that calls this machine by a name that others could have.
 const OTHER_HOST: &str =
     "The host of a request has to be localhost, an address or a name that this node allows";
@@ -54,6 +56,8 @@ pub struct Connection {
     waiting: Option<Request>,
     /// How long an answer may be now.
     room: usize,
+    /// Whether as many others get events as may.
+    is_full: bool,
     /// If not every name of this machine will do, those that do besides its addresses.
     hosts: Option<Vec<String>>,
 }
@@ -72,6 +76,7 @@ impl Connection {
             is_closing: false,
             waiting: None,
             room: usize::MAX,
+            is_full: false,
             hosts: None,
         }
     }
@@ -80,6 +85,12 @@ impl Connection {
     /// client is told to ask again later, while others take theirs.
     pub fn limit_answers(&mut self, room: usize) {
         self.room = room;
+    }
+
+    /// Says whether as many other clients get events as may. One more is then told to ask again
+    /// later.
+    pub fn limit_events(&mut self, is_full: bool) {
+        self.is_full = is_full;
     }
 
     /// From now on, only answers requests whose `Host` is an address, `localhost` or one of
@@ -94,7 +105,7 @@ impl Connection {
     pub fn is_waiting(&self) -> bool {
         self.waiting
             .as_ref()
-            .is_some_and(|request| request.ticket.is_none())
+            .is_some_and(|request| request.ticket.is_none() && !request.is_soon)
     }
 
     /// Whether to read from the socket. Otherwise, the client has to take its
@@ -106,12 +117,13 @@ impl Connection {
             && (self.waiting.is_none() || self.input.len() < MOST_EARLY)
     }
 
-    /// Whether the node is working on the answer to a request that it gave a ticket. The
-    /// client then waits for the node, which answers in time, and not the other way round.
+    /// Whether the node is working on the answer to a request that it gave a ticket, or answers
+    /// it in its turn. The client then waits for the node, which answers in time, and not the
+    /// other way round.
     pub fn is_parked(&self) -> bool {
         self.waiting
             .as_ref()
-            .is_some_and(|request| request.ticket.is_some())
+            .is_some_and(|request| request.ticket.is_some() || request.is_soon)
     }
 
     /// The number of the answer that the node makes for this client beside its chain.
@@ -139,20 +151,19 @@ impl Connection {
         if let Some(mut request) = request {
             let answer = answer(node, &request);
             if answer.response.is_later() {
-                request.ticket = answer.response.ticket();
-                request.number = answer.response.number();
-                if request.number.is_some() {
-                    // The node has a copy.
-                    request.body = Vec::new();
-                }
+                wait_for(&mut request, &answer.response);
                 self.waiting = Some(request);
                 return;
             }
             let is_only_head = request.method == "HEAD";
-            let has_events = answer.topics.is_some() && !is_only_head;
+            let mut has_events = answer.topics.is_some() && !is_only_head;
             let keeps_alive =
                 request.keeps_alive && answer.topics.is_none() && !answer.response.has_no_length();
             let mut response = answer.response;
+            if has_events && self.is_full {
+                response = Response::error(503, TOO_MANY_LISTEN);
+                has_events = false;
+            }
             if !is_only_head && response.body.len() > self.room {
                 response = Response::error(503, TOO_LARGE_NOW);
             }
@@ -351,6 +362,55 @@ impl Connection {
             return;
         }
         self.body.extend_from_slice(bytes);
+    }
+}
+
+/// Notes how a request goes on to wait for its answer.
+fn wait_for(request: &mut Request, answer: &Response) {
+    request.ticket = answer.ticket();
+    request.number = answer.number();
+    request.is_soon = answer.is_soon();
+    if request.number.is_some() {
+        // The node has a copy.
+        request.body = Vec::new();
+    }
+}
+
+/// A request that a server on another thread has passed on to the node's.
+pub struct Passed {
+    request: Request,
+    has_waited: bool,
+}
+
+impl Passed {
+    pub fn new(request: Request) -> Passed {
+        Passed {
+            request,
+            has_waited: false,
+        }
+    }
+
+    /// Answers it, or gives `None` if the answer comes later. Then this has to be called again
+    /// in each round.
+    pub fn serve<N: Node + Validating + Exploring>(&mut self, node: &mut N) -> Option<Response> {
+        let answer = respond(node, &self.request);
+        if !answer.is_later() {
+            return Some(answer);
+        }
+        self.has_waited = true;
+        wait_for(&mut self.request, &answer);
+        None
+    }
+
+    /// Whether it waits for something that is being made, such as an old state, which can take
+    /// long.
+    pub fn is_waiting(&self) -> bool {
+        self.has_waited && self.request.ticket.is_none()
+    }
+
+    /// The number of the answer that the node makes for it beside its chain.
+    pub fn number(&self) -> Option<u64> {
+        self.request.number
     }
 }
 

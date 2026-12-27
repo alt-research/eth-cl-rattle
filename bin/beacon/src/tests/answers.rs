@@ -7,10 +7,11 @@ use crate::beside::Answerers;
 use crate::commands::{hosts, options};
 use crate::queue::{Bell, Queue};
 use crate::server::Server;
+use beacon_api::Event;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
-use types::Fork;
+use types::{Checkpoint, Fork};
 
 /// How long the server's thread sleeps if nothing rings, in milliseconds.
 const SLEEP: u64 = 20_000;
@@ -19,10 +20,12 @@ const PATIENCE: u64 = 5;
 
 const VERSION: &str = "GET /eth/v1/node/version HTTP/1.1\r\nHost: x\r\n\r\n";
 const LAST: &str = "GET /eth/v1/node/version HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+const EVENTS: &str = "GET /eth/v1/events?topics=head,finalized_checkpoint HTTP/1.1\r\n\
+                      Host: x\r\n\r\n";
 const STATE: &str = "GET /eth/v2/debug/beacon/states/head HTTP/1.1\r\nHost: x\r\n\
                      Accept: application/octet-stream\r\n\r\n";
 
-fn connect(port: u16) -> TcpStream {
+pub fn connect(port: u16) -> TcpStream {
     let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let patience = Some(Duration::from_secs(PATIENCE));
     stream.set_read_timeout(patience).unwrap();
@@ -30,7 +33,7 @@ fn connect(port: u16) -> TcpStream {
 }
 
 /// Reads one answer whose length its head says, and gives its status and body.
-fn answer(stream: &mut TcpStream) -> (String, Vec<u8>) {
+pub fn answer(stream: &mut TcpStream) -> (String, Vec<u8>) {
     let mut head = Vec::new();
     let mut byte = [0];
     while !head.ends_with(b"\r\n\r\n") {
@@ -99,7 +102,7 @@ fn beside_with(
                 others.run();
                 let mut api = rest.api(node);
                 api.beside = Some(&mut others);
-                server.round(&mut api, &|_| String::new(), 0);
+                server.round(&mut api, &|_| Some(String::new()), 0);
                 if !server.has_more() {
                     bell.listen(SLEEP);
                 }
@@ -163,10 +166,11 @@ fn silent_clients_make_room_for_others() {
         let mut rest = Rest::new();
         let port = free_port();
         let mut server = Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap();
-        server.most_clients = 3;
+        // The stream of events doesn't count.
+        server.most_clients = 2;
         let mut rounds = |now: u64| {
             for _ in 0..60 {
-                server.round(&mut rest.api(node), &|_| String::new(), now);
+                server.round(&mut rest.api(node), &|_| Some(String::new()), now);
                 std::thread::sleep(Duration::from_millis(2));
             }
         };
@@ -176,8 +180,7 @@ fn silent_clients_make_room_for_others() {
             stream
         };
         let mut events = connect(port);
-        let request = "GET /eth/v1/events?topics=head HTTP/1.1\r\nHost: x\r\n\r\n";
-        events.write_all(request.as_bytes()).unwrap();
+        events.write_all(EVENTS.as_bytes()).unwrap();
         rounds(0);
         let mut half = connect(port);
         half.write_all(b"GET /eth/v1/node").unwrap();
@@ -216,8 +219,84 @@ fn silent_clients_make_room_for_others() {
     });
 }
 
+/// Clients that get events don't take the places of the others, and have a limit of their own.
+#[test]
+fn streams_of_events_leave_room_for_others() {
+    let set = |server: &mut Server| {
+        server.most_clients = 1;
+        server.most_listeners = 3;
+    };
+    beside_with("streams", 0, set, |port| {
+        let listen = || {
+            let mut stream = connect(port);
+            stream.write_all(EVENTS.as_bytes()).unwrap();
+            stream
+        };
+        let begins = |stream: &mut TcpStream| {
+            let mut head = [0; 12];
+            stream.read_exact(&mut head).unwrap();
+            assert_eq!(&head, b"HTTP/1.1 200");
+        };
+        let mut streams: Vec<TcpStream> = (0..3).map(|_| listen()).collect();
+        for stream in &mut streams {
+            begins(stream);
+        }
+        assert_eq!(answer(&mut listen()).0, "HTTP/1.1 503 Service Unavailable");
+        let mut other = connect(port);
+        other.write_all(LAST.as_bytes()).unwrap();
+        assert_eq!(answer(&mut other).0, "HTTP/1.1 200 OK");
+        drop(other);
+        // Once one has gone, another may come.
+        drop(streams.pop());
+        std::thread::sleep(Duration::from_millis(300));
+        begins(&mut listen());
+    });
+}
+
+/// A stream gets a comment once nothing was sent for 15 seconds, also after an event.
+#[test]
+fn a_stream_of_events_is_kept_alive() {
+    let s = spec(Fork::Altair);
+    with_client("alive", &s, &genesis(&s, 34), None, |node| {
+        let mut rest = Rest::new();
+        let port = free_port();
+        let mut server = Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap();
+        let mut rounds = |server: &mut Server, now: u64| {
+            for _ in 0..60 {
+                server.round(&mut rest.api(node), &|_| Some(String::new()), now);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let hear = |stream: &mut TcpStream, until: &str| {
+            let mut heard = Vec::new();
+            let mut byte = [0];
+            while !heard.ends_with(until.as_bytes()) {
+                stream.read_exact(&mut byte).unwrap();
+                heard.push(byte[0]);
+            }
+            String::from_utf8(heard).unwrap()
+        };
+        let mut stream = connect(port);
+        stream.write_all(EVENTS.as_bytes()).unwrap();
+        rounds(&mut server, 100);
+        hear(&mut stream, ":\n\n");
+        rounds(&mut server, 105);
+        let checkpoint = Checkpoint {
+            epoch: 3,
+            root: [7; 32],
+        };
+        server.publish(&Event::finalized_checkpoint(&checkpoint, &[8; 32], false));
+        server.send_events();
+        assert!(hear(&mut stream, "\n\n").contains("finalized_checkpoint"));
+        rounds(&mut server, 119);
+        assert!(is_silent(&mut stream));
+        rounds(&mut server, 120);
+        assert_eq!(hear(&mut stream, "\n\n"), ":\n\n");
+    });
+}
+
 /// Whether nothing comes for a while.
-fn is_silent(stream: &mut TcpStream) -> bool {
+pub fn is_silent(stream: &mut TcpStream) -> bool {
     stream
         .set_read_timeout(Some(Duration::from_millis(300)))
         .unwrap();
@@ -239,7 +318,7 @@ fn a_round_that_has_taken_long_enough_leaves_the_others_for_the_next() {
         // Each answer takes all of a round's time, as a state can.
         server.round_ms = 0;
         let mut round = |server: &mut Server| {
-            server.round(&mut rest.api(node), &|_| String::new(), 0);
+            server.round(&mut rest.api(node), &|_| Some(String::new()), 0);
         };
         let mut first = connect(port);
         let mut second = connect(port);
@@ -330,7 +409,7 @@ fn others_are_answered_while_a_long_answer_is_made() {
             others.run();
             let mut api = rest.api(node);
             api.beside = Some(&mut others);
-            server.round(&mut api, &|_| String::new(), 0);
+            server.round(&mut api, &|_| Some(String::new()), 0);
             may_work |= go.take_one().is_some();
             if may_work {
                 count += answerers.work();

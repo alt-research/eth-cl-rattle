@@ -1,6 +1,6 @@
 // What explorers are shown, with small chains that nobody has signed.
 
-use crate::apart::Apart;
+use crate::apart::{Apart, Question};
 use crate::api::Api;
 use crate::clock::milliseconds;
 use crate::desk::Desk;
@@ -213,7 +213,8 @@ fn request() -> beacon_api::Request {
 /// The node that answers a question about something, and only knows that.
 fn apart<'a>(api: &Api<'_, 'a>, about: About) -> Apart<'a> {
     let question = api.question(&request(), &about);
-    Apart::new(api.node.settings.spec, question.matter, &|| false)
+    let Question { matter, shared, .. } = question;
+    Apart::new(api.node.settings.spec, matter, shared, &|| false)
 }
 
 /// The same for a state, and where that is.

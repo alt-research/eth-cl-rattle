@@ -74,7 +74,11 @@ pub(crate) fn answer<N: Node + Validating + Exploring>(node: &mut N, request: &R
         return health(node, &target).into();
     }
     if let ["eth", "v1", "events"] = parts.as_slice() {
-        return events(request, &target);
+        let answer = events(request, &target);
+        if answer.topics.is_some() && request.method != "HEAD" {
+            node.has_listener();
+        }
+        return answer;
     }
     let on_offer = if has_ssz(&parts) { JSON_OR_SSZ } else { JSON };
     let Some(kind) = choose(request.accept.as_deref(), on_offer) else {
@@ -607,9 +611,29 @@ fn envelope<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
     versioned(&s, envelope, is_optimistic, place.is_finalized, kind)
 }
 
+/// The signed header of a block.
+pub fn header_of(s: &Spec, block: &types::SignedBeaconBlock) -> types::SignedBeaconBlockHeader {
+    let message = &block.message;
+    types::SignedBeaconBlockHeader {
+        message: types::BeaconBlockHeader {
+            slot: message.slot,
+            proposer_index: message.proposer_index,
+            parent_root: message.parent_root,
+            state_root: message.state_root,
+            body_root: message.body.root(s),
+        },
+        signature: block.signature,
+        pq_signature: block.pq_signature.clone(),
+    }
+}
+
 /// Adds the signed header of a block. `None` if the node doesn't have the block.
 fn put_header<N: Node>(node: &N, place: &BlockPlace, out: &mut Vec<u8>) -> Option<()> {
     let s = spec_at(node, place.slot);
+    if let Some(header) = node.header(&place.root) {
+        put_signed(&s, place, header, out);
+        return Some(());
+    }
     let stored = node.block(&place.root)?;
     let read;
     let block = match &stored {
@@ -620,25 +644,22 @@ fn put_header<N: Node>(node: &N, place: &BlockPlace, out: &mut Vec<u8>) -> Optio
             &read
         }
     };
-    let message = &block.message;
-    let header = types::SignedBeaconBlockHeader {
-        message: types::BeaconBlockHeader {
-            slot: message.slot,
-            proposer_index: message.proposer_index,
-            parent_root: message.parent_root,
-            state_root: message.state_root,
-            body_root: message.body.root(&s),
-        },
-        signature: block.signature,
-        pq_signature: block.pq_signature.clone(),
-    };
+    put_signed(&s, place, &header_of(&s, block), out);
+    Some(())
+}
+
+fn put_signed(
+    s: &Spec,
+    place: &BlockPlace,
+    header: &types::SignedBeaconBlockHeader,
+    out: &mut Vec<u8>,
+) {
     let mut object = Object::open(out);
     object.hex(out, "root", &place.root);
     object.bool(out, "canonical", place.is_canonical);
     object.name(out, "header");
-    header.put_json(&s, out);
+    header.put_json(s, out);
     object.close(out);
-    Some(())
 }
 
 fn header<N: Node>(node: &N, id: &str) -> Response {

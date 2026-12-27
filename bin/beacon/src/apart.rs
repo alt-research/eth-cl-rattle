@@ -46,6 +46,8 @@ pub enum Matter {
 pub struct Question {
     pub request: Request,
     pub matter: Matter,
+    /// The committees that the chain's thread knows. Shuffling a million validators takes long.
+    pub shared: Shared,
 }
 
 impl Question {
@@ -80,7 +82,8 @@ impl Question {
 
     /// Makes the answer. `stops` says whether nobody waits for it any more.
     pub fn answer(self, spec: &Spec, stops: &impl Fn() -> bool) -> Response {
-        respond(&mut Apart::new(spec, self.matter, stops), &self.request)
+        let mut apart = Apart::new(spec, self.matter, self.shared, stops);
+        respond(&mut apart, &self.request)
     }
 }
 
@@ -190,6 +193,7 @@ impl Base {
     fn moved(
         self,
         spec: &Spec,
+        shared: Shared,
         needs_root: bool,
         stops: &impl Fn() -> bool,
     ) -> Result<At, Refusal> {
@@ -202,7 +206,7 @@ impl Base {
             },
             s: spec.at(self.fork),
             state: self.state,
-            shared: Shared::new(),
+            shared,
         };
         while at.state.slot < self.slot {
             if stops() {
@@ -226,7 +230,12 @@ impl Base {
 }
 
 impl<'a> Apart<'a> {
-    pub fn new(spec: &'a Spec, matter: Matter, stops: &impl Fn() -> bool) -> Apart<'a> {
+    pub fn new(
+        spec: &'a Spec,
+        matter: Matter,
+        shared: Shared,
+        stops: &impl Fn() -> bool,
+    ) -> Apart<'a> {
         let mut apart = Apart {
             spec,
             at: None,
@@ -236,18 +245,24 @@ impl<'a> Apart<'a> {
             is_coming: false,
             nothing: Json::Null,
         };
-        if let Err(refusal) = apart.look(matter, stops) {
+        if let Err(refusal) = apart.look(matter, shared, stops) {
             apart.refusal = Some(refusal);
         }
         apart
     }
 
     /// Gets everything ready.
-    fn look(&mut self, matter: Matter, stops: &impl Fn() -> bool) -> Result<(), Refusal> {
+    fn look(
+        &mut self,
+        matter: Matter,
+        shared: Shared,
+        stops: &impl Fn() -> bool,
+    ) -> Result<(), Refusal> {
         match matter {
             Matter::State(bases, root) => {
                 for base in bases {
-                    let at = base.moved(self.spec, true, stops)?;
+                    let shared = Shared::with_committees_of(&shared);
+                    let at = base.moved(self.spec, shared, true, stops)?;
                     if root.is_none_or(|root| root == at.place.root) {
                         self.at = Some(at);
                         break;
@@ -255,7 +270,7 @@ impl<'a> Apart<'a> {
                 }
             }
             Matter::Coming => self.is_coming = true,
-            Matter::Epoch(base) => self.at = Some(base?.moved(self.spec, false, stops)?),
+            Matter::Epoch(base) => self.at = Some(base?.moved(self.spec, shared, false, stops)?),
             Matter::Block(place, found) => {
                 self.block = place;
                 let (base, ssz) = found?;
@@ -266,7 +281,7 @@ impl<'a> Apart<'a> {
                 let signed = SignedBeaconBlock::read(&s, &ssz)
                     .map_err(|_| Refusal::Failed("the stored block can't be read".to_string()))?;
                 self.signed = Some(signed);
-                self.at = Some(base.moved(self.spec, false, stops)?);
+                self.at = Some(base.moved(self.spec, shared, false, stops)?);
             }
         }
         Ok(())

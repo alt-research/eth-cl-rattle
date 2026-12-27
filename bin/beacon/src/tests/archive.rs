@@ -492,7 +492,7 @@ fn waiting_clients_leave_room_for_others() {
             archive.run(node);
             let mut api = rest.api(node);
             api.archive = Some(&archive);
-            server.round(&mut api, &|_| String::new(), 0);
+            server.round(&mut api, &|_| Some(String::new()), 0);
             std::thread::sleep(Duration::from_millis(1));
         }
         let (mut heard, small) = client.join().unwrap();

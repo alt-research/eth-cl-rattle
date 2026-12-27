@@ -128,6 +128,33 @@ fn committees_are_only_kept_once_and_for_a_block() {
     assert_eq!(step.shared.committees.len(), 1);
 }
 
+/// A copy for another thread has the same committees, and none of them is drawn again.
+#[test]
+fn committees_go_along_with_a_copy() {
+    let s = spec(Fork::Gloas);
+    let mut state = busy_state(&s);
+    let mut other = state.clone();
+    let mut shared = Shared::new();
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    let epoch = step.current_epoch();
+    let all = members(&s, &mut step, epoch);
+    let mut copy = Shared::with_committees_of(&shared);
+    assert_eq!(copy.committees.len(), 1);
+    assert!(copy.committees[0].shares_with(&shared.committees[0]));
+    let mut step = Step::new(&s, &mut other, &mut copy);
+    assert_eq!(members(&s, &mut step, epoch), all);
+    assert_eq!(copy.committees.len(), 1);
+    // Those of a state that others decided aren't taken for it.
+    let mut other = busy_state(&s);
+    other.genesis_validators_root = [9; 32];
+    for root in other.block_roots.to_vec().iter().enumerate() {
+        *other.block_roots.get_mut(root.0).unwrap() = [root.0 as u8; 32];
+    }
+    let mut step = Step::new(&s, &mut other, &mut copy);
+    members(&s, &mut step, epoch);
+    assert_eq!(copy.committees.len(), 2);
+}
+
 /// The duties are the same if they are drawn in parts, and whoever brings too few is ignored.
 #[test]
 fn duties_can_be_drawn_in_parts() {

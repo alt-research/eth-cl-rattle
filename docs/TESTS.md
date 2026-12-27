@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 04aa0327161a7991b457c137bc323eb41b8f427836fa0e854b79510a18809ac2
+# 0583f5eae50225c543c133973f020505264e385832b1df56bbbd0b5a4ade0603
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 3cf7d8449dc05d9aa53e1e07ee85f3f0334f9cb1f5018f47ca7c38b18f0bd899
-# 6596d1e3d8b724d4435676afc77f1ad9c5d17b844cbfbd9965be6ab2df3b1d48
-# b1fbec65620942c1adda1c83c5d1d131c6d2163bd5b7193141d209d977d90a0e
-# b617fec69a79ff52981faca4133f7a60a6aab9870bb1f1551ecf5c18a4031884
+# 95fcb6cd7503043cf7d263dc10e23f4da870a9e57668254af8bf194b80446fc6
+# 61479a77d29f29e24d2a9aaff11a3f2d29ed8669504003b9d31576c3de0bd577
+# 02f5d19fe661ac674f8466583dade210e2f0e547b04c0f0c3dc7ba8aaf3dfc42
+# 58e741d8c19ba516f2b6729bad06211cef206fb8e4693ae179776b596dbc2eda
 ```
 
 ## The vectors
@@ -1537,39 +1537,49 @@ the one of the API over TLS, fail with the server as it was.
 
 ### While others ask for much
 
-On December 27, 2026, seven clients followed Hoodi on one machine, and an eighth node was this client
-as it was before (c5aee7e). Hoodi has about 1.7 million validators. Until then, the chain's thread made each
-answer itself. Now threads beside it make those about states (1096e58).
+On December 27, 2026, seven clients followed Hoodi on one machine, and an eighth node was this client with the API of
+v0.5.0. Hoodi has about 1.7 million validators. In v0.5.0, threads beside the chain's make the answers about
+states. Now the API's clients have a thread of their own too (85ffb1d), which gives small answers by itself,
+and the threads for states take the chain's committees along.
 
-After 15 minutes at the head, two connections asked one node again and again for all validators of the
-newest state, 833 MB of JSON, for 90 seconds. Meanwhile, a third asked for its newest block
-and whether it is synced, with a pause of 50 ms after each pair. The nodes had their turn one after another.
-Then the same was done with the whole state, 248 MB of SSZ. The times of the third one's answers are in ms, as the median
-and as what 99 of 100 stayed within. "New blocks" is how long after the start of a slot the node first gave that slot's
-block, as the median:
+After 15 minutes at the head, a connection asked one node for its newest block and whether it is synced, with
+a pause of 50 ms after each pair, for 90 seconds. The nodes had their turn one after another. Then the same was
+done while two more connections asked again and again for all validators of the newest state, 833 MB of JSON,
+then for the whole state, 248 MB of SSZ, and then for an epoch's committees, 10 MB of JSON. The times of the
+first connection's answers are in ms, as the median and as what 99 of 100 stayed within:
 
-| Node | Alone | While all validators are asked for | While the state is asked for | New blocks, the same three, s |
+| Node | Alone | While all validators are asked for | While the state is asked for | While committees are asked for |
 |---|---|---|---|---|
-| This node before | 2 / 52 | 2 / 3,106 | 4 / 1,408 | 1.0, 3.1, 1.6 |
-| **This node now** | 2 / 55 | **2 / 64** | **3 / 82** | 1.5, **1.0**, 1.5 |
-| ethlambda 2.0.1 | 2 / 7 | 4 / 37 | 2 / 38 | 1.7, 1.2, 1.1 |
-| Grandine | 1 / 4 | 2 / 34 | 2 / 44 | 1.2, 1.4, 1.7 |
-| Lighthouse | 2 / 13 | 3 / 44 | 3 / 68 | 1.5, 1.7, 2.0 |
-| Teku | 2 / 6 | 2 / 18 | 2 / 6 | 12.2, 12.2, 12.2 |
-| Lodestar | 2 / 10 | No answers for 71 s | 116 / 1,187 | 1.1, –, 2.2 |
-| Nimbus | 2 / 586 | 17,711 / 27,883 | 1,014 / 1,708 | 2.1, –, 27.4 |
+| This node, v0.5.0 | 2 / 50 | 2 / 76 | 2 / 61 | 2 / 58 |
+| **This node now** | **1 / 4** | **1 / 13** | **1 / 25** | **1 / 4** |
+| ethlambda 2.0.1 | 2 / 6 | 2 / 34 | 2 / 27 | 2 / 8 |
+| Grandine | 2 / 7 | 1 / 9 | 1 / 75 | 2 / 239 |
+| Lighthouse | 3 / 27 | 2 / 49 | 3 / 51 | 2 / 18 |
+| Teku | 4 / 8 | 2 / 27 | 2 / 6 | 2 / 5 |
+| Lodestar | 4 / 25 | 2 answers in 90 s | 119 / 1,018 | 221 / 628 |
+| Nimbus | 3 / 860 | 15,717 / 27,061 | 1,010 / 1,525 | 737 / 1,692 |
 
-- **What it changes:** the third connection got 3,044 answers in 90 seconds beside those with all validators, and 424
-  before. The large answers came faster too: 35 of them and not 26, with a median of 5.3 s and not 7.3.
-- **Still behind:** when nobody asks for much, 99 of 100 small answers of five others take at most 4 to 13 ms, and
-  this node's up to 55. Its chain's thread still gives these, so they wait while it applies a block. With a load,
-  four of the five are still ahead of it.
-- **Whole states** took a median of 1.6 s here, 1.3 s from Lighthouse, 0.8 s from Grandine and ethlambda, and 0.2 s from
-  Lodestar. Lodestar refused to give all validators as JSON, with status 500.
-- **Only 90 seconds for each,** with at most eight new blocks in them, so the last column says little. Teku followed
-  the chain a slot behind in this setup, as [before](#seven-clients-again).
+The large answers themselves, as the median in ms:
 
-Tests of the threads beside the chain are in `tests/beside.rs` and `tests/answers.rs`.
+| Node | All validators | The state | Committees |
+|---|---|---|---|
+| This node, v0.5.0 | 5,151 | 770 | 686 |
+| **This node now** | 5,300 | 777 | **80** |
+| ethlambda 2.0.1 | 2,297 | 823 | 33 |
+| Grandine | 5,681 | 612 | 289 |
+| Lighthouse | 5,895 | 1,165 | 122 |
+| Teku | 14,498 | 3,763 | 128 |
+| Lodestar | Refused, status 500 | 199 | 403 |
+| Nimbus | 15,941 | 1,029 | 757 |
+
+- **What it changes:** a small answer no longer waits while the chain's thread applies a block.
+- **Still behind:** Grandine's small answers came sooner while all validators were asked for, and Teku's while the
+  state was. ethlambda gives all validators and committees faster, and Lodestar and Grandine the state.
+- **Before v0.5.0,** the chain's thread made all answers. While all validators were asked for, 99 of 100 small answers
+  took up to 3,106 ms then, in a run of the same kind on the same day.
+- **Only 90 seconds for each,** once, with at most eight new blocks in them. So a few ms more or less say little.
+
+Tests of these threads are in `tests/reception.rs`, `tests/beside.rs` and `tests/answers.rs`.
 
 ## Validators
 
@@ -2814,6 +2824,22 @@ time that nine of ten had:
   different amounts of older blocks, so this says little about what they need in the long run.
 - **One hour on one machine,** in one place. Which peers a node finds still matters.
 
+**What it receives.** On December 27, 2026, a node of this version (78f6346) counted for 21 minutes at Hoodi's head
+what came in, beside Lodestar on the same machine:
+
+| Kind | KB/s |
+|---|---|
+| Older blocks, payloads and columns that it asked for | 600 |
+| Gossip that it had already | 183 |
+| Gossip that was new | 64 |
+| All the rest | 43 |
+
+So two thirds are older data. The specs want a node to have and to serve the columns of the last 18 days and the
+blocks of about five months, and it fetches them after it began at a checkpoint. By the counters of their containers
+over 15 of these minutes, this node received 1,043 KB/s and Lodestar 333. Lodestar's newest source (88c64c3)
+has nothing that fetches older blocks. Without them, this node's share would be about 340, so at the head itself,
+both receive about the same. By size, gossip that the node had already is about three times as much as what was new.
+
 ### Validators on a public devnet
 
 Since December 23, 2026, validators of our own vote and propose on the public `hegota-devnet-0`: 4219 and 4220 at
@@ -3589,7 +3615,7 @@ in 15 milliseconds in the median.
 
 ## HTTPS
 
-TLS 1.3 comes from [tls-rattle](https://github.com/jiayaoqijia/tls-rattle) 1e686ac, whose own tests are in its
+TLS 1.3 comes from [tls-rattle](https://github.com/jiayaoqijia/tls-rattle) b692359, whose own tests are in its
 README: the traces of RFC 8448, Wycheproof, damaged messages, and talks with OpenSSL, curl and
 rustls. Rattle accepts the proofs of its 17 crates. In this repository, on December 22, 2026:
 

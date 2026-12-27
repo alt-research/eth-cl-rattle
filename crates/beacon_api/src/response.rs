@@ -26,6 +26,8 @@ impl Kind {
 const LATER: u16 = 0;
 /// The same for one that the node makes beside its chain.
 const BESIDE: u16 = 1;
+/// The same for one that comes as soon as the node has its turn.
+const SOON: u16 = 2;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Response {
@@ -71,6 +73,14 @@ impl Response {
         }
     }
 
+    /// The same for a request that was passed on to the node, and that it answers in its turn.
+    pub(crate) fn soon(number: u64) -> Response {
+        Response {
+            body: number.to_le_bytes().to_vec(),
+            ..Response::empty(SOON)
+        }
+    }
+
     /// What a client is told while the node has too much to do for its question.
     pub fn busy() -> Response {
         Response::error(503, "Other questions are being answered: ask again later")
@@ -81,9 +91,14 @@ impl Response {
         self.number_for(LATER)
     }
 
-    /// The number of one that is made beside the chain.
+    /// The number of one that is made beside the chain, or was passed on.
     pub(crate) fn number(&self) -> Option<u64> {
-        self.number_for(BESIDE)
+        self.number_for(BESIDE).or(self.number_for(SOON))
+    }
+
+    /// Whether the node answers it in its turn.
+    pub(crate) fn is_soon(&self) -> bool {
+        self.status == SOON
     }
 
     fn number_for(&self, status: u16) -> Option<u64> {
@@ -96,7 +111,7 @@ impl Response {
 
     /// Whether the answer has to wait.
     pub(crate) fn is_later(&self) -> bool {
-        self.status == LATER || self.status == BESIDE
+        self.status == LATER || self.status == BESIDE || self.status == SOON
     }
 
     /// Only a status.

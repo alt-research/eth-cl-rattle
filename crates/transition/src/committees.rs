@@ -7,6 +7,7 @@ use crate::step::Step;
 use crate::validators::largest_balance;
 use crate::weights::Weight;
 use bls::KeySum;
+use std::sync::Arc;
 use types::{Fork, Ptc, Root, Spec};
 
 /// How often to try for each place that `select` has to fill.
@@ -25,8 +26,8 @@ pub struct Committees {
     pub(crate) is_set: bool,
     /// How many there are in each slot.
     pub per_slot: u64,
-    /// Everyone who attests in the epoch, in their shuffled order.
-    members: Vec<u32>,
+    /// Everyone who attests in the epoch, in their shuffled order. Copies share it.
+    members: Arc<Vec<u32>>,
     /// The sum of each committee's public keys, once someone added them up.
     /// The decision's block commits to the validators, and so to their keys.
     key_sums: Vec<Option<KeySum>>,
@@ -96,6 +97,23 @@ impl Committees {
         }
     }
 
+    /// A copy without the sums, which takes no time.
+    pub(crate) fn copy(&self) -> Committees {
+        Committees {
+            epoch: self.epoch,
+            decision: self.decision,
+            is_set: self.is_set,
+            per_slot: self.per_slot,
+            members: Arc::clone(&self.members),
+            key_sums: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares_with(&self, other: &Committees) -> bool {
+        Arc::ptr_eq(&self.members, &other.members)
+    }
+
     pub(crate) fn forget_key_sums(&mut self) {
         self.key_sums.clear();
     }
@@ -157,7 +175,7 @@ impl<'a> Step<'a> {
             decision,
             is_set: self.s.has(Fork::Izar),
             per_slot: per_slot.min(self.s.max_committees_per_slot).max(1),
-            members,
+            members: Arc::new(members),
             key_sums: Vec::new(),
         })
     }

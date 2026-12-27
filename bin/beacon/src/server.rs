@@ -17,7 +17,10 @@ const MOST_CLIENTS: usize = 64;
 /// count among the others, so that a validator client still comes in while they wait. One past
 /// them is told at once to ask again later. Lodestar's queue for making states is as long.
 const MOST_WAITING: usize = 256;
-/// What such a client is told.
+/// How many clients may get events. They stay for as long as they like, so they don't count among
+/// the others either: else so many of them would keep everybody else out.
+const MOST_LISTENERS: usize = 64;
+/// What a client is told that would wait past the limit.
 const BUSY: &str = "Other states are being made: ask again later";
 /// How many seconds a client may take for a request, or to read the next part of an
 /// answer.
@@ -118,11 +121,14 @@ pub struct Server {
     clients: Vec<Client>,
     /// The client with which the next round begins.
     first: usize,
+    /// When the last round was, in seconds.
+    now: u64,
     buffer: Vec<u8>,
-    /// `MOST_CLIENTS`, `MOST_WAITING`, `ROUND_MS`, `MOST_UNSENT` and `LARGE`, which tests
-    /// make smaller.
+    /// `MOST_CLIENTS`, `MOST_WAITING`, `MOST_LISTENERS`, `ROUND_MS`, `MOST_UNSENT` and `LARGE`,
+    /// which tests make smaller.
     pub(crate) most_clients: usize,
     pub(crate) most_waiting: usize,
+    pub(crate) most_listeners: usize,
     pub(crate) round_ms: u64,
     pub(crate) most_unsent: usize,
     pub(crate) large: usize,
@@ -187,9 +193,11 @@ impl Server {
             hosts: None,
             clients: Vec::new(),
             first: 0,
+            now: 0,
             buffer: vec![0; 1 << 16],
             most_clients: MOST_CLIENTS,
             most_waiting: MOST_WAITING,
+            most_listeners: MOST_LISTENERS,
             round_ms: ROUND_MS,
             most_unsent: MOST_UNSENT,
             large: LARGE,
@@ -206,10 +214,10 @@ impl Server {
 
     /// Sends the events that wait, without reading or answering anything, so that they need
     /// not wait for the next round.
-    pub fn send_events(&mut self, now: u64) {
+    pub fn send_events(&mut self) {
         for client in &mut self.clients {
             if client.talk.has_events() && !client.is_shut && !client.is_gone {
-                client.send(now);
+                client.send(self.now);
             }
         }
     }
@@ -261,9 +269,22 @@ impl Server {
         waiting
     }
 
-    /// Whether one more client can be let in, if so many wait. Those leave room for others.
+    /// How many clients get events.
+    fn listeners(&self) -> usize {
+        let mut listeners = 0usize;
+        for client in &self.clients {
+            if client.talk.has_events() {
+                listeners = listeners.saturating_add(1);
+            }
+        }
+        listeners
+    }
+
+    /// Whether one more client can be let in, if so many wait. Those leave room for others, and so
+    /// do those that get events.
     fn has_room(&self, waiting: usize) -> bool {
-        self.clients.len().saturating_sub(waiting) < self.most_clients
+        let apart = waiting.saturating_add(self.listeners());
+        self.clients.len().saturating_sub(apart) < self.most_clients
     }
 
     fn add(&mut self, stream: Pipe, secure: Option<Box<Secure>>, talk: Talk, now: u64) {
@@ -278,13 +299,27 @@ impl Server {
         });
     }
 
-    /// Does what can be done without waiting. `metrics` makes the text of the metrics.
+    /// Whether a client waits for the metrics.
+    pub fn awaits_metrics(&self) -> bool {
+        self.clients
+            .iter()
+            .any(|client| client.talk.awaits_metrics())
+    }
+
+    /// Whether a client gets events.
+    pub fn has_listeners(&self) -> bool {
+        self.clients.iter().any(|client| client.talk.has_events())
+    }
+
+    /// Does what can be done without waiting. `metrics` gives the text of the metrics, or nothing
+    /// if it comes later. `now` is in seconds.
     pub fn round<N: Node + Validating + Exploring>(
         &mut self,
         node: &mut N,
-        metrics: &impl Fn(&N) -> String,
+        metrics: &impl Fn(&mut N) -> Option<String>,
         now: u64,
     ) {
+        self.now = now;
         let mut waiting = self.waiting();
         if self.has_room(waiting) {
             if let Some(stream) = accept(self.api.as_ref(), &self.bell) {
@@ -324,6 +359,7 @@ impl Server {
             most_unsent: self.most_unsent,
             large: self.large,
         };
+        let mut listeners = self.listeners();
         let count = self.clients.len();
         let mut last = None;
         for step in 0..count {
@@ -332,11 +368,16 @@ impl Server {
                 continue;
             };
             let was_waiting = client.talk.is_waiting();
+            let has_listened = client.talk.has_events();
+            client.talk.limit_events(listeners >= self.most_listeners);
             let answers = budget.answers;
             let unsent = client.talk.unsent();
             client.round(node, metrics, now, &mut self.buffer, &mut budget);
             if budget.answers > answers {
                 last = place;
+            }
+            if client.talk.has_events() && !has_listened {
+                listeners = listeners.saturating_add(1);
             }
             budget.unsent = budget.unsent.saturating_sub(unsent);
             budget.unsent = budget.unsent.saturating_add(client.talk.unsent());
@@ -367,8 +408,8 @@ impl Server {
     }
 }
 
-/// The answer to a request on the port of the metrics, once all of it is there.
-fn answer(input: &[u8], metrics: &impl Fn() -> String) -> Option<Vec<u8>> {
+/// The answer to a request on the port of the metrics, once all of it and the text are there.
+fn answer(input: &[u8], metrics: impl FnOnce() -> Option<String>) -> Option<Vec<u8>> {
     let has_end = input.windows(4).any(|end| end == b"\r\n\r\n");
     let (status, body) = if !has_end {
         if input.len() < MOST_REQUEST {
@@ -376,7 +417,7 @@ fn answer(input: &[u8], metrics: &impl Fn() -> String) -> Option<Vec<u8>> {
         }
         ("431 Request Header Fields Too Large", String::new())
     } else if input.starts_with(b"GET /metrics ") || input.starts_with(b"GET /metrics?") {
-        ("200 OK", metrics())
+        ("200 OK", metrics()?)
     } else {
         ("404 Not Found", String::new())
     };
@@ -410,17 +451,24 @@ impl Talk {
     fn serve<N: Node + Validating + Exploring>(
         &mut self,
         node: &mut N,
-        metrics: &impl Fn(&N) -> String,
+        metrics: &impl Fn(&mut N) -> Option<String>,
     ) {
         match self {
             Talk::Api(connection) => connection.serve(node),
             Talk::Metrics(input, output, _) => {
                 if output.is_empty()
-                    && let Some(answer) = answer(input, &|| metrics(node))
+                    && let Some(answer) = answer(input, || metrics(node))
                 {
                     *output = answer;
                 }
             }
+        }
+    }
+
+    fn awaits_metrics(&self) -> bool {
+        match self {
+            Talk::Api(_) => false,
+            Talk::Metrics(input, output, _) => output.is_empty() && !input.is_empty(),
         }
     }
 
@@ -486,6 +534,12 @@ impl Talk {
         }
     }
 
+    fn limit_events(&mut self, is_full: bool) {
+        if let Talk::Api(connection) = self {
+            connection.limit_events(is_full);
+        }
+    }
+
     /// Whether the node works on an answer, which it gives in time.
     fn is_parked(&self) -> bool {
         match self {
@@ -509,7 +563,7 @@ impl Client {
     fn round<N: Node + Validating + Exploring>(
         &mut self,
         node: &mut N,
-        metrics: &impl Fn(&N) -> String,
+        metrics: &impl Fn(&mut N) -> Option<String>,
         now: u64,
         buffer: &mut [u8],
         budget: &mut Budget,
@@ -555,7 +609,7 @@ impl Client {
     fn secure_round<N: Node + Validating + Exploring>(
         &mut self,
         node: &mut N,
-        metrics: &impl Fn(&N) -> String,
+        metrics: &impl Fn(&mut N) -> Option<String>,
         now: u64,
         buffer: &mut [u8],
         budget: &mut Budget,
@@ -632,7 +686,7 @@ impl Client {
     fn answer<N: Node + Validating + Exploring>(
         &mut self,
         node: &mut N,
-        metrics: &impl Fn(&N) -> String,
+        metrics: &impl Fn(&mut N) -> Option<String>,
         now: u64,
         budget: &mut Budget,
     ) {

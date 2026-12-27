@@ -79,6 +79,21 @@ fn about(parts: &[&str], target: &Target, request: &Request) -> Option<(About, L
     }
 }
 
+/// Whether an answer needs nothing but what a node says of itself and of its network, and the
+/// block that is its head.
+fn is_simple(parts: &[&str]) -> bool {
+    matches!(
+        parts,
+        ["eth", "v1", "node", _]
+            | ["eth", "v1", "node", "peers", _]
+            | ["eth", "v2", "node", "version"]
+            | ["eth", "v1", "config", _]
+            | ["eth", "v1", "beacon", "genesis"]
+            | ["eth", "v1", "beacon", "headers", "head"]
+            | ["eth", "v1", "beacon", "blocks", "head", "root"]
+    )
+}
+
 /// The answer to a question that the node takes over, or that it comes later. `None` if it is
 /// answered here.
 pub(crate) fn taken<N: Node>(
@@ -88,8 +103,22 @@ pub(crate) fn taken<N: Node>(
     request: &Request,
 ) -> Option<Response> {
     if let Some(number) = request.number {
-        let answer = node.taken_over(number);
-        return Some(answer.unwrap_or_else(|| Response::later_beside(number)));
+        if let Some(answer) = node.taken_over(number) {
+            return Some(answer);
+        }
+        return Some(if node.is_soon(number) {
+            Response::soon(number)
+        } else {
+            Response::later_beside(number)
+        });
+    }
+    if let ["eth", "v1", "events"] = parts {
+        return None;
+    }
+    if !(is_simple(parts) && node.is_fresh())
+        && let Some(number) = node.pass_on(request)
+    {
+        return Some(Response::soon(number));
     }
     let (about, length) = about(parts, target, request)?;
     Some(match node.take_over(request, &about, length)? {
