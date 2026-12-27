@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# d90325f344a129ae04fdc84c2f4a6d0a211b0b784af0f07f67a43221d52363b3
+# 289033a3c7f71368270caf9cddde4bd106a72685dcc98ab65bdb4e5d1677dc4e
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 807e04266e37470a9547b610a4dd6d012ca966dd4091338bee7d07f289c901b4
-# 35d8765a43b8995f6aad5618a2acb3864c7bba5d0183df3011416695784cf135
+# 0e5f6d1f9c0fff60e87b12ff87c4d8d70011beedc714f64ea3332dcdeec90d82
+# 627aadfa19c054d757bd9cdc5faa119f597489d1971b948946816f5f68e29e38
 # 4ada3146d027ff6794f0fb878e5298d9ff6bc951bb5174833fd0da875a11ce8a
 # 23c9d30de378570c7efc383ba4d0d4c359da8a314cf6887c864184b20e50b3c4
 ```
@@ -418,6 +418,11 @@ sums, as for public keys. With one thread on an AMD EPYC 7B12, in ms, each the b
 - **Few points:** below 1,024 points, the sums are made with 16 buckets instead of 256.
 - **Older columns** are now divided among threads in parts of at least 128 instead of 64. By these times, 256 columns
   of blocks with 7 blobs need about 12 percent less in two parts than in four. This is worked out and not measured.
+- **Commitments** are read together with the proofs since then. A node that keeps four columns of each block has only a
+  quarter as many of them as cells, so on their own they were nearly always too few for the faster way. On December 27, 2026, two nodes
+  at Hoodi's head noted for half an hour how long each check of older columns took. It was 213 µs for each cell with
+  this change and 227 without, over 832,993 and 1,002,268 cells, on an Intel Xeon at 2.2 GHz. Half of the checks had more than 476 and 492
+  cells.
 - **To repeat it:** `cargo test --release -p kzg --test speed -- --ignored --nocapture`.
 - **Tests:** wrong points are refused alone and among others, also those of order 3 whose sum is right again, and
   each of the 128 random bits of a point has a sum of its own.
