@@ -34,6 +34,18 @@ fn a_fork_that_the_file_does_not_plan() {
     assert_eq!(planned.fork_at(30), Fork::Izar);
 }
 
+/// The specs take the first of two entries for the same epoch.
+#[test]
+fn a_schedule_with_an_epoch_twice() {
+    let text =
+        b"PRESET_BASE: 'mainnet'\nBLOB_SCHEDULE:\n  - EPOCH: 5\n    MAX_BLOBS_PER_BLOCK: 6\n\
+        \x20 - EPOCH: 5\n    MAX_BLOBS_PER_BLOCK: 9\n  - EPOCH: 3\n    MAX_BLOBS_PER_BLOCK: 4\n";
+    let spec = read(text).unwrap();
+    assert_eq!(spec.blob_parameters(4), (3, 4));
+    assert_eq!(spec.blob_parameters(5), (5, 6));
+    assert_eq!(spec.blob_parameters(99), (5, 6));
+}
+
 #[test]
 fn large_numbers() {
     let most = "115792089237316195423570985008687907853269984665640564039457584007913129639935";
