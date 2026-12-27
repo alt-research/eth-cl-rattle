@@ -385,6 +385,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "others_keys"
+version = "0.5.0"
+dependencies = [
+ "beacon_api",
+ "bls",
+ "builder",
+ "config",
+ "engine",
+ "hashes",
+ "json",
+ "keystore",
+ "payload_hash",
+ "slashing_protection",
+ "transition",
+ "types",
+ "validator_core",
+ "yaml",
+]
+
+[[package]]
 name = "p2p_address"
 version = "0.1.0"
 source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
