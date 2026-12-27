@@ -170,8 +170,14 @@ impl Setup {
             return Ok(true);
         }
         let (distinct, commitment_indices) = find_distinct(commitments);
-        let points = read_points(&distinct)?;
-        let decoded = read_points(proofs)?;
+        // Together, since many points take less time each than few.
+        let mut bytes = distinct.clone();
+        bytes.extend_from_slice(proofs);
+        let all = read_points(&bytes)?;
+        let cut = distinct.len();
+        let (Some(points), Some(decoded)) = (all.get(..cut), all.get(cut..)) else {
+            return Err(Error::Length);
+        };
         let challenge = compute_verify_cell_kzg_proof_batch_challenge(
             &distinct,
             &commitment_indices,
@@ -187,7 +193,7 @@ impl Setup {
             cells,
             &ratio,
         )?;
-        Ok(self.check_cells(points, &decoded, cell_indices, sums))
+        Ok(self.check_cells(points.to_vec(), decoded, cell_indices, sums))
     }
 
     /// Reads all cells and adds up their parts of the equation.
