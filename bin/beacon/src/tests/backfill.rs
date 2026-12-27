@@ -453,10 +453,20 @@ fn bad_copies_are_refused_and_fetched_again() {
                     thread = Some(std::thread::spawn(move || prover.run()));
                 }
                 let writer = Some(&writer);
+                // The bad node is alone until it is blamed, so that it is asked for what it
+                // has a bad copy of.
+                backfill.remove(2, nodes[0].store.time_ms);
+                for _ in 0..1_000 {
+                    if blames.contains_key(&1) {
+                        break;
+                    }
+                    run(nodes, &ways, &mut backfill, writer, 1, &mut blames);
+                }
+                assert!(blames.get(&1).is_some_and(|count| *count > 0));
+                backfill.update(2, status(), Vec::new());
                 run(nodes, &ways, &mut backfill, writer, 10_000, &mut blames);
                 assert_eq!(backfill.earliest(&nodes[0]), 0);
                 check(&nodes[0], &made);
-                assert!(blames.get(&1).is_some_and(|count| *count > 0));
                 assert!(!blames.contains_key(&2));
                 drop(backfill);
                 if let Some(thread) = thread {
