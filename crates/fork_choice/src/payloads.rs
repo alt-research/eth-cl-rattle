@@ -246,13 +246,30 @@ impl Store {
             }
         }
         if !suspects.is_empty() {
-            // Most of them are slashed, and count all the same.
+            // Most of them are slashed, and count all the same. So do those who weren't active
+            // yet at the justified checkpoint: the specs take each one's effective balance there.
+            // From Izar on, only the core counts.
             let checkpoint = self.counted(&self.justified);
-            let balances = self.at_checkpoint(&checkpoint, |step| voting_balances(step, true))?;
-            for suspect in suspects {
-                let balance = balances.get(suspect).copied().unwrap_or(0);
-                weight = weight.saturating_add(balance);
-            }
+            let found = self.at_checkpoint(&checkpoint, |step| {
+                let is_izar = step.s.has(Fork::Izar);
+                let core = if is_izar {
+                    voting_balances(step, true)
+                } else {
+                    Vec::new()
+                };
+                let mut sum: u64 = 0;
+                for suspect in &suspects {
+                    let balance = if is_izar {
+                        core.get(*suspect).copied()
+                    } else {
+                        let validator = step.state.validators.get(*suspect);
+                        validator.map(|validator| validator.effective_balance)
+                    };
+                    sum = sum.saturating_add(balance.unwrap_or(0));
+                }
+                sum
+            })?;
+            weight = weight.saturating_add(found);
         }
         Ok(weight < needed)
     }
@@ -321,6 +338,8 @@ impl Store {
         let Some(entry) = self.entries.get_mut(place) else {
             return Err(UNKNOWN);
         };
+        // An invalid payload stays so, whatever the execution layer says later.
+        ensure(entry.payload != Payload::Invalid, "a payload is invalid")?;
         entry.requests = Some(requests);
         if verdict != Verdict::Unknown || entry.payload != Payload::Valid {
             entry.payload = Payload::Optimistic;
