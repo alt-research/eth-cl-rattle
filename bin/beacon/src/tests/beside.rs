@@ -247,6 +247,53 @@ fn an_epoch_s_first_state_is_found_by_its_root() {
     });
 }
 
+/// The state of an empty slot after a fork that no block has come since.
+#[test]
+fn states_after_a_fork_without_blocks() {
+    let mut s = spec(Fork::Altair);
+    s.epochs[Fork::Bellatrix.index()] = 2;
+    let before = s.at(Fork::Altair);
+    with_genesis("empty-fork", &before, &genesis(&before, 26), |node| {
+        for slot in 1..=13 {
+            extend(node, slot);
+        }
+        let mut state = {
+            let mut rest = Rest::new();
+            let head = node.head;
+            rest.api(node).state_at(&head, 13).unwrap().state
+        };
+        let (answerers, mut beside) = Answerers::new(&before);
+        for (slot, fork) in [
+            (15, Fork::Altair),
+            (16, Fork::Bellatrix),
+            (17, Fork::Bellatrix),
+            (25, Fork::Bellatrix),
+        ] {
+            let mut shared = transition::Shared::new();
+            let here = before.at(before.fork_at(state.slot / 8));
+            transition::Step::new(&here, &mut state, &mut shared)
+                .process_slots(slot)
+                .unwrap();
+            let root = hex(&state.root(&before.at(fork)));
+            let mut ask = |path: &str| {
+                let mut there = client("GET", path, "");
+                assert!(round(node, Some(&mut beside), &mut there).is_none());
+                assert_eq!(answerers.work(), 1);
+                beside.run();
+                let answer = round(node, Some(&mut beside), &mut there).unwrap();
+                String::from_utf8(answer).unwrap()
+            };
+            let found = ask(&format!("/eth/v1/beacon/states/{slot}/root"));
+            assert!(found.contains(&root), "{slot}: {found}");
+            let found = ask(&format!("/eth/v2/debug/beacon/states/{slot}"));
+            let version = format!(r#""version":"{}""#, fork.name());
+            assert!(found.contains(&version), "{slot}");
+            let has_payload = found.contains("latest_execution_payload_header");
+            assert_eq!(has_payload, fork == Fork::Bellatrix, "{slot}");
+        }
+    });
+}
+
 fn request(body: &str) -> Request {
     let text = text("GET", "/eth/v1/beacon/states/head/fork", body);
     match parse_request(text.as_bytes()) {

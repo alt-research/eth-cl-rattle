@@ -335,8 +335,7 @@ impl Api<'_, '_> {
             Err(reason) => return Err(Refusal::Failed(reason)),
         };
         let base = if before {
-            // A parent that the fork choice has forgotten is no entry's parent any more.
-            entry.parent.ok_or_else(no_rewards)?;
+            // There is none if the fork choice has forgotten the parent.
             self.state_at(&entry.parent_root, block.slot)
         } else {
             self.state_of(&block.root)
