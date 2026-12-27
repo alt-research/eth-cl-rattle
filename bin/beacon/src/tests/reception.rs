@@ -48,6 +48,15 @@ fn asked(port: u16, path: &str) -> TcpStream {
     stream
 }
 
+fn somebody(peer_id: &str) -> Peer {
+    Peer {
+        peer_id: peer_id.to_string(),
+        enr: None,
+        address: "/ip4/1.2.3.4/tcp/9000".to_string(),
+        is_inbound: false,
+    }
+}
+
 /// What the chain's thread has.
 struct Play<'p, 'a> {
     node: &'p mut Node<'a>,
@@ -140,13 +149,7 @@ fn simple_questions_need_no_round_of_the_chain() {
             let mut early = asked(play.port, SIMPLE[0]);
             assert!(is_silent(&mut early));
             for (number, peer_id) in [(7, "nobody"), (9, "somebody"), (8, "another")] {
-                let peer = Peer {
-                    peer_id: peer_id.to_string(),
-                    enr: None,
-                    address: "/ip4/1.2.3.4/tcp/9000".to_string(),
-                    is_inbound: number == 7,
-                };
-                play.front.meet(number, peer);
+                play.front.meet(number, somebody(peer_id));
             }
             play.front.part(7);
             play.front.part(5);
@@ -192,6 +195,7 @@ fn an_old_board_counts_for_nothing() {
         "old",
         |reception| reception.fresh_ms = 1000,
         |play| {
+            play.front.meet(1, somebody("somebody"));
             play.write();
             assert_eq!(answer(&mut asked(play.port, SIMPLE[3])).0, OK);
             std::thread::sleep(Duration::from_millis(1200));
