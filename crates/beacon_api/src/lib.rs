@@ -18,6 +18,7 @@ mod duties;
 mod events;
 mod explorer;
 mod exploring;
+mod hosts;
 mod ids;
 mod light;
 mod node;

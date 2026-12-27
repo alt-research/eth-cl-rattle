@@ -550,8 +550,8 @@ impl beacon_api::Node for Api<'_, '_> {
     fn take_over(&mut self, request: &Request, about: &About, length: Length) -> Option<Taken> {
         let question = self.question(request, about);
         let moves = question.moves();
-        let is_quick =
-            question.is_empty() || length == Length::Instant && !moves && !question.hashes();
+        // One that has to be moved on has no root yet, either.
+        let is_quick = question.is_empty() || length == Length::Instant && !question.hashes();
         if !is_quick && let Some(beside) = &mut self.beside {
             return Some(
                 match beside.put(question, length == Length::Long || moves) {

@@ -11,6 +11,7 @@ use types::{SignedExecutionPayloadEnvelope, encode};
 
 mod about;
 mod exploring;
+mod hosts;
 mod light;
 mod payloads;
 mod serving;

@@ -49,6 +49,7 @@ const USAGE: &str = "usage: beacon state [--config FILE] [--threads N] STATE
                    [--discovery.target-peers N] [--custody-group-count N]
                    [--threads N] [--light-client-server true|false]
                    [--http-address IP] [--api-port PORT] [--metrics-port PORT]
+                   [--http-host-allowlist NAME,...]
                    [--http-tls-cert FILE --http-tls-key FILE]
                    [--execution-endpoint URL --execution-jwt-secret FILE]
                    [--builder URL [--builder-tls-certs FILE]]
@@ -101,6 +102,10 @@ one group for each 32 ETH that they have, and at least 8. Its key is in FOLDER, 
 --node-key names another file. With --api-port it serves a part of the Beacon API, and
 with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless --http-address
 says otherwise. Whoever can reach the API can ask for whole states.
+While the API is on 127.0.0.1 without TLS, clients have to call this machine localhost or
+by an address, so that no web page in a browser here can use the API under a name of
+its own. --http-host-allowlist adds names, such as one that a proxy passes on, and also
+limits the names if the API is elsewhere. * allows any.
 With --http-tls-cert and --http-tls-key, PEM files of a certificate and its key (P-256
 or Ed25519, where P-256 works with more clients), the API has TLS 1.3, and the metrics
 don't.
@@ -148,6 +153,22 @@ An option's value can also come after an equals sign, as in --threads=4.
 States and blocks are SSZ files, as the Beacon API gives them. Files that end in
 .ssz_snappy are compressed. Without --config, they are of mainnet.";
 
+/// The names that clients of the API may call this machine besides its addresses. `None` if any
+/// will do. That is so if it has TLS, whose certificate has the name, or if others can reach
+/// it anyway.
+pub(crate) fn hosts(options: &Options, has_tls: bool) -> Option<Vec<String>> {
+    match &options.hosts {
+        Some(names) => Some(
+            names
+                .split(',')
+                .map(|name| name.trim().to_string())
+                .collect(),
+        ),
+        None if options.http.starts_with("127.") && !has_tls => Some(Vec::new()),
+        None => None,
+    }
+}
+
 /// How many slots in a row can be without a block: about two weeks on mainnet.
 const MOST_SLOTS: u64 = 100_000;
 
@@ -188,6 +209,8 @@ pub(crate) struct Options {
     config: Option<Json>,
     genesis: Option<String>,
     http: String,
+    /// The names that clients may call this machine, with commas between them.
+    hosts: Option<String>,
     api: Option<u16>,
     metrics: Option<u16>,
     builder: Option<String>,
@@ -342,6 +365,7 @@ impl Options {
                 Err(_) => return Err(format!("{value} isn't an IPv4 address")),
             },
             "api-port" => self.api = Some(number(name, &value)?),
+            "http-host-allowlist" => self.hosts = Some(value),
             "http-tls-cert" => self.api_cert = Some(value),
             "http-tls-key" => self.api_key = Some(value),
             "metrics-port" => self.metrics = Some(number(name, &value)?),
@@ -455,6 +479,7 @@ pub(crate) fn options(arguments: Vec<String>) -> Result<Options, String> {
         config: None,
         genesis: None,
         http: "127.0.0.1".to_string(),
+        hosts: None,
         api: None,
         metrics: None,
         builder: None,
@@ -709,6 +734,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
             ip: options.http.clone(),
             api: options.api,
             metrics: options.metrics,
+            hosts: hosts(&options, tls.is_some()),
             tls,
             config,
         })

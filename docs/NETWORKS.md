@@ -942,13 +942,18 @@ has the results.
 
 `--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`
 and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both listen on
-127.0.0.1, unless `--http-address` says otherwise, and have no password. What the API can't do:
+127.0.0.1, unless `--http-address` says otherwise, and have no password. On 127.0.0.1, the API only
+answers clients that call this machine `localhost` or by an address, since a web page in a browser
+there could use it under a name of its own otherwise. Behind a proxy that passes another name on,
+`--http-host-allowlist` adds that name.
+
+Answers about states are made on two threads beside the chain, one for those that can take long, such
+as all validators or a whole state, and one for the others. What the API can't do:
 
 - No blocks with blobs from before Fulu, also from builders.
 - Only states since the last final one are there, and those of empty slots only by their
   number.
 - While the execution client is away, the node answers and says so, but adds no blocks.
-- One thread does all that the chain and the API need. A large state holds up both.
 
 TESTS.md has the results [without validators](TESTS.md#in-ethereum-package) and
 [with them](TESTS.md#on-our-own-node).

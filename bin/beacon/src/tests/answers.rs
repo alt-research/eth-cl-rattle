@@ -4,6 +4,7 @@
 use super::explorer::{Rest, genesis, spec, with_client};
 use super::free_port;
 use crate::beside::Answerers;
+use crate::commands::{hosts, options};
 use crate::queue::{Bell, Queue};
 use crate::server::Server;
 use std::io::{Read, Write};
@@ -276,5 +277,40 @@ fn others_are_answered_while_a_long_answer_is_made() {
         }
         thread.join().unwrap();
         assert_eq!(count, 2);
+    });
+}
+
+#[test]
+fn hosts_as_the_options_say() {
+    let limits = |words: &str, has_tls: bool| {
+        let words = format!("node --api-port 5052 {words}");
+        let words = words.split_whitespace().map(str::to_string).collect();
+        hosts(&options(words).unwrap(), has_tls)
+    };
+    let names = |names: &[&str]| Some(names.iter().map(|name| name.to_string()).collect());
+    assert_eq!(limits("", false), names(&[]));
+    assert_eq!(limits("--http-address 127.0.0.2", false), names(&[]));
+    assert_eq!(limits("", true), None);
+    assert_eq!(limits("--http-address 0.0.0.0", false), None);
+    let list = "--http-host-allowlist a.example,b";
+    assert_eq!(limits(list, false), names(&["a.example", "b"]));
+    assert_eq!(limits(list, true), names(&["a.example", "b"]));
+    let elsewhere = "--http-address 10.0.0.1 --http-host-allowlist=*";
+    assert_eq!(limits(elsewhere, false), names(&["*"]));
+}
+
+#[test]
+fn a_server_refuses_other_hosts() {
+    let set = |server: &mut Server| server.hosts = Some(vec!["beacon".to_string()]);
+    beside_with("hosts", 0, set, |port| {
+        for (host, status) in [
+            ("beacon", "HTTP/1.1 200 OK"),
+            ("example.com", "HTTP/1.1 403 Forbidden"),
+        ] {
+            let mut stream = connect(port);
+            let request = VERSION.replace("Host: x", &format!("Host: {host}"));
+            stream.write_all(request.as_bytes()).unwrap();
+            assert_eq!(answer(&mut stream).0, status);
+        }
     });
 }

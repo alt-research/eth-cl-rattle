@@ -37,6 +37,8 @@ socket:
   and up to twice as much is set aside for it while it grows. 64 clients who all do so take
   2 to 4 GiB. A body in JSON can take some times its size once more while it is answered,
   but only one is at a time.
+- Call `limit_hosts` for a server on `127.0.0.1` without TLS, so that web pages in a browser
+  there can't use it under a name of their own.
 - Listen on `127.0.0.1` unless the user asks for more. There is no password, and any
   client can ask for whole states.
 

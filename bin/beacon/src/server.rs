@@ -110,6 +110,9 @@ pub struct Server {
     bell: Bell,
     /// For the API with TLS.
     tls: Option<ServerConfig>,
+    /// If not every name of this machine will do for the API, those that do besides its
+    /// addresses.
+    pub hosts: Option<Vec<String>>,
     clients: Vec<Client>,
     /// The client with which the next round begins.
     first: usize,
@@ -179,6 +182,7 @@ impl Server {
             metrics: listen(ip, metrics, bell)?,
             bell: bell.clone(),
             tls,
+            hosts: None,
             clients: Vec::new(),
             first: 0,
             buffer: vec![0; 1 << 16],
@@ -271,7 +275,11 @@ impl Server {
                     }),
                 };
                 if let Some(secure) = secure {
-                    self.add(stream, secure, Talk::Api(Connection::new()), now);
+                    let mut connection = Connection::new();
+                    if let Some(hosts) = &self.hosts {
+                        connection.limit_hosts(hosts);
+                    }
+                    self.add(stream, secure, Talk::Api(connection), now);
                 }
             }
             if let Some(stream) = accept(self.metrics.as_ref(), &self.bell) {

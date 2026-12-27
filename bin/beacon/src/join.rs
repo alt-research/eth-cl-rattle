@@ -84,6 +84,9 @@ pub struct Shows {
     pub metrics: Option<u16>,
     /// The files of the API's certificate and key, for TLS.
     pub tls: Option<(String, String)>,
+    /// If clients can't call this machine by just any name, those that they can, besides its
+    /// addresses and `localhost`.
+    pub hosts: Option<Vec<String>>,
     /// The network's configuration file.
     pub config: Json,
 }
@@ -403,7 +406,9 @@ fn join_with(
                     Some((cert, key)) => Some(server_config(cert, key)?),
                     None => None,
                 };
-                Server::new(&shows.ip, shows.api, shows.metrics, tls, &bell)?
+                let mut server = Server::new(&shows.ip, shows.api, shows.metrics, tls, &bell)?;
+                server.hosts = shows.hosts;
+                server
             },
             config: shows.config,
             numbers: Vec::new(),
