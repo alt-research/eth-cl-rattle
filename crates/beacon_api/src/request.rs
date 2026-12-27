@@ -33,6 +33,8 @@ pub struct Request {
     pub ticket: Option<u64>,
     /// The number under which the node makes the answer beside its chain, once it does.
     pub number: Option<u64>,
+    /// Whether the node answers it in its turn, so that it isn't one that waits long.
+    pub is_soon: bool,
     /// From Gloas on, the builder whose bid a signed block takes, as the header
     /// `Eth-Builder-Url` names it.
     pub builder_url: Option<String>,
@@ -208,6 +210,7 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
         keeps_alive: is_newer,
         body: Vec::new(),
         ticket: None,
+        is_soon: false,
         number: None,
         builder_url: None,
     };

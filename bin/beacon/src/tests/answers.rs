@@ -22,7 +22,7 @@ const LAST: &str = "GET /eth/v1/node/version HTTP/1.1\r\nHost: x\r\nConnection: 
 const STATE: &str = "GET /eth/v2/debug/beacon/states/head HTTP/1.1\r\nHost: x\r\n\
                      Accept: application/octet-stream\r\n\r\n";
 
-fn connect(port: u16) -> TcpStream {
+pub fn connect(port: u16) -> TcpStream {
     let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let patience = Some(Duration::from_secs(PATIENCE));
     stream.set_read_timeout(patience).unwrap();
@@ -30,7 +30,7 @@ fn connect(port: u16) -> TcpStream {
 }
 
 /// Reads one answer whose length its head says, and gives its status and body.
-fn answer(stream: &mut TcpStream) -> (String, Vec<u8>) {
+pub fn answer(stream: &mut TcpStream) -> (String, Vec<u8>) {
     let mut head = Vec::new();
     let mut byte = [0];
     while !head.ends_with(b"\r\n\r\n") {
@@ -99,7 +99,7 @@ fn beside_with(
                 others.run();
                 let mut api = rest.api(node);
                 api.beside = Some(&mut others);
-                server.round(&mut api, &|_| String::new(), 0);
+                server.round(&mut api, &|_| Some(String::new()), 0);
                 if !server.has_more() {
                     bell.listen(SLEEP);
                 }
@@ -166,7 +166,7 @@ fn silent_clients_make_room_for_others() {
         server.most_clients = 3;
         let mut rounds = |now: u64| {
             for _ in 0..60 {
-                server.round(&mut rest.api(node), &|_| String::new(), now);
+                server.round(&mut rest.api(node), &|_| Some(String::new()), now);
                 std::thread::sleep(Duration::from_millis(2));
             }
         };
@@ -217,7 +217,7 @@ fn silent_clients_make_room_for_others() {
 }
 
 /// Whether nothing comes for a while.
-fn is_silent(stream: &mut TcpStream) -> bool {
+pub fn is_silent(stream: &mut TcpStream) -> bool {
     stream
         .set_read_timeout(Some(Duration::from_millis(300)))
         .unwrap();
@@ -239,7 +239,7 @@ fn a_round_that_has_taken_long_enough_leaves_the_others_for_the_next() {
         // Each answer takes all of a round's time, as a state can.
         server.round_ms = 0;
         let mut round = |server: &mut Server| {
-            server.round(&mut rest.api(node), &|_| String::new(), 0);
+            server.round(&mut rest.api(node), &|_| Some(String::new()), 0);
         };
         let mut first = connect(port);
         let mut second = connect(port);
@@ -330,7 +330,7 @@ fn others_are_answered_while_a_long_answer_is_made() {
             others.run();
             let mut api = rest.api(node);
             api.beside = Some(&mut others);
-            server.round(&mut api, &|_| String::new(), 0);
+            server.round(&mut api, &|_| Some(String::new()), 0);
             may_work |= go.take_one().is_some();
             if may_work {
                 count += answerers.work();

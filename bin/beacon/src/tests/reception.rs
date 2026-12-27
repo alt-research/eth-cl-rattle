@@ -1,0 +1,349 @@
+// The thread that talks with the API's clients, beside a thread that plays the chain's and has
+// its rounds only when the test says so.
+
+use super::answers::{answer, connect, is_silent};
+use super::explorer::{Rest, genesis, spec, with_client};
+use super::free_port;
+use crate::api::Api;
+use crate::beside::{Answerers, Beside};
+use crate::node::Node;
+use crate::queue::Bell;
+use crate::reception::{Front, Reception};
+use crate::server::Server;
+use beacon_api::{Event, Identity, MetaData, Parsed, Peer, parse_request, respond};
+use json::Json;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::time::Duration;
+use types::{Checkpoint, Fork};
+
+/// What needs only the board.
+const SIMPLE: [&str; 13] = [
+    "/eth/v1/node/version",
+    "/eth/v2/node/version",
+    "/eth/v1/node/syncing",
+    "/eth/v1/node/health",
+    "/eth/v1/node/identity",
+    "/eth/v1/node/peers",
+    "/eth/v1/node/peers/somebody",
+    "/eth/v1/node/peer_count",
+    "/eth/v1/config/spec",
+    "/eth/v1/config/fork_schedule",
+    "/eth/v1/beacon/genesis",
+    "/eth/v1/beacon/headers/head",
+    "/eth/v1/beacon/blocks/head/root",
+];
+const FORK: &str = "/eth/v1/beacon/states/head/fork";
+const VALIDATORS: &str = "/eth/v1/beacon/states/head/validators";
+const OK: &str = "HTTP/1.1 200 OK";
+
+fn request(path: &str) -> String {
+    format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n")
+}
+
+fn asked(port: u16, path: &str) -> TcpStream {
+    let mut stream = connect(port);
+    stream.write_all(request(path).as_bytes()).unwrap();
+    stream
+}
+
+/// What the chain's thread has.
+struct Play<'p, 'a> {
+    node: &'p mut Node<'a>,
+    rest: Rest,
+    front: Front,
+    port: u16,
+    metrics: u16,
+}
+
+impl Play<'_, '_> {
+    /// Does something with what the API sees.
+    fn with<T>(
+        &mut self,
+        beside: Option<&mut Beside>,
+        act: impl FnOnce(&mut Front, &mut Api) -> T,
+    ) -> T {
+        let identity = Arc::clone(self.front.identity());
+        let peers = Arc::clone(self.front.peers());
+        let mut api = self.rest.api(self.node);
+        api.identity = identity.as_ref();
+        api.peers = peers.as_slice();
+        api.beside = beside;
+        act(&mut self.front, &mut api)
+    }
+
+    fn write(&mut self) {
+        self.with(None, |front, api| front.write(api));
+    }
+
+    fn serve(&mut self) {
+        self.with(None, |front, api| {
+            front.serve(api, &|api: &Api| format!("slot {}\n", api.final_slot()));
+        });
+    }
+
+    /// Serves until a client has its answer.
+    fn serve_until(&mut self, stream: &mut TcpStream) -> (String, Vec<u8>) {
+        for _ in 0..100 {
+            self.serve();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        answer(stream)
+    }
+}
+
+fn beside(name: &str, set: impl FnOnce(&mut Reception), play: impl FnOnce(&mut Play)) {
+    let s = spec(Fork::Altair);
+    with_client(name, &s, &genesis(&s, 34), None, |node| {
+        let bell = Bell::new();
+        let (port, metrics) = (free_port(), free_port());
+        let server = Server::new("127.0.0.1", Some(port), Some(metrics), None, &bell).unwrap();
+        let identity = Identity {
+            peer_id: "me".to_string(),
+            enr: String::new(),
+            p2p_addresses: Vec::new(),
+            discovery_addresses: Vec::new(),
+            metadata: MetaData {
+                sequence_number: 0,
+                attestation_subnets: [0; 8],
+                sync_subnets: 0,
+                custody_group_count: 4,
+            },
+        };
+        let (mut reception, mut front) = Reception::new(server, &bell, &s, Json::Null, identity);
+        set(&mut reception);
+        assert!(!front.has_begun());
+        front.change(|identity| identity.enr = "enr:-made-up".to_string());
+        assert!(front.has_begun());
+        std::thread::scope(|scope| {
+            scope.spawn(move || reception.run());
+            // Its end lets the other thread end, also if the test fails.
+            let mut all = Play {
+                node,
+                rest: Rest::new(),
+                front,
+                port,
+                metrics,
+            };
+            play(&mut all);
+        });
+    });
+}
+
+#[test]
+fn simple_questions_need_no_round_of_the_chain() {
+    beside(
+        "simple",
+        |_| {},
+        |play| {
+            let mut early = asked(play.port, SIMPLE[0]);
+            assert!(is_silent(&mut early));
+            for (number, peer_id) in [(7, "nobody"), (9, "somebody"), (8, "another")] {
+                let peer = Peer {
+                    peer_id: peer_id.to_string(),
+                    enr: None,
+                    address: "/ip4/1.2.3.4/tcp/9000".to_string(),
+                    is_inbound: number == 7,
+                };
+                play.front.meet(number, peer);
+            }
+            play.front.part(7);
+            play.front.part(5);
+            assert_eq!(play.front.peers().len(), 2);
+            play.write();
+            assert_eq!(answer(&mut early).0, OK);
+            for path in SIMPLE {
+                let (status, body) = answer(&mut asked(play.port, path));
+                assert_eq!(status, OK, "{path}");
+                // It is what the chain's thread would say.
+                let Parsed::Done { request, .. } = parse_request(request(path).as_bytes()) else {
+                    panic!("{path}");
+                };
+                let own = play.with(None, |_, api| respond(api, &request));
+                assert_eq!(body, own.body, "{path}");
+            }
+            let (_, body) = answer(&mut asked(play.port, "/eth/v1/node/peers"));
+            let text = String::from_utf8(body).unwrap();
+            assert!(
+                text.contains("somebody") && text.contains("another") && !text.contains("nobody")
+            );
+            // The others wait for it.
+            let mut fork = asked(play.port, FORK);
+            assert!(is_silent(&mut fork));
+            let (status, body) = play.serve_until(&mut fork);
+            assert_eq!(status, OK);
+            assert!(String::from_utf8(body).unwrap().contains("current_version"));
+            // One connection can have both kinds.
+            let both = [FORK, SIMPLE[0], FORK].map(request).concat();
+            fork.write_all(both.as_bytes()).unwrap();
+            assert!(is_silent(&mut fork));
+            for _ in 0..3 {
+                assert_eq!(play.serve_until(&mut fork).0, OK);
+            }
+        },
+    );
+}
+
+/// A node whose chain stands still doesn't say that all is well.
+#[test]
+fn an_old_board_counts_for_nothing() {
+    beside(
+        "old",
+        |reception| reception.fresh_ms = 1000,
+        |play| {
+            play.write();
+            assert_eq!(answer(&mut asked(play.port, SIMPLE[3])).0, OK);
+            std::thread::sleep(Duration::from_millis(1200));
+            for path in SIMPLE {
+                let mut stream = asked(play.port, path);
+                assert!(is_silent(&mut stream), "{path}");
+                assert_eq!(play.serve_until(&mut stream).0, OK);
+            }
+            play.write();
+            assert_eq!(answer(&mut asked(play.port, SIMPLE[3])).0, OK);
+        },
+    );
+}
+
+#[test]
+fn a_round_that_has_taken_long_enough_leaves_requests_for_the_next() {
+    beside(
+        "rounds",
+        |_| {},
+        |play| {
+            play.write();
+            play.front.round_ms = 0;
+            let mut streams: Vec<TcpStream> = (0..3).map(|_| asked(play.port, FORK)).collect();
+            std::thread::sleep(Duration::from_millis(500));
+            for left in [2, 1, 0] {
+                play.serve();
+                assert_eq!(play.front.is_behind(), left > 0);
+                let mut answered = Vec::new();
+                for (place, stream) in streams.iter_mut().enumerate() {
+                    if !is_silent(stream) {
+                        answered.push(place);
+                    }
+                }
+                assert_eq!(answered.len(), 1, "{left}");
+                streams.remove(answered[0]);
+            }
+            play.serve();
+            assert!(!play.front.is_behind());
+        },
+    );
+}
+
+/// Questions about states go on to the threads beside the chain, and those whose clients have
+/// hung up are forgotten.
+#[test]
+fn long_answers_wait_only_for_clients_that_are_there() {
+    let s = spec(Fork::Altair);
+    beside(
+        "gone",
+        |_| {},
+        |play| {
+            play.write();
+            let (answerers, mut others) = Answerers::new(&s);
+            let mut streams: Vec<TcpStream> =
+                (0..3).map(|_| asked(play.port, VALIDATORS)).collect();
+            let mut rounds = |play: &mut Play, count: usize| {
+                for _ in 0..count {
+                    others.run();
+                    play.with(Some(&mut others), |front, api| {
+                        front.serve(api, &|_: &Api| String::new());
+                    });
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            rounds(play, 60);
+            // The thread has one of them already, which may be this one.
+            drop(streams.remove(1));
+            drop(streams.remove(1));
+            rounds(play, 60);
+            // Others are served meanwhile.
+            let mut fork = asked(play.port, FORK);
+            rounds(play, 60);
+            assert_eq!(answer(&mut fork).0, OK);
+            assert_eq!(answer(&mut asked(play.port, SIMPLE[2])).0, OK);
+            let mut made = 0;
+            for _ in 0..10 {
+                made += answerers.work();
+                rounds(play, 5);
+            }
+            assert!(made == 1 || made == 2, "{made}");
+            let (status, body) = answer(&mut streams[0]);
+            assert_eq!(status, OK);
+            assert!(body.len() > 10_000);
+        },
+    );
+}
+
+#[test]
+fn events_go_to_those_who_want_them() {
+    beside(
+        "events",
+        |_| {},
+        |play| {
+            play.write();
+            let event = |epoch: u64| {
+                let checkpoint = Checkpoint {
+                    epoch,
+                    root: [7; 32],
+                };
+                Event::finalized_checkpoint(&checkpoint, &[8; 32], false)
+            };
+            // Nobody hears this one.
+            play.front.publish(&event(111));
+            let mut stream = asked(play.port, "/eth/v1/events?topics=finalized_checkpoint,head");
+            let mut heard = Vec::new();
+            let mut hear = |until: &str| {
+                let mut buffer = [0; 4096];
+                while !String::from_utf8_lossy(&heard).contains(until) {
+                    let count = stream.read(&mut buffer).unwrap();
+                    assert!(count > 0);
+                    heard.extend_from_slice(&buffer[..count]);
+                }
+                String::from_utf8(heard.clone()).unwrap()
+            };
+            hear("text/event-stream");
+            play.front.publish(&event(222));
+            play.front.publish(&event(333));
+            let text = hear("333");
+            assert!(text.contains("222") && !text.contains("111"), "{text}");
+            drop(stream);
+            // With a stream open, the others have their answers as before.
+            assert_eq!(answer(&mut asked(play.port, SIMPLE[0])).0, OK);
+        },
+    );
+}
+
+#[test]
+fn metrics_are_made_when_they_are_asked_for() {
+    beside(
+        "metrics",
+        |_| {},
+        |play| {
+            play.write();
+            for text in ["first", "second"] {
+                let mut stream = connect(play.metrics);
+                stream.write_all(b"GET /metrics HTTP/1.1\r\n\r\n").unwrap();
+                assert!(is_silent(&mut stream));
+                for _ in 0..20 {
+                    play.with(None, |front, api| {
+                        front.serve(api, &|_: &Api| text.to_string());
+                    });
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let mut all = String::new();
+                stream.read_to_string(&mut all).unwrap();
+                assert!(all.starts_with(OK) && all.ends_with(text), "{all}");
+            }
+            let mut stream = connect(play.metrics);
+            stream.write_all(b"GET /other HTTP/1.1\r\n\r\n").unwrap();
+            let mut all = String::new();
+            stream.read_to_string(&mut all).unwrap();
+            assert!(all.starts_with("HTTP/1.1 404"), "{all}");
+        },
+    );
+}

@@ -30,6 +30,7 @@ mod pipe;
 mod prover;
 mod proving;
 mod queue;
+mod reception;
 mod reviving;
 mod saver;
 mod secure;

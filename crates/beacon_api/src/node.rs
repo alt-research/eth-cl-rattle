@@ -5,7 +5,10 @@ use crate::ids::Id;
 use crate::request::Request;
 use crate::response::Response;
 use json::Json;
-use types::{BeaconState, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec};
+use types::{
+    BeaconState, Root, SignedBeaconBlock, SignedBeaconBlockHeader, SignedExecutionPayloadEnvelope,
+    Spec,
+};
 
 /// A value that the node has in memory, or its SSZ from a database. SSZ is sent
 /// on as it is.
@@ -136,9 +139,37 @@ pub trait Node {
 
     fn block(&self, root: &Root) -> Option<Stored<'_, SignedBeaconBlock>>;
 
+    /// The header of a block, if the node has it already. Else it is made of the block.
+    fn header(&self, _root: &Root) -> Option<&SignedBeaconBlockHeader> {
+        None
+    }
+
     /// The payload of a block since Gloas, and whether an execution client still
     /// has to check it.
     fn envelope(&self, root: &Root) -> Option<(Stored<'_, SignedExecutionPayloadEnvelope>, bool)>;
+
+    /// Passes a request on to the node, if this is only what a server on another thread knows of
+    /// it. Gives the number of the answer, or `None` to have it answered here. It isn't called for
+    /// questions that need nothing but what the node says of itself, its settings, its genesis,
+    /// and the block that is its head, unless `is_fresh` says that this is old. The node's thread
+    /// makes a `Passed` of the request.
+    fn pass_on(&mut self, _request: &Request) -> Option<u64> {
+        None
+    }
+
+    /// Whether what this says of the node and its head is as new as it should be.
+    fn is_fresh(&self) -> bool {
+        true
+    }
+
+    /// Whether the answer with a number comes as soon as the node has its turn, and doesn't
+    /// wait for something that takes long.
+    fn is_soon(&self, _number: u64) -> bool {
+        false
+    }
+
+    /// A client gets events from now on.
+    fn has_listener(&mut self) {}
 
     /// Takes over a question that needs a state, or doesn't: `None` has it answered here, with
     /// `find_state` and the others. A node that takes one over can hand the state to another

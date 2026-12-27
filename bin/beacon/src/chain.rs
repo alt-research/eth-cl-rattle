@@ -10,7 +10,7 @@ use crate::archive::Archive;
 use crate::backfill::Backfiller;
 use crate::beside::Beside;
 use crate::blinding::Blinding;
-use crate::clock::{milliseconds, seconds};
+use crate::clock::milliseconds;
 use crate::desk::{Desk, Own, OwnPayload};
 use crate::executor::Executing;
 use crate::fetcher::{Fetching, Find, Wish};
@@ -24,21 +24,20 @@ use crate::packing::Packing;
 use crate::prover::{Ended, Job, Proved, Proving};
 use crate::proving::{BlockColumns, which_are_proved};
 use crate::queue::Queue;
+use crate::reception::Front;
 use crate::reviving::{Need, Reviving};
 use crate::saver::{After, Job as SaveJob, Saving};
 use crate::serve::Library;
-use crate::server::Server;
 use crate::slashing::{Link, exchange};
 use crate::splitter::{Columns, Splitting};
 use crate::votes::Vote;
 use crate::writer::Writer;
-use beacon_api::{Identity, Peer};
 use bls::{Hashes, Signature};
 use follow::{Block, Place};
 use fork_choice::{Execution, RESTING, Store, Verdict as PayloadVerdict};
 use gossip::{Gate, Refusal, Seen, Topic, which_are_signed};
 use gossipsub::{MessageId, Verdict};
-use json::{Json, to_hex};
+use json::to_hex;
 use kzg::Setup;
 use peers::{Blame, Fault, Flaw, Pool, Ready, ReadyPayload};
 use reqresp::{Answer, StatusV2};
@@ -136,22 +135,12 @@ struct Made {
     ssz: Vec<u8>,
 }
 
-/// What this node shows to its user and to other programs.
-pub struct Front {
-    pub server: Server,
-    /// The network's configuration file.
-    pub config: Json,
-    /// It has no record before the network has begun.
-    pub identity: Identity,
-    /// Nodes on the same chain, and their numbers.
-    pub numbers: Vec<u64>,
-    pub peers: Vec<Peer>,
-    pub told: Told,
-}
-
 pub struct Chain<'a> {
     node: Node<'a>,
+    /// What this node shows to its user and to other programs.
     front: Option<Front>,
+    /// What the clients of the API were last told of.
+    told: Told,
     pool: Pool,
     seen: Seen,
     /// The hashes of the messages that votes signed lately.
@@ -330,6 +319,7 @@ impl<'a> Chain<'a> {
         Chain {
             node,
             front,
+            told: Told::default(),
             pool,
             seen: Seen::new(),
             hashes: Hashes::new(),
@@ -505,20 +495,18 @@ impl<'a> Chain<'a> {
         let Some(front) = &mut self.front else {
             return;
         };
-        if front.identity.enr.is_empty() {
+        if !front.has_begun() {
             return;
         }
-        for event in front.told.news(&self.node) {
-            front.server.publish(&event);
-        }
+        let mut events = self.told.news(&self.node);
         if let Some(light) = &mut self.node.light {
-            for event in light.events() {
-                front.server.publish(&event);
-            }
+            events.extend(light.events());
         }
         if let Some(beside) = &mut self.beside {
             beside.run();
         }
+        let (config, identity) = (Arc::clone(front.config()), Arc::clone(front.identity()));
+        let peers = Arc::clone(front.peers());
         let mut api = Api {
             node: &mut self.node,
             seen: &mut self.seen,
@@ -528,9 +516,9 @@ impl<'a> Chain<'a> {
             held: &self.pool,
             setup: &self.setup,
             columns: &self.columns.checked,
-            config: &front.config,
-            identity: &front.identity,
-            peers: &front.peers,
+            config: config.as_ref(),
+            identity: identity.as_ref(),
+            peers: peers.as_slice(),
             subnet_peers: &self.subnet_peers,
             blobs: self
                 .fetching
@@ -542,9 +530,12 @@ impl<'a> Chain<'a> {
             blinding: self.blinding.as_ref(),
             beside: self.beside.as_mut(),
         };
-        front
-            .server
-            .round(&mut api, &|api: &Api| api.metrics(), seconds());
+        front.write(&api);
+        // Whoever hears of a head finds it on the board.
+        for event in events {
+            front.publish(&event);
+        }
+        front.serve(&mut api, &|api: &Api| api.metrics());
     }
 
     /// Does what the validators here need besides answers.
@@ -689,16 +680,8 @@ impl<'a> Chain<'a> {
     }
 
     fn publish(&mut self, event: &beacon_api::Event) {
-        if let Some(front) = &mut self.front {
-            front.server.publish(event);
-        }
-    }
-
-    /// The same for what can't wait until the server has its turn.
-    fn publish_now(&mut self, event: &beacon_api::Event) {
-        if let Some(front) = &mut self.front {
-            front.server.publish(event);
-            front.server.send_events(milliseconds());
+        if let Some(front) = &self.front {
+            front.publish(event);
         }
     }
 
@@ -772,13 +755,9 @@ impl<'a> Chain<'a> {
             self.news.hurry();
         }
         if self.news.can_wait(milliseconds()) {
-            // News from the network, the answers of other threads and the clients of the API
-            // ring this bell. Some of what clients sent may wait from before.
-            if !self
-                .front
-                .as_ref()
-                .is_some_and(|front| front.server.has_more())
-            {
+            // News from the network, the answers of other threads and the requests of the
+            // API's clients ring this bell. Some requests may wait from before.
+            if !self.front.as_ref().is_some_and(Front::is_behind) {
                 let now = milliseconds();
                 let mut due = self.next_due(now);
                 if let Some(time) = self.news.votes_due() {
@@ -831,18 +810,17 @@ impl<'a> Chain<'a> {
         match event {
             Event::Record(text) => {
                 if let Some(front) = &mut self.front {
-                    front.identity.enr = text;
+                    front.change(|identity| identity.enr = text);
                 }
             }
             Event::MetaData(metadata) => {
                 if let Some(front) = &mut self.front {
-                    front.identity.metadata = metadata;
+                    front.change(|identity| identity.metadata = metadata);
                 }
             }
             Event::Met(number, peer) => {
                 if let Some(front) = &mut self.front {
-                    front.numbers.push(number);
-                    front.peers.push(peer);
+                    front.meet(number, peer);
                 }
             }
             Event::Status(peer, status, columns) => {
@@ -858,12 +836,8 @@ impl<'a> Chain<'a> {
                 }
                 self.pool.remove(peer, now);
                 self.backfill.remove(peer, now);
-                if let Some(front) = &mut self.front
-                    && let Some(place) = front.numbers.iter().position(|number| *number == peer)
-                    && place < front.peers.len()
-                {
-                    front.numbers.remove(place);
-                    front.peers.remove(place);
+                if let Some(front) = &mut self.front {
+                    front.part(peer);
                 }
             }
             Event::Message {
@@ -1294,7 +1268,7 @@ impl<'a> Chain<'a> {
         }
         self.desk.see_blobs(place.slot, root);
         let event = beacon_api::Event::execution_payload_available(place.slot, root);
-        self.publish_now(&event);
+        self.publish(&event);
     }
 
     /// Removes the envelope of a payload that is invalid, once it is saved, if it is.
@@ -2179,7 +2153,7 @@ impl<'a> Chain<'a> {
                 slot, &root, *column,
             ));
         }
-        self.publish_now(&beacon_api::Event::block(slot, &root, None, is_optimistic));
+        self.publish(&beacon_api::Event::block(slot, &root, None, is_optimistic));
     }
 
     /// Adds the payload of a block that is in the chain, once the execution client has

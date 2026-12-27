@@ -278,11 +278,24 @@ impl Server {
         });
     }
 
-    /// Does what can be done without waiting. `metrics` makes the text of the metrics.
+    /// Whether a client waits for the metrics.
+    pub fn awaits_metrics(&self) -> bool {
+        self.clients
+            .iter()
+            .any(|client| client.talk.awaits_metrics())
+    }
+
+    /// Whether a client gets events.
+    pub fn has_listeners(&self) -> bool {
+        self.clients.iter().any(|client| client.talk.has_events())
+    }
+
+    /// Does what can be done without waiting. `metrics` gives the text of the metrics, or nothing
+    /// if it comes later.
     pub fn round<N: Node + Validating + Exploring>(
         &mut self,
         node: &mut N,
-        metrics: &impl Fn(&N) -> String,
+        metrics: &impl Fn(&mut N) -> Option<String>,
         now: u64,
     ) {
         let mut waiting = self.waiting();
@@ -367,8 +380,8 @@ impl Server {
     }
 }
 
-/// The answer to a request on the port of the metrics, once all of it is there.
-fn answer(input: &[u8], metrics: &impl Fn() -> String) -> Option<Vec<u8>> {
+/// The answer to a request on the port of the metrics, once all of it and the text are there.
+fn answer(input: &[u8], metrics: impl FnOnce() -> Option<String>) -> Option<Vec<u8>> {
     let has_end = input.windows(4).any(|end| end == b"\r\n\r\n");
     let (status, body) = if !has_end {
         if input.len() < MOST_REQUEST {
@@ -376,7 +389,7 @@ fn answer(input: &[u8], metrics: &impl Fn() -> String) -> Option<Vec<u8>> {
         }
         ("431 Request Header Fields Too Large", String::new())
     } else if input.starts_with(b"GET /metrics ") || input.starts_with(b"GET /metrics?") {
-        ("200 OK", metrics())
+        ("200 OK", metrics()?)
     } else {
         ("404 Not Found", String::new())
     };
@@ -410,17 +423,24 @@ impl Talk {
     fn serve<N: Node + Validating + Exploring>(
         &mut self,
         node: &mut N,
-        metrics: &impl Fn(&N) -> String,
+        metrics: &impl Fn(&mut N) -> Option<String>,
     ) {
         match self {
             Talk::Api(connection) => connection.serve(node),
             Talk::Metrics(input, output, _) => {
                 if output.is_empty()
-                    && let Some(answer) = answer(input, &|| metrics(node))
+                    && let Some(answer) = answer(input, || metrics(node))
                 {
                     *output = answer;
                 }
             }
+        }
+    }
+
+    fn awaits_metrics(&self) -> bool {
+        match self {
+            Talk::Api(_) => false,
+            Talk::Metrics(input, output, _) => output.is_empty() && !input.is_empty(),
         }
     }
 
@@ -509,7 +529,7 @@ impl Client {
     fn round<N: Node + Validating + Exploring>(
         &mut self,
         node: &mut N,
-        metrics: &impl Fn(&N) -> String,
+        metrics: &impl Fn(&mut N) -> Option<String>,
         now: u64,
         buffer: &mut [u8],
         budget: &mut Budget,
@@ -555,7 +575,7 @@ impl Client {
     fn secure_round<N: Node + Validating + Exploring>(
         &mut self,
         node: &mut N,
-        metrics: &impl Fn(&N) -> String,
+        metrics: &impl Fn(&mut N) -> Option<String>,
         now: u64,
         buffer: &mut [u8],
         budget: &mut Budget,
@@ -632,7 +652,7 @@ impl Client {
     fn answer<N: Node + Validating + Exploring>(
         &mut self,
         node: &mut N,
-        metrics: &impl Fn(&N) -> String,
+        metrics: &impl Fn(&mut N) -> Option<String>,
         now: u64,
         budget: &mut Budget,
     ) {

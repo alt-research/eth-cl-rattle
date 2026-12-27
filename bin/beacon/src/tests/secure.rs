@@ -293,8 +293,8 @@ fn api_with_tls() {
         // that needs another round would come too late for the client.
         let answers = loop {
             let mut api = rest.api(node);
-            plain.round(&mut api, &|_| String::new(), seconds());
-            secure.round(&mut api, &|_| String::new(), seconds());
+            plain.round(&mut api, &|_| Some(String::new()), seconds());
+            secure.round(&mut api, &|_| Some(String::new()), seconds());
             if let Some(answers) = answered.take_one() {
                 break answers;
             }

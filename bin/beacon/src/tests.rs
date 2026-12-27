@@ -33,6 +33,7 @@ mod prover;
 mod proving;
 mod prune;
 mod queue;
+mod reception;
 mod restart;
 mod resting;
 mod secure;

@@ -5,14 +5,14 @@
 use super::execution::{Client, Mood};
 use super::free_port;
 use super::gloas::{Building, Chain as Maker, FIRST, SLOT_MS, genesis, serve};
-use crate::api::Told;
-use crate::chain::{Chain, Front, may_be_whole};
+use crate::chain::{Chain, may_be_whole};
 use crate::clock::{milliseconds, pause};
 use crate::desk::Desk;
 use crate::network::{Event, Order, Share};
 use crate::node::{Origin, Settings, Start, open};
 use crate::proving::cells_of;
 use crate::queue::{Bell, Queue};
+use crate::reception::Reception;
 use crate::saver::{After, Job, Saver};
 use crate::server::Server;
 use crate::splitter::{Split, Splitter, Splitting};
@@ -389,25 +389,21 @@ fn run_with(
     };
     let mut node = open(&settings, times, Origin::File(&file)).unwrap();
     let port = free_port();
-    let front = Front {
-        server: Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap(),
-        config: Json::Null,
-        identity: Identity {
-            peer_id: String::new(),
-            enr: "enr:-made-up".to_string(),
-            p2p_addresses: Vec::new(),
-            discovery_addresses: Vec::new(),
-            metadata: MetaData {
-                sequence_number: 0,
-                attestation_subnets: [0; 8],
-                sync_subnets: 0,
-                custody_group_count: 4,
-            },
+    let bell = Bell::new();
+    let server = Server::new("127.0.0.1", Some(port), None, None, &bell).unwrap();
+    let identity = Identity {
+        peer_id: String::new(),
+        enr: "enr:-made-up".to_string(),
+        p2p_addresses: Vec::new(),
+        discovery_addresses: Vec::new(),
+        metadata: MetaData {
+            sequence_number: 0,
+            attestation_subnets: [0; 8],
+            sync_subnets: 0,
+            custody_group_count: 4,
         },
-        numbers: Vec::new(),
-        peers: Vec::new(),
-        told: Told::default(),
     };
+    let (reception, front) = Reception::new(server, &bell, &spec, Json::Null, identity);
     let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
     let setup = Arc::new(Setup::from_json_text(text, true).unwrap());
     let watcher = node.watcher();
@@ -446,6 +442,7 @@ fn run_with(
         chain.set_saving(Some(saving));
         chain.set_splitting(Some(splitting));
         scope.spawn(move || splitter.run());
+        scope.spawn(move || reception.run());
         let disk = &disk;
         scope.spawn(move || {
             while !disk.load(Ordering::SeqCst) {
