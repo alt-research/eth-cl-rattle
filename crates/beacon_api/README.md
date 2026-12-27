@@ -13,6 +13,11 @@ request makes it panic or run forever.
   answer 501.
 - `Exploring` is what block explorers ask for on top: rewards, committees, blobs, and the
   operations that wait for a block. What a node leaves out is answered with 501.
+- Answers about states can take seconds, such as one with all validators of a large network. A
+  node can make them on another thread: `take_over` hands it such a question with what it is
+  about and about how long the answer takes, and `respond` makes the answer from any `Node`,
+  such as one that has just that state. A node that doesn't take them over has them answered
+  in `serve`, from its `find_state` and `state`.
 - `Connection` is one client. `receive` takes its bytes, `serve` answers from a `Node`,
   and `to_send` and `sent` hand out the answer. One client can send several requests, one
   after the other.

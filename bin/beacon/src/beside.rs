@@ -217,7 +217,7 @@ impl Answerers {
     /// Does all that is to do now, on this thread.
     #[cfg(test)]
     pub fn work(&self) -> usize {
-        self.short.work() + self.long.work()
+        self.short.work().saturating_add(self.long.work())
     }
 
     #[cfg(test)]

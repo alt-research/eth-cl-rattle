@@ -62,6 +62,18 @@ pub struct Api<'n, 'a> {
 /// epoch's start.
 const MOST_EPOCHS: u64 = 16;
 
+/// A state that the archive made.
+fn archived(built: &Built) -> Base {
+    Base {
+        fork: built.s.fork,
+        state: built.state.clone(),
+        root: Some(built.root),
+        slot: built.slot,
+        is_finalized: true,
+        is_optimistic: false,
+    }
+}
+
 fn no_rewards() -> Refusal {
     Refusal::Unknown("the state for these rewards isn't kept any more".to_string())
 }
@@ -219,18 +231,6 @@ impl Api<'_, '_> {
         self.state_at(&checkpoint.root, self.start_of(&checkpoint))
     }
 
-    /// A state that the archive made.
-    fn archived(built: &Built) -> Base {
-        Base {
-            fork: built.s.fork,
-            state: built.state.clone(),
-            root: Some(built.root),
-            slot: built.slot,
-            is_finalized: true,
-            is_optimistic: false,
-        }
-    }
-
     /// The states among which the one is that a request names. Only states that aren't final,
     /// and those that the archive made, are here.
     fn states(&self, id: &Id) -> Matter {
@@ -254,7 +254,7 @@ impl Api<'_, '_> {
             Id::Root(root) => match self.node.block_of_state(root) {
                 Some(block) => (vec![self.state_of(&block)], None),
                 None => match self.archive.and_then(|archive| archive.built_with(root)) {
-                    Some(built) => (vec![Some(Self::archived(built))], None),
+                    Some(built) => (vec![Some(archived(built))], None),
                     // That of an empty slot is found by its slot, not by its root, unless an
                     // epoch begins with it that is justified or final.
                     None => {
@@ -279,7 +279,8 @@ impl Api<'_, '_> {
     }
 
     fn archived_at(&self, slot: u64) -> Option<Base> {
-        self.archive?.built(slot).map(Self::archived)
+        let built = self.archive?.built(slot)?;
+        Some(archived(built))
     }
 
     /// Whether the archive makes an old state. Its answer waits.
