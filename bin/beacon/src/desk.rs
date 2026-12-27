@@ -562,6 +562,11 @@ impl Desk {
             // The votes can have changed what the block should build on.
             self.looked = None;
         }
+        // If there was no block for some epochs, it can take a while until the state is here.
+        let is_ready = self.ready.as_ref().is_some_and(|ready| ready.slot == slot);
+        if !is_ready && node.awaits_state(slot) {
+            return;
+        }
         if let Err(reason) = self.make_ready(node, slot) {
             self.failed = Some((slot, node.head));
             log(&format!(
@@ -690,9 +695,8 @@ impl Desk {
         } else {
             Some(ExecutionRequests::zero(&store.s.at(Fork::Gloas)))
         };
-        let (fork, mut state, _) = store
-            .state_before(place, slot)
-            .map_err(|invalid| invalid.0.to_string())?;
+        let (fork, mut state, _) = node.own_state_before(&parent, slot)?;
+        let store = &mut node.store;
         let s = store.s.at(fork);
         let mut step = Step::new(&s, &mut state, &mut store.shared);
         if step.state.slot < slot {

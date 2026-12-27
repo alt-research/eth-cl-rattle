@@ -20,7 +20,7 @@ use crate::trusted::{check_age, check_network, check_root};
 use database::Database;
 use engine::{BuiltPayload, ClientVersion, PayloadAttributes, PayloadId, Status};
 use follow::{Block, Genesis, check_checkpoint, genesis_block, last_block};
-use fork_choice::{CheckpointState, Execution, PayloadStatus, RESTING, Store, Verdict};
+use fork_choice::{CheckpointState, Execution, PayloadStatus, RESTING, Store, Verdict, Wanted};
 use json::to_hex;
 use kzg::Setup;
 use payload_hash::block_hash;
@@ -788,14 +788,60 @@ impl Node<'_> {
     /// Makes the states again that the fork choice lacked, with the blocks in the database.
     fn revive(&mut self) -> Result<(), String> {
         for wanted in self.store.take_wanted() {
-            while let Some(job) = Job::toward(&self.store, &wanted) {
-                let database = &self.database;
-                let read = |name: &store::Name| database.block(&name.root);
-                let revived = job.run(self.settings.spec, &read, &|| false)?;
-                revived.bring_back(&mut self.store);
-            }
+            self.make_again(&wanted)?;
         }
         Ok(())
+    }
+
+    fn make_again(&mut self, wanted: &Wanted) -> Result<(), String> {
+        while let Some(job) = Job::toward(&self.store, wanted) {
+            let database = &self.database;
+            let read = |name: &store::Name| database.block(&name.root);
+            let revived = job.run(self.settings.spec, &read, &|| false)?;
+            revived.bring_back(&mut self.store);
+        }
+        Ok(())
+    }
+
+    /// The state that a block of our own goes on from, as `Store::state_before` gives it. It is
+    /// made at once if it isn't here, since a validator waits.
+    pub fn own_state_before(
+        &mut self,
+        parent: &Root,
+        slot: u64,
+    ) -> Result<(Fork, BeaconState, Totals), String> {
+        let wanted = Wanted {
+            root: *parent,
+            epoch: self.store.epoch_of(slot),
+        };
+        let Some(place) = self.store.find(parent) else {
+            return Err("there is no head".to_string());
+        };
+        if !self.store.has_or_wants_before(place, slot) {
+            self.make_again(&wanted)?;
+        }
+        self.store
+            .state_before(place, slot)
+            .map_err(|invalid| invalid.0.to_string())
+    }
+
+    /// Whether another thread has to make the state first that a block on the head goes on from.
+    /// It is wanted then.
+    pub fn awaits_state(&mut self, slot: u64) -> bool {
+        match self.store.find(&self.head) {
+            Some(head) if self.revives_later => !self.store.has_or_wants_before(head, slot),
+            _ => false,
+        }
+    }
+
+    /// Wants the states that the node itself needs, if they aren't here: the head's, and that of
+    /// the last justified block, whose validators' votes count.
+    pub fn want_own_states(&mut self) {
+        for root in [self.head, self.store.justified.root] {
+            if let Some(place) = self.store.find(&root) {
+                self.store.has_or_wants(place);
+            }
+        }
     }
 
     /// Checks a block and adds it. Gives whether it is added. If not, the execution client
@@ -1362,6 +1408,10 @@ impl Node<'_> {
         }
         self.head = head.root;
         self.is_full = is_full;
+        // Votes can move them to blocks whose states have left the memory.
+        self.has_state(&head.root)?;
+        let justified = self.store.justified.root;
+        self.has_state(&justified)?;
         if let Some(light) = &mut self.light {
             light.on_head(&head.root, &mut self.database)?;
         }

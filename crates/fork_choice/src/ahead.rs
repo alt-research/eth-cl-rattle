@@ -5,7 +5,7 @@
 // it. The state doesn't depend on that block, so it can be made in the slot before.
 
 use crate::store::{CheckpointState, Store};
-use transition::{Outcome, Totals};
+use transition::{Invalid, Outcome, Totals};
 use types::{BeaconBlock, BeaconState, Checkpoint, Fork, Root, Ssz};
 
 /// How many epochs `prepare_epoch` goes on at most. Lighthouse stops at 256 slots, but
@@ -64,15 +64,37 @@ impl Store {
         place: usize,
         slot: u64,
     ) -> Outcome<(Fork, BeaconState, Totals)> {
-        let epoch = self.epoch_of(slot);
-        match self.nearest(place, slot) {
-            Some(found) if !self.is_far(found.1.slot, epoch) => Ok(found),
-            _ => Err(self.want(place, slot)),
+        if !self.has_before(place, slot) {
+            return Err(self.want(place, slot));
+        }
+        self.nearest(place, slot)
+            .ok_or(Invalid("a state isn't here"))
+    }
+
+    /// Whether `state_before` has a state for a slot. If not, it is wanted.
+    pub fn has_or_wants_before(&mut self, place: usize, slot: u64) -> bool {
+        let is_here = self.has_before(place, slot);
+        if !is_here {
+            self.want(place, slot);
+        }
+        is_here
+    }
+
+    fn has_before(&self, place: usize, slot: u64) -> bool {
+        match self.find_nearest(place, slot) {
+            Some((_, state, _)) => !self.is_far(state.slot, self.epoch_of(slot)),
+            None => false,
         }
     }
 
-    /// The same, however far it is from the slot. `None` if there is no such state here.
+    /// The same as `state_before`, however far it is from the slot. `None` if there is no such
+    /// state here.
     pub fn nearest(&self, place: usize, slot: u64) -> Option<(Fork, BeaconState, Totals)> {
+        let (fork, state, totals) = self.find_nearest(place, slot)?;
+        Some((fork, state.clone(), *totals))
+    }
+
+    fn find_nearest(&self, place: usize, slot: u64) -> Option<(Fork, &BeaconState, &Totals)> {
         let entry = self.entries.get(place)?;
         let mut found = entry
             .state()
@@ -87,8 +109,7 @@ impl Store {
         {
             found = Some((ahead.fork, &ahead.state, &ahead.totals));
         }
-        let (fork, state, totals) = found?;
-        Some((fork, state.clone(), *totals))
+        found
     }
 
     /// If a block is the first one of its epoch, the state after the block before it, for the

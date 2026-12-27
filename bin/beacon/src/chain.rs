@@ -23,7 +23,7 @@ use crate::packing::Packing;
 use crate::prover::{Ended, Job, Proved, Proving};
 use crate::proving::{BlockColumns, which_are_proved};
 use crate::queue::Queue;
-use crate::reviving::Reviving;
+use crate::reviving::{Need, Reviving};
 use crate::saver::{After, Job as SaveJob, Saving};
 use crate::serve::Library;
 use crate::server::Server;
@@ -263,6 +263,11 @@ fn take_verdict(
         verdict,
     });
     true
+}
+
+/// For what a state is needed that a block lacked, if a validator signed that block.
+fn need_of(is_of_use: bool) -> Need {
+    if is_of_use { Need::Block } else { Need::Vote }
 }
 
 fn verdict(result: &Result<(), Refusal>) -> Verdict {
@@ -561,7 +566,9 @@ impl<'a> Chain<'a> {
             }
         }
         if self.follows {
+            self.note_lacking(Need::Vote);
             self.desk.prepare(&mut self.node);
+            self.note_lacking(Need::Own);
         }
         let store = &self.node.store;
         let (slot, epoch) = (store.current_slot(), store.current_epoch());
@@ -1302,6 +1309,9 @@ impl<'a> Chain<'a> {
 
     /// Takes the states that the other thread made again, and says which ones are needed next.
     fn take_revived(&mut self) {
+        self.note_lacking(Need::Vote);
+        self.node.want_own_states();
+        self.note_lacking(Need::Own);
         if let Some(reviving) = &mut self.reviving
             && reviving.run(&mut self.node.store)
         {
@@ -1309,10 +1319,10 @@ impl<'a> Chain<'a> {
         }
     }
 
-    /// Notes the states that something lacked: a block or its payload, or something else.
-    fn note_lacking(&mut self, is_for_block: bool) {
+    /// Notes the states that something lacked.
+    fn note_lacking(&mut self, need: Need) {
         if let Some(reviving) = &mut self.reviving {
-            reviving.note(&mut self.node.store, is_for_block);
+            reviving.note(&mut self.node.store, need);
         }
     }
 
@@ -1394,7 +1404,7 @@ impl<'a> Chain<'a> {
             return;
         }
         // Those of blocks whose states have left the memory wait until these are back.
-        self.note_lacking(false);
+        self.note_lacking(Need::Vote);
         let mut awake = Vec::with_capacity(roots.len());
         for root in roots {
             match self.node.has_state(&root) {
@@ -1403,7 +1413,7 @@ impl<'a> Chain<'a> {
                 Err(reason) => log(&format!("A state can't be made again: {reason}")),
             }
         }
-        self.note_lacking(true);
+        self.note_lacking(Need::Block);
         let is_awake = |root: &Root| awake.contains(root);
         for (root, slot, ssz) in self.pool.unchecked_payloads(&is_awake) {
             match self.node.check_payload(&root, &ssz) {
@@ -1629,7 +1639,7 @@ impl<'a> Chain<'a> {
         if s.fork != fork {
             return Err(Refusal::Reject("a block is of another fork than its topic"));
         }
-        self.note_lacking(false);
+        self.note_lacking(Need::Vote);
         let result = self.gate().block(&signed);
         let is_of_use = match result {
             Ok(()) => true,
@@ -1647,7 +1657,7 @@ impl<'a> Chain<'a> {
                     && self.gate().is_signed(&signed)
             }
         };
-        self.note_lacking(is_of_use);
+        self.note_lacking(need_of(is_of_use));
         if is_of_use {
             self.hold(None, from, &s, signed, ssz);
         }
@@ -2087,9 +2097,9 @@ impl<'a> Chain<'a> {
     /// Adds a block, or refuses it. If the execution client has no answer, the block goes
     /// back.
     fn add(&mut self, ready: Ready) -> Result<(), String> {
-        self.note_lacking(false);
+        self.note_lacking(Need::Vote);
         let added = self.node.try_to_add(&ready.block.signed);
-        self.note_lacking(added == Ok(false));
+        self.note_lacking(need_of(added == Ok(false)));
         if added == Ok(false) {
             let later = milliseconds().saturating_add(RETRY_TIME);
             self.pool.put_back(ready, later);

@@ -929,7 +929,9 @@ fn a_state_that_left_is_asked_for_once() {
 #[test]
 fn many_epochs_are_left_to_others() {
     let slots = Spec::minimal(Fork::Heze).slots_per_epoch;
-    let s = spec(FAR_FUTURE);
+    let mut s = spec(FAR_FUTURE);
+    // The keys here aren't points, so no new sync committee can be made of them.
+    s.epochs_per_sync_committee_period = 1000;
     let mut store = store(&s, |_| {});
     go_to(&mut store, 20 * slots);
     let root = store.entries[0].root;

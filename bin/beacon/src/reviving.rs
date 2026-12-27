@@ -33,6 +33,17 @@ const EPOCH_COST: u64 = 4;
 /// So many states can be waited for at once.
 const MOST_WAITING: usize = 8;
 
+/// What waits for a state. The later ones here go first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Need {
+    /// Votes, whose signatures can only be checked with it, or questions.
+    Vote,
+    /// A block that a validator signed, or its payload.
+    Block,
+    /// The node itself: for its head, for who counts, or for a block of its validators.
+    Own,
+}
+
 /// One piece of the way to a state.
 pub struct Job {
     wanted: Wanted,
@@ -193,8 +204,7 @@ impl Job {
 pub struct Reviving {
     jobs: Queue<Job>,
     done: Queue<(Wanted, Result<Revived, String>)>,
-    /// What is waited for, and whether a block that a validator signed waits for it.
-    waiting: Vec<(Wanted, bool)>,
+    waiting: Vec<(Wanted, Need)>,
     is_busy: bool,
 }
 
@@ -204,38 +214,38 @@ impl Reviving {
         self.done.ring(bell);
     }
 
-    /// Notes what the fork choice lacked since the last time. What a block needs goes before
-    /// what votes need, whose signatures can only be checked with it.
-    pub fn note(&mut self, store: &mut Store, is_for_block: bool) {
+    /// Notes what the fork choice lacked since the last time, and for what.
+    pub fn note(&mut self, store: &mut Store, need: Need) {
         for wanted in store.take_wanted() {
             let mut is_known = false;
-            for (waiting, is_urgent) in &mut self.waiting {
+            for (waiting, known) in &mut self.waiting {
                 if *waiting == wanted {
                     is_known = true;
-                    *is_urgent = *is_urgent || is_for_block;
+                    if *known < need {
+                        *known = need;
+                    }
                 }
             }
             if is_known {
                 continue;
             }
             if self.waiting.len() >= MOST_WAITING {
-                let vote = self.waiting.iter().position(|(_, is_urgent)| !is_urgent);
-                match vote {
-                    Some(vote) if is_for_block && vote < self.waiting.len() => {
-                        self.waiting.remove(vote);
+                // One that matters less makes room. It is asked for again.
+                match self.waiting.iter().position(|(_, known)| *known < need) {
+                    Some(less) if less < self.waiting.len() => {
+                        self.waiting.remove(less);
                     }
-                    // It is asked for again.
                     _ => continue,
                 }
             }
-            self.waiting.push((wanted, is_for_block));
+            self.waiting.push((wanted, need));
         }
     }
 
     /// Takes the states that were made, and orders the next piece. Gives whether one is here
     /// now that something waits for.
     pub fn run(&mut self, store: &mut Store) -> bool {
-        self.note(store, false);
+        self.note(store, Need::Vote);
         let mut is_here = false;
         for (wanted, result) in self.done.take() {
             self.is_busy = false;
@@ -256,19 +266,17 @@ impl Reviving {
         if self.is_busy {
             return is_here;
         }
-        let mut best: Option<(bool, u64, Wanted)> = None;
-        for (wanted, is_urgent) in &self.waiting {
+        let mut best: Option<(Need, u64, Wanted)> = None;
+        for (wanted, need) in &self.waiting {
             let Some(distance) = distance(store, wanted) else {
                 continue;
             };
             let is_better = match &best {
-                Some((urgent, nearest, _)) => {
-                    *is_urgent && !urgent || is_urgent == urgent && distance < *nearest
-                }
+                Some((other, nearest, _)) => *need > *other || need == other && distance < *nearest,
                 None => true,
             };
             if is_better {
-                best = Some((*is_urgent, distance, *wanted));
+                best = Some((*need, distance, *wanted));
             }
         }
         if let Some((_, _, wanted)) = best {

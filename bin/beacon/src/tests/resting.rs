@@ -3,11 +3,12 @@
 
 use super::explorer::{extend, genesis, save, spec};
 use super::late::make;
+use super::light::with_real_keys;
 use crate::chain::Chain;
 use crate::network::{Event, Share};
 use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
-use crate::reviving::Reviver;
+use crate::reviving::{Need, Reviver};
 use crate::saver::Saver;
 use follow::Genesis;
 use fork_choice::Wanted;
@@ -99,9 +100,20 @@ fn with_chain(
     ago: u64,
     look: impl FnOnce(Node, &mut Grown, &[Root], &Settings, &Genesis),
 ) {
-    let s = spec(Fork::Fulu);
+    with_chain_of(Fork::Fulu, name, slots, ago, look);
+}
+
+fn with_chain_of(
+    fork: Fork,
+    name: &str,
+    slots: u64,
+    ago: u64,
+    look: impl FnOnce(Node, &mut Grown, &[Root], &Settings, &Genesis),
+) {
+    let s = spec(fork);
     let folder = Folder::new(name);
-    let state = genesis(&s, slots + ago);
+    // The sync committees change on the way.
+    let state = with_real_keys(&s, genesis(&s, slots + ago));
     let file = folder.0.join("genesis.ssz");
     std::fs::write(&file, encode(&s, &state)).unwrap();
     let data = folder.0.join("data").to_str().unwrap().to_string();
@@ -203,13 +215,13 @@ fn a_block_waits_for_the_state_before_it() {
         let (far_root, far_block) = grown.make(&far, 402, 1);
         let (near_root, near_block) = grown.make(&near, 403, 1);
         assert_eq!(node.try_to_add(&far_block), Ok(false));
-        reviving.note(&mut node.store, true);
+        reviving.note(&mut node.store, Need::Block);
         assert_eq!(node.try_to_add(&near_block), Ok(false));
-        reviving.note(&mut node.store, true);
+        reviving.note(&mut node.store, Need::Block);
         // What votes need comes last, also if it isn't far.
         let place = node.store.find(&chain[250]).unwrap();
         assert!(!node.store.has_or_wants(place));
-        reviving.note(&mut node.store, false);
+        reviving.note(&mut node.store, Need::Vote);
         // The nearer one is made first, though it came later.
         let mut added = Vec::new();
         let mut turns = 0;
@@ -236,6 +248,38 @@ fn a_block_waits_for_the_state_before_it() {
         }
         assert!(has_state(&node, &chain[250]));
         grown.check(&node, &chain[250]);
+    });
+}
+
+/// However many blocks wait for states, that of the node's own head is made first.
+#[test]
+fn the_node_s_own_needs_come_first() {
+    with_chain("own", 400, 4, |mut node, grown, chain, _, _| {
+        let (reviver, mut reviving) = Reviver::new(&grown.s, node.database.files());
+        node.revives_later = true;
+        for (number, place) in (120..130).enumerate() {
+            let need = if number < 2 { Need::Vote } else { Need::Block };
+            assert_eq!(node.has_state(&chain[place]), Ok(false));
+            reviving.note(&mut node.store, need);
+        }
+        // As if the votes had moved the head.
+        node.head = chain[20];
+        assert!(!has_state(&node, &chain[20]));
+        node.want_own_states();
+        reviving.note(&mut node.store, Need::Own);
+        assert!(!reviving.run(&mut node.store));
+        reviver.work();
+        assert!(reviving.run(&mut node.store));
+        assert!(has_state(&node, &chain[20]));
+        grown.check(&node, &chain[20]);
+        assert!((120..130).all(|place| !has_state(&node, &chain[place])));
+        // Then the blocks', but not all, since there is only room for eight.
+        for _ in 0..20 {
+            reviver.work();
+            reviving.run(&mut node.store);
+        }
+        assert!(!has_state(&node, &chain[120]) && !has_state(&node, &chain[121]));
+        assert!(has_state(&node, &chain[128]));
     });
 }
 
@@ -290,7 +334,8 @@ fn a_restart_does_not_bring_all_states_back() {
 /// Once the validators vote again, the chain becomes final, and the old blocks go.
 #[test]
 fn a_chain_becomes_final_again() {
-    with_chain("final", 250, 90, |mut node, _, chain, _, _| {
+    // `extend` only makes votes from before Electra.
+    with_chain_of(Fork::Deneb, "final", 250, 90, |mut node, _, chain, _, _| {
         for slot in 251..=330 {
             extend(&mut node, slot);
         }

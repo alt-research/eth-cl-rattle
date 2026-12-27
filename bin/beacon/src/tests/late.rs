@@ -4,6 +4,7 @@ use super::execution::Client;
 use super::explorer::{genesis, save, spec, with_client};
 use crate::desk::{Desk, recent_slots};
 use crate::node::Node;
+use crate::reviving::{Need, Reviver};
 use builder::Slot;
 use fork_choice::PayloadStatus;
 use payload_hash::block_hash;
@@ -340,4 +341,51 @@ fn a_proposer_that_the_head_does_not_know_may_be_ours() {
         assert!(node.own_slots.is_empty());
         assert!(desk.ready.is_some_and(|ready| ready.slot == 18));
     });
+}
+
+/// After some epochs without blocks, another thread makes the state that our block goes on from.
+/// The desk waits for it, and doesn't give the slot up. A validator who asks for the block gets
+/// it at once.
+#[test]
+fn a_proposer_after_empty_epochs_gets_its_state() {
+    for asks in [true, false] {
+        let name = format!("empty-epochs-{asks}");
+        let client = Client::new(&name);
+        let s = spec(Fork::Fulu);
+        let state = genesis(&s, 45);
+        let engine = Some((client.url.as_str(), client.secret.as_str()));
+        with_client(&name, &s, &state, engine, |node| {
+            let mut desk = Desk::new();
+            // By then, any of them can be the proposer.
+            for validator in 0..64 {
+                desk.pay(validator, [7; 20], 44 / s.slots_per_epoch);
+            }
+            let first = node.head;
+            add(node, &first, 1);
+            node.settle().unwrap();
+            let (reviver, mut reviving) = Reviver::new(&s, node.database.files());
+            node.revives_later = true;
+            set_time(node, 44, 100);
+            for _ in 0..3 {
+                desk.prepare(node);
+                assert!(desk.ready.is_none());
+                // It is asked for each time.
+                let wanted = node.store.take_wanted();
+                assert_eq!((wanted[0].root, wanted[0].epoch), (node.head, 5));
+            }
+            desk.prepare(node);
+            if asks {
+                desk.make_ready(node, 45).unwrap();
+            } else {
+                reviving.note(&mut node.store, Need::Own);
+                assert!(!reviving.run(&mut node.store));
+                reviver.work();
+                assert!(reviving.run(&mut node.store));
+                desk.prepare(node);
+            }
+            let ready = desk.ready.as_ref().unwrap();
+            assert_eq!((ready.slot, ready.state.slot), (45, 45));
+            assert!(ready.errand.is_some());
+        });
+    }
 }
