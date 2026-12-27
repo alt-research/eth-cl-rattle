@@ -42,6 +42,10 @@ pub struct Planner {
     head: Option<Place>,
     /// The slot after the last block that was given on, or after the empty ones since.
     next_slot: u64,
+    /// The slot after the last block that was given on. The other node may have said that
+    /// slots after it were empty although they weren't, so they are asked for again when
+    /// something goes wrong.
+    given_slot: u64,
     /// Blocks whose parents aren't known. Each is the parent of the one before.
     waiting: Vec<Block>,
 }
@@ -52,6 +56,7 @@ impl Planner {
         Planner {
             head: None,
             next_slot: slot.saturating_add(1),
+            given_slot: slot.saturating_add(1),
             waiting: Vec::new(),
         }
     }
@@ -119,6 +124,7 @@ impl Planner {
             if let Some(newest) = self.waiting.first() {
                 let after = newest.place.slot.saturating_add(1);
                 self.next_slot = self.next_slot.max(after);
+                self.given_slot = self.given_slot.max(after);
             }
             let mut blocks = std::mem::take(&mut self.waiting);
             blocks.reverse();
@@ -135,9 +141,10 @@ impl Planner {
         Ok(Vec::new())
     }
 
-    /// Asks for the head again.
+    /// Asks for the head again, and for the slots after the last block that was given on.
     pub fn forget(&mut self) {
         self.head = None;
         self.waiting.clear();
+        self.next_slot = self.given_slot;
     }
 }

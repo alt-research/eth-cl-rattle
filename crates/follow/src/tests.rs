@@ -172,6 +172,38 @@ fn wrong_blocks() {
     assert_eq!(planner.next(), Ask::Head);
 }
 
+/// A node that said that slots were empty although they weren't can't stop it for good.
+#[test]
+fn slots_said_to_be_empty_are_asked_for_again() {
+    let mut pair = Pair::new();
+    for slot in 1..=5000 {
+        pair.theirs.push((slot, slot, slot - 1));
+    }
+    let head = Place {
+        slot: 5000,
+        root: root(5000),
+    };
+    pair.planner.go_to(head);
+    while let Ask::BlockAt(_) = pair.planner.next() {
+        assert!(pair.planner.take(None, false, 0).unwrap().is_empty());
+    }
+    // From near the head back, the blocks are too many.
+    let mut slot = 5000;
+    loop {
+        assert_eq!(pair.planner.next(), Ask::BlockOf(root(slot)));
+        let taken = pair
+            .planner
+            .take(Some(block(slot, slot, slot - 1)), false, 0);
+        if taken.is_err() {
+            break;
+        }
+        slot -= 1;
+    }
+    // Once it tells the truth, all blocks come.
+    pair.follow(0).unwrap();
+    assert_eq!(pair.ours.len(), 5001);
+}
+
 #[test]
 fn the_genesis() {
     let s = Spec::mainnet(Fork::Fulu);
