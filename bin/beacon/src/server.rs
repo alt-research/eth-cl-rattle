@@ -539,8 +539,9 @@ impl Client {
         self.is_behind = false;
         for _ in 0..MOST_ANSWERS {
             if budget.is_spent() {
-                // The next round begins with it.
+                // The next round begins with it. What is made goes on.
                 self.is_behind = true;
+                self.send(now);
                 return;
             }
             let had_answer = !self.talk.to_send().is_empty();
