@@ -1,8 +1,10 @@
 // Looks at states of the beacon chain, and applies blocks to them.
 
+mod apart;
 mod api;
 mod archive;
 mod backfill;
+mod beside;
 mod blinding;
 mod builders;
 mod chain;
@@ -29,7 +31,6 @@ mod prover;
 mod proving;
 mod queue;
 mod reviving;
-mod rewards;
 mod saver;
 mod secure;
 mod serve;

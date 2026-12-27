@@ -40,6 +40,19 @@ pub enum EngineError {
     Answer(&'static str),
 }
 
+/// At most 200 bytes of the execution client's words, without line ends, for the log.
+fn short(text: &str) -> String {
+    let mut kept = String::new();
+    for letter in text.chars() {
+        if kept.len() >= 200 {
+            kept.push('…');
+            break;
+        }
+        kept.push(if letter.is_control() { ' ' } else { letter });
+    }
+    kept
+}
+
 fn root(value: &Json) -> Result<Option<Root>, EngineError> {
     if value.is_null() {
         return Ok(None);
@@ -62,11 +75,11 @@ pub(crate) fn result(text: &[u8]) -> Result<Json, EngineError> {
         && !error.is_null()
     {
         let code = match error.get("code") {
-            Some(Json::Number(digits)) => digits.clone(),
+            Some(Json::Number(digits)) => short(digits),
             _ => String::new(),
         };
         let message = match error.get("message").and_then(|value| value.text()) {
-            Some(message) => message.to_string(),
+            Some(message) => short(message),
             None => String::new(),
         };
         return Err(EngineError::Call(code, message));
@@ -98,7 +111,7 @@ fn payload_status(value: &Json) -> Result<PayloadStatus, EngineError> {
     let error = value
         .get("validationError")
         .and_then(|value| value.text())
-        .map(|text| text.to_string());
+        .map(short);
     Ok(PayloadStatus {
         status,
         latest_valid_hash,

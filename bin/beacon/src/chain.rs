@@ -8,6 +8,7 @@
 use crate::api::{Api, Told};
 use crate::archive::Archive;
 use crate::backfill::Backfiller;
+use crate::beside::Beside;
 use crate::blinding::Blinding;
 use crate::clock::{milliseconds, seconds};
 use crate::desk::{Desk, Own, OwnPayload};
@@ -203,6 +204,8 @@ pub struct Chain<'a> {
     /// The epoch in which freed memory was given back last.
     released: Option<u64>,
     archive: Option<Archive>,
+    /// Answers questions about states on other threads. Without it, this one does.
+    beside: Option<Beside>,
     /// Keeps old payloads without their bodies, with an execution client.
     blinding: Option<Blinding>,
     packing: Option<Packing>,
@@ -358,6 +361,7 @@ impl<'a> Chain<'a> {
             prepared: [0; 32],
             released: None,
             archive: None,
+            beside: None,
             blinding: None,
             packing: None,
             reviving: None,
@@ -397,6 +401,10 @@ impl<'a> Chain<'a> {
 
     pub fn set_splitting(&mut self, splitting: Option<Splitting>) {
         self.desk.splitting = splitting;
+    }
+
+    pub fn set_beside(&mut self, beside: Option<Beside>) {
+        self.beside = beside;
     }
 
     pub fn set_archive(&mut self, archive: Option<Archive>) {
@@ -508,6 +516,9 @@ impl<'a> Chain<'a> {
                 front.server.publish(&event);
             }
         }
+        if let Some(beside) = &mut self.beside {
+            beside.run();
+        }
         let mut api = Api {
             node: &mut self.node,
             seen: &mut self.seen,
@@ -529,6 +540,7 @@ impl<'a> Chain<'a> {
             is_syncing,
             archive: self.archive.as_ref(),
             blinding: self.blinding.as_ref(),
+            beside: self.beside.as_mut(),
         };
         front
             .server

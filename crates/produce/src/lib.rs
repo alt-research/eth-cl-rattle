@@ -16,7 +16,8 @@ pub use blobs::{
     signed_header,
 };
 pub use block::{
-    Kept, Produced, Wish, make_block, make_block_with_bid, parent_hash, payload_attributes,
+    Kept, Produced, Wish, check_reveal, make_block, make_block_with_bid, parent_hash,
+    payload_attributes,
 };
 pub use errand::{Errand, Next};
 

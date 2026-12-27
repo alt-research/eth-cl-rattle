@@ -240,6 +240,15 @@ here is written anew.
 | Sleeping until the first timer is due, and no longer | Nimbus (chronos gives `epoll` the time until its first timer), Teku (one thread for all delays) |
 | Sockets read and written beside the thread that uses what comes over them | All three, through `epoll`. Here threads block in the sockets, as Rust's library can't wait for several at once |
 
+For the answers that the Beacon API gives about states, in [beside.rs](../bin/beacon/src/beside.rs)
+and [apart.rs](../bin/beacon/src/apart.rs). Lighthouse was read again for it on December 27, 2026.
+
+| Idea | Where it is known from |
+|---|---|
+| Answers about states are made beside the chain, on threads of their own, from a copy of the state that shares its memory | Lighthouse |
+| Questions that take long have a queue of their own, so that short ones don't wait for them | Lighthouse (two priorities for the API's requests) |
+| An API on this machine only answers clients that call it by an address, `localhost` or a name that an option allows | Geth (`--http.vhosts`), Teku (`--rest-api-host-allowlist`) |
+
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),
 [requests between nodes](../crates/reqresp/README.md) and

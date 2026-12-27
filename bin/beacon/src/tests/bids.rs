@@ -569,6 +569,44 @@ fn builders_are_asked_for_bids() {
         assert_eq!(builder.made.lock().unwrap().asked.len(), 1);
     }
 
+    // While the proposer's request waits for its builders, no other takes its place, be it one
+    // without a reveal or one with somebody else's. They ask no builder either.
+    chain.propose(slot);
+    let slot = FIRST + 4;
+    let s = chain.node.spec_at(slot);
+    let (index, _) = proposer(&mut chain, slot);
+    let builders = Builders::new(&mut chain, slot);
+    let silent = named(&s, slot, Way::Silent, None);
+    let stranger = named(&s, slot, Way::Takes, None);
+    let randao = chain.sign(index, &1u64, DOMAIN_RANDAO, slot);
+    let wrong = chain.sign(index ^ 1, &1u64, DOMAIN_RANDAO, slot);
+    let mut wishes = Wishes {
+        builders: vec![builders.honest.entry.clone(), silent.entry.clone()],
+        ..Wishes::none()
+    };
+    chain.wait_for(slot);
+    let new =
+        chain.api(|api| api.new_block(slot, types::Reveal::Signature(randao), &[9; 32], &wishes));
+    let ticket = match new {
+        Err(Refusal::Later(ticket)) => ticket,
+        other => panic!("it waits for no builder: {:?}", other.err()),
+    };
+    for reveal in [transition::constants::INFINITY_SIGNATURE, wrong] {
+        let others = Wishes {
+            builders: vec![stranger.entry.clone()],
+            ..Wishes::none()
+        };
+        let new = chain
+            .api(|api| api.new_block(slot, types::Reveal::Signature(reveal), &[9; 32], &others));
+        assert_eq!(new.is_ok(), reveal != wrong);
+    }
+    wishes.ticket = Some(ticket);
+    let new = ask_block(&mut chain, slot, &randao, wishes);
+    assert!(new.builder_url.is_some());
+    assert_eq!(bid_of(&new.block).value, 3);
+    pause(300);
+    assert!(stranger.made.lock().unwrap().asked.is_empty());
+
     // Before the first block of an epoch, the head's state doesn't know the proposers of the
     // next one yet. Their preferences go to the builder all the same.
     let per_epoch = chain.node.settings.spec.slots_per_epoch;

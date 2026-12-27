@@ -41,6 +41,8 @@ const LARGE: usize = 1 << 26;
 const ROUND_MS: u64 = 100;
 /// How long a client may take to close, too, once all is said.
 const LAST_SECONDS: u64 = 2;
+/// How long a client may be silent, in seconds, once others wait for its place.
+const IDLE_SECONDS: u64 = 2;
 /// How long a client may wait for an answer that is being made, such as an old state.
 const WAIT_SECONDS: u64 = 600;
 /// Clients that get events get at least a comment after so many seconds.
@@ -110,6 +112,9 @@ pub struct Server {
     bell: Bell,
     /// For the API with TLS.
     tls: Option<ServerConfig>,
+    /// If not every name of this machine will do for the API, those that do besides its
+    /// addresses.
+    pub hosts: Option<Vec<String>>,
     clients: Vec<Client>,
     /// The client with which the next round begins.
     first: usize,
@@ -179,6 +184,7 @@ impl Server {
             metrics: listen(ip, metrics, bell)?,
             bell: bell.clone(),
             tls,
+            hosts: None,
             clients: Vec::new(),
             first: 0,
             buffer: vec![0; 1 << 16],
@@ -212,12 +218,36 @@ impl Server {
     /// sleep, since nobody rings the bell for it again: a client can be let in, or something
     /// came from one that isn't read yet, though the client is read now, or not answered.
     pub fn has_more(&self) -> bool {
-        let has_more = |door: &Option<Door>| door.as_ref().is_some_and(Door::has_more);
-        (has_more(&self.api) || has_more(&self.metrics)) && self.has_room(self.waiting())
+        self.has_arrivals() && self.has_room(self.waiting())
             || self
                 .clients
                 .iter()
                 .any(|client| client.is_behind || client.stream.has_more() && client.reads())
+    }
+
+    /// Whether somebody waits to be let in.
+    fn has_arrivals(&self) -> bool {
+        let has_more = |door: &Option<Door>| door.as_ref().is_some_and(Door::has_more);
+        has_more(&self.api) || has_more(&self.metrics)
+    }
+
+    /// Ends the client that has been silent for longest, if there is no room for one that waits
+    /// to be let in. Else clients that send nothing, or a byte now and then, could keep all
+    /// others out.
+    fn make_room(&mut self, now: u64) {
+        let mut longest: Option<&mut Client> = None;
+        for client in &mut self.clients {
+            let is_longer = match &longest {
+                Some(other) => client.written < other.written,
+                None => true,
+            };
+            if is_longer && client.is_idle(now) {
+                longest = Some(client);
+            }
+        }
+        if let Some(client) = longest {
+            client.is_gone = true;
+        }
     }
 
     /// How many clients wait for an answer that is being made.
@@ -271,7 +301,11 @@ impl Server {
                     }),
                 };
                 if let Some(secure) = secure {
-                    self.add(stream, secure, Talk::Api(Connection::new()), now);
+                    let mut connection = Connection::new();
+                    if let Some(hosts) = &self.hosts {
+                        connection.limit_hosts(hosts);
+                    }
+                    self.add(stream, secure, Talk::Api(connection), now);
                 }
             }
             if let Some(stream) = accept(self.metrics.as_ref(), &self.bell) {
@@ -321,6 +355,15 @@ impl Server {
             self.first = last.saturating_add(1);
         }
         self.clients.retain(|client| !client.is_gone);
+        if self.has_arrivals() && !self.has_room(self.waiting()) {
+            self.make_room(now);
+            self.clients.retain(|client| !client.is_gone);
+        }
+        let mut asked = Vec::new();
+        for client in &self.clients {
+            asked.extend(client.talk.number());
+        }
+        node.still_asked(&asked);
     }
 }
 
@@ -420,6 +463,14 @@ impl Talk {
         match self {
             Talk::Api(connection) => connection.is_waiting(),
             Talk::Metrics(..) => false,
+        }
+    }
+
+    /// The number of the answer that the node makes for it beside its chain.
+    fn number(&self) -> Option<u64> {
+        match self {
+            Talk::Api(connection) => connection.number(),
+            Talk::Metrics(..) => None,
         }
     }
 
@@ -691,6 +742,16 @@ impl Client {
                 return;
             }
         }
+    }
+
+    /// Whether it has been silent for a while, though the node owes it nothing. A stream of
+    /// events may be silent.
+    fn is_idle(&self, now: u64) -> bool {
+        let is_owed = self.is_behind
+            || self.talk.is_waiting()
+            || self.talk.is_parked()
+            || self.talk.has_events();
+        !is_owed && now.saturating_sub(self.written) >= IDLE_SECONDS
     }
 
     /// Ends a client that takes too long, and keeps a stream of events alive.

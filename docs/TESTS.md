@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# f572e816a781458a67d8f73559c0400b9ae2373b112eca887413b892ade6ba60
+# 103ac6709eb187abd8391884708cec5295d8b2b5181366c9685894dcf6ecc882
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # 3cf7d8449dc05d9aa53e1e07ee85f3f0334f9cb1f5018f47ca7c38b18f0bd899
-# fb62bab7e615eccb8226cf493562814fff85d478d6f7d800b677190f54984e2c
-# 5cb2347349ef9a3da69f43f589787d29812c0f7185ed4493316c6b65d6c5c49a
+# 4c721d356959e641efade6f2cf954e75dd036c15d93d4d6c907c6b183b60b259
+# 3aed690aa82daca8b9ffbe9895a05c6927550070e1a1f95e452c8b3578027ab5
 # b617fec69a79ff52981faca4133f7a60a6aab9870bb1f1551ecf5c18a4031884
 ```
 
@@ -1534,6 +1534,42 @@ The slowest answer of this node took 120 ms, and Teku's slowest 51 ms. The chain
 answers, so a request waits while that applies a block, which is probably why. The tests hadn't noticed, as their server looked for work every
 millisecond. `tests/answers.rs` now has one that sleeps as the node does. All three of its tests, and
 the one of the API over TLS, fail with the server as it was.
+
+### While others ask for much
+
+On December 27, 2026, seven clients followed Hoodi on one machine, and an eighth node was this client
+as it was before (c5aee7e). Hoodi has about 1.7 million validators. Until then, the chain's thread made each
+answer itself. Now threads beside it make those about states (1096e58).
+
+After 15 minutes at the head, two connections asked one node again and again for all validators of the
+newest state, 833 MB of JSON, for 90 seconds. Meanwhile, a third asked for its newest block
+and whether it is synced, with a pause of 50 ms after each pair. The nodes had their turn one after another.
+Then the same was done with the whole state, 248 MB of SSZ. The times of the third one's answers are in ms, as the median
+and as what 99 of 100 stayed within. "New blocks" is how long after the start of a slot the node first gave that slot's
+block, as the median:
+
+| Node | Alone | While all validators are asked for | While the state is asked for | New blocks, the same three, s |
+|---|---|---|---|---|
+| This node before | 2 / 52 | 2 / 3,106 | 4 / 1,408 | 1.0, 3.1, 1.6 |
+| **This node now** | 2 / 55 | **2 / 64** | **3 / 82** | 1.5, **1.0**, 1.5 |
+| ethlambda 2.0.1 | 2 / 7 | 4 / 37 | 2 / 38 | 1.7, 1.2, 1.1 |
+| Grandine | 1 / 4 | 2 / 34 | 2 / 44 | 1.2, 1.4, 1.7 |
+| Lighthouse | 2 / 13 | 3 / 44 | 3 / 68 | 1.5, 1.7, 2.0 |
+| Teku | 2 / 6 | 2 / 18 | 2 / 6 | 12.2, 12.2, 12.2 |
+| Lodestar | 2 / 10 | No answers for 71 s | 116 / 1,187 | 1.1, –, 2.2 |
+| Nimbus | 2 / 586 | 17,711 / 27,883 | 1,014 / 1,708 | 2.1, –, 27.4 |
+
+- **What it changes:** the third connection got 3,044 answers in 90 seconds beside those with all validators, and 424
+  before. The large answers came faster too: 35 of them and not 26, with a median of 5.3 s and not 7.3.
+- **Still behind:** when nobody asks for much, 99 of 100 small answers of five others take at most 4 to 13 ms, and
+  this node's up to 55. Its chain's thread still gives these, so they wait while it applies a block. With a load,
+  four of the five are still ahead of it.
+- **Whole states** took a median of 1.6 s here, 1.3 s from Lighthouse, 0.8 s from Grandine and ethlambda, and 0.2 s from
+  Lodestar. Lodestar refused to give all validators as JSON, with status 500.
+- **Only 90 seconds for each,** with at most eight new blocks in them, so the last column says little. Teku followed
+  the chain a slot behind in this setup, as [before](#seven-clients-again).
+
+Tests of the threads beside the chain are in `tests/beside.rs` and `tests/answers.rs`.
 
 ## Validators
 

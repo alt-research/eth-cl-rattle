@@ -159,6 +159,17 @@ fn statuses() {
             "Unsupported fork".to_string()
         ))
     );
+    // What goes into the log is short, and has one line.
+    let long = "a\\n".repeat(5_000);
+    let kept = format!("{}…", "a ".repeat(100));
+    let answer = format!(r#"{{"error":{{"code":1,"message":"{long}"}}}}"#);
+    assert_eq!(
+        read_payload_status(answer.as_bytes()),
+        Err(EngineError::Call("1".to_string(), kept.clone()))
+    );
+    let answer = format!(r#"{{"result":{{"status":"INVALID","validationError":"{long}"}}}}"#);
+    let status = read_payload_status(answer.as_bytes()).unwrap();
+    assert_eq!(status.error, Some(kept));
     assert!(read_payload_status(br#"{"result":{"status":"MAYBE"}}"#).is_err());
     assert!(read_payload_status(b"not json").is_err());
     let short = br#"{"result":{"status":"VALID","latestValidHash":"0x11"}}"#;

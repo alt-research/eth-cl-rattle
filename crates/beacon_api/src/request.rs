@@ -31,6 +31,8 @@ pub struct Request {
     pub body: Vec<u8>,
     /// The node's number for this request, once it has said that its answer comes later.
     pub ticket: Option<u64>,
+    /// The number under which the node makes the answer beside its chain, once it does.
+    pub number: Option<u64>,
     /// From Gloas on, the builder whose bid a signed block takes, as the header
     /// `Eth-Builder-Url` names it.
     pub builder_url: Option<String>,
@@ -48,6 +50,8 @@ pub(crate) struct Head {
     pub most: usize,
     /// Whether the client waits for a word before it sends the body.
     pub waits: bool,
+    /// What the client calls this machine. Only HTTP/1.0 can leave it out.
+    pub host: Option<String>,
 }
 
 /// The status to answer with, and why. Nothing after it can be read.
@@ -204,6 +208,7 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
         keeps_alive: is_newer,
         body: Vec::new(),
         ticket: None,
+        number: None,
         builder_url: None,
     };
     // Proxies may send the whole address.
@@ -218,7 +223,7 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
     } else {
         request.target.push_str(target);
     }
-    let mut has_host = false;
+    let mut host = None;
     let mut length = None;
     let mut chunked = false;
     let mut waits = false;
@@ -235,10 +240,10 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
         }
         let value = value.trim();
         if name.eq_ignore_ascii_case("host") {
-            if has_host {
+            if host.is_some() {
                 return Err((400, "there are two hosts"));
             }
-            has_host = true;
+            host = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("content-length") {
             if length.is_some() {
                 return Err((400, "there are two lengths"));
@@ -310,7 +315,7 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
             });
         }
     }
-    if is_newer && !has_host {
+    if is_newer && host.is_none() {
         return Err((400, "there is no host"));
     }
     // With both, a proxy and this could disagree about where the next request starts.
@@ -328,5 +333,6 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
         chunked,
         most,
         waits,
+        host,
     })
 }

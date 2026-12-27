@@ -1,6 +1,9 @@
 // What the API needs to know from the node.
 
+use crate::about::{About, Length, Taken};
 use crate::ids::Id;
+use crate::request::Request;
+use crate::response::Response;
 use json::Json;
 use types::{BeaconState, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec};
 
@@ -137,11 +140,31 @@ pub trait Node {
     /// has to check it.
     fn envelope(&self, root: &Root) -> Option<(Stored<'_, SignedExecutionPayloadEnvelope>, bool)>;
 
-    /// `Finalized` and `Justified` are the states at the start of these epochs.
-    fn find_state(&self, id: &Id) -> Option<StatePlace>;
+    /// Takes over a question that needs a state, or doesn't: `None` has it answered here, with
+    /// `find_state` and the others. A node that takes one over can hand the state to another
+    /// thread, which calls `respond` there with a node that has just that state.
+    fn take_over(&mut self, _request: &Request, _about: &About, _length: Length) -> Option<Taken> {
+        None
+    }
+
+    /// The answer to a question that was taken over, or `None` while it is being made.
+    fn taken_over(&mut self, _number: u64) -> Option<Response> {
+        None
+    }
+
+    /// Says for which of them clients still wait. The others needn't be answered any more.
+    fn still_asked(&mut self, _numbers: &[u64]) {}
+
+    /// `Finalized` and `Justified` are the states at the start of these epochs. A node that
+    /// takes over all questions about states needs neither this nor `state`.
+    fn find_state(&self, _id: &Id) -> Option<StatePlace> {
+        None
+    }
 
     /// The state at a place that `find_state` gave.
-    fn state(&self, place: &StatePlace) -> Option<Stored<'_, BeaconState>>;
+    fn state(&self, _place: &StatePlace) -> Option<Stored<'_, BeaconState>> {
+        None
+    }
 
     /// Whether a state that `find_state` doesn't find is being made, as an archive makes
     /// old ones. Then the answer waits for it.

@@ -1,5 +1,6 @@
 // What the server answers to each request.
 
+use crate::about::taken;
 use crate::accept::choose;
 use crate::duties::{self, either};
 use crate::events::Topics;
@@ -37,6 +38,12 @@ impl From<Response> for Answer {
 const JSON: &[Kind] = &[Kind::Json];
 const JSON_OR_SSZ: &[Kind] = &[Kind::Json, Kind::Ssz];
 
+/// Answers a request about a state, with a node that has just that state. This is for nodes
+/// that take such questions over, see `Node::take_over`.
+pub fn respond<N: Node + Validating + Exploring>(node: &mut N, request: &Request) -> Response {
+    answer(node, request).response
+}
+
 /// Answers a request.
 pub(crate) fn answer<N: Node + Validating + Exploring>(node: &mut N, request: &Request) -> Answer {
     let Some(target) = Target::parse(&request.target) else {
@@ -51,11 +58,17 @@ pub(crate) fn answer<N: Node + Validating + Exploring>(node: &mut N, request: &R
         (false, false) => return Response::error(404, "there is no such endpoint").into(),
         (true, _) if is_get => {}
         (_, true) if request.method == "POST" => {
+            if let Some(answer) = taken(node, &parts, &target, request) {
+                return answer.into();
+            }
             return post(node, &parts, &target, request).into();
         }
         (true, false) => return Response::wrong_method("GET, HEAD").into(),
         (false, true) => return Response::wrong_method("POST").into(),
         (true, true) => return Response::wrong_method("GET, HEAD, POST").into(),
+    }
+    if let Some(answer) = taken(node, &parts, &target, request) {
+        return answer.into();
     }
     if let ["eth", "v1", "node", "health"] = parts.as_slice() {
         return health(node, &target).into();

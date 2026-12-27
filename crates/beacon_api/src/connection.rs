@@ -4,6 +4,7 @@ use crate::answers::answer;
 use crate::chunks::{Chunked, Progress, unchunk_more};
 use crate::events::{Event, Topics};
 use crate::exploring::Exploring;
+use crate::hosts::is_known;
 use crate::node::Node;
 use crate::request::{Head, Request, find_head, parse_head};
 use crate::response::Response;
@@ -26,6 +27,9 @@ const GO_ON: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 
 /// What a client is told whose answer is too large for now.
 const TOO_LARGE_NOW: &str = "Other large answers are being sent: ask again later";
+/// What a client is told that calls this machine by a name that others could have.
+const OTHER_HOST: &str =
+    "The host of a request has to be localhost, an address or a name that this node allows";
 
 /// The state of a connection. It answers one request after another, and reads
 /// the next one only after the answer is sent.
@@ -46,10 +50,12 @@ pub struct Connection {
     topics: Option<Topics>,
     is_closing: bool,
     /// A request whose answer isn't there yet. It is asked again in each round, with the
-    /// node's ticket if it gave one.
+    /// node's ticket or number if it gave one.
     waiting: Option<Request>,
     /// How long an answer may be now.
     room: usize,
+    /// If not every name of this machine will do, those that do besides its addresses.
+    hosts: Option<Vec<String>>,
 }
 
 impl Connection {
@@ -66,6 +72,7 @@ impl Connection {
             is_closing: false,
             waiting: None,
             room: usize::MAX,
+            hosts: None,
         }
     }
 
@@ -73,6 +80,13 @@ impl Connection {
     /// client is told to ask again later, while others take theirs.
     pub fn limit_answers(&mut self, room: usize) {
         self.room = room;
+    }
+
+    /// From now on, only answers requests whose `Host` is an address, `localhost` or one of
+    /// these names. That keeps web pages out which have their own name lead here. The name `*`
+    /// is any.
+    pub fn limit_hosts(&mut self, names: &[String]) {
+        self.hosts = Some(names.to_vec());
     }
 
     /// Whether the client waits for something that is being made, such as an old state, which
@@ -100,6 +114,11 @@ impl Connection {
             .is_some_and(|request| request.ticket.is_some())
     }
 
+    /// The number of the answer that the node makes for this client beside its chain.
+    pub fn number(&self) -> Option<u64> {
+        self.waiting.as_ref()?.number
+    }
+
     /// Takes bytes from the client.
     pub fn receive(&mut self, bytes: &[u8]) {
         // Who waits for events has nothing more to say.
@@ -121,6 +140,11 @@ impl Connection {
             let answer = answer(node, &request);
             if answer.response.is_later() {
                 request.ticket = answer.response.ticket();
+                request.number = answer.response.number();
+                if request.number.is_some() {
+                    // The node has a copy.
+                    request.body = Vec::new();
+                }
                 self.waiting = Some(request);
                 return;
             }
@@ -164,6 +188,12 @@ impl Connection {
                     return None;
                 }
             };
+            if let (Some(names), Some(host)) = (&self.hosts, &head.host)
+                && !is_known(host, names)
+            {
+                self.refuse(403, OTHER_HOST);
+                return None;
+            }
             // Only a little of the body can be here, so this copies little.
             self.input = self
                 .input

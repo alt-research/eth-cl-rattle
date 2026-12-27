@@ -3,6 +3,7 @@
 // `Connection` takes the bytes of one client, and gives those to send. What it
 // answers comes from a `Node`.
 
+mod about;
 mod accept;
 mod answers;
 mod choice;
@@ -17,6 +18,7 @@ mod duties;
 mod events;
 mod explorer;
 mod exploring;
+mod hosts;
 mod ids;
 mod light;
 mod node;
@@ -33,6 +35,8 @@ mod text;
 mod uri;
 mod validating;
 
+pub use about::{About, Length, Taken};
+pub use answers::respond;
 pub use connection::Connection;
 pub use contents::new_block_in_ssz;
 pub use events::{Event, HeadChange, Reorg, Topic, Topics};

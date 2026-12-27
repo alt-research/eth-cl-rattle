@@ -3,6 +3,8 @@
 
 use super::explorer::{Rest, genesis, spec, with_client};
 use super::free_port;
+use crate::beside::Answerers;
+use crate::commands::{hosts, options};
 use crate::queue::{Bell, Queue};
 use crate::server::Server;
 use std::io::{Read, Write};
@@ -89,12 +91,21 @@ fn beside_with(
             client(port);
             done_there.put(());
         });
-        while done.take_one().is_none() && !done.is_alone() {
-            server.round(&mut rest.api(node), &|_| String::new(), 0);
-            if !server.has_more() {
-                bell.listen(SLEEP);
+        let (answerers, mut others) = Answerers::new(&s);
+        others.ring(&bell);
+        std::thread::scope(|scope| {
+            scope.spawn(move || answerers.run());
+            while done.take_one().is_none() && !done.is_alone() {
+                others.run();
+                let mut api = rest.api(node);
+                api.beside = Some(&mut others);
+                server.round(&mut api, &|_| String::new(), 0);
+                if !server.has_more() {
+                    bell.listen(SLEEP);
+                }
             }
-        }
+            drop(others);
+        });
         thread.join().unwrap();
     });
 }
@@ -140,6 +151,68 @@ fn clients_are_let_in_once_there_is_room() {
             assert_eq!(answer(&mut stream).0, "HTTP/1.1 200 OK");
             assert_eq!(stream.read(&mut [0]).unwrap(), 0);
         }
+    });
+}
+
+/// Clients that say nothing, or only the start of a request, keep their places until others
+/// want them.
+#[test]
+fn silent_clients_make_room_for_others() {
+    let s = spec(Fork::Altair);
+    with_client("silent", &s, &genesis(&s, 34), None, |node| {
+        let mut rest = Rest::new();
+        let port = free_port();
+        let mut server = Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap();
+        server.most_clients = 3;
+        let mut rounds = |now: u64| {
+            for _ in 0..60 {
+                server.round(&mut rest.api(node), &|_| String::new(), now);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let ask = || {
+            let mut stream = connect(port);
+            stream.write_all(LAST.as_bytes()).unwrap();
+            stream
+        };
+        let mut events = connect(port);
+        let request = "GET /eth/v1/events?topics=head HTTP/1.1\r\nHost: x\r\n\r\n";
+        events.write_all(request.as_bytes()).unwrap();
+        rounds(0);
+        let mut half = connect(port);
+        half.write_all(b"GET /eth/v1/node").unwrap();
+        rounds(1);
+        let mut silent = connect(port);
+        rounds(2);
+        // While nobody else comes, they stay.
+        rounds(10);
+        assert!(is_silent(&mut half) && is_silent(&mut silent));
+        // The one that said something last goes last, and the stream of events stays.
+        let mut other = ask();
+        rounds(10);
+        assert_eq!(answer(&mut other).0, "HTTP/1.1 200 OK");
+        drop(other);
+        assert_eq!(half.read(&mut [0]).unwrap_or(0), 0);
+        assert!(is_silent(&mut silent));
+        // One that came just now has its time.
+        let mut new = connect(port);
+        rounds(11);
+        let mut other = ask();
+        rounds(11);
+        assert_eq!(answer(&mut other).0, "HTTP/1.1 200 OK");
+        drop(other);
+        assert_eq!(silent.read(&mut [0]).unwrap_or(0), 0);
+        let mut last = connect(port);
+        rounds(11);
+        let mut other = ask();
+        rounds(12);
+        assert!(is_silent(&mut other) && is_silent(&mut last));
+        rounds(13);
+        assert_eq!(answer(&mut other).0, "HTTP/1.1 200 OK");
+        assert_eq!(new.read(&mut [0]).unwrap_or(0), 0);
+        let mut head = [0; 12];
+        events.read_exact(&mut head).unwrap();
+        assert_eq!(&head, b"HTTP/1.1 200");
     });
 }
 
@@ -218,5 +291,90 @@ fn large_answers_wait_while_others_are_sent() {
         // Now there is room again.
         second.write_all(VALIDATORS.as_bytes()).unwrap();
         assert_eq!(answer(&mut second).0, "HTTP/1.1 200 OK");
+    });
+}
+
+/// The chain's thread answers others while another thread is at a long answer, and doesn't make
+/// it for a client that has hung up.
+#[test]
+fn others_are_answered_while_a_long_answer_is_made() {
+    let s = spec(Fork::Altair);
+    with_client("meanwhile", &s, &genesis(&s, 2), None, |node| {
+        let mut rest = Rest::new();
+        let bell = Bell::new();
+        let port = free_port();
+        let mut server = Server::new("127.0.0.1", Some(port), None, None, &bell).unwrap();
+        let (answerers, mut others) = Answerers::new(&s);
+        let go = Queue::new();
+        let go_there = go.other_end();
+        let thread = std::thread::spawn(move || {
+            let mut asked: Vec<TcpStream> = (0..3).map(|_| connect(port)).collect();
+            for stream in &mut asked {
+                stream.write_all(VALIDATORS.as_bytes()).unwrap();
+                assert!(is_silent(stream));
+            }
+            let mut other = connect(port);
+            other.write_all(LAST.as_bytes()).unwrap();
+            assert_eq!(answer(&mut other).0, "HTTP/1.1 200 OK");
+            // The thread has the first question already, but not the second.
+            drop(asked.remove(1));
+            std::thread::sleep(Duration::from_millis(300));
+            go_there.put(());
+            for stream in &mut asked {
+                assert_eq!(answer(stream).0, "HTTP/1.1 200 OK");
+            }
+        });
+        let mut may_work = false;
+        let mut count = 0;
+        while !thread.is_finished() {
+            others.run();
+            let mut api = rest.api(node);
+            api.beside = Some(&mut others);
+            server.round(&mut api, &|_| String::new(), 0);
+            may_work |= go.take_one().is_some();
+            if may_work {
+                count += answerers.work();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        thread.join().unwrap();
+        assert_eq!(count, 2);
+    });
+}
+
+#[test]
+fn hosts_as_the_options_say() {
+    let limits = |words: &str, has_tls: bool| {
+        // An underscore is a space inside of a word.
+        let words = format!("node --api-port 5052 {words}");
+        let words = words.split_whitespace();
+        let words = words.map(|word| word.replace('_', " ")).collect();
+        hosts(&options(words).unwrap(), has_tls)
+    };
+    let names = |names: &[&str]| Some(names.iter().map(|name| name.to_string()).collect());
+    assert_eq!(limits("", false), names(&[]));
+    assert_eq!(limits("--http-address 127.0.0.2", false), names(&[]));
+    assert_eq!(limits("", true), None);
+    assert_eq!(limits("--http-address 0.0.0.0", false), None);
+    let list = "--http-host-allowlist a.example,_b";
+    assert_eq!(limits(list, false), names(&["a.example", "b"]));
+    assert_eq!(limits(list, true), names(&["a.example", "b"]));
+    let elsewhere = "--http-address 10.0.0.1 --http-host-allowlist=*";
+    assert_eq!(limits(elsewhere, false), names(&["*"]));
+}
+
+#[test]
+fn a_server_refuses_other_hosts() {
+    let set = |server: &mut Server| server.hosts = Some(vec!["beacon".to_string()]);
+    beside_with("hosts", 0, set, |port| {
+        for (host, status) in [
+            ("beacon", "HTTP/1.1 200 OK"),
+            ("example.com", "HTTP/1.1 403 Forbidden"),
+        ] {
+            let mut stream = connect(port);
+            let request = VERSION.replace("Host: x", &format!("Host: {host}"));
+            stream.write_all(request.as_bytes()).unwrap();
+            assert_eq!(answer(&mut stream).0, status);
+        }
     });
 }
