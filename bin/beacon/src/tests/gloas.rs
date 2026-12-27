@@ -974,6 +974,17 @@ fn validators_go_into_gloas() {
     assert_eq!(answer.field("Eth-Execution-Payload-Included"), Some("true"));
     let s = keys.spec_at(slot);
     let contents = Contents::read(&s, &answer.body).unwrap();
+    // Requests that only look at what the block would be, without a reveal, leave its payload
+    // as the one to sign.
+    let signed_root = contents.block.root(&s);
+    for graffiti in 0..4u8 {
+        let sample = types::Reveal::Signature(transition::constants::INFINITY_SIGNATURE);
+        let wishes = beacon_api::Wishes::none();
+        let seen = chain.api(|api| api.new_block(slot, sample, &[graffiti; 32], &wishes));
+        assert!(seen.is_ok());
+    }
+    let draft = chain.desk.draft(&signed_root);
+    assert!(draft.is_some() && chain.desk.made == Some(signed_root));
     let duty = BlockDuty {
         pubkey: key(0).public_key().to_bytes(),
         validator_index: 0,
