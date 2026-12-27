@@ -283,8 +283,10 @@ fn others_are_answered_while_a_long_answer_is_made() {
 #[test]
 fn hosts_as_the_options_say() {
     let limits = |words: &str, has_tls: bool| {
+        // An underscore is a space inside of a word.
         let words = format!("node --api-port 5052 {words}");
-        let words = words.split_whitespace().map(str::to_string).collect();
+        let words = words.split_whitespace();
+        let words = words.map(|word| word.replace('_', " ")).collect();
         hosts(&options(words).unwrap(), has_tls)
     };
     let names = |names: &[&str]| Some(names.iter().map(|name| name.to_string()).collect());
@@ -292,7 +294,7 @@ fn hosts_as_the_options_say() {
     assert_eq!(limits("--http-address 127.0.0.2", false), names(&[]));
     assert_eq!(limits("", true), None);
     assert_eq!(limits("--http-address 0.0.0.0", false), None);
-    let list = "--http-host-allowlist a.example,b";
+    let list = "--http-host-allowlist a.example,_b";
     assert_eq!(limits(list, false), names(&["a.example", "b"]));
     assert_eq!(limits(list, true), names(&["a.example", "b"]));
     let elsewhere = "--http-address 10.0.0.1 --http-host-allowlist=*";
