@@ -530,6 +530,9 @@ fn join_with(
         link.back.ring(&bell);
     }
     direct.ring(&bell);
+    // The chain drops the database when it stops, and the threads that write go on until
+    // their queues are empty. Until then, no other program may take the folder.
+    let _lock = node.database.lock();
     let mut chain = Chain::new(node, front, setup, columns, earliest, events, orders);
     chain.set_builders(builders, Some(direct));
     chain.set_fetching(fetching);
