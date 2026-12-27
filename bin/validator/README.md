@@ -23,10 +23,10 @@ target/release/validator run \
 |---|---|
 | `--beacon-nodes` | The nodes, all of the same network. The best one is asked first, and the others when it fails. |
 | `--data-dir` | Where it keeps what was signed. Two programs can't use one folder. |
-| `--validators-dir`, `--secrets-dir` | Keystores (EIP-2335) as `NAME/voting-keystore.json` or `NAME.json`, and the password of each as `NAME` or `NAME.txt` |
+| `--validators-dir`, `--secrets-dir` | Keystores (EIP-2335) as `NAME/voting-keystore.json` or `NAME.json`, and the password of each as `NAME` or `NAME.txt`. A key in two of them stops the program, since the key manager would delete only one. |
 | `--suggested-fee-recipient` | Who gets the fees, unless the key manager chose another for a key. A block that pays someone else isn't signed. |
 | `--init-slashing-protection` | The data folder may be new. Without this, a folder that is missing stops the program, since what was signed is then unknown. |
-| `--enable-doppelganger-protection` | Signs nothing for two to three epochs, and stops if anyone else signs with one of the keys |
+| `--enable-doppelganger-protection` | Signs nothing for two to three epochs, and stops if anyone else signs with one of the keys. A key that the key manager adds waits as long, from when it comes. |
 | `--graffiti` | Up to 32 bytes for the blocks, unless the key manager chose other ones for a key |
 | `--validators-external-signer-url` | A remote signer with the [Remote Signing API](https://github.com/ethereum/remote-signing-api), such as Web3Signer |
 | `--validators-external-signer-public-keys` | Its keys that are used, comma-separated, or `external-signer` for all that it has. Without this, none are, unless the key manager adds them. |
@@ -242,6 +242,9 @@ while it runs: only on 127.0.0.1 unless told otherwise, and only to requests wit
   protection is taken from the journal, then its keystore and password are deleted, and only then
   does the answer go out. So what it gives has every message that the key could still sign, and
   the key can't sign in two places.
+- With `--enable-doppelganger-protection`, a key that comes, local or remote, signs nothing for
+  two to three epochs, like those that were there at the start, even if it was deleted a moment
+  before.
 - Remote keys that the key manager added are in `remote-keys.json`, and the choices for each key
   in `per-key.json`, both in the data folder. Remote keys given on the command line can't be
   deleted through it.
