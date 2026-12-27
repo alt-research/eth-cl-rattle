@@ -95,6 +95,7 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Swapping slow peers of a mesh for others, half of them by chance | The paper on [Perigee](https://arxiv.org/abs/2006.14186), and a post on [ethresear.ch](https://ethresear.ch/t/selecting-optimal-outbound-neighbors-soon-for-fast-bandwidth-efficient-propagation-in-p2p-networks/23358) |
 | Proving all columns of a block together | Lighthouse |
 | Proving the columns of all older blocks of an answer together, beside the chain | Lighthouse; ethlambda proves a block's columns in groups, on other threads |
+| Checking together that the points of many proofs are in their group | gnark-crypto (`IsInSubGroupBatchG1`), a library for Go |
 | Checking the signatures of an answer's older payloads together | Prysm |
 | Checking the signatures of an answer's older blocks together | Lighthouse (`import_historical_block_batch`), Prysm (`SignatureBatch` in its backfill) |
 | QUIC on the UDP port of the same number as TCP's, `--quic-port` for another one, and `--disable-quic` | ethlambda and Prysm for the number; Lighthouse, Grandine and Nimbus for the option of the port; Lighthouse, Prysm and Grandine for the other |
@@ -355,3 +356,7 @@ has those that are done here, and those that aren't.
 
 They run the official tests of the consensus specs, and most also those for BLS, KZG and
 slashing protection. All of these [are run here too](TESTS.md).
+
+Each also has files of its own for its tests: keystores, settings, messages, blocks and rules for the Beacon API.
+This client is compared with those of seven clients, [for keys and settings](TESTS.md#the-test-data-of-other-clients)
+and [for blocks, states and messages](TESTS.md#with-the-files-of-other-clients).

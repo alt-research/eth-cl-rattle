@@ -3824,3 +3824,40 @@ OTHERS=folder cargo test --release -p beacon others -- --nocapture
 All of them pass. Where another client only has a few bytes in the source of a test, they
 stand in ours, written anew, with where they are learned from. Those tests also run without
 `OTHERS`.
+
+### The rules that Nimbus has for the Beacon API
+
+Nimbus keeps 442 rules in `ncli/resttest-rules.json`: what to ask a node, and which status, headers and
+form of JSON have to come. They don't depend on the client, so `tools/api_rules.py` asks several clients at
+once:
+
+```sh
+tools/api_rules.py nimbus/ncli/resttest-rules.json ours=http://127.0.0.1:5052 teku=http://127.0.0.1:5152 \
+    --skip slow --show ours
+```
+
+On December 27, 2026, seven clients at the head of Hoodi, started from a checkpoint and without a synced execution
+client, answered 436 of them. Nimbus leaves out the other six by default too. The rules are of Nimbus 51b25eb:
+
+| | Kept | Broken | Broken without the header |
+|---|---|---|---|
+| Nimbus, whose rules they are | 412 | 24 | 24 |
+| Lighthouse | 337 | 99 | 99 |
+| **This client** | 320 | 116 | 116 |
+| Grandine | 320 | 116 | 116 |
+| Teku | 277 | 159 | 159 |
+| ethlambda | 108 | 328 | 97 |
+| Lodestar | 84 | 352 | 168 |
+
+The last column leaves out rules that are broken only by `; charset=utf-8` in the content type, which is right as well.
+
+- **39 rules** are kept by no client but Nimbus, such as status 400 for a validator that is named twice, and 500 for one
+  with a number from 2,147,483,648 on.
+- **105 of ours** are broken by at least three others too, these 39 among them. Others need the network's first state or
+  block, which a node that starts from a checkpoint doesn't have.
+- **The other 11** are fine by the [official description](https://github.com/ethereum/beacon-APIs): `enr` may be null for a
+  peer that has called, status 415 is for a body without a content type, and 503 for a node that isn't synced.
+- **Two were mistakes** of this client in the first run, and are fixed: a wrong peer ID is refused with status 400, and
+  `config/spec` has all constants.
+
+Of the 92 routes in the official description, this client knows all. It also takes 26 request bodies of Prysm's tests.
