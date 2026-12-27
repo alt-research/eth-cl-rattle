@@ -22,7 +22,7 @@ use types::{
 pub struct Base {
     pub fork: Fork,
     pub state: BeaconState,
-    /// Its root, if that is known.
+    /// Its root, if that is known. It isn't if the state has to be moved on.
     pub root: Option<Root>,
     pub slot: u64,
     pub is_finalized: bool,
@@ -204,12 +204,10 @@ impl Base {
             state: self.state,
             shared: Shared::new(),
         };
-        let mut root = self.root;
         while at.state.slot < self.slot {
             if stops() {
                 return Err(Refusal::Failed("the node stops".to_string()));
             }
-            root = None;
             let next = divide(at.state.slot, spec.slots_per_epoch).saturating_add(1);
             let slot = next.saturating_mul(spec.slots_per_epoch).min(self.slot);
             let mut step = at.step();
@@ -218,7 +216,7 @@ impl Base {
             at.s = s;
         }
         at.place.slot = at.state.slot;
-        at.place.root = match root {
+        at.place.root = match self.root {
             Some(root) => root,
             None if needs_root => at.state.root(&at.s),
             None => [0; 32],
