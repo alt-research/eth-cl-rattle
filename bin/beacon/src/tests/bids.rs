@@ -115,10 +115,13 @@ impl Start {
     fn chain<'a>(&'a self, settings: &'a Settings<'a>) -> Chain<'a> {
         let node = open(settings, self.genesis, Origin::File(&self.file)).unwrap();
         let orders = Queue::new();
+        let mut desk = Desk::new();
+        // Blocks are asked for in the slot before theirs, and the node waits for their payloads.
+        desk.early_ms = Some(SLOT_MS);
         Chain {
             node,
             seen: Seen::new(),
-            desk: Desk::new(),
+            desk,
             setup: self.setup.take().unwrap(),
             published: orders.other_end(),
             orders,

@@ -460,6 +460,21 @@ fn builders_bid_for_payloads() {
     // The builder has said that it can bid.
     pause(300);
 
+    // The block of the next slot isn't made a slot early, since the node would wait for its
+    // payload until then.
+    chain.node.store.genesis_time_ms = milliseconds() - SLOT_MS;
+    let index = proposer(&mut chain, 2);
+    let randao = sign(&chain, index, &0u64, DOMAIN_RANDAO);
+    let asked = milliseconds();
+    let reveal = types::Reveal::Signature(randao);
+    let early = chain.api(|api| api.new_block(2, reveal, &[9; 32], &Wishes::none()));
+    assert!(matches!(early, Err(Refusal::Bad(_))));
+    assert!(
+        milliseconds() - asked < 1000,
+        "{} ms",
+        milliseconds() - asked
+    );
+
     // Nobody is asked for a bid for a validator that hasn't registered.
     let new = ask(&mut chain, &made, 1, Way::Good, 100);
     assert!(new.blinded.is_none() && bids_asked(&made) == 0);

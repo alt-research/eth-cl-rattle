@@ -197,6 +197,9 @@ pub struct Desk {
     /// The last block that took the bid of a builder that was asked here, and its address,
     /// which gets the block once it is signed.
     pub won: Option<(Root, BuilderUrl)>,
+    /// How long before its slot a block may be asked for, in milliseconds, if not as long as
+    /// clocks may differ. Some tests ask a slot early.
+    pub(crate) early_ms: Option<u64>,
 }
 
 impl Desk {
@@ -227,6 +230,7 @@ impl Desk {
             direct: None,
             asking: None,
             won: None,
+            early_ms: None,
         }
     }
 

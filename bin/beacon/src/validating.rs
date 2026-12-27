@@ -621,8 +621,14 @@ impl Validating for Api<'_, '_> {
             return Err(failed("the execution client is away"));
         }
         self.node.tick();
-        let now = self.node.store.current_slot();
-        if slot < now || slot > now.saturating_add(1) {
+        let store = &self.node.store;
+        // The validator's clock may be a little ahead, but no more: until the payload comes,
+        // the node waits, and does nothing else.
+        let s = &store.s;
+        let disparity = s.maximum_gossip_clock_disparity.min(s.slot_duration_ms / 2);
+        let disparity = self.desk.early_ms.unwrap_or(disparity);
+        let early = start_of(self.node, slot).saturating_sub(store.time_ms);
+        if slot < store.current_slot() || early > disparity {
             return Err(bad("it isn't time for the block of this slot"));
         }
         self.desk

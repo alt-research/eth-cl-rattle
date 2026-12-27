@@ -722,6 +722,8 @@ fn validators_go_into_gloas() {
         orders,
         held: Pool::new(0),
     };
+    // Blocks are asked for in the slot before theirs, and the node waits for their payloads.
+    chain.desk.early_ms = Some(SLOT_MS);
     chain.wait_for(FIRST);
     let genesis_root = chain.node.head;
     assert_eq!(chain.api(|api| api.prepare(&[(0, [7; 20])])), Ok(()));
