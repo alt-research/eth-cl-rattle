@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 04aa0327161a7991b457c137bc323eb41b8f427836fa0e854b79510a18809ac2
+# 0583f5eae50225c543c133973f020505264e385832b1df56bbbd0b5a4ade0603
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 3cf7d8449dc05d9aa53e1e07ee85f3f0334f9cb1f5018f47ca7c38b18f0bd899
-# 6596d1e3d8b724d4435676afc77f1ad9c5d17b844cbfbd9965be6ab2df3b1d48
-# b1fbec65620942c1adda1c83c5d1d131c6d2163bd5b7193141d209d977d90a0e
-# b617fec69a79ff52981faca4133f7a60a6aab9870bb1f1551ecf5c18a4031884
+# 95fcb6cd7503043cf7d263dc10e23f4da870a9e57668254af8bf194b80446fc6
+# 61479a77d29f29e24d2a9aaff11a3f2d29ed8669504003b9d31576c3de0bd577
+# 02f5d19fe661ac674f8466583dade210e2f0e547b04c0f0c3dc7ba8aaf3dfc42
+# 58e741d8c19ba516f2b6729bad06211cef206fb8e4693ae179776b596dbc2eda
 ```
 
 ## The vectors
