@@ -289,6 +289,7 @@ impl Chain<'_> {
             is_syncing: false,
             archive: None,
             blinding: None,
+            beside: None,
         })
     }
 

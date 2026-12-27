@@ -31,6 +31,8 @@ pub struct Request {
     pub body: Vec<u8>,
     /// The node's number for this request, once it has said that its answer comes later.
     pub ticket: Option<u64>,
+    /// The number under which the node makes the answer beside its chain, once it does.
+    pub number: Option<u64>,
     /// From Gloas on, the builder whose bid a signed block takes, as the header
     /// `Eth-Builder-Url` names it.
     pub builder_url: Option<String>,
@@ -204,6 +206,7 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
         keeps_alive: is_newer,
         body: Vec::new(),
         ticket: None,
+        number: None,
         builder_url: None,
     };
     // Proxies may send the whole address.

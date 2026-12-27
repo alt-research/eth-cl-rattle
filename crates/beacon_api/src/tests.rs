@@ -9,6 +9,7 @@ use types::builder::SignedBlindedBeaconBlock;
 use types::{BeaconState, FORKS, Fork, Root, SignedBeaconBlock, Spec, Ssz};
 use types::{SignedExecutionPayloadEnvelope, encode};
 
+mod about;
 mod exploring;
 mod light;
 mod payloads;
@@ -27,6 +28,11 @@ struct Small {
     has_bad_data: bool,
     peers: Vec<Peer>,
     serving: serving::Serving,
+    /// Whether it takes over questions about states, or is too busy for them.
+    takes_over: bool,
+    is_busy: bool,
+    taken: Vec<(Request, About, Length)>,
+    answers: Vec<(u64, Response)>,
 }
 
 const BLOCK: Root = [1; 32];
@@ -75,6 +81,10 @@ fn small(fork: Fork) -> Small {
         has_genesis: true,
         has_bad_data: false,
         serving: serving::Serving::default(),
+        takes_over: false,
+        is_busy: false,
+        taken: Vec::new(),
+        answers: Vec::new(),
     }
 }
 
@@ -159,6 +169,22 @@ impl Node for Small {
     fn envelope(&self, _root: &Root) -> Option<(Stored<'_, SignedExecutionPayloadEnvelope>, bool)> {
         let has_one = self.spec.has(Fork::Gloas);
         has_one.then_some((Stored::Value(&self.envelope), true))
+    }
+
+    fn take_over(&mut self, request: &Request, about: &About, length: Length) -> Option<Taken> {
+        if !self.takes_over {
+            return None;
+        }
+        if self.is_busy {
+            return Some(Taken::Answer(Response::busy()));
+        }
+        self.taken.push((request.clone(), *about, length));
+        Some(Taken::Number(self.taken.len() as u64))
+    }
+
+    fn taken_over(&mut self, number: u64) -> Option<Response> {
+        let place = self.answers.iter().position(|(of, _)| *of == number)?;
+        Some(self.answers.remove(place).1)
     }
 
     fn find_state(&self, id: &Id) -> Option<StatePlace> {

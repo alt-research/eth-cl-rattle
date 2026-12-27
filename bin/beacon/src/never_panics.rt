@@ -5,9 +5,11 @@
 #![never_panics]
 #![targets("x86_64-linux")]
 
+mod apart;
 mod api;
 mod archive;
 mod backfill;
+mod beside;
 mod blinding;
 mod builders;
 mod chain;
@@ -34,7 +36,6 @@ mod prover;
 mod proving;
 mod queue;
 mod reviving;
-mod rewards;
 mod saver;
 mod secure;
 mod serve;

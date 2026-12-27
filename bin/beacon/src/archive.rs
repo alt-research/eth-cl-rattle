@@ -24,7 +24,6 @@ use crate::locks::Mutex;
 use crate::node::{Node, log};
 use crate::queue::{Bell, Queue};
 use crate::state_diff;
-use beacon_api::StatePlace;
 use database::Files;
 use store::{Index, Kind, Name, Place, Record};
 use table::Table;
@@ -235,17 +234,6 @@ impl Archive {
     /// The same, by the root of the state.
     pub fn built_with(&self, root: &Root) -> Option<&Built> {
         self.built.as_ref().filter(|built| built.root == *root)
-    }
-
-    /// Where the state of a slot is, once it is made.
-    pub fn place(&self, slot: u64) -> Option<StatePlace> {
-        let built = self.built(slot)?;
-        Some(StatePlace {
-            root: built.root,
-            slot,
-            is_finalized: true,
-            is_optimistic: false,
-        })
     }
 
     /// Whether the state of a final slot is being made. If the archive can make it and

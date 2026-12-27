@@ -24,6 +24,8 @@ impl Kind {
 
 /// The status of an answer that has to wait. HTTP has no such status, so none is sent.
 const LATER: u16 = 0;
+/// The same for one that the node makes beside its chain.
+const BESIDE: u16 = 1;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Response {
@@ -61,9 +63,31 @@ impl Response {
         }
     }
 
-    /// The ticket of such an answer.
+    /// The same for an answer that the node makes beside its chain, under a number.
+    pub(crate) fn later_beside(number: u64) -> Response {
+        Response {
+            body: number.to_le_bytes().to_vec(),
+            ..Response::empty(BESIDE)
+        }
+    }
+
+    /// What a client is told while the node has too much to do for its question.
+    pub fn busy() -> Response {
+        Response::error(503, "Other questions are being answered: ask again later")
+    }
+
+    /// The ticket of an answer that has to wait.
     pub(crate) fn ticket(&self) -> Option<u64> {
-        if self.status != LATER {
+        self.number_for(LATER)
+    }
+
+    /// The number of one that is made beside the chain.
+    pub(crate) fn number(&self) -> Option<u64> {
+        self.number_for(BESIDE)
+    }
+
+    fn number_for(&self, status: u16) -> Option<u64> {
+        if self.status != status {
             return None;
         }
         let bytes = <[u8; 8]>::try_from(self.body.as_slice()).ok()?;
@@ -72,7 +96,7 @@ impl Response {
 
     /// Whether the answer has to wait.
     pub(crate) fn is_later(&self) -> bool {
-        self.status == LATER
+        self.status == LATER || self.status == BESIDE
     }
 
     /// Only a status.

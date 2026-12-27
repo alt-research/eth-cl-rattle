@@ -4,25 +4,20 @@ use crate::api::Api;
 use crate::clock::milliseconds;
 use crate::network::Order;
 use beacon_api::{
-    AttestationRewards, BlockPlace, BlockRewards, ChoiceNode, Committee, Exploring, ForkChoice,
-    Leaf, LightUpdate, Operation, PayloadState, Refusal, StatePlace, Validity,
+    BlockPlace, ChoiceNode, Exploring, ForkChoice, Leaf, LightUpdate, Operation, PayloadState,
+    Refusal, Validity,
 };
 use fork_choice::{PayloadStatus, Verdict as PayloadVerdict};
 use gossip::{Gate, Topic, Verdict};
 use transition::math::divide;
 use transition::signing::fork_digest;
-use transition::{Outcome, Step, versioned_hash};
+use transition::versioned_hash;
 use types::light::{LightClientBootstrap, LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::DataColumnSidecar;
 use types::{
     Attestation, AttesterSlashing, Checkpoint, Fork, ProposerSlashing, Root, SignedBeaconBlock,
     SignedBlsToExecutionChange, SignedVoluntaryExit, Ssz, encode,
 };
-
-/// For what a state doesn't say, such as something far ahead.
-fn known<T>(outcome: Outcome<T>) -> Result<T, Refusal> {
-    outcome.map_err(|invalid| Refusal::Bad(invalid.0.to_string()))
-}
 
 /// Light clients aren't served here.
 fn no_light() -> Refusal {
@@ -35,10 +30,6 @@ fn state_of(status: PayloadStatus) -> PayloadState {
         PayloadStatus::Empty => PayloadState::Empty,
         PayloadStatus::Full => PayloadState::Full,
     }
-}
-
-fn no_state() -> Refusal {
-    Refusal::Unknown("State not found".to_string())
 }
 
 /// Whether an operation is new. One that has come before is no fault, but isn't published
@@ -60,34 +51,6 @@ fn items<T: Clone>(pool: &[(u64, T)]) -> Vec<T> {
         found.push(item.clone());
     }
     found
-}
-
-/// The validators in the sync committee of an epoch, in its order.
-fn validators_of(step: &mut Step, epoch: u64) -> Result<Vec<u64>, Refusal> {
-    if !step.s.has(Fork::Altair) {
-        let reason = "there is no sync committee before altair";
-        return Err(Refusal::Bad(reason.to_string()));
-    }
-    let length = step.s.epochs_per_sync_committee_period;
-    let period = divide(epoch, length);
-    let now = divide(step.current_epoch(), length);
-    let committee = if period == now {
-        &step.state.current_sync_committee
-    } else if period == now.saturating_add(1) {
-        &step.state.next_sync_committee
-    } else {
-        let reason = "the state doesn't know the sync committee of this epoch";
-        return Err(Refusal::Bad(reason.to_string()));
-    };
-    let pubkeys = committee.pubkeys.to_vec();
-    let mut found = Vec::with_capacity(pubkeys.len());
-    for pubkey in &pubkeys {
-        match step.find(pubkey) {
-            Some(place) => found.push(place as u64),
-            None => return Err(Refusal::Failed("a member isn't a validator".to_string())),
-        }
-    }
-    Ok(found)
 }
 
 impl Api<'_, '_> {
@@ -147,54 +110,6 @@ impl Api<'_, '_> {
 }
 
 impl Exploring for Api<'_, '_> {
-    fn attestation_rewards(
-        &mut self,
-        epoch: u64,
-        validators: Option<&[u64]>,
-    ) -> Result<AttestationRewards, Refusal> {
-        self.rewards_of_epoch(epoch, validators)
-    }
-
-    fn block_rewards(&mut self, block: &BlockPlace) -> Result<BlockRewards, Refusal> {
-        self.rewards_of_block(block)
-    }
-
-    fn sync_rewards(&mut self, block: &BlockPlace) -> Result<Vec<(u64, i64)>, Refusal> {
-        self.rewards_of_sync_committee(block)
-    }
-
-    fn committees(&mut self, state: &StatePlace, epoch: u64) -> Result<Vec<Committee>, Refusal> {
-        let look = |step: &mut Step| {
-            let s = step.s.clone();
-            let first = known(step.start_of(epoch))?;
-            let committees = known(step.committees(epoch))?;
-            let mut found = Vec::new();
-            for i in 0..s.slots_per_epoch {
-                let slot = first.saturating_add(i);
-                for index in 0..committees.per_slot {
-                    let validators = committees.members(&s, slot, index);
-                    found.push(Committee {
-                        index,
-                        slot,
-                        validators,
-                    });
-                }
-            }
-            Ok(found)
-        };
-        self.at_state(state, look).ok_or_else(no_state)?
-    }
-
-    fn sync_committee(&mut self, state: &StatePlace, epoch: u64) -> Result<Vec<u64>, Refusal> {
-        self.at_state(state, |step| validators_of(step, epoch))
-            .ok_or_else(no_state)?
-    }
-
-    fn payload_committee(&mut self, state: &StatePlace, slot: u64) -> Result<Vec<u64>, Refusal> {
-        let look = |step: &mut Step| known(step.ptc(slot)).map(|members| members.to_vec());
-        self.at_state(state, look).ok_or_else(no_state)?
-    }
-
     fn columns(
         &self,
         block: &BlockPlace,

@@ -3,6 +3,7 @@
 
 use super::explorer::{Rest, genesis, spec, with_client};
 use super::free_port;
+use crate::beside::Answerers;
 use crate::queue::{Bell, Queue};
 use crate::server::Server;
 use std::io::{Read, Write};
@@ -89,12 +90,21 @@ fn beside_with(
             client(port);
             done_there.put(());
         });
-        while done.take_one().is_none() && !done.is_alone() {
-            server.round(&mut rest.api(node), &|_| String::new(), 0);
-            if !server.has_more() {
-                bell.listen(SLEEP);
+        let (answerers, mut others) = Answerers::new(&s);
+        others.ring(&bell);
+        std::thread::scope(|scope| {
+            scope.spawn(move || answerers.run());
+            while done.take_one().is_none() && !done.is_alone() {
+                others.run();
+                let mut api = rest.api(node);
+                api.beside = Some(&mut others);
+                server.round(&mut api, &|_| String::new(), 0);
+                if !server.has_more() {
+                    bell.listen(SLEEP);
+                }
             }
-        }
+            drop(others);
+        });
         thread.join().unwrap();
     });
 }
@@ -218,5 +228,53 @@ fn large_answers_wait_while_others_are_sent() {
         // Now there is room again.
         second.write_all(VALIDATORS.as_bytes()).unwrap();
         assert_eq!(answer(&mut second).0, "HTTP/1.1 200 OK");
+    });
+}
+
+/// The chain's thread answers others while another thread is at a long answer, and doesn't make
+/// it for a client that has hung up.
+#[test]
+fn others_are_answered_while_a_long_answer_is_made() {
+    let s = spec(Fork::Altair);
+    with_client("meanwhile", &s, &genesis(&s, 2), None, |node| {
+        let mut rest = Rest::new();
+        let bell = Bell::new();
+        let port = free_port();
+        let mut server = Server::new("127.0.0.1", Some(port), None, None, &bell).unwrap();
+        let (answerers, mut others) = Answerers::new(&s);
+        let go = Queue::new();
+        let go_there = go.other_end();
+        let thread = std::thread::spawn(move || {
+            let mut asked: Vec<TcpStream> = (0..3).map(|_| connect(port)).collect();
+            for stream in &mut asked {
+                stream.write_all(VALIDATORS.as_bytes()).unwrap();
+                assert!(is_silent(stream));
+            }
+            let mut other = connect(port);
+            other.write_all(LAST.as_bytes()).unwrap();
+            assert_eq!(answer(&mut other).0, "HTTP/1.1 200 OK");
+            // The thread has the first question already, but not the second.
+            drop(asked.remove(1));
+            std::thread::sleep(Duration::from_millis(300));
+            go_there.put(());
+            for stream in &mut asked {
+                assert_eq!(answer(stream).0, "HTTP/1.1 200 OK");
+            }
+        });
+        let mut may_work = false;
+        let mut count = 0;
+        while !thread.is_finished() {
+            others.run();
+            let mut api = rest.api(node);
+            api.beside = Some(&mut others);
+            server.round(&mut api, &|_| String::new(), 0);
+            may_work |= go.take_one().is_some();
+            if may_work {
+                count += answerers.work();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        thread.join().unwrap();
+        assert_eq!(count, 2);
     });
 }

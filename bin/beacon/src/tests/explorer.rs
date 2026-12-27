@@ -1,5 +1,6 @@
 // What explorers are shown, with small chains that nobody has signed.
 
+use crate::apart::Apart;
 use crate::api::Api;
 use crate::clock::milliseconds;
 use crate::desk::Desk;
@@ -7,8 +8,8 @@ use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
 use beacon_api::{
-    AttestationReward, BlockPlace, Exploring, Id, Identity, MetaData, Operation, Refusal, Stored,
-    Validating,
+    About, AttestationReward, BlockPlace, Exploring, Id, Identity, MetaData, Operation, Refusal,
+    StatePlace, Stored, Validating, parse_request,
 };
 use follow::{Block, Genesis, Place};
 use gossip::{Seen, Topic};
@@ -181,6 +182,7 @@ impl Rest {
             is_syncing: false,
             archive: None,
             blinding: None,
+            beside: None,
         }
     }
 
@@ -198,6 +200,27 @@ impl Rest {
         }
         found
     }
+}
+
+/// A request that nobody reads.
+fn request() -> beacon_api::Request {
+    match parse_request(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n") {
+        beacon_api::Parsed::Done { request, .. } => request,
+        _ => panic!("the request can't be read"),
+    }
+}
+
+/// The node that answers a question about something, and only knows that.
+fn apart<'a>(api: &Api<'_, 'a>, about: About) -> Apart<'a> {
+    let question = api.question(&request(), &about);
+    Apart::new(api.node.settings.spec, question.matter, &|| false)
+}
+
+/// The same for a state, and where that is.
+fn apart_at<'a>(api: &Api<'_, 'a>, id: Id) -> (Apart<'a>, StatePlace) {
+    let apart = apart(api, About::State(id));
+    let place = beacon_api::Node::find_state(&apart, &id).unwrap();
+    (apart, place)
 }
 
 /// Adds a block on the head, with the votes of the slot before it. In the first half of an
@@ -320,10 +343,10 @@ fn is_unknown<T>(answer: Result<T, Refusal>) -> bool {
 }
 
 /// Slots without a block, one at the end of an epoch and one before the head.
-const EMPTY: [u64; 2] = [23, 33];
+pub(super) const EMPTY: [u64; 2] = [23, 33];
 
 /// A chain of four epochs, of which the first two are final.
-fn with_chain(name: &str, look: impl FnOnce(&mut Node, &Spec, &[Root])) {
+pub(super) fn with_chain(name: &str, look: impl FnOnce(&mut Node, &Spec, &[Root])) {
     let spec = spec(Fork::Altair);
     with_genesis(name, &spec, &genesis(&spec, 34), |node| {
         let mut roots = vec![node.head];
@@ -394,10 +417,12 @@ fn rewards_are_what_the_balances_gain() {
             let before = moved(s, &state_of(node, &roots[slot as usize - 1]), slot);
             let api = &mut rest.api(node);
             let block = beacon_api::Node::find_block(api, &Id::Root(root)).unwrap();
-            let sync = api.sync_rewards(&block).unwrap();
+            let sync = apart(api, About::SyncCommittee(Id::Root(root))).sync_rewards(&block);
+            let sync = sync.unwrap();
             // 32 places for 24 validators, each of whom is named once.
             assert_eq!(sync.len(), 24);
-            let shown = api.block_rewards(&block).unwrap();
+            let shown = apart(api, About::Proposer(Id::Slot(slot))).block_rewards(&block);
+            let shown = shown.unwrap();
             let proposer = shown.proposer_index;
             assert!(shown.attestations > 0 && shown.sync_aggregate > 0);
             assert_eq!(shown.total, shown.attestations + shown.sync_aggregate);
@@ -421,6 +446,14 @@ fn rewards_are_what_the_balances_gain() {
     });
 }
 
+fn rewards(
+    api: &Api,
+    epoch: u64,
+    validators: Option<&[u64]>,
+) -> Result<beacon_api::AttestationRewards, Refusal> {
+    apart(api, About::Epoch(epoch)).attestation_rewards(epoch, validators)
+}
+
 #[test]
 fn rewards_of_an_epoch_are_what_its_end_pays() {
     with_chain("epochs", |node, s, roots| {
@@ -433,7 +466,7 @@ fn rewards_of_an_epoch_are_what_its_end_pays() {
             }
             let after = moved(s, &before, last + 1);
             let api = &mut rest.api(node);
-            let shown = api.attestation_rewards(epoch, None).unwrap();
+            let shown = rewards(api, epoch, None).unwrap();
             assert_eq!(shown.ideal.len(), 32);
             assert_eq!(shown.each.len(), COUNT as usize);
             assert!(!shown.is_finalized && !shown.is_optimistic);
@@ -456,29 +489,38 @@ fn rewards_of_an_epoch_are_what_its_end_pays() {
                 let [source, target, head] = parts(reward);
                 target < source && source < 0 && head == 0
             }));
-            let some = api.attestation_rewards(epoch, Some(&[3, 9, 64, u64::MAX]));
+            let some = rewards(api, epoch, Some(&[3, 9, 64, u64::MAX]));
             let some = some.unwrap().each;
             assert!(some == [shown.each[3], shown.each[9]]);
-            let none = api.attestation_rewards(epoch, Some(&[]));
+            let none = rewards(api, epoch, Some(&[]));
             assert!(none.unwrap().each.is_empty());
         }
         let api = &mut rest.api(node);
         // The first is final for too long, and the others can still get votes.
         for epoch in [0, 3, 4] {
-            assert!(is_unknown(api.attestation_rewards(epoch, None)));
+            assert!(is_unknown(rewards(api, epoch, None)));
         }
-        let far = api.attestation_rewards(u64::MAX, None);
+        let far = rewards(api, u64::MAX, None);
         assert!(matches!(far, Err(Refusal::Bad(_))));
         // These blocks are only in the database.
         for slot in [0, 5] {
-            let block = beacon_api::Node::find_block(api, &Id::Root(roots[slot])).unwrap();
-            assert!(is_unknown(api.block_rewards(&block)));
-            assert!(is_unknown(api.sync_rewards(&block)));
+            let id = Id::Root(roots[slot]);
+            let block = beacon_api::Node::find_block(api, &id).unwrap();
+            assert!(is_unknown(
+                apart(api, About::Proposer(id)).block_rewards(&block)
+            ));
+            assert!(is_unknown(
+                apart(api, About::SyncCommittee(id)).sync_rewards(&block)
+            ));
         }
         // The state before the last final block is gone, but not the one after it.
-        let block = beacon_api::Node::find_block(api, &Id::Root(roots[16])).unwrap();
-        assert!(is_unknown(api.block_rewards(&block)));
-        assert_eq!(api.sync_rewards(&block).unwrap().len(), 24);
+        let id = Id::Root(roots[16]);
+        let block = beacon_api::Node::find_block(api, &id).unwrap();
+        assert!(is_unknown(
+            apart(api, About::Proposer(id)).block_rewards(&block)
+        ));
+        let sync = apart(api, About::SyncCommittee(id)).sync_rewards(&block);
+        assert_eq!(sync.unwrap().len(), 24);
     });
 }
 
@@ -489,23 +531,25 @@ fn blocks_of_phase_0_have_no_rewards_of_their_own() {
         let mut rest = Rest::new();
         let api = &mut rest.api(node);
         let block = beacon_api::Node::find_block(api, &Id::Head).unwrap();
-        assert!(matches!(api.block_rewards(&block), Err(Refusal::Bad(_))));
-        assert!(matches!(api.sync_rewards(&block), Err(Refusal::Bad(_))));
+        let proposer = apart(api, About::Proposer(Id::Head)).block_rewards(&block);
+        assert!(matches!(proposer, Err(Refusal::Bad(_))));
+        let sync = apart(api, About::SyncCommittee(Id::Head)).sync_rewards(&block);
+        assert!(matches!(sync, Err(Refusal::Bad(_))));
     });
 }
 
 #[test]
-fn the_state_of_an_empty_slot_is_given_as_it_was_made() {
-    with_chain("empty", |node, s, _| {
+fn the_state_of_an_empty_slot_is_made() {
+    with_chain("empty", |node, s, roots| {
+        let wanted = moved(s, &state_of(node, &roots[32]), 33);
         let mut rest = Rest::new();
         let api = &mut rest.api(node);
-        let place = beacon_api::Node::find_state(api, &Id::Slot(33)).unwrap();
-        // Not as SSZ, which would only be read again.
-        let Some(Stored::Made(state)) = beacon_api::Node::state(api, &place) else {
-            panic!("the state wasn't made");
+        let (apart, place) = apart_at(api, Id::Slot(33));
+        let Some(Stored::Value(state)) = beacon_api::Node::state(&apart, &place) else {
+            panic!("there is no state");
         };
-        assert_eq!(state.slot, 33);
-        assert_eq!(state.root(s), place.root);
+        assert_eq!((place.slot, place.root), (33, wanted.root(s)));
+        assert!(*state == wanted);
     });
 }
 
@@ -517,9 +561,9 @@ fn committees_of_states() {
         let api = &mut rest.api(node);
         // One state is that of a block, the other one that of an empty slot.
         for slot in [34, 33] {
-            let place = beacon_api::Node::find_state(api, &Id::Slot(slot)).unwrap();
+            let (mut apart, place) = apart_at(api, Id::Slot(slot));
             let epoch = 4;
-            let found = api.committees(&place, epoch).unwrap();
+            let found = apart.committees(&place, epoch).unwrap();
             let mut everyone: Vec<u64> = Vec::new();
             for committee in &found {
                 assert_eq!(committee.slot / 8, epoch);
@@ -535,18 +579,18 @@ fn committees_of_states() {
                 let wanted = committees.members(s, committee.slot, committee.index);
                 assert_eq!(committee.validators, wanted);
             }
-            let far = api.committees(&place, epoch + 2);
+            let far = apart.committees(&place, epoch + 2);
             assert!(matches!(far, Err(Refusal::Bad(_))));
 
             // A period has eight epochs here.
             let now = (0..32).map(|i| i % 24).collect::<Vec<_>>();
             let next = (0..32).map(|i| 29 + i % 24).collect::<Vec<_>>();
             for (epoch, wanted) in [(0, &now), (7, &now), (8, &next), (15, &next)] {
-                assert_eq!(api.sync_committee(&place, epoch).as_ref(), Ok(wanted));
+                assert_eq!(apart.sync_committee(&place, epoch).as_ref(), Ok(wanted));
             }
-            let far = api.sync_committee(&place, 16);
+            let far = apart.sync_committee(&place, 16);
             assert!(matches!(far, Err(Refusal::Bad(_))));
-            let early = api.payload_committee(&place, slot);
+            let early = apart.payload_committee(&place, slot);
             assert!(matches!(early, Err(Refusal::Bad(_))));
         }
         let leaves = api.leaves().unwrap();
@@ -573,14 +617,14 @@ fn from_gloas_on() {
         let mut rest = Rest::new();
         {
             let api = &mut rest.api(node);
-            let place = beacon_api::Node::find_state(api, &Id::Head).unwrap();
+            let (mut apart, place) = apart_at(api, Id::Head);
             // The window begins with the epoch before.
             for slot in [0, 3, 15] {
-                let members = api.payload_committee(&place, slot).unwrap();
+                let members = apart.payload_committee(&place, slot).unwrap();
                 assert_eq!(members[0], slots as u64 + slot);
                 assert_eq!(members.len() as u64, s.ptc_size);
             }
-            let far = api.payload_committee(&place, 16);
+            let far = apart.payload_committee(&place, 16);
             assert!(matches!(far, Err(Refusal::Bad(_))));
             assert!(beacon_api::Node::envelope(api, &root).is_none());
             for leaf in api.leaves().unwrap() {

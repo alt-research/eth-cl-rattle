@@ -1,6 +1,8 @@
 // What the Beacon API and the metrics get to know from the chain.
 
-use crate::archive::Archive;
+use crate::apart::{Base, Matter, Question};
+use crate::archive::{Archive, Built};
+use crate::beside::Beside;
 use crate::blinding::Blinding;
 use crate::desk::Desk;
 use crate::network::Order;
@@ -9,18 +11,16 @@ use crate::queue::Queue;
 use crate::serve::Piece;
 use crate::slashing::Report;
 use beacon_api::{
-    BlockPlace, ClientVersion, Event, Genesis, HeadChange, Id, Identity, Peer, Reorg, StatePlace,
-    Stored, Syncing,
+    About, BlockPlace, ClientVersion, Event, Genesis, HeadChange, Id, Identity, Length, Peer,
+    Refusal, Reorg, Request, Response, Stored, Syncing, Taken,
 };
 use fork_choice::{Entry, Verdict};
 use gossip::{Seen, Topic};
 use json::Json;
 use kzg::Setup;
 use peers::Pool;
-use transition::{Shared, Step};
 use types::{
-    Attestation, BeaconState, Checkpoint, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope,
-    Spec, Ssz,
+    Attestation, Checkpoint, Fork, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec,
 };
 
 /// What `--version` and the Beacon API say.
@@ -54,6 +54,16 @@ pub struct Api<'n, 'a> {
     pub archive: Option<&'n Archive>,
     /// Fills old payloads that are kept without their bodies.
     pub blinding: Option<&'n Blinding>,
+    /// Answers questions about states on other threads. Without it, this one does.
+    pub beside: Option<&'n mut Beside>,
+}
+
+/// A state isn't moved on by more epochs than this for a client: each takes about as long as an
+/// epoch's start.
+const MOST_EPOCHS: u64 = 16;
+
+fn no_rewards() -> Refusal {
+    Refusal::Unknown("the state for these rewards isn't kept any more".to_string())
 }
 
 impl Api<'_, '_> {
@@ -157,51 +167,204 @@ impl Api<'_, '_> {
         None
     }
 
-    /// A block's state, moved on to a later slot. `None` if the slot isn't later.
-    fn advanced(&self, block: &Root, slot: u64) -> Option<(Spec, BeaconState)> {
-        let store = &self.node.store;
-        let entry = store.entries.get(store.find(block)?)?;
-        // One that has left the memory isn't made again for a client.
-        let before = entry.state()?;
-        if before.slot >= slot {
-            return None;
-        }
-        let mut state = before.clone();
-        let mut shared = Shared::new();
-        let s = self.node.settings.spec.at(entry.fork);
-        let mut step = Step::new(&s, &mut state, &mut shared);
-        step.process_slots(slot).ok()?;
-        let s = step.s.clone();
-        Some((s, state))
-    }
-
-    /// The state right after a block.
-    fn state_of(&self, root: &Root) -> Option<StatePlace> {
+    /// The state right after a block. `None` if it has left the memory: it isn't made again for a
+    /// client.
+    fn state_of(&self, root: &Root) -> Option<Base> {
         let block = self.of_root(root)?;
-        let state = self.node.store.find(root)?;
-        let entry = self.node.store.entries.get(state)?;
-        Some(StatePlace {
-            root: self.node.state_root_of(root)?,
-            slot: entry.state_slot(),
+        let store = &self.node.store;
+        let entry = store.entries.get(store.find(root)?)?;
+        let state = entry.state()?.clone();
+        Some(Base {
+            fork: entry.fork,
+            root: Some(self.node.state_root_of(root)?),
+            slot: state.slot,
+            state,
             is_finalized: block.is_finalized,
             is_optimistic: block.is_optimistic,
         })
     }
 
-    /// The state at a slot after a block, with no other block in between.
-    fn state_at(&self, block: &Root, slot: u64) -> Option<StatePlace> {
-        let mut place = self.state_of(block)?;
-        if let Some((s, state)) = self.advanced(block, slot) {
-            place.root = state.root(&s);
-            place.slot = state.slot;
+    /// The state at a slot after a block, with no other block in between. `None` if that is so
+    /// far that making it would take too long.
+    pub fn state_at(&self, block: &Root, slot: u64) -> Option<Base> {
+        let store = &self.node.store;
+        let place = store.find(block)?;
+        let entry = store.entries.get(place)?;
+        let is_finalized = slot.max(entry.slot) <= self.final_slot();
+        if slot <= entry.slot {
+            let mut base = self.state_of(block)?;
+            base.is_finalized = is_finalized;
+            return Some(base);
         }
-        place.is_finalized = place.slot <= self.final_slot();
-        Some(place)
+        let (fork, state, _) = store.nearest(place, slot)?;
+        if store
+            .epoch_of(slot)
+            .saturating_sub(store.epoch_of(state.slot))
+            > MOST_EPOCHS
+        {
+            return None;
+        }
+        Some(Base {
+            fork,
+            state,
+            root: None,
+            slot,
+            is_finalized,
+            is_optimistic: store.is_optimistic(place),
+        })
     }
 
-    fn state_at_checkpoint(&self, is_final: bool) -> Option<StatePlace> {
+    fn state_at_checkpoint(&self, is_final: bool) -> Option<Base> {
         let checkpoint = self.checkpoint(is_final);
         self.state_at(&checkpoint.root, self.start_of(&checkpoint))
+    }
+
+    /// A state that the archive made.
+    fn archived(built: &Built) -> Base {
+        Base {
+            fork: built.s.fork,
+            state: built.state.clone(),
+            root: Some(built.root),
+            slot: built.slot,
+            is_finalized: true,
+            is_optimistic: false,
+        }
+    }
+
+    /// The states among which the one is that a request names. Only states that aren't final,
+    /// and those that the archive made, are here.
+    fn states(&self, id: &Id) -> Matter {
+        let (found, root) = match id {
+            Id::Head => (vec![self.state_of(&self.node.head)], None),
+            Id::Finalized => (vec![self.state_at_checkpoint(true)], None),
+            Id::Justified => (vec![self.state_at_checkpoint(false)], None),
+            Id::Genesis => {
+                let block = beacon_api::Node::find_block(self, id);
+                let state = block.and_then(|block| self.state_of(&block.root));
+                (vec![state.or_else(|| self.archived_at(0))], None)
+            }
+            Id::Slot(slot) if *slot > self.node.store.current_slot() => (Vec::new(), None),
+            Id::Slot(slot) => {
+                let state = match self.last_until(*slot) {
+                    Some(block) => self.state_at(&block, *slot),
+                    None => self.archived_at(*slot),
+                };
+                (vec![state], None)
+            }
+            Id::Root(root) => match self.node.block_of_state(root) {
+                Some(block) => (vec![self.state_of(&block)], None),
+                None => match self.archive.and_then(|archive| archive.built_with(root)) {
+                    Some(built) => (vec![Some(Self::archived(built))], None),
+                    // That of an empty slot is found by its slot, not by its root, unless an
+                    // epoch begins with it that is justified or final.
+                    None => {
+                        let mut found = Vec::new();
+                        for is_final in [true, false] {
+                            let base = self.state_at_checkpoint(is_final);
+                            found.push(base.filter(|base| base.root.is_none()));
+                        }
+                        (found, Some(*root))
+                    }
+                },
+            },
+        };
+        let mut bases = Vec::new();
+        for base in found {
+            bases.extend(base);
+        }
+        if bases.is_empty() && self.is_state_coming(id) {
+            return Matter::Coming;
+        }
+        Matter::State(bases, root)
+    }
+
+    fn archived_at(&self, slot: u64) -> Option<Base> {
+        self.archive?.built(slot).map(Self::archived)
+    }
+
+    /// Whether the archive makes an old state. Its answer waits.
+    fn is_state_coming(&self, id: &Id) -> bool {
+        let Some(archive) = self.archive else {
+            return false;
+        };
+        let slot = match id {
+            Id::Slot(slot) => *slot,
+            Id::Genesis => 0,
+            _ => return false,
+        };
+        if slot > self.final_slot() || self.last_until(slot).is_some() {
+            return false;
+        }
+        archive.is_making(self.node.database.index(), slot)
+    }
+
+    /// The last state in which attestations of an epoch can be included, the last one of the
+    /// next epoch. It says what they bring.
+    fn state_for_rewards(&self, epoch: u64) -> Result<Base, Refusal> {
+        let per_epoch = self.node.settings.spec.slots_per_epoch;
+        let slot = epoch
+            .checked_add(2)
+            .and_then(|end| end.checked_mul(per_epoch)?.checked_sub(1))
+            .ok_or_else(|| Refusal::Bad("there is no such epoch".to_string()))?;
+        if slot > self.node.store.current_slot() {
+            let reason = "the rewards of this epoch aren't fixed yet";
+            return Err(Refusal::Unknown(reason.to_string()));
+        }
+        let block = self.last_until(slot).ok_or_else(no_rewards)?;
+        self.state_at(&block, slot).ok_or_else(no_rewards)
+    }
+
+    /// A block that isn't final, or is the last final one, and the state before it, or after it.
+    fn block_with_state(
+        &self,
+        block: &BlockPlace,
+        before: bool,
+    ) -> Result<(Base, Vec<u8>), Refusal> {
+        if !self.node.spec_at(block.slot).has(Fork::Altair) {
+            // A proposer gets them at the end of the epoch, and there is no sync committee.
+            let reason = "blocks before altair have no rewards of their own";
+            return Err(Refusal::Bad(reason.to_string()));
+        }
+        let store = &self.node.store;
+        let entry = store
+            .find(&block.root)
+            .and_then(|place| store.entries.get(place));
+        let entry = entry.ok_or_else(no_rewards)?;
+        let ssz = match self.node.database.block(&block.root) {
+            Ok(Some(ssz)) => ssz,
+            // The genesis is only in memory, and has no rewards.
+            Ok(None) => return Err(no_rewards()),
+            Err(reason) => return Err(Refusal::Failed(reason)),
+        };
+        let base = if before {
+            // A parent that the fork choice has forgotten is no entry's parent any more.
+            entry.parent.ok_or_else(no_rewards)?;
+            self.state_at(&entry.parent_root, block.slot)
+        } else {
+            self.state_of(&block.root)
+        };
+        Ok((base.ok_or_else(no_rewards)?, ssz))
+    }
+
+    /// All that the answer to a question needs.
+    pub fn question(&self, request: &Request, about: &About) -> Question {
+        let matter = match about {
+            About::State(id) => self.states(id),
+            About::Epoch(epoch) => Matter::Epoch(self.state_for_rewards(*epoch)),
+            About::Proposer(id) | About::SyncCommittee(id) => {
+                let before = matches!(about, About::Proposer(_));
+                match beacon_api::Node::find_block(self, id) {
+                    Some(place) => {
+                        Matter::Block(Some(place), self.block_with_state(&place, before))
+                    }
+                    None => Matter::Block(None, Err(no_rewards())),
+                }
+            }
+        };
+        Question {
+            request: request.clone(),
+            matter,
+        }
     }
 
     /// Text for Prometheus, with the names that all clients have agreed on.
@@ -382,38 +545,33 @@ impl beacon_api::Node for Api<'_, '_> {
         Some((Stored::Encoded(ssz), is_optimistic))
     }
 
-    /// Only states that aren't final, and those that the archive made. That of an empty slot
-    /// is found by its slot, not by its root.
-    fn find_state(&self, id: &Id) -> Option<StatePlace> {
-        match id {
-            Id::Head => self.state_of(&self.node.head),
-            Id::Finalized => self.state_at_checkpoint(true),
-            Id::Justified => self.state_at_checkpoint(false),
-            Id::Root(root) => match self.node.block_of_state(root) {
-                Some(block) => self.state_of(&block),
-                None => {
-                    for is_final in [true, false] {
-                        let place = self.state_at_checkpoint(is_final)?;
-                        if place.root == *root {
-                            return Some(place);
-                        }
-                    }
-                    let built = self.archive?.built_with(root)?;
-                    self.archive?.place(built.slot)
-                }
-            },
-            Id::Genesis => {
-                let block = self.find_block(id);
-                match block.and_then(|block| self.state_of(&block.root)) {
-                    Some(place) => Some(place),
-                    None => self.archive?.place(0),
-                }
-            }
-            Id::Slot(slot) if *slot > self.node.store.current_slot() => None,
-            Id::Slot(slot) => match self.last_until(*slot) {
-                Some(block) => self.state_at(&block, *slot),
-                None => self.archive?.place(*slot),
-            },
+    /// Answers questions about states on other threads, unless that takes no time.
+    fn take_over(&mut self, request: &Request, about: &About, length: Length) -> Option<Taken> {
+        let question = self.question(request, about);
+        let moves = question.moves();
+        let is_quick = question.is_empty() || length == Length::Instant && !moves;
+        if !is_quick && let Some(beside) = &mut self.beside {
+            return Some(
+                match beside.put(question, length == Length::Long || moves) {
+                    Some(number) => Taken::Number(number),
+                    None => Taken::Answer(Response::busy()),
+                },
+            );
+        }
+        let answer = question.answer(self.node.settings.spec, &|| false);
+        Some(Taken::Answer(answer))
+    }
+
+    fn taken_over(&mut self, number: u64) -> Option<Response> {
+        match &mut self.beside {
+            Some(beside) => beside.answer(number),
+            None => Some(Response::busy()),
+        }
+    }
+
+    fn still_asked(&mut self, numbers: &[u64]) {
+        if let Some(beside) = &mut self.beside {
+            beside.keep(numbers);
         }
     }
 
@@ -429,96 +587,6 @@ impl beacon_api::Node for Api<'_, '_> {
             }
             _ => false,
         }
-    }
-
-    /// An old state that the archive makes. Its answer waits.
-    fn is_coming(&self, id: &Id) -> bool {
-        let Some(archive) = self.archive else {
-            return false;
-        };
-        let slot = match id {
-            Id::Slot(slot) => *slot,
-            Id::Genesis => 0,
-            _ => return false,
-        };
-        if slot > self.final_slot() || self.last_until(slot).is_some() {
-            return false;
-        }
-        archive.is_making(self.node.database.index(), slot)
-    }
-
-    fn state(&self, place: &StatePlace) -> Option<Stored<'_, BeaconState>> {
-        if let Some(built) = self
-            .archive
-            .and_then(|archive| archive.built_with(&place.root))
-        {
-            return Some(Stored::Value(&built.state));
-        }
-        let store = &self.node.store;
-        if let Some(block) = self.node.block_of_state(&place.root) {
-            let entry = store.entries.get(store.find(&block)?)?;
-            return entry.state().map(Stored::Value);
-        }
-        // As SSZ, it would only be read again, and both take longer than making it.
-        let (_, state) = self.state_of_empty_slot(place)?;
-        Some(Stored::Made(Box::new(state)))
-    }
-}
-
-impl Api<'_, '_> {
-    /// The state at a slot that had no block.
-    fn state_of_empty_slot(&self, place: &StatePlace) -> Option<(Spec, BeaconState)> {
-        // A justified block may be outside of the head's chain.
-        let mut blocks = Vec::new();
-        for is_final in [true, false] {
-            let checkpoint = self.checkpoint(is_final);
-            if self.start_of(&checkpoint) == place.slot {
-                blocks.push(checkpoint.root);
-            }
-        }
-        if let Some(block) = self.last_until(place.slot)
-            && !blocks.contains(&block)
-        {
-            blocks.push(block);
-        }
-        for block in &blocks {
-            if let Some((s, state)) = self.advanced(block, place.slot)
-                && state.root(&s) == place.root
-            {
-                return Some((s, state));
-            }
-        }
-        None
-    }
-
-    /// Looks at any state that this node has, with the rules of its fork.
-    pub fn at_state<T>(
-        &mut self,
-        place: &StatePlace,
-        look: impl FnOnce(&mut Step) -> T,
-    ) -> Option<T> {
-        if let Some(block) = self.node.block_of_state(&place.root) {
-            let store = &mut self.node.store;
-            let place = store.find(&block)?;
-            return store.at_block(place, look).ok();
-        }
-        if let Some(built) = self
-            .archive
-            .and_then(|archive| archive.built_with(&place.root))
-        {
-            let mut state = built.state.clone();
-            return Some(look(&mut Step::new(
-                &built.s,
-                &mut state,
-                &mut self.node.store.shared,
-            )));
-        }
-        let (s, mut state) = self.state_of_empty_slot(place)?;
-        Some(look(&mut Step::new(
-            &s,
-            &mut state,
-            &mut self.node.store.shared,
-        )))
     }
 }
 

@@ -321,6 +321,11 @@ impl Server {
             self.first = last.saturating_add(1);
         }
         self.clients.retain(|client| !client.is_gone);
+        let mut asked = Vec::new();
+        for client in &self.clients {
+            asked.extend(client.talk.number());
+        }
+        node.still_asked(&asked);
     }
 }
 
@@ -420,6 +425,14 @@ impl Talk {
         match self {
             Talk::Api(connection) => connection.is_waiting(),
             Talk::Metrics(..) => false,
+        }
+    }
+
+    /// The number of the answer that the node makes for it beside its chain.
+    fn number(&self) -> Option<u64> {
+        match self {
+            Talk::Api(connection) => connection.number(),
+            Talk::Metrics(..) => None,
         }
     }
 

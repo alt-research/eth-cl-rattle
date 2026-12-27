@@ -46,7 +46,7 @@ pub struct Connection {
     topics: Option<Topics>,
     is_closing: bool,
     /// A request whose answer isn't there yet. It is asked again in each round, with the
-    /// node's ticket if it gave one.
+    /// node's ticket or number if it gave one.
     waiting: Option<Request>,
     /// How long an answer may be now.
     room: usize,
@@ -100,6 +100,11 @@ impl Connection {
             .is_some_and(|request| request.ticket.is_some())
     }
 
+    /// The number of the answer that the node makes for this client beside its chain.
+    pub fn number(&self) -> Option<u64> {
+        self.waiting.as_ref()?.number
+    }
+
     /// Takes bytes from the client.
     pub fn receive(&mut self, bytes: &[u8]) {
         // Who waits for events has nothing more to say.
@@ -121,6 +126,11 @@ impl Connection {
             let answer = answer(node, &request);
             if answer.response.is_later() {
                 request.ticket = answer.response.ticket();
+                request.number = answer.response.number();
+                if request.number.is_some() {
+                    // The node has a copy.
+                    request.body = Vec::new();
+                }
                 self.waiting = Some(request);
                 return;
             }

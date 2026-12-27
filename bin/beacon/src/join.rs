@@ -6,6 +6,7 @@
 
 use crate::api::Told;
 use crate::archive::{Archive, Layers};
+use crate::beside::Answerers;
 use crate::builders::Builders;
 use crate::chain::{Chain, Front};
 use crate::connection::Reach;
@@ -482,6 +483,7 @@ fn join_with(
     let (saver, saving) = Saver::new(node.database.files());
     let (packer, packing) = Packer::new(node.database.files());
     let (reviver, reviving) = Reviver::new(spec, node.database.files());
+    let (answerers, beside) = Answerers::new(spec);
     let threads = node.settings.threads;
     // The splitter's end is on the network's side, so that the network stops once the chain has.
     let (splitter, splitting) = Splitter::new(Arc::clone(&setup), threads, orders.other_end());
@@ -520,6 +522,7 @@ fn join_with(
     saving.ring(&bell);
     packing.ring(&bell);
     reviving.ring(&bell);
+    beside.ring(&bell);
     if let Some(blinding) = &blinding {
         blinding.ring(&bell);
     }
@@ -548,6 +551,7 @@ fn join_with(
     chain.set_blinding(blinding);
     chain.set_packing(Some(packing));
     chain.set_reviving(Some(reviving));
+    chain.set_beside(Some(beside));
     let writer = chain.take_backfill_writer();
     chain.set_slashing(slashing);
     let (_, outcome) = both(
@@ -590,7 +594,14 @@ fn join_with(
                                                                                     packer.run()
                                                                                 },
                                                                                 move || {
-                                                                                    reviver.run()
+                                                                                    both(
+                                                                                        move || {
+                                                                                            reviver.run()
+                                                                                        },
+                                                                                        move || {
+                                                                                            answerers.run()
+                                                                                        },
+                                                                                    );
                                                                                 },
                                                                             );
                                                                         },
