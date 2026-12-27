@@ -1960,7 +1960,8 @@ impl<'a> Chain<'a> {
         if is_new_epoch {
             let epoch = self.node.store.current_epoch().saturating_sub(1);
             let start = epoch.saturating_mul(per_epoch);
-            self.seen.prune(start.min(self.final_slot()), per_epoch);
+            self.seen
+                .prune(start.min(self.final_slot()), slot, per_epoch);
             self.desk.on_finalized(&mut self.node);
             let lack = match self.pool.oldest() {
                 Some((oldest, count)) => format!(", that of slot {oldest} for {count} columns"),
