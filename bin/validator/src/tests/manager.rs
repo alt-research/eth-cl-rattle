@@ -27,7 +27,7 @@ fn now() -> u64 {
 }
 
 /// Asks the key manager, and gives the status and the body of its answer.
-fn call(
+pub(super) fn call(
     port: u16,
     method: &str,
     path: &str,
@@ -61,7 +61,7 @@ fn parse(text: &str) -> Json {
 }
 
 /// The statuses of an answer.
-fn statuses(text: &str) -> Vec<String> {
+pub(super) fn statuses(text: &str) -> Vec<String> {
     let answer = parse(text);
     let list = answer.get("data").unwrap().items();
     list.iter()

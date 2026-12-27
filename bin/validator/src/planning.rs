@@ -126,6 +126,14 @@ impl Planner<'_> {
                 self.registered = None;
             }
         }
+        {
+            // Keys are looked out for from the epoch in which they are first known here.
+            let facts = &mut *board.facts.lock();
+            let epoch = if is_before { None } else { Some(epoch) };
+            for (pubkey, index) in &facts.indices {
+                facts.lookout.watch(pubkey, *index, epoch);
+            }
+        }
         let indices = self.indices();
         if indices.is_empty() {
             return;
@@ -844,7 +852,7 @@ impl Planner<'_> {
             };
             let verdict = {
                 let mut facts = board.facts.lock();
-                facts.lookout.take(epoch, asked, indices, &seen);
+                facts.lookout.take(epoch, asked, &seen);
                 facts.lookout.verdict()
             };
             match verdict {

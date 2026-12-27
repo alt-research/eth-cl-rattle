@@ -5,6 +5,7 @@ mod exits;
 mod gloas;
 mod hostile;
 mod izar;
+mod lookout;
 mod manager;
 mod remote;
 mod secure;

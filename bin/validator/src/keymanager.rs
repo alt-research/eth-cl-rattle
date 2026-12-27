@@ -343,6 +343,8 @@ impl Manager<'_> {
                                 password: Some(password),
                                 derivation_path: one.keystore.path.clone(),
                             };
+                            // It may have signed elsewhere since it was last here.
+                            board.facts.lock().lookout.forget(&pubkey);
                             if keys.add(pubkey, place) {
                                 was_added = true;
                                 log(&format!("the key manager added {}", to_hex(&pubkey)));
@@ -469,6 +471,7 @@ impl Manager<'_> {
                 Err(reason) => Status::Error(reason),
                 Ok(_) if keys.has(pubkey) => Status::Duplicate,
                 Ok(remote) => {
+                    self.board.facts.lock().lookout.forget(pubkey);
                     if keys.add(*pubkey, Place::Remote(remote)) {
                         added.push(*pubkey);
                         Status::Imported
