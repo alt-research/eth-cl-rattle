@@ -442,6 +442,47 @@ fn who_signed_twice_counts_for_the_block_even_if_slashed() {
     assert!(!store.is_weak(0, &scores).unwrap());
 }
 
+/// Who signed two blocks counts with all of the effective balance that the justified state gives
+/// them, also if they weren't active yet then.
+#[test]
+fn who_signed_twice_counts_even_if_not_active_at_the_justified_checkpoint() {
+    let s = spec(FAR_FUTURE);
+    let slots = s.slots_per_epoch;
+    let late = COUNT / 2;
+    let mut store = store(&s, |state| {
+        for index in late..COUNT {
+            state
+                .validators
+                .get_mut(index as usize)
+                .unwrap()
+                .activation_epoch = 1;
+        }
+    });
+    let mut state = store.entries[0].state.clone();
+    state.slot = slots;
+    let mut block = BeaconBlock::zero(&s);
+    block.slot = slots;
+    block.parent_root = store.entries[0].root;
+    let entry = store.new_entry([7; 32], &block, state, Some(0));
+    let head = store.insert(entry);
+    go_to(&mut store, slots + 1);
+    let committee = store
+        .at_block(head, |step| step.slot_committee(slots))
+        .unwrap()
+        .unwrap();
+    store.equivocating = vec![false; COUNT as usize];
+    let mut count = 0;
+    for member in &committee {
+        if *member >= late {
+            store.equivocating[*member as usize] = true;
+            count += 1;
+        }
+    }
+    assert!(count > 0);
+    let scores = store.justified_scores().unwrap();
+    assert!(!store.is_weak(head, &scores).unwrap());
+}
+
 #[test]
 fn a_narrow_majority_does_not_keep_a_payload() {
     let s = spec(0);
