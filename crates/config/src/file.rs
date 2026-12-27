@@ -22,12 +22,12 @@ pub fn read(text: &[u8]) -> Result<Spec, String> {
             return Err(format!("{name}: {error}"));
         }
     }
-    let mut i = 1;
-    while i < spec.epochs.len() {
-        if spec.epochs[i] < spec.epochs[i - 1] {
+    let mut before = 0;
+    for epoch in &spec.epochs {
+        if *epoch < before {
             return Err("a fork starts before the one before it".to_string());
         }
-        i += 1;
+        before = *epoch;
     }
     if spec.slot_duration_ms == 0 {
         return Err("slots have to last longer".to_string());
