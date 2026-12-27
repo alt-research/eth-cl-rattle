@@ -145,6 +145,23 @@ fn only_one_program_uses_a_folder() {
     assert!(Database::open(&scratch.0, NETWORK).is_ok());
 }
 
+/// The threads that write go on for a while after the database is gone, as a node stops.
+#[test]
+fn the_lock_lasts_while_another_thread_writes() {
+    let scratch = Scratch::new("lock-files");
+    let first = Database::open(&scratch.0, NETWORK).unwrap().database;
+    let (files, lock) = (first.files(), first.lock());
+    drop(first);
+    let second = Database::open(&scratch.0, NETWORK);
+    assert!(second.is_err_and(|error| error.contains("in use")));
+    let record = Record::block(at(3).root, block(3)).unwrap();
+    let name = record.name;
+    files.write(&[record]).unwrap();
+    drop(lock);
+    let restart = Database::open(&scratch.0, NETWORK).unwrap().database;
+    assert!(restart.files().read(&name).unwrap().is_some());
+}
+
 #[test]
 fn another_network_is_refused() {
     let scratch = Scratch::new("network");

@@ -4,9 +4,10 @@ use crate::disk::sync;
 use crate::locks::Mutex;
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::sync::Arc;
 use store::{
     Action, ColumnPack, FOLDERS, Kind, MOST_PACKED, Name, Pack, Record, SLASHER_FOLDERS,
-    is_unfinished, removals, unpack_column, writes, writes_together,
+    is_unfinished, opening, removals, unpack_column, writes, writes_together,
 };
 
 /// The files whose columns go into one pack have at most so many bytes together, as the pack is
@@ -25,7 +26,7 @@ pub struct Folder {
     /// a block often asks for its neighbours, too.
     opened: Mutex<Vec<Opened>>,
     /// The lock ends when this file is closed, even if the program is killed.
-    _lock: File,
+    lock: Arc<File>,
 }
 
 /// The same folder, for another thread of the program that holds the lock. It reads, and
@@ -65,11 +66,15 @@ impl Folder {
                 .and_then(|file| sync(&file))
                 .map_err(|error| format!("{folder}: {error}"))?;
         }
+        // A program that was killed may have left names that aren't on the disk yet.
+        for action in opening(folders) {
+            perform(path, &action)?;
+        }
         Ok(Folder {
             path: path.to_string(),
             folders,
             opened: Mutex::new(Vec::new()),
-            _lock: lock,
+            lock: Arc::new(lock),
         })
     }
 
@@ -177,6 +182,13 @@ impl Folder {
         Files {
             path: self.path.clone(),
         }
+    }
+
+    /// The folder's lock, which lasts while anyone holds it. A program holds it until its
+    /// threads have stopped writing, also after the database is gone: else another program
+    /// could take the folder while a pack or a block is half written.
+    pub fn lock(&self) -> Arc<File> {
+        Arc::clone(&self.lock)
     }
 
     /// Some bytes of a file. `None` if there is no such file, or if it ends before.

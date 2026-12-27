@@ -1,6 +1,7 @@
 // What a node calls.
 
 use crate::folder::{Files, Folder};
+use std::fs::File;
 use std::sync::Arc;
 use store::{
     Found, History, Index, Keep, KeyPair, Kind, Name, Part, Place, Pointers, Record, Recovery,
@@ -265,6 +266,11 @@ impl Database {
     /// The folder, for another thread that reads, or writes what this is told of later.
     pub fn files(&self) -> Files {
         self.folder.files()
+    }
+
+    /// The folder's lock, for as long as other threads may write.
+    pub fn lock(&self) -> Arc<File> {
+        self.folder.lock()
     }
 
     /// Notes records that another thread is going to write, with `Files`. Blocks, payloads and

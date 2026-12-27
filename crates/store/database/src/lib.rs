@@ -3,9 +3,11 @@
 
 mod database;
 mod folder;
+mod whole;
 
 pub use database::{Database, Restart};
 pub use folder::{Files, Folder};
+pub use whole::write_whole;
 
 /// Rust's library has this as a method of `File`, and Rattle's doesn't. So
 /// `never_panics.rt` has another one.
