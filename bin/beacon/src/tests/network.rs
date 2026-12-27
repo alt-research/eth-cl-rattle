@@ -636,6 +636,74 @@ fn own_messages_reach_other_nodes() {
     );
 }
 
+/// Messages that wait for the chain's verdict can't fill the memory, though each is small on
+/// the network, and another node sends them faster than they are judged.
+#[test]
+fn messages_that_wait_have_a_limit_in_bytes() {
+    let port = free_port();
+    let (settings, queues, ours) = node(1, free_port());
+    let (other_settings, other_queues, theirs) = node(2, port);
+    both(
+        move || run(settings, queues),
+        move || {
+            both(
+                move || run(other_settings, other_queues),
+                move || flood(&ours, &theirs, port),
+            )
+        },
+    );
+}
+
+/// Sends long blocks to another node that judges none of them, and counts the bytes of those
+/// that wait.
+fn flood(ours: &Ends, theirs: &Ends, port: u16) {
+    for ends in [ours, theirs] {
+        // Once it has started.
+        ends.wait("metadata", metadata);
+        ends.orders.put(genesis_status());
+        ends.orders.put(Order::Follow(true));
+    }
+    let contact = Contact {
+        name: peer_name(2),
+        ip: vec![127, 0, 0, 1],
+        port,
+        quic: 0,
+        elsewhere: None,
+        votes: 0,
+        sync: 0,
+        columns: 0,
+    };
+    let socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    ours.dialed.put((contact, Some(socket)));
+    let status = |event| matches!(event, Event::Status(..)).then_some(());
+    ours.wait("status", status);
+    theirs.wait("status", status);
+    pause(500);
+    let mut waiting = 0usize;
+    for i in 0..40 {
+        // Each takes some 400 kB on the network.
+        ours.orders.put(Order::Publish {
+            topic: Topic::Block,
+            epoch: 2,
+            data: vec![i; 8 << 20],
+        });
+        // Until it has come, or was dropped.
+        let before = waiting;
+        for _ in 0..200 {
+            for event in theirs.events.take() {
+                if let Event::Message { data, .. } = event {
+                    waiting += data.len();
+                }
+            }
+            if waiting > before {
+                break;
+            }
+            pause(10);
+        }
+    }
+    assert!(waiting > 64 << 20 && waiting <= 256 << 20, "{waiting}");
+}
+
 #[test]
 fn made_up_topics_do_not_count() {
     // Fulu begins at 10, and more blobs are allowed at 20 and 30.
