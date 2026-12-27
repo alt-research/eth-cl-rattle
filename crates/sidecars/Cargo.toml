@@ -12,4 +12,5 @@ workspace = true
 hashes = { path = "../hashes" }
 kzg = { path = "../kzg" }
 ssz = { path = "../ssz" }
+table = { path = "../table" }
 types = { path = "../types" }

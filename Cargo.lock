@@ -551,6 +551,7 @@ dependencies = [
  "hashes",
  "kzg",
  "ssz",
+ "table",
  "types",
 ]
 

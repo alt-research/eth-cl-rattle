@@ -9,6 +9,7 @@ rattle_library(
         "//crates/hashes",
         "//crates/kzg",
         "//crates/ssz",
+        "//crates/table",
         "//crates/types",
     ],
 )
