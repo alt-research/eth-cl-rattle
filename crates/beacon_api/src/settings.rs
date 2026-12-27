@@ -54,7 +54,6 @@ numbers! {
     attesting_set_limit, max_effective_balance_izar, max_attestations_izar,
     max_attestation_signatures_per_block, max_attester_slashing_signatures_per_block,
     max_orbit_attestation_signatures_per_block, max_attester_slashings_izar,
-    max_voluntary_exit_requests_per_payload, max_set_sweep_threshold_requests_per_payload,
     terminal_block_hash_activation_epoch,
     min_genesis_active_validator_count, min_genesis_time, genesis_delay, slot_duration_ms,
     seconds_per_eth1_block, min_validator_withdrawability_delay, shard_committee_period,

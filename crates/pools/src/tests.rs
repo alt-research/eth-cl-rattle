@@ -761,6 +761,48 @@ fn attesters_are_not_slashed_from_an_epoch_on() {
     }
 }
 
+/// A vote that came by gossip may still be one that a block can't have: the gate looks at
+/// neither its source nor how old it is.
+#[test]
+fn from_izar_on_votes_have_to_fit_the_block() {
+    let (s, mut state, mut shared) = izar_network();
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    // A block came in slot 17, and none in the slots around it.
+    for slot in [17, 18] {
+        *step.state.block_roots.get_mut(slot).unwrap() = [7; 32];
+    }
+    let mut chosen = |slot: u64, change: fn(&mut AttestationData)| {
+        let mut vote = pq_single(&mut step, slot, 0, 0);
+        change(&mut vote.data);
+        let mut votes = SignedVotes::new();
+        assert!(votes.add(&mut step, &vote).unwrap());
+        let chosen = votes.choose(&mut step, 128).unwrap();
+        // What isn't taken would make the block invalid.
+        let mut attestation = votes.list(&s, None, None).remove(0);
+        attestation.data = vote.data;
+        let mut after = step.state.clone();
+        let mut shared = Shared::new();
+        let mut later = Step::new(&s, &mut after, &mut shared);
+        let parent_slot = later.state.latest_block_header.slot;
+        let is_valid = later.process_attestation(&attestation, parent_slot).is_ok();
+        assert_eq!(is_valid, !chosen.is_empty());
+        is_valid
+    };
+    for slot in [16, 17, 18] {
+        assert!(chosen(slot, |_| {}), "{slot}");
+        assert!(!chosen(slot, |data| data.index = 2), "{slot}");
+        assert!(!chosen(slot, |data| data.source.root = [1; 32]), "{slot}");
+        assert!(!chosen(slot, |data| data.source.epoch = 1), "{slot}");
+        assert!(!chosen(slot, |data| data.target.epoch = 1), "{slot}");
+    }
+    // Who votes in the slot of a block can't know its payload yet.
+    assert!(chosen(16, |data| data.index = 1));
+    assert!(!chosen(17, |data| data.index = 1));
+    assert!(chosen(18, |data| data.index = 1));
+    // One for the block's own slot is too early.
+    assert!(!chosen(19, |_| {}));
+}
+
 /// Who voted, by the signatures of an attestation, and by its bits.
 fn voters(step: &mut Step, attestation: &Attestation) -> Vec<u64> {
     let voters = step.attesters(attestation).unwrap();

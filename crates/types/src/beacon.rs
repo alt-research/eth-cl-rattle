@@ -320,20 +320,6 @@ container! {
 }
 
 container! {
-    VoluntaryExitRequest {
-        pubkey: PqPubkey;
-    }
-}
-
-container! {
-    SetSweepThresholdRequest {
-        source_address: Address;
-        validator_pubkey: PqPubkey;
-        threshold: u64;
-    }
-}
-
-container! {
     ExecutionRequests progressive from Gloas {
         deposits: Seq<DepositRequest, shape::DepositRequests>;
         withdrawals: Seq<WithdrawalRequest, shape::WithdrawalRequests>;
@@ -345,9 +331,6 @@ container! {
             Seq<ValidatorPqRegistrationRequest, shape::ValidatorPqRequests> [from Heze];
         builder_pq_registrations:
             Seq<BuilderPqRegistrationRequest, shape::BuilderPqRequests> [from Heze];
-        voluntary_exits: Seq<VoluntaryExitRequest, shape::VoluntaryExitRequests> [from Izar];
-        sweep_thresholds:
-            Seq<SetSweepThresholdRequest, shape::SweepThresholdRequests> [from Izar];
     }
 }
 

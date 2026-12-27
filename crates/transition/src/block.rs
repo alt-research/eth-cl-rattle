@@ -27,6 +27,26 @@ pub fn has_few_signatures(s: &Spec, body: &BeaconBlockBody) -> bool {
         && slashing <= s.max_attester_slashing_signatures_per_block
 }
 
+/// Whether each vote in a block has its signature, from Izar on: one for each bit that is set in
+/// an attestation, and one for each attester of the two in a slashing. This doesn't say that any
+/// of them is right.
+pub fn has_each_signature(body: &BeaconBlockBody) -> bool {
+    for it in body.attestations.iter() {
+        if it.pq_signatures.len() != it.aggregation_bits.count() {
+            return false;
+        }
+    }
+    for it in body.attester_slashings.iter() {
+        let (one, other) = (&it.attestation_1, &it.attestation_2);
+        if one.pq_signatures.len() != one.attesting_indices.len()
+            || other.pq_signatures.len() != other.attesting_indices.len()
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// How many signatures the two attestations have that exclude each other, from Izar on.
 pub fn slashing_signatures(slashing: &AttesterSlashing) -> u64 {
     let first = slashing.attestation_1.attesting_indices.len() as u64;

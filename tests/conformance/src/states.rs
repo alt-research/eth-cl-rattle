@@ -336,10 +336,6 @@ pub fn run_operations(case: &Case) -> Result<(), String> {
             let exit = operation(case, s, "voluntary_exit")?;
             on(&|step| Ok(step.process_voluntary_exit(&exit)?))
         }
-        "voluntary_exit_request" => {
-            let request = operation(case, s, name)?;
-            on(&|step| Ok(step.process_voluntary_exit_request(&request)?))
-        }
         "withdrawal_request" => {
             let request = operation(case, s, name)?;
             on(&|step| Ok(step.process_withdrawal_request(&request)?))

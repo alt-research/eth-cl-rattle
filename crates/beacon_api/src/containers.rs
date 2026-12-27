@@ -251,14 +251,6 @@ members! {
         builder_pubkey;
         pq_data;
     }
-    VoluntaryExitRequest {
-        pubkey;
-    }
-    SetSweepThresholdRequest {
-        source_address;
-        validator_pubkey;
-        threshold;
-    }
     AttestingSet {
         epoch;
         core;
@@ -273,8 +265,6 @@ members! {
         builder_exits [from Gloas];
         validator_pq_registrations [from Heze];
         builder_pq_registrations [from Heze];
-        voluntary_exits [from Izar];
-        sweep_thresholds [from Izar];
     }
     ExecutionPayloadBid {
         parent_block_hash;

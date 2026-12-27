@@ -248,8 +248,6 @@ settings! {
     max_attester_slashing_signatures_per_block: 128, 64;
     max_orbit_attestation_signatures_per_block: 128, 16;
     max_attester_slashings_izar: 64, 32;
-    max_voluntary_exit_requests_per_payload: 16, 16;
-    max_set_sweep_threshold_requests_per_payload: 16, 16;
     // Configuration
     terminal_block_hash_activation_epoch: u64::MAX, u64::MAX;
     min_genesis_active_validator_count: 16_384, 64;

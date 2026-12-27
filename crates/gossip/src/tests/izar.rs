@@ -8,9 +8,9 @@ use types::network::{
     SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
 };
 use types::{
-    Aside, Attestation, AttesterSlashing, BeaconBlock, BeaconState, FAR_FUTURE, Fork, PqSignature,
-    Seq, SignedBeaconBlock, SignedBeaconBlockHeader, SignedBlsToExecutionChange,
-    SignedVoluntaryExit, Spec, Ssz, Validator, ValidatorPqRegistration,
+    Aside, Attestation, AttesterSlashing, BeaconBlock, BeaconState, Bits, FAR_FUTURE, Fork,
+    PqSignature, Seq, SignedBeaconBlock, SignedBeaconBlockHeader, SignedBlsToExecutionChange,
+    SignedVoluntaryExit, Spec, Ssz, Validator, ValidatorPqRegistration, shape,
 };
 
 const COUNT: u64 = 64;
@@ -249,9 +249,61 @@ fn a_known_header_with_another_signature_is_checked_again() {
     assert_eq!(verdict, Err(Refusal::Reject("a signature is wrong")));
 }
 
+/// Signatures that are none, but take the place of some.
+fn some_signatures(s: &Spec, count: usize) -> Seq<PqSignature, shape::PqSignatures> {
+    Seq::new(vec![PqSignature::zero(s); count])
+}
+
+/// A block whose votes have another number of signatures than of attesters is refused, before
+/// anything else about it is known.
+#[test]
+fn each_vote_in_a_block_has_one_signature() {
+    let mut store = store_before_izar();
+    let mut seen = Seen::default();
+    let slots = store.s.slots_per_epoch;
+    let izar = store.s.at(Fork::Izar);
+    // The signatures of an attestation with three votes, and of the two in a slashing with two
+    // attesters and one.
+    for (counts, is_refused) in [
+        ([3, 2, 1], false),
+        ([2, 2, 1], true),
+        ([4, 2, 1], true),
+        ([0, 2, 1], true),
+        ([3, 1, 1], true),
+        ([3, 3, 1], true),
+        ([3, 2, 0], true),
+        ([3, 2, 2], true),
+        ([3, 1, 2], true),
+    ] {
+        let mut attestation = Attestation::zero(&izar);
+        attestation.aggregation_bits = Bits::zeros(8);
+        for place in [0, 3, 7] {
+            attestation.aggregation_bits.set(place, true);
+        }
+        attestation.pq_signatures = some_signatures(&izar, counts[0]);
+        let mut slashing = AttesterSlashing::zero(&izar);
+        slashing.attestation_1.attesting_indices = Seq::new(vec![4, 5]);
+        slashing.attestation_1.pq_signatures = some_signatures(&izar, counts[1]);
+        slashing.attestation_2.attesting_indices = Seq::new(vec![4]);
+        slashing.attestation_2.pq_signatures = some_signatures(&izar, counts[2]);
+        let mut signed = SignedBeaconBlock::zero(&izar);
+        signed.message.slot = slots;
+        signed.message.parent_root = [1; 32];
+        signed.message.body.attestations = Seq::new(vec![attestation]);
+        signed.message.body.attester_slashings = Seq::new(vec![slashing]);
+        let verdict = at_slot(&mut store, &mut seen, slots, |gate| gate.block(&signed));
+        let refused = Err(Refusal::Reject(
+            "a block has votes with too few or too many signatures",
+        ));
+        assert_eq!(verdict == refused, is_refused, "{counts:?}: {verdict:?}");
+        assert!(is_refused || matches!(verdict, Err(Refusal::Ignore(_))));
+    }
+}
+
 #[test]
 fn attesters_can_be_slashed_again_with_few_signatures() {
     let mut store = store_before_izar();
+    store.s.attester_slashings_disabled_epoch = 0;
     let mut seen = Seen::default();
     let slots = store.s.slots_per_epoch;
     let izar = store.s.at(Fork::Izar);
@@ -259,12 +311,12 @@ fn attesters_can_be_slashed_again_with_few_signatures() {
     let slashing = |signatures: u64| {
         let mut slashing = AttesterSlashing::zero(&izar);
         slashing.attestation_1.attesting_indices = Seq::new((0..signatures - 1).collect());
+        slashing.attestation_1.pq_signatures = some_signatures(&izar, signatures as usize - 1);
         slashing.attestation_2.attesting_indices = Seq::new(vec![0]);
+        slashing.attestation_2.pq_signatures = some_signatures(&izar, 1);
         slashing
     };
-    let off = Err(Refusal::Ignore(
-        "attesters can't be slashed from Gloas until Izar",
-    ));
+    let off = Err(Refusal::Ignore("attesters can't be slashed until Izar"));
     let many = Err(Refusal::Reject(
         "a proof against attesters has too many signatures",
     ));

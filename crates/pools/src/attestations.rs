@@ -113,6 +113,10 @@ pub(crate) fn flags_for(step: &Step, data: &AttestationData, decision: &Root) ->
     if step.s.has(Fork::Electra) && !step.s.has(Fork::Gloas) && data.index != 0 {
         return None;
     }
+    // From Gloas on, the index says whether the block's payload was there.
+    if step.s.has(Fork::Gloas) && data.index > 1 {
+        return None;
+    }
     if step.decision_root(epoch) != Some(*decision) {
         return None;
     }
