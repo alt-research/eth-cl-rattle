@@ -2,7 +2,7 @@
 // its rounds only when the test says so.
 
 use super::answers::{answer, connect, is_silent};
-use super::explorer::{Rest, genesis, spec, with_client};
+use super::explorer::{Rest, extend, genesis, spec, with_client};
 use super::free_port;
 use crate::api::Api;
 use crate::beside::{Answerers, Beside};
@@ -11,7 +11,7 @@ use crate::queue::Bell;
 use crate::reception::{Front, Reception};
 use crate::server::Server;
 use beacon_api::{Event, Identity, MetaData, Parsed, Peer, parse_request, respond};
-use json::Json;
+use json::{Json, to_hex};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -206,6 +206,40 @@ fn an_old_board_counts_for_nothing() {
             }
             play.write();
             assert_eq!(answer(&mut asked(play.port, SIMPLE[3])).0, OK);
+        },
+    );
+}
+
+/// Whatever is kept of a head goes once there is another.
+#[test]
+fn a_new_head_has_its_own_header() {
+    beside(
+        "heads",
+        |_| {},
+        |play| {
+            play.write();
+            for slot in [1, 2, 4] {
+                let root = to_hex(&extend(play.node, slot));
+                play.write();
+                let mut is_new = false;
+                for _ in 0..50 {
+                    let (status, body) =
+                        answer(&mut asked(play.port, "/eth/v1/beacon/headers/head"));
+                    assert_eq!(status, OK);
+                    let body = json::parse(&body).unwrap();
+                    let data = body.get("data").unwrap();
+                    let message = data.get("header").unwrap().get("message").unwrap();
+                    is_new = data.get("root").unwrap().text() == Some(root.as_str());
+                    if is_new {
+                        let slot = slot.to_string();
+                        assert_eq!(message.get("slot").unwrap().text(), Some(slot.as_str()));
+                        break;
+                    }
+                    // A round that had begun before may still say what was.
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(is_new, "{slot}");
+            }
         },
     );
 }
