@@ -221,6 +221,40 @@ fn saved_keys_come_back() {
     }
 }
 
+/// Bytes that are no key are kept as none, so that they aren't decompressed again, and push out
+/// no key: nothing that is kept is ever pushed out.
+#[test]
+fn bytes_that_are_no_key_push_out_nothing() {
+    use crate::Shared;
+    use bls::{PublicKey, SecretKey};
+
+    let mut pubkeys = Vec::new();
+    for number in 1..=12u8 {
+        let mut secret = [0; 32];
+        secret[31] = number;
+        let key = SecretKey::from_bytes(&secret).unwrap().public_key();
+        pubkeys.push(key.to_bytes());
+    }
+    let mut shared = Shared::new();
+    for pubkey in &pubkeys {
+        assert!(shared.key(pubkey).is_some());
+    }
+    // Points outside G1 or off the curve, and bytes that no point has.
+    for i in 0..10_000u32 {
+        let mut bytes = [0x80; 48];
+        bytes[1..5].copy_from_slice(&i.to_le_bytes());
+        if i % 3 == 0 {
+            bytes[0] = 0xff;
+        }
+        assert!(shared.key(&bytes).is_none());
+        shared.learn_keys(&[bytes]);
+        assert!(shared.key(&bytes).is_none());
+    }
+    for pubkey in &pubkeys {
+        assert_eq!(shared.key(pubkey), PublicKey::from_bytes(pubkey));
+    }
+}
+
 #[test]
 fn a_flat_list_of_balances_picks_the_same() {
     use crate::{Shared, Step};
