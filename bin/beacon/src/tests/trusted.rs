@@ -4,7 +4,7 @@ use super::desk::with_gloas;
 use super::gloas::genesis;
 use crate::clock::milliseconds;
 use crate::node::{Origin, Settings, open};
-use crate::trusted::{check_age, check_root, read_checkpoint};
+use crate::trusted::{check_age, check_network, check_root, read_checkpoint};
 use follow::Genesis;
 use transition::edit::Edit;
 use types::{Checkpoint, FAR_FUTURE, FORKS, Fork, Spec, encode};
@@ -118,5 +118,60 @@ fn an_old_genesis_needs_the_option() {
         let opened = open(&settings, times, Origin::File(&file));
         assert_eq!(opened.is_ok(), ignores_age);
     }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A state of another network, from a source, a file or the folder, doesn't start a node: its
+/// fork version isn't the configuration's, or a fork began here that it didn't go into.
+#[test]
+fn states_of_another_network_are_refused() {
+    let mut spec = Spec::minimal(Fork::Fulu);
+    for fork in FORKS {
+        spec.epochs[fork.index()] = if fork <= Fork::Fulu { 0 } else { FAR_FUTURE };
+    }
+    let mut state = genesis(&spec);
+    assert_eq!(check_network(&spec, &state), Ok(()));
+    let mut other = spec.clone();
+    other.versions[Fork::Fulu.index()] = [9, 9, 9, 9];
+    let reason = check_network(&other, &state).unwrap_err();
+    assert!(reason.contains("another network"), "{reason}");
+    // Here Gloas began at epoch 2, and the state is still in Fulu.
+    let mut later = spec.clone();
+    later.epochs[Fork::Gloas.index()] = 2;
+    state.slot = 2 * spec.slots_per_epoch - 1;
+    assert_eq!(check_network(&later, &state), Ok(()));
+    state.slot += 1;
+    let reason = check_network(&later, &state).unwrap_err();
+    assert!(reason.contains("gloas"), "{reason}");
+    state.slot = 0;
+
+    let folder = std::env::temp_dir().join(format!("beacon-network-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_string();
+    let (data, file) = (path("data"), path("genesis.ssz"));
+    std::fs::write(&file, encode(&spec, &state)).unwrap();
+    let times = Genesis {
+        time: state.genesis_time,
+        validators_root: state.genesis_validators_root,
+    };
+    let settings = |spec| Settings {
+        spec,
+        folder: &data,
+        start: "",
+        engine: None,
+        threads: 1,
+        light: false,
+        ignores_age: true,
+        trusted: None,
+    };
+    let (right, wrong) = (settings(&spec), settings(&other));
+    // Neither a new folder nor one that has the state already.
+    let opened = open(&wrong, times, Origin::File(&file));
+    assert!(opened.err().unwrap().contains("another network"));
+    drop(open(&right, times, Origin::File(&file)).unwrap());
+    let opened = open(&wrong, times, Origin::Folder);
+    assert!(opened.err().unwrap().contains("another network"));
+    assert!(open(&right, times, Origin::Folder).is_ok());
     std::fs::remove_dir_all(&folder).unwrap();
 }

@@ -291,7 +291,7 @@ pub fn run(settings: &Settings) -> Result<String, String> {
         ));
     }
     let lookout = if settings.looks_out {
-        Lookout::new(epoch)
+        Lookout::on()
     } else {
         Lookout::off()
     };

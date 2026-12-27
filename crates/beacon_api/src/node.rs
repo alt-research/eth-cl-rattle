@@ -8,6 +8,8 @@ use types::{BeaconState, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope
 /// on as it is.
 pub enum Stored<'a, T> {
     Value(&'a T),
+    /// One that was made for the request, such as the state of an empty slot.
+    Made(Box<T>),
     Encoded(Vec<u8>),
 }
 

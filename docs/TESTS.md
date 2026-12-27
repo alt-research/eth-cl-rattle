@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# deba9d0df4ee4f91d8cff73d553ee0c082bf196f0889d4aae1e553c6a98d48b1
+# 3459b5ead06981b05c97bcf9c8d990b3c12ada96ee3936bd0ca5b5585000dd31
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 03c96d0982bcdfdb89133bf8f703874def12983bfb006c52091ac7548e2eec5d
-# 4e11616bb3390ec4c9c41fd874294f5ec25fdd2a228f5bc53b5e3a6858209085
-# 6853090990d33c9fe40a107f3ddac9e4e2bf4d419e52da90854a21adedd7db45
-# 28943a566bcf90fc86b676d2bff08f557803dbe8cfd6f3b5ac692f9e72b58050
+# baeea8c3310b0c6deaaf50fdce7cda2701194e4799a293de1d510b2eaf60b7d6
+# e9b63371101a7a6f857630b54da329fa02ca09493b04fb2fcdce950926608b0e
+# 39e5a41455b39ae80ad17c2a274a6d015527d2c0735c7dcd5a708dfafe299afd
+# 0905b6c6383e6d5d8b2397a75ec0353807291d2afdf22ce8750e5769f28b32f1
 ```
 
 ## The vectors
@@ -1222,6 +1222,23 @@ at 08:21 UTC, now with the columns of 45,686 blocks, many of 8 custody groups. I
   Messages to other nodes are compressed as before. For a column by itself, the search saves nothing.
 - **Mistakes on purpose.** Of 15 in the code of this change, 14 make a test fail. The last one leaves out a
   comparison that no input can fail as long as the rest is right.
+
+### Columns straight into their packs
+
+Until December 27, 2026, the columns of older blocks were first written to a file for each block, and
+packed later. Those of a whole pack, which are the blocks of 64 slots, now go straight into it. v0.4.0 and the same
+code with this change fetched older blocks of Hoodi on one machine for 30 minutes:
+
+| For each block that was fetched | v0.4.0 | With this change |
+|---|--:|--:|
+| Written to the disk | 180 KB | 109 KB |
+| `fsync` | 3.0 | 2.1 |
+
+- **In all:** 3.85 GB for 21,391 blocks, and 2.56 GB for 23,481. Memory was the same, 1.7 GB at most.
+- **Limit:** a pack's columns wait in memory until all are there, 32 MiB at most. With more, they
+  go into files first, as before.
+- **Mistakes on purpose.** Each of 13 in the code of this change makes a test fail. One of them, columns that
+  come unsorted, got its test only after nothing had noticed it.
 
 ### Columns that wait for the disk
 
@@ -3491,7 +3508,7 @@ in 15 milliseconds in the median.
 
 ## HTTPS
 
-TLS 1.3 comes from [tls-rattle](https://github.com/jiayaoqijia/tls-rattle) 19b553b, whose own tests are in its
+TLS 1.3 comes from [tls-rattle](https://github.com/jiayaoqijia/tls-rattle) 1e686ac, whose own tests are in its
 README: the traces of RFC 8448, Wycheproof, damaged messages, and talks with OpenSSL, curl and
 rustls. Rattle accepts the proofs of its 17 crates. In this repository, on December 22, 2026:
 

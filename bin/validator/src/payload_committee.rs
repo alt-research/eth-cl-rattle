@@ -48,7 +48,12 @@ pub fn run(board: &Board) {
 /// Signs what the node has seen, and gives whether that is settled for this slot. Before it's
 /// due, only a payload that is there with all its blobs is worth a message.
 fn judge(board: &Board, nodes: &mut Nodes, slot: u64, is_due: bool, due: u64) -> bool {
-    let duties = board.facts.lock().duties.payloads_at(slot);
+    let duties = {
+        let facts = board.facts.lock();
+        let mut duties = facts.duties.payloads_at(slot);
+        duties.retain(|duty| facts.lookout.may_sign(&duty.pubkey));
+        duties
+    };
     if duties.is_empty() || !board.may_sign(slot) {
         // The duties can still come until it's due.
         return is_due;

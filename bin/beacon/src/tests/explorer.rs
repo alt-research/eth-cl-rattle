@@ -184,6 +184,10 @@ impl Rest {
         }
     }
 
+    pub(super) fn desk(&mut self) -> &mut Desk {
+        &mut self.desk
+    }
+
     /// The topics and the data that were published since the last call.
     pub(super) fn published(&self) -> Vec<(Topic, Vec<u8>)> {
         let mut found = Vec::new();
@@ -487,6 +491,21 @@ fn blocks_of_phase_0_have_no_rewards_of_their_own() {
         let block = beacon_api::Node::find_block(api, &Id::Head).unwrap();
         assert!(matches!(api.block_rewards(&block), Err(Refusal::Bad(_))));
         assert!(matches!(api.sync_rewards(&block), Err(Refusal::Bad(_))));
+    });
+}
+
+#[test]
+fn the_state_of_an_empty_slot_is_given_as_it_was_made() {
+    with_chain("empty", |node, s, _| {
+        let mut rest = Rest::new();
+        let api = &mut rest.api(node);
+        let place = beacon_api::Node::find_state(api, &Id::Slot(33)).unwrap();
+        // Not as SSZ, which would only be read again.
+        let Some(Stored::Made(state)) = beacon_api::Node::state(api, &place) else {
+            panic!("the state wasn't made");
+        };
+        assert_eq!(state.slot, 33);
+        assert_eq!(state.root(s), place.root);
     });
 }
 

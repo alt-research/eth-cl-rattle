@@ -27,8 +27,8 @@ of the counter and the UUID, and must never use them twice.
 Rattle proves that no function here has undefined behavior, panics or runs forever, for
 any input: any file, password, path, seed or state. The proof is about how the code runs,
 **not about its results**, and it doesn't cover running out of memory. So that a file can't
-ask for too much, scrypt takes at most 1 GiB of memory and fills it at most four times, and
-PBKDF2 does at most 80,000,000 rounds.
+ask for too much, scrypt takes at most 1 GiB of memory, fills it at most four times and
+mixes at most 16 MiB of parts, and PBKDF2 does at most 80,000,000 rounds.
 
 On x86-64 Linux, set up as the [README](../../README.md#checking-the-proofs) says:
 

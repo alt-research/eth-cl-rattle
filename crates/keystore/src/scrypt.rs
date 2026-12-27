@@ -11,6 +11,10 @@ type Block = [u32; 16];
 const MOST_MEMORY: u64 = 1 << 30;
 /// The same for all of its `p` parts together, one after the other.
 const MOST_WORK: u64 = 1 << 32;
+/// How many bytes the `p` parts may have together, `128 * r * p`. They are held twice, before
+/// and after they are mixed, beside the memory. Keystores have 1 KiB, and the examples of
+/// the RFC 16 KiB at most.
+const MOST_PARTS: u64 = 1 << 24;
 
 /// The cost of a guess.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,7 +40,12 @@ impl Cost {
         let memory = (self.n as u64)
             .saturating_mul(self.r as u64)
             .saturating_mul(128);
-        memory <= MOST_MEMORY && memory.saturating_mul(self.p as u64) <= MOST_WORK
+        let parts = (self.r as u64)
+            .saturating_mul(128)
+            .saturating_mul(self.p as u64);
+        memory <= MOST_MEMORY
+            && memory.saturating_mul(self.p as u64) <= MOST_WORK
+            && parts <= MOST_PARTS
     }
 }
 

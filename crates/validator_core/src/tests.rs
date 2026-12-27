@@ -748,30 +748,74 @@ fn events() {
 
 #[test]
 fn lookout() {
-    let answer = |a, b| [(1, a), (2, b)];
-    let mut free = Lookout::new(None);
-    free.take(5, 5, &[1], &[(1, true)]);
-    assert!(free.may_sign());
+    let (a, b, c) = ([1; 48], [2; 48], [3; 48]);
+    let answer = |x, y| [(1, x), (2, y)];
+    assert!(Lookout::off().may_sign(&a));
+    // Before the genesis, there is nothing to look out for. A key that isn't known yet waits.
+    let mut early = Lookout::on();
+    assert!(!early.may_sign(&a));
+    early.watch(&a, 1, None);
+    early.take(5, 5, &[(1, true)]);
+    assert!(early.may_sign(&a));
 
-    let start = || Lookout::new(Some(10));
+    let start = || {
+        let mut lookout = Lookout::on();
+        lookout.watch(&a, 1, Some(10));
+        lookout.watch(&b, 2, Some(10));
+        lookout
+    };
     let mut lookout = start();
     assert_eq!(lookout.verdict(), Verdict::Wait(12));
     // Our own votes from before the restart don't count.
-    lookout.take(10, 10, &[1, 2], &answer(true, true));
-    lookout.take(11, 11, &[1, 2], &answer(false, false));
-    lookout.take(11, 10, &[1, 2], &answer(true, false));
-    assert!(!lookout.may_sign());
-    // Nothing counts as silence but a whole answer.
-    lookout.take(12, 11, &[1, 2], &[(1, false)]);
-    lookout.take(12, 11, &[], &[]);
-    assert!(!lookout.may_sign());
-    lookout.take(12, 11, &[1, 2], &answer(false, false));
-    assert!(lookout.may_sign());
+    lookout.take(10, 10, &answer(true, true));
+    lookout.take(11, 11, &answer(false, false));
+    lookout.take(11, 10, &answer(true, false));
+    assert!(!lookout.may_sign(&a));
+    // Nothing counts as silence but an answer about the key.
+    lookout.take(12, 11, &[(1, false)]);
+    lookout.take(12, 11, &[]);
+    assert!(lookout.may_sign(&a) && !lookout.may_sign(&b));
+    assert_eq!(lookout.verdict(), Verdict::Wait(12));
+    lookout.take(12, 11, &answer(false, false));
+    assert!(lookout.may_sign(&b));
+    assert_eq!(lookout.verdict(), Verdict::Free);
+    lookout.watch(&a, 1, Some(14));
+    assert!(lookout.may_sign(&a));
+    // From Izar on, the chain knows the validator by its other key.
+    let other = [0; 48];
+    lookout.watch(&other, 1, Some(15));
+    assert!(lookout.may_sign(&other));
+
+    // A key that comes later waits by itself, while the others sign.
+    lookout.watch(&c, 3, Some(20));
+    assert!(!lookout.may_sign(&c) && lookout.may_sign(&a));
+    assert_eq!(lookout.verdict(), Verdict::Wait(22));
+    let all = |z| [(1, true), (2, true), (3, z)];
+    lookout.take(21, 21, &all(false));
+    lookout.take(21, 20, &all(true));
+    lookout.take(22, 22, &all(false));
+    assert!(!lookout.may_sign(&c));
+    lookout.take(22, 21, &all(false));
+    assert!(lookout.may_sign(&c));
+    // One that comes anew is looked out for anew.
+    lookout.forget(&c);
+    assert!(!lookout.may_sign(&c));
+    lookout.watch(&c, 3, Some(30));
+    lookout.take(31, 31, &all(true));
+    assert_eq!(lookout.verdict(), Verdict::Seen(3));
+    assert!(!lookout.may_sign(&a));
 
     let mut lookout = start();
-    lookout.take(12, 12, &[1, 2], &answer(false, true));
-    lookout.take(12, 11, &[1, 2], &answer(false, false));
+    lookout.take(12, 12, &answer(false, true));
+    lookout.take(12, 11, &answer(false, false));
     assert_eq!(lookout.verdict(), Verdict::Seen(2));
+
+    // A key that has gone isn't looked out for: what it signs elsewhere is someone else's.
+    let mut lookout = start();
+    lookout.keep(&[a]);
+    lookout.take(11, 11, &answer(false, true));
+    assert_eq!(lookout.verdict(), Verdict::Wait(12));
+    assert!(!lookout.may_sign(&b));
 }
 
 #[test]

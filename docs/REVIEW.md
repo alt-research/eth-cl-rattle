@@ -1,0 +1,83 @@
+# The review of December 2026
+
+On December 27, 2026, the project went through its own code, and that of the four libraries it
+uses for the network, to find what an attacker, bad luck or a mistake of the operator can do to a
+node or a validator. This isn't an audit by somebody else, and doesn't replace one.
+
+The code was read in eight parts. A finding counts once a test failed because of it, once its cost
+was measured, or, for a few, once the code was read against the specs. What was fixed has a test
+wherever one was possible.
+
+What isn't fixed yet isn't in this file. [SECURITY.md](../SECURITY.md) says how to report
+problems.
+
+| Part | High | Medium | Low |
+|---|--:|--:|--:|
+| Network of the node | 2 | 4 | 1 |
+| Beacon API, builders, execution client | 6 | 3 | 2 |
+| Validator client | 1 | 1 | 1 |
+| [libp2p-rattle](https://github.com/jiayaoqijia/libp2p-rattle), [discv5-rattle](https://github.com/jiayaoqijia/discv5-rattle) | 1 | 3 | 2 |
+| [tls-rattle](https://github.com/jiayaoqijia/tls-rattle), [quic-rattle](https://github.com/jiayaoqijia/quic-rattle) | | 3 | 5 |
+| Database | | | 4 |
+| Keys and cryptography | | | 3 |
+| Transition, fork choice, configuration | | | 9 |
+| **Fixed** | **10** | **14** | **27** |
+
+High means that somebody without any right, or time alone, can stop a node or make it lose its
+duties, or that a validator can get slashed. For the Beacon API, it means that for whoever reaches it. By default,
+that is only the computer that the node runs on. None of the findings was a wrong signature that
+is accepted, undefined behavior, or a panic.
+
+## What was fixed
+
+**Network of the node**
+
+- One connection could have many streams of gossip, and each could hold a large message that never
+  ends. Only the newest stream is read now, as go-libp2p and rust-libp2p do it.
+- Made-up columns for blocks that nobody knows were kept with all their cells. A column waits for
+  its block only if it could be whole, for the number of blobs that the network allows.
+- Messages that wait for a verdict have a limit in bytes, and not only in number.
+- Blocks that nobody asked for can't fill the places of those that syncing needs.
+- Votes that were seen are forgotten after three epochs, also while nothing becomes final.
+- A request that skips blocks counted as one block, and got up to 128. It gets one now, as from
+  Teku and Lodestar.
+- Only blocks that a proposer signed count when a second block of theirs is looked for.
+
+**Beacon API, builders, execution client**
+
+- A body in chunks was read again from its start each time that more came.
+- Fee recipients and subscriptions were kept for validators that don't exist, and for good.
+- Large requests from several clients were all answered before the chain had its turn again, and
+  answers that nobody reads had no limit together.
+- The block of the next slot could be asked for a whole slot early, and the node waited for it.
+- Looking for a validator that counts for custody went through all of them.
+- A builder or an execution client that sends its answer slowly could hold up a proposal.
+- Blocks that are asked for without a reveal took the place of the one to sign.
+- On an empty parent, a builder's bid was held to the gas limit of a payload that never came.
+
+**Validator client**
+
+- With doppelganger protection, a key that came while the program ran signed at once. Each key now
+  waits for its own two to three epochs.
+- A key in two keystore files could come back after the key manager had deleted it. The program
+  now refuses to start with such files.
+- What a relay says goes into the log as one short line.
+
+**Libraries**
+
+- Gossipsub: topics that nobody uses make room for others, and copies, control messages and peers
+  with a bad score cost less.
+- discv5: votes on the node's address count for IPv4 and IPv6 apart.
+- TLS: limits on the work for a certificate or a hello from a stranger.
+- QUIC: a closing connection sends no more than three times what came, and a connection ends at
+  the integrity limit of its keys.
+
+**Database, keys, rules**
+
+- A start after a kill first makes sure that the names in the folder are on the disk. The files
+  with the node's key, its beginning and its custody are written as a whole.
+- A state of another network is refused, and so are settings that aren't numbers, and forks that
+  are out of order.
+- Keystores that ask for much more memory than others are refused.
+- Corner cases of the rules now follow the specs: old forks, a payload that was invalid once, and
+  validators who signed twice. A clock that is set back changes nothing.

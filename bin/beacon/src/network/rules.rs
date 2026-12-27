@@ -34,8 +34,8 @@ fn name_of(topic: &[u8], domain: u8, text: &[u8]) -> MessageId {
     id
 }
 
-/// The router never forgets a topic, and has room for 1024. So names that a hostile node
-/// makes up must not count. There are some 200 topics for each digest.
+/// The router has room for 1024 topics, and only forgets those that nobody follows. So names
+/// that a hostile node makes up must not count. There are some 200 topics for each digest.
 pub struct Beacon {
     /// Those before the last change of the rules, of now, and after the next change.
     digests: Vec<[u8; 4]>,

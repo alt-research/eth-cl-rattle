@@ -15,7 +15,7 @@ use crate::keys::learn_keys;
 use crate::light::{Light, period_of};
 use crate::queue::Queue;
 use crate::source::Source;
-use crate::trusted::{check_age, check_root};
+use crate::trusted::{check_age, check_network, check_root};
 use database::Database;
 use engine::{BuiltPayload, ClientVersion, PayloadAttributes, PayloadId, Status};
 use follow::{Block, Genesis, check_checkpoint, genesis_block, last_block};
@@ -419,6 +419,7 @@ pub fn open_with<'a>(
                 "the saved state",
                 settings.threads,
             )?;
+            check_network(settings.spec, &state)?;
             let anchor = found.pointers.anchor;
             let block = saved_anchor(&database, &s, &state, &anchor)?;
             if found.is_whole {
@@ -593,6 +594,7 @@ fn genesis_anchor(
 ) -> Result<(BeaconState, SignedBeaconBlock, store::Place), String> {
     let bytes = read(path)?;
     let (s, state) = parse_state(settings.spec, &bytes, path, settings.threads)?;
+    check_network(settings.spec, &state).map_err(|reason| format!("{path}: {reason}"))?;
     let block = genesis_block(&s, &state).map_err(|invalid| format!("{path}: {}", invalid.0))?;
     let anchor = store::Place {
         slot: 0,
@@ -616,6 +618,7 @@ fn first_anchor(
         insist(|| source.state(settings.spec, settings.start, settings.threads));
     check_checkpoint(&s, &state, genesis.time, &genesis.validators_root)
         .map_err(|invalid| invalid.0.to_string())?;
+    check_network(settings.spec, &state)?;
     let root = last_block(&s, &state);
     let mut records = Vec::new();
     let block = if state.slot == 0 {
@@ -1184,30 +1187,36 @@ impl Node<'_> {
     }
 
     /// Has the execution client build a payload on one that is the head's. `None` if it
-    /// doesn't.
+    /// doesn't. `until` says when it is too late for an answer.
     pub fn order_payload(
         &mut self,
         s: &Spec,
         parent: &Root,
         attributes: &PayloadAttributes,
+        until: u64,
     ) -> Result<Option<PayloadId>, String> {
         let safe = self.payload_of(&self.store.justified.root);
         let finalized = self.payload_of(&self.store.finalized.root);
         let Some(engine) = &mut self.payloads.engine else {
             return Err("there is no execution client".to_string());
         };
-        match engine.order_payload(s, &[*parent, safe, finalized], attributes) {
+        match engine.order_payload(s, &[*parent, safe, finalized], attributes, until) {
             Ok(answer) => Ok(answer.payload_id),
             Err(trouble) => Err(self.payloads.fail(trouble)),
         }
     }
 
-    pub fn fetch_payload(&mut self, s: &Spec, id: &PayloadId) -> Result<BuiltPayload, String> {
+    pub fn fetch_payload(
+        &mut self,
+        s: &Spec,
+        id: &PayloadId,
+        until: u64,
+    ) -> Result<BuiltPayload, String> {
         let Some(engine) = &mut self.payloads.engine else {
             return Err("there is no execution client".to_string());
         };
         engine
-            .fetch_payload(s, id)
+            .fetch_payload(s, id, until)
             .map_err(|trouble| self.payloads.fail(trouble))
     }
 

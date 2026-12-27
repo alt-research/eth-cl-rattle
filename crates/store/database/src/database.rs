@@ -1,6 +1,7 @@
 // What a node calls.
 
 use crate::folder::{Files, Folder};
+use std::fs::File;
 use std::sync::Arc;
 use store::{
     Found, History, Index, Keep, KeyPair, Kind, Name, Part, Place, Pointers, Record, Recovery,
@@ -267,6 +268,11 @@ impl Database {
         self.folder.files()
     }
 
+    /// The folder's lock, for as long as other threads may write.
+    pub fn lock(&self) -> Arc<File> {
+        self.folder.lock()
+    }
+
     /// Notes records that another thread is going to write, with `Files`. Blocks, payloads and
     /// columns among them can be read from now on, but nothing counts as written until
     /// `learn_records` is told of the same records.
@@ -307,6 +313,12 @@ impl Database {
             self.index.remove_all(gone);
         }
         self.index.end_packing(pack);
+    }
+
+    /// Notes that another thread put columns into a pack that had no files of their own, with
+    /// `Files`. Files that belong into it, too, are still to come there.
+    pub fn learn_columns(&mut self, pack: &Name, names: &[Name]) {
+        self.index.add_packed(pack, names);
     }
 
     /// Removes the payload of a block, which turned out to be invalid.

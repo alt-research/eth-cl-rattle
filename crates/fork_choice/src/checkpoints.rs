@@ -173,8 +173,13 @@ impl Store {
         }
     }
 
-    /// Moves the clock on, in milliseconds.
+    /// Moves the clock on, in milliseconds. A clock that was set back changes nothing, since
+    /// the specs only ever move it on: a slot that started would start again, and lose the
+    /// boost of its block.
     pub fn on_tick(&mut self, time_ms: u64) {
+        if time_ms < self.time_ms {
+            return;
+        }
         // Each slot that starts in between counts.
         let next = self.current_slot().saturating_add(1);
         for slot in next..self.slot_at(time_ms).saturating_add(1) {

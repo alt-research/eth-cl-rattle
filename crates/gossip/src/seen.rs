@@ -239,19 +239,24 @@ impl Seen {
 
     /// Forgets messages from before a slot. They are too old to be accepted
     /// again if that is the start of the epoch before the last one, or of the
-    /// last final epoch if that is earlier.
-    pub fn prune(&mut self, slot: u64, slots_per_epoch: u64) {
+    /// last final epoch if that is earlier. Votes and bids are also forgotten
+    /// from before the epoch before the last one at the slot `now`, since none
+    /// is accepted that is older, even if nothing becomes final for long.
+    pub fn prune(&mut self, slot: u64, now: u64, slots_per_epoch: u64) {
         let epoch = slot.checked_div(slots_per_epoch).unwrap_or(0);
+        let now_epoch = now.checked_div(slots_per_epoch).unwrap_or(0);
+        let vote_epoch = now_epoch.saturating_sub(2).max(epoch);
+        let vote_slot = vote_epoch.saturating_mul(slots_per_epoch).max(slot);
         self.failed.retain(|_, failed| failed.0 >= slot);
         self.blocks.retain(|key, _| key.0 >= slot);
         self.headers.retain(|_, header| header.message.slot >= slot);
         self.more_blocks.retain(|key, _| key.0 >= slot);
-        self.attesters.retain(|key, _| key.0 >= epoch);
-        self.aggregators.retain(|key, _| key.0 >= epoch);
-        self.aggregates.retain(|key, _| key.0 >= slot);
-        self.sync_messages.retain(|key, _| key.0 >= slot);
-        self.contributors.retain(|key, _| key.0 >= slot);
-        self.contributions.retain(|key, _| key.0 >= slot);
+        self.attesters.retain(|key, _| key.0 >= vote_epoch);
+        self.aggregators.retain(|key, _| key.0 >= vote_epoch);
+        self.aggregates.retain(|key, _| key.0 >= vote_slot);
+        self.sync_messages.retain(|key, _| key.0 >= vote_slot);
+        self.contributors.retain(|key, _| key.0 >= vote_slot);
+        self.contributions.retain(|key, _| key.0 >= vote_slot);
         self.blobs.retain(|key, _| key.0 >= slot);
         self.columns.retain(|key, _| key.0 >= slot);
         self.block_columns.retain(|key, _| key.0 >= slot);
@@ -259,10 +264,10 @@ impl Seen {
             .retain(|_, header| header.signed_block_header.message.slot >= slot);
         self.envelopes.retain(|key, _| key.0 >= slot);
         self.payloads.retain(|_, payload| payload.0 >= slot);
-        self.payload_attesters.retain(|key, _| key.0 >= slot);
-        self.best_bids.retain(|key, _| key.0 >= slot);
-        self.bid_counts.retain(|key, _| key.0.0 >= slot);
-        self.preferences.retain(|key, _| key.0 >= slot);
+        self.payload_attesters.retain(|key, _| key.0 >= vote_slot);
+        self.best_bids.retain(|key, _| key.0 >= vote_slot);
+        self.bid_counts.retain(|key, _| key.0.0 >= vote_slot);
+        self.preferences.retain(|key, _| key.0 >= vote_slot);
         self.advanced = None;
         self.known_checks = 0;
     }

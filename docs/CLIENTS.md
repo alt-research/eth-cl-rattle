@@ -214,6 +214,18 @@ For builders, in [builder](../crates/builder/src), [builders.rs](../bin/beacon/s
 | At most a few submissions of preferences at once, and short answers of builders | ethlambda, Teku |
 | A remote signer's `BUILDER_REQUEST_AUTH` without `fork_info` | Lighthouse, ethlambda |
 
+For what others may cost a node, from [the review of December 2026](REVIEW.md):
+
+| Idea | Where it is known from |
+|---|---|
+| Only the newest stream of gossip of a connection is read | go-libp2p, rust-libp2p |
+| A request for blocks with another step than one gets one block | Teku, Lodestar |
+| Blocks that nobody asked for have places of their own | Lodestar |
+| A fee recipient that isn't told again for three epochs is forgotten | Teku |
+| A block can be asked for half a second before its slot, and not sooner | Lodestar |
+| Two seconds for the whole answer of an execution client that hands over a payload | Teku |
+| A clock that is set back changes nothing in the fork choice | Teku |
+
 For the threads' waiting, in [queue.rs](../bin/beacon/src/queue.rs),
 [pipe.rs](../bin/beacon/src/pipe.rs) and the network's [mod.rs](../bin/beacon/src/network/mod.rs).
 On December 23, 2026, how Lighthouse, Nimbus and Teku wait was read: Lighthouse's beacon

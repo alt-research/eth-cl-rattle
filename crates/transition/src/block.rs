@@ -2,7 +2,7 @@
 
 use crate::constants::{DOMAIN_BEACON_PROPOSER, DOMAIN_RANDAO};
 use crate::edit::Edit;
-use crate::math::{Outcome, ensure, remainder};
+use crate::math::{Outcome, ensure, remainder, subtract};
 use crate::orbit::has;
 use crate::post_quantum::{is_vrf_proof, mix_in};
 use crate::step::Step;
@@ -146,17 +146,22 @@ impl<'a> Step<'a> {
     }
 
     /// How many deposits a block has to have.
-    fn expected_deposits(&self) -> u64 {
+    fn expected_deposits(&self) -> Outcome<u64> {
         if self.s.has(Fork::Fulu) {
-            return 0;
+            return Ok(0);
         }
-        let mut limit = self.state.eth1_data.deposit_count;
-        if self.s.has(Fork::Electra) {
-            limit = limit.min(self.state.deposit_requests_start_index);
-        }
-        limit
-            .saturating_sub(self.state.eth1_deposit_index)
-            .min(self.s.max_deposits)
+        let count = self.state.eth1_data.deposit_count;
+        let index = self.state.eth1_deposit_index;
+        let left = if self.s.has(Fork::Electra) {
+            count
+                .min(self.state.deposit_requests_start_index)
+                .saturating_sub(index)
+        } else {
+            // A vote for fewer deposits than there were makes every block invalid until the
+            // next vote.
+            subtract(count, index)?
+        };
+        Ok(left.min(self.s.max_deposits))
     }
 
     /// Whether few enough of the votes in a block are from the orbit, which has less to say.
@@ -181,7 +186,7 @@ impl<'a> Step<'a> {
             "a block has too many signatures",
         )?;
         ensure(
-            body.deposits.len() as u64 == self.expected_deposits(),
+            body.deposits.len() as u64 == self.expected_deposits()?,
             "a block has the wrong number of deposits",
         )?;
         for slashing in body.proposer_slashings.iter() {

@@ -53,3 +53,26 @@ fn empty_message() {
     );
     assert!(p.is_in_subgroup());
 }
+
+/// A tag of more than 255 bytes stands for the hash of it with a prefix, as section 5.3.3
+/// of RFC 9380 says. Shorter ones stay as they are.
+#[test]
+fn long_tags_are_hashed() {
+    let message = b"abc";
+    let hashed = |tag: &[u8]| {
+        let mut whole = b"H2C-OVERSIZE-DST-".to_vec();
+        whole.extend_from_slice(tag);
+        hashes::sha256(&whole)
+    };
+    for length in [256, 300, 1000] {
+        let tag = vec![b'1'; length];
+        let point = hash_to_g2_affine(message, &tag);
+        assert_eq!(point, hash_to_g2_affine(message, &hashed(&tag)));
+        assert_ne!(point, hash_to_g2_affine(message, &tag[..255]));
+    }
+    let tag = [b'1'; 255];
+    assert_ne!(
+        hash_to_g2_affine(message, &tag),
+        hash_to_g2_affine(message, &hashed(&tag))
+    );
+}

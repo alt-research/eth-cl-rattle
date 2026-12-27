@@ -423,7 +423,7 @@ fn refusal(answer: &Answer) -> String {
 }
 
 /// At most 200 bytes of a builder's words, without line ends, for the log.
-fn short(text: &str) -> String {
+pub(crate) fn short(text: &str) -> String {
     let mut kept = String::new();
     for letter in text.chars() {
         if kept.len() >= 200 {

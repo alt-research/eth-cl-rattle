@@ -174,6 +174,49 @@ fn scrypt_costs() {
     }
 }
 
+/// The parts are held twice beside the memory, so large parts are refused too, even if the
+/// memory and the work are allowed. The memory of the first is 1 GiB, but its four parts have
+/// 2 GiB, and before they were refused it took 5.5 GiB and 81 s on a test machine.
+#[test]
+fn scrypt_refuses_large_parts() {
+    for (n, r, p) in [(2, 1 << 22, 4), (2, 1 << 14, 256), (2, 1, (1 << 17) + 1)] {
+        assert!(!Cost { n, r, p }.is_fine());
+        assert_eq!(scrypt(b"", b"", &Cost { n, r, p }, 32), None);
+    }
+    for (n, r, p) in [(16, 1, 1), (1024, 8, 16), (1 << 20, 8, 1), (2, 1, 1 << 17)] {
+        assert!(Cost { n, r, p }.is_fine());
+    }
+}
+
+/// The most memory that the program held so far, from Linux.
+fn peak_memory() -> String {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let line = status.lines().find(|line| line.starts_with("VmHWM"));
+    line.unwrap_or("VmHWM unknown").to_string()
+}
+
+/// How much memory scrypt takes with the cost `SCRYPT_COST=n,r,p`:
+/// `cargo test --release -p keystore --lib scrypt_memory -- --ignored --nocapture`.
+#[test]
+#[ignore = "takes as much memory as it asks for"]
+fn scrypt_memory() {
+    let cost = std::env::var("SCRYPT_COST").unwrap_or_else(|_| "16384,8,1".to_string());
+    let numbers: Vec<u32> = cost.split(',').map(|part| part.parse().unwrap()).collect();
+    let cost = Cost {
+        n: numbers[0],
+        r: numbers[1],
+        p: numbers[2],
+    };
+    let start = std::time::Instant::now();
+    let key = scrypt(b"password", b"salt", &cost, 32);
+    println!(
+        "scrypt {cost:?}: {}, after {:?}, {}",
+        if key.is_some() { "a key" } else { "refused" },
+        start.elapsed(),
+        peak_memory()
+    );
+}
+
 const SEED: &str = "c55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e5349553
                     1f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04";
 
@@ -439,6 +482,51 @@ fn passwords() {
     // Korean, with and without a last consonant.
     let parts = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{116e}";
     assert_eq!(normalize("\u{d55c}\u{ad6c}"), parts.as_bytes());
+}
+
+/// Marks of classes 230 and 220 in turns: those of 220 go first, and each class keeps its
+/// order. The acute and the grave accent above are both of 230, the dot and the ring below
+/// of 220.
+fn mixed_marks(count: usize) -> (String, String) {
+    let (above, below) = (['\u{301}', '\u{300}'], ['\u{323}', '\u{325}']);
+    let mut marks = String::from("a");
+    let mut first = String::from("a");
+    let mut second = String::new();
+    for i in 0..count {
+        marks.push(above[i % 2]);
+        marks.push(below[i % 2]);
+        first.push(below[i % 2]);
+        second.push(above[i % 2]);
+    }
+    marks.push('b');
+    first.push_str(&second);
+    first.push('b');
+    (marks, first)
+}
+
+#[test]
+fn long_runs_of_marks() {
+    for count in [1, 2, 3, 1000] {
+        let (marks, ordered) = mixed_marks(count);
+        assert_eq!(normalize(&marks), ordered.as_bytes());
+    }
+    // Two runs, apart.
+    let (marks, ordered) = mixed_marks(5);
+    let both = format!("{marks}{marks}");
+    assert_eq!(normalize(&both), format!("{ordered}{ordered}").as_bytes());
+}
+
+/// How long a password of `MARKS` marks takes:
+/// `cargo test --release -p keystore --lib marks_time -- --ignored --nocapture`.
+#[test]
+#[ignore = "takes time"]
+fn marks_time() {
+    let count = std::env::var("MARKS").map_or(100_000, |count| count.parse().unwrap());
+    let (marks, ordered) = mixed_marks(count / 2);
+    let start = std::time::Instant::now();
+    let normal = normalize(&marks);
+    println!("{} bytes of marks: {:?}", marks.len(), start.elapsed());
+    assert_eq!(normal, ordered.as_bytes());
 }
 
 /// Made-up secrets of a test, never those of a real key.

@@ -158,3 +158,21 @@ fn some_forks_have_no_such_sums() {
         assert_eq!(step.targets().unwrap().is_some(), has_targets);
     }
 }
+
+/// Once the epoch's votes have moved on, what was known about them isn't given on, also not
+/// between the two parts of the epoch's end.
+#[test]
+fn totals_are_right_between_the_parts_of_an_epoch_s_end() {
+    let s = Spec::minimal(Fork::Electra);
+    let mut state = state(&s);
+    state.slot = 3 * s.slots_per_epoch - 1;
+    let mut shared = Shared::new();
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    step.learn_totals().unwrap();
+    step.close_epoch().unwrap();
+    let totals = step.totals();
+    let mut copy = step.state.clone();
+    let mut other = Step::new(&s, &mut copy, &mut shared);
+    other.recall(&totals);
+    assert_eq!(other.has_right_totals(), Ok(true));
+}

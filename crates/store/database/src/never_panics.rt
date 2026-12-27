@@ -7,9 +7,11 @@
 
 mod database;
 mod folder;
+mod whole;
 
 pub use database::{Database, Restart};
 pub use folder::{Files, Folder};
+pub use whole::write_whole;
 
 /// `lib.rs` has a stand-in for Cargo's builds.
 mod disk {

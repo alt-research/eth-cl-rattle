@@ -396,17 +396,27 @@ impl<'a> Step<'a> {
             proposer_index: self.proposer()?,
         };
         const WRONG_SOURCE: &str = "an attestation's source isn't the justified checkpoint";
+        // A list that is full takes no more, so the block is invalid.
+        let most = self
+            .s
+            .max_attestations
+            .saturating_mul(self.s.slots_per_epoch);
+        const FULL: &str = "an epoch has as many attestations as a state can hold";
         if is_current {
             ensure(
                 data.source == self.state.current_justified_checkpoint,
                 WRONG_SOURCE,
             )?;
+            let count = self.state.current_epoch_attestations.len() as u64;
+            ensure(count < most, FULL)?;
             self.state.current_epoch_attestations.push(pending);
         } else {
             ensure(
                 data.source == self.state.previous_justified_checkpoint,
                 WRONG_SOURCE,
             )?;
+            let count = self.state.previous_epoch_attestations.len() as u64;
+            ensure(count < most, FULL)?;
             self.state.previous_epoch_attestations.push(pending);
         }
         Ok(())

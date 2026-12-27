@@ -507,14 +507,15 @@ impl Spec {
     }
 }
 
-/// The entry with the greatest epoch that isn't after `epoch`.
+/// The entry with the greatest epoch that isn't after `epoch`. Of two with the same epoch, the
+/// first counts, as in the specs, which sort them in a way that keeps their order.
 fn latest(schedule: &[(u64, u64)], epoch: u64) -> Option<(u64, u64)> {
     let mut found: Option<(u64, u64)> = None;
     let mut i = 0;
     while i < schedule.len() {
         let entry = schedule[i];
         let is_later = match found {
-            Some((start, _)) => entry.0 >= start,
+            Some((start, _)) => entry.0 > start,
             None => true,
         };
         if entry.0 <= epoch && is_later {

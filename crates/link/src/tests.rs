@@ -329,6 +329,61 @@ fn nonsense() {
     assert!(refused > 100, "{refused}");
 }
 
+/// Carries bytes between a connection that a test drives and a link, until both are quiet.
+fn carry_raw(bad: &mut Connection, link: &mut Link, s: &Spec) -> (Vec<News>, Vec<Event>) {
+    let (mut news, mut events) = (Vec::new(), Vec::new());
+    loop {
+        let there = bad.take_output();
+        news.extend(link.receive(s, ROOT, &there));
+        let back = link.take_output();
+        events.extend(bad.receive(&back).unwrap());
+        if there.is_empty() && back.is_empty() {
+            return (news, events);
+        }
+    }
+}
+
+/// A node may open many streams for its gossip, and each could hold most of a long RPC that
+/// never ends. Only the newest one is read, as in the other clients.
+#[test]
+fn only_the_newest_stream_of_gossip_is_read() {
+    let s = spec(Fork::Fulu);
+    let config = yamux::Config {
+        window: 1 << 20,
+        most_streams: 100,
+    };
+    let gossip = vec![b"/meshsub/1.1.0".to_vec()];
+    let mut bad = Connection::dial(&key(1), None, &entropy(10), gossip.clone(), config).unwrap();
+    let mut link = Link::new(&s, Side::Accepted, &key(2), &entropy(20), address(), "two").unwrap();
+    carry_raw(&mut bad, &mut link, &s);
+    assert!(bad.is_ready() && link.is_ready());
+    let rpc = vec![5; 100_000];
+    let mut framed = Vec::new();
+    p2p_wire::put_framed(&mut framed, &rpc);
+    let (start, end) = framed.split_at(framed.len() / 2);
+    let mut streams = Vec::new();
+    for _ in 0..4 {
+        let stream = bad.open(gossip.clone()).unwrap();
+        assert!(bad.send(stream, start));
+        streams.push(stream);
+    }
+    let (_, events) = carry_raw(&mut bad, &mut link, &s);
+    let resets = events
+        .iter()
+        .filter(|event| matches!(event, Event::Reset(_)))
+        .count();
+    for stream in &streams {
+        bad.send(*stream, end);
+    }
+    let (news, _) = carry_raw(&mut bad, &mut link, &s);
+    let whole = news
+        .iter()
+        .filter(|item| matches!(item, News::Rpc(found) if *found == rpc))
+        .count();
+    assert_eq!((whole, resets), (1, 3));
+    assert!(link.error().is_none());
+}
+
 #[test]
 fn names_of_protocols() {
     for protocol in reqresp::PROTOCOLS {

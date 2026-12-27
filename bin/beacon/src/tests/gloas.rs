@@ -61,6 +61,8 @@ pub(super) struct Building {
     pub(super) asked: Vec<String>,
     pub(super) reject_payload: bool,
     pub(super) blob: (String, String, Vec<String>),
+    /// A slot whose payload has another gas limit than the target.
+    pub(super) gas_limit_at: Option<(u64, u64)>,
 }
 
 impl Building {
@@ -127,6 +129,11 @@ impl Building {
         payload.timestamp = number("timestamp");
         payload.slot_number = number("slotNumber");
         payload.gas_limit = number("targetGasLimit");
+        if let Some((slot, limit)) = self.gas_limit_at
+            && slot == payload.slot_number
+        {
+            payload.gas_limit = limit;
+        }
         payload.base_fee_per_gas[0] = 7;
         assert!(matches!(attributes.get("withdrawals"), Some(Json::List(list)) if list.is_empty()));
         let mut requests = ExecutionRequests::zero(&s);
@@ -628,7 +635,8 @@ fn builder_hands_in_a_bid(chain: &mut Chain, slot: u64, decider: &Root) {
             step.state.finalized_checkpoint.epoch = 1;
             let last = &step.state.latest_execution_payload_bid;
             bid.parent_block_hash = last.block_hash;
-            bid.gas_limit = last.gas_limit;
+            // As near the proposer's target as the payload before allows.
+            bid.gas_limit = builder::gas_limit_towards(last.gas_limit, 36_000_000);
             bid.prev_randao = step.randao_mix(1).unwrap();
         })
         .unwrap();
@@ -678,6 +686,7 @@ fn validators_go_into_gloas() {
         asked: Vec::new(),
         reject_payload: false,
         blob: (json::to_hex(&blob), json::to_hex(&commitment), proofs),
+        gas_limit_at: Some((FIRST + 2, 33_000_000)),
     }));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -722,6 +731,8 @@ fn validators_go_into_gloas() {
         orders,
         held: Pool::new(0),
     };
+    // Blocks are asked for in the slot before theirs, and the node waits for their payloads.
+    chain.desk.early_ms = Some(SLOT_MS);
     chain.wait_for(FIRST);
     let genesis_root = chain.node.head;
     assert_eq!(chain.api(|api| api.prepare(&[(0, [7; 20])])), Ok(()));
@@ -806,19 +817,31 @@ fn validators_go_into_gloas() {
     let mut own = chain.envelope(FIRST + 1, envelope);
     own.blobs = Some((given.proofs, given.blobs));
 
-    // The proposer signs a second block. That counts only if the signature is right.
+    // The proposer signs a second block. That counts only if the signature is right, and
+    // however many come that aren't signed or are copies of the first, they don't keep it out.
     let mut double = signed.clone();
     double.message.body.graffiti = [8; 32];
     let refused = chain.api(|api| api.take_block(alone(&double), Level::Consensus));
     assert!(matches!(refused, Err(Refusal::Bad(_))));
-    for (signer, is_noted) in [(1, false), (0, true)] {
+    let mut verdicts = Vec::new();
+    for _ in 0..4 {
+        let mut gate = Gate::new(&mut chain.node.store, &mut chain.seen, milliseconds());
+        verdicts.push(gate.block(&signed));
+    }
+    for (signer, is_noted) in [(1, false), (1, false), (1, false), (1, false), (0, true)] {
         double.signature = chain.sign(signer, &double.message, DOMAIN_BEACON_PROPOSER, FIRST + 1);
         let mut gate = Gate::new(&mut chain.node.store, &mut chain.seen, milliseconds());
         let verdict = gate.block(&double);
-        assert!(matches!(verdict, Err(gossip::Refusal::Ignore(_))));
         assert_eq!(gate.has_other_block(FIRST + 1, 0, &first), is_noted);
         assert!(!gate.has_other_block(FIRST + 1, 1, &first));
+        verdicts.push(verdict);
     }
+    let kinds: Vec<_> = verdicts
+        .iter()
+        .map(|verdict| matches!(verdict, Err(gossip::Refusal::Reject(_))))
+        .collect();
+    let rejected = [false, false, false, false, true, true, true, true, false];
+    assert_eq!(kinds, rejected, "{verdicts:?}");
     let strict = Level::ConsensusAndEquivocation;
     let refused = chain.api(|api| api.take_envelope(own.clone(), strict));
     let reason = "the proposer has signed another block of the slot".to_string();
@@ -927,6 +950,11 @@ fn validators_go_into_gloas() {
         .unwrap();
     assert!(!data.payload_present && data.beacon_block_root == second);
     chain.wait_for(FIRST + 3);
+    // A builder's payload has to move the gas limit from that of the payload it builds on, not
+    // from that of the second block, which never came.
+    chain.desk.make_ready(&mut chain.node, FIRST + 3).unwrap();
+    let step = 30_000_000 / 1024 - 1;
+    assert_eq!(chain.desk.wanted_gas_limit(), Some(30_000_000 + step));
     let vote = chain.api(|api| api.vote_data(FIRST + 3, 0)).unwrap();
     assert_eq!((vote.index, vote.beacon_block_root), (0, second));
     let vote = chain.api(|api| api.vote_data(FIRST + 1, 0)).unwrap();
@@ -958,6 +986,17 @@ fn validators_go_into_gloas() {
     assert_eq!(answer.field("Eth-Execution-Payload-Included"), Some("true"));
     let s = keys.spec_at(slot);
     let contents = Contents::read(&s, &answer.body).unwrap();
+    // Requests that only look at what the block would be, without a reveal, leave its payload
+    // as the one to sign.
+    let signed_root = contents.block.root(&s);
+    for graffiti in 0..4u8 {
+        let sample = types::Reveal::Signature(transition::constants::INFINITY_SIGNATURE);
+        let wishes = beacon_api::Wishes::none();
+        let seen = chain.api(|api| api.new_block(slot, sample, &[graffiti; 32], &wishes));
+        assert!(seen.is_ok());
+    }
+    let draft = chain.desk.draft(&signed_root);
+    assert!(draft.is_some() && chain.desk.made == Some(signed_root));
     let duty = BlockDuty {
         pubkey: key(0).public_key().to_bytes(),
         validator_index: 0,

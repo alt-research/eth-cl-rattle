@@ -623,6 +623,24 @@ fn gifts() {
     assert_eq!(pool.len(), 16);
 }
 
+/// Many nodes together can't fill the pool with blocks that nobody asked for either, which one
+/// key of any validator can sign. Else all that waits would go, and syncing would start again.
+#[test]
+fn many_nodes_cannot_fill_the_pool_with_gifts() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let mut pool = Pool::new(10);
+    let known = |other: &Root| *other == root(10, 0);
+    assert!(pool.take_block(None, 1, block(11, 0, root(10, 0)), vec![1], 0));
+    for peer in 2..40 {
+        for slot in 100 + peer * 16..116 + peer * 16 {
+            pool.take_block(None, peer, block(slot, 0, root(slot, 9)), Vec::new(), 0);
+        }
+    }
+    pool.next(&s, 0, 10, 0, &known);
+    assert!(pool.needs_column(&root(11, 0), 1));
+    assert!(pool.len() < 512);
+}
+
 #[test]
 fn a_block_that_has_to_wait_lets_others_go_on() {
     let mut pool = Pool::new(10);

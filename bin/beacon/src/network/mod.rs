@@ -30,7 +30,7 @@ use discover::{Finder, LATER, SOME_TIME, SOON, contact};
 use discv5_secp256k1::expand;
 use enr::{Record, node_id};
 use gossip::Topic;
-use gossipsub::{Gossipsub, TopicConfig, Verdict};
+use gossipsub::{Gossipsub, MessageId, TopicConfig, Verdict};
 use link::{Link, News, Reason, Side};
 use listen::Families;
 use mapping::Outside;
@@ -126,8 +126,11 @@ const PRUNE_TIME: u64 = 30 * SECOND;
 const GRACE: u64 = MINUTE;
 const PRUNED_REST: u64 = 5 * MINUTE;
 
-/// How many messages may wait for a verdict. Others are dropped then.
+/// How many messages may wait for a verdict, and how many bytes they may have together.
+/// Others are dropped then. Each can have 10 MiB, though it takes less than half a megabyte on
+/// the network.
 const MOST_PENDING: usize = 2048;
+const MOST_PENDING_BYTES: usize = 256 << 20;
 
 /// For how many epochs before a change and after it the topics of both forks are joined.
 const EARLY: u64 = 1;
@@ -357,7 +360,10 @@ struct Network {
     status: Option<StatusV2>,
     follows: bool,
     columns: Share,
-    pending: usize,
+    /// The messages that wait for a verdict, with their lengths, and how long they are
+    /// together.
+    pending: Vec<(MessageId, usize)>,
+    pending_bytes: usize,
     /// The last record that the chain was told.
     record: String,
     /// The UDP socket of QUIC, unless QUIC is off.
@@ -513,7 +519,8 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         status: None,
         follows: false,
         columns,
-        pending: 0,
+        pending: Vec::new(),
+        pending_bytes: 0,
         record: String::new(),
         quic,
         without_quic: Vec::new(),
@@ -687,7 +694,13 @@ impl Network {
                 }
                 Order::Custody(groups) => self.keep_groups(groups, now),
                 Order::Verdict(id, verdict) => {
-                    self.pending = self.pending.saturating_sub(1);
+                    let place = self.pending.iter().position(|(other, _)| *other == id);
+                    if let Some(place) = place
+                        && place < self.pending.len()
+                    {
+                        let (_, length) = self.pending.swap_remove(place);
+                        self.pending_bytes = self.pending_bytes.saturating_sub(length);
+                    }
                     self.gossip.report(&id, verdict, now);
                 }
                 Order::Blame(number, fault) => {
@@ -1936,11 +1949,13 @@ impl Network {
                 self.gossip.report(&id, Verdict::Reject, now);
                 continue;
             };
-            if self.pending >= MOST_PENDING {
+            let bytes = self.pending_bytes.saturating_add(data.len());
+            if self.pending.len() >= MOST_PENDING || bytes > MOST_PENDING_BYTES {
                 self.gossip.report(&id, Verdict::Ignore, now);
                 continue;
             }
-            self.pending = self.pending.saturating_add(1);
+            self.pending.push((id, data.len()));
+            self.pending_bytes = bytes;
             let mut number = 0;
             for call in &self.calls {
                 if call.name == Some(from) {

@@ -166,6 +166,16 @@ impl Api<'_, '_> {
         }
     }
 
+    /// How many validators the head's state has. What is said of others is noted nowhere: the
+    /// chain doesn't know them yet, and anybody could name millions.
+    fn validator_count(&self) -> u64 {
+        let store = &self.node.store;
+        let head = store
+            .find(&self.node.head)
+            .and_then(|place| store.entries.get(place));
+        head.map_or(0, |entry| entry.state().validators.len() as u64)
+    }
+
     fn proposer_of(&self, root: &Root) -> Option<u64> {
         let store = &self.node.store;
         let entry = store.entries.get(store.find(root)?)?;
@@ -611,8 +621,14 @@ impl Validating for Api<'_, '_> {
             return Err(failed("the execution client is away"));
         }
         self.node.tick();
-        let now = self.node.store.current_slot();
-        if slot < now || slot > now.saturating_add(1) {
+        let store = &self.node.store;
+        // The validator's clock may be a little ahead, but no more: until the payload comes,
+        // the node waits, and does nothing else.
+        let s = &store.s;
+        let disparity = s.maximum_gossip_clock_disparity.min(s.slot_duration_ms / 2);
+        let disparity = self.desk.early_ms.unwrap_or(disparity);
+        let early = start_of(self.node, slot).saturating_sub(store.time_ms);
+        if slot < store.current_slot() || early > disparity {
             return Err(bad("it isn't time for the block of this slot"));
         }
         self.desk
@@ -1044,7 +1060,8 @@ impl Validating for Api<'_, '_> {
             }
             Handed::Preferences(signed) => {
                 let is_new = is_new(self.gate().proposer_preferences(&signed))?;
-                self.desk.note_own_preferences(&signed);
+                let epoch = self.node.store.current_epoch();
+                self.desk.note_own_preferences(&signed, epoch);
                 if !is_new {
                     return Ok(());
                 }
@@ -1060,9 +1077,12 @@ impl Validating for Api<'_, '_> {
     fn join_committees(&mut self, wishes: &[CommitteeWish]) -> Result<(), Refusal> {
         self.desk.open();
         let s = self.node.settings.spec;
+        let count = self.validator_count();
         for wish in wishes {
             let epoch = wish.slot.checked_div(s.slots_per_epoch).unwrap_or(0);
-            self.desk.attach(wish.validator_index, epoch);
+            if wish.validator_index < count {
+                self.desk.attach(wish.validator_index, epoch);
+            }
             // The others only need nodes to send their votes to.
             if wish.is_aggregator {
                 let place = remainder(wish.slot, s.slots_per_epoch);
@@ -1080,8 +1100,11 @@ impl Validating for Api<'_, '_> {
     fn join_sync_committees(&mut self, wishes: &[SyncWish]) -> Result<(), Refusal> {
         self.desk.open();
         let epoch = self.node.store.current_epoch();
+        let count = self.validator_count();
         for wish in wishes {
-            self.desk.attach(wish.validator_index, epoch);
+            if wish.validator_index < count {
+                self.desk.attach(wish.validator_index, epoch);
+            }
             self.desk.need_sync(self.node.settings.spec, wish);
         }
         Ok(())
@@ -1090,9 +1113,12 @@ impl Validating for Api<'_, '_> {
     fn prepare(&mut self, recipients: &[(u64, Address)]) -> Result<(), Refusal> {
         self.desk.open();
         let epoch = self.node.store.current_epoch();
+        let count = self.validator_count();
         for (validator, recipient) in recipients {
-            self.desk.attach(*validator, epoch);
-            self.desk.pay(*validator, *recipient);
+            if *validator < count {
+                self.desk.attach(*validator, epoch);
+                self.desk.pay(*validator, *recipient, epoch);
+            }
         }
         Ok(())
     }

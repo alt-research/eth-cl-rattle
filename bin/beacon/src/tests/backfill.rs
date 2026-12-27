@@ -254,6 +254,8 @@ pub(super) enum Way {
     BadSignature,
     /// The same, but the signature is no point of the curve.
     NoSignature,
+    /// As the first, for the block of this slot.
+    BadBlock(u64),
     /// It sends a blob whose proof is another's.
     BadBlob,
     /// It sends some payloads with another signature.
@@ -283,6 +285,7 @@ pub(super) fn run(
 ) -> usize {
     let (client, servers) = nodes.split_first_mut().unwrap();
     let orders = Queue::new();
+    let all: Vec<u64> = (0..128).collect();
     let mut asked = 0;
     for _ in 0..rounds {
         let now = client.store.time_ms;
@@ -305,7 +308,7 @@ pub(super) fn run(
             let way = ways[ask.peer as usize - 1];
             let library = Library {
                 node: server,
-                columns: &[],
+                columns: &all,
                 earliest: 0,
             };
             let spec = server.settings.spec;
@@ -326,6 +329,11 @@ pub(super) fn run(
                 match (&mut answer, way) {
                     (reqresp::Answer::Block(signed), Way::BadSignature)
                         if signed.message.slot == 20 =>
+                    {
+                        signed.signature = key(99).sign(b"another").to_bytes();
+                    }
+                    (reqresp::Answer::Block(signed), Way::BadBlock(slot))
+                        if signed.message.slot == slot =>
                     {
                         signed.signature = key(99).sign(b"another").to_bytes();
                     }
@@ -623,7 +631,7 @@ fn knows_none(database: &Database, made: &[Made]) -> bool {
 }
 
 /// The files with histories in the node's folder, the oldest first.
-fn histories(node: &Node) -> Vec<std::path::PathBuf> {
+pub(super) fn histories(node: &Node) -> Vec<std::path::PathBuf> {
     let folder = format!("{}/history", node.settings.folder);
     let mut files: Vec<_> = std::fs::read_dir(&folder)
         .unwrap()
@@ -634,7 +642,7 @@ fn histories(node: &Node) -> Vec<std::path::PathBuf> {
 }
 
 /// Opens the node's folder again, as a restart would. Its lock goes first.
-fn restart(node: &mut Node) {
+pub(super) fn restart(node: &mut Node) {
     let root = node.genesis.validators_root;
     let spare = format!("{}-spare", node.settings.folder);
     let other = Database::open(&spare, root).unwrap().database;

@@ -460,6 +460,21 @@ fn builders_bid_for_payloads() {
     // The builder has said that it can bid.
     pause(300);
 
+    // The block of the next slot isn't made a slot early, since the node would wait for its
+    // payload until then.
+    chain.node.store.genesis_time_ms = milliseconds() - SLOT_MS;
+    let index = proposer(&mut chain, 2);
+    let randao = sign(&chain, index, &0u64, DOMAIN_RANDAO);
+    let asked = milliseconds();
+    let reveal = types::Reveal::Signature(randao);
+    let early = chain.api(|api| api.new_block(2, reveal, &[9; 32], &Wishes::none()));
+    assert!(matches!(early, Err(Refusal::Bad(_))));
+    assert!(
+        milliseconds() - asked < 1000,
+        "{} ms",
+        milliseconds() - asked
+    );
+
     // Nobody is asked for a bid for a validator that hasn't registered.
     let new = ask(&mut chain, &made, 1, Way::Good, 100);
     assert!(new.blinded.is_none() && bids_asked(&made) == 0);
@@ -581,4 +596,74 @@ fn builders_bid_for_payloads() {
     assert!(matches!(refused, Err(Refusal::Bad(_))));
     assert!(chain.published.take().is_empty());
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// A builder that drags out its answer to one question, with a byte now and then, holds up
+/// the next questions no longer than that one may take.
+#[test]
+fn a_slow_answer_holds_up_no_other() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let submitted = Arc::new(Mutex::new(false));
+    let seen = Arc::clone(&submitted);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || drip(stream.unwrap(), seen));
+        }
+    });
+    let (mut builders, fast, slow) = Builders::new(&url, None).unwrap();
+    std::thread::spawn(move || fast.run());
+    std::thread::spawn(move || slow.run());
+    let s = Spec::minimal(Fork::Electra);
+    let (until, number) = builders
+        .ask_header(1, &[1; 32], &[2; 48], milliseconds())
+        .unwrap();
+    assert!(builders.bid(&s, number, until).is_err());
+    let signed = SignedBlindedBeaconBlock::zero(&s);
+    let answer = builders.submit(&s, &signed, false);
+    assert!(*submitted.lock().unwrap(), "{:?}", answer.err());
+    assert_eq!(answer.unwrap().status, 200);
+}
+
+/// Answers a question for a bid with a byte every 100 ms, and others at once.
+fn drip(mut stream: TcpStream, submitted: Arc<Mutex<bool>>) {
+    let mut bytes = Vec::new();
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if let Some(end) = text.find("\r\n\r\n") {
+            if text.starts_with("GET") && text.contains("/header/") {
+                let head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n";
+                let _ = stream.write_all(head);
+                for _ in 0..1000 {
+                    pause(100);
+                    if stream.write_all(b" ").is_err() {
+                        return;
+                    }
+                }
+                return;
+            }
+            let head = text[..end].to_lowercase();
+            let length: usize = match head.split("content-length:").nth(1) {
+                Some(length) => length.lines().next().unwrap().trim().parse().unwrap(),
+                None => 0,
+            };
+            if bytes.len() >= end + 4 + length {
+                if text.starts_with("POST") && text.contains("/blinded_blocks") {
+                    *submitted.lock().unwrap() = true;
+                }
+                let answer = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+                if stream.write_all(answer).is_err() {
+                    return;
+                }
+                bytes.drain(..end + 4 + length);
+                continue;
+            }
+        }
+        match stream.read(&mut buffer) {
+            Ok(count) if count > 0 => bytes.extend_from_slice(&buffer[..count]),
+            _ => return,
+        }
+    }
 }

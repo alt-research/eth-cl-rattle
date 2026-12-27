@@ -96,6 +96,23 @@ fn only_the_core_counts_once_izar_starts() {
     assert_eq!(per_slot, CORE * BALANCE / slots);
 }
 
+/// A clock that is set back, as a system's clock can be, takes the boost from no block.
+#[test]
+fn a_clock_that_goes_back_changes_nothing() {
+    let s = spec(5);
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, 5);
+    let start = store.time_ms;
+    store.on_tick(start + 100);
+    store.boosted = Some(0);
+    for time in [start - 300, 0, start + 200] {
+        store.on_tick(time);
+        assert!(store.time_ms >= start + 100);
+    }
+    assert_eq!(store.boosted, Some(0));
+    assert_eq!(store.current_slot(), 5);
+}
+
 /// The head is found with this for all blocks at once.
 #[test]
 fn a_checkpoint_is_found_for_all_blocks_at_once() {
@@ -423,6 +440,67 @@ fn who_signed_twice_counts_for_the_block_even_if_slashed() {
         store.equivocating[*member as usize] = true;
     }
     assert!(!store.is_weak(0, &scores).unwrap());
+}
+
+/// Who signed two blocks counts with all of the effective balance that the justified state gives
+/// them, also if they weren't active yet then.
+#[test]
+fn who_signed_twice_counts_even_if_not_active_at_the_justified_checkpoint() {
+    let s = spec(FAR_FUTURE);
+    let slots = s.slots_per_epoch;
+    let late = COUNT / 2;
+    let mut store = store(&s, |state| {
+        for index in late..COUNT {
+            state
+                .validators
+                .get_mut(index as usize)
+                .unwrap()
+                .activation_epoch = 1;
+        }
+    });
+    let mut state = store.entries[0].state.clone();
+    state.slot = slots;
+    let mut block = BeaconBlock::zero(&s);
+    block.slot = slots;
+    block.parent_root = store.entries[0].root;
+    let entry = store.new_entry([7; 32], &block, state, Some(0));
+    let head = store.insert(entry);
+    go_to(&mut store, slots + 1);
+    let committee = store
+        .at_block(head, |step| step.slot_committee(slots))
+        .unwrap()
+        .unwrap();
+    store.equivocating = vec![false; COUNT as usize];
+    let mut count = 0;
+    for member in &committee {
+        if *member >= late {
+            store.equivocating[*member as usize] = true;
+            count += 1;
+        }
+    }
+    assert!(count > 0);
+    let scores = store.justified_scores().unwrap();
+    assert!(!store.is_weak(head, &scores).unwrap());
+}
+
+/// A payload that the execution layer called invalid doesn't come back when it says later that
+/// it doesn't know, as it does while it syncs.
+#[test]
+fn an_invalid_payload_stays_invalid() {
+    use crate::execution::{Payload, Verdict};
+    use types::ExecutionRequests;
+
+    let s = spec(FAR_FUTURE);
+    let mut store = store(&s, |_| {});
+    store.entries[0].payload = Payload::Optimistic;
+    let requests = ExecutionRequests::zero(&s);
+    let verdicts = [Verdict::Invalid(None), Verdict::Unknown, Verdict::Valid];
+    for verdict in verdicts {
+        let outcome = store.on_payload_verdict(0, requests.clone(), verdict);
+        assert!(outcome.is_err());
+        assert!(!store.has_payload(0));
+        assert_eq!(store.entries[0].payload, Payload::Invalid);
+    }
 }
 
 #[test]

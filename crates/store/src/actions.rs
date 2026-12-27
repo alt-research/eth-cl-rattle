@@ -72,6 +72,20 @@ pub fn writes_together(jobs: &[&[Record]]) -> Vec<Action> {
     actions
 }
 
+/// What a start does before it reads a name. A program that was killed leaves names that it
+/// renamed or removed but didn't sync, and the start would go on from them: it would remove the
+/// files whose records a pack or a blinded envelope has, while the power may still fail before
+/// that pack is on the disk. So each folder is synced first.
+pub fn opening(folders: &[&str]) -> Vec<Action> {
+    let mut actions = Vec::with_capacity(folders.len());
+    for folder in folders {
+        actions.push(Action::SyncFolder {
+            path: folder.to_string(),
+        });
+    }
+    actions
+}
+
 /// Removes records. Pointers go first, so that none is left without what it points to.
 pub fn removals(names: &[Name]) -> Vec<Action> {
     let mut actions = Vec::with_capacity(names.len().saturating_add(2));

@@ -78,7 +78,8 @@ slot, and the node connects to each url: it tells the builder their preferences 
 of the slot, asks it for a bid, and hands it the block that takes its bid.
 
 With --enable-doppelganger-protection, nothing is signed for two to three epochs, and
-the program ends if it sees anyone else sign with one of its keys.
+the program ends if it sees anyone else sign with one of its keys. A key that the key
+manager adds waits as long.
 
 Keys can also be in a remote signer that speaks the Remote Signing API, such as
 Web3Signer: --validators-external-signer-public-keys names them, or external-signer

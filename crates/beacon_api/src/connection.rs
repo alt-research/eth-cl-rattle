@@ -1,7 +1,7 @@
 // One client's connection. Who has the socket passes bytes in and out.
 
 use crate::answers::answer;
-use crate::chunks::{Chunked, unchunk};
+use crate::chunks::{Chunked, Progress, unchunk_more};
 use crate::events::{Event, Topics};
 use crate::exploring::Exploring;
 use crate::node::Node;
@@ -24,6 +24,9 @@ const MOST_TOGETHER: usize = 1 << 16;
 /// What a client is told that waits before it sends a body.
 const GO_ON: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 
+/// What a client is told whose answer is too large for now.
+const TOO_LARGE_NOW: &str = "Other large answers are being sent: ask again later";
+
 /// The state of a connection. It answers one request after another, and reads
 /// the next one only after the answer is sent.
 pub struct Connection {
@@ -33,6 +36,8 @@ pub struct Connection {
     started: Option<Head>,
     /// Where to go on looking for the end of the headers.
     searched: usize,
+    /// How far a body in chunks has come.
+    chunks: Progress,
     head: Vec<u8>,
     body: Vec<u8>,
     /// How much of the head is sent, and after it of the body.
@@ -43,6 +48,8 @@ pub struct Connection {
     /// A request whose answer isn't there yet. It is asked again in each round, with the
     /// node's ticket if it gave one.
     waiting: Option<Request>,
+    /// How long an answer may be now.
+    room: usize,
 }
 
 impl Connection {
@@ -51,13 +58,21 @@ impl Connection {
             input: Vec::new(),
             started: None,
             searched: 0,
+            chunks: Progress::default(),
             head: Vec::new(),
             body: Vec::new(),
             sent: 0,
             topics: None,
             is_closing: false,
             waiting: None,
+            room: usize::MAX,
         }
+    }
+
+    /// Says how long an answer's body may be now. A longer one is made, but not kept: the
+    /// client is told to ask again later, while others take theirs.
+    pub fn limit_answers(&mut self, room: usize) {
+        self.room = room;
     }
 
     /// Whether the client waits for something that is being made, such as an old state, which
@@ -113,7 +128,11 @@ impl Connection {
             let has_events = answer.topics.is_some() && !is_only_head;
             let keeps_alive =
                 request.keeps_alive && answer.topics.is_none() && !answer.response.has_no_length();
-            self.reply(answer.response, keeps_alive, is_only_head);
+            let mut response = answer.response;
+            if !is_only_head && response.body.len() > self.room {
+                response = Response::error(503, TOO_LARGE_NOW);
+            }
+            self.reply(response, keeps_alive, is_only_head);
             if has_events {
                 self.topics = answer.topics;
                 self.is_closing = false;
@@ -160,8 +179,15 @@ impl Connection {
         }
         let head = self.started.as_ref()?;
         if head.chunked {
-            return match unchunk(&self.input, head.most) {
-                Ok(Chunked::More) => None,
+            return match unchunk_more(&self.input, head.most, &mut self.chunks) {
+                Ok(Chunked::More) => {
+                    // The chunks that came are in the body now.
+                    let read = self.chunks.take_read();
+                    if read > 0 {
+                        self.input = self.input.get(read..).unwrap_or(&[]).to_vec();
+                    }
+                    None
+                }
                 Ok(Chunked::Done { body, used }) => {
                     let mut request = self.started.take()?.request;
                     self.input = self.input.get(used..).unwrap_or(&[]).to_vec();
@@ -170,6 +196,7 @@ impl Connection {
                 }
                 Err((status, reason)) => {
                     self.started = None;
+                    self.chunks = Progress::default();
                     self.refuse(status, reason);
                     None
                 }
@@ -230,6 +257,12 @@ impl Connection {
         }
     }
 
+    /// How many bytes of the answer aren't sent yet, of its head and its body.
+    pub fn unsent(&self) -> usize {
+        let length = self.head.len().saturating_add(self.body.len());
+        length.saturating_sub(self.sent)
+    }
+
     /// Says how many of these bytes were sent.
     pub fn sent(&mut self, count: usize) {
         self.sent = self.sent.saturating_add(count);
@@ -288,6 +321,14 @@ impl Connection {
             return;
         }
         self.body.extend_from_slice(bytes);
+    }
+}
+
+#[cfg(test)]
+impl Connection {
+    /// How many bytes of what came are kept, with the body of chunks so far.
+    pub(crate) fn kept(&self) -> usize {
+        self.input.len().saturating_add(self.chunks.len())
     }
 }
 

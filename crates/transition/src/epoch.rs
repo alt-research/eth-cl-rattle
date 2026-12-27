@@ -50,6 +50,8 @@ impl<'a> Step<'a> {
         } else {
             self.process_participation_record_updates();
         }
+        // The votes have moved on, so the sums over them are to be found again.
+        self.targets = None;
         Ok(())
     }
 

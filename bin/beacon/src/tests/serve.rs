@@ -131,6 +131,25 @@ fn blocks_and_columns_of_gloas_are_sent() {
     });
 }
 
+/// A request with another step than 1 is charged as one block, as the specs let it have no more,
+/// so it gets no more.
+#[test]
+fn a_range_with_another_step_gets_one_block() {
+    with_gloas("step", None, 1, |node| {
+        save_chain(node, 4, &[]);
+        for step in [0, 2, 3, 1000] {
+            let request = Request::BlocksByRange(BlocksByRange {
+                start_slot: FIRST,
+                count: 4,
+                step,
+            });
+            let chunks = ask(node, request.clone());
+            assert_eq!(chunks.len(), 1);
+            assert_eq!(chunks.len() as u64, request.most_chunks(node.settings.spec));
+        }
+    });
+}
+
 /// A block of any fork is saved under its slot and with its parent, and is read with the rules of
 /// its fork, though its signature is longer from Izar on.
 #[test]

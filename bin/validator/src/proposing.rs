@@ -88,10 +88,15 @@ pub fn run(board: &Board) {
             && slot > 0
             && done != Some(slot)
         {
-            let duty = board.facts.lock().duties.block_at(slot);
+            let (duty, is_free) = {
+                let facts = board.facts.lock();
+                let duty = facts.duties.block_at(slot);
+                let is_free = duty.is_some_and(|duty| facts.lookout.may_sign(&duty.pubkey));
+                (duty, is_free)
+            };
             if let Some(duty) = duty {
                 done = Some(slot);
-                if board.keys.has(&duty.pubkey) && board.may_sign(slot) {
+                if board.keys.has(&duty.pubkey) && board.may_sign(slot) && is_free {
                     propose(board, &mut nodes, &duty, ahead.take());
                 }
             } else if now() > board.clock.due(&board.chain.spec, slot, Moment::Vote) {

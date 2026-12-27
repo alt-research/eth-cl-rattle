@@ -13,6 +13,22 @@ pub fn read(text: &[u8]) -> Result<Spec, String> {
         _ => return Err("there is no such preset".to_string()),
     };
     configure(&mut spec, &file)?;
+    // A setting that this client has, and that is no number, would keep the preset's value.
+    for (name, value) in file.members() {
+        let lower = name.to_lowercase();
+        if let Err(error) = number(value)
+            && spec.clone().set(&lower, 0)
+        {
+            return Err(format!("{name}: {error}"));
+        }
+    }
+    let mut before = 0;
+    for epoch in &spec.epochs {
+        if *epoch < before {
+            return Err("a fork starts before the one before it".to_string());
+        }
+        before = *epoch;
+    }
     if spec.slot_duration_ms == 0 {
         return Err("slots have to last longer".to_string());
     }
@@ -43,6 +59,13 @@ pub fn fixed<const N: usize>(value: &Json) -> Result<[u8; N], String> {
 
 /// Applies a configuration file.
 pub fn configure(spec: &mut Spec, config: &Json) -> Result<(), String> {
+    // Files from before SLOT_DURATION_MS give the length of a slot in seconds.
+    if config.get("SLOT_DURATION_MS").is_none()
+        && let Some(seconds) = config.get("SECONDS_PER_SLOT")
+    {
+        let seconds = number(seconds)?;
+        spec.slot_duration_ms = seconds.checked_mul(1000).ok_or("slots are too long")?;
+    }
     for (name, value) in config.members() {
         let lower = name.to_lowercase();
         if let Some(fork) = lower.strip_suffix("_fork_epoch")

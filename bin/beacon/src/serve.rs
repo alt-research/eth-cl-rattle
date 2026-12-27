@@ -73,7 +73,14 @@ impl Library<'_, '_> {
                 if range.start_slot < self.first_slot() {
                     return Ok(vec![Piece::Ready(unavailable())]);
                 }
-                for place in self.places(range.start_slot, range.count) {
+                // The specs let a request with another step than 1 have a single block, and
+                // it is charged as one.
+                let count = if range.step == 1 {
+                    range.count
+                } else {
+                    range.count.min(1)
+                };
+                for place in self.places(range.start_slot, count) {
                     self.put_block(&place.root, &mut chunks)?;
                 }
             }

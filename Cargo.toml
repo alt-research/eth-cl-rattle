@@ -12,20 +12,20 @@ publish = false
 
 # The libraries for the network, at the commits that MODULE.bazel names too.
 [workspace.dependencies]
-discv5 = { git = "https://github.com/jiayaoqijia/discv5-rattle", rev = "1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de" }
-discv5_secp256k1 = { git = "https://github.com/jiayaoqijia/discv5-rattle", rev = "1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de" }
-enr = { git = "https://github.com/jiayaoqijia/discv5-rattle", rev = "1aa7c70a751beb8b0abfbc5dc487a2eb12ee32de" }
-gossipsub = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "3b299ca8d8911923804ad4cc27c46c4ee8c351b0" }
-identify = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "3b299ca8d8911923804ad4cc27c46c4ee8c351b0" }
-noise = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "3b299ca8d8911923804ad4cc27c46c4ee8c351b0" }
-p2p_address = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "3b299ca8d8911923804ad4cc27c46c4ee8c351b0" }
-p2p_connection = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "3b299ca8d8911923804ad4cc27c46c4ee8c351b0" }
-p2p_wire = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "3b299ca8d8911923804ad4cc27c46c4ee8c351b0" }
-yamux = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "3b299ca8d8911923804ad4cc27c46c4ee8c351b0" }
-p2p_quic = { git = "https://github.com/jiayaoqijia/quic-rattle", rev = "2813329f1c96bcb6dc6ea5a521a27b18b0f817e5" }
-quic = { git = "https://github.com/jiayaoqijia/quic-rattle", rev = "2813329f1c96bcb6dc6ea5a521a27b18b0f817e5" }
-tls = { git = "https://github.com/jiayaoqijia/tls-rattle", rev = "19b553b0aaa5b50e0398261d2bd06c5f769d7c11" }
-tls_x509 = { git = "https://github.com/jiayaoqijia/tls-rattle", rev = "19b553b0aaa5b50e0398261d2bd06c5f769d7c11" }
+discv5 = { git = "https://github.com/jiayaoqijia/discv5-rattle", rev = "31d4dbeeb59ad666eac34dc6fce4be732373af31" }
+discv5_secp256k1 = { git = "https://github.com/jiayaoqijia/discv5-rattle", rev = "31d4dbeeb59ad666eac34dc6fce4be732373af31" }
+enr = { git = "https://github.com/jiayaoqijia/discv5-rattle", rev = "31d4dbeeb59ad666eac34dc6fce4be732373af31" }
+gossipsub = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "b44707fc0f0020e03aa9f6d21cf216f11f0f3c9e" }
+identify = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "b44707fc0f0020e03aa9f6d21cf216f11f0f3c9e" }
+noise = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "b44707fc0f0020e03aa9f6d21cf216f11f0f3c9e" }
+p2p_address = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "b44707fc0f0020e03aa9f6d21cf216f11f0f3c9e" }
+p2p_connection = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "b44707fc0f0020e03aa9f6d21cf216f11f0f3c9e" }
+p2p_wire = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "b44707fc0f0020e03aa9f6d21cf216f11f0f3c9e" }
+yamux = { git = "https://github.com/jiayaoqijia/libp2p-rattle", rev = "b44707fc0f0020e03aa9f6d21cf216f11f0f3c9e" }
+p2p_quic = { git = "https://github.com/jiayaoqijia/quic-rattle", rev = "e621f1a9c666922416a29297946a4be252b29df7" }
+quic = { git = "https://github.com/jiayaoqijia/quic-rattle", rev = "e621f1a9c666922416a29297946a4be252b29df7" }
+tls = { git = "https://github.com/jiayaoqijia/tls-rattle", rev = "1e686ac28e6f47ae6e690b2c543cbc753742cbf3" }
+tls_x509 = { git = "https://github.com/jiayaoqijia/tls-rattle", rev = "1e686ac28e6f47ae6e690b2c543cbc753742cbf3" }
 
 [profile.release]
 overflow-checks = true
