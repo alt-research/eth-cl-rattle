@@ -6,7 +6,7 @@ use super::execution::{Client, Mood};
 use super::free_port;
 use super::gloas::{Building, Chain as Maker, FIRST, SLOT_MS, genesis, serve};
 use crate::api::Told;
-use crate::chain::{Chain, Front};
+use crate::chain::{Chain, Front, may_be_whole};
 use crate::clock::{milliseconds, pause};
 use crate::desk::Desk;
 use crate::network::{Event, Order, Share};
@@ -30,7 +30,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use store::Record;
-use types::{BeaconState, FAR_FUTURE, FORKS, Fork, Root, Spec, Ssz, encode};
+use types::network::DataColumnSidecar;
+use types::{BeaconState, FAR_FUTURE, FORKS, Fork, Root, Seq, Spec, Ssz, encode};
 
 /// The columns that the node checks, and the one of them that it keeps.
 const CHECKED: [u64; 2] = [3, 7];
@@ -586,6 +587,27 @@ fn a_node_that_catches_up_does_not_wait_for_the_disk() {
 /// The execution client looks at the payload while its columns are still on their way, and
 /// the node goes on meanwhile. It says that the payload is there once its columns are, and
 /// adds it once the execution client has answered, too.
+/// A column whose block isn't here waits for it, but not one that no block could have. Anyone
+/// can make one up with thousands of cells, of megabytes, and hundreds of them would wait.
+#[test]
+fn columns_that_cannot_be_whole_do_not_wait() {
+    let s = rules().at(Fork::Gloas);
+    let slot = s.slots_per_epoch * s.epochs[Fork::Gloas.index()];
+    let most = s.max_blobs(slot / s.slots_per_epoch) as usize;
+    let column = |cells: usize, proofs: usize| {
+        let mut sidecar = DataColumnSidecar::zero(&s);
+        sidecar.column = Seq::new(vec![Seq::new(vec![0; 2048]); cells]);
+        sidecar.kzg_proofs = Seq::new(vec![[0; 48]; proofs]);
+        sidecar
+    };
+    let huge = column(4096, 4096);
+    assert!(encode(&s, &huge).len() > 8 << 20);
+    assert!(!may_be_whole(&s, slot, &huge));
+    assert!(may_be_whole(&s, slot, &column(most, most)));
+    assert!(!may_be_whole(&s, slot, &column(most + 1, most + 1)));
+    assert!(!may_be_whole(&s, slot, &column(1, 2)) && !may_be_whole(&s, slot, &column(0, 0)));
+}
+
 #[test]
 fn columns_come_last() {
     let mut root = None;
