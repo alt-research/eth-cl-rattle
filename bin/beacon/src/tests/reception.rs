@@ -148,10 +148,10 @@ fn simple_questions_need_no_round_of_the_chain() {
         |play| {
             let mut early = asked(play.port, SIMPLE[0]);
             assert!(is_silent(&mut early));
-            let peers = [(7, "nobody"), (9, "somebody"), (8, "another"), (6, "nobody")];
-            for (number, peer_id) in peers {
+            for (number, peer_id) in [(7, "nobody"), (9, "somebody"), (8, "another")] {
                 play.front.meet(number, somebody(peer_id));
             }
+            play.front.meet(6, somebody("nobody"));
             for number in [7, 5, 6] {
                 play.front.part(number);
             }
@@ -173,7 +173,16 @@ fn simple_questions_need_no_round_of_the_chain() {
             assert!(
                 text.contains("somebody") && text.contains("another") && !text.contains("nobody")
             );
-            // The others wait for it.
+            // The others wait for it, also those about another block than the head.
+            for path in [
+                "/eth/v1/beacon/headers",
+                "/eth/v1/beacon/headers/genesis",
+                "/eth/v1/beacon/blocks/genesis/root",
+            ] {
+                let mut stream = asked(play.port, path);
+                assert!(is_silent(&mut stream), "{path}");
+                assert_eq!(play.serve_until(&mut stream).0, OK, "{path}");
+            }
             let mut fork = asked(play.port, FORK);
             assert!(is_silent(&mut fork));
             let (status, body) = play.serve_until(&mut fork);
