@@ -218,8 +218,8 @@ fn whole_packs_are_written_at_once() {
         }
         assert!(blames.is_empty() && !backfill.is_fetching());
         // It tells of blocks only once all of their pack are here. The anchor's own columns, which
-        // it began without, come with the blocks before it.
-        assert_eq!(told, [LAST + 1, 256, 192, 128, 64, 0]);
+        // it began without, come first. Slot 192 has no block.
+        assert_eq!(told, [LAST, 256, 193, 128, 64, 0]);
         // Files of their own have only the columns beside the anchor's.
         assert_eq!(packs(&nodes[0]), [0, 1, 2, 3]);
         let alone = made
