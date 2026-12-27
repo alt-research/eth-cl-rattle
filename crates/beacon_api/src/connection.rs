@@ -1,7 +1,7 @@
 // One client's connection. Who has the socket passes bytes in and out.
 
 use crate::answers::answer;
-use crate::chunks::{Chunked, unchunk};
+use crate::chunks::{Chunked, Progress, unchunk_more};
 use crate::events::{Event, Topics};
 use crate::exploring::Exploring;
 use crate::node::Node;
@@ -33,6 +33,8 @@ pub struct Connection {
     started: Option<Head>,
     /// Where to go on looking for the end of the headers.
     searched: usize,
+    /// How far a body in chunks has come.
+    chunks: Progress,
     head: Vec<u8>,
     body: Vec<u8>,
     /// How much of the head is sent, and after it of the body.
@@ -51,6 +53,7 @@ impl Connection {
             input: Vec::new(),
             started: None,
             searched: 0,
+            chunks: Progress::default(),
             head: Vec::new(),
             body: Vec::new(),
             sent: 0,
@@ -160,8 +163,15 @@ impl Connection {
         }
         let head = self.started.as_ref()?;
         if head.chunked {
-            return match unchunk(&self.input, head.most) {
-                Ok(Chunked::More) => None,
+            return match unchunk_more(&self.input, head.most, &mut self.chunks) {
+                Ok(Chunked::More) => {
+                    // The chunks that came are in the body now.
+                    let read = self.chunks.take_read();
+                    if read > 0 {
+                        self.input = self.input.get(read..).unwrap_or(&[]).to_vec();
+                    }
+                    None
+                }
                 Ok(Chunked::Done { body, used }) => {
                     let mut request = self.started.take()?.request;
                     self.input = self.input.get(used..).unwrap_or(&[]).to_vec();
@@ -170,6 +180,7 @@ impl Connection {
                 }
                 Err((status, reason)) => {
                     self.started = None;
+                    self.chunks = Progress::default();
                     self.refuse(status, reason);
                     None
                 }
@@ -288,6 +299,14 @@ impl Connection {
             return;
         }
         self.body.extend_from_slice(bytes);
+    }
+}
+
+#[cfg(test)]
+impl Connection {
+    /// How many bytes of what came are kept, with the body of chunks so far.
+    pub(crate) fn kept(&self) -> usize {
+        self.input.len().saturating_add(self.chunks.len())
     }
 }
 

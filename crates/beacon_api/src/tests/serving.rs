@@ -1651,6 +1651,37 @@ fn bodies_in_chunks() {
     );
 }
 
+/// What only frames the chunks, such as their extensions, is read once and not kept, however
+/// much of it comes.
+#[test]
+fn chunks_keep_only_their_data() {
+    let mut node = small(Fork::Fulu);
+    let path = "/eth/v1/validator/liveness/1";
+    let fields = "Content-Type: application/json\r\n";
+    let head =
+        format!("POST {path} HTTP/1.1\r\nHost: a\r\n{fields}Transfer-Encoding: chunked\r\n\r\n");
+    let mut connection = Connection::new();
+    connection.receive(head.as_bytes());
+    connection.serve(&mut node);
+    // Chunks of a space each, with an extension of almost 4 KiB.
+    let piece = format!("1;{}\r\n \r\n", "a".repeat(4000)).repeat(16);
+    for _ in 0..256 {
+        assert!(connection.wants_input() && connection.to_send().is_empty());
+        connection.receive(piece.as_bytes());
+        connection.serve(&mut node);
+    }
+    // 16 MiB came, for a body of 4 KiB.
+    assert!(
+        connection.kept() < 16 << 10,
+        "{} bytes kept",
+        connection.kept()
+    );
+    connection.receive(b"5\r\n[\"1\"]\r\n0\r\n\r\n");
+    connection.serve(&mut node);
+    let plain = posted(path, fields, b"[\"1\"]");
+    assert!(connection.to_send() == exchange(&mut node, &plain).0);
+}
+
 #[test]
 fn bodies_that_are_announced() {
     let mut node = small(Fork::Fulu);
