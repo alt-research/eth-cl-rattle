@@ -325,6 +325,21 @@ impl Shelf {
         found
     }
 
+    /// The blocks of the same payloads.
+    pub fn unchecked_roots(&self, is_known: &impl Fn(&Root) -> bool) -> Vec<Root> {
+        let mut found = Vec::new();
+        for parcel in &self.parcels {
+            if parcel.payload.is_some()
+                && !parcel.is_checked
+                && parcel.is_expected
+                && is_known(&parcel.root)
+            {
+                found.push(parcel.root);
+            }
+        }
+        found
+    }
+
     /// A payload that came by request isn't that of its block. Gives who sent it, and lets
     /// others be asked.
     pub fn refuse_unchecked(&mut self, root: &Root, now: u64) -> Option<u64> {

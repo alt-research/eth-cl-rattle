@@ -14,12 +14,13 @@ use crate::files::{parse_block, parse_envelope, parse_state, read};
 use crate::keys::learn_keys;
 use crate::light::{Light, period_of};
 use crate::queue::Queue;
+use crate::reviving::{Job, distance};
 use crate::source::Source;
 use crate::trusted::{check_age, check_network, check_root};
 use database::Database;
 use engine::{BuiltPayload, ClientVersion, PayloadAttributes, PayloadId, Status};
 use follow::{Block, Genesis, check_checkpoint, genesis_block, last_block};
-use fork_choice::{CheckpointState, Execution, PayloadStatus, Store, Verdict};
+use fork_choice::{CheckpointState, Execution, PayloadStatus, RESTING, Store, Verdict, Wanted};
 use json::to_hex;
 use kzg::Setup;
 use payload_hash::block_hash;
@@ -337,6 +338,9 @@ pub struct Node<'a> {
     /// Whether another thread writes the pointers to the head. Then they wait here, until the
     /// database knows all that they name.
     pub points_later: bool,
+    /// Whether another thread makes states again that have left the memory. Then what needs one
+    /// waits, as for an answer of the execution client.
+    pub revives_later: bool,
     pub pointers: Option<Pointers>,
     /// That thread writes the final states to start from too. A new one waits here until it is
     /// taken.
@@ -465,6 +469,8 @@ pub fn open_with<'a>(
     });
     let mut store = Store::new(settings.spec, state, &block.message)
         .map_err(|invalid| format!("can't start: {}", invalid.0))?;
+    // The database has the blocks to make them again from.
+    store.rests = true;
     if !settings.ignores_age {
         // As in Lighthouse, a chain that isn't final for long is no reason to stop.
         let last = old_head.map_or(slot, |head: store::Place| head.slot.max(slot));
@@ -474,9 +480,9 @@ pub fn open_with<'a>(
         .light
         .then(|| Light::open(settings.spec, &database));
     if let Some(light) = &mut light
-        && let Some(entry) = store.entries.first()
+        && let Some(state) = store.entries.first().and_then(|entry| entry.state())
     {
-        light.start(&block.message, entry.state(), &database);
+        light.start(&block.message, state, &database);
     }
     let mut node = Node {
         settings,
@@ -497,12 +503,13 @@ pub fn open_with<'a>(
         trusted: settings.trusted,
         for_slasher: None,
         points_later: false,
+        revives_later: false,
         next_start: None,
         is_start_coming: false,
         pointers: None,
     };
-    if let Some(entry) = node.store.entries.first() {
-        let state = entry.state();
+    let first = node.store.entries.first();
+    if let Some(state) = first.and_then(|entry| entry.state()) {
         let epoch = state.slot.checked_div(settings.spec.slots_per_epoch);
         learn_keys(
             &mut node.database,
@@ -778,8 +785,75 @@ impl Node<'_> {
         Ok(())
     }
 
+    /// Makes the states again that the fork choice lacked, with the blocks in the database.
+    fn revive(&mut self) -> Result<(), String> {
+        for wanted in self.store.take_wanted() {
+            self.make_again(&wanted)?;
+        }
+        Ok(())
+    }
+
+    fn make_again(&mut self, wanted: &Wanted) -> Result<(), String> {
+        let mut left = None;
+        while let Some(job) = Job::toward(&self.store, wanted) {
+            // Each piece brings it nearer.
+            let distance = distance(&self.store, wanted);
+            if left.is_some() && distance >= left {
+                return Err("a state doesn't come back".to_string());
+            }
+            left = distance;
+            let database = &self.database;
+            let read = |name: &store::Name| database.block(&name.root);
+            let revived = job.run(self.settings.spec, &read, &|| false)?;
+            revived.bring_back(&mut self.store);
+        }
+        Ok(())
+    }
+
+    /// The state that a block of our own goes on from, as `Store::state_before` gives it. It is
+    /// made at once if it isn't here, since a validator waits.
+    pub fn own_state_before(
+        &mut self,
+        parent: &Root,
+        slot: u64,
+    ) -> Result<(Fork, BeaconState, Totals), String> {
+        let wanted = Wanted {
+            root: *parent,
+            epoch: self.store.epoch_of(slot),
+        };
+        let Some(place) = self.store.find(parent) else {
+            return Err("there is no head".to_string());
+        };
+        if !self.store.has_or_wants_before(place, slot) {
+            self.make_again(&wanted)?;
+        }
+        self.store
+            .state_before(place, slot)
+            .map_err(|invalid| invalid.0.to_string())
+    }
+
+    /// Whether another thread has to make the state first that a block on the head goes on from.
+    /// It is wanted then.
+    pub fn awaits_state(&mut self, slot: u64) -> bool {
+        match self.store.find(&self.head) {
+            Some(head) if self.revives_later => !self.store.has_or_wants_before(head, slot),
+            _ => false,
+        }
+    }
+
+    /// Wants the states that the node itself needs, if they aren't here: the head's, and that of
+    /// the last justified block, whose validators' votes count.
+    pub fn want_own_states(&mut self) {
+        for root in [self.head, self.store.justified.root] {
+            if let Some(place) = self.store.find(&root) {
+                self.store.has_or_wants(place);
+            }
+        }
+    }
+
     /// Checks a block and adds it. Gives whether it is added. If not, the execution client
-    /// has no answer, and the block can be added later.
+    /// has no answer, or a state has to be made again on another thread, and the block can be
+    /// added later.
     pub fn try_to_add(&mut self, signed: &SignedBeaconBlock) -> Result<bool, String> {
         if self.is_engine_away() {
             return Ok(false);
@@ -796,8 +870,13 @@ impl Node<'_> {
         }
         check_payload_hash(&s, signed)?;
         self.payloads.lacks_answer = false;
-        if let Err(invalid) = self.add_to_store(signed) {
-            if self.payloads.lacks_answer {
+        let mut added = self.add_to_store(signed);
+        if added == Err(RESTING) && !self.revives_later {
+            self.revive()?;
+            added = self.add_to_store(signed);
+        }
+        if let Err(invalid) = added {
+            if self.payloads.lacks_answer || invalid == RESTING {
                 return Ok(false);
             }
             return Err(self.payloads.explain(&invalid));
@@ -812,10 +891,12 @@ impl Node<'_> {
         if let Some(light) = &mut self.light
             && let Some(place) = self.store.find(&root)
             && let Some(entry) = self.store.entries.get(place)
+            && let Some(state) = entry.state()
         {
-            light.on_block(&signed.message, entry.state());
+            light.on_block(&signed.message, state);
         }
         self.state_roots.push((root, signed.message.state_root));
+        self.store.rest(&self.head);
         Ok(true)
     }
 
@@ -1007,6 +1088,9 @@ impl Node<'_> {
             return Ok(false);
         }
         let signed = self.read_payload(block, ssz)?;
+        if !self.has_state(block)? {
+            return Ok(false);
+        }
         self.payloads.lacks_answer = false;
         let store = &mut self.store;
         match store.on_execution_payload_envelope(&signed, true, &mut self.payloads) {
@@ -1014,6 +1098,22 @@ impl Node<'_> {
             Err(_) if self.payloads.lacks_answer => Ok(false),
             Err(invalid) => Err(self.payloads.explain(&invalid)),
         }
+    }
+
+    /// Whether the state after a block that is known is here. If not, it is made now, or noted
+    /// for the thread that does that.
+    pub fn has_state(&mut self, block: &Root) -> Result<bool, String> {
+        let Some(place) = self.store.find(block) else {
+            return Ok(true);
+        };
+        if self.store.has_or_wants(place) {
+            return Ok(true);
+        }
+        if self.revives_later {
+            return Ok(false);
+        }
+        self.revive()?;
+        Ok(true)
     }
 
     /// Adds the payload of a block that was saved before a restart, if there is one.
@@ -1315,6 +1415,10 @@ impl Node<'_> {
         }
         self.head = head.root;
         self.is_full = is_full;
+        // Votes can move them to blocks whose states have left the memory.
+        self.has_state(&head.root)?;
+        let justified = self.store.justified.root;
+        self.has_state(&justified)?;
         if let Some(light) = &mut self.light {
             light.on_head(&head.root, &mut self.database)?;
         }
@@ -1412,7 +1516,11 @@ impl Node<'_> {
         let Some(entry) = self.store.entries.get(place) else {
             return Ok(());
         };
-        let pause = anchor_epochs(entry.state().validators.len());
+        // That of the last final block doesn't leave the memory.
+        let Some(state) = entry.state() else {
+            return Ok(());
+        };
+        let pause = anchor_epochs(state.validators.len());
         if self.store.finalized.epoch < old.saturating_add(pause) {
             return Ok(());
         }
@@ -1423,7 +1531,7 @@ impl Node<'_> {
             return Ok(());
         }
         // The copy shares its memory with the state in the fork choice.
-        let state = entry.state().clone();
+        let state = state.clone();
         let place = store::Place {
             slot: state.slot,
             root: entry.root,

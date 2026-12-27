@@ -28,6 +28,7 @@ mod pipe;
 mod prover;
 mod proving;
 mod queue;
+mod reviving;
 mod rewards;
 mod saver;
 mod secure;

@@ -173,13 +173,14 @@ impl Api<'_, '_> {
         let head = store
             .find(&self.node.head)
             .and_then(|place| store.entries.get(place));
-        head.map_or(0, |entry| entry.state().validators.len() as u64)
+        let state = head.and_then(|entry| entry.state());
+        state.map_or(0, |state| state.validators.len() as u64)
     }
 
     fn proposer_of(&self, root: &Root) -> Option<u64> {
         let store = &self.node.store;
         let entry = store.entries.get(store.find(root)?)?;
-        Some(entry.state().latest_block_header.proposer_index)
+        Some(entry.proposer_index)
     }
 
     /// Refuses a block, or its payload, whose proposer has signed another one of the slot, if
@@ -204,10 +205,9 @@ impl Api<'_, '_> {
     fn commitments_of(&self, root: &Root) -> Option<Vec<Pubkey>> {
         let store = &self.node.store;
         let entry = store.entries.get(store.find(root)?)?;
-        let bid = &entry.state().latest_execution_payload_bid;
         entry
             .has_late_payload()
-            .then(|| bid.blob_kzg_commitments.to_vec())
+            .then(|| entry.bid.blob_kzg_commitments.to_vec())
     }
 
     /// Whether a vote in a slot says that the payload of its block is in the chain. That can't

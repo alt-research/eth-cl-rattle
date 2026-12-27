@@ -387,7 +387,7 @@ impl Exploring for Api<'_, '_> {
                 let weights = weights.get(place);
                 weights.and_then(|all| all.get(status.index())).copied()
             };
-            let finalized = entry.state().finalized_checkpoint;
+            let finalized = entry.finalized;
             let node = ChoiceNode {
                 slot: entry.slot,
                 root: entry.root,

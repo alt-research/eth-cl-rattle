@@ -73,7 +73,7 @@ impl<'a> Gate<'a> {
         if s.has(Fork::Izar) {
             // A state has the attesters of three epochs, the one before its own first.
             let head = self.head()?.place;
-            let newest = self.store.epoch_of(self.entry(head)?.state().slot);
+            let newest = self.store.epoch_of(self.entry(head)?.state_slot());
             or_ignore(
                 data.target.epoch.saturating_add(1) >= newest,
                 "an epoch's attesters aren't known any more",

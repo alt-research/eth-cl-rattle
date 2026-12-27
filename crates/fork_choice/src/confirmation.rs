@@ -379,7 +379,7 @@ impl<'a> View<'a> {
             return Err(unknown_block());
         };
         let entry = self.store.entry(node.place)?;
-        let (root, known) = (entry.root, self.store.epoch_of(entry.state.slot));
+        let (root, known) = (entry.root, self.store.epoch_of(entry.state_slot()));
         let epoch = self.store.epoch_of(slot);
         if known < epoch {
             let checkpoint = Checkpoint { epoch, root };

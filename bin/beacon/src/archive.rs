@@ -176,7 +176,10 @@ impl Archive {
             root: entry.root,
         };
         let s = node.spec_at(entry.slot);
-        self.offer(node.database.index(), place, s, entry.state());
+        // That of the last final block doesn't leave the memory.
+        if let Some(state) = entry.state() {
+            self.offer(node.database.index(), place, s, state);
+        }
     }
 
     /// Takes what the worker did. It gives the names of the diffs that it wrote, which the

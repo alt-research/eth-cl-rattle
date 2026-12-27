@@ -33,6 +33,7 @@ mod proving;
 mod prune;
 mod queue;
 mod restart;
+mod resting;
 mod secure;
 mod serve;
 mod slashing;

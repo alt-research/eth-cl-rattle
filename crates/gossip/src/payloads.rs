@@ -260,7 +260,7 @@ impl<'a> Gate<'a> {
             bid.slot > self.entry(parent)?.slot,
             "a bid isn't newer than its block",
         )?;
-        let state_epoch = self.store.epoch_of(self.entry(parent)?.state().slot);
+        let state_epoch = self.store.epoch_of(self.entry(parent)?.state_slot());
         or_ignore(
             epoch <= state_epoch.saturating_add(self.store.s.min_seed_lookahead),
             "a bid's proposer isn't known yet",

@@ -1,11 +1,15 @@
 // What a node knows about the chain.
 
 use crate::execution::Payload;
+use crate::resting::{RESTING, Wanted};
 use crate::tree::{PayloadStatus, Scores};
 use table::Table;
 use transition::math::{divide, remainder};
 use transition::{Invalid, Outcome, Shared, Step, Totals, ensure};
-use types::{BeaconBlock, BeaconState, Checkpoint, ExecutionRequests, Fork, Root, Spec, Ssz};
+use types::{
+    BeaconBlock, BeaconState, Checkpoint, ExecutionPayloadBid, ExecutionRequests, Fork, Root, Spec,
+    Ssz,
+};
 
 /// For a place that no block has.
 pub(crate) const UNKNOWN: Invalid = Invalid("a block isn't in the store");
@@ -78,12 +82,19 @@ pub struct Entry {
     /// ended with it.
     pub justified: Checkpoint,
     pub unrealized_justified: Checkpoint,
+    /// What is final in the block's state.
+    pub finalized: Checkpoint,
+    /// The bid for the block's payload, from Gloas on.
+    pub bid: ExecutionPayloadBid,
+    /// The gas limit of the payload, whether it came or not.
+    pub(crate) gas_limit: u64,
     /// Whether it came in time for attesters, and for the payload committee.
     pub(crate) is_timely: bool,
     pub(crate) is_timely_for_ptc: bool,
     /// The fork of the state.
     pub fork: Fork,
-    pub(crate) state: BeaconState,
+    /// `None` if it has left the memory.
+    pub(crate) state: Option<BeaconState>,
     /// Sums over the state's validators, as far as they are known.
     pub(crate) totals: Totals,
     pub(crate) payload: Payload,
@@ -146,6 +157,13 @@ pub struct Store {
     pub(crate) moved: usize,
     /// The attesters in the last block that was added, for `take_votes`.
     pub(crate) voters: Option<(Root, Vec<Vec<u64>>)>,
+    /// Whether states that few will need leave the memory. The caller has to bring back those
+    /// that are needed after all.
+    pub rests: bool,
+    /// The states that were needed and weren't here.
+    pub(crate) wanted: Vec<Wanted>,
+    /// Those that came back last, the oldest first.
+    pub(crate) back: Vec<Wanted>,
 }
 
 impl Store {
@@ -199,6 +217,9 @@ impl Store {
             tally: None,
             moved: 0,
             voters: None,
+            rests: false,
+            wanted: Vec::new(),
+            back: Vec::new(),
             s,
         };
         let mut entry = store.new_entry(checkpoint.root, block, state, None);
@@ -248,10 +269,17 @@ impl Store {
             parent_hash,
             justified: state.current_justified_checkpoint,
             unrealized_justified: state.current_justified_checkpoint,
+            finalized: state.finalized_checkpoint,
+            bid: state.latest_execution_payload_bid.clone(),
+            gas_limit: if fork >= Fork::Gloas {
+                state.latest_execution_payload_bid.gas_limit
+            } else {
+                state.latest_execution_payload_header.gas_limit
+            },
             is_timely: false,
             is_timely_for_ptc: false,
             fork,
-            state,
+            state: Some(state),
             totals: Totals::unknown(),
             payload: Payload::Missing,
             requests: None,
@@ -336,9 +364,9 @@ impl Store {
         Some(self.entries.get(place)?.root)
     }
 
-    /// The state after a block.
+    /// The state after a block, if it is here.
     pub fn state(&self, place: usize) -> Outcome<&BeaconState> {
-        Ok(&self.entry(place)?.state)
+        self.entry(place)?.state().ok_or(RESTING)
     }
 
     /// Looks at the state after a block with the rules of its fork.
@@ -347,7 +375,10 @@ impl Store {
             return Err(UNKNOWN);
         };
         let s = self.s.at(entry.fork);
-        let mut step = Step::new(&s, &mut entry.state, &mut self.shared);
+        let Some(state) = &mut entry.state else {
+            return Err(self.want(place, 0));
+        };
+        let mut step = Step::new(&s, state, &mut self.shared);
         step.recall(&entry.totals);
         let seen = look(&mut step);
         entry.totals = step.totals();
@@ -404,13 +435,20 @@ impl Store {
         let Some(place) = self.find(&checkpoint.root) else {
             return Err(Invalid("a checkpoint's block isn't known"));
         };
-        let entry = self.entry(place)?;
-        let mut fork = entry.fork;
-        let mut state = entry.state.clone();
         let start = checkpoint.epoch.checked_mul(self.s.slots_per_epoch);
         let Some(start) = start else {
             return Err(Invalid("a checkpoint is too far away"));
         };
+        let entry = self.entry(place)?;
+        let mut fork = entry.fork;
+        let Some(mut state) = entry.state.clone() else {
+            return Err(self.want(place, start));
+        };
+        // Who counts is needed at once, and isn't asked again for each vote.
+        let is_justified = *checkpoint == self.counted(&self.justified);
+        if !is_justified && self.is_far(state.slot, checkpoint.epoch) {
+            return Err(self.want(place, start));
+        }
         if state.slot < start {
             let mut step = Step::new(&self.s.at(fork), &mut state, &mut self.shared);
             step.process_slots(start)?;

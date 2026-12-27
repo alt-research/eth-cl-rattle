@@ -204,7 +204,11 @@ fn pack_the_rest(node: &mut Node, made: &[Made]) {
     let (packer, mut packing) = Packer::new(node.database.files());
     let thread = std::thread::spawn(move || packer.run());
     let mut now = 0;
-    for _ in 0..200 {
+    for round in 0..20_000 {
+        // On a busy machine, the thread takes longer.
+        if round >= 200 && alone(node, made).is_empty() {
+            break;
+        }
         packing.run_at(now, node, 0);
         now += 100_000;
         crate::clock::pause(1);

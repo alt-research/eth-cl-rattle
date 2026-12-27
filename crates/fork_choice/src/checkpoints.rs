@@ -1,5 +1,6 @@
 // What is justified and final, and how that changes with time.
 
+use crate::resting::RESTING;
 use crate::store::{Balances, Store};
 use transition::math::divide;
 use transition::{Outcome, Step, is_active};
@@ -90,18 +91,25 @@ impl Store {
             None => false,
         };
         if !is_known {
-            let (each, per_slot) = self.at_checkpoint(&checkpoint, |step| {
+            let found = self.at_checkpoint(&checkpoint, |step| {
                 let balances = voting_balances(step, false);
                 let per_slot = balance_per_slot(step, &balances);
                 (balances, per_slot)
-            })?;
-            self.balances = None;
-            self.tally = None;
-            return Ok(self.balances.insert(Balances {
-                checkpoint,
-                each,
-                per_slot,
-            }));
+            });
+            match found {
+                // Until its state is here, those of the checkpoint before count.
+                Err(invalid) if invalid == RESTING && self.balances.is_some() => {}
+                Err(invalid) => return Err(invalid),
+                Ok((each, per_slot)) => {
+                    self.balances = None;
+                    self.tally = None;
+                    return Ok(self.balances.insert(Balances {
+                        checkpoint,
+                        each,
+                        per_slot,
+                    }));
+                }
+            }
         }
         match &self.balances {
             Some(balances) => Ok(balances),

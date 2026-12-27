@@ -112,9 +112,8 @@ impl Store {
     /// an execution client. Changes nothing.
     pub fn check_block(&mut self, signed: &SignedBeaconBlock) -> Outcome {
         let parent = self.check_place(&signed.message)?;
-        let before = self.entry(parent)?;
-        let mut state = before.state.clone();
-        Step::new(&self.s.at(before.fork), &mut state, &mut self.shared).apply(signed)
+        let (fork, mut state, _) = self.state_before(parent, signed.message.slot)?;
+        Step::new(&self.s.at(fork), &mut state, &mut self.shared).apply(signed)
     }
 
     /// Adds a block and the state that it leads to. `is_data_available` says
@@ -160,12 +159,11 @@ impl Store {
             is_data_available || fork < Fork::Deneb || fork >= Fork::Gloas,
             "a block's blobs aren't available",
         )?;
-        let before = self.entry(parent)?;
-        let is_merge = fork == Fork::Bellatrix
-            && before.state.latest_execution_payload_header == ExecutionPayloadHeader::zero(&s)
-            && block.body.execution_payload != ExecutionPayload::zero(&s);
-
         let (from, mut state, totals) = self.take_state_before(parent, block.slot)?;
+        // Empty slots don't change the header.
+        let is_merge = fork == Fork::Bellatrix
+            && state.latest_execution_payload_header == ExecutionPayloadHeader::zero(&s)
+            && block.body.execution_payload != ExecutionPayload::zero(&s);
         let mut step = Step::new(&self.s.at(from), &mut state, &mut self.shared);
         step.recall(&totals);
         let unchecked = step.apply_unchecked(signed)?;

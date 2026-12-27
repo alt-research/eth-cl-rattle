@@ -538,7 +538,14 @@ fn builders_bid_for_payloads() {
     assert_eq!(chain.node.head, root);
     let head = chain.node.store.find(&root).unwrap();
     let entry = chain.node.store.entries.get(head).unwrap();
-    assert!(entry.state().latest_execution_payload_header.block_hash == payload.block_hash);
+    assert!(
+        entry
+            .state()
+            .unwrap()
+            .latest_execution_payload_header
+            .block_hash
+            == payload.block_hash
+    );
     // Asking again does no harm.
     let again = SignedBlinded {
         fork: Fork::Electra,

@@ -277,8 +277,23 @@ to an item instead of a walk through a tree:
 - Going through all validators stays as fast as with a plain list, as the items of a page
   are next to each other.
 - Working states out again saves more memory, but costs time when they are needed, and needs
-  the blocks. Nothing here does that yet, so each block that isn't final still costs some
-  memory: [TESTS.md](TESTS.md#the-states-of-many-blocks) says how much.
+  the blocks. The state transition and the fork choice don't have those, so only the node does it.
+
+While all is well, a node has the states after the blocks of three or four epochs. If nothing becomes
+final, there are more and more of them: [TESTS.md](TESTS.md#the-states-of-many-blocks) says how much
+memory each takes. So [resting.rs](../crates/fork_choice/src/resting.rs) lets the older ones go. These stay:
+
+- those after the newest 128 blocks and of the newest 128 slots, as in Lighthouse
+- those that votes are counted by, that of the head, and that of the last final block
+- in the head's chain, one for each eight epochs, and fewer of those that are older
+- the last six that came back
+
+If something needs another one, [reviving.rs](../bin/beacon/src/reviving.rs) makes it again on a thread of
+its own, from the last state before it that stayed and the blocks after that, as Lodestar and Teku do. What
+needs it waits meanwhile. The thread goes on in pieces of 64 blocks or eight epochs. What the node needs itself
+comes first, then blocks that a validator signed, then votes, and of each kind the state that is
+nearest. The same thread moves a state on if a block or a vote comes two or more epochs after
+the block that it builds on, so that this doesn't hold up the chain.
 
 ## What they keep of a payload once it is final
 

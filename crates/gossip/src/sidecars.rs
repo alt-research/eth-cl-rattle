@@ -148,8 +148,7 @@ impl<'a> Gate<'a> {
             entry.slot == slot,
             "a column is for another slot than its block",
         )?;
-        let bid = &entry.state().latest_execution_payload_bid;
-        Ok(bid.blob_kzg_commitments.to_vec())
+        Ok(entry.bid.blob_kzg_commitments.to_vec())
     }
 
     /// Checks what comes before the parts of columns, in Fulu.

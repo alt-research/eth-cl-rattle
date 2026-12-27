@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# f42fa0f830ef260857a0519ef9b31802a28055c96aee0566acb5382ab683578c
+# 271e1d8ffeddec4b7f977d5c27f26bf80a71c45fa48da9ba149366749805dc59
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 8d38e6cc40b0350bcc02ea0ee871b5c4dd19c75f5a4255f646e1c9c254b1312a
-# 5fc3df9b948b0a1b98e02941aa1c45421761e6a0dad0f4ff9fb61d8b770c63c3
+# 3cf7d8449dc05d9aa53e1e07ee85f3f0334f9cb1f5018f47ca7c38b18f0bd899
+# d97d2a202e315ecb56e7f4c072a930d30f61877ba29aff22f88c87850dbe653f
 # 5cb2347349ef9a3da69f43f589787d29812c0f7185ed4493316c6b65d6c5c49a
 # b617fec69a79ff52981faca4133f7a60a6aab9870bb1f1551ecf5c18a4031884
 ```
@@ -391,6 +391,40 @@ The times don't have the copy that fork choice makes of a state before each bloc
 short, the new program can take longer the first time that it needs some: it asks for huge
 pages, for which Linux may have to move other memory first. With six programs at once, that
 made the root of the whole state take 12 s instead of 2.8 s.
+
+### While nothing becomes final
+
+Up to v0.4.0, the node kept the states after all blocks since the last final one. Now
+[older ones leave the memory](CLIENTS.md#how-many-states-fit-in-memory), and it makes them again if
+something needs them. On December 27, 2026, two nodes followed Hoodi from 10:26 to 11:58 UTC, side by side on
+one machine. Both were changed so that nothing became final for them after their first state, that of epoch 146231.
+Their memory, in MB, at the start of an epoch:
+
+| Epoch | Epochs without a final one | Before | Now |
+|---|---|---|---|
+| 146234 | 3 | 1,338 | 1,343 |
+| 146236 | 5 | 1,687 | 1,577 |
+| 146238 | 7 | 1,963 | 1,686 |
+| 146240 | 9 | 2,248 | 1,736 |
+| 146242 | 11 | 2,470 | 1,783 |
+| 146244 | 13 | 2,713 | 1,805 |
+| 146246 | 15 | 2,925 | 1,835 |
+| 146248 | 17 | 3,169 | 1,863 |
+
+Over the last twelve epochs, that is 124 MB for each epoch before, or 28 GB a day, and 24 MB now. It was 13 MB over
+the last six. In the last 75 minutes, both nodes had the same 356 blocks as head, the middle one 0.97 and
+0.98 s into its slot, and used 33 and 31 % of a core. We didn't count how often a state had to be made again there,
+so this doesn't show what that costs.
+
+The tests in `tests/resting.rs` do it with small states: for blocks and votes that build on old blocks, also across
+forks, after 300 empty slots, with 700 slots on the way, and in the order of what is needed first. They compare each
+state with the one that was let go. Of 35 mistakes made in this on purpose, one at a time, the tests notice all, two
+of them only because the tests don't end any more.
+
+What this doesn't change:
+
+- The API only answers about states that are there.
+- After a restart, the node applies all blocks since the last final one again.
 
 ## With execution clients
 
@@ -3616,6 +3650,7 @@ has a README with the commands and the details.
 
 ## What the tests don't cover
 
+- **Weeks without a final block.** [An hour and a half](#while-nothing-becomes-final) on Hoodi was the most.
 - **Mainnet for long.** The node [followed it](#mainnet) for three hours, but without an execution
   client or validators.
 - **The files that a user gives**, such as a network's settings. They weren't fuzzed. That

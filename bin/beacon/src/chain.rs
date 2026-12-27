@@ -23,6 +23,7 @@ use crate::packing::Packing;
 use crate::prover::{Ended, Job, Proved, Proving};
 use crate::proving::{BlockColumns, which_are_proved};
 use crate::queue::Queue;
+use crate::reviving::{Need, Reviving};
 use crate::saver::{After, Job as SaveJob, Saving};
 use crate::serve::Library;
 use crate::server::Server;
@@ -33,7 +34,7 @@ use crate::writer::Writer;
 use beacon_api::{Identity, Peer};
 use bls::{Hashes, Signature};
 use follow::{Block, Place};
-use fork_choice::{Execution, Store, Verdict as PayloadVerdict};
+use fork_choice::{Execution, RESTING, Store, Verdict as PayloadVerdict};
 use gossip::{Gate, Refusal, Seen, Topic, which_are_signed};
 use gossipsub::{MessageId, Verdict};
 use json::{Json, to_hex};
@@ -205,6 +206,8 @@ pub struct Chain<'a> {
     /// Keeps old payloads without their bodies, with an execution client.
     blinding: Option<Blinding>,
     packing: Option<Packing>,
+    /// Makes states again that have left the memory.
+    reviving: Option<Reviving>,
 }
 
 /// When the state of the next epoch is made, in the last slot before it. Then that slot's block
@@ -260,6 +263,11 @@ fn take_verdict(
         verdict,
     });
     true
+}
+
+/// For what a state is needed that a block lacked, if a validator signed that block.
+fn need_of(is_of_use: bool) -> Need {
+    if is_of_use { Need::Block } else { Need::Vote }
 }
 
 fn verdict(result: &Result<(), Refusal>) -> Verdict {
@@ -352,6 +360,7 @@ impl<'a> Chain<'a> {
             archive: None,
             blinding: None,
             packing: None,
+            reviving: None,
         }
     }
 
@@ -398,6 +407,12 @@ impl<'a> Chain<'a> {
         self.blinding = blinding;
     }
 
+    /// The thread that makes states again. Without it, this one does.
+    pub fn set_reviving(&mut self, reviving: Option<Reviving>) {
+        self.node.revives_later = reviving.is_some();
+        self.reviving = reviving;
+    }
+
     pub fn set_packing(&mut self, packing: Option<Packing>) {
         self.packing = packing;
     }
@@ -421,6 +436,7 @@ impl<'a> Chain<'a> {
             self.hear()?;
             self.take_proved();
             self.take_saved()?;
+            self.take_revived();
             if let Some(trouble) = self.trouble.take() {
                 return Err(trouble);
             }
@@ -550,7 +566,9 @@ impl<'a> Chain<'a> {
             }
         }
         if self.follows {
+            self.note_lacking(Need::Vote);
             self.desk.prepare(&mut self.node);
+            self.note_lacking(Need::Own);
         }
         let store = &self.node.store;
         let (slot, epoch) = (store.current_slot(), store.current_epoch());
@@ -1140,10 +1158,9 @@ impl<'a> Chain<'a> {
     fn promise_of(&self, root: &Root) -> Option<(u64, Vec<Pubkey>)> {
         let store = &self.node.store;
         if let Some(entry) = store.find(root).and_then(|place| store.entries.get(place)) {
-            let bid = &entry.state().latest_execution_payload_bid;
             return entry
                 .has_late_payload()
-                .then(|| (entry.slot, bid.blob_kzg_commitments.to_vec()));
+                .then(|| (entry.slot, entry.bid.blob_kzg_commitments.to_vec()));
         }
         let block = self.pool.block(root)?;
         let bid = &block.body.signed_execution_payload_bid.message;
@@ -1290,6 +1307,25 @@ impl<'a> Chain<'a> {
         }
     }
 
+    /// Takes the states that the other thread made again, and says which ones are needed next.
+    fn take_revived(&mut self) {
+        self.note_lacking(Need::Vote);
+        self.node.want_own_states();
+        self.note_lacking(Need::Own);
+        if let Some(reviving) = &mut self.reviving
+            && reviving.run(&mut self.node.store)
+        {
+            self.pool.retry_now();
+        }
+    }
+
+    /// Notes the states that something lacked.
+    fn note_lacking(&mut self, need: Need) {
+        if let Some(reviving) = &mut self.reviving {
+            reviving.note(&mut self.node.store, need);
+        }
+    }
+
     /// Tells the database of what the other thread saved, in the order in which it was
     /// given. Stops if something couldn't be saved.
     fn take_saved(&mut self) -> Result<(), String> {
@@ -1363,7 +1399,23 @@ impl<'a> Chain<'a> {
     fn check_asked(&mut self) {
         let store = &self.node.store;
         let is_known = |root: &Root| store.find(root).is_some();
-        for (root, slot, ssz) in self.pool.unchecked_payloads(&is_known) {
+        let roots = self.pool.unchecked_roots(&is_known);
+        if roots.is_empty() {
+            return;
+        }
+        // Those of blocks whose states have left the memory wait until these are back.
+        self.note_lacking(Need::Vote);
+        let mut awake = Vec::with_capacity(roots.len());
+        for root in roots {
+            match self.node.has_state(&root) {
+                Ok(true) => awake.push(root),
+                Ok(false) => {}
+                Err(reason) => log(&format!("A state can't be made again: {reason}")),
+            }
+        }
+        self.note_lacking(Need::Block);
+        let is_awake = |root: &Root| awake.contains(root);
+        for (root, slot, ssz) in self.pool.unchecked_payloads(&is_awake) {
             match self.node.check_payload(&root, &ssz) {
                 Ok(()) => {
                     self.pool.check_payload(&root);
@@ -1444,6 +1496,12 @@ impl<'a> Chain<'a> {
             let Some((root, ssz)) = self.pool.next_to_execute(&is_known, milliseconds()) else {
                 return;
             };
+            if self.node.has_state(&root) != Ok(true) {
+                self.pool.start_execution(&root);
+                let later = milliseconds().saturating_add(RETRY_TIME);
+                self.pool.end_execution(&root, false, later);
+                continue;
+            }
             let (s, request) = match self.node.payload_request(&root, &ssz) {
                 Ok(asked) => asked,
                 Err(reason) => {
@@ -1581,21 +1639,25 @@ impl<'a> Chain<'a> {
         if s.fork != fork {
             return Err(Refusal::Reject("a block is of another fork than its topic"));
         }
+        self.note_lacking(Need::Vote);
         let result = self.gate().block(&signed);
         let is_of_use = match result {
             Ok(()) => true,
             Err(Refusal::Reject(_) | Refusal::Known(_)) => false,
-            // Its parent, or the payload that it builds on, may still come. The signature shows that a validator made it.
-            Err(Refusal::Ignore(_)) => {
+            // Its parent, that one's state, or the payload that it builds on may still come. The
+            // signature shows that a validator made it.
+            Err(Refusal::Ignore(reason)) => {
                 let store = &self.node.store;
                 let slot = signed.message.slot;
                 (store.find(&signed.message.parent_root).is_none()
-                    || self.node.payload_before(&signed.message).is_some())
+                    || self.node.payload_before(&signed.message).is_some()
+                    || reason == RESTING.0)
                     && slot > self.final_slot()
                     && slot <= store.current_slot().saturating_add(1)
                     && self.gate().is_signed(&signed)
             }
         };
+        self.note_lacking(need_of(is_of_use));
         if is_of_use {
             self.hold(None, from, &s, signed, ssz);
         }
@@ -2035,7 +2097,9 @@ impl<'a> Chain<'a> {
     /// Adds a block, or refuses it. If the execution client has no answer, the block goes
     /// back.
     fn add(&mut self, ready: Ready) -> Result<(), String> {
+        self.note_lacking(Need::Vote);
         let added = self.node.try_to_add(&ready.block.signed);
+        self.note_lacking(need_of(added == Ok(false)));
         if added == Ok(false) {
             let later = milliseconds().saturating_add(RETRY_TIME);
             self.pool.put_back(ready, later);
@@ -2144,8 +2208,7 @@ impl<'a> Chain<'a> {
         let Some(entry) = store.entries.get(place) else {
             return;
         };
-        let bid = &entry.state().latest_execution_payload_bid;
-        let (builder, hash) = (bid.builder_index, bid.block_hash);
+        let (builder, hash) = (entry.bid.builder_index, entry.bid.block_hash);
         let is_optimistic = store.is_optimistic(place);
         self.publish(&beacon_api::Event::execution_payload(
             slot,

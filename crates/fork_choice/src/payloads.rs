@@ -360,12 +360,7 @@ impl Store {
 
     /// The gas limit of a block's payload.
     pub fn gas_limit(&self, place: usize) -> Outcome<u64> {
-        let entry = self.entry(place)?;
-        Ok(if entry.has_late_payload() {
-            entry.state.latest_execution_payload_bid.gas_limit
-        } else {
-            entry.state.latest_execution_payload_header.gas_limit
-        })
+        Ok(self.entry(place)?.gas_limit)
     }
 
     /// The last block before this one whose payload is in this one's chain.
@@ -412,7 +407,7 @@ impl Store {
             return Err(Invalid("a payload attestation's block isn't known"));
         };
         // It can only be about the payload of its own slot's block.
-        if data.slot != self.entry(place)?.state.slot {
+        if data.slot != self.entry(place)?.state_slot() {
             return Ok(());
         }
         let is_now = data.slot == self.current_slot();
@@ -436,7 +431,7 @@ impl Store {
 
     /// Someone can be in the committee more than once.
     fn count_payload_vote(&mut self, place: usize, index: u64, vote: PayloadVote) -> Outcome {
-        let slot = self.entry(place)?.state.slot;
+        let slot = self.entry(place)?.state_slot();
         let ptc = self.at_block(place, |step| match step.ptc(slot) {
             Ok(ptc) => Ok(ptc.to_vec()),
             Err(invalid) => Err(invalid),
@@ -464,7 +459,7 @@ impl Store {
                 continue;
             };
             match self.entries.get(parent) {
-                Some(entry) if entry.state.slot == data.slot => {}
+                Some(entry) if entry.state_slot() == data.slot => {}
                 _ => continue,
             }
             let members = self.at_block(place, |step| step.payload_attesters(attestation));

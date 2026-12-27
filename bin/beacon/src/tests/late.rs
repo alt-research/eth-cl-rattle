@@ -4,6 +4,7 @@ use super::execution::Client;
 use super::explorer::{genesis, save, spec, with_client};
 use crate::desk::{Desk, recent_slots};
 use crate::node::Node;
+use crate::reviving::{Need, Reviver};
 use builder::Slot;
 use fork_choice::PayloadStatus;
 use payload_hash::block_hash;
@@ -11,8 +12,8 @@ use std::sync::atomic::Ordering::SeqCst;
 use transition::{Shared, Step};
 use types::network::{ProposerPreferences, SignedProposerPreferences};
 use types::{
-    Attestation, AttestationData, BeaconBlock, Bits, Checkpoint, Fork, Root, Seq,
-    SignedBeaconBlock, Ssz,
+    Attestation, AttestationData, BeaconBlock, BeaconState, Bits, Checkpoint, Fork, Root, Seq,
+    SignedBeaconBlock, Spec, Ssz,
 };
 
 /// The proposer of every slot, since the lookahead of the genesis is empty.
@@ -27,11 +28,28 @@ fn add(node: &mut Node, parent: &Root, slot: u64) -> Root {
 fn add_marked(node: &mut Node, parent: &Root, slot: u64, mark: u8) -> Root {
     let s = node.spec_at(slot);
     let place = node.store.find(parent).unwrap();
-    let mut state = node.store.state(place).unwrap().clone();
+    let state = node.store.state(place).unwrap().clone();
+    let (root, signed, _) = make(&s, state, parent, slot, mark);
+    node.add(&signed).unwrap();
+    save(node, &s, root, signed, Vec::new());
+    root
+}
+
+/// Makes a block without votes on another one, whose state is given. Also gives the state after
+/// it.
+pub(super) fn make(
+    s: &Spec,
+    mut state: BeaconState,
+    parent: &Root,
+    slot: u64,
+    mark: u8,
+) -> (Root, SignedBeaconBlock, BeaconState) {
     let mut shared = Shared::new();
-    let mut step = Step::new(&s, &mut state, &mut shared);
+    // The slots between them can bring a new fork.
+    let before = s.at(s.fork_at(state.slot / s.slots_per_epoch));
+    let mut step = Step::new(&before, &mut state, &mut shared);
     step.process_slots(slot).unwrap();
-    let mut block = BeaconBlock::zero(&s);
+    let mut block = BeaconBlock::zero(s);
     block.slot = slot;
     block.proposer_index = step.proposer().unwrap();
     block.parent_root = *parent;
@@ -42,15 +60,13 @@ fn add_marked(node: &mut Node, parent: &Root, slot: u64, mark: u8) -> Root {
     let mix = (epoch % s.epochs_per_historical_vector) as usize;
     payload.prev_randao = *step.state.randao_mixes.get(mix).unwrap();
     payload.timestamp = step.time_at(slot).unwrap();
-    payload.block_hash = block_hash(&s, payload, parent, &block.body.execution_requests);
+    payload.block_hash = block_hash(s, payload, parent, &block.body.execution_requests);
     step.process_block(&block).unwrap();
     block.state_root = step.state_root();
-    let root = block.root(&s);
-    let mut signed = SignedBeaconBlock::zero(&s);
+    let root = block.root(s);
+    let mut signed = SignedBeaconBlock::zero(s);
     signed.message = block;
-    node.add(&signed).unwrap();
-    save(node, &s, root, signed, Vec::new());
-    root
+    (root, signed, state)
 }
 
 /// All validators of a slot vote for a block.
@@ -327,4 +343,51 @@ fn a_proposer_that_the_head_does_not_know_may_be_ours() {
         assert!(node.own_slots.is_empty());
         assert!(desk.ready.is_some_and(|ready| ready.slot == 18));
     });
+}
+
+/// After some epochs without blocks, another thread makes the state that our block goes on from.
+/// The desk waits for it, and doesn't give the slot up. A validator who asks for the block gets
+/// it at once.
+#[test]
+fn a_proposer_after_empty_epochs_gets_its_state() {
+    for asks in [true, false] {
+        let name = format!("empty-epochs-{asks}");
+        let client = Client::new(&name);
+        let s = spec(Fork::Fulu);
+        let state = genesis(&s, 45);
+        let engine = Some((client.url.as_str(), client.secret.as_str()));
+        with_client(&name, &s, &state, engine, |node| {
+            let mut desk = Desk::new();
+            // By then, any of them can be the proposer.
+            for validator in 0..64 {
+                desk.pay(validator, [7; 20], 44 / s.slots_per_epoch);
+            }
+            let first = node.head;
+            add(node, &first, 1);
+            node.settle().unwrap();
+            let (reviver, mut reviving) = Reviver::new(&s, node.database.files());
+            node.revives_later = true;
+            set_time(node, 44, 100);
+            for _ in 0..3 {
+                desk.prepare(node);
+                assert!(desk.ready.is_none());
+                // It is asked for each time.
+                let wanted = node.store.take_wanted();
+                assert_eq!((wanted[0].root, wanted[0].epoch), (node.head, 5));
+            }
+            desk.prepare(node);
+            if asks {
+                desk.make_ready(node, 45).unwrap();
+            } else {
+                reviving.note(&mut node.store, Need::Own);
+                assert!(!reviving.run(&mut node.store));
+                reviver.work();
+                assert!(reviving.run(&mut node.store));
+                desk.prepare(node);
+            }
+            let ready = desk.ready.as_ref().unwrap();
+            assert_eq!((ready.slot, ready.state.slot), (45, 45));
+            assert!(ready.errand.is_some());
+        });
+    }
 }

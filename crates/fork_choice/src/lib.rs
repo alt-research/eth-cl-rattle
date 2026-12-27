@@ -16,6 +16,7 @@ mod head;
 mod payloads;
 mod proposer;
 mod prune;
+mod resting;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -26,5 +27,6 @@ pub use confirmation::FastConfirmation;
 pub use execution::{Execution, Verdict};
 pub use head::Leaf;
 pub use payloads::verify_envelope;
+pub use resting::{RESTING, Wanted};
 pub use store::{CheckpointState, Entry, Store};
 pub use tree::{Node, PayloadStatus};

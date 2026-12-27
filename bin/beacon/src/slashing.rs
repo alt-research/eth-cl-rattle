@@ -300,9 +300,9 @@ pub fn note_block(
         .s
         .at(store.s.fork_at(store.epoch_of(signed.message.slot)));
     if let Some(place) = store.find(&signed.message.root(&s))
-        && let Some(entry) = store.entries.get(place)
+        && let Some(state) = store.entries.get(place).and_then(|entry| entry.state())
     {
-        let mut message = entry.state().latest_block_header;
+        let mut message = state.latest_block_header;
         message.state_root = signed.message.state_root;
         noted.push(Signed::Header(SignedBeaconBlockHeader {
             message,
