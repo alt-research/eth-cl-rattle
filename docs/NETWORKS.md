@@ -946,7 +946,7 @@ and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both
 
 - No blocks with blobs from before Fulu, also from builders.
 - Only states since the last final one are there, and those of empty slots only by their
-  number.
+  number. If nothing becomes final for long, older ones among them [aren't, either](CLIENTS.md#how-many-states-fit-in-memory).
 - While the execution client is away, the node answers and says so, but adds no blocks.
 - One thread does all that the chain and the API need. A large state holds up both.
 
