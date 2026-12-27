@@ -807,3 +807,27 @@ fn requests_are_signed_for_the_genesis_fork() {
     other.slot = 10;
     assert_ne!(root, auth_root(&s, &other));
 }
+
+#[test]
+fn a_builder_writes_no_lines_into_the_log() {
+    // Line ends, a terminal's escapes, and far too much.
+    let message = format!(
+        "no bid\\nThe block of slot 9 is in\\u001b[2J{}",
+        "x".repeat(10_000)
+    );
+    let refused = Answer {
+        status: 400,
+        body: format!(r#"{{"code":400,"message":"{message}"}}"#).into_bytes(),
+    };
+    let s = Spec::mainnet(Fork::Fulu);
+    let said = [
+        read_status(&refused).err().unwrap(),
+        read_bid(&s, &refused).err().unwrap(),
+        read_direct_bid(&s, &refused).err().unwrap(),
+    ];
+    for said in said {
+        assert!(said.starts_with("it answered 400: no bid"), "{said}");
+        assert!(!said.contains(char::is_control), "{said:?}");
+        assert!(said.len() < 300, "{} bytes", said.len());
+    }
+}
