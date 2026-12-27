@@ -174,6 +174,49 @@ fn scrypt_costs() {
     }
 }
 
+/// The parts are held twice beside the memory, so large parts are refused too, even if the
+/// memory and the work are allowed. The memory of the first is 1 GiB, but its four parts have
+/// 2 GiB, and before they were refused it took 5.5 GiB and 81 s on a test machine.
+#[test]
+fn scrypt_refuses_large_parts() {
+    for (n, r, p) in [(2, 1 << 22, 4), (2, 1 << 14, 256), (2, 1, (1 << 17) + 1)] {
+        assert!(!Cost { n, r, p }.is_fine());
+        assert_eq!(scrypt(b"", b"", &Cost { n, r, p }, 32), None);
+    }
+    for (n, r, p) in [(16, 1, 1), (1024, 8, 16), (1 << 20, 8, 1), (2, 1, 1 << 17)] {
+        assert!(Cost { n, r, p }.is_fine());
+    }
+}
+
+/// The most memory that the program held so far, from Linux.
+fn peak_memory() -> String {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let line = status.lines().find(|line| line.starts_with("VmHWM"));
+    line.unwrap_or("VmHWM unknown").to_string()
+}
+
+/// How much memory scrypt takes with the cost `SCRYPT_COST=n,r,p`:
+/// `cargo test --release -p keystore --lib scrypt_memory -- --ignored --nocapture`.
+#[test]
+#[ignore = "takes as much memory as it asks for"]
+fn scrypt_memory() {
+    let cost = std::env::var("SCRYPT_COST").unwrap_or_else(|_| "16384,8,1".to_string());
+    let numbers: Vec<u32> = cost.split(',').map(|part| part.parse().unwrap()).collect();
+    let cost = Cost {
+        n: numbers[0],
+        r: numbers[1],
+        p: numbers[2],
+    };
+    let start = std::time::Instant::now();
+    let key = scrypt(b"password", b"salt", &cost, 32);
+    println!(
+        "scrypt {cost:?}: {}, after {:?}, {}",
+        if key.is_some() { "a key" } else { "refused" },
+        start.elapsed(),
+        peak_memory()
+    );
+}
+
 const SEED: &str = "c55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e5349553
                     1f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04";
 
