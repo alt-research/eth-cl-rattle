@@ -48,12 +48,12 @@ blocks but mostly no old states, so keep a state if you want to go on from it la
 mainnet, use a node of your own.
 
 A devnet follows a draft of the specs, and its page on `notes.ethereum.org/@ethpandaops`
-says which. If that isn't v1.7.2, check what has changed since. Two patches take this code
+says which. If that isn't v1.7.3, check what has changed since. Two patches take this code
 back to older rules:
 
 | Devnet | Specs | Patches |
 |---|---|---|
-| `hegota-devnet-1` | v1.7.0: from Gloas on, attesters can still be slashed, and a registered post-quantum key goes when its validator leaves | `devnet/heze-1.7.0.patch` |
+| `hegota-devnet-1` | v1.7.0: a registered post-quantum key goes when its validator leaves | `devnet/heze-1.7.0.patch` |
 | `hegota-devnet-0` | v1.7.0-beta.6: the registrations of post-quantum keys are shorter, too | `devnet/heze-1.7.0.patch`, then `devnet/heze-beta6.patch` |
 
 With the first patch, all 88,511 [test vectors](TESTS.md#the-vectors) of v1.7.0 pass, and with
@@ -780,8 +780,8 @@ kurtosis run --enclave builders --args-file devnet/builders.yaml \
 Hegota is Heze and Bogota together. [`devnet/hegota.yaml`](../devnet/hegota.yaml) has only
 eth-rattle and eth-cl-rattle, and [`devnet/hegota-clients.yaml`](../devnet/hegota-clients.yaml)
 puts them beside other clients. Both have the rules of `hegota-devnet-1`, which are those of
-v1.7.0. Without [the patch](#public-networks) for them, our nodes go by v1.7.2 there. That makes a
-difference only once an attester would be slashed or a validator with a registered key leaves. ethereum-package doesn't know eth-rattle, so its `tools/devnet/package.py` adds it to a
+v1.7.0. Without [the patch](#public-networks) for them, our nodes go by v1.7.3 there. That makes a
+difference only once a validator with a registered key leaves. ethereum-package doesn't know eth-rattle, so its `tools/devnet/package.py` adds it to a
 copy of the package. eth-rattle has to be at d9e87e6 or later, which also knows the name `ethlambda`
 that this node goes by there:
 
@@ -803,8 +803,9 @@ peers](TESTS.md#how-soon-a-payload-is-there) for the genesis block, so look at i
 and builders to ask, in Gloas from epoch 1 and in Heze from epoch 10. It starts as
 [the network for builders](#builders-that-the-validators-name) does, with an enclave of its own and
 a container named `extras-hostile`, and the validator client of its fifth node is stopped as for
-[slashings](#slashings). From Gloas on, only `blocks` of `tools/check_slasher.py` leads to slashings,
-since [EIP-8560](https://eips.ethereum.org/EIPS/eip-8560) has turned off those for votes.
+[slashings](#slashings). Votes can lead to slashings there in all forks, unless its
+`config.yaml` has an `ATTESTER_SLASHINGS_DISABLED_EPOCH`
+([EIP-8560](https://eips.ethereum.org/EIPS/eip-8560)).
 
 ### Voluntary exits
 

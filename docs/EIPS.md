@@ -1,6 +1,6 @@
 # EIPs
 
-Each EIP that the [consensus specs v1.7.2](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.2)
+Each EIP that the [consensus specs v1.7.3](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.3)
 name for the forks up to Heze, with where it is in the code. The official tests are sorted
 by fork and not by EIP, so [TESTS.md](TESTS.md#by-fork) counts them that way. Passing tests
 are evidence, and not a proof, that an EIP is done right.
@@ -23,6 +23,7 @@ are evidence, and not a proof, that an EIP is done right.
 | Fulu | [7594](https://eips.ethereum.org/EIPS/eip-7594) | Columns of data, of which each node keeps a few | [sidecars](../crates/sidecars/src), [kzg](../crates/kzg/src) |
 | Fulu | [7892](https://eips.ethereum.org/EIPS/eip-7892) | Forks that only change blobs (BPO) | `blob_parameters` in [spec.rs](../crates/types/src/spec.rs), `fork_digest` in [signing.rs](../crates/transition/src/signing.rs) |
 | Fulu | [7917](https://eips.ethereum.org/EIPS/eip-7917) | Proposers known ahead of time | `process_proposer_lookahead` in [epoch.rs](../crates/transition/src/epoch.rs) |
+| Fulu | [8560](https://eips.ethereum.org/EIPS/eip-8560) | No slashings of attesters from an epoch that each network names until Izar | `slashes_attesters` in [spec.rs](../crates/types/src/spec.rs), for blocks, gossip and the making of blocks, `end_of_attester_slashings` in [file.rs](../crates/config/src/file.rs) |
 | Gloas | [7688](https://eips.ethereum.org/EIPS/eip-7688), [7916](https://eips.ethereum.org/EIPS/eip-7916) | Containers and lists that can grow | `merkleize_progressive` in [merkle.rs](../crates/ssz/src/merkle.rs) |
 | Gloas | [7732](https://eips.ethereum.org/EIPS/eip-7732) | Builders, and payloads apart from their blocks | [builders.rs](../crates/transition/src/builders.rs), [payloads.rs](../crates/fork_choice/src/payloads.rs) in fork choice and [in gossip](../crates/gossip/src/payloads.rs), [block.rs](../crates/produce/src/block.rs) for making blocks, and [payload_committee.rs](../bin/validator/src/payload_committee.rs) |
 | Gloas | [7843](https://eips.ethereum.org/EIPS/eip-7843) | The slot's number in payloads | `block_hash` in [payload_hash](../crates/payload_hash/src/header.rs) |
@@ -30,28 +31,34 @@ are evidence, and not a proof, that an EIP is done right.
 | Gloas | [8061](https://eips.ethereum.org/EIPS/eip-8061) | Faster exits and consolidations | `exit_churn`, `consolidation_churn` in [exits.rs](../crates/transition/src/exits.rs) |
 | Gloas | [8261](https://eips.ethereum.org/EIPS/eip-8261) | A schedule of gas limits | `scheduled_gas_limit` in [spec.rs](../crates/types/src/spec.rs) |
 | Gloas | [8282](https://eips.ethereum.org/EIPS/eip-8282) | Requests of builders | `process_builder_deposit_request`, `process_builder_exit_request` in [builders.rs](../crates/transition/src/builders.rs) |
-| Gloas | [8560](https://eips.ethereum.org/EIPS/eip-8560) | No slashings of attesters until Izar | `slashes_attesters` in [spec.rs](../crates/types/src/spec.rs), for blocks, gossip and the making of blocks |
 | Heze | [8015](https://github.com/ethereum/EIPs/blob/0ebff04bf89b696d51ebf2ff9d029940ef3ed693/EIPS/eip-8015.md) | No more `eth1_data` and deposits in blocks | `process_epoch` in [epoch.rs](../crates/transition/src/epoch.rs), [upgrade.rs](../crates/transition/src/upgrade.rs) |
 | Heze | [8365](https://github.com/ethereum/EIPs/blob/718595d75a86eafcf6f005c2b79e23ef941381e5/EIPS/eip-8365.md) | No new validators without a withdrawal address | `apply_pending_deposit` in [deposits.rs](../crates/transition/src/deposits.rs) |
-| Heze | [8483](https://github.com/ethereum/EIPs/blob/113fd3392a07ea82caefceed53ace32b2ae64f8f/EIPS/eip-8483.md) | Registering keys for after quantum computers | [registrations.rs](../crates/transition/src/registrations.rs) |
+| Heze | [8483](https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md) | Registering keys for after quantum computers | [registrations.rs](../crates/transition/src/registrations.rs) |
 
-What is here is as in v1.7.2 of the specs. They plan Gloas for mainnet at epoch 505,600, on
-January 26, 2027. Heze has no date, and its EIPs are drafts that can still change.
+What is here is as in v1.7.3 of the specs. They plan Gloas for mainnet at epoch 505,600, on
+January 26, 2027. EIP-8560 comes before it, on January 7, at epoch 501,248 on mainnet, 373,880 on
+Sepolia and 148,672 on Hoodi. A network whose `config.yaml` has no
+`ATTESTER_SLASHINGS_DISABLED_EPOCH` doesn't have the rule, but for those three, whose older files
+lack it. `--disable-eip-8560` turns it off in `beacon node` and `beacon follow`, as the EIP wants
+it to be possible. Heze has no date, and its EIPs are drafts that can still change.
 
 ## Izar
 
-The draft of the fork after Heze, as in v1.7.2 of the consensus specs.
+The draft of the fork after Heze, as in v1.7.3 of the consensus specs.
 [TESTS.md](TESTS.md#izar) says what was tested, and [the README](../README.md#izar) what is
 missing.
 
 | EIP | What it adds | Code |
 |---|---|---|
-| [8148](https://github.com/ethereum/EIPs/blob/fdb2d92d73d8118920889f6d0afa47169879a06f/EIPS/eip-8148.md) | Validators choose from which balance on they are paid out | `process_sweep_threshold_request` in [requests.rs](../crates/transition/src/requests.rs) |
+| [8148](https://github.com/ethereum/EIPs/blob/fdb2d92d73d8118920889f6d0afa47169879a06f/EIPS/eip-8148.md) | Validators choose from which balance on they are paid out, with their deposit or when they register a key | `new_pq_validator` in [validators.rs](../crates/transition/src/validators.rs), [izar.rs](../crates/transition/src/izar.rs) |
 | [8390](https://github.com/ethereum/EIPs/blob/432053151fc6498519e0f118b38bac4f07b6b5ae/EIPS/eip-8390.md) | No more sync committees | [izar.rs](../crates/transition/src/izar.rs) |
 | [8530](https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md) | Signatures and randomness made of hashes | [xmss](../crates/xmss/src), [vrf](../crates/vrf/src), [post_quantum.rs](../crates/transition/src/post_quantum.rs), [signed_votes.rs](../crates/pools/src/signed_votes.rs), and for validators [leaves.rs](../crates/validator_core/src/leaves.rs) |
-| [8531](https://github.com/frisitano/EIPs/blob/caebdb20acad081f068a882f6b834838aa5fe421/EIPS/eip-8531.md) | Exits only from the execution layer | `process_voluntary_exit_request` in [requests.rs](../crates/transition/src/requests.rs), [exits.rs](../crates/validator_core/src/exits.rs) for validators |
 | [8558](https://github.com/ethereum/EIPs/blob/92808c5065daa5690cd46c1e6973bd30e8ae6be2/EIPS/eip-8558.md) | Not everyone votes in each epoch, but a core and an orbit | [orbit.rs](../crates/transition/src/orbit.rs), [payloads.rs](../crates/fork_choice/src/payloads.rs) in fork choice |
 | [8561](https://github.com/ethereum/EIPs/blob/7dcb5d6f9035d9b0316f1c62680096a52b712fac/EIPS/eip-8561.md) | Validators with up to 8,192 ETH | `largest_balance` in [validators.rs](../crates/transition/src/validators.rs) |
+
+v1.7.3 took out the requests with which a validator leaves (EIP-8531) and with which it changes its
+threshold (a part of EIP-8148). Blocks still have no exits in Izar, so a validator leaves with a
+withdrawal request (EIP-7002).
 
 Since v1.7.2, a registered key stays when its validator or builder leaves, in Heze too. Before,
 it was dropped. [NETWORKS.md](NETWORKS.md#public-networks) says how to go back to that for older devnets.
@@ -69,5 +76,5 @@ it was dropped. [NETWORKS.md](NETWORKS.md#public-networks) says how to go back t
 
 | EIP | What it is about | Why |
 |---|---|---|
-| [7805](https://eips.ethereum.org/EIPS/eip-7805), [8025](https://eips.ethereum.org/EIPS/eip-8025) and others in `specs/_features` | Not planned for a fork yet, as of v1.7.2 | The fork choice of the specs may still change for them |
+| [7805](https://eips.ethereum.org/EIPS/eip-7805), [8025](https://eips.ethereum.org/EIPS/eip-8025) and others in `specs/_features` | Not planned for a fork yet, as of v1.7.3 | The fork choice of the specs may still change for them |
 | [8205](https://github.com/ethereum/EIPs/blob/26eb9245919439fad389fc6802a34f9589aa1929/EIPS/eip-8205.md) | Registering withdrawal credentials ahead of deposits | The specs took it out of Izar |

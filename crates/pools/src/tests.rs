@@ -741,12 +741,13 @@ fn bids_keep_the_highest() {
 /// came before.
 #[test]
 fn attesters_are_not_slashed_from_an_epoch_on() {
+    // The block is for epoch 1.
     for (fork, end, count) in [
-        (Fork::Fulu, 1, 1),
-        (Fork::Fulu, 0, 0),
+        (Fork::Fulu, 2, 1),
+        (Fork::Fulu, 1, 0),
         (Fork::Gloas, FAR_FUTURE, 1),
         (Fork::Gloas, 0, 0),
-        (Fork::Heze, 0, 0),
+        (Fork::Heze, 1, 0),
     ] {
         let (mut s, mut state, mut shared) = network(fork);
         s.attester_slashings_disabled_epoch = end;
@@ -772,7 +773,11 @@ fn from_izar_on_votes_have_to_fit_the_block() {
         *step.state.block_roots.get_mut(slot).unwrap() = [7; 32];
     }
     let mut chosen = |slot: u64, change: fn(&mut AttestationData)| {
-        let mut vote = pq_single(&mut step, slot, 0, 0);
+        // Nobody knows the root of the block's own slot yet.
+        let mut vote = pq_single(&mut step, slot.min(18), 0, 0);
+        vote.data.slot = slot;
+        vote.attester_index = step.committee(slot, 0).unwrap()[0];
+        vote.pq_signature = pq_signature(vote.attester_index);
         change(&mut vote.data);
         let mut votes = SignedVotes::new();
         assert!(votes.add(&mut step, &vote).unwrap());

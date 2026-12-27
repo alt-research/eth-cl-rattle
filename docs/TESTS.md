@@ -23,10 +23,10 @@ None of them are in this repository. Each archive goes into a folder of its own:
 
 | Folder | Archive | SHA-256 |
 |---|---|---|
-| `consensus` | `general.tar.gz` of the [consensus specs, v1.7.2](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.2) | `3bb36a4b261a117ef69367dce45b5f143125e5491b98317d8ce45ca364026f02` |
-| `consensus` | `minimal.tar.gz` | `36dd0660a5beb3d3216dc053dd313f5dbeb8f28991952534192f713efd8b5227` |
-| `consensus` | `mainnet.tar.gz` | `6500428842fb10efb211799db7accd2e5f95510bfa96fa51166d56edadc6a947` |
-| `compliance` | `comptests.tar.gz` of v1.7.2 | `b7eb9f764aa9342d0e2a5cb19c5d0a1c400fe703debf55d1b46a4dd4b52eac22` |
+| `consensus` | `general.tar.gz` of the [consensus specs, v1.7.3](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.3) | `3bb36a4b261a117ef69367dce45b5f143125e5491b98317d8ce45ca364026f02` |
+| `consensus` | `minimal.tar.gz` | `4da82b30acaa225f373b708976fdbb46da23ddc09680fee8217c3ac3aabd764b` |
+| `consensus` | `mainnet.tar.gz` | `b9e54e55b136396bdc756a0f032384a362378903ad970b15cc89893fc2bd4b54` |
+| `compliance` | `comptests.tar.gz` of v1.7.3 | `b1f238b8d72b19aa8482be478845e1017061ab3e0f36ab94b67427ad1cf57e66` |
 | `crypto` | `tests.zip` of the [cryptography specs, v0.1.0](https://github.com/ethereum/cryptography-specs/releases/tag/v0.1.0) | `eeb4893eb544f770810d9499007ebb0b9319431ea412bd54736e1c274da3d037` |
 | `ssz` | The fixtures of the [SSZ specs, v0.2.0](https://github.com/ethereum/ssz-specs/releases/tag/v0.2.0) | `a4431f19f99b6f153517cc53c96a0aba6e0713255e7283f795452b13ca91a776` |
 | `bls` | The YAML files of [bls12-381-tests, v0.1.2](https://github.com/ethereum/bls12-381-tests/releases/tag/v0.1.2) | `a4ef909b6248395094949a3bcdeb4e1b5b999733d4436f2c5006edba99d29279` |
@@ -2171,7 +2171,8 @@ and five builders to ask, and our second none of that. The fifth node's validato
 
 - **The slasher** found all eight, and nothing else. All five nodes, two of Lighthouse, one of Teku and
   two of ours, had the eight validators slashed. That was before v1.7.1 of the specs, with
-  [EIP-8560](https://eips.ethereum.org/EIPS/eip-8560): votes can't lead to slashings in Gloas any more.
+  [EIP-8560](https://eips.ethereum.org/EIPS/eip-8560): votes couldn't lead to slashings in Gloas from then on. Since
+  v1.7.3, that depends on the network's settings, and these have no such epoch.
 - **With that rule,** later the same day and with a Cargo build of 57fba06: validators 160, 161 and 162
   signed such votes in Gloas and again in Heze, and 178 and 163 made two blocks for one slot. The two
   proposers were slashed in the blocks of slots 49 and 110. The slasher only logged the votes, and those
