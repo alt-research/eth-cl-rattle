@@ -24,6 +24,7 @@ pub fn normalize(password: &str) -> Vec<u8> {
     for letter in password.chars() {
         decompose(&mut letters, letter as u32);
     }
+    order_marks(&mut letters);
     let mut out = String::new();
     for (code, _) in letters {
         if let Some(letter) = char::from_u32(code) {
@@ -58,10 +59,10 @@ fn decompose(letters: &mut Vec<(u32, u8)>, code: u32) {
     match parts_of(code) {
         Some(parts) => {
             for part in parts {
-                put(letters, *part);
+                letters.push((*part, class_of(*part)));
             }
         }
-        None => put(letters, code),
+        None => letters.push((code, class_of(code))),
     }
 }
 
@@ -89,23 +90,27 @@ fn parts_of(code: u32) -> Option<&'static [u32]> {
     PARTS.get((row >> CODE_BITS) as usize..(next >> CODE_BITS) as usize)
 }
 
-/// Adds a character. A mark goes before those marks at the end that have a
-/// higher class.
-fn put(letters: &mut Vec<(u32, u8)>, code: u32) {
-    let class = class_of(code);
-    let mut place = letters.len();
-    if class > 0 {
-        while place > 0 {
-            match letters.get(place.saturating_sub(1)) {
-                Some((_, before)) if *before > class => place = place.saturating_sub(1),
-                _ => break,
-            }
+/// Puts each run of marks in the order of their classes, and those of one class in the order
+/// in which they came: the canonical ordering of the Unicode Standard, section 3.11. The sort
+/// keeps that order, and takes time `n log n` for a run of `n`, where moving each mark to its
+/// place by itself would take `n^2`.
+fn order_marks(letters: &mut [(u32, u8)]) {
+    let mut start = 0;
+    for i in 0..letters.len() {
+        if let Some((_, 0)) = letters.get(i) {
+            sort_run(letters, start, i);
+            start = i.saturating_add(1);
         }
     }
-    if place < letters.len() {
-        letters.insert(place, (code, class));
-    } else {
-        letters.push((code, class));
+    sort_run(letters, start, letters.len());
+}
+
+/// Sorts the marks from `start` to `end` by their class.
+fn sort_run(letters: &mut [(u32, u8)], start: usize, end: usize) {
+    if let Some(run) = letters.get_mut(start..end)
+        && run.len() > 1
+    {
+        run.sort_by_key(|(_, class)| *class);
     }
 }
 

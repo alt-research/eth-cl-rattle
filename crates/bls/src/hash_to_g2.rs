@@ -15,10 +15,19 @@ use hashes::Hasher;
 const LENGTH: usize = 256;
 const BLOCKS: usize = LENGTH / 32;
 
-/// Stretches a message to `LENGTH` bytes (section 5.3.1). Only the first 255
-/// bytes of the tag count.
+/// Stretches a message to `LENGTH` bytes (section 5.3.1). A tag of more than 255
+/// bytes is replaced by a hash of it (section 5.3.3).
 fn expand(message: &[u8], tag: &[u8]) -> [u8; LENGTH] {
-    let tag = if tag.len() > 255 { &tag[..255] } else { tag };
+    let hashed;
+    let tag = if tag.len() > 255 {
+        let mut hasher = Hasher::new();
+        hasher.update(b"H2C-OVERSIZE-DST-");
+        hasher.update(tag);
+        hashed = hasher.finish();
+        &hashed[..]
+    } else {
+        tag
+    };
     let size = [tag.len() as u8];
     let mut hasher = Hasher::new();
     hasher.update(&[0; 64]);
