@@ -96,6 +96,23 @@ fn only_the_core_counts_once_izar_starts() {
     assert_eq!(per_slot, CORE * BALANCE / slots);
 }
 
+/// A clock that is set back, as a system's clock can be, takes the boost from no block.
+#[test]
+fn a_clock_that_goes_back_changes_nothing() {
+    let s = spec(5);
+    let mut store = store(&s, |_| {});
+    go_to(&mut store, 5);
+    let start = store.time_ms;
+    store.on_tick(start + 100);
+    store.boosted = Some(0);
+    for time in [start - 300, 0, start + 200] {
+        store.on_tick(time);
+        assert!(store.time_ms >= start + 100);
+    }
+    assert_eq!(store.boosted, Some(0));
+    assert_eq!(store.current_slot(), 5);
+}
+
 /// The head is found with this for all blocks at once.
 #[test]
 fn a_checkpoint_is_found_for_all_blocks_at_once() {
