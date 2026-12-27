@@ -2,8 +2,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.keystore.crate.given use
-    hmac-hkdf_expand-given, hmac-pbkdf2-given, password-parts_of-given, password-put-given, scrypt-read_blocks-given
-from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌^◌, ◌≤◌
+    hmac-hkdf_expand-given, hmac-pbkdf2-given, password-parts_of-given, scrypt-read_blocks-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌^◌
 
 abbrev pub hmac-pbkdf2 {𝓁} : hmac-pbkdf2-given {𝓁, _}
 hmac-pbkdf2 = record {
@@ -21,12 +21,6 @@ abbrev pub password-parts_of {𝓁} : password-parts_of-given {𝓁, _}
 password-parts_of = record {
   loop-left = λ now. ⊤;
   loop-left-measure = λ now. now.left;
-}
-
-abbrev pub password-put {𝓁} : password-put-given {𝓁, _}
-password-put = record {
-  loop-place = λ now. now.place ≤ length now.letters.old;
-  loop-place-measure = λ now. now.place;
 }
 
 abbrev pub scrypt-read_blocks {𝓁} : scrypt-read_blocks-given {𝓁, _}

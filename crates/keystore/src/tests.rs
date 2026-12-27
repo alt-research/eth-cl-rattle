@@ -484,6 +484,51 @@ fn passwords() {
     assert_eq!(normalize("\u{d55c}\u{ad6c}"), parts.as_bytes());
 }
 
+/// Marks of classes 230 and 220 in turns: those of 220 go first, and each class keeps its
+/// order. The acute and the grave accent above are both of 230, the dot and the ring below
+/// of 220.
+fn mixed_marks(count: usize) -> (String, String) {
+    let (above, below) = (['\u{301}', '\u{300}'], ['\u{323}', '\u{325}']);
+    let mut marks = String::from("a");
+    let mut first = String::from("a");
+    let mut second = String::new();
+    for i in 0..count {
+        marks.push(above[i % 2]);
+        marks.push(below[i % 2]);
+        first.push(below[i % 2]);
+        second.push(above[i % 2]);
+    }
+    marks.push('b');
+    first.push_str(&second);
+    first.push('b');
+    (marks, first)
+}
+
+#[test]
+fn long_runs_of_marks() {
+    for count in [1, 2, 3, 1000] {
+        let (marks, ordered) = mixed_marks(count);
+        assert_eq!(normalize(&marks), ordered.as_bytes());
+    }
+    // Two runs, apart.
+    let (marks, ordered) = mixed_marks(5);
+    let both = format!("{marks}{marks}");
+    assert_eq!(normalize(&both), format!("{ordered}{ordered}").as_bytes());
+}
+
+/// How long a password of `MARKS` marks takes:
+/// `cargo test --release -p keystore --lib marks_time -- --ignored --nocapture`.
+#[test]
+#[ignore = "takes time"]
+fn marks_time() {
+    let count = std::env::var("MARKS").map_or(100_000, |count| count.parse().unwrap());
+    let (marks, ordered) = mixed_marks(count / 2);
+    let start = std::time::Instant::now();
+    let normal = normalize(&marks);
+    println!("{} bytes of marks: {:?}", marks.len(), start.elapsed());
+    assert_eq!(normal, ordered.as_bytes());
+}
+
 /// Made-up secrets of a test, never those of a real key.
 fn pq_secrets() -> PqSecrets {
     PqSecrets {
