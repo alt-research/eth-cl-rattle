@@ -121,6 +121,8 @@ pub struct Server {
     clients: Vec<Client>,
     /// The client with which the next round begins.
     first: usize,
+    /// When the last round was, in seconds.
+    now: u64,
     buffer: Vec<u8>,
     /// `MOST_CLIENTS`, `MOST_WAITING`, `MOST_LISTENERS`, `ROUND_MS`, `MOST_UNSENT` and `LARGE`,
     /// which tests make smaller.
@@ -191,6 +193,7 @@ impl Server {
             hosts: None,
             clients: Vec::new(),
             first: 0,
+            now: 0,
             buffer: vec![0; 1 << 16],
             most_clients: MOST_CLIENTS,
             most_waiting: MOST_WAITING,
@@ -211,10 +214,10 @@ impl Server {
 
     /// Sends the events that wait, without reading or answering anything, so that they need
     /// not wait for the next round.
-    pub fn send_events(&mut self, now: u64) {
+    pub fn send_events(&mut self) {
         for client in &mut self.clients {
             if client.talk.has_events() && !client.is_shut && !client.is_gone {
-                client.send(now);
+                client.send(self.now);
             }
         }
     }
@@ -309,13 +312,14 @@ impl Server {
     }
 
     /// Does what can be done without waiting. `metrics` gives the text of the metrics, or nothing
-    /// if it comes later.
+    /// if it comes later. `now` is in seconds.
     pub fn round<N: Node + Validating + Exploring>(
         &mut self,
         node: &mut N,
         metrics: &impl Fn(&mut N) -> Option<String>,
         now: u64,
     ) {
+        self.now = now;
         let mut waiting = self.waiting();
         if self.has_room(waiting) {
             if let Some(stream) = accept(self.api.as_ref(), &self.bell) {

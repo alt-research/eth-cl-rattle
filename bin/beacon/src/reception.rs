@@ -555,7 +555,7 @@ impl Reception {
                 }
             }
             if has_events {
-                server.send_events(seconds());
+                server.send_events();
             }
             desk.read_header();
             server.round(&mut desk, &|desk: &mut Desk| desk.metrics(), seconds());

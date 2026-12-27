@@ -148,11 +148,13 @@ fn simple_questions_need_no_round_of_the_chain() {
         |play| {
             let mut early = asked(play.port, SIMPLE[0]);
             assert!(is_silent(&mut early));
-            for (number, peer_id) in [(7, "nobody"), (9, "somebody"), (8, "another")] {
+            let peers = [(7, "nobody"), (9, "somebody"), (8, "another"), (6, "nobody")];
+            for (number, peer_id) in peers {
                 play.front.meet(number, somebody(peer_id));
             }
-            play.front.part(7);
-            play.front.part(5);
+            for number in [7, 5, 6] {
+                play.front.part(number);
+            }
             assert_eq!(play.front.peers().len(), 2);
             play.write();
             assert_eq!(answer(&mut early).0, OK);

@@ -7,10 +7,11 @@ use crate::beside::Answerers;
 use crate::commands::{hosts, options};
 use crate::queue::{Bell, Queue};
 use crate::server::Server;
+use beacon_api::Event;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
-use types::Fork;
+use types::{Checkpoint, Fork};
 
 /// How long the server's thread sleeps if nothing rings, in milliseconds.
 const SLEEP: u64 = 20_000;
@@ -19,7 +20,8 @@ const PATIENCE: u64 = 5;
 
 const VERSION: &str = "GET /eth/v1/node/version HTTP/1.1\r\nHost: x\r\n\r\n";
 const LAST: &str = "GET /eth/v1/node/version HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
-const EVENTS: &str = "GET /eth/v1/events?topics=head HTTP/1.1\r\nHost: x\r\n\r\n";
+const EVENTS: &str = "GET /eth/v1/events?topics=head,finalized_checkpoint HTTP/1.1\r\n\
+                      Host: x\r\n\r\n";
 const STATE: &str = "GET /eth/v2/debug/beacon/states/head HTTP/1.1\r\nHost: x\r\n\
                      Accept: application/octet-stream\r\n\r\n";
 
@@ -248,6 +250,48 @@ fn streams_of_events_leave_room_for_others() {
         drop(streams.pop());
         std::thread::sleep(Duration::from_millis(300));
         begins(&mut listen());
+    });
+}
+
+/// A stream gets a comment once nothing was sent for 15 seconds, also after an event.
+#[test]
+fn a_stream_of_events_is_kept_alive() {
+    let s = spec(Fork::Altair);
+    with_client("alive", &s, &genesis(&s, 34), None, |node| {
+        let mut rest = Rest::new();
+        let port = free_port();
+        let mut server = Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap();
+        let mut rounds = |server: &mut Server, now: u64| {
+            for _ in 0..60 {
+                server.round(&mut rest.api(node), &|_| Some(String::new()), now);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let hear = |stream: &mut TcpStream, until: &str| {
+            let mut heard = Vec::new();
+            let mut byte = [0];
+            while !heard.ends_with(until.as_bytes()) {
+                stream.read_exact(&mut byte).unwrap();
+                heard.push(byte[0]);
+            }
+            String::from_utf8(heard).unwrap()
+        };
+        let mut stream = connect(port);
+        stream.write_all(EVENTS.as_bytes()).unwrap();
+        rounds(&mut server, 100);
+        hear(&mut stream, ":\n\n");
+        rounds(&mut server, 105);
+        let checkpoint = Checkpoint {
+            epoch: 3,
+            root: [7; 32],
+        };
+        server.publish(&Event::finalized_checkpoint(&checkpoint, &[8; 32], false));
+        server.send_events();
+        assert!(hear(&mut stream, "\n\n").contains("finalized_checkpoint"));
+        rounds(&mut server, 119);
+        assert!(is_silent(&mut stream));
+        rounds(&mut server, 120);
+        assert_eq!(hear(&mut stream, "\n\n"), ":\n\n");
     });
 }
 
