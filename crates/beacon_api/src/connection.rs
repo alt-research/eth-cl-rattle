@@ -24,6 +24,9 @@ const MOST_TOGETHER: usize = 1 << 16;
 /// What a client is told that waits before it sends a body.
 const GO_ON: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 
+/// What a client is told whose answer is too large for now.
+const TOO_LARGE_NOW: &str = "Other large answers are being sent: ask again later";
+
 /// The state of a connection. It answers one request after another, and reads
 /// the next one only after the answer is sent.
 pub struct Connection {
@@ -45,6 +48,8 @@ pub struct Connection {
     /// A request whose answer isn't there yet. It is asked again in each round, with the
     /// node's ticket if it gave one.
     waiting: Option<Request>,
+    /// How long an answer may be now.
+    room: usize,
 }
 
 impl Connection {
@@ -60,7 +65,14 @@ impl Connection {
             topics: None,
             is_closing: false,
             waiting: None,
+            room: usize::MAX,
         }
+    }
+
+    /// Says how long an answer's body may be now. A longer one is made, but not kept: the
+    /// client is told to ask again later, while others take theirs.
+    pub fn limit_answers(&mut self, room: usize) {
+        self.room = room;
     }
 
     /// Whether the client waits for something that is being made, such as an old state, which
@@ -116,7 +128,11 @@ impl Connection {
             let has_events = answer.topics.is_some() && !is_only_head;
             let keeps_alive =
                 request.keeps_alive && answer.topics.is_none() && !answer.response.has_no_length();
-            self.reply(answer.response, keeps_alive, is_only_head);
+            let mut response = answer.response;
+            if !is_only_head && response.body.len() > self.room {
+                response = Response::error(503, TOO_LARGE_NOW);
+            }
+            self.reply(response, keeps_alive, is_only_head);
             if has_events {
                 self.topics = answer.topics;
                 self.is_closing = false;
@@ -239,6 +255,12 @@ impl Connection {
             Some(sent) => self.body.get(sent..).unwrap_or(&[]),
             None => self.head.get(self.sent..).unwrap_or(&[]),
         }
+    }
+
+    /// How many bytes of the answer aren't sent yet, of its head and its body.
+    pub fn unsent(&self) -> usize {
+        let length = self.head.len().saturating_add(self.body.len());
+        length.saturating_sub(self.sent)
     }
 
     /// Says how many of these bytes were sent.
