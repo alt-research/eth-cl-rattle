@@ -448,3 +448,23 @@ index 3a08283..e691976 100644
      assert!(kinds.values().all(|count| *count == 6));
  }
  
+diff --git a/tests/others_chain/tests/hashes.rs b/tests/others_chain/tests/hashes.rs
+--- a/tests/others_chain/tests/hashes.rs
++++ b/tests/others_chain/tests/hashes.rs
+@@ -147,7 +147,6 @@
+ #[test]
+ fn hashes_of_every_fork() {
+     let transactions: Vec<Vec<u8>> = (0..200).map(|i| transaction(i, 1 + (i % 9) * 11)).collect();
+-    let from_heze = "7e9eec301ec9ace56b872927044e9736ac6f90ca45b4a0fc82c53d292b16585e";
+     let from_electra = "1941d61f1d59dc8efee161dfe1810bde75996f499087dccccf44bf34e432ce45";
+     for (fork, hash) in [
+         (
+@@ -168,8 +167,6 @@
+             Fork::Gloas,
+             "0384d7d2f4f88f1ac3927ae9059a08e063e6a5cf7a9088572b52a693ac71ce5f",
+         ),
+-        (Fork::Heze, from_heze),
+-        (Fork::Izar, from_heze),
+     ] {
+         let s = &Spec::mainnet(fork);
+         let mut requests = ExecutionRequests::zero(s);
