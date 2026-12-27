@@ -3790,3 +3790,31 @@ consensus specs, if `SPECS` names a checkout of them:
 ```sh
 SPECS=../consensus-specs cargo test --release -p config --test settings -- --nocapture
 ```
+
+### With the files of other clients
+
+Other clients keep blocks, states, messages and keys in their own repositories: what once
+fooled them, recordings of public networks, and what their fuzzers start from. The tests in
+`tests/others_chain` and one module of `bin/beacon` read them from there, if `OTHERS` names a
+folder with a checkout of each client under its name in small letters. No file of theirs is
+in this repository. What to expect comes from each client's own tests, or from the consensus
+specs where a file doesn't say it:
+
+```sh
+OTHERS=folder cargo test --release -p others_chain -- --nocapture
+OTHERS=folder cargo test --release -p beacon others -- --nocapture
+```
+
+| Client, at | What is read from it | Cases |
+|---|---|---|
+| Teku 476abe6 | 32 chains for the fork choice, blocks, operations, a slashing that fooled it, first states, an envelope of Sepolia, blobs and a column of a devnet | 62 |
+| Prysm 5363985 | What Beaconfuzz found, the state and block of its benchmark, first states | 9 |
+| Lodestar 3b3cafb | What its fuzzers of SSZ and BLS start from, tables of roots, raw Snappy, recorded messages, subnets of nodes, cells, an envelope of Sepolia | 371 |
+| Lighthouse b31bb4e | A blob with its cells and columns in Fulu and Gloas, numbers as bytes | 416 |
+| Nimbus 51b25eb | Mainnet's updates for light clients from period 800 on | 27 |
+| Grandine bb4cec4 | Mainnet's first state, an envelope of a devnet | 2 |
+| ethlambda 899e4be | What its fuzzers of gossip, answers and SSZ start from, and the vectors of EthLib: columns, ranks of updates, places in states, nodes' records | 145 |
+
+All of them pass. Where another client only has a few bytes in the source of a test, they
+stand in ours, written anew, with where they are learned from. Those tests also run without
+`OTHERS`.
