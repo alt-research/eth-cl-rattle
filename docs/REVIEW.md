@@ -81,3 +81,15 @@ is accepted, undefined behavior, or a panic.
 - Keystores that ask for much more memory than others are refused.
 - Corner cases of the rules now follow the specs: old forks, a payload that was invalid once, and
   validators who signed twice. A clock that is set back changes nothing.
+
+## What was fixed after it
+
+These aren't in the table. The review had found the first one, and only suspected the others.
+
+- Medium: While nothing became final, the memory grew by a state for each block. Older states leave it now, and
+  [come back](CLIENTS.md#how-many-states-fit-in-memory) if something needs them.
+- Low: Blocks and payloads that nobody asked for had a limit in number, but not in bytes. Together,
+  128 of these blocks could take 1.3 GB, and 32 of these payloads 320 MB. Now each kind has 64 MiB, and the
+  blocks of one node have 16.
+- Low: On one connection, parts of up to 128 requests that never end could wait, with 17 MB. Now
+  two of each kind can, as many as the specs let a node send at once.

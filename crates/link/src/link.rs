@@ -27,6 +27,10 @@ pub const MOST_WAITING: usize = 32 * 1024 * 1024;
 /// Others send their subscriptions first, which take a few kilobytes.
 pub const MOST_HELD: usize = 1024 * 1024;
 
+/// How many requests of one kind may be on their way in at once, as `MAX_CONCURRENT_REQUESTS` in
+/// the specs. What has come of them is in memory, and only whole ones count for the quotas.
+pub const MOST_COMING: usize = 2;
+
 /// Who has opened the connection.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -600,6 +604,9 @@ impl Link {
                 }
             }
             Role::Asked(protocol, mut reader) => match reader.feed(data) {
+                Ok(()) if !reader.is_complete() && self.coming(protocol) >= MOST_COMING => {
+                    self.connection.reset(id);
+                }
                 Ok(()) => self.take_request(s, id, protocol, reader, news),
                 Err(_) => self.refuse(id, protocol, news),
             },
@@ -661,6 +668,17 @@ impl Link {
             input.get(used..).unwrap_or(&[]).to_vec()
         };
         self.add(id, Role::GossipIn(input));
+    }
+
+    /// How many requests of a kind aren't whole yet.
+    fn coming(&self, protocol: Protocol) -> usize {
+        let mut count = 0usize;
+        for stream in &self.streams {
+            if matches!(&stream.role, Role::Asked(other, _) if *other == protocol) {
+                count = count.saturating_add(1);
+            }
+        }
+        count
     }
 
     /// Gives a request on if it is whole.

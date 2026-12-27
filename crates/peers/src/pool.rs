@@ -42,6 +42,11 @@ const MOST_HELD: usize = 512;
 const MOST_GIFTS: usize = 16;
 const MOST_GIFTS_OF_ALL: usize = MOST_HELD / 4;
 
+/// How many bytes these blocks may have together, of one node and of all. A block has at most
+/// 10 MiB, but hardly any has one.
+const MOST_GIFT_BYTES: usize = 16 << 20;
+const MOST_GIFT_BYTES_OF_ALL: usize = 64 << 20;
+
 /// How many blobs are asked for at once, of `MAX_REQUEST_BLOB_SIDECARS`.
 const MOST_BLOBS: usize = 128;
 
@@ -458,8 +463,7 @@ impl Pool {
         }
         if self.is_held(&root)
             || self.held.len() >= MOST_HELD
-            || is_gift && self.gifts_of(from) >= MOST_GIFTS
-            || is_gift && self.gift_count() >= MOST_GIFTS_OF_ALL
+            || is_gift && !self.has_room_for_gift(from, block.ssz.len())
         {
             return false;
         }
@@ -508,24 +512,24 @@ impl Pool {
         self.held.append(&mut waiting);
     }
 
-    fn gifts_of(&self, peer: u64) -> usize {
-        let mut count = 0usize;
-        for held in &self.held {
-            if held.is_gift && held.from == peer {
-                count = count.saturating_add(1);
-            }
-        }
-        count
-    }
-
-    fn gift_count(&self) -> usize {
-        let mut count = 0usize;
+    /// Whether a block with so many bytes may wait that a node has sent without being asked.
+    fn has_room_for_gift(&self, from: u64, size: usize) -> bool {
+        let (mut count, mut count_of_one) = (0usize, 0usize);
+        let (mut bytes, mut bytes_of_one) = (size, size);
         for held in &self.held {
             if held.is_gift {
                 count = count.saturating_add(1);
+                bytes = bytes.saturating_add(held.block.ssz.len());
+                if held.from == from {
+                    count_of_one = count_of_one.saturating_add(1);
+                    bytes_of_one = bytes_of_one.saturating_add(held.block.ssz.len());
+                }
             }
         }
-        count
+        count < MOST_GIFTS_OF_ALL
+            && count_of_one < MOST_GIFTS
+            && bytes <= MOST_GIFT_BYTES_OF_ALL
+            && bytes_of_one <= MOST_GIFT_BYTES
     }
 
     /// Whether the payload of a block is waited for.
