@@ -127,3 +127,54 @@ fn clients_are_let_in_once_there_is_room() {
         }
     });
 }
+
+/// Whether nothing comes for a while.
+fn is_silent(stream: &mut TcpStream) -> bool {
+    stream
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    let silent = stream.read(&mut [0]).is_err();
+    let patience = Some(Duration::from_secs(PATIENCE));
+    stream.set_read_timeout(patience).unwrap();
+    silent
+}
+
+#[test]
+fn a_round_that_has_taken_long_enough_leaves_the_others_for_the_next() {
+    let s = spec(Fork::Altair);
+    let state = genesis(&s, 2);
+    with_client("budget", &s, &state, None, |node| {
+        let mut rest = Rest::new();
+        let bell = Bell::new();
+        let port = free_port();
+        let mut server = Server::new("127.0.0.1", Some(port), None, None, &bell).unwrap();
+        // Each answer takes all of a round's time, as a state can.
+        server.round_ms = 0;
+        let mut round = |server: &mut Server| {
+            server.round(&mut rest.api(node), &|_| String::new(), 0);
+        };
+        let mut first = connect(port);
+        let mut second = connect(port);
+        // One comes in in each round.
+        for _ in 0..20 {
+            round(&mut server);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        first.write_all(VERSION.repeat(3).as_bytes()).unwrap();
+        second.write_all(VERSION.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        round(&mut server);
+        assert_eq!(answer(&mut first).0, "HTTP/1.1 200 OK");
+        assert!(is_silent(&mut second));
+        assert!(is_silent(&mut first));
+        // The one that had to wait comes first now.
+        round(&mut server);
+        assert_eq!(answer(&mut second).0, "HTTP/1.1 200 OK");
+        assert!(is_silent(&mut first));
+        round(&mut server);
+        round(&mut server);
+        for _ in 0..2 {
+            assert_eq!(answer(&mut first).0, "HTTP/1.1 200 OK");
+        }
+    });
+}
