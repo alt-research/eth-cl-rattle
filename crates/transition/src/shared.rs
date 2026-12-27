@@ -101,6 +101,16 @@ impl Shared {
         }
     }
 
+    /// Another one with the same committees and nothing else, for a thread that answers
+    /// questions about states. It takes no time to make.
+    pub fn with_committees_of(other: &Shared) -> Shared {
+        let mut shared = Shared::new();
+        for committees in &other.committees {
+            shared.committees.push(committees.copy());
+        }
+        shared
+    }
+
     /// A public key as a point, if it is one that signatures can be checked
     /// with.
     pub fn key(&mut self, pubkey: &Pubkey) -> Option<PublicKey> {

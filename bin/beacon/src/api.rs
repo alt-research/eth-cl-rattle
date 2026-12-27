@@ -19,6 +19,7 @@ use gossip::{Seen, Topic};
 use json::Json;
 use kzg::Setup;
 use peers::Pool;
+use transition::Shared;
 use types::{
     Attestation, Checkpoint, Fork, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec,
 };
@@ -361,6 +362,7 @@ impl Api<'_, '_> {
         Question {
             request: request.clone(),
             matter,
+            shared: Shared::with_committees_of(&self.node.store.shared),
         }
     }
 

@@ -5,6 +5,7 @@ use crate::apart::{Matter, Question};
 use crate::beside::{Answerers, Beside};
 use crate::node::Node;
 use beacon_api::{Connection, Parsed, Request, parse_request};
+use transition::Shared;
 use types::{Fork, Root, Ssz};
 
 fn text(method: &str, path: &str, body: &str) -> String {
@@ -307,6 +308,7 @@ fn question(body: &str) -> Question {
     Question {
         request: request(body),
         matter: Matter::State(Vec::new(), None),
+        shared: Shared::new(),
     }
 }
 
@@ -384,6 +386,7 @@ fn bodies_that_wait_have_a_limit() {
     let copy = |question: &Question| Question {
         request: question.request.clone(),
         matter: Matter::State(Vec::new(), None),
+        shared: Shared::new(),
     };
     let mut count = 0;
     while beside.put(copy(&large), count % 2 == 0).is_some() {
