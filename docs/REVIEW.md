@@ -84,8 +84,13 @@ is accepted, undefined behavior, or a panic.
 
 ## What was fixed after it
 
-These aren't in the table. The review had found the first one, and only suspected the others.
+These aren't in the table. The review had found most of them, and only suspected that blocks,
+payloads and requests can take so much memory.
 
+- High, for whoever reaches the Beacon API: The chain's thread made all answers, and one with all
+  validators or a whole state held it up for a second or more. Two threads beside it
+  [make them now](TESTS.md#while-others-ask-for-much).
+- Medium: The state of an empty slot after the start of an epoch was worked out twice for each request.
 - Medium: While nothing became final, the memory grew by a state for each block. Older states leave it now, and
   [come back](CLIENTS.md#how-many-states-fit-in-memory) if something needs them.
 - Low: Blocks and payloads that nobody asked for had a limit in number, but not in bytes. Together,
@@ -93,3 +98,11 @@ These aren't in the table. The review had found the first one, and only suspecte
   blocks of one node have 16.
 - Low: On one connection, parts of up to 128 requests that never end could wait, with 17 MB. Now
   two of each kind can, as many as the specs let a node send at once.
+- Low: A web page in a browser on the node's machine could use the Beacon API under a name of its own that
+  leads to 127.0.0.1. There, the API only answers to names that it knows now.
+- Low: A request for a block without a reveal, or with somebody else's, could take the bids that builders
+  sent for the proposer's own request. Now it asks no builder, and a wrong reveal is refused before
+  anything is waited for.
+- Low: 64 clients that say nothing could keep all others out of the Beacon API for half a minute. Now the
+  one that has been silent for longest makes room after two seconds.
+- Low: An error message of the execution client went into the log whole. It is one short line now.
