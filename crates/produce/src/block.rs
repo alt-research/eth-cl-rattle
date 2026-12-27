@@ -295,30 +295,9 @@ pub(crate) fn make(
     let mut step = Step::new(s, &mut looked_at, shared);
     let proposer = step.proposer()?;
     // Nothing is left to try if this is wrong, so it's better to say it at once.
-    let mut is_sample = false;
-    let is_revealed = match &wish.reveal {
-        Reveal::Signature(_) if s.has(Fork::Izar) => false,
-        Reveal::Signature(signature) => {
-            is_sample = *signature == INFINITY_SIGNATURE;
-            let pubkey = step.validator(proposer)?.pubkey;
-            let epoch = step.current_epoch();
-            let message = step.message(&epoch, DOMAIN_RANDAO, epoch);
-            is_sample
-                || step
-                    .expect_signature(&[pubkey], &message, signature)
-                    .is_ok()
-                    && step.settle().is_ok()
-        }
-        Reveal::Secret(proof) => {
-            s.has(Fork::Izar)
-                && is_vrf_proof(
-                    &step.validator(proposer)?.aside.get().vrf_root,
-                    state.slot,
-                    proof,
-                )
-        }
-    };
-    ensure(is_revealed, "the RANDAO reveal is wrong")?;
+    let is_sample = !s.has(Fork::Izar)
+        && matches!(&wish.reveal, Reveal::Signature(signature) if *signature == INFINITY_SIGNATURE);
+    expect_revealed(&mut step, &wish.reveal)?;
     if s.has(Fork::Gloas)
         && let Some(requests) = &wish.parent_requests
     {
@@ -349,4 +328,44 @@ pub(crate) fn make(
     }
     let block = assemble(s, state, proposer, wish, empty, built, bid);
     finish(s, state, step.shared, block, Kept::Nothing, built, header)
+}
+
+/// Refuses a reveal that the proposer of the state's slot didn't make. The signature that
+/// stands for none, in a block that only shows what it would be, passes.
+fn expect_revealed(step: &mut Step, reveal: &Reveal) -> Outcome<()> {
+    let proposer = step.proposer()?;
+    let is_revealed = match reveal {
+        Reveal::Signature(_) if step.s.has(Fork::Izar) => false,
+        Reveal::Signature(signature) => {
+            let pubkey = step.validator(proposer)?.pubkey;
+            let epoch = step.current_epoch();
+            let message = step.message(&epoch, DOMAIN_RANDAO, epoch);
+            *signature == INFINITY_SIGNATURE
+                || step
+                    .expect_signature(&[pubkey], &message, signature)
+                    .is_ok()
+                    && step.settle().is_ok()
+        }
+        Reveal::Secret(proof) => {
+            step.s.has(Fork::Izar)
+                && is_vrf_proof(
+                    &step.validator(proposer)?.aside.get().vrf_root,
+                    step.state.slot,
+                    proof,
+                )
+        }
+    };
+    ensure(is_revealed, "the RANDAO reveal is wrong")
+}
+
+/// The same check before anything is done for a block, for the state at its slot.
+pub fn check_reveal(
+    s: &Spec,
+    state: &BeaconState,
+    shared: &mut Shared,
+    reveal: &Reveal,
+) -> Outcome<()> {
+    // The step only looks, but needs a state that it could change.
+    let mut looked_at = state.clone();
+    expect_revealed(&mut Step::new(s, &mut looked_at, shared), reveal)
 }

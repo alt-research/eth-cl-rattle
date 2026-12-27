@@ -27,8 +27,8 @@ use gossip::Gate;
 use payload_hash::block_hash;
 use pools::{Bids, Contents, Pools};
 use produce::{
-    Errand, Next, Offer, Wish, make_blinded_block, make_block, make_block_with_bid, parent_hash,
-    payload_attributes,
+    Errand, Next, Offer, Wish, check_reveal, make_blinded_block, make_block, make_block_with_bid,
+    parent_hash, payload_attributes,
 };
 use sidecars::Custody;
 use table::Table;
@@ -782,11 +782,22 @@ impl Desk {
                 "nobody has said who gets the fees of validator {proposer}'s blocks"
             )));
         }
+        // Before anything is waited for, and before a builder is asked: only the proposer can
+        // make the node do that.
+        if let Some(ready) = &self.ready {
+            check_reveal(&ready.s, &ready.state, &mut node.store.shared, &reveal)
+                .map_err(|invalid| Refusal::Failed(invalid.0.to_string()))?;
+        }
         let base = self.base(node, slot).map_err(Refusal::Failed)?;
         let recent = recent_slots(node, base, slot);
         // The builder works on its bid while the execution client finishes the payload.
         let asked = self.ask_builder(node, slot, wishes, &recent);
-        let ticket = self.ask_direct(node, slot, wishes);
+        // A sample would take the bids of the proposer's own request, which may still wait.
+        let ticket = if is_sample {
+            None
+        } else {
+            self.ask_direct(node, slot, wishes)
+        };
         let Some(ready) = &mut self.ready else {
             return Err(Refusal::Failed("there is no state".to_string()));
         };

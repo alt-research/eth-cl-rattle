@@ -154,6 +154,68 @@ fn clients_are_let_in_once_there_is_room() {
     });
 }
 
+/// Clients that say nothing, or only the start of a request, keep their places until others
+/// want them.
+#[test]
+fn silent_clients_make_room_for_others() {
+    let s = spec(Fork::Altair);
+    with_client("silent", &s, &genesis(&s, 34), None, |node| {
+        let mut rest = Rest::new();
+        let port = free_port();
+        let mut server = Server::new("127.0.0.1", Some(port), None, None, &Bell::new()).unwrap();
+        server.most_clients = 3;
+        let mut rounds = |now: u64| {
+            for _ in 0..60 {
+                server.round(&mut rest.api(node), &|_| String::new(), now);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let ask = || {
+            let mut stream = connect(port);
+            stream.write_all(LAST.as_bytes()).unwrap();
+            stream
+        };
+        let mut events = connect(port);
+        let request = "GET /eth/v1/events?topics=head HTTP/1.1\r\nHost: x\r\n\r\n";
+        events.write_all(request.as_bytes()).unwrap();
+        rounds(0);
+        let mut half = connect(port);
+        half.write_all(b"GET /eth/v1/node").unwrap();
+        rounds(1);
+        let mut silent = connect(port);
+        rounds(2);
+        // While nobody else comes, they stay.
+        rounds(10);
+        assert!(is_silent(&mut half) && is_silent(&mut silent));
+        // The one that said something last goes last, and the stream of events stays.
+        let mut other = ask();
+        rounds(10);
+        assert_eq!(answer(&mut other).0, "HTTP/1.1 200 OK");
+        drop(other);
+        assert_eq!(half.read(&mut [0]).unwrap_or(0), 0);
+        assert!(is_silent(&mut silent));
+        // One that came just now has its time.
+        let mut new = connect(port);
+        rounds(11);
+        let mut other = ask();
+        rounds(11);
+        assert_eq!(answer(&mut other).0, "HTTP/1.1 200 OK");
+        drop(other);
+        assert_eq!(silent.read(&mut [0]).unwrap_or(0), 0);
+        let mut last = connect(port);
+        rounds(11);
+        let mut other = ask();
+        rounds(12);
+        assert!(is_silent(&mut other) && is_silent(&mut last));
+        rounds(13);
+        assert_eq!(answer(&mut other).0, "HTTP/1.1 200 OK");
+        assert_eq!(new.read(&mut [0]).unwrap_or(0), 0);
+        let mut head = [0; 12];
+        events.read_exact(&mut head).unwrap();
+        assert_eq!(&head, b"HTTP/1.1 200");
+    });
+}
+
 /// Whether nothing comes for a while.
 fn is_silent(stream: &mut TcpStream) -> bool {
     stream
