@@ -379,9 +379,9 @@ fn take(
                 slashing.attestation_2.data.target.epoch
             );
             let store = &node.store;
-            if !store.s.fork_at(store.current_epoch()).slashes_attesters() {
+            if !store.s.slashes_attesters(store.current_epoch()) {
                 log(&format!(
-                    "{found}, but attesters can't be slashed from Gloas on"
+                    "{found}, but attesters can't be slashed until Izar"
                 ));
                 return;
             }

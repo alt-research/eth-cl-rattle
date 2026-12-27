@@ -1,5 +1,5 @@
 diff --git a/crates/beacon_api/src/containers.rs b/crates/beacon_api/src/containers.rs
-index 1d2ef93..b9cd852 100644
+index 25679c4..1578efe 100644
 --- a/crates/beacon_api/src/containers.rs
 +++ b/crates/beacon_api/src/containers.rs
 @@ -244,7 +244,6 @@ members! {
@@ -10,7 +10,7 @@ index 1d2ef93..b9cd852 100644
      }
      BuilderPqRegistrationRequest {
          source_address;
-@@ -392,14 +391,10 @@ members! {
+@@ -382,14 +381,10 @@ members! {
      ValidatorPqRegistration {
          validator_index;
          pq_data;
@@ -26,7 +26,7 @@ index 1d2ef93..b9cd852 100644
      BeaconState {
          genesis_time;
 diff --git a/crates/fork_choice/src/tests.rs b/crates/fork_choice/src/tests.rs
-index 6b9a369..2c0f418 100644
+index 866fbd0..2196447 100644
 --- a/crates/fork_choice/src/tests.rs
 +++ b/crates/fork_choice/src/tests.rs
 @@ -55,10 +55,7 @@ fn store(s: &Spec, change: impl Fn(&mut BeaconState)) -> Store {
@@ -49,7 +49,7 @@ index 6b9a369..2c0f418 100644
  fn only_the_core_counts_once_izar_starts() {
      let s = spec(1);
      let mut store = store(&s, |_| {});
-@@ -162,6 +160,7 @@ fn the_head_builds_on_the_final_block() {
+@@ -179,6 +177,7 @@ fn the_head_builds_on_the_final_block() {
  }
  
  #[test]
@@ -57,7 +57,7 @@ index 6b9a369..2c0f418 100644
  fn who_is_far_behind_counts_as_the_chain_did() {
      let s = spec(5);
      let mut store = store(&s, |_| {});
-@@ -202,6 +201,7 @@ fn votes_from_before_izar_end_with_it() {
+@@ -219,6 +218,7 @@ fn votes_from_before_izar_end_with_it() {
  }
  
  #[test]
@@ -65,7 +65,7 @@ index 6b9a369..2c0f418 100644
  fn slashings_are_checked_with_the_new_keys() {
      let s = spec(1);
      let mut store = store(&s, |_| {});
-@@ -465,6 +465,7 @@ fn a_narrow_majority_does_not_keep_a_payload() {
+@@ -543,6 +543,7 @@ fn a_narrow_majority_does_not_keep_a_payload() {
  
  /// While a node catches up, its head is far behind, and all the epochs up to now would take long.
  #[test]
@@ -73,7 +73,7 @@ index 6b9a369..2c0f418 100644
  fn no_epoch_is_prepared_far_from_the_head() {
      let s = spec(1);
      for (epochs, is_made) in [(1, true), (3, true), (4, false), (100, false)] {
-@@ -483,6 +484,7 @@ fn no_epoch_is_prepared_far_from_the_head() {
+@@ -561,6 +562,7 @@ fn no_epoch_is_prepared_far_from_the_head() {
  
  /// What the next epoch starts with is made once, and is the same as if a block made it.
  #[test]
@@ -81,7 +81,7 @@ index 6b9a369..2c0f418 100644
  fn the_next_epoch_is_ready_before_its_first_block() {
      let s = spec(1);
      let start = s.slots_per_epoch;
-@@ -542,6 +544,7 @@ fn a_state_made_for_a_block_in_the_first_slot_goes_into_it() {
+@@ -620,6 +622,7 @@ fn a_state_made_for_a_block_in_the_first_slot_goes_into_it() {
  
  /// The same if a fork starts there.
  #[test]
@@ -89,7 +89,7 @@ index 6b9a369..2c0f418 100644
  fn states_made_ahead_go_into_izar() {
      start_with_an_empty_slot(1, Fork::Izar);
      start_with_a_block(1, Fork::Izar);
-@@ -645,6 +648,7 @@ fn a_checked_vote_seldom_needs_its_checkpoint_s_state() {
+@@ -723,6 +726,7 @@ fn a_checked_vote_seldom_needs_its_checkpoint_s_state() {
  
  /// Izar has rules of its own for who votes, so the state after a block from before it won't do.
  #[test]
@@ -98,7 +98,7 @@ index 6b9a369..2c0f418 100644
      let slots = Spec::minimal(Fork::Heze).slots_per_epoch;
      count_a_vote(1, slots + 1, None, 1);
 diff --git a/crates/gossip/src/tests.rs b/crates/gossip/src/tests.rs
-index 8b81690..430293d 100644
+index 05e3d1c..21220c4 100644
 --- a/crates/gossip/src/tests.rs
 +++ b/crates/gossip/src/tests.rs
 @@ -9,7 +9,6 @@ use types::{
@@ -110,7 +110,7 @@ index 8b81690..430293d 100644
  #[test]
  fn names_are_read_back() {
 diff --git a/crates/pools/src/tests.rs b/crates/pools/src/tests.rs
-index 9023be1..bf64e9c 100644
+index 5e44779..d05572d 100644
 --- a/crates/pools/src/tests.rs
 +++ b/crates/pools/src/tests.rs
 @@ -82,10 +82,7 @@ fn izar_network() -> (Spec, BeaconState, Shared) {
@@ -125,7 +125,15 @@ index 9023be1..bf64e9c 100644
              });
      }
      let mut shared = Shared::new();
-@@ -763,6 +760,7 @@ fn voters(step: &mut Step, attestation: &Attestation) -> Vec<u64> {
+@@ -764,6 +761,7 @@ fn attesters_are_not_slashed_from_an_epoch_on() {
+ /// A vote that came by gossip may still be one that a block can't have: the gate looks at
+ /// neither its source nor how old it is.
+ #[test]
++#[ignore = "v1.7.0-beta.6 has no Izar"]
+ fn from_izar_on_votes_have_to_fit_the_block() {
+     let (s, mut state, mut shared) = izar_network();
+     let mut step = Step::new(&s, &mut state, &mut shared);
+@@ -813,6 +811,7 @@ fn voters(step: &mut Step, attestation: &Attestation) -> Vec<u64> {
  }
  
  #[test]
@@ -133,7 +141,7 @@ index 9023be1..bf64e9c 100644
  fn from_izar_on_votes_go_in_one_by_one() {
      let (s, mut state, mut shared) = izar_network();
      let mut step = Step::new(&s, &mut state, &mut shared);
-@@ -822,6 +820,7 @@ fn from_izar_on_votes_go_in_one_by_one() {
+@@ -872,6 +871,7 @@ fn from_izar_on_votes_go_in_one_by_one() {
  }
  
  #[test]
@@ -141,7 +149,7 @@ index 9023be1..bf64e9c 100644
  fn from_izar_on_a_block_has_room_for_so_many_signatures() {
      let (mut s, mut state, mut shared) = izar_network();
      s.max_orbit_attestation_signatures_per_block = 64;
-@@ -906,6 +905,7 @@ fn pq_vote_slashing(first: &[u64], second: &[u64]) -> AttesterSlashing {
+@@ -956,6 +956,7 @@ fn pq_vote_slashing(first: &[u64], second: &[u64]) -> AttesterSlashing {
  }
  
  #[test]
@@ -175,7 +183,7 @@ index fce0745..9cb044a 100644
              eth1_data: None,
              deposits: Vec::new(),
 diff --git a/crates/transition/src/lib.rs b/crates/transition/src/lib.rs
-index ec4ec2d..a6bb9fb 100644
+index 30b8b1d..da9f189 100644
 --- a/crates/transition/src/lib.rs
 +++ b/crates/transition/src/lib.rs
 @@ -20,7 +20,6 @@ mod epoch;
@@ -321,7 +329,7 @@ index fcc565b..b906da9 100644
 +    assert_eq!(registered(step.state), [0, 3, 2, 6]);
  }
 diff --git a/crates/transition/src/total.rt b/crates/transition/src/total.rt
-index f842be9..a3d4bdc 100644
+index adc3a3e..e930a88 100644
 --- a/crates/transition/src/total.rt
 +++ b/crates/transition/src/total.rt
 @@ -22,7 +22,6 @@ mod epoch;
@@ -360,7 +368,7 @@ index 2319918..212f4f0 100644
              _ => Ok(()),
          }
 diff --git a/crates/types/src/beacon.rs b/crates/types/src/beacon.rs
-index e35c1c3..3bbc6c9 100644
+index 54dad88..81333c9 100644
 --- a/crates/types/src/beacon.rs
 +++ b/crates/types/src/beacon.rs
 @@ -306,8 +306,7 @@ container! {
@@ -382,7 +390,7 @@ index e35c1c3..3bbc6c9 100644
      }
  }
  
-@@ -531,18 +530,14 @@ container! {
+@@ -514,18 +513,14 @@ container! {
  container! {
      ValidatorPqRegistration {
          validator_index: u64;

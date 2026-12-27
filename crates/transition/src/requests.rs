@@ -7,16 +7,15 @@ use crate::constants::{
     UNSET_DEPOSIT_REQUESTS_START,
 };
 use crate::edit::Edit;
-use crate::math::{Outcome, add, remainder};
+use crate::math::{Outcome, add};
 use crate::step::Step;
 use crate::validators::{
     address_of, has_eth1_credentials, has_execution_credentials, is_active, is_compounding,
     withdrawal_address,
 };
 use types::{
-    Address, Aside, ConsolidationRequest, DepositRequest, FAR_FUTURE, Fork, PendingDeposit,
-    PendingPartialWithdrawal, Pubkey, SetSweepThresholdRequest, VoluntaryExitRequest,
-    WithdrawalRequest, key_in,
+    Address, ConsolidationRequest, DepositRequest, FAR_FUTURE, Fork, PendingDeposit,
+    PendingPartialWithdrawal, Pubkey, WithdrawalRequest, key_in,
 };
 
 impl<'a> Step<'a> {
@@ -165,42 +164,6 @@ impl<'a> Step<'a> {
         Ok(self.is_staying(place)?
             && self.has_served(place)?
             && self.pending_withdrawal(place as u64)? == 0)
-    }
-
-    /// The wish of a validator to leave, from Izar on.
-    pub fn process_voluntary_exit_request(&mut self, request: &VoluntaryExitRequest) -> Outcome {
-        if let Some(place) = self.find_pq(&request.pubkey)
-            && self.can_leave(place)?
-        {
-            self.initiate_exit(place)?;
-        }
-        Ok(())
-    }
-
-    /// Sets how much of a validator's balance counts at most, and with that when the rest is
-    /// withdrawn (EIP-8148). It can't be used to withdraw at once.
-    pub fn process_sweep_threshold_request(
-        &mut self,
-        request: &SetSweepThresholdRequest,
-    ) -> Outcome {
-        let threshold = request.threshold;
-        let Some(place) = self.find_pq(&request.validator_pubkey) else {
-            return Ok(());
-        };
-        if !self.is_owner(place, &request.source_address)?
-            || self.state.validators.at(place)?.exit_epoch != FAR_FUTURE
-            || threshold < *self.state.balances.at(place)?
-            || remainder(threshold, self.s.effective_balance_increment) != 0
-            || threshold < self.s.min_activation_balance
-            || threshold > self.s.max_effective_balance_izar
-        {
-            return Ok(());
-        }
-        let validator = self.state.validators.edit(place)?;
-        let mut part = validator.aside.get();
-        part.max_effective_balance = threshold;
-        validator.aside = Aside::new(&part);
-        Ok(())
     }
 
     /// The same as `process_consolidation_request`, from Izar on.

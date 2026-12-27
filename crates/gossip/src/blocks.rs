@@ -6,7 +6,7 @@ use crate::gate::{
 use crate::seen::{Advanced, Signed};
 use fork_choice::PayloadStatus;
 use transition::constants::DOMAIN_BEACON_PROPOSER;
-use transition::{Step, has_few_signatures};
+use transition::{Step, has_each_signature, has_few_signatures};
 use types::{
     BeaconBlock, BeaconBlockHeader, Fork, Root, SignedBeaconBlock, SignedBeaconBlockHeader, Ssz,
 };
@@ -289,7 +289,7 @@ impl<'a> Gate<'a> {
         let epoch = self.store.epoch_of(block.slot);
         let fork = self.store.s.fork_at(epoch);
         or_reject(
-            fork.slashes_attesters() || block.body.attester_slashings.is_empty(),
+            self.store.s.slashes_attesters(epoch) || block.body.attester_slashings.is_empty(),
             "a block slashes attesters, which is turned off",
         )?;
         self.check_age(block.slot)?;
@@ -297,6 +297,10 @@ impl<'a> Gate<'a> {
         or_reject(
             fork < Fork::Izar || has_few_signatures(&s, &block.body),
             "a block has too many signatures",
+        )?;
+        or_reject(
+            fork < Fork::Izar || has_each_signature(&block.body),
+            "a block has votes with too few or too many signatures",
         )?;
         let bid = &block.body.signed_execution_payload_bid.message;
         if fork < Fork::Gloas {

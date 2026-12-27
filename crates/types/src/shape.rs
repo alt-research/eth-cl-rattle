@@ -99,9 +99,6 @@ shapes! {
         Progressive(Some(s.max_validator_pq_registration_requests_per_payload));
     BuilderPqRequests(s) =
         Progressive(Some(s.max_builder_pq_registration_requests_per_payload));
-    VoluntaryExitRequests(s) = Progressive(Some(s.max_voluntary_exit_requests_per_payload));
-    SweepThresholdRequests(s) =
-        Progressive(Some(s.max_set_sweep_threshold_requests_per_payload));
 
     // State
     HistoricalRootCount(s) = Vector(s.slots_per_historical_root);

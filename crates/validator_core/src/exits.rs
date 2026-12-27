@@ -120,7 +120,7 @@ impl Why {
                  before they are done"
             ),
             Why::Requested => "from Izar on, no block takes a signed exit: the validator's \
-                               withdrawal address asks for it on the execution layer (EIP-8531)"
+                               withdrawal address asks for it on the execution layer (EIP-7002)"
                 .to_string(),
         }
     }

@@ -306,7 +306,7 @@ payload again.
 Before Gloas, Lighthouse, Prysm and Grandine kept blocks without their payloads in the same way,
 with the first version of that method. Teku, Lodestar and Nimbus keep the blocks of those forks whole.
 
-What the consensus specs want, as of v1.7.2: envelopes, like blocks, for
+What the consensus specs want, as of v1.7.3: envelopes, like blocks, for
 `compute_min_epochs_for_block_requests()` epochs, which is 14,299 on mainnet from Gloas on (EIP-8061),
 and all that are newer than the finalized checkpoint. An answer may leave out envelopes that a node
 doesn't have. Columns are for 4,096 epochs. They say nothing of how payloads are kept, but that those

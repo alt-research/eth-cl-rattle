@@ -42,7 +42,7 @@ mod weights;
 mod withdrawals;
 
 pub use attestations::with_attesters;
-pub use block::{has_few_signatures, slashing_signatures};
+pub use block::{has_each_signature, has_few_signatures, slashing_signatures};
 pub use committees::Committees;
 pub use draws::{Draw, Duties};
 pub use genesis::{genesis_state, is_valid_genesis_state};

@@ -6,7 +6,7 @@ into them.
 
 | What | From | License |
 |---|---|---|
-| The rules, in all crates | [Consensus specs](https://github.com/ethereum/consensus-specs/tree/v1.7.2) v1.7.2 and [EIPs](https://github.com/ethereum/EIPs) | CC0 |
+| The rules, in all crates | [Consensus specs](https://github.com/ethereum/consensus-specs/tree/v1.7.3) v1.7.3 and [EIPs](https://github.com/ethereum/EIPs) | CC0 |
 | The rules of leanXMSS, in `crates/xmss` | [lean-xmss](https://github.com/ethereum/lean-xmss) | Apache-2.0 |
 | Keys, signatures and secrets for tests, `signatures.txt` and `keys.txt` in `crates/xmss/src`, `crates/vrf/src/vrf.txt` and `crates/validator_core/src/signatures.txt` | Made with the consensus specs' code and [py-lean-pq](https://github.com/leanEthereum/leanVM/tree/main/bindings/python) 0.26.0, which the consensus specs use | MIT or Apache-2.0 |
 | The rules of cells and KZG proofs, in `crates/kzg` | The same, and the [cryptography specs](https://github.com/ethereum/cryptography-specs) | CC0 |

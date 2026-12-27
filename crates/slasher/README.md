@@ -39,7 +39,8 @@ The slasher found two votes for one target of validators 17, 40 in epoch 812
 The slasher found two blocks of proposer 9 for slot 26001
 ```
 
-From Gloas on, attesters can't be slashed until Izar, the fork after Heze
+From an epoch that the network's `config.yaml` names, on January 7, 2027, for public networks,
+attesters can't be slashed until Izar, the fork after Heze
 ([EIP-8560](https://eips.ethereum.org/EIPS/eip-8560)). What it finds in votes is then only logged,
 once for each validator while it runs.
 

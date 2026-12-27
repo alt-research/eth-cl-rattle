@@ -317,13 +317,15 @@ fn a_state_of_another_block_is_not_used() {
     assert_eq!(seen.advanced.unwrap().root, store.entries[0].root);
 }
 
-/// A chain of Altair that has the rules of Gloas from epoch 1 on, 48 seconds after its genesis.
-fn store_before_gloas() -> Store {
+/// A chain of Altair that has the rules of Gloas from epoch 1 on, 48 seconds after its genesis,
+/// and whose attesters can't be slashed from some epoch on.
+fn store_before_gloas(end: u64) -> Store {
     let mut s = Spec::minimal(Fork::Altair);
     s.epochs = [FAR_FUTURE; 10];
     s.epochs[Fork::Phase0 as usize] = 0;
     s.epochs[Fork::Altair as usize] = 0;
     s.epochs[Fork::Gloas as usize] = 1;
+    s.attester_slashings_disabled_epoch = end;
     let altair = s.at(Fork::Altair);
     let state = BeaconState::zero(&altair);
     let mut block = BeaconBlock::zero(&altair);
@@ -331,40 +333,45 @@ fn store_before_gloas() -> Store {
     Store::new(&s, state, &block).unwrap()
 }
 
+/// The epoch that the network names counts, and not a fork.
 #[test]
-fn attester_slashings_end_with_gloas() {
-    let mut store = store_before_gloas();
+fn attester_slashings_end_with_an_epoch() {
     let mut seen = Seen::default();
-    let slashing = AttesterSlashing::zero(&store.s.at(Fork::Electra));
+    // They get to the next check, which finds that this one slashes nobody.
+    let on = Refusal::Known("the attesters' slashings are known already");
+    let off = Refusal::Ignore("attesters can't be slashed until Izar");
     // The clocks of others can be half a second ahead.
-    for (time, expected) in [
-        (
-            0,
-            Refusal::Known("the attesters' slashings are known already"),
-        ),
-        (
-            47_499,
-            Refusal::Known("the attesters' slashings are known already"),
-        ),
-        (
-            47_500,
-            Refusal::Ignore("attesters can't be slashed from Gloas until Izar"),
-        ),
-        (
-            99_000,
-            Refusal::Ignore("attesters can't be slashed from Gloas until Izar"),
-        ),
+    for (end, time, expected) in [
+        (0, 0, off),
+        (1, 0, on),
+        (1, 47_499, on),
+        (1, 47_500, off),
+        (1, 99_000, off),
+        (2, 60_000, on),
+        (2, 95_499, on),
+        (2, 95_500, off),
+        (FAR_FUTURE, 99_000, on),
     ] {
+        let mut store = store_before_gloas(end);
+        let slashing = AttesterSlashing::zero(&store.s.at(Fork::Electra));
         let mut gate = Gate::new(&mut store, &mut seen, time);
-        assert_eq!(gate.attester_slashing(&slashing), Err(expected), "{time}");
+        let verdict = gate.attester_slashing(&slashing);
+        assert_eq!(verdict, Err(expected), "{end} {time}");
     }
 }
 
 #[test]
-fn blocks_that_slash_attesters_are_refused_from_gloas_on() {
-    let mut store = store_before_gloas();
+fn blocks_that_slash_attesters_are_refused_from_an_epoch_on() {
     let mut seen = Seen::default();
-    for (slot, fork, is_refused) in [(7, Fork::Altair, false), (8, Fork::Gloas, true)] {
+    for (end, slot, fork, is_refused) in [
+        (0, 7, Fork::Altair, true),
+        (1, 7, Fork::Altair, false),
+        (1, 8, Fork::Gloas, true),
+        (2, 15, Fork::Gloas, false),
+        (2, 16, Fork::Gloas, true),
+        (FAR_FUTURE, 16, Fork::Gloas, false),
+    ] {
+        let mut store = store_before_gloas(end);
         let s = store.s.at(fork);
         let mut signed = SignedBeaconBlock::zero(&s);
         signed.message.slot = slot;

@@ -15,7 +15,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
   <br>
   <a href="docs/EIPS.md"><img src="https://img.shields.io/badge/forks-Phase_0_to_Heze-627eea.svg?logo=ethereum&logoColor=white" alt="Forks: Phase 0 to Heze"></a>
-  <a href="docs/TESTS.md"><img src="https://img.shields.io/badge/official_tests-98%2C184_passed-brightgreen.svg?logo=ethereum&logoColor=white" alt="Official tests: 98,184 passed"></a>
+  <a href="docs/TESTS.md"><img src="https://img.shields.io/badge/official_tests-97%2C952_passed-brightgreen.svg?logo=ethereum&logoColor=white" alt="Official tests: 97,952 passed"></a>
   <a href="#quickstart"><img src="https://img.shields.io/badge/builds_with-stable_Rust-b7410e.svg?logo=rust&logoColor=white" alt="Builds with stable Rust"></a>
   <a href="#checking-the-proofs"><img src="https://img.shields.io/badge/proofs-x86--64_Linux-333333.svg?logo=linux&logoColor=white" alt="Proofs: x86-64 Linux"></a>
   <a href="#design"><img src="https://img.shields.io/badge/dependencies-none-lightgrey.svg" alt="Dependencies: none"></a>
@@ -51,7 +51,7 @@ it builds.
 |---|---|
 | No run has undefined behavior, whatever its input | **Proved** by Rattle, for whole programs |
 | No message, block or file makes it panic or run forever | **Proved**, for [all 36 crates](SOUNDNESS.md#what-is-covered). It can still run out of memory. |
-| It follows Ethereum's rules | **Tested** with all 98,184 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
+| It follows Ethereum's rules | **Tested** with all 97,952 official tests listed [below](#tests), and on 7,020 blocks of public and private [networks](docs/NETWORKS.md). Not proved. |
 
 ## Features
 
@@ -196,7 +196,7 @@ the function branches on the fork, so each rule is in one place.
 | ✅ | Requests between nodes | Asked and answered: status, ping, metadata, goodbye, and blocks, payloads, blobs and columns by range and by root |
 | 🟡 | Sync | `beacon node` gets blocks, payloads, blobs and columns from other nodes, also those from before its first state, as far back as the specs want them kept. `beacon follow` gets blocks and payloads from one node's Beacon API, also those from before its first state, but no blobs or columns. |
 | ✅ | Gossip | Blocks, columns, votes, aggregates, sync messages, slashings, exits, Gloas's payloads and more are checked, used and passed on |
-| 🟡 | Slasher | `beacon node --slasher` finds two blocks for one slot, two votes for one target and votes that surround others, over 4096 epochs, and makes the slashings. In [private networks](docs/TESTS.md#slasher) from Fulu to Heze, Lighthouse, Teku and our node put them into blocks, also after the slasher's node was killed six times. From Gloas on, only proposers can be slashed ([EIP-8560](https://eips.ethereum.org/EIPS/eip-8560)), and it just logs what it finds in votes. |
+| 🟡 | Slasher | `beacon node --slasher` finds two blocks for one slot, two votes for one target and votes that surround others, over 4096 epochs, and makes the slashings. In [private networks](docs/TESTS.md#slasher) from Fulu to Heze, Lighthouse, Teku and our node put them into blocks, also after the slasher's node was killed six times. On public networks, only proposers can be slashed from January 7, 2027, until Izar ([EIP-8560](https://eips.ethereum.org/EIPS/eip-8560)), and it then just logs what it finds in votes. |
 | ✅ | Engine API | Payloads up to Heze, and the head, safe and final blocks go to an execution client, which can also be away for a while. From Gloas on, [`beacon blocks`](docs/NETWORKS.md#with-an-execution-client) reads signed envelopes with `--payload-dir`. |
 | 🟡 | Beacon API | `beacon node` serves node, config, headers, blocks, states, events, rewards, pools, light clients, the fork choice, and what validators need up to Heze. The validator clients of Lighthouse and Teku work with it, too, and so does Charon, the middleware of distributed validators. |
 | 🟡 | Database | `beacon follow` and `beacon node` keep blocks, columns and states on disk, and find them again after a crash. With `--archive`, `beacon node` keeps [diffs of old states](crates/store/README.md#the-files) and answers with any state since its first one. |
@@ -215,7 +215,7 @@ of it is here:
 
 | | Part | State |
 |---|---|---|
-| ✅ | State transition and fork choice | The rules of the [consensus specs v1.7.2][specs], with [their tests](docs/TESTS.md#izar) of both presets |
+| ✅ | State transition and fork choice | The rules of the [consensus specs v1.7.3][specs], with [their tests](docs/TESTS.md#izar) of both presets |
 | ✅ | Checking the new signatures and the secrets of proposers | [xmss](crates/xmss/src), [post_quantum.rs](crates/transition/src/post_quantum.rs) |
 | 🟡 | Gossip, requests, pools, making blocks, slasher, Beacon API | Written, with tests of our own. [A private network](docs/TESTS.md#a-network-with-izar) of our nodes alone went through the fork and on. No other client has Izar yet. |
 | 🟡 | Validator client | `validator make-key` makes the new keys, and `run` signs with them, each of a key's 2^32 leaves [once at most](crates/xmss/README.md#each-leaf-once). It ran in the same private network, with small keys. |
@@ -307,10 +307,10 @@ All of these were run with the program built with proofs:
 
 | | Official tests | Forks | Passed |
 |---|---|---|---|
-| ✅ | [Consensus specs v1.7.2][specs], minimal preset | Phase 0 to Izar | 74,854 of 74,854 |
-| ✅ | The same, mainnet preset | Phase 0 to Izar | 11,418 of 11,418 |
+| ✅ | [Consensus specs v1.7.3][specs], minimal preset | Phase 0 to Izar | 74,620 of 74,620 |
+| ✅ | The same, mainnet preset | Phase 0 to Izar | 11,420 of 11,420 |
 | ✅ | The same, for BLS signatures | Altair | 21 of 21 |
-| ✅ | Compliance of fork choice, from v1.7.2 | Altair to Gloas | 10,304 of 10,304 |
+| ✅ | Compliance of fork choice, from v1.7.3 | Altair to Gloas | 10,304 of 10,304 |
 | ✅ | [SSZ specs v0.2.0](https://github.com/ethereum/ssz-specs) | | 575 of 575 |
 | ✅ | [Cryptography specs v0.1.0](https://github.com/ethereum/cryptography-specs): KZG and BLS | | 364 of 364 |
 | ✅ | [BLS12-381 tests v0.1.2](https://github.com/ethereum/bls12-381-tests) | | 98 of 98 |
@@ -319,7 +319,7 @@ All of these were run with the program built with proofs:
 
 ```sh
 tools/run_suites.sh bazel-bin/tests/conformance/conformance VECTORS LOGS
-# 307 suites: 98184 passed, 0 failed, 0 not run
+# 307 suites: 97952 passed, 0 failed, 0 not run
 ```
 
 - [docs/NETWORKS.md](docs/NETWORKS.md): the same program on real blocks, from Hoodi with its
@@ -658,4 +658,4 @@ Copyright (C) 2026 the eth-cl-rattle authors. This is free software under the
 [commit]: https://github.com/anthropics/rattle/commit/3237c1496bb7566637d2bacf51c67d8c984d4e56
 [threat]: https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md
 [building]: https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source
-[specs]: https://github.com/ethereum/consensus-specs/releases/tag/v1.7.2
+[specs]: https://github.com/ethereum/consensus-specs/releases/tag/v1.7.3

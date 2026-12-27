@@ -135,7 +135,7 @@ recursion ends, and a few lemmas.
 - **After a crash.** That `crates/store` finds the right data again is tested and not proved.
 - **Passing on isn't believing.** The gossip checks accept a message if a node should pass
   it on. Fork choice then checks it once more.
-- **Gloas, Heze and Izar** are as in v1.7.2 of the specs. Gloas runs on Hoodi and Sepolia, but not
+- **Gloas, Heze and Izar** are as in v1.7.3 of the specs. Gloas runs on Hoodi and Sepolia, but not
   yet on mainnet. The EIPs of Heze and Izar are drafts, and Izar's signature scheme is still being
   audited, so these are the least certain parts.
 - **A leaf signs once.** That a post-quantum key never signs twice with a leaf is tested, not proved.

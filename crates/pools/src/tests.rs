@@ -737,11 +737,20 @@ fn bids_keep_the_highest() {
     assert_eq!(bids.len(), 256);
 }
 
-/// A block of Gloas has no slashings of attesters, even if some came before the fork.
+/// From the epoch that the network names, a block has no slashings of attesters, even if some
+/// came before.
 #[test]
-fn attesters_are_not_slashed_from_gloas_on() {
-    for (fork, count) in [(Fork::Fulu, 1), (Fork::Gloas, 0), (Fork::Heze, 0)] {
-        let (s, mut state, mut shared) = network(fork);
+fn attesters_are_not_slashed_from_an_epoch_on() {
+    // The block is for epoch 1.
+    for (fork, end, count) in [
+        (Fork::Fulu, 2, 1),
+        (Fork::Fulu, 1, 0),
+        (Fork::Gloas, FAR_FUTURE, 1),
+        (Fork::Gloas, 0, 0),
+        (Fork::Heze, 1, 0),
+    ] {
+        let (mut s, mut state, mut shared) = network(fork);
+        s.attester_slashings_disabled_epoch = end;
         let mut pools = Pools::new();
         let pool = &mut pools.operations;
         assert!(pool.add_proposer_slashing(&header_slashing(1)));
@@ -751,6 +760,52 @@ fn attesters_are_not_slashed_from_gloas_on() {
         assert_eq!(contents.attester_slashings.len(), count, "{fork:?}");
         assert_eq!(contents.proposer_slashings.len(), 1, "{fork:?}");
     }
+}
+
+/// A vote that came by gossip may still be one that a block can't have: the gate looks at
+/// neither its source nor how old it is.
+#[test]
+fn from_izar_on_votes_have_to_fit_the_block() {
+    let (s, mut state, mut shared) = izar_network();
+    let mut step = Step::new(&s, &mut state, &mut shared);
+    // A block came in slot 17, and none in the slots around it.
+    for slot in [17, 18] {
+        *step.state.block_roots.get_mut(slot).unwrap() = [7; 32];
+    }
+    let mut chosen = |slot: u64, change: fn(&mut AttestationData)| {
+        // Nobody knows the root of the block's own slot yet.
+        let mut vote = pq_single(&mut step, slot.min(18), 0, 0);
+        vote.data.slot = slot;
+        vote.attester_index = step.committee(slot, 0).unwrap()[0];
+        vote.pq_signature = pq_signature(vote.attester_index);
+        change(&mut vote.data);
+        let mut votes = SignedVotes::new();
+        assert!(votes.add(&mut step, &vote).unwrap());
+        let chosen = votes.choose(&mut step, 128).unwrap();
+        // What isn't taken would make the block invalid.
+        let mut attestation = votes.list(&s, None, None).remove(0);
+        attestation.data = vote.data;
+        let mut after = step.state.clone();
+        let mut shared = Shared::new();
+        let mut later = Step::new(&s, &mut after, &mut shared);
+        let parent_slot = later.state.latest_block_header.slot;
+        let is_valid = later.process_attestation(&attestation, parent_slot).is_ok();
+        assert_eq!(is_valid, !chosen.is_empty());
+        is_valid
+    };
+    for slot in [16, 17, 18] {
+        assert!(chosen(slot, |_| {}), "{slot}");
+        assert!(!chosen(slot, |data| data.index = 2), "{slot}");
+        assert!(!chosen(slot, |data| data.source.root = [1; 32]), "{slot}");
+        assert!(!chosen(slot, |data| data.source.epoch = 1), "{slot}");
+        assert!(!chosen(slot, |data| data.target.epoch = 1), "{slot}");
+    }
+    // Who votes in the slot of a block can't know its payload yet.
+    assert!(chosen(16, |data| data.index = 1));
+    assert!(!chosen(17, |data| data.index = 1));
+    assert!(chosen(18, |data| data.index = 1));
+    // One for the block's own slot is too early.
+    assert!(!chosen(19, |_| {}));
 }
 
 /// Who voted, by the signatures of an attestation, and by its bits.

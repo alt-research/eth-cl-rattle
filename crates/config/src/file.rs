@@ -13,6 +13,9 @@ pub fn read(text: &[u8]) -> Result<Spec, String> {
         _ => return Err("there is no such preset".to_string()),
     };
     configure(&mut spec, &file)?;
+    if file.get("ATTESTER_SLASHINGS_DISABLED_EPOCH").is_none() {
+        spec.attester_slashings_disabled_epoch = end_of_attester_slashings(&spec);
+    }
     // A setting that this client has, and that is no number, would keep the preset's value.
     for (name, value) in file.members() {
         let lower = name.to_lowercase();
@@ -36,6 +39,20 @@ pub fn read(text: &[u8]) -> Result<Spec, String> {
         return Err("epochs have to be longer".to_string());
     }
     Ok(spec)
+}
+
+/// From when on attesters can't be slashed, if the network's file doesn't say it (EIP-8560).
+/// Files of public networks from before December 2026 don't, though their blocks go by it. No
+/// other network has the rule then.
+fn end_of_attester_slashings(spec: &Spec) -> u64 {
+    match (spec.version_of(Fork::Phase0), spec.deposit_chain_id) {
+        ([0, 0, 0, 0], 1) => 501_248,
+        // Sepolia
+        ([0x90, 0, 0, 0x69], 11_155_111) => 373_880,
+        // Hoodi
+        ([0x10, 0, 0x09, 0x10], 560_048) => 148_672,
+        _ => types::FAR_FUTURE,
+    }
 }
 
 pub fn number(value: &Json) -> Result<u64, String> {

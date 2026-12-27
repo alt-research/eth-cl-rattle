@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 3459b5ead06981b05c97bcf9c8d990b3c12ada96ee3936bd0ca5b5585000dd31
+# f42fa0f830ef260857a0519ef9b31802a28055c96aee0566acb5382ab683578c
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# baeea8c3310b0c6deaaf50fdce7cda2701194e4799a293de1d510b2eaf60b7d6
-# e9b63371101a7a6f857630b54da329fa02ca09493b04fb2fcdce950926608b0e
-# 39e5a41455b39ae80ad17c2a274a6d015527d2c0735c7dcd5a708dfafe299afd
-# 0905b6c6383e6d5d8b2397a75ec0353807291d2afdf22ce8750e5769f28b32f1
+# 8d38e6cc40b0350bcc02ea0ee871b5c4dd19c75f5a4255f646e1c9c254b1312a
+# 5fc3df9b948b0a1b98e02941aa1c45421761e6a0dad0f4ff9fb61d8b770c63c3
+# 5cb2347349ef9a3da69f43f589787d29812c0f7185ed4493316c6b65d6c5c49a
+# b617fec69a79ff52981faca4133f7a60a6aab9870bb1f1551ecf5c18a4031884
 ```
 
 ## The vectors
@@ -23,10 +23,10 @@ None of them are in this repository. Each archive goes into a folder of its own:
 
 | Folder | Archive | SHA-256 |
 |---|---|---|
-| `consensus` | `general.tar.gz` of the [consensus specs, v1.7.2](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.2) | `3bb36a4b261a117ef69367dce45b5f143125e5491b98317d8ce45ca364026f02` |
-| `consensus` | `minimal.tar.gz` | `36dd0660a5beb3d3216dc053dd313f5dbeb8f28991952534192f713efd8b5227` |
-| `consensus` | `mainnet.tar.gz` | `6500428842fb10efb211799db7accd2e5f95510bfa96fa51166d56edadc6a947` |
-| `compliance` | `comptests.tar.gz` of v1.7.2 | `b7eb9f764aa9342d0e2a5cb19c5d0a1c400fe703debf55d1b46a4dd4b52eac22` |
+| `consensus` | `general.tar.gz` of the [consensus specs, v1.7.3](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.3) | `3bb36a4b261a117ef69367dce45b5f143125e5491b98317d8ce45ca364026f02` |
+| `consensus` | `minimal.tar.gz` | `4da82b30acaa225f373b708976fdbb46da23ddc09680fee8217c3ac3aabd764b` |
+| `consensus` | `mainnet.tar.gz` | `b9e54e55b136396bdc756a0f032384a362378903ad970b15cc89893fc2bd4b54` |
+| `compliance` | `comptests.tar.gz` of v1.7.3 | `b1f238b8d72b19aa8482be478845e1017061ab3e0f36ab94b67427ad1cf57e66` |
 | `crypto` | `tests.zip` of the [cryptography specs, v0.1.0](https://github.com/ethereum/cryptography-specs/releases/tag/v0.1.0) | `eeb4893eb544f770810d9499007ebb0b9319431ea412bd54736e1c274da3d037` |
 | `ssz` | The fixtures of the [SSZ specs, v0.2.0](https://github.com/ethereum/ssz-specs/releases/tag/v0.2.0) | `a4431f19f99b6f153517cc53c96a0aba6e0713255e7283f795452b13ca91a776` |
 | `bls` | The YAML files of [bls12-381-tests, v0.1.2](https://github.com/ethereum/bls12-381-tests/releases/tag/v0.1.2) | `a4ef909b6248395094949a3bcdeb4e1b5b999733d4436f2c5006edba99d29279` |
@@ -40,7 +40,7 @@ about 11 GB.
 
 ```sh
 tools/run_suites.sh bazel-bin/tests/conformance/conformance VECTORS LOGS
-# 307 suites: 98184 passed, 0 failed, 0 not run
+# 307 suites: 97952 passed, 0 failed, 0 not run
 ```
 
 That takes about four minutes on 32 vCPUs. The script exits with a nonzero status
@@ -76,16 +76,16 @@ Every case of every archive runs, and passes:
 
 | Suite | Minimal | Mainnet | What it compares |
 |---|---|---|---|
-| `ssz_static` | 63,736 | 2,848 | Encoding and root of each container |
-| `operations` | 3,242 | 3,041 | The state after one operation |
+| `ssz_static` | 63,482 | 2,830 | Encoding and root of each container |
+| `operations` | 3,225 | 3,024 | The state after one operation |
 | `epoch_processing` | 1,248 | 1,120 | The state after one step of an epoch |
 | `sanity`, `finality`, `random` | 1,065 | 975 | The state after slots and blocks |
 | `rewards` | 463 | 463 | Each validator's rewards |
-| `fork`, `transition` | 504 | 438 | The step from one fork to the next |
+| `fork`, `transition` | 503 | 437 | The step from one fork to the next |
 | `genesis`, `shuffling` | 310 | 300 | |
-| `fork_choice`, `sync` | 632 | 352 | The head, checkpoints and more after each step |
+| `fork_choice`, `sync` | 635 | 355 | The head, checkpoints and more after each step |
 | `fast_confirmation` | 1,686 | – | |
-| `networking` | 1,845 | 1,842 | Accept, ignore or reject for each message, and the custody of columns |
+| `networking` | 1,880 | 1,877 | Accept, ignore or reject for each message, and the custody of columns |
 | `light_client`, `merkle_proof` | 123 | 39 | |
 | `fork_choice_compliance` | 10,304 | – | As `fork_choice`, for chains that were made at random |
 
@@ -104,10 +104,10 @@ Of `minimal`, `mainnet` and the compliance tests:
 | Capella | 8,808 |
 | Deneb | 9,207 |
 | Electra | 10,664 |
-| Fulu | 11,337 |
-| Gloas | 13,684 |
-| Heze | 12,502 |
-| Izar | 9,612 |
+| Fulu | 11,345 |
+| Gloas | 13,710 |
+| Heze | 12,528 |
+| Izar | 9,320 |
 
 ## How some suites are run
 
@@ -136,8 +136,8 @@ without the change, and all of those have to pass.
 
 | | Cases | Passed | Failed |
 |---|---|---|---|
-| Altered | 7,356 | 0 | 7,356 |
-| The same, not altered | 7,356 | 7,356 | 0 |
+| Altered | 7,302 | 0 | 7,302 |
+| The same, not altered | 7,302 | 7,302 | 0 |
 
 ```sh
 tools/alter_vectors.py VECTORS/consensus/tests ALTERED/consensus/tests 20
@@ -2171,7 +2171,8 @@ and five builders to ask, and our second none of that. The fifth node's validato
 
 - **The slasher** found all eight, and nothing else. All five nodes, two of Lighthouse, one of Teku and
   two of ours, had the eight validators slashed. That was before v1.7.1 of the specs, with
-  [EIP-8560](https://eips.ethereum.org/EIPS/eip-8560): votes can't lead to slashings in Gloas any more.
+  [EIP-8560](https://eips.ethereum.org/EIPS/eip-8560): votes couldn't lead to slashings in Gloas from then on. Since
+  v1.7.3, that depends on the network's settings, and these have no such epoch.
 - **With that rule,** later the same day and with a Cargo build of 57fba06: validators 160, 161 and 162
   signed such votes in Gloas and again in Heze, and 178 and 163 made two blocks for one slot. The two
   proposers were slashed in the blocks of slots 49 and 110. The slasher only logged the votes, and those
@@ -3247,10 +3248,20 @@ signatures. Of nine mistakes made on purpose in the signatures, the
 tests notice eight. The ninth doesn't wake the thread for new blocks, so that they only wait longer. They notice all six
 made in the votes.
 
+## The pause of attester slashings
+
+From January 7, 2027, blocks of mainnet, Sepolia and Hoodi can't slash attesters until Izar
+([EIP-8560](https://eips.ethereum.org/EIPS/eip-8560)). The epoch comes from the network's
+`config.yaml`, or is filled in for these three if their file is from before the change. Tests of our own
+cover the epoch before, the first one and Izar's first, in fork choice, gossip, the pools for blocks and the
+reading of settings, and `--disable-eip-8560` in `beacon node` and `beacon follow`. We made 17 mistakes
+there on purpose, such as going by the clock instead of the block's slot, and seven in what else v1.7.3
+changed. The tests notice all 24. No public network has had the pause yet, so it wasn't seen on one.
+
 ## Izar
 
-Izar is the draft of the fork after Heze. v1.7.2 is the first release of the specs with tests
-for it. All 9,612 pass, with the program built with proofs, and they are counted [above](#results)
+Izar is the draft of the fork after Heze. The specs have tests for it since v1.7.2. All 9,320 of
+v1.7.3 pass, with the program built with proofs, and they are counted [above](#results)
 too:
 
 ```sh
@@ -3259,15 +3270,15 @@ bazel-bin/tests/conformance/conformance consensus VECTORS/consensus/tests '*/iza
 
 | Suite | Minimal | Mainnet |
 |---|---|---|
-| `ssz_static` | 6,857 | 367 |
-| `operations` | 411 | 370 |
+| `ssz_static` | 6,603 | 349 |
+| `operations` | 394 | 353 |
 | `epoch_processing` | 159 | 148 |
 | `sanity`, `finality`, `random` | 102 | 93 |
 | `rewards` | 46 | 46 |
-| `fork`, `transition` | 78 | 73 |
+| `fork`, `transition` | 77 | 72 |
 | `fork_choice` | 96 | 66 |
 | `fast_confirmation` | 196 | – |
-| `networking` | 252 | 252 |
+| `networking` | 260 | 260 |
 
 - **What such cases don't notice:** before the release, we made 8,185 with the specs' own generator,
   for the minimal preset. Then we broke twelve rules of Izar's fork choice on purpose, one at a time,

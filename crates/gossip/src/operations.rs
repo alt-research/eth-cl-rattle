@@ -73,15 +73,15 @@ impl<'a> Gate<'a> {
         Ok(())
     }
 
-    /// `attester_slashing`. From Gloas until Izar, none is of use, see
-    /// `Fork::slashes_attesters`.
+    /// `attester_slashing`. For some time before Izar, none is of use, see
+    /// `Spec::slashes_attesters`.
     pub fn attester_slashing(&mut self, slashing: &AttesterSlashing) -> Verdict {
-        let gloas = self.store.s.start_of(Fork::Gloas);
+        let end = self.store.s.attester_slashings_disabled_epoch;
         let izar = self.store.s.start_of(Fork::Izar);
         let is_izar = !self.is_future(self.start_of(izar));
         or_ignore(
-            is_izar || self.is_future(self.start_of(gloas)),
-            "attesters can't be slashed from Gloas until Izar",
+            is_izar || self.is_future(self.start_of(end)),
+            "attesters can't be slashed until Izar",
         )?;
         or_reject(
             !is_izar

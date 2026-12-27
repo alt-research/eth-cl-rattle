@@ -224,3 +224,22 @@ fn only_the_items_have_the_same_root() {
     assert_eq!(items.root(&s), plain.root(&s));
     assert!(items == plain && items != list);
 }
+
+/// Attesters can't be slashed from the epoch that the network names until Izar.
+#[test]
+fn slashings_of_attesters_have_a_pause() {
+    let mut s = Spec::mainnet(Fork::Fulu);
+    for (epoch, can_be) in [
+        (0, true),
+        (501_247, true),
+        (501_248, false),
+        (505_600, false),
+    ] {
+        assert_eq!(s.slashes_attesters(epoch), can_be, "{epoch}");
+    }
+    s.epochs[Fork::Izar.index()] = 600_000;
+    assert!(!s.slashes_attesters(599_999) && s.slashes_attesters(600_000));
+    // A network that names no epoch has no pause, whatever its fork.
+    let s = Spec::minimal(Fork::Gloas);
+    assert!(s.slashes_attesters(0) && s.slashes_attesters(1 << 40));
+}

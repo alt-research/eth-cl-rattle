@@ -29,8 +29,8 @@ use store::{Keep, Pointers, Record};
 use transition::{Invalid, Outcome, Shared, Step, Totals};
 use types::network::PowBlock;
 use types::{
-    BeaconBlock, BeaconState, Checkpoint, ExecutionRequests, Fork, NewPayloadRequest, Root,
-    SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
+    BeaconBlock, BeaconState, Checkpoint, ExecutionRequests, FAR_FUTURE, Fork, NewPayloadRequest,
+    Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec, Ssz, encode,
 };
 
 /// The first wait after an error, and the longest one.
@@ -390,6 +390,12 @@ pub fn open_with<'a>(
         .map(|(url, jwt)| insist(|| Engine::connect(url, jwt, EXECUTION_MS)));
     if engine.is_none() {
         log("Without --execution-endpoint, nobody checks what transactions do");
+    }
+    let end = settings.spec.attester_slashings_disabled_epoch;
+    if end != FAR_FUTURE {
+        log(&format!(
+            "Blocks that slash attesters are refused from epoch {end} until Izar (EIP-8560)"
+        ));
     }
     let mut payloads = Payloads::new(engine);
     if let Some(engine) = &mut payloads.engine

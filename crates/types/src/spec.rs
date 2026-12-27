@@ -44,12 +44,6 @@ impl Fork {
         }
     }
 
-    /// Whether attesters can be slashed. In Gloas and Heze, they can't, so that one broken key
-    /// can't slash many of them (EIP-8560).
-    pub fn slashes_attesters(&self) -> bool {
-        *self < Fork::Gloas || *self >= Fork::Izar
-    }
-
     pub fn from_name(name: &str) -> Option<Fork> {
         let mut i = 0;
         while i < FORKS.len() {
@@ -254,8 +248,6 @@ settings! {
     max_attester_slashing_signatures_per_block: 128, 64;
     max_orbit_attestation_signatures_per_block: 128, 16;
     max_attester_slashings_izar: 64, 32;
-    max_voluntary_exit_requests_per_payload: 16, 16;
-    max_set_sweep_threshold_requests_per_payload: 16, 16;
     // Configuration
     terminal_block_hash_activation_epoch: u64::MAX, u64::MAX;
     min_genesis_active_validator_count: 16_384, 64;
@@ -293,6 +285,7 @@ settings! {
     reorg_head_weight_threshold: 20, 20;
     reorg_parent_weight_threshold: 160, 160;
     reorg_max_epochs_since_finalization: 2, 2;
+    attester_slashings_disabled_epoch: 501_248, crate::FAR_FUTURE;
     deposit_chain_id: 1, 5;
     deposit_network_id: 1, 5;
     max_payload_size: 10_485_760, 10_485_760;
@@ -399,6 +392,12 @@ impl Spec {
             Some(epoch) => *epoch,
             None => crate::FAR_FUTURE,
         }
+    }
+
+    /// Whether attesters can be slashed in an epoch. Each network sets one from which they can't
+    /// be until Izar, so that one broken key can't slash many of them (EIP-8560).
+    pub fn slashes_attesters(&self, epoch: u64) -> bool {
+        epoch < self.attester_slashings_disabled_epoch || epoch >= self.start_of(Fork::Izar)
     }
 
     /// The same network under the rules of another fork.
