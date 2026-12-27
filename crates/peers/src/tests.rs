@@ -665,15 +665,24 @@ fn gifts_have_a_limit_in_bytes() {
     }
     assert!(!pool.take_block(None, 5, large(500, 1), Vec::new(), 0));
     assert_eq!(pool.len(), 8);
-    // A block that was asked for doesn't count, and neither do they for it.
+    // They don't count for a block that was asked for.
     let s = Spec::mainnet(Fork::Fulu);
     let known = |other: &Root| *other == root(10, 0);
     pool.update(9, status(0, 60), Vec::new());
     let asks = pool.next(&s, 0, 10, 0, &known);
     let ask = asks.iter().find(|ask| ask.peer == 9).unwrap();
-    let mut wanted = block(11, 0, root(10, 0));
-    wanted.ssz = vec![0; 10 * MIB];
-    assert!(pool.take_block(Some(ask.number), 9, wanted, Vec::new(), 0));
+    let wanted = || {
+        let mut wanted = block(11, 0, root(10, 0));
+        wanted.ssz = vec![0; 10 * MIB];
+        wanted
+    };
+    assert!(pool.take_block(Some(ask.number), 9, wanted(), Vec::new(), 0));
+    // Nor does that for them.
+    let mut pool = Pool::new(10);
+    pool.update(9, status(0, 60), Vec::new());
+    let number = pool.next(&s, 0, 10, 0, &known)[0].number;
+    assert!(pool.take_block(Some(number), 9, wanted(), Vec::new(), 0));
+    assert!(pool.take_block(None, 9, large(100, 16 * MIB), Vec::new(), 0));
 }
 
 #[test]
