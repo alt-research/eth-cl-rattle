@@ -555,6 +555,18 @@ impl Link {
             self.connection.send(id, &out);
             self.connection.finish(id);
         } else if version(name).is_some() {
+            // Only the newest stream for gossip is read, as in go-libp2p and rust-libp2p.
+            // Each could hold most of a long RPC, and there can be many streams.
+            let mut older = Vec::new();
+            for stream in &self.streams {
+                if matches!(stream.role, Role::GossipIn(_)) {
+                    older.push(stream.id);
+                }
+            }
+            for old in older {
+                self.take(old);
+                self.connection.reset(old);
+            }
             self.add(id, Role::GossipIn(Vec::new()));
         } else if let Some(protocol) = protocol(name)
             && protocol.is_served(s.fork)
