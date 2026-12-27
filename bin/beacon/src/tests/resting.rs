@@ -193,7 +193,8 @@ fn old_states_come_back_across_forks() {
     let genesis = s.at(Fork::Deneb);
     with_chain_of(&genesis, "forks", 330, 4, |mut node, grown, chain, _, _| {
         // Slots 80 and 240 begin the forks.
-        for slot in [79, 80, 81, 100, 239, 240, 241] {
+        // First with the fork and more blocks on the way, and then from one of those states.
+        for slot in [100, 241, 79, 80, 81, 239, 240] {
             let Some(place) = grown.all.iter().position(|(_, of, _)| *of == slot) else {
                 continue;
             };
@@ -255,12 +256,14 @@ fn a_block_waits_for_the_state_before_it() {
         reviving.note(&mut node.store, Need::Vote);
         // The nearer one is made first, though it came later.
         let mut added = Vec::new();
+        let mut after = Vec::new();
         let mut turns = 0;
         while added.len() < 2 {
             if reviving.run(&mut node.store) {
                 for (root, block) in [(far_root, &far_block), (near_root, &near_block)] {
                     if !added.contains(&root) && node.try_to_add(block).unwrap() {
                         added.push(root);
+                        after.push(turns);
                     }
                 }
             }
@@ -271,6 +274,8 @@ fn a_block_waits_for_the_state_before_it() {
         assert_eq!(added, [near_root, far_root]);
         // One piece has at most eight epochs, and they were 28 and 49 epochs behind.
         assert!(turns > 9, "{turns}");
+        // The far one had no turn before the near one was done.
+        assert!(after[0] * 2 < after[1], "{after:?}");
         grown.check(&node, &far_root);
         grown.check(&node, &near_root);
         for _ in 0..3 {
@@ -279,6 +284,34 @@ fn a_block_waits_for_the_state_before_it() {
         }
         assert!(has_state(&node, &chain[250]));
         grown.check(&node, &chain[250]);
+    });
+}
+
+/// A state that is many blocks after an older one is made in pieces, so that others get their
+/// turn.
+#[test]
+fn long_ways_go_in_pieces() {
+    with_chain("pieces", 700, 4, |mut node, grown, chain, _, _| {
+        let (reviver, mut reviving) = Reviver::new(&grown.s, node.database.files());
+        node.revives_later = true;
+        let way = |node: &Node, root: &Root| {
+            let place = node.store.find(root).unwrap();
+            node.store.way_to(place).unwrap().1
+        };
+        let longest = chain.iter().max_by_key(|root| way(&node, root).len());
+        let wanted = *longest.unwrap();
+        let blocks = way(&node, &wanted);
+        assert!(blocks.len() > 70, "{}", blocks.len());
+        let middle = node.store.entries[blocks[63]].root;
+        assert_eq!(node.has_state(&wanted), Ok(false));
+        assert!(!reviving.run(&mut node.store));
+        reviver.work();
+        assert!(!reviving.run(&mut node.store));
+        assert!(has_state(&node, &middle) && !has_state(&node, &wanted));
+        grown.check(&node, &middle);
+        reviver.work();
+        assert!(reviving.run(&mut node.store));
+        grown.check(&node, &wanted);
     });
 }
 
