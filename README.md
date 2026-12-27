@@ -233,8 +233,8 @@ before:
 - [ ] **Sync.** Left to do: blobs by gossip.
   A node that keeps all 128 groups added about three blocks a second before its columns were
   proved on several threads. That hasn't been measured again.
-- [ ] **Networking.** Left to do: runs of days on public networks, PCP and pinholes for IPv6 in
-  home routers, and discv5's votes on the node's address counted for each family apart.
+- [ ] **Networking.** Left to do: runs of days on public networks, and PCP and pinholes for IPv6
+  in home routers.
 - [ ] **Slasher.** Left to do: a run with as many validators as mainnet's, whose cells would
   take 32 GiB.
 - [ ] **Izar.** Left to do: networks with other clients once they have it, a key of full size,
@@ -590,6 +590,9 @@ standard library, discv5-rattle, libp2p-rattle, quic-rattle and tls-rattle.
 the wrong head. It could take too long, or run out of memory. The proofs rule out none of
 these, so the tests and the fuzzing look for them.
 
+**The Beacon API** is for your own programs. It is answered by the thread that follows the chain,
+so who can reach it can slow the node down. It listens on 127.0.0.1 unless you say otherwise.
+
 **Side channels.** No proof is about time. Signing takes the same steps for every key, and
 measurements show no difference, but nobody has audited it. Everything else runs in variable
 time. Never use it with a key that matters.
@@ -601,7 +604,7 @@ time. Never use it with a key that matters.
 
 ### Is it production-ready?
 
-No. Nobody has audited it, its results are tested and not proved, and it has followed public
+No. Nobody else has audited it ([its own review](docs/REVIEW.md) found 51 things to fix), its results are tested and not proved, and it has followed public
 networks for hours, not for months. If you need a consensus client, use one of the
 [established ones](https://ethereum.org/en/developers/docs/nodes-and-clients/).
 

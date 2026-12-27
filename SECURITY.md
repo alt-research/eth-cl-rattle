@@ -1,8 +1,9 @@
 # Security
 
-This is research. Nobody has audited it, also not its [releases](docs/RELEASES.md). Fixes go into
-`main`, and from there into the next release, but not into older ones. Please don't run a validator
-with it that is worth anything.
+This is research. Nobody else has audited it, also not its [releases](docs/RELEASES.md). The
+project [went through it itself](docs/REVIEW.md) in December 2026. Fixes go into `main`, and from
+there into the next release, but not into older ones. Please don't run a validator with it that
+is worth anything.
 
 ## Report a problem
 

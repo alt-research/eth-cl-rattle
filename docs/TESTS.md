@@ -1223,6 +1223,23 @@ at 08:21 UTC, now with the columns of 45,686 blocks, many of 8 custody groups. I
 - **Mistakes on purpose.** Of 15 in the code of this change, 14 make a test fail. The last one leaves out a
   comparison that no input can fail as long as the rest is right.
 
+### Columns straight into their packs
+
+Until December 27, 2026, the columns of older blocks were first written to a file for each block, and
+packed later. Those of a whole pack, which are the blocks of 64 slots, now go straight into it. v0.4.0 and the same
+code with this change fetched older blocks of Hoodi on one machine for 30 minutes:
+
+| For each block that was fetched | v0.4.0 | With this change |
+|---|--:|--:|
+| Written to the disk | 180 KB | 109 KB |
+| `fsync` | 3.0 | 2.1 |
+
+- **In all:** 3.85 GB for 21,391 blocks, and 2.56 GB for 23,481. Memory was the same, 1.7 GB at most.
+- **Limit:** a pack's columns wait in memory until all are there, 32 MiB at most. With more, they
+  go into files first, as before.
+- **Mistakes on purpose.** Each of 13 in the code of this change makes a test fail. One of them, columns that
+  come unsorted, got its test only after nothing had noticed it.
+
 ### Columns that wait for the disk
 
 On December 25, 2026, our node with validators on `hegota-devnet-0` took 4.5 GB of memory. More ETH for them had
@@ -3491,7 +3508,7 @@ in 15 milliseconds in the median.
 
 ## HTTPS
 
-TLS 1.3 comes from [tls-rattle](https://github.com/jiayaoqijia/tls-rattle) 19b553b, whose own tests are in its
+TLS 1.3 comes from [tls-rattle](https://github.com/jiayaoqijia/tls-rattle) 1e686ac, whose own tests are in its
 README: the traces of RFC 8448, Wycheproof, damaged messages, and talks with OpenSSL, curl and
 rustls. Rattle accepts the proofs of its 17 crates. In this repository, on December 22, 2026:
 
