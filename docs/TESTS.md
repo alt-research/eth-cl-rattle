@@ -2927,6 +2927,52 @@ over 15 of these minutes, this node received 1,043 KB/s and Lodestar 333. Lodest
 has nothing that fetches older blocks. Without them, this node's share would be about 340, so at the head itself,
 both receive about the same. By size, gossip that the node had already is about three times as much as what was new.
 
+### Two builds and three versions
+
+On December 27, 2026, from 16:50 UTC, the comparison above was repeated for an hour with the same six clients, and with
+02d2b62 of this one. This time ours was a Cargo build and not the program with proofs. The times are over the same 286
+blocks, in seconds, as the median and as the time that nine of ten had:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB | Received, KB/s |
+|---|---|---|---|---|---|
+| This node, built by Cargo | **0.98 / 1.61** | **1.62 / 3.16** | 53 | **1,743** | 1,396 |
+| Lodestar | 1.03 / 1.67 | 1.63 / 3.18 | 75 | 3,789 | 406 |
+| ethlambda | 1.09 / 1.75 | 1.66 / 3.16 | 124 | 1,823 | 402 |
+| Grandine | 1.14 / 1.83 | 1.78 / 3.19 | 75 | 4,935 | 342 |
+| Lighthouse | 1.28 / 1.95 | 1.72 / 3.19 | 154 | 4,668 | 1,047 |
+| Nimbus | 1.80 / 2.80 | 2.78 / 4.02 | 97 | 3,519 | 12,185 |
+| Teku | 2.70 / 4.35 | – | **31** | 9,624 | 30 |
+
+- **First:** beside the six, this node was the first with 286 of 295 blocks and with 175 of 296 payloads. Slot by slot,
+  Lodestar had a block 42 ms later by the median, and ethlambda a payload 15 ms later.
+- **Not first:** Teku took the least CPU. It had 19 peers, and its blocks came late.
+- **Points checked together save nothing that can be seen here.** A second node of ours ran without
+  [that change](#the-points-of-many-proofs) and took 52.1 % of a core, where this one took 52.8.
+
+The 53 % are more than the 39 % of the day before, so two more runs looked for the reason, without other clients
+beside ours.
+
+**The build.** The same code ran for 20 minutes as both builds:
+
+| 02d2b62 | CPU, % of a core | Memory, MB | Received, KB/s |
+|---|---|---|---|
+| With proofs, as in releases | 29.1 | 1,232 | 810 |
+| Built by Cargo, with frame pointers and glibc's allocator | 36.3 | 1,651 | 933 |
+
+So a Cargo build takes about a quarter more CPU and a third more memory. Some of that may be since it received 15 % more. If the
+same share held in the hour above, the program with proofs would have taken about 42 %, but that wasn't measured.
+
+**The version.** Three versions, all with proofs, ran for half an hour:
+
+| | CPU, % of a core | Memory, MB | Received, KB/s | Folder, MB |
+|---|---|---|---|---|
+| v0.4.0 | 37.9 | 1,311 | 1,167 | 3,206 |
+| v0.5.0 | 36.3 | 1,295 | 1,120 | 2,797 |
+| 02d2b62 | 38.9 | 1,258 | 1,336 | 3,573 |
+
+They are close, and the one that took the most CPU also fetched the most older data. How much of that a node gets depends
+on its peers, so compare the CPU of two nodes only together with what they received.
+
 ### Validators on a public devnet
 
 Since December 23, 2026, validators of our own vote and propose on the public `hegota-devnet-0`: 4219 and 4220 at
