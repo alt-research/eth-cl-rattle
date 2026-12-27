@@ -19,6 +19,7 @@ use beacon_api::{
     Request, Response, Stored, Syncing, Validating, header_of,
 };
 use json::Json;
+use p2p_address::PeerId;
 use std::sync::Arc;
 use types::{
     Root, SignedBeaconBlock, SignedBeaconBlockHeader, SignedExecutionPayloadEnvelope, Spec, Ssz,
@@ -339,6 +340,10 @@ impl Node for Desk {
 
     fn peers(&self) -> &[Peer] {
         self.known.peers.as_slice()
+    }
+
+    fn is_peer_id(&self, text: &str) -> bool {
+        PeerId::from_text(text).is_some()
     }
 
     fn genesis(&self) -> Option<Genesis> {

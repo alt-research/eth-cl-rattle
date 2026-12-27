@@ -18,6 +18,7 @@ use fork_choice::{Entry, Verdict};
 use gossip::{Seen, Topic};
 use json::Json;
 use kzg::Setup;
+use p2p_address::PeerId;
 use peers::Pool;
 use transition::Shared;
 use types::{
@@ -454,6 +455,10 @@ impl beacon_api::Node for Api<'_, '_> {
 
     fn peers(&self) -> &[Peer] {
         self.peers
+    }
+
+    fn is_peer_id(&self, text: &str) -> bool {
+        PeerId::from_text(text).is_some()
     }
 
     fn syncing(&self) -> Syncing {

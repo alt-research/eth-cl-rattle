@@ -437,6 +437,9 @@ fn peer<N: Node>(node: &N, id: &str) -> Response {
             return data(|out| put_peer(peer, out));
         }
     }
+    if !node.is_peer_id(id) {
+        return Response::error(400, &format!("Invalid peer ID: {id}"));
+    }
     Response::error(404, "Peer not found")
 }
 
