@@ -136,8 +136,8 @@ without the change, and all of those have to pass.
 
 | | Cases | Passed | Failed |
 |---|---|---|---|
-| Altered | 7,356 | 0 | 7,356 |
-| The same, not altered | 7,356 | 7,356 | 0 |
+| Altered | 7,302 | 0 | 7,302 |
+| The same, not altered | 7,302 | 7,302 | 0 |
 
 ```sh
 tools/alter_vectors.py VECTORS/consensus/tests ALTERED/consensus/tests 20
@@ -3247,6 +3247,16 @@ builds. The times are by the median, and those after Lodestar's are of the same 
 signatures. Of nine mistakes made on purpose in the signatures, the
 tests notice eight. The ninth doesn't wake the thread for new blocks, so that they only wait longer. They notice all six
 made in the votes.
+
+## The pause of attester slashings
+
+From January 7, 2027, blocks of mainnet, Sepolia and Hoodi can't slash attesters until Izar
+([EIP-8560](https://eips.ethereum.org/EIPS/eip-8560)). The epoch comes from the network's
+`config.yaml`, or is filled in for these three if their file is from before the change. Tests of our own
+cover the epoch before, the first one and Izar's first, in fork choice, gossip, the pools for blocks and the
+reading of settings, and `--disable-eip-8560` in `beacon node` and `beacon follow`. We made 17 mistakes
+there on purpose, such as going by the clock instead of the block's slot, and seven in what else v1.7.3
+changed. The tests notice all 24. No public network has had the pause yet, so it wasn't seen on one.
 
 ## Izar
 
