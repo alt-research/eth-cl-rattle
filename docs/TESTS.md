@@ -1537,39 +1537,49 @@ the one of the API over TLS, fail with the server as it was.
 
 ### While others ask for much
 
-On December 27, 2026, seven clients followed Hoodi on one machine, and an eighth node was this client
-as it was before (c5aee7e). Hoodi has about 1.7 million validators. Until then, the chain's thread made each
-answer itself. Now threads beside it make those about states (1096e58).
+On December 27, 2026, seven clients followed Hoodi on one machine, and an eighth node was this client with the API of
+v0.5.0. Hoodi has about 1.7 million validators. In v0.5.0, threads beside the chain's make the answers about
+states. Now the API's clients have a thread of their own too (85ffb1d), which gives small answers by itself,
+and the threads for states take the chain's committees along.
 
-After 15 minutes at the head, two connections asked one node again and again for all validators of the
-newest state, 833 MB of JSON, for 90 seconds. Meanwhile, a third asked for its newest block
-and whether it is synced, with a pause of 50 ms after each pair. The nodes had their turn one after another.
-Then the same was done with the whole state, 248 MB of SSZ. The times of the third one's answers are in ms, as the median
-and as what 99 of 100 stayed within. "New blocks" is how long after the start of a slot the node first gave that slot's
-block, as the median:
+After 15 minutes at the head, a connection asked one node for its newest block and whether it is synced, with
+a pause of 50 ms after each pair, for 90 seconds. The nodes had their turn one after another. Then the same was
+done while two more connections asked again and again for all validators of the newest state, 833 MB of JSON,
+then for the whole state, 248 MB of SSZ, and then for an epoch's committees, 10 MB of JSON. The times of the
+first connection's answers are in ms, as the median and as what 99 of 100 stayed within:
 
-| Node | Alone | While all validators are asked for | While the state is asked for | New blocks, the same three, s |
+| Node | Alone | While all validators are asked for | While the state is asked for | While committees are asked for |
 |---|---|---|---|---|
-| This node before | 2 / 52 | 2 / 3,106 | 4 / 1,408 | 1.0, 3.1, 1.6 |
-| **This node now** | 2 / 55 | **2 / 64** | **3 / 82** | 1.5, **1.0**, 1.5 |
-| ethlambda 2.0.1 | 2 / 7 | 4 / 37 | 2 / 38 | 1.7, 1.2, 1.1 |
-| Grandine | 1 / 4 | 2 / 34 | 2 / 44 | 1.2, 1.4, 1.7 |
-| Lighthouse | 2 / 13 | 3 / 44 | 3 / 68 | 1.5, 1.7, 2.0 |
-| Teku | 2 / 6 | 2 / 18 | 2 / 6 | 12.2, 12.2, 12.2 |
-| Lodestar | 2 / 10 | No answers for 71 s | 116 / 1,187 | 1.1, –, 2.2 |
-| Nimbus | 2 / 586 | 17,711 / 27,883 | 1,014 / 1,708 | 2.1, –, 27.4 |
+| This node, v0.5.0 | 2 / 50 | 2 / 76 | 2 / 61 | 2 / 58 |
+| **This node now** | **1 / 4** | **1 / 13** | **1 / 25** | **1 / 4** |
+| ethlambda 2.0.1 | 2 / 6 | 2 / 34 | 2 / 27 | 2 / 8 |
+| Grandine | 2 / 7 | 1 / 9 | 1 / 75 | 2 / 239 |
+| Lighthouse | 3 / 27 | 2 / 49 | 3 / 51 | 2 / 18 |
+| Teku | 4 / 8 | 2 / 27 | 2 / 6 | 2 / 5 |
+| Lodestar | 4 / 25 | 2 answers in 90 s | 119 / 1,018 | 221 / 628 |
+| Nimbus | 3 / 860 | 15,717 / 27,061 | 1,010 / 1,525 | 737 / 1,692 |
 
-- **What it changes:** the third connection got 3,044 answers in 90 seconds beside those with all validators, and 424
-  before. The large answers came faster too: 35 of them and not 26, with a median of 5.3 s and not 7.3.
-- **Still behind:** when nobody asks for much, 99 of 100 small answers of five others take at most 4 to 13 ms, and
-  this node's up to 55. Its chain's thread still gives these, so they wait while it applies a block. With a load,
-  four of the five are still ahead of it.
-- **Whole states** took a median of 1.6 s here, 1.3 s from Lighthouse, 0.8 s from Grandine and ethlambda, and 0.2 s from
-  Lodestar. Lodestar refused to give all validators as JSON, with status 500.
-- **Only 90 seconds for each,** with at most eight new blocks in them, so the last column says little. Teku followed
-  the chain a slot behind in this setup, as [before](#seven-clients-again).
+The large answers themselves, as the median in ms:
 
-Tests of the threads beside the chain are in `tests/beside.rs` and `tests/answers.rs`.
+| Node | All validators | The state | Committees |
+|---|---|---|---|
+| This node, v0.5.0 | 5,151 | 770 | 686 |
+| **This node now** | 5,300 | 777 | **80** |
+| ethlambda 2.0.1 | 2,297 | 823 | 33 |
+| Grandine | 5,681 | 612 | 289 |
+| Lighthouse | 5,895 | 1,165 | 122 |
+| Teku | 14,498 | 3,763 | 128 |
+| Lodestar | Refused, status 500 | 199 | 403 |
+| Nimbus | 15,941 | 1,029 | 757 |
+
+- **What it changes:** a small answer no longer waits while the chain's thread applies a block.
+- **Still behind:** Grandine's small answers came sooner while all validators were asked for, and Teku's while the
+  state was. ethlambda gives all validators and committees faster, and Lodestar and Grandine the state.
+- **Before v0.5.0,** the chain's thread made all answers. While all validators were asked for, 99 of 100 small answers
+  took up to 3,106 ms then, in a run of the same kind on the same day.
+- **Only 90 seconds for each,** once, with at most eight new blocks in them. So a few ms more or less say little.
+
+Tests of these threads are in `tests/reception.rs`, `tests/beside.rs` and `tests/answers.rs`.
 
 ## Validators
 
