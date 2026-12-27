@@ -952,7 +952,7 @@ as all validators or a whole state, and one for the others. What the API can't d
 
 - No blocks with blobs from before Fulu, also from builders.
 - Only states since the last final one are there, and those of empty slots only by their
-  number.
+  number. If nothing becomes final for long, older ones among them [aren't, either](CLIENTS.md#how-many-states-fit-in-memory).
 - While the execution client is away, the node answers and says so, but adds no blocks.
 
 TESTS.md has the results [without validators](TESTS.md#in-ethereum-package) and
