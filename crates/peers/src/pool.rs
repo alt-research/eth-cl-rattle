@@ -36,8 +36,11 @@ const FALLEN: u64 = 128;
 /// More blocks than this never wait.
 const MOST_HELD: usize = 512;
 
-/// So many blocks of one node may wait that it has sent without being asked.
+/// So many blocks of one node may wait that it has sent without being asked, and so many of
+/// all nodes together. One key of any validator can sign such blocks, so they never fill the
+/// pool, as Lodestar keeps them apart from those that it asked for.
 const MOST_GIFTS: usize = 16;
+const MOST_GIFTS_OF_ALL: usize = MOST_HELD / 4;
 
 /// How many blobs are asked for at once, of `MAX_REQUEST_BLOB_SIDECARS`.
 const MOST_BLOBS: usize = 128;
@@ -456,6 +459,7 @@ impl Pool {
         if self.is_held(&root)
             || self.held.len() >= MOST_HELD
             || is_gift && self.gifts_of(from) >= MOST_GIFTS
+            || is_gift && self.gift_count() >= MOST_GIFTS_OF_ALL
         {
             return false;
         }
@@ -508,6 +512,16 @@ impl Pool {
         let mut count = 0usize;
         for held in &self.held {
             if held.is_gift && held.from == peer {
+                count = count.saturating_add(1);
+            }
+        }
+        count
+    }
+
+    fn gift_count(&self) -> usize {
+        let mut count = 0usize;
+        for held in &self.held {
+            if held.is_gift {
                 count = count.saturating_add(1);
             }
         }
