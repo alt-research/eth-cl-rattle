@@ -278,6 +278,15 @@ fn is_column_right(s: &Spec, sidecar: &DataColumnSidecar, commitments: &[Pubkey]
         && (s.has(Fork::Gloas) || is_column_included(s, sidecar))
 }
 
+/// Whether a column could be whole once its block comes, by what it has itself. No block has
+/// more blobs than its epoch allows, and a column with more cells would wait in vain, with
+/// megabytes. From Gloas on, anyone can make one up for a block that isn't here.
+pub(crate) fn may_be_whole(s: &Spec, slot: u64, sidecar: &DataColumnSidecar) -> bool {
+    let count = sidecar.column.len();
+    let epoch = slot.checked_div(s.slots_per_epoch).unwrap_or(0);
+    count > 0 && count == sidecar.kzg_proofs.len() && count as u64 <= s.max_blobs(epoch)
+}
+
 const UNREADABLE: Refusal = Refusal::Reject("it can't be read");
 
 pub fn read<T: Ssz>(s: &Spec, data: &[u8]) -> Result<T, Refusal> {
@@ -1149,7 +1158,8 @@ impl<'a> Chain<'a> {
         slot <= now.saturating_add(1) && now <= slot.saturating_add(1)
     }
 
-    /// Keeps a column until its block is here. Anybody can make one up, so few are kept.
+    /// Keeps a column until its block is here. Anybody can make one up, so few are kept, and
+    /// none that couldn't be whole.
     fn keep_strange(&mut self, slot: u64, from: u64, sidecar: DataColumnSidecar) {
         let mut of_one = 0usize;
         for (other, _) in &self.strange {
@@ -1160,6 +1170,7 @@ impl<'a> Chain<'a> {
         if self.is_about_now(slot)
             && self.strange.len() < MOST_STRANGE
             && of_one < MOST_STRANGE_OF_ONE
+            && may_be_whole(self.node.settings.spec, slot, &sidecar)
         {
             self.strange.push((from, sidecar));
         }
@@ -1960,7 +1971,8 @@ impl<'a> Chain<'a> {
         if is_new_epoch {
             let epoch = self.node.store.current_epoch().saturating_sub(1);
             let start = epoch.saturating_mul(per_epoch);
-            self.seen.prune(start.min(self.final_slot()), per_epoch);
+            self.seen
+                .prune(start.min(self.final_slot()), slot, per_epoch);
             self.desk.on_finalized(&mut self.node);
             let lack = match self.pool.oldest() {
                 Some((oldest, count)) => format!(", that of slot {oldest} for {count} columns"),

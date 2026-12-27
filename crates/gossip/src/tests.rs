@@ -380,3 +380,29 @@ fn blocks_that_slash_attesters_are_refused_from_gloas_on() {
         assert_eq!(verdict == refused, is_refused, "{verdict:?}");
     }
 }
+
+/// No vote is accepted from before the epoch before the last one, so votes are forgotten when
+/// they are older, even if nothing becomes final for long. Blocks and their parts are kept until
+/// they are final.
+#[test]
+fn votes_are_forgotten_without_finality() {
+    let per_epoch = 8;
+    let mut seen = Seen::new();
+    for epoch in 0..10 {
+        let slot = epoch * per_epoch;
+        seen.attesters.insert((epoch, 1), ());
+        seen.aggregators.insert((epoch, 1), ());
+        seen.sync_messages.insert((slot, 1, 0), ());
+        seen.payload_attesters.insert((slot, 1), ());
+        seen.blocks.insert((slot, 1), ());
+        seen.columns.insert((slot, 1, 0), ());
+    }
+    // As at the start of the epoch 9, when only the genesis is final.
+    seen.prune(0, 9 * per_epoch, per_epoch);
+    assert_eq!((seen.attesters.len(), seen.aggregators.len()), (3, 3));
+    assert_eq!(
+        (seen.sync_messages.len(), seen.payload_attesters.len()),
+        (3, 3)
+    );
+    assert_eq!((seen.blocks.len(), seen.columns.len()), (10, 10));
+}
