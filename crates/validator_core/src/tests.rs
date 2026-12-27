@@ -1772,4 +1772,10 @@ validator_configs:
     let own = "      - url: \"https://a.example\"\n";
     let named = text.replace(own, &format!("{own}        auth_data: \"0x01\"\n"));
     assert_eq!(payments(&named)[0], (0, Some(3)));
+    // Without a list of its own, a key has the file's builders, but still its own least bid.
+    let start = text.find("    builders:\n").unwrap();
+    let inherits = &text[..start];
+    assert_eq!(payments(inherits), [(7, Some(3))]);
+    let without = inherits.replace("    min_bid: 3\n", "    builder_boost_factor: 9\n");
+    assert_eq!(payments(&without), [(7, Some(70))]);
 }
