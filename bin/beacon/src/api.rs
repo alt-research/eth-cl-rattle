@@ -202,11 +202,8 @@ impl Api<'_, '_> {
         let store = &self.node.store;
         let place = store.find(block)?;
         let entry = store.entries.get(place)?;
-        let is_finalized = slot.max(entry.slot) <= self.final_slot();
         if slot <= entry.slot {
-            let mut base = self.state_of(block)?;
-            base.is_finalized = is_finalized;
-            return Some(base);
+            return self.state_of(block);
         }
         let (fork, state, _) = store.nearest(place, slot)?;
         if store
@@ -221,7 +218,7 @@ impl Api<'_, '_> {
             state,
             root: None,
             slot,
-            is_finalized,
+            is_finalized: slot <= self.final_slot(),
             is_optimistic: store.is_optimistic(place),
         })
     }

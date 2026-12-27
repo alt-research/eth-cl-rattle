@@ -921,7 +921,8 @@ fn genesis_status() -> Order {
 fn meet(ends: &Ends) -> beacon_api::Peer {
     let mut peer = None;
     let mut has_status = false;
-    for _ in 0..1000 {
+    // This takes far less, unless the machine is busy.
+    for _ in 0..6000 {
         for event in ends.events.take() {
             match event {
                 Event::Failed(reason) => panic!("{reason}"),

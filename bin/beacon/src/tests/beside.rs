@@ -186,6 +186,23 @@ fn small_answers_do_not_wait() {
     });
 }
 
+/// A state that has to be made first is among what takes long, whatever is asked of it.
+#[test]
+fn states_that_are_made_do_not_hold_up_short_answers() {
+    with_chain("made", |node, s, _| {
+        let (answerers, mut beside) = Answerers::new(s);
+        for (path, is_short) in [("33/validators/1", false), ("34/validators/1", true)] {
+            let path = format!("/eth/v1/beacon/states/{path}");
+            let mut there = client("GET", &path, "");
+            assert!(round(node, Some(&mut beside), &mut there).is_none());
+            assert_eq!(answerers.work_short() == 1, is_short, "{path}");
+            answerers.work();
+            beside.run();
+            assert!(round(node, Some(&mut beside), &mut there).is_some());
+        }
+    });
+}
+
 /// The state at the start of a justified epoch is found by its root, also if that slot has no
 /// block. Whether a root is that one shows only once the state is made.
 #[test]
@@ -193,10 +210,11 @@ fn an_epoch_s_first_state_is_found_by_its_root() {
     let s = spec(Fork::Altair);
     with_genesis("first-state", &s, &genesis(&s, 34), |node| {
         for slot in 1..=34 {
-            if slot != 24 {
+            if ![17, 24].contains(&slot) {
                 extend(node, slot);
             }
         }
+        assert_eq!(node.store.finalized.epoch, 2);
         assert_eq!(node.store.justified.epoch, 3);
         let (answerers, mut beside) = Answerers::new(&s);
         let mut ask = |path: &str| {
@@ -211,6 +229,14 @@ fn an_epoch_s_first_state_is_found_by_its_root() {
             let answer = round(node, Some(&mut beside), &mut there).unwrap();
             String::from_utf8(answer).unwrap()
         };
+        // That of an empty slot isn't final, though the block before it is.
+        for (slot, is_final) in [("16", true), ("17", false), ("18", false)] {
+            let found = ask(&format!("{slot}/committees"));
+            assert!(
+                found.contains(&format!(r#""finalized":{is_final}"#)),
+                "{slot}"
+            );
+        }
         let root = ask("24/root");
         let root = &root[root.find("0x").unwrap()..][..66];
         let found = ask(&format!("{root}/finality_checkpoints"));
