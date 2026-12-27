@@ -29,6 +29,20 @@ pub(crate) fn bit_of(column: u64) -> u128 {
     }
 }
 
+/// Which columns these are, with a bit for each. `None` if one is there twice, or if there can't
+/// be such a column.
+pub(crate) fn mask_of(columns: &[(u64, Vec<u8>)]) -> Option<u128> {
+    let mut mask = 0;
+    for (column, _) in columns {
+        let bit = bit_of(*column);
+        if bit == 0 || mask & bit != 0 {
+            return None;
+        }
+        mask |= bit;
+    }
+    Some(mask)
+}
+
 /// How long the table for some columns is.
 pub(crate) fn table_size(columns: u128) -> usize {
     let count = columns.count_ones() as usize;
@@ -171,18 +185,13 @@ impl Record {
     /// `None` if there are none, if one is there twice, or if there can't be such a column.
     pub fn columns(slot: u64, block: Root, mut columns: Vec<(u64, Vec<u8>)>) -> Option<Record> {
         columns.sort_by_key(|(column, _)| *column);
-        let mut mask = 0;
-        let mut size = 0usize;
-        for (column, ssz) in &columns {
-            let bit = bit_of(*column);
-            if bit == 0 || mask & bit != 0 {
-                return None;
-            }
-            mask |= bit;
-            size = size.saturating_add(ssz.len());
-        }
+        let mask = mask_of(&columns)?;
         if mask == 0 {
             return None;
+        }
+        let mut size = 0usize;
+        for (_, ssz) in &columns {
+            size = size.saturating_add(ssz.len());
         }
         let mut content = Vec::with_capacity(size.saturating_add(table_size(mask)));
         content.extend_from_slice(&mask.to_le_bytes());

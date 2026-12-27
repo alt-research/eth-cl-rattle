@@ -15,7 +15,7 @@ mod record;
 mod recovery;
 
 pub use actions::{Action, opening, removals, writes, writes_together};
-pub use column_pack::{ColumnPack, Packed, Section, unpack_column};
+pub use column_pack::{ColumnPack, Loose, Packed, Section, unpack_column};
 pub use columns::Part;
 pub use history::History;
 pub use index::{Index, Keep, Missing, Place};

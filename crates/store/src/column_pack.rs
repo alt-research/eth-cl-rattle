@@ -11,7 +11,9 @@
 //
 // The checksum in the head is only that of the table, and each part has those of its columns.
 
-use crate::columns::{Part, bit_of, check_columns, parts, slices, table_size as rows_size};
+use crate::columns::{
+    Part, bit_of, check_columns, mask_of, parts, slices, table_size as rows_size,
+};
 use crate::names::{Kind, Name, Root};
 use crate::pack::window_of;
 use crate::record::{Fault, HEAD, Record, check_head, number_at, root_at};
@@ -68,6 +70,39 @@ impl Section {
             .into_iter()
             .find(|(number, _)| *number == column)?;
         Some(part.moved(self.offset.saturating_sub(HEAD as u64)))
+    }
+}
+
+/// The columns of a block in SSZ that have no file yet, in the order of their numbers.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Loose {
+    slot: u64,
+    block: Root,
+    columns: Vec<(u64, Vec<u8>)>,
+}
+
+impl Loose {
+    /// `None` if there are none, if one is there twice, or if there can't be such a column.
+    pub fn new(slot: u64, block: Root, mut columns: Vec<(u64, Vec<u8>)>) -> Option<Loose> {
+        columns.sort_by_key(|(column, _)| *column);
+        if mask_of(&columns)? == 0 {
+            return None;
+        }
+        Some(Loose {
+            slot,
+            block,
+            columns,
+        })
+    }
+
+    /// The pack that they belong into.
+    pub fn pack(&self) -> Name {
+        Name::numbered(Kind::ColumnPack, window_of(self.slot))
+    }
+
+    /// A file of their own for them.
+    pub fn record(self) -> Option<Record> {
+        Record::columns(self.slot, self.block, self.columns)
     }
 }
 
@@ -202,9 +237,27 @@ impl ColumnPack {
     /// then the file has to stay.
     pub fn add(blocks: &mut Vec<Packed>, record: &Record) -> Option<bool> {
         let columns = record.all_columns()?;
+        ColumnPack::add_columns(blocks, record.name.slot, record.name.root, columns)
+    }
+
+    /// The same for columns that have no file.
+    pub fn add_loose(blocks: &mut Vec<Packed>, loose: &Loose) -> Option<bool> {
+        let mut columns = Vec::with_capacity(loose.columns.len());
+        for (column, ssz) in &loose.columns {
+            columns.push((*column, &ssz[..]));
+        }
+        ColumnPack::add_columns(blocks, loose.slot, loose.block, columns)
+    }
+
+    fn add_columns(
+        blocks: &mut Vec<Packed>,
+        slot: u64,
+        root: Root,
+        columns: Vec<(u64, &[u8])>,
+    ) -> Option<bool> {
         let mut place = blocks.len();
         for (index, block) in blocks.iter().enumerate() {
-            if block.block == record.name.root {
+            if block.block == root {
                 place = index;
             }
         }
@@ -231,8 +284,8 @@ impl ColumnPack {
                 block.columns.sort_by_key(|(column, _)| *column);
             }
             None => blocks.push(Packed {
-                slot: record.name.slot,
-                block: record.name.root,
+                slot,
+                block: root,
                 columns: new,
             }),
         }

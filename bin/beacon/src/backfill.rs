@@ -11,7 +11,8 @@
 // What is saved is noted in a history, after the blocks, so that a restart goes on below
 // the oldest block. The slot that other nodes are told is that block's, once all after it
 // is on the disk. `writer.rs` writes both on a thread of its own, so that the chain's thread
-// doesn't wait for the disk.
+// doesn't wait for the disk. The columns of 64 slots go straight into their pack, as Nimbus
+// writes an era file. So blocks with columns wait until all others of the same pack are here.
 //
 // Once a node keeps more columns, the blocks on the disk lack the new ones. After the
 // older blocks are here and the blocks before the change are final, it walks down the chain
@@ -37,7 +38,7 @@ use payload_hash::block_hash;
 use peers::{Backfill, Bid, DataKind, Done, Fault, Link, Needs, Windows};
 use reqresp::{Answer, StatusV2};
 use sidecars::{is_blob_included, is_blob_proved, is_column_included, is_column_whole};
-use store::{History, Record};
+use store::{History, Kind, Loose, Name, PACK_SLOTS, Record};
 use transition::constants::{DOMAIN_BEACON_BUILDER, DOMAIN_BEACON_PROPOSER, SELF_BUILD};
 use transition::{PqCheck, Step, signing};
 use types::network::{BlobSidecar, DataColumnSidecar};
@@ -71,6 +72,10 @@ const FILL_WAITING: usize = 1 << 26;
 /// Once so many columns of an answer are here, they are checked, and those after them later.
 /// With 21 blobs in each block they take 11 MB.
 const MOST_GATHERED: usize = 256;
+
+/// Blocks don't wait for the others of their pack once they have so many bytes of columns
+/// together. A pack is in memory while it is made.
+const MOST_HELD: usize = 1 << 25;
 
 /// After columns couldn't be saved, how long it is until the walk begins again.
 const FILL_REST: u64 = 60_000;
@@ -172,15 +177,20 @@ pub struct Backfiller {
     gathered: Vec<Proofs>,
     /// The thread that checks them, and the blocks' signatures. Without it, the chain's does.
     proving: Option<Proving>,
+    /// Blocks that have all that they need, the newest first. Those of the last pack of columns
+    /// wait here for the others in it.
+    held: Vec<Done>,
     /// Blocks whose signatures are being checked there, the newest first. They are saved once
     /// that is done.
-    checking: Option<Vec<Done>>,
+    checking: Option<Batch>,
     /// No walk for columns begins before this time.
     fill_after: u64,
     /// How many bytes of columns may wait to be saved before the walk pauses.
     pub most_waiting: usize,
     /// How many columns of an answer may be gathered before they are checked.
     pub most_gathered: usize,
+    /// How many bytes of columns may wait for the others of their pack.
+    pub most_held: usize,
     /// The thread that writes what came, and what its job is.
     writes: Writes,
     writer: Option<Writer>,
@@ -189,6 +199,13 @@ pub struct Backfiller {
     /// beginning has to be written again, for the columns of now.
     history_due: Option<History>,
     beginning_due: bool,
+}
+
+/// Blocks to be saved together, the newest first.
+struct Batch {
+    blocks: Vec<Done>,
+    /// Whether others of the last one's pack are still to come.
+    is_cut: bool,
 }
 
 /// What the writer's job is, for when it is done.
@@ -245,10 +262,12 @@ impl Backfiller {
                 fill_number: 0,
                 gathered: Vec::new(),
                 proving: None,
+                held: Vec::new(),
                 checking: None,
                 fill_after: 0,
                 most_waiting: FILL_WAITING,
                 most_gathered: MOST_GATHERED,
+                most_held: MOST_HELD,
                 writes,
                 writer: Some(writer),
                 writing: Writing::Nothing,
@@ -294,10 +313,12 @@ impl Backfiller {
             fill_number: 0,
             gathered: Vec::new(),
             proving: None,
+            held: Vec::new(),
             checking: None,
             fill_after: 0,
             most_waiting: FILL_WAITING,
             most_gathered: MOST_GATHERED,
+            most_held: MOST_HELD,
             writes,
             writer: Some(writer),
             writing: Writing::Nothing,
@@ -377,6 +398,7 @@ impl Backfiller {
         if let Some(history) = self.history_due.take() {
             let record = Record::history(node.database.index().next_number(), &history);
             self.writes.give(Job {
+                packs: Vec::new(),
                 records: Vec::new(),
                 then: vec![record],
                 beginning: None,
@@ -384,6 +406,7 @@ impl Backfiller {
             self.writing = Writing::History;
         } else if self.beginning_due {
             self.writes.give(Job {
+                packs: Vec::new(),
                 records: Vec::new(),
                 then: Vec::new(),
                 beginning: Some((self.custody_from, self.columns.clone())),
@@ -476,16 +499,18 @@ impl Backfiller {
                 }
                 // What came waits in the plan while the blocks before it are checked and written.
                 let is_busy = self.checking.is_some() || self.writes.is_busy();
-                let done = if is_busy {
-                    Vec::new()
-                } else {
-                    plan.take_done()
-                };
+                if !is_busy {
+                    self.held.append(&mut plan.take_done());
+                }
                 let is_done = plan.is_done();
-                if !done.is_empty() {
-                    self.check(node, done);
+                if !is_busy {
+                    let batch = self.take_held(node, windows.columns_from, is_done);
+                    if !batch.blocks.is_empty() {
+                        self.check(node, batch);
+                    }
                 }
                 if is_done
+                    && self.held.is_empty()
                     && self.checking.is_none()
                     && !self.writes.is_busy()
                     && let Stage::Fetching(_) = self.stage
@@ -625,6 +650,7 @@ impl Backfiller {
             return;
         }
         self.writes.give(Job {
+            packs: Vec::new(),
             records,
             then: Vec::new(),
             beginning,
@@ -1047,19 +1073,45 @@ impl Backfiller {
         }
     }
 
+    /// Takes the blocks that needn't wait for others. If the last ones have columns, they wait
+    /// until all of their pack are here, or have too many bytes to wait.
+    fn take_held(&mut self, node: &Node, columns_from: u64, is_done: bool) -> Batch {
+        let mut is_cut = false;
+        if let Some(last) = self.held.last()
+            && !is_done
+        {
+            let slot = last.block.place.slot;
+            if slot >= columns_from && node.spec_at(slot).has(Fork::Fulu) {
+                if waiting_bytes(&self.held) < self.most_held {
+                    let pack = column_pack(slot);
+                    let is_other = |item: &Done| column_pack(item.block.place.slot) != pack;
+                    let count = self.held.iter().filter(|item| is_other(item)).count();
+                    let rest = self.held.split_off(count.min(self.held.len()));
+                    let blocks = std::mem::replace(&mut self.held, rest);
+                    return Batch { blocks, is_cut };
+                }
+                is_cut = true;
+            }
+        }
+        Batch {
+            blocks: std::mem::take(&mut self.held),
+            is_cut,
+        }
+    }
+
     /// Has the signatures checked of blocks that have all that they need, the newest first, on
     /// the other thread if there is one. Then they are saved.
-    fn check(&mut self, node: &mut Node, done: Vec<Done>) {
+    fn check(&mut self, node: &mut Node, batch: Batch) {
         let mut blocks = Vec::new();
-        for item in &done {
+        for item in &batch.blocks {
             blocks.push(&item.block);
         }
         let signed = signatures_of_blocks(node, &blocks);
         if let Some(proving) = &self.proving {
             proving.count(signed);
-            self.checking = Some(done);
+            self.checking = Some(batch);
         } else {
-            self.save(node, done, count_right(&signed));
+            self.save(node, batch, count_right(&signed));
         }
     }
 
@@ -1071,18 +1123,25 @@ impl Backfiller {
         let Some(good) = self.proving.as_ref().and_then(Proving::take_count) else {
             return;
         };
-        if let Some(done) = self.checking.take() {
-            self.save(node, done, good);
+        if let Some(batch) = self.checking.take() {
+            self.save(node, batch, good);
         }
     }
 
     /// Saves blocks that have all that they need, the newest first. The first ones are signed,
     /// and `good` says how many.
-    fn save(&mut self, node: &mut Node, done: Vec<Done>, good: usize) {
+    fn save(&mut self, node: &mut Node, batch: Batch, good: usize) {
+        // Columns go into a pack at once if all of it are in this batch: not those of a pack
+        // that blocks from before belong into, too, or of one of which others will come. Those
+        // get files, so that no pack is written again and again.
+        let above = column_pack(self.saved.slot);
+        let last = batch.blocks.last().filter(|_| batch.is_cut);
+        let below = last.map(|item| column_pack(item.block.place.slot));
+        let mut packs: Vec<(Name, Vec<Loose>)> = Vec::new();
         let mut records = Vec::new();
         let mut oldest = None;
         let mut bad = None;
-        for (place, item) in done.into_iter().enumerate() {
+        for (place, item) in batch.blocks.into_iter().enumerate() {
             if place >= good {
                 bad = Some(item.from);
                 break;
@@ -1095,7 +1154,17 @@ impl Backfiller {
             } = item;
             let Place { slot, root } = block.place;
             let has_columns = node.spec_at(slot).has(Fork::Fulu);
-            if add_data(&mut records, has_columns, &block.place, data).is_err() {
+            let pack = column_pack(slot);
+            if has_columns && !data.is_empty() && pack != above && Some(pack) != below {
+                let Some(loose) = Loose::new(slot, root, data) else {
+                    bad = Some(from);
+                    break;
+                };
+                match packs.last_mut() {
+                    Some((last, columns)) if *last == pack => columns.push(loose),
+                    _ => packs.push((pack, vec![loose])),
+                }
+            } else if add_data(&mut records, has_columns, &block.place, data).is_err() {
                 bad = Some(from);
                 break;
             }
@@ -1127,11 +1196,12 @@ impl Backfiller {
                 &history,
             ));
         }
-        if records.is_empty() && then.is_empty() {
+        if packs.is_empty() && records.is_empty() && then.is_empty() {
             self.blocks_written(node, None, bad, Outcome::Written);
             return;
         }
         self.writes.give(Job {
+            packs,
             records,
             then,
             beginning: None,
@@ -1155,6 +1225,7 @@ impl Backfiller {
                 log(&format!("Older blocks can't be saved: {trouble}"));
                 // None of it counts, not even the oldest block's own data: fetching begins
                 // again from what is on the disk, as after a restart.
+                self.held.clear();
                 self.stage = Stage::Walking {
                     oldest: self.saved,
                     steps: 0,
@@ -1168,6 +1239,7 @@ impl Backfiller {
         }
         if let Some(from) = bad {
             // Below the last good block, all is asked for again.
+            self.held.clear();
             if let Stage::Fetching(plan) = &mut self.stage {
                 let child_hash = read_block(node, &self.saved.root).and_then(|(link, signed)| {
                     needs_of(&node.spec_at(link.slot), &signed)
@@ -1178,6 +1250,11 @@ impl Backfiller {
             }
         }
     }
+}
+
+/// The pack that the columns of a slot belong into.
+fn column_pack(slot: u64) -> Name {
+    Name::numbered(Kind::ColumnPack, slot / PACK_SLOTS)
 }
 
 /// How many bytes the columns of blocks have that wait to be saved.
