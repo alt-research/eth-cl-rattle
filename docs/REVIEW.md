@@ -113,3 +113,17 @@ payloads and requests can take so much memory.
   differs, so the time that it took said how much of a made-up tag was right. Now it compares all of it. The programs
   with proofs always did.
 - Low: An error message of the execution client went into the log whole. It is one short line now.
+
+## What the tests of other clients found
+
+[Their files](TESTS.md#with-the-files-of-other-clients) turned these up:
+
+- Medium: A key in a file for slashing protection that had lost a digit was read as another key. The import
+  succeeded, and the validator that was meant started without its history. Such a file is refused now, and so is
+  anything else in hex with an odd number of digits.
+- Medium, for private networks only: Forks and schedules that a `config.yaml` left out started when mainnet's do.
+  They never start now.
+- Low: A `config.yaml` could have two entries of one epoch in a schedule, or more blobs than fit into a block.
+- Low: The key manager wanted `Bearer` in just this case, and a validator's own `min_bid` and
+  `builder_boost_factor` didn't come before those of a builder that it inherits.
+- Low: The Beacon API took a wrong peer ID for one that it doesn't know, and `config/spec` lacked 24 constants.

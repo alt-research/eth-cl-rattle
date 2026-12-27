@@ -86,6 +86,35 @@ fn speed() {
             || setup.verify_cell_kzg_proof_batch(&c, &i, &d, &p),
         );
     }
+    // Older columns of many blocks, as a node fetches them: 8 of each.
+    let blobs: Vec<Vec<u8>> = (6..86).map(make_blob).collect();
+    let mut of_blobs = Vec::new();
+    for blob in &blobs {
+        let commitment = setup.blob_to_kzg_commitment(blob).unwrap();
+        let (cells, proofs) = prover.compute_cells_and_kzg_proofs(&setup, blob).unwrap();
+        of_blobs.push((commitment, cells, proofs));
+    }
+    for blobs in [5, 10, 19, 20, 24, 32, 40, 64, 80] {
+        let (mut c, mut i, mut d, mut p) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for column in [3, 18, 33, 48, 63, 78, 93, 108] {
+            for (commitment, cells, proofs) in &of_blobs[..blobs] {
+                c.push(*commitment);
+                i.push(column as u64);
+                d.push(&cells[column][..]);
+                p.push(proofs[column]);
+            }
+        }
+        assert_eq!(setup.verify_cell_kzg_proof_batch(&c, &i, &d, &p), Ok(true));
+        let count = p.len();
+        time(
+            &format!("verify_cell_kzg_proof_batch, {count} cells"),
+            5,
+            || setup.verify_cell_kzg_proof_batch(&c, &i, &d, &p),
+        );
+        time(&format!("read {count} proofs"), 5, || {
+            bls::Affine::<bls::Fp>::from_bytes_all(&p)
+        });
+    }
     let indices: Vec<u64> = (64..128).collect();
     let half: Vec<&[u8]> = cells[0][64..].iter().map(|c| &c[..]).collect();
     time("recover_cells_and_kzg_proofs, 64 cells", 5, || {

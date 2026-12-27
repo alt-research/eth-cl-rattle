@@ -127,6 +127,12 @@ pub trait Node {
     /// The nodes that this one is connected with.
     fn peers(&self) -> &[Peer];
 
+    /// Whether a text can be the id of a peer, which this crate can't read. If it can't, the
+    /// answer is that it is wrong, and not that this peer isn't there.
+    fn is_peer_id(&self, _text: &str) -> bool {
+        true
+    }
+
     /// `None` as long as the chain's start isn't known.
     fn genesis(&self) -> Option<Genesis>;
 

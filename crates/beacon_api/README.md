@@ -169,9 +169,9 @@ The code is written anew. These ideas come from the other clients:
 - An unknown path gives 404. Lighthouse gives 400.
 - The numbers in a state's `ptc_window` have quotes, as the schema says and Teku does.
   Lighthouse v8.4.0-rc.2 leaves them out.
-- `/v1/config/spec` has all constants of the specification, but not a few settings that
-  only Lighthouse adds. What the network's `config.yaml` has is always there.
-
+- `/v1/config/spec` has the constants of the specification such as domains, request types,
+  flags and weights, but not places in Merkle trees, states within the fork choice, or a few
+  settings that only Lighthouse adds. What the network's `config.yaml` has is always there.
 - `/v1/beacon/rewards/attestations/{epoch}` leaves out validators that the state doesn't
   know. Lighthouse gives them zeros. Those who had no duty in the epoch get zeros from both.
 

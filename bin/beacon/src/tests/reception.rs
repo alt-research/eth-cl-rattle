@@ -173,6 +173,14 @@ fn simple_questions_need_no_round_of_the_chain() {
             assert!(
                 text.contains("somebody") && text.contains("another") && !text.contains("nobody")
             );
+            // What can't be the id of a peer is wrong, and not just unknown.
+            let id = "16Uiu2HAmBwbPCq6rjTCQeVicWWjWmmJcU2vHRCXFa6PpbHx6UBx8";
+            let short = &id[..id.len() - 1];
+            for (id, wanted) in [(id, "404"), (short, "400"), ("localhost", "400")] {
+                let path = format!("/eth/v1/node/peers/{id}");
+                let (status, _) = answer(&mut asked(play.port, &path));
+                assert!(status.contains(wanted), "{id}: {status}");
+            }
             // The others wait for it, also those about another block than the head.
             for path in [
                 "/eth/v1/beacon/headers",

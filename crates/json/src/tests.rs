@@ -73,7 +73,11 @@ fn nesting() {
 #[test]
 fn hexadecimal() {
     assert_eq!(hex("0x"), Some(vec![]));
-    assert_eq!(hex("123"), Some(vec![1, 0x23]));
+    assert_eq!(hex("0123"), Some(vec![1, 0x23]));
+    // A digit got lost.
+    for odd in ["123", "0x123", "0", "0x0"] {
+        assert_eq!(hex(odd), None, "{odd}");
+    }
     assert_eq!(hex("0XabCD"), Some(vec![0xab, 0xcd]));
     assert_eq!(hex("0x1g"), None);
     assert_eq!(to_hex(&[0, 0xf1]), "0x00f1");
@@ -89,16 +93,15 @@ fn one_by_one(text: &str) -> Option<Vec<u8>> {
         .chars()
         .map(|digit| digit.to_digit(16).map(|value| value as u8))
         .collect::<Option<_>>()?;
-    let mut out = Vec::new();
-    let mut rest = &digits[..];
     if digits.len() % 2 == 1 {
-        out.push(digits[0]);
-        rest = &digits[1..];
+        return None;
     }
-    for pair in rest.chunks(2) {
-        out.push(pair[0] << 4 | pair[1]);
-    }
-    Some(out)
+    Some(
+        digits
+            .chunks(2)
+            .map(|pair| pair[0] << 4 | pair[1])
+            .collect(),
+    )
 }
 
 #[test]
@@ -122,7 +125,8 @@ fn hexadecimal_digits_anywhere() {
     for size in [0, 1, 2, 3, 64, 65, 4098, 4099] {
         let text = format!("0x{}", &long[..size]);
         assert_eq!(hex(&text), one_by_one(&text));
-        assert_eq!(hex(&text).map(|bytes| bytes.len()), Some(size.div_ceil(2)));
+        let count = (size % 2 == 0).then_some(size / 2);
+        assert_eq!(hex(&text).map(|bytes| bytes.len()), count);
         for wrong in [0, size / 2, size.saturating_sub(1)] {
             if wrong < size {
                 let mut spoiled = text.clone().into_bytes();

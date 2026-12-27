@@ -1,0 +1,30 @@
+[package]
+name = "others_chain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+json = { path = "../../crates/json" }
+snappy = { path = "../../crates/snappy" }
+types = { path = "../../crates/types" }
+
+[dev-dependencies]
+beacon_api = { path = "../../crates/beacon_api" }
+bls = { path = "../../crates/bls" }
+config = { path = "../../crates/config" }
+fork_choice = { path = "../../crates/fork_choice" }
+gossip = { path = "../../crates/gossip" }
+hashes = { path = "../../crates/hashes" }
+kzg = { path = "../../crates/kzg" }
+light = { path = "../../crates/light" }
+payload_hash = { path = "../../crates/payload_hash" }
+reqresp = { path = "../../crates/reqresp" }
+sidecars = { path = "../../crates/sidecars" }
+ssz = { path = "../../crates/ssz" }
+transition = { path = "../../crates/transition" }
+yaml = { path = "../../crates/yaml" }

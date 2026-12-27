@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 0583f5eae50225c543c133973f020505264e385832b1df56bbbd0b5a4ade0603
+# d90325f344a129ae04fdc84c2f4a6d0a211b0b784af0f07f67a43221d52363b3
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 95fcb6cd7503043cf7d263dc10e23f4da870a9e57668254af8bf194b80446fc6
-# 61479a77d29f29e24d2a9aaff11a3f2d29ed8669504003b9d31576c3de0bd577
-# 02f5d19fe661ac674f8466583dade210e2f0e547b04c0f0c3dc7ba8aaf3dfc42
-# 58e741d8c19ba516f2b6729bad06211cef206fb8e4693ae179776b596dbc2eda
+# 807e04266e37470a9547b610a4dd6d012ca966dd4091338bee7d07f289c901b4
+# 35d8765a43b8995f6aad5618a2acb3864c7bba5d0183df3011416695784cf135
+# 4ada3146d027ff6794f0fb878e5298d9ff6bc951bb5174833fd0da875a11ce8a
+# 23c9d30de378570c7efc383ba4d0d4c359da8a314cf6887c864184b20e50b3c4
 ```
 
 ## The vectors
@@ -286,6 +286,69 @@ ran, and for Prysm's it is the time between its two log lines. Teku's command ha
 and most of its 30 seconds are starting up and reading the state. Lodestar and Grandine have
 no such tool in their releases, so they weren't measured.
 
+### The test data of other clients
+
+Other clients keep keys, keystores, settings and messages of their own for their tests.
+`tests/others_keys` reads them from checkouts of seven clients and compares what we make of them
+with what each client's tests expect. The files aren't in this repository:
+
+```sh
+mkdir others && cd others
+for repo in sigp/lighthouse Consensys/teku OffchainLabs/prysm ChainSafe/lodestar \
+    grandinetech/grandine lambdaclass/ethlambda; do
+    git clone --depth 1 https://github.com/$repo
+done
+git clone --depth 1 https://github.com/status-im/nimbus-eth2 nimbus
+cd ..
+OTHERS=$PWD/others cargo test --release -p others_keys --no-fail-fast -- --nocapture
+```
+
+Without `OTHERS`, only the cases that need no files run, and each other test says that it is left
+out. On December 27, 2026:
+
+| | From | Cases | The same | Different on purpose | Wrong |
+|---|---|---|---|---|---|
+| Derived keys, keystores, deposits | Lighthouse, Teku, Prysm, Nimbus, Grandine | 335 | 324 | 11 | 0 |
+| Slashing protection and its files | Lighthouse, Teku, Nimbus, Lodestar, Grandine | 267 | 254 | 13 | 0 |
+| Settings, presets, fork digests | Lighthouse, Teku, Prysm, Lodestar, ethlambda | 2,509 | 2,479 | 30 | 0 |
+| Calls and answers of the Engine API, tokens | all | 305 | 302 | 3 | 0 |
+| Answers of builders | Teku, Prysm, Grandine, ethlambda | 178 | 174 | 4 | 0 |
+| The keymanager API | Nimbus, Grandine | 43 | 42 | 1 | 0 |
+| Requests to remote signers | Teku, Nimbus, Grandine | 48 | 39 | 9 | 0 |
+| Answers of beacon nodes to validators | Teku, Nimbus | 40 | 39 | 1 | 0 |
+
+The commits were ethlambda 899e4be, Grandine bb4cec4, Lighthouse b31bb4e, Lodestar 3b3cafb,
+Nimbus 51b25eb, Prysm 5363985 and Teku 476abe6. Each line that differs on purpose is printed with
+its reason. Most are of these kinds:
+
+- Slashing protection keeps only the newest slot, source and target of a key. So it refuses some
+  votes and blocks that others sign out of order, and never the other way round.
+- EIP-2335 lets a keystore have more members and lack its public key, which Lighthouse refuses. It
+  wants a UUID, which one of Teku's files lacks.
+- A setting that a file leaves out has the preset's value, as in Prysm. Teku refuses such a file. Forks and
+  schedules that a file leaves out never start, though.
+- Some samples can't exist by the specs: a payload with a commitment but no blob, a block with a
+  short graffiti, a request of one byte.
+- Remote signers are asked by `AGGREGATE_AND_PROOF_V2` in all forks, and by the header of blocks
+  from before Bellatrix.
+
+In their first run, four comparisons were wrong, and each was a mistake of this client. They are fixed, and have
+tests of their own that need no files:
+
+- Forks and schedules that a `config.yaml` leaves out had mainnet's epochs. In Lighthouse, Teku, Nimbus and Grandine,
+  such a fork never comes.
+- The keymanager API wanted `Bearer` in that case, while RFC 9110 leaves the case of a scheme free.
+
+Reading the tests showed more, which is fixed too: [REVIEW.md](REVIEW.md#what-the-tests-of-other-clients-found)
+lists it. Two rules are still looser or stricter here than elsewhere. Entries of a schedule from before Fulu or Gloas
+are read, though the specs forbid them, since the test networks of Prysm and Lodestar have some. And no list in
+`builder_definitions.yml` may have the same `url` twice, while Lighthouse allows it with other `auth_data`: this
+client signs one request for each `url`.
+
+Two signing roots in Nimbus's examples of the Remote Signing API, for an aggregate of Electra and a
+contribution, aren't those of their messages in any domain or preset. Nimbus only reads and writes
+these examples, and the other nine have our roots.
+
 ## Real blocks, timed
 
 `tools/time_blocks.py` applies the saved blocks of a network in one run, and says how long
@@ -334,6 +397,30 @@ the median of seven:
 - **To repeat it:** `cargo test --release -p transition times_with -- --ignored --nocapture`.
 - **Tests:** each key is found where a plain search finds it, also when validators are added in between, and
   when another state has other validators at the same places.
+
+### The points of many proofs
+
+Each cell of a blob comes with a proof, which is a point of a curve. Before a batch of cells is checked, each of these
+points has to be in the right group. From 224 points on, that is now checked for all of them together, by 128 random
+sums, as for public keys. With one thread on an AMD EPYC 7B12, in ms, each the best of five, in two rounds that differ by up to 1 percent:
+
+| Cells checked together | Before | Now |
+|---|---|---|
+| 152 | 28.0 | 28.0 |
+| 256 | 44.2 | 41.5 |
+| 320 | 54.3 | 48.2 |
+| 512 | 83.5 | 68.1 |
+| 640 | 102.6 | 81.1 |
+| 768: all 128 columns of a block with 6 blobs | 113.0 | 85.4 |
+
+- **How sure it is:** a point outside the group gets through less than once in 2^128 times, and which points are in which
+  sum depends on all of them.
+- **Few points:** below 1,024 points, the sums are made with 16 buckets instead of 256.
+- **Older columns** are now divided among threads in parts of at least 128 instead of 64. By these times, 256 columns
+  of blocks with 7 blobs need about 12 percent less in two parts than in four. This is worked out and not measured.
+- **To repeat it:** `cargo test --release -p kzg --test speed -- --ignored --nocapture`.
+- **Tests:** wrong points are refused alone and among others, also those of order 3 whose sum is right again, and
+  each of the 128 random bits of a point has a sum of its own.
 
 ## The states of many blocks
 
@@ -3733,3 +3820,68 @@ consensus specs, if `SPECS` names a checkout of them:
 ```sh
 SPECS=../consensus-specs cargo test --release -p config --test settings -- --nocapture
 ```
+
+### With the files of other clients
+
+Other clients keep blocks, states, messages and keys in their own repositories: what once
+fooled them, recordings of public networks, and what their fuzzers start from. The tests in
+`tests/others_chain` and one module of `bin/beacon` read them from there, if `OTHERS` names a
+folder with a checkout of each client under its name in small letters. No file of theirs is
+in this repository. What to expect comes from each client's own tests, or from the consensus
+specs where a file doesn't say it:
+
+```sh
+OTHERS=folder cargo test --release -p others_chain -- --nocapture
+OTHERS=folder cargo test --release -p beacon others -- --nocapture
+```
+
+| Client, at | What is read from it | Cases |
+|---|---|---|
+| Teku 476abe6 | 32 chains for the fork choice, blocks, operations, a slashing that fooled it, first states, an envelope of Sepolia, blobs and a column of a devnet | 62 |
+| Prysm 5363985 | What Beaconfuzz found, the state and block of its benchmark, first states | 9 |
+| Lodestar 3b3cafb | What its fuzzers of SSZ and BLS start from, tables of roots, raw Snappy, recorded messages, subnets of nodes, cells, an envelope of Sepolia | 371 |
+| Lighthouse b31bb4e | A blob with its cells and columns in Fulu and Gloas, numbers as bytes | 416 |
+| Nimbus 51b25eb | Mainnet's updates for light clients from period 800 on | 27 |
+| Grandine bb4cec4 | Mainnet's first state, an envelope of a devnet | 2 |
+| ethlambda 899e4be | What its fuzzers of gossip, answers and SSZ start from, and the vectors of EthLib: columns, ranks of updates, places in states, nodes' records | 145 |
+
+All of them pass. Where another client only has a few bytes in the source of a test, they
+stand in ours, written anew, with where they are learned from. Those tests also run without
+`OTHERS`.
+
+### The rules that Nimbus has for the Beacon API
+
+Nimbus keeps 442 rules in `ncli/resttest-rules.json`: what to ask a node, and which status, headers and
+form of JSON have to come. They don't depend on the client, so `tools/api_rules.py` asks several clients at
+once:
+
+```sh
+tools/api_rules.py nimbus/ncli/resttest-rules.json ours=http://127.0.0.1:5052 teku=http://127.0.0.1:5152 \
+    --skip slow --show ours
+```
+
+On December 27, 2026, seven clients at the head of Hoodi, started from a checkpoint and without a synced execution
+client, answered 436 of them. Nimbus leaves out the other six by default too. The rules are of Nimbus 51b25eb:
+
+| | Kept | Broken | Broken without the header |
+|---|---|---|---|
+| Nimbus, whose rules they are | 412 | 24 | 24 |
+| Lighthouse | 337 | 99 | 99 |
+| **This client** | 320 | 116 | 116 |
+| Grandine | 320 | 116 | 116 |
+| Teku | 277 | 159 | 159 |
+| ethlambda | 108 | 328 | 97 |
+| Lodestar | 84 | 352 | 168 |
+
+The last column leaves out rules that are broken only by `; charset=utf-8` in the content type, which is right as well.
+
+- **39 rules** are kept by no client but Nimbus, such as status 400 for a validator that is named twice, and 500 for one
+  with a number from 2,147,483,648 on.
+- **105 of ours** are broken by at least three others too, these 39 among them. Others need the network's first state or
+  block, which a node that starts from a checkpoint doesn't have.
+- **The other 11** are fine by the [official description](https://github.com/ethereum/beacon-APIs): `enr` may be null for a
+  peer that has called, status 415 is for a body without a content type, and 503 for a node that isn't synced.
+- **Two were mistakes** of this client in the first run, and are fixed: a wrong peer ID is refused with status 400, and
+  `config/spec` has all constants.
+
+Of the 92 routes in the official description, this client knows all. It also takes 26 request bodies of Prysm's tests.

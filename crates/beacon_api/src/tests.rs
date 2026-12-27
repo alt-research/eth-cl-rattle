@@ -129,6 +129,10 @@ impl Node for Small {
         &self.peers
     }
 
+    fn is_peer_id(&self, text: &str) -> bool {
+        text.starts_with("16Uiu")
+    }
+
     fn genesis(&self) -> Option<Genesis> {
         self.has_genesis.then_some(Genesis {
             time: 1_606_824_023,
@@ -296,6 +300,9 @@ fn settings_as_json() {
     assert_eq!(text("GLOAS_FORK_EPOCH"), "0");
     assert_eq!(text("HEZE_FORK_EPOCH"), "18446744073709551615");
     assert_eq!(text("DOMAIN_BEACON_BUILDER"), "0x0b000000");
+    assert_eq!(text("CONSOLIDATION_REQUEST_TYPE"), "0x02");
+    assert_eq!(text("CONFIRMATION_BYZANTINE_THRESHOLD"), "25");
+    assert_eq!(text("ENDIANNESS"), "little");
     let mut names = Vec::new();
     for (name, _) in found.members() {
         assert!(!names.contains(name), "{name} is there twice");
@@ -586,6 +593,7 @@ fn peers() {
         format!(r#"{{"data":{second}}}"#)
     );
     assert_eq!(get(&mut node, "/eth/v1/node/peers/16UiuC").0, 404);
+    assert_eq!(get(&mut node, "/eth/v1/node/peers/localhost").0, 400);
     assert_eq!(
         get(&mut node, "/eth/v1/node/peer_count").1,
         r#"{"data":{"disconnected":"0","connecting":"0","connected":"2","disconnecting":"0"}}"#

@@ -116,8 +116,14 @@ fn list(value: &Json) -> Result<&[Json], BadFile> {
     }
 }
 
+/// A key or a root. The file's format has `0x` before all of them, and no digit may be missing:
+/// what a key has signed would count for another key.
 fn fixed<const N: usize>(value: &Json) -> Result<[u8; N], BadFile> {
-    let bytes = value.bytes().ok_or(BadFile::Format)?;
+    let text = value.text().ok_or(BadFile::Format)?;
+    if !text.starts_with("0x") {
+        return Err(BadFile::Format);
+    }
+    let bytes = json::hex(text).ok_or(BadFile::Format)?;
     <[u8; N]>::try_from(bytes.as_slice()).map_err(|_| BadFile::Format)
 }
 

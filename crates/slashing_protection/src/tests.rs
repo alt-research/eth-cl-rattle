@@ -42,6 +42,27 @@ fn files() {
     assert_eq!(elsewhere.import(b"{}"), Err(BadFile::Format));
 }
 
+/// What a key has signed would count for another key.
+#[test]
+fn a_file_that_lost_a_digit() {
+    let mut protection = Protection::new([1; 32]);
+    protection.sign_block(&KEY, 5, &[3; 32]).unwrap();
+    let text = protection.export();
+    let key = json::to_hex(&KEY);
+    for whole in [key, json::to_hex(&[1; 32]), json::to_hex(&[3; 32])] {
+        assert_eq!(text.matches(&whole).count(), 1, "{whole}");
+        let shorter = &whole[..whole.len() - 1];
+        let without_first = format!("0x{}", &whole[3..]);
+        let longer = format!("{whole}0");
+        for wrong in [shorter, &without_first, &longer, &whole[2..]] {
+            let mut other = Protection::new([1; 32]);
+            let read = other.import(text.replace(&whole, wrong).as_bytes());
+            assert_eq!(read, Err(BadFile::Format), "{wrong}");
+            assert_eq!(other.export(), Protection::new([1; 32]).export());
+        }
+    }
+}
+
 #[test]
 fn a_file_beside_own_signatures() {
     let mut other = Protection::new([1; 32]);

@@ -1,3 +1,4 @@
+use crate::batch::{MANY, PASSES, PASSES_OF_FEW, WORTH_TOGETHER, bucket_of};
 use crate::curve::Affine;
 use crate::fp::Fp;
 use crate::fp2::Fp2;
@@ -115,11 +116,85 @@ fn outside(random: &mut Random) -> [u8; 48] {
     }
 }
 
+/// Each of a point's 128 random bits says whether it is in a sum of its own. If two sums had the
+/// same bit, the check would miss more than it says.
+#[test]
+fn each_random_bit_has_a_sum() {
+    let mut hashes = [[0u8; 32]; 3];
+    for (i, byte) in hashes.iter_mut().flatten().enumerate() {
+        *byte = (i * 151 + 7) as u8;
+    }
+    for point in 0..6 {
+        let bytes = &hashes[point / 2][point % 2 * 16..][..16];
+        let whole: Vec<usize> = (0..PASSES)
+            .map(|pass| bucket_of(&hashes, point, pass, true))
+            .collect();
+        let halves: Vec<usize> = (0..PASSES_OF_FEW / 2)
+            .map(|pass| {
+                let low = bucket_of(&hashes, point, pass * 2, false);
+                let high = bucket_of(&hashes, point, pass * 2 + 1, false);
+                assert!(low < 16 && high < 16);
+                low + high * 16
+            })
+            .collect();
+        assert_eq!((whole.len(), halves.len()), (bytes.len(), bytes.len()));
+        assert!(whole.iter().zip(bytes).all(|(a, b)| *a == *b as usize));
+        assert_eq!(whole, halves);
+    }
+}
+
+/// Points as proofs of blobs have them, which can be infinity.
+#[test]
+fn many_points_at_once() {
+    let mut random = Random::new(29);
+    let infinity = Affine::<Fp>::infinity().to_bytes();
+    let mut points: Vec<[u8; 48]> = (0..MANY + 76)
+        .map(|_| secret(&mut random).public_key().to_bytes())
+        .collect();
+    for place in [0, 5, 6, 511, 699] {
+        points[place] = infinity;
+    }
+    let one_by_one = |points: &[[u8; 48]]| -> Option<Vec<Affine<Fp>>> {
+        points.iter().map(Affine::<Fp>::from_bytes).collect()
+    };
+    let few = WORTH_TOGETHER;
+    for count in [0, 1, 20, few - 1, few, MANY - 1, MANY, points.len()] {
+        let all = Affine::<Fp>::from_bytes_all(&points[..count]);
+        assert!(all.is_some());
+        assert_eq!(all, one_by_one(&points[..count]));
+    }
+    assert!(Affine::<Fp>::from_bytes_all(&[infinity; 600]).is_some());
+    // The point (0, 2) has order 3, which is the smallest of any point outside G1.
+    let mut of_three = [0; 48];
+    of_three[0] = 0x80;
+    let point = Affine::<Fp>::from_bytes_unchecked(&of_three).unwrap();
+    assert!(!point.is_infinity() && !point.is_in_subgroup());
+    let triple = point.to_jacobian().double().add_affine(&point);
+    assert!(triple.is_infinity());
+    for bad in [outside(&mut random), of_three, [0xff; 48]] {
+        for count in [20, few, 700, points.len()] {
+            for place in [0, 5, count - 1] {
+                let mut changed = points[..count].to_vec();
+                changed[place] = bad;
+                assert_eq!(Affine::<Fp>::from_bytes_all(&changed), None);
+            }
+        }
+        // The sum of three is in G1 again, for the one of order 3.
+        for count in [700, points.len()] {
+            let mut changed = points[..count].to_vec();
+            for place in [100, 200, 300] {
+                changed[place] = bad;
+            }
+            assert_eq!(Affine::<Fp>::from_bytes_all(&changed), None);
+        }
+    }
+}
+
 #[test]
 fn many_keys_at_once() {
     let mut random = Random::new(23);
     let key = secret(&mut random).public_key();
-    let mut keys: Vec<[u8; 48]> = (0..700)
+    let mut keys: Vec<[u8; 48]> = (0..800)
         .map(|_| secret(&mut random).public_key().to_bytes())
         .collect();
     // The same key and its negative many times, so that buckets double and cancel.
@@ -130,7 +205,8 @@ fn many_keys_at_once() {
     let one_by_one = |keys: &[[u8; 48]]| -> Vec<Option<PublicKey>> {
         keys.iter().map(PublicKey::from_bytes).collect()
     };
-    for count in [0, 1, 2, 511, 512, 513, keys.len()] {
+    let few = WORTH_TOGETHER;
+    for count in [0, 1, 2, few - 1, few, few + 1, 1000, keys.len()] {
         let all = PublicKey::from_bytes_all(&keys[..count]);
         assert!(all.iter().all(Option::is_some));
         assert_eq!(all, one_by_one(&keys[..count]));
@@ -151,7 +227,7 @@ fn many_keys_at_once() {
         for place in &places {
             changed[*place] = bad;
         }
-        for count in [20, changed.len()] {
+        for count in [20, 1000, changed.len()] {
             let all = PublicKey::from_bytes_all(&changed[..count]);
             assert_eq!(all, one_by_one(&changed[..count]));
             for place in &places {

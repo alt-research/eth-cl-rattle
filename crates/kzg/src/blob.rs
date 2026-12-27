@@ -38,6 +38,11 @@ pub fn read_point(bytes: &[u8; 48]) -> Result<G1Affine, Error> {
     Affine::<Fp>::from_bytes(bytes).ok_or(Error::Point)
 }
 
+/// Reads many points, which takes less time than each on its own.
+pub fn read_points(all: &[[u8; 48]]) -> Result<Vec<G1Affine>, Error> {
+    Affine::<Fp>::from_bytes_all(all).ok_or(Error::Point)
+}
+
 /// The point at which a blob is checked against its commitment, as a
 /// big-endian number.
 pub fn compute_challenge(blob: &[u8], commitment: &[u8; 48]) -> Result<[u8; 32], Error> {

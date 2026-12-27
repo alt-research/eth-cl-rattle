@@ -17,6 +17,11 @@
 //         min_bid: 0
 //         builders: []                        # this one asks no builder itself
 //
+// A key without `builders` asks those of the file, and its own `min_bid` and
+// `builder_boost_factor` come before theirs. A builder in a key's own list can leave out
+// `max_execution_payment`. Then it has that of the same builder of the file, or 0. No list has
+// one `url` twice, since proposers sign one request for each.
+//
 // The node connects to each `url`: it hands its builder the proposers' preferences, asks it for
 // bids, and hands it the signed block whose payload it bid for.
 
@@ -96,8 +101,19 @@ fn only(value: &Json, names: &[&str], what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// One builder of a list. `None` if it isn't enabled.
-fn builder_in(value: &Json, at: usize) -> Result<Option<Builder>, String> {
+/// What the same one of these builders may pay outside the chain, or nothing.
+fn payment_of(builders: &[Builder], url: &str, auth_data: &[u8]) -> u64 {
+    for builder in builders {
+        if builder.url.as_str() == url && builder.auth_data.as_slice() == auth_data {
+            return builder.max_execution_payment;
+        }
+    }
+    0
+}
+
+/// One builder of a list. `None` if it isn't enabled. `all` has the file's builders if the
+/// list is one of a key's own.
+fn builder_in(value: &Json, at: usize, all: Option<&[Builder]>) -> Result<Option<Builder>, String> {
     let what = format!("builder {at}");
     let names = [
         "enabled",
@@ -151,8 +167,10 @@ fn builder_in(value: &Json, at: usize) -> Result<Option<Builder>, String> {
         }
     }
     let payment = value.get("max_execution_payment");
-    let Some(max_execution_payment) = number_in(payment, "max_execution_payment")? else {
-        return Err(format!("{what} has no max_execution_payment"));
+    let max_execution_payment = match (number_in(payment, "max_execution_payment")?, all) {
+        (Some(payment), _) => payment,
+        (None, Some(all)) => payment_of(all, &url.text, &auth_data),
+        (None, None) => return Err(format!("{what} has no max_execution_payment")),
     };
     Ok(Some(Builder {
         url: url.text,
@@ -164,8 +182,13 @@ fn builder_in(value: &Json, at: usize) -> Result<Option<Builder>, String> {
     }))
 }
 
-/// What all keys, or one, want.
-fn policy_in(value: &Json, names: &[&str], what: &str) -> Result<Policy, String> {
+/// What all keys, or one, want. `all` has the file's builders if it is one key.
+fn policy_in(
+    value: &Json,
+    names: &[&str],
+    what: &str,
+    all: Option<&[Builder]>,
+) -> Result<Policy, String> {
     only(value, names, what)?;
     let builders = match value.get("builders") {
         None | Some(Json::Null) => None,
@@ -173,9 +196,12 @@ fn policy_in(value: &Json, names: &[&str], what: &str) -> Result<Policy, String>
             let Some(items) = read::list(Some(list)) else {
                 return Err(format!("{what}: builders isn't a list"));
             };
-            let mut builders = Vec::new();
+            let mut builders: Vec<Builder> = Vec::new();
             for (at, item) in items.iter().enumerate() {
-                if let Some(builder) = builder_in(item, at)? {
+                if let Some(builder) = builder_in(item, at, all)? {
+                    if builders.iter().any(|known| known.url == builder.url) {
+                        return Err(format!("{what} has {} twice", builder.url));
+                    }
                     builders.push(builder);
                 }
             }
@@ -211,7 +237,11 @@ impl Definitions {
             "builders",
             "validator_configs",
         ];
-        let all = policy_in(&value, &names, "the file")?;
+        let all = policy_in(&value, &names, "the file", None)?;
+        let known: &[Builder] = match &all.builders {
+            Some(builders) => builders,
+            None => &[],
+        };
         let mut keys: Vec<(Pubkey, Policy)> = Vec::new();
         if let Some(configs) = value.get("validator_configs")
             && !configs.is_null()
@@ -224,7 +254,8 @@ impl Definitions {
                     return Err(format!("{key} of validator_configs isn't a key"));
                 };
                 let names = ["min_bid", "builder_boost_factor", "builders"];
-                let policy = policy_in(config, &names, &format!("validator_configs {key}"))?;
+                let what = format!("validator_configs {key}");
+                let policy = policy_in(config, &names, &what, Some(known))?;
                 if keys.iter().any(|(known, _)| *known == pubkey) {
                     return Err(format!("{key} is twice in validator_configs"));
                 }
@@ -234,29 +265,31 @@ impl Definitions {
         Ok(Definitions { all, keys })
     }
 
-    /// What a key wants: its own, else the file's, else the program's options.
+    /// What a key wants: its own, else the file's, else the program's options. What it wants
+    /// itself also comes before what the file has for a builder.
     pub fn of(&self, pubkey: &Pubkey, min_bid: u64, boost_factor: u64) -> Wanted {
         let own = self
             .keys
             .iter()
             .find(|(key, _)| key == pubkey)
             .map(|(_, own)| own);
-        let min_bid = own
-            .and_then(|own| own.min_bid)
-            .or(self.all.min_bid)
-            .unwrap_or(min_bid);
-        let builder_boost_factor = own
-            .and_then(|own| own.builder_boost_factor)
+        let own_bid = own.and_then(|own| own.min_bid);
+        let own_boost = own.and_then(|own| own.builder_boost_factor);
+        let min_bid = own_bid.or(self.all.min_bid).unwrap_or(min_bid);
+        let builder_boost_factor = own_boost
             .or(self.all.builder_boost_factor)
             .unwrap_or(boost_factor);
-        let builders = own
-            .and_then(|own| own.builders.as_ref())
-            .or(self.all.builders.as_ref());
+        let (builders, first_bid, first_boost) = match own.and_then(|own| own.builders.as_ref()) {
+            Some(builders) => (Some(builders), None, None),
+            None => (self.all.builders.as_ref(), own_bid, own_boost),
+        };
         let mut filled = Vec::new();
         for builder in builders.into_iter().flatten() {
             let mut builder = builder.clone();
-            builder.min_bid = Some(builder.min_bid.unwrap_or(min_bid));
-            let boost = builder.builder_boost_factor.unwrap_or(builder_boost_factor);
+            builder.min_bid = Some(first_bid.or(builder.min_bid).unwrap_or(min_bid));
+            let boost = first_boost
+                .or(builder.builder_boost_factor)
+                .unwrap_or(builder_boost_factor);
             builder.builder_boost_factor = Some(boost);
             filled.push(builder);
         }

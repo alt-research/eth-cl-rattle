@@ -3,7 +3,8 @@
 use json::Json;
 use types::{Fork, Spec};
 
-/// Reads a whole file. It names the preset that it builds on.
+/// Reads a whole file. It names the preset that it builds on. A fork that it doesn't name never
+/// comes, and without a schedule, nothing changes between forks.
 pub fn read(text: &[u8]) -> Result<Spec, String> {
     let file = yaml::parse(text).map_err(|error| format!("isn't YAML at {}", error.0))?;
     let preset = member(&file, "PRESET_BASE")?;
@@ -12,6 +13,11 @@ pub fn read(text: &[u8]) -> Result<Spec, String> {
         Some("minimal") => Spec::minimal(Fork::Phase0),
         _ => return Err("there is no such preset".to_string()),
     };
+    for epoch in spec.epochs.iter_mut().skip(1) {
+        *epoch = types::FAR_FUTURE;
+    }
+    spec.blob_schedule = Vec::new();
+    spec.gas_limit_schedule = Vec::new();
     configure(&mut spec, &file)?;
     if file.get("ATTESTER_SLASHINGS_DISABLED_EPOCH").is_none() {
         spec.attester_slashings_disabled_epoch = end_of_attester_slashings(&spec);
@@ -38,7 +44,29 @@ pub fn read(text: &[u8]) -> Result<Spec, String> {
     if spec.slots_per_epoch == 0 {
         return Err("epochs have to be longer".to_string());
     }
+    check_schedule("BLOB_SCHEDULE", &spec.blob_schedule)?;
+    for (_, blobs) in &spec.blob_schedule {
+        if *blobs > spec.max_blob_commitments_per_block {
+            return Err(format!("BLOB_SCHEDULE: a block can't have {blobs} blobs"));
+        }
+    }
+    check_schedule("GAS_LIMIT_SCHEDULE", &spec.gas_limit_schedule)?;
     Ok(spec)
+}
+
+/// The specs let no two entries have the same epoch. Tools that make networks may list several
+/// that never come, though. Nor do the specs let an entry be from before the fork that has the
+/// schedule, but the test networks of Prysm and Lodestar have such ones. They do no harm: in the
+/// fork, the newest one counts like any other.
+fn check_schedule(name: &str, schedule: &[(u64, u64)]) -> Result<(), String> {
+    let mut seen: Vec<u64> = Vec::with_capacity(schedule.len());
+    for (epoch, _) in schedule {
+        if *epoch != types::FAR_FUTURE && seen.contains(epoch) {
+            return Err(format!("{name}: epoch {epoch} has two entries"));
+        }
+        seen.push(*epoch);
+    }
+    Ok(())
 }
 
 /// From when on attesters can't be slashed, if the network's file doesn't say it (EIP-8560).

@@ -1,0 +1,27 @@
+[package]
+name = "others_keys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+json = { path = "../../crates/json" }
+
+[dev-dependencies]
+beacon_api = { path = "../../crates/beacon_api" }
+bls = { path = "../../crates/bls" }
+builder = { path = "../../crates/builder" }
+config = { path = "../../crates/config" }
+engine = { path = "../../crates/engine" }
+hashes = { path = "../../crates/hashes" }
+keystore = { path = "../../crates/keystore" }
+payload_hash = { path = "../../crates/payload_hash" }
+slashing_protection = { path = "../../crates/slashing_protection" }
+transition = { path = "../../crates/transition" }
+types = { path = "../../crates/types" }
+validator_core = { path = "../../crates/validator_core" }
+yaml = { path = "../../crates/yaml" }

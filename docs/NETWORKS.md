@@ -694,7 +694,11 @@ through the node, as the builder API of Gloas has it. `validator run --builder-p
 them from `builder_definitions.yml` in `--data-dir`, as Lighthouse has it: for each builder its
 `url` and `max_execution_payment`, and maybe its own `min_bid`, `builder_boost_factor`,
 `builder_pubkeys` and `auth_data`, and the same for single keys under `validator_configs`.
-`--builder-min-bid` and `--builder-boost-factor` count where the file says nothing. For each
+`--builder-min-bid` and `--builder-boost-factor` count where the file says nothing. What a key
+has for `min_bid` and `builder_boost_factor` comes before what the file has for a builder that the
+key inherits. A builder in a key's own list may leave out `max_execution_payment`: it is that of the
+file's enabled builder with the same `url` and `auth_data` then, and otherwise 0. No list may have
+the same `url` twice. For each
 block of its validators in this epoch and the next, the validator client signs a request for
 each builder, and hands the node the builder's preferences through
 `POST /eth/v1/validator/builder_preferences`. The node checks that each is for a slot to come
