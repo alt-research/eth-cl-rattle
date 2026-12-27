@@ -40,7 +40,8 @@ impl Grown {
     /// Makes a block without votes, and notes the state after it.
     fn make(&mut self, parent: &Root, slot: u64, mark: u8) -> (Root, SignedBeaconBlock) {
         let state = self.state(parent).clone();
-        let (root, signed, after) = make(&self.s, state, parent, slot, mark);
+        let s = self.s.at(self.s.fork_at(slot / self.s.slots_per_epoch));
+        let (root, signed, after) = make(&s, state, parent, slot, mark);
         self.all.push((root, slot, after));
         (root, signed)
     }
@@ -49,7 +50,8 @@ impl Grown {
     fn add(&mut self, node: &mut Node, parent: &Root, slot: u64, mark: u8) -> Root {
         let (root, signed) = self.make(parent, slot, mark);
         node.add(&signed).unwrap();
-        save(node, &self.s, root, signed, Vec::new());
+        let s = node.spec_at(slot);
+        save(node, &s, root, signed, Vec::new());
         root
     }
 
@@ -58,7 +60,8 @@ impl Grown {
         let place = node.store.find(root).unwrap();
         let state = node.store.state(place).unwrap();
         assert!(state == self.state(root));
-        assert_eq!(state.root(&self.s), self.state(root).root(&self.s));
+        let s = node.spec_at(node.store.entries[place].slot);
+        assert_eq!(state.root(&s), self.state(root).root(&s));
     }
 }
 
@@ -100,24 +103,23 @@ fn with_chain(
     ago: u64,
     look: impl FnOnce(Node, &mut Grown, &[Root], &Settings, &Genesis),
 ) {
-    with_chain_of(Fork::Fulu, name, slots, ago, look);
+    with_chain_of(&spec(Fork::Fulu), name, slots, ago, look);
 }
 
 fn with_chain_of(
-    fork: Fork,
+    s: &Spec,
     name: &str,
     slots: u64,
     ago: u64,
     look: impl FnOnce(Node, &mut Grown, &[Root], &Settings, &Genesis),
 ) {
-    let s = spec(fork);
     let folder = Folder::new(name);
     // The sync committees change on the way.
-    let state = with_real_keys(&s, genesis(&s, slots + ago));
+    let state = with_real_keys(s, genesis(s, slots + ago));
     let file = folder.0.join("genesis.ssz");
-    std::fs::write(&file, encode(&s, &state)).unwrap();
+    std::fs::write(&file, encode(s, &state)).unwrap();
     let data = folder.0.join("data").to_str().unwrap().to_string();
-    let settings = settings(&s, &data);
+    let settings = settings(s, &data);
     let network = || Genesis {
         time: state.genesis_time,
         validators_root: state.genesis_validators_root,
@@ -179,6 +181,35 @@ fn old_states_leave_and_come_back() {
         grown.add(&mut node, &head, 401, 0);
         assert!(awake(&node) + 3 < before, "{before} {}", awake(&node));
         assert!(awake(&node) <= AWAKE + 2 + 6 + 6);
+    });
+}
+
+/// The same if a fork starts among the blocks, and then among empty slots.
+#[test]
+fn old_states_come_back_across_forks() {
+    let mut s = spec(Fork::Deneb);
+    s.epochs[Fork::Electra.index()] = 10;
+    s.epochs[Fork::Fulu.index()] = 30;
+    let genesis = s.at(Fork::Deneb);
+    with_chain_of(&genesis, "forks", 330, 4, |mut node, grown, chain, _, _| {
+        // Slots 80 and 240 begin the forks.
+        for slot in [79, 80, 81, 100, 239, 240, 241] {
+            let Some(place) = grown.all.iter().position(|(_, of, _)| *of == slot) else {
+                continue;
+            };
+            let root = chain[place];
+            assert_eq!(node.has_state(&root), Ok(true));
+            grown.check(&node, &root);
+        }
+        let place = grown
+            .all
+            .iter()
+            .rposition(|(_, slot, _)| *slot < 78)
+            .unwrap();
+        assert!(!has_state(&node, &chain[place]));
+        let root = grown.add(&mut node, &chain[place], 332, 3);
+        assert_eq!(node.spec_at(332).fork, Fork::Fulu);
+        grown.check(&node, &root);
     });
 }
 
@@ -335,19 +366,25 @@ fn a_restart_does_not_bring_all_states_back() {
 #[test]
 fn a_chain_becomes_final_again() {
     // `extend` only makes votes from before Electra.
-    with_chain_of(Fork::Deneb, "final", 250, 90, |mut node, _, chain, _, _| {
-        for slot in 251..=330 {
-            extend(&mut node, slot);
-        }
-        assert!(
-            node.store.finalized.epoch > 32,
-            "{:?}",
-            node.store.finalized
-        );
-        assert!(node.store.entries.len() < 60);
-        assert!(node.store.find(&chain[200]).is_none());
-        assert_eq!(awake(&node), node.store.entries.len());
-    });
+    with_chain_of(
+        &spec(Fork::Deneb),
+        "final",
+        250,
+        90,
+        |mut node, _, chain, _, _| {
+            for slot in 251..=330 {
+                extend(&mut node, slot);
+            }
+            assert!(
+                node.store.finalized.epoch > 32,
+                "{:?}",
+                node.store.finalized
+            );
+            assert!(node.store.entries.len() < 60);
+            assert!(node.store.find(&chain[200]).is_none());
+            assert_eq!(awake(&node), node.store.entries.len());
+        },
+    );
 }
 
 /// A block on an old one comes by gossip. The chain's thread holds it, and adds it once the other

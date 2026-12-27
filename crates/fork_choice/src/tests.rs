@@ -879,7 +879,16 @@ fn only_a_node_that_asks_for_it_lets_states_go() {
         count > 4 * slots && count <= 4 * slots + 2 + 600 / (8 * slots),
         "{count}"
     );
-    // The shortest chain keeps all.
+    // Any other one is not far from an older one: a window, or a quarter of its age.
+    for place in 0..=600 {
+        let (_, way) = few.way_to(place).unwrap();
+        assert!(
+            way.len() <= 8 * slots + (600 - place) / 4,
+            "{place}: {}",
+            way.len()
+        );
+    }
+    // A shorter chain keeps all.
     assert_eq!(awake(&grown(true, 4 * slots as u64 - 1)), 4 * slots);
 }
 
@@ -922,6 +931,40 @@ fn a_state_that_left_is_asked_for_once() {
         epoch
     }));
     assert_eq!(store.take_wanted(), []);
+}
+
+/// What the votes are counted by stays, and so do the head and the last block before those of
+/// the newest epochs, with which an epoch can begin.
+#[test]
+fn what_the_store_goes_by_stays() {
+    let slots = Spec::minimal(Fork::Heze).slots_per_epoch;
+    let mut store = grown(true, 40 * slots);
+    let state = store.entries[0].state.clone();
+    let places = [51, 61, 71, 81, 91, 101];
+    for place in places {
+        assert!(store.entries[place].state.is_none());
+        store.entries[place].state = state.clone();
+    }
+    let checkpoint = |place: usize| Checkpoint {
+        epoch: place as u64 / slots,
+        root: store.entries[place].root,
+    };
+    let [justified, finalized] = [51, 61].map(checkpoint);
+    let [unrealized_justified, unrealized_finalized] = [71, 81].map(checkpoint);
+    let head = store.entries[101].root;
+    store.justified = justified;
+    store.finalized = finalized;
+    store.unrealized_justified = unrealized_justified;
+    store.unrealized_finalized = unrealized_finalized;
+    store.boosted = Some(91);
+    store.rest(&head);
+    for place in places {
+        assert!(store.entries[place].state.is_some(), "{place}");
+    }
+    let oldest = 36 * slots as usize;
+    for (place, stays) in [(oldest - 1, false), (oldest, true), (oldest + 1, true)] {
+        assert_eq!(store.entries[place].state.is_some(), stays, "{place}");
+    }
 }
 
 /// A vote for a block after which there was none for many epochs would have the chain's thread

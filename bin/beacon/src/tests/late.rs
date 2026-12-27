@@ -45,7 +45,9 @@ pub(super) fn make(
     mark: u8,
 ) -> (Root, SignedBeaconBlock, BeaconState) {
     let mut shared = Shared::new();
-    let mut step = Step::new(s, &mut state, &mut shared);
+    // The slots between them can bring a new fork.
+    let before = s.at(s.fork_at(state.slot / s.slots_per_epoch));
+    let mut step = Step::new(&before, &mut state, &mut shared);
     step.process_slots(slot).unwrap();
     let mut block = BeaconBlock::zero(s);
     block.slot = slot;
