@@ -52,6 +52,11 @@ const EARLY_SLOTS: u64 = 2;
 /// clients say who they are in each epoch.
 const ATTACHED_EPOCHS: u64 = 3;
 
+/// For how many epochs a validator's fee recipient is kept after it was last told, as Teku
+/// does. Validator clients tell it in each epoch, and one that has gone elsewhere proposes
+/// here no more.
+const PREPARED_EPOCHS: u64 = 3;
+
 /// How many subnets of how many slots are noted at most, which is two epochs of them.
 const MOST_WISHES: usize = 64 * 64;
 
@@ -151,7 +156,10 @@ pub struct Desk {
     pub custody: Custody,
     /// Whether any validator works through this node. If not, nothing is collected.
     is_open: bool,
-    recipients: Table<u64, Address>,
+    /// Who gets the fees of a validator's blocks, and the epoch in which that was told last.
+    recipients: Table<u64, (Address, u64)>,
+    /// The epoch in which the recipients that weren't told for a while were forgotten.
+    forgot_in: u64,
     /// The slots in which all votes of a subnet are needed.
     wishes: Vec<(u64, u64)>,
     /// For each subnet of the sync committee, the first epoch in which it isn't needed.
@@ -198,6 +206,7 @@ impl Desk {
             custody: Custody::new(0),
             is_open: false,
             recipients: Table::new(),
+            forgot_in: 0,
             wishes: Vec::new(),
             sync_until: vec![0; SYNC_COMMITTEE_SUBNET_COUNT as usize],
             subnets: (0, 0),
@@ -235,15 +244,26 @@ impl Desk {
             .attach(validator, epoch.saturating_add(ATTACHED_EPOCHS));
     }
 
-    /// Notes who gets the fees of a validator's blocks.
-    pub fn pay(&mut self, validator: u64, recipient: Address) {
-        if self.recipients.get(&validator) != Some(&recipient) {
-            self.recipients.insert(validator, recipient);
+    /// Notes who gets the fees of a validator's blocks, as told in an epoch.
+    pub fn pay(&mut self, validator: u64, recipient: Address, epoch: u64) {
+        let known = self.recipients.get(&validator).map(|(address, _)| *address);
+        self.recipients.insert(validator, (recipient, epoch));
+        if known != Some(recipient) {
             // It can be the next one's.
             self.ready = None;
             self.failed = None;
             self.asked = None;
         }
+    }
+
+    /// Once in an epoch, forgets the recipients that weren't told for a while.
+    pub fn forget_recipients(&mut self, epoch: u64) {
+        if self.forgot_in == epoch {
+            return;
+        }
+        self.forgot_in = epoch;
+        let since = epoch.saturating_sub(PREPARED_EPOCHS);
+        self.recipients.retain(|_, (_, told)| *told >= since);
     }
 
     pub fn need_votes(&mut self, slot: u64, subnet: u64) {
@@ -412,10 +432,10 @@ impl Desk {
     }
 
     /// Notes that a proposer works through this node, as its preferences were handed in here.
-    pub fn note_own_preferences(&mut self, signed: &SignedProposerPreferences) {
+    pub fn note_own_preferences(&mut self, signed: &SignedProposerPreferences, epoch: u64) {
         let wanted = &signed.message;
         if !self.is_own(wanted.validator_index) {
-            self.pay(wanted.validator_index, wanted.fee_recipient);
+            self.pay(wanted.validator_index, wanted.fee_recipient, epoch);
         }
     }
 
@@ -509,6 +529,7 @@ impl Desk {
     /// Gets the state for the next block ready, and has the execution client begin with its
     /// payload, if that block is one of ours.
     pub fn prepare(&mut self, node: &mut Node) {
+        self.forget_recipients(node.store.current_epoch());
         self.look_at_head(node);
         self.look_for_proposer(node);
         if self.recipients.is_empty()
@@ -615,7 +636,8 @@ impl Desk {
                 );
             }
         }
-        (self.recipients.get(&proposer).copied(), None)
+        let recipient = self.recipients.get(&proposer).map(|(address, _)| *address);
+        (recipient, None)
     }
 
     /// Moves the head's state on to a slot, unless that is done.

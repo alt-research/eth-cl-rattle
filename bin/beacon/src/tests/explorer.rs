@@ -184,6 +184,10 @@ impl Rest {
         }
     }
 
+    pub(super) fn desk(&mut self) -> &mut Desk {
+        &mut self.desk
+    }
+
     /// The topics and the data that were published since the last call.
     pub(super) fn published(&self) -> Vec<(Topic, Vec<u8>)> {
         let mut found = Vec::new();
