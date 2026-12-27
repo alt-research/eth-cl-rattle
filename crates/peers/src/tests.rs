@@ -668,7 +668,7 @@ fn gifts_have_a_limit_in_bytes() {
     // A block that was asked for doesn't count, and neither do they for it.
     let s = Spec::mainnet(Fork::Fulu);
     let known = |other: &Root| *other == root(10, 0);
-    pool.update(9, status(0, 11), Vec::new());
+    pool.update(9, status(0, 60), Vec::new());
     let asks = pool.next(&s, 0, 10, 0, &known);
     let ask = asks.iter().find(|ask| ask.peer == 9).unwrap();
     let mut wanted = block(11, 0, root(10, 0));

@@ -604,6 +604,9 @@ impl Link {
                 }
             }
             Role::Asked(protocol, mut reader) => match reader.feed(data) {
+                Ok(()) if !reader.is_complete() && self.coming(protocol) >= MOST_COMING => {
+                    self.connection.reset(id);
+                }
                 Ok(()) => self.take_request(s, id, protocol, reader, news),
                 Err(_) => self.refuse(id, protocol, news),
             },
@@ -667,6 +670,17 @@ impl Link {
         self.add(id, Role::GossipIn(input));
     }
 
+    /// How many requests of a kind aren't whole yet.
+    fn coming(&self, protocol: Protocol) -> usize {
+        let mut count = 0usize;
+        for stream in &self.streams {
+            if matches!(&stream.role, Role::Asked(other, _) if *other == protocol) {
+                count = count.saturating_add(1);
+            }
+        }
+        count
+    }
+
     /// Gives a request on if it is whole.
     fn take_request(
         &mut self,
@@ -677,16 +691,6 @@ impl Link {
         news: &mut Vec<News>,
     ) {
         if !reader.is_complete() {
-            let mut coming = 0usize;
-            for stream in &self.streams {
-                if matches!(&stream.role, Role::Asked(other, _) if *other == protocol) {
-                    coming = coming.saturating_add(1);
-                }
-            }
-            if coming >= MOST_COMING {
-                self.connection.reset(id);
-                return;
-            }
             self.add(id, Role::Asked(protocol, reader));
             return;
         }
