@@ -44,7 +44,8 @@ pub(crate) fn is_known(host: &str, names: &[String]) -> bool {
                 return false;
             }
         }
-        return !address.is_empty() && port.strip_prefix(':').is_none_or(is_number);
+        let has_port = port.strip_prefix(':').is_some_and(is_number);
+        return !address.is_empty() && (port.is_empty() || has_port);
     }
     let name = match host.split_once(':') {
         Some((name, port)) if is_number(port) => name,
