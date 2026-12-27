@@ -66,6 +66,7 @@ impl Start {
             asked: Vec::new(),
             reject_payload: false,
             blob: (json::to_hex(&blob), json::to_hex(&commitment), proofs),
+            gas_limit_at: None,
         }));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

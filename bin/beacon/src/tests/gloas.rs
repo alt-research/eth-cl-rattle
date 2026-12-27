@@ -61,6 +61,8 @@ pub(super) struct Building {
     pub(super) asked: Vec<String>,
     pub(super) reject_payload: bool,
     pub(super) blob: (String, String, Vec<String>),
+    /// A slot whose payload has another gas limit than the target.
+    pub(super) gas_limit_at: Option<(u64, u64)>,
 }
 
 impl Building {
@@ -127,6 +129,11 @@ impl Building {
         payload.timestamp = number("timestamp");
         payload.slot_number = number("slotNumber");
         payload.gas_limit = number("targetGasLimit");
+        if let Some((slot, limit)) = self.gas_limit_at
+            && slot == payload.slot_number
+        {
+            payload.gas_limit = limit;
+        }
         payload.base_fee_per_gas[0] = 7;
         assert!(matches!(attributes.get("withdrawals"), Some(Json::List(list)) if list.is_empty()));
         let mut requests = ExecutionRequests::zero(&s);
@@ -628,7 +635,8 @@ fn builder_hands_in_a_bid(chain: &mut Chain, slot: u64, decider: &Root) {
             step.state.finalized_checkpoint.epoch = 1;
             let last = &step.state.latest_execution_payload_bid;
             bid.parent_block_hash = last.block_hash;
-            bid.gas_limit = last.gas_limit;
+            // As near the proposer's target as the payload before allows.
+            bid.gas_limit = builder::gas_limit_towards(last.gas_limit, 36_000_000);
             bid.prev_randao = step.randao_mix(1).unwrap();
         })
         .unwrap();
@@ -678,6 +686,7 @@ fn validators_go_into_gloas() {
         asked: Vec::new(),
         reject_payload: false,
         blob: (json::to_hex(&blob), json::to_hex(&commitment), proofs),
+        gas_limit_at: Some((FIRST + 2, 33_000_000)),
     }));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -929,6 +938,11 @@ fn validators_go_into_gloas() {
         .unwrap();
     assert!(!data.payload_present && data.beacon_block_root == second);
     chain.wait_for(FIRST + 3);
+    // A builder's payload has to move the gas limit from that of the payload it builds on, not
+    // from that of the second block, which never came.
+    chain.desk.make_ready(&mut chain.node, FIRST + 3).unwrap();
+    let step = 30_000_000 / 1024 - 1;
+    assert_eq!(chain.desk.wanted_gas_limit(), Some(30_000_000 + step));
     let vote = chain.api(|api| api.vote_data(FIRST + 3, 0)).unwrap();
     assert_eq!((vote.index, vote.beacon_block_root), (0, second));
     let vote = chain.api(|api| api.vote_data(FIRST + 1, 0)).unwrap();
