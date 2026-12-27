@@ -24,15 +24,14 @@ use crate::source::Source;
 use crate::splitter::Splitter;
 use crate::threads::both;
 use beacon_api::{Identity, MetaData};
+use database::write_whole;
 use enr::Record;
 use follow::Genesis;
 use json::{Json, to_hex};
 use kzg::Setup;
 use p2p_address::SecretKey;
-use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Arc;
 use types::{Root, Spec};
 
@@ -102,25 +101,20 @@ fn read_text(path: &str) -> Option<String> {
     String::from_utf8(files::read(path).ok()?).ok()
 }
 
-/// Writes a new file that only its owner can read.
-fn write_secret(path: &str, text: &str) -> Result<(), String> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true).mode(0o600);
-    options
-        .open(path)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .map_err(|error| format!("{path}: {error}"))
-}
-
-/// The node's key, which is made if there is none.
-fn node_key(path: &str, random: &mut Random) -> Result<[u8; 32], String> {
+/// The node's key, which is made if there is none. The folder's own key is also made again if
+/// it can't be read, as Lodestar does: then only the node's name changes. One that the user
+/// names is the user's.
+pub(crate) fn node_key(path: &str, is_own: bool, random: &mut Random) -> Result<[u8; 32], String> {
     if std::path::Path::new(path).exists() {
-        return read_text(path)
-            .and_then(|text| bytes32(&text))
-            .ok_or_else(|| format!("{path} has no key"));
+        let key = read_text(path).and_then(|text| bytes32(&text));
+        match key {
+            Some(key) => return Ok(key),
+            None if is_own => log(&format!("{path} has no key, so the node gets a new one")),
+            None => return Err(format!("{path} has no key")),
+        }
     }
     let key = random.take()?;
-    write_secret(path, &format!("{}\n", to_hex(&key)))?;
+    write_whole(path, format!("{}\n", to_hex(&key)).as_bytes())?;
     Ok(key)
 }
 
@@ -161,9 +155,7 @@ fn write_beginning(path: &str, beginning: &Beginning) -> Result<(), String> {
     }
     text.push('\n');
     // A crash while writing leaves the old file, or the new one, never a part.
-    let part = format!("{path}.part");
-    files::write(&part, text.as_bytes())?;
-    std::fs::rename(&part, path).map_err(|error| format!("{path}: {error}"))
+    write_whole(path, text.as_bytes())
 }
 
 /// The file with the most custody groups that the node has kept for its validators. It
@@ -173,7 +165,7 @@ fn groups_path(folder: &str) -> String {
 }
 
 pub fn save_groups(folder: &str, groups: u64) -> Result<(), String> {
-    files::write(&groups_path(folder), format!("{groups}\n").as_bytes())
+    write_whole(&groups_path(folder), format!("{groups}\n").as_bytes())
 }
 
 /// Notes in the folder's beginning that the node keeps other columns from `earliest` on, so
@@ -361,7 +353,11 @@ fn join_with(
     let setup = setup.map_err(|_| format!("{} isn't a setup for KZG proofs", place.setup))?;
     let (clock, mut node) = begun?;
     let own_key = format!("{}/node.key", settings.folder);
-    let secret = node_key(place.key.unwrap_or(&own_key), &mut random)?;
+    let secret = node_key(
+        place.key.unwrap_or(&own_key),
+        place.key.is_none(),
+        &mut random,
+    )?;
     let peer = SecretKey::new(&secret, &random.take()?)
         .map(|key| key.public().peer_id())
         .ok_or_else(|| "the node's key isn't in the range for keys".to_string())?;
