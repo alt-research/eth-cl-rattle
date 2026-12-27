@@ -68,7 +68,7 @@ numbers! {
     churn_limit_quotient_gloas, consolidation_churn_limit_quotient,
     max_per_epoch_activation_churn_limit_gloas, proposer_score_boost,
     reorg_head_weight_threshold, reorg_parent_weight_threshold,
-    reorg_max_epochs_since_finalization, deposit_chain_id, deposit_network_id, max_payload_size,
+    reorg_max_epochs_since_finalization, attester_slashings_disabled_epoch, deposit_chain_id, deposit_network_id, max_payload_size,
     max_request_blocks, epochs_per_subnet_subscription, attestation_propagation_slot_range,
     maximum_gossip_clock_disparity, subnets_per_node, attestation_subnet_count,
     attestation_subnet_extra_bits, max_request_blocks_deneb,

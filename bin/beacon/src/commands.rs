@@ -35,6 +35,7 @@ const USAGE: &str = "usage: beacon state [--config FILE] [--threads N] STATE
                      [--checkpoint-sync-tls-certs FILE]
                      [--start finalized|genesis] [--threads N]
                      [--wss-checkpoint ROOT:EPOCH] [--ignore-ws-check]
+                     [--disable-eip-8560]
                      [--execution-endpoint URL --execution-jwt-secret FILE]
        beacon node [--network FOLDER | --config FILE]
                    --data-dir FOLDER --trusted-setup FILE
@@ -44,6 +45,7 @@ const USAGE: &str = "usage: beacon state [--config FILE] [--threads N] STATE
                    [--bootnodes ENR,...] [--node-key FILE] [--gossipsub-port PORT]
                    [--discovery.port PORT] [--listen-address IP]
                    [--discovery.advertise-ip IP[,IP]] [--disable-upnp]
+                   [--disable-eip-8560]
                    [--discovery.target-peers N] [--custody-group-count N]
                    [--threads N] [--light-client-server true|false]
                    [--http-address IP] [--api-port PORT] [--metrics-port PORT]
@@ -130,6 +132,11 @@ Both refuse to go on from a state that is so old that another chain could have b
 up since then, unless --ignore-ws-check is given. With --wss-checkpoint, they stop if
 the final chain doesn't have the block ROOT at the start of EPOCH.
 
+From an epoch that the network's config.yaml names, and until Izar, both refuse blocks
+that slash attesters, as EIP-8560 says: 501248 on mainnet, 373880 on Sepolia and 148672 on
+Hoodi, all on January 7, 2027. --disable-eip-8560 turns that off. It is only of use if most
+others turn it off too.
+
 The node of --checkpoint-sync-url, the builder and the execution client can be at
 https:// addresses, with TLS 1.3. Their certificates are always checked: against the
 roots of --checkpoint-sync-tls-certs or --builder-tls-certs, which replace the
@@ -146,7 +153,7 @@ const MOST_SLOTS: u64 = 100_000;
 
 pub(crate) struct Options {
     command: String,
-    spec: Spec,
+    pub(crate) spec: Spec,
     out: Option<String>,
     threads: usize,
     engine: Option<String>,
@@ -172,6 +179,8 @@ pub(crate) struct Options {
     ip6: Option<Ipv6Addr>,
     /// Whether to ask the router to map the ports.
     maps_ports: bool,
+    /// Whether attesters can always be slashed, also when the network turns that off.
+    slashes_always: bool,
     bootnodes: Vec<Record>,
     target: usize,
     groups: u64,
@@ -279,9 +288,10 @@ fn slasher_options(options: &Options, folder: &str) -> Option<slashing::Options>
 const BOOLEANS: [&str; 1] = ["slasher-broadcast"];
 
 /// The options that take no value.
-const FLAGS: [&str; 6] = [
+const FLAGS: [&str; 7] = [
     "allow-private-builder-urls",
     "archive",
+    "disable-eip-8560",
     "disable-quic",
     "disable-upnp",
     "ignore-ws-check",
@@ -291,6 +301,7 @@ const FLAGS: [&str; 6] = [
 impl Options {
     fn set_flag(&mut self, name: &str) {
         match name {
+            "disable-eip-8560" => self.slashes_always = true,
             "disable-quic" => self.no_quic = true,
             "disable-upnp" => self.maps_ports = false,
             "ignore-ws-check" => self.ignores_age = true,
@@ -437,6 +448,7 @@ pub(crate) fn options(arguments: Vec<String>) -> Result<Options, String> {
         ip: None,
         ip6: None,
         maps_ports: true,
+        slashes_always: false,
         bootnodes: Vec::new(),
         target: 64,
         groups: 0,
@@ -491,6 +503,10 @@ pub(crate) fn options(arguments: Vec<String>) -> Result<Options, String> {
         } else {
             options.paths.push(argument);
         }
+    }
+    // The network's settings can come after this option.
+    if options.slashes_always {
+        options.spec.attester_slashings_disabled_epoch = types::FAR_FUTURE;
     }
     Ok(options)
 }

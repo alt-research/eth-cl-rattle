@@ -152,7 +152,8 @@ impl Store {
         }
         let parent = self.check_place(block)?;
         ensure(
-            fork.slashes_attesters() || block.body.attester_slashings.is_empty(),
+            self.s.slashes_attesters(self.epoch_of(block.slot))
+                || block.body.attester_slashings.is_empty(),
             "a block slashes attesters, which is turned off",
         )?;
         ensure(

@@ -289,7 +289,7 @@ impl<'a> Gate<'a> {
         let epoch = self.store.epoch_of(block.slot);
         let fork = self.store.s.fork_at(epoch);
         or_reject(
-            fork.slashes_attesters() || block.body.attester_slashings.is_empty(),
+            self.store.s.slashes_attesters(epoch) || block.body.attester_slashings.is_empty(),
             "a block slashes attesters, which is turned off",
         )?;
         self.check_age(block.slot)?;

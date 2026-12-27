@@ -213,15 +213,15 @@ impl Operations {
     }
 
     /// Those that slash the most balance, which is what the proposer is rewarded
-    /// for. Nobody is slashed twice. A block from Gloas on may have none, even if some
-    /// came before.
+    /// for. Nobody is slashed twice. For some time before Izar, a block may have none,
+    /// even if some came before.
     fn choose_attester_slashings(
         &self,
         step: &mut Step,
         contents: &mut Contents,
         slashed: &mut Set<u64>,
     ) {
-        if !step.s.fork.slashes_attesters() {
+        if !step.s.slashes_attesters(step.current_epoch()) {
             return;
         }
         let is_izar = step.s.has(Fork::Izar);

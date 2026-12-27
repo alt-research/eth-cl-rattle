@@ -25,6 +25,7 @@ mod news;
 mod older;
 mod older_columns;
 mod packing;
+mod pause;
 mod payloads;
 mod pipe;
 mod prover;

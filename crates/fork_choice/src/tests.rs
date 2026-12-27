@@ -5,11 +5,11 @@ use crate::checkpoints::percent_of;
 use crate::confirmation::View;
 use crate::store::PayloadVote;
 use crate::tree::{add_score, pending};
-use transition::{Shared, Step};
+use transition::{Invalid, Shared, Step};
 use types::{
     Aside, Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
-    Bits, Checkpoint, Extra, FAR_FUTURE, Fork, PqSignature, Root, Seq, Spec, Ssz, Validator,
-    ValidatorPqRegistration,
+    Bits, Checkpoint, Extra, FAR_FUTURE, Fork, PqSignature, Root, Seq, SignedBeaconBlock, Spec,
+    Ssz, Validator, ValidatorPqRegistration,
 };
 
 const COUNT: u64 = 64;
@@ -787,4 +787,31 @@ fn no_state_is_made_for_a_block_that_can_t_be_added() {
     assert!(store.epoch_before(&block).is_none());
     store.entries[0].is_invalid = true;
     assert!(store.epoch_before(&first_block(&store, start)).is_none());
+}
+
+/// Blocks that slash attesters are refused from the epoch that the network names until Izar. That
+/// goes by the block's own slot, also when a node only gets it much later.
+#[test]
+fn blocks_that_slash_attesters_are_refused_for_a_while() {
+    let refusal = Invalid("a block slashes attesters, which is turned off");
+    for (end, epoch, is_refused) in [
+        (1, 0, false),
+        (1, 1, true),
+        (1, 2, true),
+        (1, 3, false),
+        (FAR_FUTURE, 2, false),
+    ] {
+        let mut s = spec(3);
+        s.attester_slashings_disabled_epoch = end;
+        let mut store = store(&s, |_| {});
+        go_to(&mut store, 5 * s.slots_per_epoch);
+        let s = s.at(s.fork_at(epoch));
+        let mut signed = SignedBeaconBlock::zero(&s);
+        signed.message = first_block(&store, epoch * s.slots_per_epoch + 1);
+        let without = store.begin_block(&signed, true).err();
+        assert_ne!(without, Some(refusal), "{end} {epoch}");
+        signed.message.body.attester_slashings = Seq::new(vec![AttesterSlashing::zero(&s)]);
+        let with = store.begin_block(&signed, true).err();
+        assert_eq!(with == Some(refusal), is_refused, "{end} {epoch}: {with:?}");
+    }
 }

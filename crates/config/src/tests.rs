@@ -72,6 +72,37 @@ fn odd_settings() {
     assert!(read_with(in_order).is_ok());
 }
 
+/// Public networks have the pause of slashings for votes even with a file from before it was
+/// planned. Other networks only have it if their file says so.
+#[test]
+fn the_pause_of_attester_slashings() {
+    let end_of = |more: &str| {
+        let text = format!("PRESET_BASE: 'mainnet'\n{more}");
+        read(text.as_bytes())
+            .unwrap()
+            .attester_slashings_disabled_epoch
+    };
+    let mainnet = "CONFIG_NAME: 'mainnet'\nGENESIS_FORK_VERSION: 0x00000000\nDEPOSIT_CHAIN_ID: 1\n";
+    let sepolia = "GENESIS_FORK_VERSION: 0x90000069\nDEPOSIT_CHAIN_ID: 11155111\n";
+    let hoodi = "GENESIS_FORK_VERSION: 0x10000910\nDEPOSIT_CHAIN_ID: 560048\n";
+    let private = "GENESIS_FORK_VERSION: 0x10000038\nDEPOSIT_CHAIN_ID: 3151908\n";
+    for (network, epoch) in [
+        (mainnet, 501_248),
+        (sepolia, 373_880),
+        (hoodi, 148_672),
+        (private, u64::MAX),
+    ] {
+        assert_eq!(end_of(network), epoch);
+        // What the file says counts, even if that is never.
+        for told in [7, u64::MAX] {
+            let line = format!("ATTESTER_SLASHINGS_DISABLED_EPOCH: {told}\n");
+            assert_eq!(end_of(&format!("{network}{line}")), told);
+        }
+    }
+    let minimal = read(b"PRESET_BASE: 'minimal'\nDEPOSIT_CHAIN_ID: 1\n").unwrap();
+    assert_eq!(minimal.attester_slashings_disabled_epoch, u64::MAX);
+}
+
 #[test]
 fn large_numbers() {
     let most = "115792089237316195423570985008687907853269984665640564039457584007913129639935";
