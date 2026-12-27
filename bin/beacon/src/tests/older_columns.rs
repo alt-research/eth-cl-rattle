@@ -137,6 +137,14 @@ fn with_nodes(name: &str, count: usize, look: impl FnOnce(&mut [Node], &[Made]))
 fn begin(nodes: &[Node]) -> (Backfiller, Writer) {
     let mut backfill = Backfiller::new(&nodes[0], KEPT.to_vec(), 0);
     let writer = backfill.take_writer().unwrap();
+    for peer in 1..nodes.len() as u64 {
+        meet(&mut backfill, peer);
+    }
+    (backfill, writer)
+}
+
+/// Another node, which has all blocks and columns, connects.
+fn meet(backfill: &mut Backfiller, peer: u64) {
     let status = StatusV2 {
         fork_digest: [0; 4],
         finalized_root: [0; 32],
@@ -145,10 +153,7 @@ fn begin(nodes: &[Node]) -> (Backfiller, Writer) {
         head_slot: LAST + 40,
         earliest_available_slot: 0,
     };
-    for peer in 1..nodes.len() as u64 {
-        backfill.update(peer, status, (0..128).collect());
-    }
-    (backfill, writer)
+    backfill.update(peer, status, (0..128).collect());
 }
 
 /// The files of a kind in the node's folder.
@@ -395,7 +400,8 @@ fn a_broken_pack_stays_and_costs_nothing() {
 fn a_bad_block_splits_its_pack() {
     for is_beside in [false, true] {
         with_nodes("bad", 3, |nodes, made| {
-            let (mut backfill, writer) = begin(nodes);
+            // It knows the other node only once the first one's block was refused.
+            let (mut backfill, writer) = begin(&nodes[..2]);
             let mut thread = None;
             if is_beside {
                 let (prover, proving) = Prover::new(Arc::clone(&SETUP), 2);
@@ -410,6 +416,9 @@ fn a_bad_block_splits_its_pack() {
                 let earliest = backfill.earliest(&nodes[0]);
                 if told.last() != Some(&earliest) {
                     told.push(earliest);
+                    if earliest == 152 {
+                        meet(&mut backfill, 2);
+                    }
                 }
                 if !backfill.is_fetching() {
                     break;
