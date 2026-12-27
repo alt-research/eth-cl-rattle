@@ -2070,6 +2070,15 @@ fn each_column_comes_back_from_a_pack() {
     let pack = ColumnPack::make(2, blocks.clone()).unwrap();
     let name = Name::numbered(Kind::ColumnPack, 2);
     assert_eq!(pack.name, name);
+    // Columns that never had a file give the same pack, in whatever order they come.
+    let mut loose = Vec::new();
+    for slot in (128..192).step_by(3) {
+        let columns = some_columns(slot, &[127, 0, 64, 63], 2000 + slot as usize);
+        let one = Loose::new(slot, root_of(slot), columns).unwrap();
+        assert_eq!(one.pack(), name);
+        assert_eq!(ColumnPack::add_loose(&mut loose, &one), Some(true));
+    }
+    assert_eq!(ColumnPack::make(2, loose), Some(pack.clone()));
     let bytes = pack.to_bytes();
     assert!(bytes.len() < size * 7 / 10, "{} of {size}", bytes.len());
     assert_eq!(Record::read(&name, bytes.clone()), Ok(pack.clone()));
