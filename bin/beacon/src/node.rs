@@ -1187,30 +1187,36 @@ impl Node<'_> {
     }
 
     /// Has the execution client build a payload on one that is the head's. `None` if it
-    /// doesn't.
+    /// doesn't. `until` says when it is too late for an answer.
     pub fn order_payload(
         &mut self,
         s: &Spec,
         parent: &Root,
         attributes: &PayloadAttributes,
+        until: u64,
     ) -> Result<Option<PayloadId>, String> {
         let safe = self.payload_of(&self.store.justified.root);
         let finalized = self.payload_of(&self.store.finalized.root);
         let Some(engine) = &mut self.payloads.engine else {
             return Err("there is no execution client".to_string());
         };
-        match engine.order_payload(s, &[*parent, safe, finalized], attributes) {
+        match engine.order_payload(s, &[*parent, safe, finalized], attributes, until) {
             Ok(answer) => Ok(answer.payload_id),
             Err(trouble) => Err(self.payloads.fail(trouble)),
         }
     }
 
-    pub fn fetch_payload(&mut self, s: &Spec, id: &PayloadId) -> Result<BuiltPayload, String> {
+    pub fn fetch_payload(
+        &mut self,
+        s: &Spec,
+        id: &PayloadId,
+        until: u64,
+    ) -> Result<BuiltPayload, String> {
         let Some(engine) = &mut self.payloads.engine else {
             return Err("there is no execution client".to_string());
         };
         engine
-            .fetch_payload(s, id)
+            .fetch_payload(s, id, until)
             .map_err(|trouble| self.payloads.fail(trouble))
     }
 

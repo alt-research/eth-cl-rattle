@@ -1,9 +1,11 @@
 // Tests with an execution client that comes and goes.
 
 use super::desk::with_engine;
+use crate::clock::milliseconds;
 use crate::execution::{Engine, Trouble, Watcher};
 use crate::node::Payloads;
 use crate::queue::Queue;
+use engine::PayloadAttributes;
 use fork_choice::{Execution, Verdict};
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -18,6 +20,8 @@ pub(super) enum Mood {
     /// It answers, but with an error to all that matters.
     Confused,
     Silent,
+    /// It sends its answers a byte at a time, and never gets to their end.
+    Dripping,
     /// It closes each connection.
     Gone,
     /// It says that each payload is invalid, after so many milliseconds.
@@ -88,6 +92,14 @@ impl Client {
                             continue;
                         }
                         let asked = String::from_utf8_lossy(&buffer[..count]).into_owned();
+                        if now == Mood::Dripping {
+                            let head = b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n";
+                            let _ = stream.write_all(head);
+                            while stream.write_all(b" ").is_ok() {
+                                std::thread::sleep(Duration::from_millis(50));
+                            }
+                            return;
+                        }
                         let status = "{\"status\":\"VALID\",\"latestValidHash\":null,\"validationError\":null}";
                         let mut code = "200 OK";
                         let result = if asked.contains("exchangeCapabilities") {
@@ -232,6 +244,41 @@ fn a_silent_client_is_not_waited_for_twice() {
     assert!(matches!(answer, Err(Trouble::Away(_))));
     let time = begin.elapsed();
     assert!(time >= Duration::from_millis(400) && time < Duration::from_millis(780));
+}
+
+/// The node does nothing else while it waits for a payload, so an answer that comes a byte at
+/// a time mustn't take it past the time at which the proposal gives up.
+#[test]
+fn a_client_that_drags_out_its_answers_holds_up_a_proposal_only_until_it_gives_up() {
+    let client = Client::new("dripping");
+    let mut engine = client.connect(8000);
+    client.be(Mood::Dripping);
+    let s = Spec::minimal(Fork::Electra);
+    let attributes = PayloadAttributes {
+        timestamp: 1,
+        prev_randao: [2; 32],
+        suggested_fee_recipient: [3; 20],
+        withdrawals: Vec::new(),
+        parent_beacon_block_root: [4; 32],
+        slot_number: 1,
+        target_gas_limit: 36_000_000,
+    };
+    let heads = [[1; 32], [0; 32], [0; 32]];
+    for is_order in [true, false] {
+        let begin = Instant::now();
+        let until = milliseconds() + 400;
+        let trouble = if is_order {
+            engine.order_payload(&s, &heads, &attributes, until).err()
+        } else {
+            engine.fetch_payload(&s, &[5; 8], until).err()
+        };
+        assert!(matches!(trouble, Some(Trouble::Away(_))));
+        let time = begin.elapsed();
+        assert!(time >= Duration::from_millis(390) && time < Duration::from_millis(780));
+    }
+    // A client that is only asked too late isn't away.
+    let late = engine.fetch_payload(&s, &[5; 8], milliseconds());
+    assert!(matches!(late, Err(Trouble::Call(_))));
 }
 
 #[test]

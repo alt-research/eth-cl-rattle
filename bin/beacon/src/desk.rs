@@ -1521,7 +1521,8 @@ impl Ready {
         let Some(errand) = &mut self.errand else {
             return;
         };
-        let answer = node.order_payload(&self.s, &errand.parent_hash, &errand.attributes);
+        let until = errand.gives_up_at();
+        let answer = node.order_payload(&self.s, &errand.parent_hash, &errand.attributes, until);
         match answer {
             Ok(Some(id)) => errand.ordered(milliseconds(), id),
             Ok(None) => errand.failed(milliseconds(), true),
@@ -1535,10 +1536,11 @@ impl Ready {
     /// Waits until the payload is here, or it's too late.
     fn fetch(&mut self, node: &mut Node) -> Result<(), Refusal> {
         while let Some(next) = self.next() {
+            let until = self.errand.as_ref().map_or(0, Errand::gives_up_at);
             match next {
                 Next::Wait(time) => pause(time.clamp(1, LOOK_MS)),
                 Next::Order => self.order(node),
-                Next::Fetch(id) => match node.fetch_payload(&self.s, &id) {
+                Next::Fetch(id) => match node.fetch_payload(&self.s, &id, until) {
                     Ok(built) => self.built = Some(built),
                     Err(reason) => {
                         log(&format!("No payload came: {reason}"));

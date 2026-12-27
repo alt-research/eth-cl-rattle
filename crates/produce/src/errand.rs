@@ -70,6 +70,11 @@ impl Errand {
         self.parent_hash == *parent_hash && self.attributes == *attributes
     }
 
+    /// From when on it's too late, also for an answer that is on its way.
+    pub fn gives_up_at(&self) -> u64 {
+        self.give_up_at
+    }
+
     pub fn next(&self, now: u64) -> Next {
         if now >= self.give_up_at {
             return Next::GiveUp;

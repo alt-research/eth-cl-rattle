@@ -130,15 +130,35 @@ impl Engine {
         self.next_id
     }
 
-    /// Sends a call and gives the body of the answer.
-    fn call(&mut self, body: &str, wait_ms: u64) -> Result<Vec<u8>, Trouble> {
+    /// A call as a request.
+    fn request(&self, body: &str) -> Vec<u8> {
         let now = crate::clock::seconds();
         let address = &self.connection.address;
-        let request = post(address, &engine::token(&self.secret, now), body);
-        let (status, answer) = self
-            .connection
-            .ask(&request, wait_ms)
-            .map_err(Trouble::Away)?;
+        post(address, &engine::token(&self.secret, now), body)
+    }
+
+    /// Sends a call and gives the body of the answer.
+    fn call(&mut self, body: &str, wait_ms: u64) -> Result<Vec<u8>, Trouble> {
+        let request = self.request(body);
+        let answer = self.connection.ask(&request, wait_ms);
+        self.body_of(answer)
+    }
+
+    /// The same for a call that a proposal waits for: the whole answer has to be there by
+    /// `until`, in milliseconds since 1970, also if the client sends it slowly.
+    fn call_by(&mut self, body: &str, wait_ms: u64, until: u64) -> Result<Vec<u8>, Trouble> {
+        let now = milliseconds();
+        if now >= until {
+            return Err(Trouble::Call("it was too late to ask".to_string()));
+        }
+        let request = self.request(body);
+        let until = until.min(now.saturating_add(wait_ms));
+        let answer = self.connection.ask_by(&request, until);
+        self.body_of(answer)
+    }
+
+    fn body_of(&self, answer: Result<(u16, Vec<u8>), String>) -> Result<Vec<u8>, Trouble> {
+        let (status, answer) = answer.map_err(Trouble::Away)?;
         if status != 200 {
             let answer = String::from_utf8_lossy(&answer).into_owned();
             let host = &self.connection.address.host;
@@ -187,12 +207,13 @@ impl Engine {
     }
 
     /// The same, and has it build a payload on that head. `s` has the rules of the new
-    /// payload.
+    /// payload. The answer has to be there by `until`.
     pub fn order_payload(
         &mut self,
         s: &Spec,
         heads: &[Root; 3],
         attributes: &PayloadAttributes,
+        until: u64,
     ) -> Result<ForkchoiceAnswer, Trouble> {
         let id = self.id();
         let [head, safe, finalized] = heads;
@@ -204,7 +225,7 @@ impl Engine {
         let custody = self.custody.as_ref();
         let body = engine::forkchoice_call(s, &forkchoice, Some(attributes), custody, id)
             .ok_or_else(|| Trouble::Call("the fork has no such call".to_string()))?;
-        let answer = self.call(&body, self.wait_ms)?;
+        let answer = self.call_by(&body, self.wait_ms, until)?;
         engine::read_forkchoice_answer(&answer).map_err(|error| Trouble::Call(format!("{error:?}")))
     }
 
@@ -229,16 +250,17 @@ impl Engine {
             .map_err(|error| Trouble::Call(format!("{error:?}")))
     }
 
-    /// Gets a payload that was ordered.
+    /// Gets a payload that was ordered. It has to be there by `until`.
     pub fn fetch_payload(
         &mut self,
         s: &Spec,
         payload: &PayloadId,
+        until: u64,
     ) -> Result<BuiltPayload, Trouble> {
         let id = self.id();
         let body = engine::get_payload(s, payload, id)
             .ok_or_else(|| Trouble::Call("the fork has no such call".to_string()))?;
-        let answer = self.call(&body, FETCH_MS)?;
+        let answer = self.call_by(&body, FETCH_MS, until)?;
         engine::read_built_payload(s, &answer).map_err(|error| Trouble::Call(format!("{error:?}")))
     }
 }
