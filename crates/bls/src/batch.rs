@@ -12,25 +12,31 @@
 //
 // Making the sums costs 16 additions for each point, where checking it alone
 // costs over a hundred doublings. The points go into buckets by eight random
-// bits at a time, and each bucket is added up once for eight of the sums.
+// bits at a time, and each bucket is added up once for eight of the sums. With
+// few points, most of the work would be to add up the 256 buckets. Then they
+// go into 16 buckets by four bits at a time, which costs 32 additions for each.
 
 use crate::curve::Affine;
 use crate::g1::G1Affine;
 use crate::msm::add_up;
 use hashes::{Hasher, sha256_blocks};
 
-/// How many random bits one pass over the points uses.
+/// How many random bits one pass over many points uses. With few, it uses half of them.
 const BITS: usize = 8;
 
-/// How many passes there are. Each uses its own byte of a point's random bytes.
+/// How many passes there are over many points, and half as many as over few. Each uses its
+/// own byte, or half a byte, of a point's random bytes.
 const PASSES: usize = 16;
 
 /// How many buckets a pass has.
 const BUCKETS: usize = 1 << BITS;
 
+/// From so many points on, eight bits at a time take fewer additions than four.
+pub const MANY: usize = 1024;
+
 /// With fewer points than this, checking them one by one is less work, since
 /// the 128 sums have to be checked too.
-pub const WORTH_TOGETHER: usize = 512;
+pub const WORTH_TOGETHER: usize = 160;
 
 /// A hash of all the points.
 fn seed_of(points: &[G1Affine]) -> [u8; 32] {
@@ -76,11 +82,21 @@ fn random_bytes(seed: &[u8; 32], count: usize) -> Vec<[u8; 32]> {
 
 /// The bucket of a point in a pass.
 #[inline(always)]
-fn bucket_of(random: &[[u8; 32]], point: usize, pass: usize) -> usize {
-    let byte = (point % 2).wrapping_mul(PASSES).wrapping_add(pass);
+pub fn bucket_of(random: &[[u8; 32]], point: usize, pass: usize, are_many: bool) -> usize {
+    let place = if are_many { pass } else { pass / 2 };
+    let byte = (point % 2).wrapping_mul(PASSES).wrapping_add(place);
     match random.get(point / 2) {
         Some(hash) => match hash.get(byte) {
-            Some(byte) => *byte as usize,
+            Some(byte) => {
+                let byte = *byte as usize;
+                if are_many {
+                    byte
+                } else if pass % 2 == 0 {
+                    byte % 16
+                } else {
+                    byte / 16
+                }
+            }
             None => 0,
         },
         None => 0,
@@ -95,10 +111,11 @@ fn pass_is_in_subgroup(
     random: &[[u8; 32]],
     pass: usize,
 ) -> bool {
+    let are_many = points.len() >= MANY;
     let mut counts = [0usize; BUCKETS];
     let mut i = 0;
     while i < points.len() {
-        if let Some(count) = counts.get_mut(bucket_of(random, i, pass)) {
+        if let Some(count) = counts.get_mut(bucket_of(random, i, pass, are_many)) {
             *count = count.saturating_add(1);
         }
         i += 1;
@@ -114,7 +131,7 @@ fn pass_is_in_subgroup(
     let mut next = starts;
     let mut j = 0;
     while j < points.len() {
-        if let Some(place) = next.get_mut(bucket_of(random, j, pass)) {
+        if let Some(place) = next.get_mut(bucket_of(random, j, pass, are_many)) {
             if let Some(slot) = sorted.get_mut(*place) {
                 *slot = points[j];
             }
@@ -172,8 +189,13 @@ pub fn are_in_subgroup(points: &[G1Affine]) -> bool {
         return false;
     }
     let mut sorted = vec![Affine::infinity(); points.len()];
+    let passes = if points.len() >= MANY {
+        PASSES
+    } else {
+        PASSES * 2
+    };
     let mut pass = 0;
-    while pass < PASSES {
+    while pass < passes {
         if !pass_is_in_subgroup(points, &mut sorted, &random, pass) {
             return false;
         }

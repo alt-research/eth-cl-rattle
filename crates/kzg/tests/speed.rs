@@ -94,7 +94,7 @@ fn speed() {
         let (cells, proofs) = prover.compute_cells_and_kzg_proofs(&setup, blob).unwrap();
         of_blobs.push((commitment, cells, proofs));
     }
-    for blobs in [5, 10, 20, 32, 40, 64, 80] {
+    for blobs in [5, 10, 19, 20, 24, 32, 40, 64, 80] {
         let (mut c, mut i, mut d, mut p) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for column in [3, 18, 33, 48, 63, 78, 93, 108] {
             for (commitment, cells, proofs) in &of_blobs[..blobs] {
@@ -106,9 +106,11 @@ fn speed() {
         }
         assert_eq!(setup.verify_cell_kzg_proof_batch(&c, &i, &d, &p), Ok(true));
         let count = p.len();
-        time(&format!("verify_cell_kzg_proof_batch, {count} cells"), 5, || {
-            setup.verify_cell_kzg_proof_batch(&c, &i, &d, &p)
-        });
+        time(
+            &format!("verify_cell_kzg_proof_batch, {count} cells"),
+            5,
+            || setup.verify_cell_kzg_proof_batch(&c, &i, &d, &p),
+        );
         time(&format!("read {count} proofs"), 5, || {
             bls::Affine::<bls::Fp>::from_bytes_all(&p)
         });
