@@ -13,6 +13,8 @@ const MOST_KEPT: usize = 1024;
 /// So many payloads may wait whose blocks nobody has seen, and so many of one node.
 const MOST_STRANGE: usize = 32;
 const MOST_STRANGE_OF_ONE: usize = 2;
+/// How many bytes such payloads may have together. One has at most 10 MiB.
+const MOST_STRANGE_BYTES: usize = 64 << 20;
 
 /// How long columns have to come by gossip after their payload.
 const GRACE: u64 = 1500;
@@ -244,20 +246,21 @@ impl Shelf {
     ) -> bool {
         if self.get(root).is_none() {
             let (mut strange, mut of_one) = (0usize, 0usize);
+            let mut bytes = ssz.len();
             for parcel in &self.parcels {
                 if !parcel.is_expected {
                     strange = strange.saturating_add(1);
-                    if parcel
-                        .payload
-                        .as_ref()
-                        .is_some_and(|(peer, _)| *peer == from)
-                    {
-                        of_one = of_one.saturating_add(1);
+                    if let Some((peer, held)) = &parcel.payload {
+                        bytes = bytes.saturating_add(held.len());
+                        if *peer == from {
+                            of_one = of_one.saturating_add(1);
+                        }
                     }
                 }
             }
             if strange >= MOST_STRANGE
                 || of_one >= MOST_STRANGE_OF_ONE
+                || bytes > MOST_STRANGE_BYTES
                 || self.parcels.len() >= MOST_KEPT
             {
                 return false;

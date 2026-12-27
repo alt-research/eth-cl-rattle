@@ -641,6 +641,50 @@ fn many_nodes_cannot_fill_the_pool_with_gifts() {
     assert!(pool.len() < 512);
 }
 
+/// Large blocks that nobody asked for have less room still. Those that were asked for have
+/// theirs all the same.
+#[test]
+fn gifts_have_a_limit_in_bytes() {
+    const MIB: usize = 1 << 20;
+    let large = |slot: u64, size: usize| {
+        let mut block = block(slot, 0, root(slot, 9));
+        block.ssz = vec![0; size];
+        block
+    };
+    let mut pool = Pool::new(10);
+    // One node can send 16 MiB, and not a byte more.
+    assert!(pool.take_block(None, 1, large(100, 10 * MIB), Vec::new(), 0));
+    assert!(!pool.take_block(None, 1, large(101, 6 * MIB + 1), Vec::new(), 0));
+    assert!(pool.take_block(None, 1, large(102, 6 * MIB), Vec::new(), 0));
+    assert!(!pool.take_block(None, 1, large(103, 1), Vec::new(), 0));
+    // All together can send 64.
+    for peer in 2..5 {
+        let slot = 100 * peer;
+        assert!(pool.take_block(None, peer, large(slot, 10 * MIB), Vec::new(), 0));
+        assert!(pool.take_block(None, peer, large(slot + 1, 6 * MIB), Vec::new(), 0));
+    }
+    assert!(!pool.take_block(None, 5, large(500, 1), Vec::new(), 0));
+    assert_eq!(pool.len(), 8);
+    // They don't count for a block that was asked for.
+    let s = Spec::mainnet(Fork::Fulu);
+    let known = |other: &Root| *other == root(10, 0);
+    pool.update(9, status(0, 60), Vec::new());
+    let asks = pool.next(&s, 0, 10, 0, &known);
+    let ask = asks.iter().find(|ask| ask.peer == 9).unwrap();
+    let wanted = || {
+        let mut wanted = block(11, 0, root(10, 0));
+        wanted.ssz = vec![0; 10 * MIB];
+        wanted
+    };
+    assert!(pool.take_block(Some(ask.number), 9, wanted(), Vec::new(), 0));
+    // Nor does that for them.
+    let mut pool = Pool::new(10);
+    pool.update(9, status(0, 60), Vec::new());
+    let number = pool.next(&s, 0, 10, 0, &known)[0].number;
+    assert!(pool.take_block(Some(number), 9, wanted(), Vec::new(), 0));
+    assert!(pool.take_block(None, 9, large(100, 16 * MIB), Vec::new(), 0));
+}
+
 #[test]
 fn a_block_that_has_to_wait_lets_others_go_on() {
     let mut pool = Pool::new(10);
@@ -848,6 +892,23 @@ fn payloads_that_come_before_their_blocks() {
         }
     }
     assert_eq!(count, 32);
+    // Large ones have less room still.
+    let mut other = Pool::new(10);
+    for (peer, size, is_taken) in [
+        (1, 40 << 20, true),
+        (2, (24 << 20) + 1, false),
+        (2, 24 << 20, true),
+        (3, 1, false),
+    ] {
+        let root = root(peer * 1000, 9);
+        assert_eq!(
+            other.take_payload(&root, 11, peer, vec![0; size], false, 0),
+            is_taken
+        );
+    }
+    // The payload of a block that was seen has its place.
+    other.expect_payload(root(11, 0), 11, Vec::new());
+    assert!(other.take_payload(&root(11, 0), 11, 4, vec![0; 10 << 20], false, 0));
     pool.next(&s, 0, 12, 0, &known);
     assert_eq!(pool.payload_count(), 32);
     pool.next(&s, 0, 13, 0, &known);

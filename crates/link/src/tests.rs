@@ -384,6 +384,71 @@ fn only_the_newest_stream_of_gossip_is_read() {
     assert!(link.error().is_none());
 }
 
+/// The parts of requests that never end are in memory, so only two of a kind may be on their
+/// way in at once.
+#[test]
+fn few_requests_come_in_at_once() {
+    let s = spec(Fork::Fulu);
+    let config = yamux::Config {
+        window: 1 << 20,
+        most_streams: 100,
+    };
+    let gossip = vec![b"/meshsub/1.1.0".to_vec()];
+    let mut bad = Connection::dial(&key(1), None, &entropy(10), gossip, config).unwrap();
+    let mut link = Link::new(&s, Side::Accepted, &key(2), &entropy(20), address(), "two").unwrap();
+    carry_raw(&mut bad, &mut link, &s);
+    let ping = reqresp::write_request(&s, &Request::Ping(7));
+    let (start, end) = ping.split_at(ping.len() - 1);
+    let open = |bad: &mut Connection, request: Request, bytes: &[u8]| {
+        let name = request.protocol().id().as_bytes().to_vec();
+        let stream = bad.open(vec![name]).unwrap();
+        assert!(bad.send(stream, bytes));
+        stream
+    };
+    let resets = |events: &[Event]| {
+        let mut found = Vec::new();
+        for event in events {
+            if let Event::Reset(stream) = event {
+                found.push(*stream);
+            }
+        }
+        found
+    };
+    let first = open(&mut bad, Request::Ping(7), start);
+    let second = open(&mut bad, Request::Ping(7), start);
+    let (news, events) = carry_raw(&mut bad, &mut link, &s);
+    assert!(news.is_empty() && resets(&events).is_empty());
+    // A third one that isn't whole has no room, but one of another kind does, and so has one
+    // that comes at once.
+    let third = open(&mut bad, Request::Ping(7), start);
+    let goodbye = Request::Goodbye(goodbye::SHUTDOWN);
+    let other = open(&mut bad, goodbye.clone(), &[]);
+    open(&mut bad, Request::Ping(7), &ping);
+    let (news, events) = carry_raw(&mut bad, &mut link, &s);
+    assert_eq!(resets(&events), [third]);
+    let asked = |news: &[News]| {
+        let is_ping = |item: &&News| matches!(item, News::Asked(_, Request::Ping(7)));
+        news.iter().filter(is_ping).count()
+    };
+    assert_eq!(asked(&news), 1);
+    // Once one of them is whole, there is room again.
+    bad.send(first, end);
+    let (news, events) = carry_raw(&mut bad, &mut link, &s);
+    assert!(asked(&news) == 1 && resets(&events).is_empty());
+    let last = open(&mut bad, Request::Ping(7), start);
+    carry_raw(&mut bad, &mut link, &s);
+    bad.send(second, end);
+    bad.send(last, end);
+    bad.send(other, &reqresp::write_request(&s, &goodbye));
+    let (news, _) = carry_raw(&mut bad, &mut link, &s);
+    assert_eq!(asked(&news), 2);
+    assert!(
+        news.iter()
+            .any(|item| matches!(item, News::Asked(_, found) if *found == goodbye))
+    );
+    assert!(!news.iter().any(|item| matches!(item, News::AskedBadly(_))));
+}
+
 #[test]
 fn names_of_protocols() {
     for protocol in reqresp::PROTOCOLS {
