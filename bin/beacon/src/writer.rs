@@ -5,7 +5,8 @@
 //
 // The chain's thread gives the writer one job at a time and goes on. Each job is written in
 // order: first its records, then, once they outlast a crash, what names them, such as the
-// history. Only when the job is done does the chain's thread tell the database of the
+// history. The columns of whole packs go straight into these, so that they are written once and
+// synced together. Only when the job is done does the chain's thread tell the database of the
 // records, so that nothing is said to be there before it is. With one job at a time, the
 // number that a history takes is still the next one when it is written. Until then, what
 // was fetched waits in its plan, so a slow disk slows the fetching, not the head.
@@ -18,7 +19,7 @@ use crate::join::keep_beginning;
 use crate::node::Node;
 use crate::queue::Queue;
 use database::Files;
-use store::Record;
+use store::{Loose, Name, Record};
 
 /// How long the writer sleeps at most when it has nothing to do. A job, or the chain's end
 /// going away, wakes it sooner.
@@ -26,6 +27,8 @@ const PAUSE_MS: u64 = 1000;
 
 /// What the writer writes, in this order.
 pub struct Job {
+    /// The columns for each of these packs, which have no files yet.
+    pub packs: Vec<(Name, Vec<Loose>)>,
     pub records: Vec<Record>,
     /// Once the records are on the disk: such as the history, which names them.
     pub then: Vec<Record>,
@@ -46,6 +49,8 @@ pub enum Outcome {
 
 /// The records that are on the disk, and what came of the job.
 struct Written {
+    /// The packs that got columns, with the names of all that is in them now.
+    packs: Vec<(Name, Vec<Name>)>,
     records: Vec<Record>,
     outcome: Outcome,
 }
@@ -98,6 +103,9 @@ impl Writes {
     pub fn take(&mut self, node: &mut Node) -> Option<Outcome> {
         let mut outcome = None;
         for written in self.done.take() {
+            for (pack, names) in &written.packs {
+                node.database.learn_columns(pack, names);
+            }
             node.database.learn_records(&written.records);
             outcome = Some(written.outcome);
             self.is_busy = false;
@@ -132,16 +140,33 @@ impl Writer {
     }
 
     fn write(&self, job: Job) -> Written {
-        if let Err(trouble) = self.files.write(&job.records) {
-            // Some may be on the disk, but none counts, as with the database itself.
-            return Written {
-                records: Vec::new(),
-                outcome: Outcome::Failed(trouble),
-            };
+        // Some may be on the disk, but none counts, as with the database itself.
+        let failed = |trouble: String| Written {
+            packs: Vec::new(),
+            records: Vec::new(),
+            outcome: Outcome::Failed(trouble),
+        };
+        let mut packs = Vec::new();
+        let mut records = Vec::new();
+        for (pack, columns) in job.packs {
+            match self.files.write_columns(&pack, &columns) {
+                Ok(Some(names)) => packs.push((pack, names)),
+                // There is a pack that can't be read, so these get files of their own.
+                Ok(None) => {
+                    for loose in columns {
+                        records.extend(loose.record());
+                    }
+                }
+                Err(trouble) => return failed(trouble),
+            }
         }
-        let mut records = job.records;
+        records.extend(job.records);
+        if let Err(trouble) = self.files.write(&records) {
+            return failed(trouble);
+        }
         if let Err(trouble) = self.files.write(&job.then) {
             return Written {
+                packs,
                 records,
                 outcome: Outcome::Unnoted(trouble),
             };
@@ -154,6 +179,10 @@ impl Writer {
             },
             None => Outcome::Written,
         };
-        Written { records, outcome }
+        Written {
+            packs,
+            records,
+            outcome,
+        }
     }
 }

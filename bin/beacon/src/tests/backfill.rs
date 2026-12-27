@@ -283,6 +283,7 @@ pub(super) fn run(
 ) -> usize {
     let (client, servers) = nodes.split_first_mut().unwrap();
     let orders = Queue::new();
+    let all: Vec<u64> = (0..128).collect();
     let mut asked = 0;
     for _ in 0..rounds {
         let now = client.store.time_ms;
@@ -305,7 +306,7 @@ pub(super) fn run(
             let way = ways[ask.peer as usize - 1];
             let library = Library {
                 node: server,
-                columns: &[],
+                columns: &all,
                 earliest: 0,
             };
             let spec = server.settings.spec;
@@ -623,7 +624,7 @@ fn knows_none(database: &Database, made: &[Made]) -> bool {
 }
 
 /// The files with histories in the node's folder, the oldest first.
-fn histories(node: &Node) -> Vec<std::path::PathBuf> {
+pub(super) fn histories(node: &Node) -> Vec<std::path::PathBuf> {
     let folder = format!("{}/history", node.settings.folder);
     let mut files: Vec<_> = std::fs::read_dir(&folder)
         .unwrap()
@@ -634,7 +635,7 @@ fn histories(node: &Node) -> Vec<std::path::PathBuf> {
 }
 
 /// Opens the node's folder again, as a restart would. Its lock goes first.
-fn restart(node: &mut Node) {
+pub(super) fn restart(node: &mut Node) {
     let root = node.genesis.validators_root;
     let spare = format!("{}-spare", node.settings.folder);
     let other = Database::open(&spare, root).unwrap().database;

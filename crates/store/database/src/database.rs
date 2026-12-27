@@ -309,6 +309,12 @@ impl Database {
         self.index.end_packing(pack);
     }
 
+    /// Notes that another thread put columns into a pack that had no files of their own, with
+    /// `Files`. Files that belong into it, too, are still to come there.
+    pub fn learn_columns(&mut self, pack: &Name, names: &[Name]) {
+        self.index.add_packed(pack, names);
+    }
+
     /// Removes the payload of a block, which turned out to be invalid.
     pub fn remove_envelope(&mut self, block: &Root) -> Result<(), String> {
         match self.index.envelope(block) {

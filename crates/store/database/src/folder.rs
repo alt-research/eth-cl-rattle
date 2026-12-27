@@ -5,8 +5,8 @@ use crate::locks::Mutex;
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use store::{
-    Action, ColumnPack, FOLDERS, Kind, MOST_PACKED, Name, Pack, Record, SLASHER_FOLDERS,
-    is_unfinished, removals, unpack_column, writes, writes_together,
+    Action, ColumnPack, FOLDERS, Kind, Loose, MOST_PACKED, Name, Pack, Packed, Record,
+    SLASHER_FOLDERS, is_unfinished, removals, unpack_column, writes, writes_together,
 };
 
 /// The files whose columns go into one pack have at most so many bytes together, as the pack is
@@ -297,14 +297,9 @@ impl Files {
         if size > MOST_COLUMNS {
             return Ok((Vec::new(), Vec::new()));
         }
-        let mut blocks = Vec::new();
-        if let Some(bytes) = read(&self.path, pack)? {
-            let there = Record::read(pack, bytes).and_then(|pack| ColumnPack::blocks(&pack));
-            match there {
-                Ok(there) => blocks = there,
-                Err(_) => return Ok((Vec::new(), Vec::new())),
-            }
-        }
+        let Some(mut blocks) = self.columns_in(pack)? else {
+            return Ok((Vec::new(), Vec::new()));
+        };
         let mut done = Vec::new();
         let mut is_new = false;
         for name in names {
@@ -316,20 +311,53 @@ impl Files {
                 done.push(*name);
             }
         }
-        let mut packed = Vec::with_capacity(blocks.len());
-        for block in &blocks {
-            packed.push(block.name());
-        }
+        let packed = names_of(&blocks);
         if is_new {
             let Some(record) = ColumnPack::make(pack.number, blocks) else {
                 return Err(format!("{} can't be made", pack.path()));
             };
-            for action in writes(&[record]) {
-                perform(&self.path, &action)?;
-            }
+            self.write(&[record])?;
         }
         self.remove(&done)?;
         Ok((packed, done))
+    }
+
+    /// Writes columns that have no files into their pack, beside what it has already. When this
+    /// returns, they outlast a crash. Gives the names of what is in the pack now. `None` if they
+    /// can't be in it, and then nothing was written.
+    pub fn write_columns(
+        &self,
+        pack: &Name,
+        columns: &[Loose],
+    ) -> Result<Option<Vec<Name>>, String> {
+        let Some(mut blocks) = self.columns_in(pack)? else {
+            return Ok(None);
+        };
+        let mut is_new = false;
+        for loose in columns {
+            match ColumnPack::add_loose(&mut blocks, loose) {
+                Some(has_new) => is_new = is_new || has_new,
+                None => return Ok(None),
+            }
+        }
+        let packed = names_of(&blocks);
+        if is_new {
+            let Some(record) = ColumnPack::make(pack.number, blocks) else {
+                return Ok(None);
+            };
+            self.write(&[record])?;
+        }
+        Ok(Some(packed))
+    }
+
+    /// What a pack of columns has, which is nothing if there is none yet. `None` if it can't be
+    /// read. Then nothing takes its place, as someone may still get something out of it.
+    fn columns_in(&self, pack: &Name) -> Result<Option<Vec<Packed>>, String> {
+        let Some(bytes) = read(&self.path, pack)? else {
+            return Ok(Some(Vec::new()));
+        };
+        let there = Record::read(pack, bytes).and_then(|pack| ColumnPack::blocks(&pack));
+        Ok(there.ok())
     }
 
     /// Writes records as the database does. When this returns, they outlast a crash.
@@ -371,6 +399,15 @@ impl Opened {
         }
         self.table.record(name, &self.contents)
     }
+}
+
+/// The columns of each block in a pack, as the names of files with them.
+fn names_of(blocks: &[Packed]) -> Vec<Name> {
+    let mut names = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        names.push(block.name());
+    }
+    names
 }
 
 /// Opens a file. `None` if there is none.
