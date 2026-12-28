@@ -12,7 +12,7 @@ code is written anew from them.
 | Module | What it does |
 |---|---|
 | `hash` | The tweaked hash, Keccak-256 cut to 20 bytes, and the secrets, which SHAKE256 makes from the seed |
-| `verify` | Checks a signature against a public key and a message |
+| `verify` | Checks a signature against a public key and a message, or many of them side by side |
 | `keys` | Makes a key from a seed, its cache, and a key from a cache |
 | `sign` | Signs a message at a leaf: looks for the random number, then walks the chains |
 
@@ -66,6 +66,10 @@ On one thread, with `cargo run --release -p speed -- xmss 1024`, on December 23,
 The times of whole keys are those of a part, times the number of parts. On 16 threads of
 the Xeon, 128 parts took 3.5 s, which would make a whole key in about 31 hours.
 
+Since December 28, 2026, chains and signatures are checked side by side. On that day, `speed xmss 256`
+with proofs took 0.034 ms for a signature on a 2.25 GHz EPYC 7B12, where v0.5.2 took 0.054 ms, and
+0.020 ms for each of the 256 together. Cargo's build has no vectors and took 0.053 ms for each, as before.
+
 Most of a signature's time goes to the search for its random number. The 80 digits of a
 digest add up to 160 once in 84,352 tries on average, and each try is one permutation of
 Keccak. The search pads its input once, and in each try changes only the word of the
@@ -104,6 +108,7 @@ is tested and not proved.
 | The scheme, its addresses, the secrets from the seed and the surrogates | lean-xmss's `Spec.lean` |
 | The least random number that fits, so that signing again gives the same signature | `Spec.lean`, and [leanVM](https://github.com/leanEthereum/leanVM/tree/bindings-v0.26.0/crates/lean_xmss)'s `lean_xmss` |
 | A try that costs one permutation, since the digest's input is one block | leanVM's `lean_xmss` |
+| Each step at once for all chains that take it, and four hashes at a time | leanVM's `lean_xmss` and its `lanes.rs`, and XKCP |
 | Keeping the levels from 10 up, and the cache of level 10 | leanVM's `lean_xmss`, which is py-lean-pq |
 | A key from its cache only with a public key from a trusted place | py-lean-pq's `from_cache_bytes` |
 | A key that makes the part of the tree that it needs, and stands in for the rest | pqc-rattle's signer, which makes a key for a range of leaves |

@@ -2,10 +2,12 @@
 
 use crate::verify::digits;
 use crate::{
-    CHAINS, Key, MESSAGE, NODE, PART, PUBLIC_KEY, SEED, SIGNATURE, leaf_of, part, parts, verify,
+    CHAINS, Key, MESSAGE, NODE, PART, PUBLIC_KEY, SEED, SIGNATURE, Signed, leaf_of, part, parts,
+    verify, which_are_right,
 };
 use hashes::sha256;
 
+#[derive(Clone)]
 struct Sample {
     leaf: u32,
     message: [u8; MESSAGE],
@@ -350,5 +352,147 @@ fn random_numbers_carry_over() {
             }
             assert_eq!(tries, count);
         }
+    }
+}
+
+/// Signatures of a few keys of the specs and of ours, all of which are right.
+fn many() -> Vec<Sample> {
+    let mut all = samples();
+    for number in 0..3 {
+        let mut key = Key::generate(&test_seed(200 + number), 4).unwrap();
+        for leaf in 0..4 {
+            let message = [(16 * number) as u8 + leaf as u8; MESSAGE];
+            all.push(Sample {
+                leaf,
+                message,
+                key: key.public_key(),
+                signature: key.sign(leaf, &message).unwrap(),
+            });
+        }
+    }
+    all
+}
+
+/// What checking them together says.
+fn together(samples: &[Sample]) -> Vec<bool> {
+    let mut all = Vec::new();
+    for sample in samples {
+        all.push(Signed {
+            public_key: &sample.key,
+            message: &sample.message,
+            signature: &sample.signature,
+        });
+    }
+    which_are_right(&all)
+}
+
+/// A signature step by step as the specification has it, with one hash after another.
+fn verify_by_the_book(sample: &Sample) -> bool {
+    let signature = &sample.signature;
+    if signature.len() != SIGNATURE {
+        return false;
+    }
+    let node = |bytes: &[u8]| -> [u8; NODE] { bytes[..NODE].try_into().unwrap() };
+    let (own, root) = (node(&sample.key), node(&sample.key[NODE..]));
+    let leaf = u32::from_be_bytes(signature[..4].try_into().unwrap());
+    let hash = |kind: u8, places: [u32; 3], rest: &[u8]| {
+        let mut message = own.to_vec();
+        message.extend([0; 9]);
+        message.push(kind);
+        for place in places {
+            message.extend(place.to_be_bytes());
+        }
+        message.extend(rest);
+        node(&hashes::keccak256(&message))
+    };
+    let random = node(&signature[4..]);
+    let Some(digits) = digits(&own, &root, leaf, &sample.message, &random) else {
+        return false;
+    };
+    let mut ends = Vec::new();
+    for (i, digit) in digits.iter().enumerate() {
+        let mut value = node(&signature[24 + 20 * i..]);
+        for at in *digit..3 {
+            value = hash(0, [leaf, i as u32, at as u32], &value);
+        }
+        ends.extend(value);
+    }
+    let mut above = hash(1, [leaf, 0, 0], &ends);
+    for height in 0..32 {
+        let sibling = node(&signature[24 + 1600 + 20 * height..]);
+        let index = leaf as u64 >> height;
+        let both = if index % 2 == 1 {
+            [sibling, above]
+        } else {
+            [above, sibling]
+        };
+        above = hash(
+            2,
+            [0, height as u32 + 1, (index >> 1) as u32],
+            both.as_flattened(),
+        );
+    }
+    above == root
+}
+
+#[test]
+fn many_signatures_are_checked_as_one_by_one() {
+    let samples = many();
+    assert_eq!(samples.len(), 17);
+    for count in 0..=samples.len() {
+        assert_eq!(together(&samples[..count]), vec![true; count]);
+        assert_eq!(together(&samples[samples.len() - count..]).len(), count);
+    }
+    for sample in &samples {
+        assert!(verify_by_the_book(sample));
+        assert!(verify(&sample.key, &sample.message, &sample.signature));
+    }
+}
+
+#[test]
+fn a_wrong_signature_is_found_at_every_place() {
+    let good = many();
+    // A byte of the leaf, the random number, the first and the last chain, the path's start and
+    // its end, and then a short signature, a long one, none, and another message or key.
+    let bytes = [3, 4, 24, 1623, 1624, SIGNATURE - 1];
+    for count in 1..=9 {
+        for wrong in 0..count {
+            for way in 0..bytes.len() + 5 {
+                let mut samples = good[..count].to_vec();
+                let sample = &mut samples[wrong];
+                match way.checked_sub(bytes.len()) {
+                    None => sample.signature[bytes[way]] ^= 1,
+                    Some(0) => sample.signature.truncate(SIGNATURE - 1),
+                    Some(1) => sample.signature.push(0),
+                    Some(2) => sample.signature.clear(),
+                    Some(3) => sample.message[39] ^= 1,
+                    Some(_) => sample.key[0] ^= 1,
+                }
+                assert!(!verify_by_the_book(&samples[wrong]));
+                let mut expected = vec![true; count];
+                expected[wrong] = false;
+                assert_eq!(together(&samples), expected, "way {way}");
+            }
+        }
+    }
+}
+
+#[test]
+fn some_of_many_are_wrong() {
+    // Any of them can be wrong, whichever others are: all choices for five, and some for all.
+    let good = many();
+    for choice in (0..32u32).chain((1..60).map(|i| i * 0x1_2345 % (1 << 17))) {
+        let count = if choice < 32 { 5 } else { good.len() };
+        let mut samples = good[..count].to_vec();
+        let mut expected = Vec::new();
+        for (i, sample) in samples.iter_mut().enumerate() {
+            let is_wrong = choice >> i & 1 == 1;
+            if is_wrong {
+                // Some are wrong at once, and others only at the end.
+                sample.signature[(i * 397 + choice as usize) % SIGNATURE] ^= 0x40;
+            }
+            expected.push(!is_wrong);
+        }
+        assert_eq!(together(&samples), expected, "{choice:x}");
     }
 }

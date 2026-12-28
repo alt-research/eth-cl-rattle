@@ -2,9 +2,9 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.xmss.crate.given use
-    hash-chain-given, hash-starts-given, keys-climb-given, keys-impl-Key-path-given, keys-one_time-given,
+    hash-chain-given, hash-leaf_input-given, hash-starts-given, keys-climb-given, keys-impl-Key-path-given, keys-one_time-given,
     keys-pairs-given, keys-subtree-given, keys-upper-given, sign-impl-Key-sign-given, sign-search-given,
-    verify-digits-given, verify-verify-given
+    verify-digits_of-given
 from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌^◌
 
 abbrev pub hash-chain {𝓁} : hash-chain-given {𝓁, _}
@@ -71,16 +71,14 @@ sign-impl-Key-sign = record {
   loop-z-measure = λ now. 32 - now.z;
 }
 
-abbrev pub verify-digits {𝓁} : verify-digits-given {𝓁, _}
-verify-digits = record {
+abbrev pub hash-leaf_input {𝓁} : hash-leaf_input-given {𝓁, _}
+hash-leaf_input = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. 80 - now.i;
 }
 
-abbrev pub verify-verify {𝓁} : verify-verify-given {𝓁, _}
-verify-verify = record {
+abbrev pub verify-digits_of {𝓁} : verify-digits_of-given {𝓁, _}
+verify-digits_of = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. 80 - now.i;
-  loop-height = λ now. ⊤;
-  loop-height-measure = λ now. 32 - now.height;
 }
