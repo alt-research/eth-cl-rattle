@@ -1,9 +1,9 @@
 // Payloads that come apart from their blocks (EIP-7732), and the votes on
 // whether they came in time.
 
-use crate::checkpoints::{percent_of, voting_balances};
+use crate::checkpoints::percent_of;
 use crate::execution::{Execution, NO_ANSWER, Payload, Verdict};
-use crate::store::{PayloadVote, Store, UNKNOWN};
+use crate::store::{Balances, PayloadVote, Store, UNKNOWN};
 use crate::tree::{PayloadStatus, Scores, score_of};
 use transition::{Invalid, Outcome, Step, ensure, has_whole_transactions, versioned_hash};
 use types::network::PayloadAttestationMessage;
@@ -251,21 +251,21 @@ impl Store {
             // From Izar on, only the core counts.
             let checkpoint = self.counted(&self.justified);
             let found = self.at_checkpoint(&checkpoint, |step| {
-                let is_izar = step.s.has(Fork::Izar);
-                let core = if is_izar {
-                    voting_balances(step, true)
+                let core = if step.s.has(Fork::Izar) {
+                    Some(Balances::new(step, checkpoint))
                 } else {
-                    Vec::new()
+                    None
                 };
                 let mut sum: u64 = 0;
                 for suspect in &suspects {
-                    let balance = if is_izar {
-                        core.get(*suspect).copied()
-                    } else {
-                        let validator = step.state.validators.get(*suspect);
-                        validator.map(|validator| validator.effective_balance)
+                    let balance = match &core {
+                        Some(core) => core.with_slashed(*suspect),
+                        None => match step.state.validators.get(*suspect) {
+                            Some(validator) => validator.effective_balance,
+                            None => 0,
+                        },
                     };
-                    sum = sum.saturating_add(balance.unwrap_or(0));
+                    sum = sum.saturating_add(balance);
                 }
                 sum
             })?;

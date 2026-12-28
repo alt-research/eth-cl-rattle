@@ -1,6 +1,6 @@
 // The tree of blocks, and the votes for its nodes.
 
-use crate::store::{Entry, Message, Store};
+use crate::store::{Balances, Entry, Message, Store};
 use transition::Outcome;
 use types::{BeaconState, Checkpoint, Fork, Root};
 
@@ -210,6 +210,14 @@ impl Store {
             Some(tally) => self.with_descendants(tally.clone()),
             None => Vec::new(),
         })
+    }
+
+    /// The same with the balances of any checkpoint.
+    pub(crate) fn scores_with(&mut self, balances: &Balances) -> Outcome<Scores> {
+        if self.balances()?.checkpoint == balances.checkpoint {
+            return self.justified_scores();
+        }
+        Ok(self.attestation_scores(&balances.each))
     }
 
     /// Changes the tally after a validator's vote has changed.

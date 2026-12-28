@@ -3,6 +3,7 @@
 use crate::execution::Payload;
 use crate::resting::{RESTING, Wanted};
 use crate::tree::{PayloadStatus, Scores};
+use std::sync::Arc;
 use table::Table;
 use transition::math::{divide, remainder};
 use transition::{Invalid, Outcome, Shared, Step, Totals, ensure};
@@ -115,11 +116,15 @@ pub struct CheckpointState {
     pub totals: Totals,
 }
 
-/// How much validators count, as of the justified checkpoint.
+/// How much validators count, as of a checkpoint.
 pub(crate) struct Balances {
     pub checkpoint: Checkpoint,
     /// The effective balance, or 0 if the validator is slashed or not active.
     pub each: Vec<u64>,
+    /// The balances of those who are active and yet slashed, by their numbers.
+    pub slashed: Table<u64, u64>,
+    /// What all count together, with the slashed ones.
+    pub total: u64,
     /// What a hundredth of a slot's committees has, times a hundred.
     pub per_slot: u64,
 }
@@ -148,7 +153,8 @@ pub struct Store {
     /// One more of them, which someone made for a block. Whether anyone needs it as that of a
     /// checkpoint isn't known yet, so there is never more than one.
     pub(crate) ahead: Option<CheckpointState>,
-    pub(crate) balances: Option<Balances>,
+    /// Those of the justified checkpoint.
+    pub(crate) balances: Option<Arc<Balances>>,
     pub(crate) messages: Vec<Option<Message>>,
     /// What votes for each node itself, with the balances above. It changes with each vote,
     /// since counting all of them takes long. `None` if they have to be counted again.

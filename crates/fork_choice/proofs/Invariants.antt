@@ -3,7 +3,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.fork_choice.crate.given use
     attestations-impl-Store-stop_counting-given, blocks-has_reached-given,
-    confirmation-impl-View-a-committee_place-given, confirmation-impl-View-a-honest_target_support-given,
+    confirmation-impl-View-a-committee_place-given,
     head-impl-Store-leaves-given, head-impl-Store-viable_nodes-given,
     payloads-impl-Store-count_payload_vote-given, payloads-impl-Store-count_payload_votes-given,
     payloads-impl-Store-should_boost-given, proposer-impl-Store-is_equivocation-given,
@@ -28,12 +28,6 @@ abbrev pub payloads-impl-Store-should_boost {𝓁} : payloads-impl-Store-should_
 payloads-impl-Store-should_boost = record {
   loop-place = λ now. ⊤;
   loop-place-measure = λ now. length now.self.entries - now.place;
-}
-
-abbrev pub confirmation-impl-View-a-honest_target_support {𝓁} : confirmation-impl-View-a-honest_target_support-given {𝓁, _}
-confirmation-impl-View-a-honest_target_support = record {
-  loop-validator = λ now. ⊤;
-  loop-validator-measure = λ now. length now.source.voting - now.validator;
 }
 
 abbrev pub head-impl-Store-viable_nodes {𝓁} : head-impl-Store-viable_nodes-given {𝓁, _}
