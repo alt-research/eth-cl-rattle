@@ -5,7 +5,7 @@ use crate::network::subnets::Subnets;
 use gossip::Topic;
 use gossipsub::{Clock, MessageId, Rules, TopicConfig};
 use hashes::sha256;
-use snappy::{compress, decompress};
+use snappy::{compress, decompress, decompressed_length};
 use types::{Fork, Spec};
 
 /// `MAX_PAYLOAD_SIZE` of the consensus specs.
@@ -80,6 +80,12 @@ impl Rules for Beacon {
         // Numbers can be written with zeros in front, too.
         is_there && self.digests.contains(&digest) && found.name(digest) == topic
     }
+
+    /// The router keeps the message as it came, and the chain gets it unpacked.
+    fn size(&self, _: &[u8], data: &[u8]) -> usize {
+        let unpacked = decompressed_length(data).unwrap_or(0).min(MOST);
+        unpacked.saturating_add(data.len())
+    }
 }
 
 /// The topics that this node joins under the rules of an epoch, for its columns and the
@@ -142,9 +148,12 @@ pub fn rating(s: &Spec, topic: Topic, clock: &Clock) -> TopicConfig {
         }
         // A quarter of the sync committee, in every slot. Prysm gives all four 0.4.
         Topic::SyncMessage(_) => TopicConfig::ethereum(clock, 0.1, 128.0, 1.0),
-        // A block isn't complete before these have come, so slow peers are swapped, as for
-        // blocks. They have little influence on scores, as the rest has.
-        Topic::Payload | Topic::Column(_) => TopicConfig::ethereum(clock, 0.05, 1.0, 20.0).timed(),
+        // A block isn't complete before these have come, so slow peers are swapped and other
+        // messages leave room for them, as for blocks. They have little influence on scores,
+        // as the rest has.
+        Topic::Payload | Topic::Column(_) => TopicConfig::ethereum(clock, 0.05, 1.0, 20.0)
+            .timed()
+            .vital(),
         // These have little influence but for messages that break the rules.
         _ => TopicConfig::ethereum(clock, 0.05, 1.0, 20.0),
     }

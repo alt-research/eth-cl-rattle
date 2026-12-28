@@ -6,7 +6,7 @@ use crate::network::mapping::Outside;
 use crate::network::subnets::Subnets;
 use crate::network::udp::{self, Reader};
 use crate::queue::{Bell, Queue};
-use discv5::{Discovery, Family, Found, Settings};
+use discv5::{Discovery, Family, Found, Limits, Rate, Settings};
 use enr::{Address, Builder, Endpoint, ForkId, Record, count, fork_id};
 use p2p_address::{PeerId, PublicKey};
 use peers::{Contact, Elsewhere};
@@ -29,6 +29,15 @@ const APART: u64 = 250;
 /// How many packets wait at most for the network's thread. More are lost, as they would be in
 /// the socket.
 const MOST_WAITING: usize = 1024;
+/// How many of them may come from one address: half of the places at once, and then 500 in a
+/// second. Discovery has a lower limit of its own, but looks at the answers to what it asked
+/// all the same, which it can only if they get this far. All together have no limit here but
+/// the places.
+const FROM_ONE: Rate = Rate {
+    burst: 512,
+    pause: 2,
+};
+const FROM_ALL: Rate = Rate { burst: 1, pause: 0 };
 
 pub struct Finder {
     socket: Arc<UdpSocket>,
@@ -247,9 +256,10 @@ impl Finder {
     }
 
     /// What takes the packets from the socket, on a thread of its own. It stops when this is
-    /// gone.
-    pub fn reader(&self) -> Reader {
+    /// gone. `secret` is a random number.
+    pub fn reader(&self, secret: &[u8; 32]) -> Reader {
         Reader::new(&self.socket, &self.arrived, MOST_WAITING)
+            .limited(Limits::new(secret, FROM_ONE, FROM_ALL))
     }
 
     /// When `run` has to look at the timers of discovery next, in milliseconds.

@@ -4,6 +4,7 @@
 use crate::network::udp::{Reader, blocking};
 use crate::pipe::{Door, Pipe};
 use crate::queue::{Bell, Queue};
+use discv5::{Limits, Rate};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
@@ -281,4 +282,36 @@ fn datagrams_wake_their_reader_s_owner_and_it_stops_then() {
         "{:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn one_address_can_not_fill_a_socket_s_queue() {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let address: SocketAddr = socket.local_addr().unwrap();
+    blocking(&socket).unwrap();
+    let socket = Arc::new(socket);
+    let arrived = Queue::new();
+    let each = Rate {
+        burst: 50,
+        pause: LONG_MS,
+    };
+    let all = Rate { burst: 1, pause: 0 };
+    let limits = Limits::new(&[1; 32], each, all);
+    let reader = Reader::new(&socket, &arrived, 1000).limited(limits);
+    let reading = thread::spawn(move || reader.run());
+    // Another port makes no difference, but another address does.
+    for (from, count) in [("127.0.0.1", 40), ("127.0.0.1", 40), ("127.0.0.2", 45)] {
+        let sender = UdpSocket::bind((from, 0)).unwrap();
+        for round in 0..count {
+            sender.send_to(&[round], address).unwrap();
+        }
+    }
+    thread::sleep(Duration::from_millis(200));
+    let mut counts = [0; 2];
+    for (_, from) in arrived.take() {
+        counts[(from.ip() != address.ip()) as usize] += 1;
+    }
+    assert_eq!(counts, [50, 45]);
+    drop(arrived);
+    reading.join().unwrap();
 }

@@ -30,7 +30,7 @@ use discover::{Finder, LATER, SOME_TIME, SOON, contact};
 use discv5_secp256k1::expand;
 use enr::{Record, node_id};
 use gossip::Topic;
-use gossipsub::{Gossipsub, MessageId, TopicConfig, Verdict};
+use gossipsub::{Gossipsub, TopicConfig, Verdict};
 use link::{Link, News, Reason, Side};
 use listen::Families;
 use mapping::Outside;
@@ -127,8 +127,9 @@ const GRACE: u64 = MINUTE;
 const PRUNED_REST: u64 = 5 * MINUTE;
 
 /// How many messages may wait for a verdict, and how many bytes they may have together.
-/// Others are dropped then. Each can have 10 MiB, though it takes less than half a megabyte on
-/// the network.
+/// Others are dropped then, and can come again. Each can have 10 MiB, though it takes less
+/// than half a megabyte on the network. Neither one node nor the messages that aren't of
+/// blocks can take all of this.
 const MOST_PENDING: usize = 2048;
 const MOST_PENDING_BYTES: usize = 256 << 20;
 
@@ -360,10 +361,6 @@ struct Network {
     status: Option<StatusV2>,
     follows: bool,
     columns: Share,
-    /// The messages that wait for a verdict, with their lengths, and how long they are
-    /// together.
-    pending: Vec<(MessageId, usize)>,
-    pending_bytes: usize,
     /// The last record that the chain was told.
     record: String,
     /// The UDP socket of QUIC, unless QUIC is off.
@@ -491,6 +488,8 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     let mut config = gossipsub::Config::ethereum(&times);
     // A block that comes late loses its votes, so this node's own messages take no detour.
     config.flood_publish = true;
+    config.most_pending = MOST_PENDING;
+    config.most_pending_bytes = MOST_PENDING_BYTES;
     let gossip = Gossipsub::new(config, &random.take()?, now);
     let mut network = Network {
         rules: Beacon::new(&clock, epoch),
@@ -519,8 +518,6 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         status: None,
         follows: false,
         columns,
-        pending: Vec::new(),
-        pending_bytes: 0,
         record: String::new(),
         quic,
         without_quic: Vec::new(),
@@ -536,7 +533,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     };
     network.tell(Event::MetaData(network.place.metadata()));
     // Discovery's packets and QUIC's datagrams are read on threads of their own.
-    let finding = network.finder.reader();
+    let finding = network.finder.reader(&network.random.take()?);
     let reading = network.quic.as_ref().map(Quic::reader);
     let run = move || both(move || finding.run(), move || network.run(now)).1;
     match reading {
@@ -693,16 +690,7 @@ impl Network {
                     }
                 }
                 Order::Custody(groups) => self.keep_groups(groups, now),
-                Order::Verdict(id, verdict) => {
-                    let place = self.pending.iter().position(|(other, _)| *other == id);
-                    if let Some(place) = place
-                        && place < self.pending.len()
-                    {
-                        let (_, length) = self.pending.swap_remove(place);
-                        self.pending_bytes = self.pending_bytes.saturating_sub(length);
-                    }
-                    self.gossip.report(&id, verdict, now);
-                }
+                Order::Verdict(id, verdict) => self.gossip.report(&id, verdict, now),
                 Order::Blame(number, fault) => {
                     if let Some(place) = self.place(number) {
                         self.blame(place, fault, now);
@@ -1949,13 +1937,6 @@ impl Network {
                 self.gossip.report(&id, Verdict::Reject, now);
                 continue;
             };
-            let bytes = self.pending_bytes.saturating_add(data.len());
-            if self.pending.len() >= MOST_PENDING || bytes > MOST_PENDING_BYTES {
-                self.gossip.report(&id, Verdict::Ignore, now);
-                continue;
-            }
-            self.pending.push((id, data.len()));
-            self.pending_bytes = bytes;
             let mut number = 0;
             for call in &self.calls {
                 if call.name == Some(from) {

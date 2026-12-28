@@ -3,14 +3,15 @@
 use super::free_port;
 use crate::clock::{microseconds, milliseconds, pause};
 use crate::join::{first_whole_slot, groups_to_keep};
-use crate::network::discover::contact;
+use crate::network::discover::{Finder, contact};
+use crate::network::listen::Families;
 use crate::network::place::Place;
 use crate::network::rules::{Beacon, pack, rating, topics, unpack};
 use crate::network::subnets::{Joined, Subnets, long_lived};
 use crate::network::{
     Clock, Event, Order, Queues, Random, Settings, Share, custody_columns, run, udp,
 };
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
 use crate::threads::both;
 use beacon_api::MetaData;
 use enr::Builder;
@@ -241,7 +242,8 @@ fn bad_votes_cost_as_much_as_bad_blocks() {
     }
 }
 
-/// Slow peers are swapped where the node waits for messages, and only there.
+/// Slow peers are swapped where the node waits for messages, and only there. Other messages
+/// leave room for these.
 #[test]
 fn what_a_block_consists_of_is_timed() {
     let s = Spec::mainnet(Fork::Gloas);
@@ -255,6 +257,7 @@ fn what_a_block_consists_of_is_timed() {
         (Topic::Exit, false),
     ] {
         assert_eq!(rating(&s, topic, &clock).is_timed, is_timed);
+        assert_eq!(rating(&s, topic, &clock).is_vital, is_timed);
     }
 }
 
@@ -295,6 +298,21 @@ fn topics_from_izar_on() {
     for name in [[0; 32], [7; 32], [0xff; 32]] {
         assert_eq!(long_lived(&izar, &name, 54321), votes(&[0]));
     }
+}
+
+/// While a message waits, there are the bytes that came and those of what is in them, which
+/// can't be more than any message may have.
+#[test]
+fn what_a_message_takes_while_it_waits() {
+    let rules = Beacon::new(&clock(), 0);
+    let name = Topic::Block.name(clock().digest(0));
+    let (packed, _) = pack(&name, &[7; 100_000]);
+    assert!(packed.len() < 10_000);
+    assert_eq!(rules.size(&name, &packed), 100_000 + packed.len());
+    // One that says it has 4 GiB, and one that says nothing.
+    let long = [0xff, 0xff, 0xff, 0xff, 0x0f, 0];
+    assert_eq!(rules.size(&name, &long), (10 << 20) + 6);
+    assert_eq!(rules.size(&name, &[0xff; 3]), 3);
 }
 
 /// The part of an RPC that says that a node has joined a topic.
@@ -654,9 +672,51 @@ fn messages_that_wait_have_a_limit_in_bytes() {
     );
 }
 
-/// Sends long blocks to another node that judges none of them, and counts the bytes of those
-/// that wait.
-fn flood(ours: &Ends, theirs: &Ends, port: u16) {
+/// Blocks come through, however many other messages wait for a verdict.
+#[test]
+fn messages_leave_room_for_blocks() {
+    let port = free_port();
+    let (settings, queues, ours) = node(1, free_port());
+    let (other_settings, other_queues, theirs) = node(2, port);
+    let work = move || {
+        befriend(&ours, &theirs, port);
+        for i in 0..2500u32 {
+            ours.orders.put(Order::Publish {
+                topic: Topic::Exit,
+                epoch: 2,
+                data: i.to_le_bytes().to_vec(),
+            });
+            if i % 50 == 49 {
+                pause(5);
+            }
+        }
+        pause(500);
+        let mut waiting = 0;
+        for event in theirs.events.take() {
+            waiting += matches!(event, Event::Message { .. }) as usize;
+        }
+        assert_eq!(waiting, 1536);
+        ours.orders.put(Order::Publish {
+            topic: Topic::Block,
+            epoch: 2,
+            data: vec![1; 100_000],
+        });
+        theirs.wait("block", |event| match event {
+            Event::Message { topic, .. } => {
+                assert_eq!(topic, Topic::Block);
+                Some(())
+            }
+            _ => None,
+        });
+    };
+    both(
+        move || run(settings, queues),
+        move || both(move || run(other_settings, other_queues), work),
+    );
+}
+
+/// Has the first node dial the second, and waits until they talk.
+fn befriend(ours: &Ends, theirs: &Ends, port: u16) {
     for ends in [ours, theirs] {
         // Once it has started.
         ends.wait("metadata", metadata);
@@ -679,6 +739,12 @@ fn flood(ours: &Ends, theirs: &Ends, port: u16) {
     ours.wait("status", status);
     theirs.wait("status", status);
     pause(500);
+}
+
+/// Sends long blocks to another node that judges none of them, and counts the bytes of those
+/// that wait.
+fn flood(ours: &Ends, theirs: &Ends, port: u16) {
+    befriend(ours, theirs, port);
     let mut waiting = 0usize;
     for i in 0..40 {
         // Each takes some 400 kB on the network.
@@ -702,6 +768,61 @@ fn flood(ours: &Ends, theirs: &Ends, port: u16) {
         }
     }
     assert!(waiting > 64 << 20 && waiting <= 256 << 20, "{waiting}");
+}
+
+/// Whatever one address sends to discovery's socket while the network's thread is busy, those
+/// of others are still there once it has time.
+#[test]
+fn one_address_can_not_keep_others_from_discovery() {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let here = socket.local_addr().unwrap();
+    let place = place();
+    let mut card = place.card(&clock(), 2);
+    card.ip = Some(Ipv4Addr::LOCALHOST);
+    card.udp = here.port();
+    let (secret, seed) = ([1; 32], [2; 32]);
+    let (v4, bell) = (Families::V4, Bell::new());
+    let nobody = Vec::new();
+    let mut finder = Finder::new(
+        &secret, &seed, 1, &card, nobody, socket, v4, v4, false, &bell,
+    )
+    .unwrap();
+    let reader = finder.reader(&[3; 32]);
+    // Packets of nodes that the finder doesn't know. It has to ask who they are.
+    let to = enr::Record::from_text(&finder.text()).unwrap();
+    let packet = |secret: u8| {
+        let own = Builder::new(1).sign(&[secret; 32], &seed).unwrap();
+        let settings = discv5::Settings {
+            family: discv5::Family::V4,
+            bootnodes: Vec::new(),
+            protocols: Vec::new(),
+            may_move: false,
+        };
+        let mut other = discv5::Discovery::new(&[secret; 32], &own, &seed, settings);
+        other.talk(0, &to, b"any", b"thing").unwrap();
+        other.take_packets().pop().unwrap().1
+    };
+    let work = move || {
+        let one = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let flood = packet(4);
+        for i in 0..3000 {
+            one.send_to(&flood, here).unwrap();
+            // The socket itself holds only some hundred.
+            if i % 100 == 99 {
+                pause(5);
+            }
+        }
+        let another = UdpSocket::bind("127.0.0.2:0").unwrap();
+        another
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        another.send_to(&packet(5), here).unwrap();
+        pause(200);
+        finder.run(milliseconds(), 1 << 40, 0);
+        let (size, from) = another.recv_from(&mut [0; 2000]).unwrap();
+        assert!(size >= 63 && from == here);
+    };
+    both(move || reader.run(), work);
 }
 
 #[test]
