@@ -1283,7 +1283,7 @@ impl Node<'_> {
 
     /// The hash of the last payload that is surely in a block's chain, or zeros if the block
     /// isn't there any more. From Gloas on, the block's own payload may be left out.
-    fn payload_of(&self, root: &Root) -> Root {
+    pub fn payload_of(&self, root: &Root) -> Root {
         let place = self.store.find(root);
         match place.and_then(|place| self.store.entries.get(place)) {
             Some(entry) if entry.has_late_payload() => entry.parent_hash,

@@ -680,21 +680,19 @@ impl Pool {
         self.shelf.remove(root);
     }
 
-    /// Takes a column that was checked. It can come before its block.
-    pub fn take_column(&mut self, root: &Root, index: u64, ssz: Vec<u8>) {
+    /// Takes a column that was checked. It can come before its block. Gives whether it was missing.
+    pub fn take_column(&mut self, root: &Root, index: u64, ssz: Vec<u8>) -> bool {
         if self.shelf.is_expected(root) {
-            self.shelf.take_column(root, index, ssz);
-            return;
+            return self.shelf.take_column(root, index, ssz);
         }
         for held in self.held.iter_mut() {
             if held.block.place.root == *root {
-                put_column(held, index, ssz);
-                return;
+                return put_column(held, index, ssz);
             }
         }
         for early in &self.early {
             if early.root == *root && early.index == index {
-                return;
+                return false;
             }
         }
         if self.early.len() >= MOST_EARLY {
@@ -709,6 +707,7 @@ impl Pool {
             index,
             ssz,
         });
+        true
     }
 
     /// Whether all columns of a payload are here that this node keeps.
@@ -1645,8 +1644,8 @@ impl Pool {
     }
 }
 
-/// Adds a column to a block that waits for it.
-fn put_column(held: &mut Held, index: u64, ssz: Vec<u8>) {
+/// Adds a column to a block that waits for it. Gives whether that lacked it.
+fn put_column(held: &mut Held, index: u64, ssz: Vec<u8>) -> bool {
     let mut was_missing = false;
     let missing = std::mem::take(&mut held.missing);
     for other in missing {
@@ -1659,6 +1658,7 @@ fn put_column(held: &mut Held, index: u64, ssz: Vec<u8>) {
     if was_missing {
         held.columns.push((index, ssz));
     }
+    was_missing
 }
 
 /// The columns of a block to ask a node for now. What the node said about its head may be

@@ -601,7 +601,8 @@ fn gifts() {
     pool.update(1, status(0, 10), vec![1, 2]);
     let known = |other: &Root| *other == root(10, 0);
     // A column that comes before its block, and one that comes after it.
-    pool.take_column(&root(11, 0), 2, vec![2]);
+    assert!(pool.take_column(&root(11, 0), 2, vec![2]));
+    assert!(!pool.take_column(&root(11, 0), 2, vec![2]));
     assert!(pool.take_block(None, 1, block(11, 0, root(10, 0)), vec![1, 2], 0));
     assert!(!pool.take_block(None, 1, block(11, 0, root(10, 0)), vec![1, 2], 0));
     assert!(pool.take_ready(&on(root(10, 0)), 0).is_none());

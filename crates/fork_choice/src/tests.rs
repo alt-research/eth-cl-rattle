@@ -1,11 +1,12 @@
 // The rules from Izar on that the official tests don't reach. Those cover the rest.
 
 use crate::checkpoints::percent_of;
-use crate::confirmation::View;
+use crate::confirmation::{FastConfirmation, Span, View};
 use crate::resting::stays_long;
 use crate::store::{CheckpointState, PayloadVote};
 use crate::tree::{add_score, pending};
 use crate::{RESTING, Store, Wanted};
+use std::sync::Arc;
 use transition::{Invalid, Shared, Step, Totals};
 use types::{
     Aside, Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
@@ -271,18 +272,101 @@ fn a_whole_epoch_can_lack_some_of_the_core() {
     let mut store = changing_core(&s);
     go_to(&mut store, 2 * slots);
     let genesis = store.justified;
+    let balances = store.balances_at(&genesis).unwrap();
     let mut view = View::new(&mut store, 0);
-    let source = view.source(&genesis).unwrap();
     // In its own epoch, all of the core attest, and so does the orbit, which doesn't count.
     assert_eq!(view.members(0, slots - 1).unwrap().len() as u64, CORE + 8);
-    let own = view.committee_weight(&source, 0, slots - 1).unwrap();
+    let mut span = Span::new(&balances, slots - 1);
+    let own = view.weigh(&balances, &mut span, 0).unwrap().all;
     assert_eq!(own, CORE * BALANCE);
     // In the next one, only those attest who are in both cores, or in its orbit.
-    let next = view
-        .committee_weight(&source, slots, 2 * slots - 1)
-        .unwrap();
+    let mut span = Span::new(&balances, 2 * slots - 1);
+    let next = view.weigh(&balances, &mut span, slots).unwrap().all;
     let both = CORE - (COUNT - CORE);
     assert_eq!(next, (both + 8) * BALANCE);
+}
+
+/// However many blocks are looked at, each slot is added up once, and that gives what it gives
+/// from the start: all members once, also those who attest in two epochs.
+#[test]
+fn a_span_counts_each_member_once() {
+    let s = spec(FAR_FUTURE);
+    let slots = s.slots_per_epoch;
+    let mut store = store(&s, |state| {
+        for index in 0..COUNT as usize {
+            let validator = state.validators.get_mut(index).unwrap();
+            validator.effective_balance = BALANCE + index as u64 * 1_000_000_000;
+            if index % 9 == 0 {
+                validator.set_slashed();
+            }
+        }
+    });
+    let mut state = store.entries[0].state.clone().unwrap();
+    state.slot = slots;
+    let mut block = BeaconBlock::zero(&s);
+    block.slot = slots;
+    block.parent_root = store.entries[0].root;
+    let entry = store.new_entry([7; 32], &block, state, Some(0));
+    let head = store.insert(entry);
+    go_to(&mut store, 2 * slots - 1);
+    store.equivocating = (0..COUNT).map(|index| index % 5 == 0).collect();
+    let genesis = store.justified;
+    let balances = store.balances_at(&genesis).unwrap();
+    let balance = |index: usize| BALANCE + index as u64 * 1_000_000_000;
+    assert_eq!(balances.total, (0..COUNT as usize).map(balance).sum());
+    assert_eq!(
+        (balances.each[9], balances.with_slashed(9)),
+        (0, balance(9))
+    );
+    assert_eq!(balances.with_slashed(COUNT as usize), 0);
+    let mut view = View::new(&mut store, head);
+    let end = 2 * slots - 2;
+    let mut span = Span::new(&balances, end);
+    let mut has_twice = false;
+    // The earliest slot comes in the middle.
+    for start in [end, 9, 12, 3, 5, 1, 4, 13, 0, end + 1] {
+        let weight = view.weigh(&balances, &mut span, start).unwrap();
+        let members = view.members(start, end).unwrap();
+        has_twice |= members.len() < (end + 1 - start) as usize * 8;
+        let all: u64 = members.iter().map(|index| balance(*index)).sum();
+        let known = members.iter().filter(|index| **index % 5 == 0);
+        let known: u64 = known.map(|index| balance(*index)).sum();
+        // From the start on, it's a whole epoch.
+        let all = if start == 0 { balances.total } else { all };
+        assert_eq!((weight.all, weight.known), (all, known), "{start}");
+        let again = view.weigh(&balances, &mut Span::new(&balances, end), start);
+        assert_eq!(again.unwrap(), weight, "{start}");
+    }
+    assert!(has_twice);
+}
+
+/// Looking for confirmed blocks in each slot leaves no states behind, and takes the balances of
+/// the justified checkpoint from the store.
+#[test]
+fn fast_confirmation_leaves_no_states() {
+    let s = spec(FAR_FUTURE);
+    let slots = s.slots_per_epoch;
+    let mut store = store(&s, |_| ());
+    let mut rule = FastConfirmation::new(&store);
+    for slot in 1..2 * slots {
+        go_to(&mut store, slot);
+        let place = store.entries.len() - 1;
+        let mut state = store.entries[place].state.clone().unwrap();
+        state.slot = slot;
+        let mut block = first_block(&store, slot);
+        block.parent_root = store.entries[place].root;
+        let entry = store.new_entry([slot as u8; 32], &block, state, Some(place));
+        let place = store.insert(entry);
+        let committee = store.at_block(place, |step| step.slot_committee(slot));
+        store.count_votes(&vote(&store, slot), place, &committee.unwrap().unwrap());
+        go_to(&mut store, slot + 1);
+        rule.on_slot(&mut store).unwrap();
+        // The whole committee votes for each block, so it is confirmed at once.
+        assert_eq!(rule.confirmed_root, [slot as u8; 32]);
+        assert!(store.checkpoint_states.len() <= 1, "{slot}");
+        let own = store.balances.as_ref().unwrap();
+        assert!(rule.balances.iter().all(|kept| Arc::ptr_eq(kept, own)));
+    }
 }
 
 #[test]

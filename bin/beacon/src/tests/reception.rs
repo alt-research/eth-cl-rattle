@@ -6,11 +6,13 @@ use super::explorer::{Rest, extend, genesis, spec, with_client};
 use super::free_port;
 use crate::api::Api;
 use crate::beside::{Answerers, Beside};
+use crate::clock::milliseconds;
 use crate::node::Node;
 use crate::queue::Bell;
 use crate::reception::{Front, Reception};
 use crate::server::Server;
-use beacon_api::{Event, Identity, MetaData, Parsed, Peer, parse_request, respond};
+use crate::telling::Teller;
+use beacon_api::{Event, Identity, MetaData, Parsed, Peer, Topic, Topics, parse_request, respond};
 use json::{Json, to_hex};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -336,6 +338,28 @@ fn long_answers_wait_only_for_clients_that_are_there() {
     );
 }
 
+/// An event that can be told from others by its number.
+fn event(epoch: u64) -> Event {
+    let checkpoint = Checkpoint {
+        epoch,
+        root: [7; 32],
+    };
+    Event::finalized_checkpoint(&checkpoint, &[8; 32], false)
+}
+
+/// Reads events until some text comes, or the stream ends. Gives all that came.
+fn hear(stream: &mut TcpStream, heard: &mut String, until: &str) -> bool {
+    let mut buffer = [0; 4096];
+    while !heard.contains(until) {
+        let count = stream.read(&mut buffer).unwrap();
+        if count == 0 {
+            return false;
+        }
+        heard.push_str(std::str::from_utf8(&buffer[..count]).unwrap());
+    }
+    true
+}
+
 #[test]
 fn events_go_to_those_who_want_them() {
     beside(
@@ -343,34 +367,90 @@ fn events_go_to_those_who_want_them() {
         |_| {},
         |play| {
             play.write();
-            let event = |epoch: u64| {
-                let checkpoint = Checkpoint {
-                    epoch,
-                    root: [7; 32],
-                };
-                Event::finalized_checkpoint(&checkpoint, &[8; 32], false)
-            };
-            // Nobody hears this one.
-            play.front.publish(&event(111));
+            let teller = Arc::clone(play.front.teller());
+            let final_one = Topic::FinalizedCheckpoint;
+            // Nobody would hear this one, so it isn't even made.
+            teller.tell(final_one, || panic!("nobody wants it"));
             let mut stream = asked(play.port, "/eth/v1/events?topics=finalized_checkpoint,head");
-            let mut heard = Vec::new();
-            let mut hear = |until: &str| {
-                let mut buffer = [0; 4096];
-                while !String::from_utf8_lossy(&heard).contains(until) {
-                    let count = stream.read(&mut buffer).unwrap();
-                    assert!(count > 0);
-                    heard.extend_from_slice(&buffer[..count]);
-                }
-                String::from_utf8(heard.clone()).unwrap()
-            };
-            hear("text/event-stream");
-            play.front.publish(&event(222));
-            play.front.publish(&event(333));
-            let text = hear("333");
-            assert!(text.contains("222") && !text.contains("111"), "{text}");
+            let mut heard = String::new();
+            assert!(hear(&mut stream, &mut heard, "text/event-stream"));
+            // Whoever is told that they get events gets all from then on, but only what they
+            // want is made.
+            assert!(teller.is_wanted(final_one) && teller.is_wanted(Topic::Head));
+            teller.tell(Topic::SingleAttestation, || panic!("nobody wants votes"));
+            teller.tell(final_one, || event(222));
+            teller.tell(final_one, || event(333));
+            assert!(hear(&mut stream, &mut heard, "333"));
+            assert!(heard.contains("222"), "{heard}");
+            // A second client has other wishes.
+            let mut other = asked(play.port, "/eth/v1/events?topics=block");
+            let mut others = String::new();
+            assert!(hear(&mut other, &mut others, "text/event-stream"));
+            teller.block(444, &[4; 32], None, false);
+            teller.tell(final_one, || event(555));
+            assert!(hear(&mut other, &mut others, "444"));
+            assert!(hear(&mut stream, &mut heard, "555"));
+            assert!(!others.contains("555") && !heard.contains("444"));
             drop(stream);
             // With a stream open, the others have their answers as before.
             assert_eq!(answer(&mut asked(play.port, SIMPLE[0])).0, OK);
+            // Once a client has hung up, nothing is made for it. The server sees that when it
+            // reads from it or writes to it.
+            let end = milliseconds() + 5000;
+            while teller.is_wanted(final_one) && milliseconds() < end {
+                teller.tell(final_one, || event(666));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            teller.tell(final_one, || panic!("it has hung up"));
+            assert!(teller.is_wanted(Topic::Block));
+        },
+    );
+}
+
+/// If the thread that passes events on can't keep up, they don't fill the memory. Clients that
+/// lack some then see their streams end, and others go on.
+#[test]
+fn events_that_wait_have_a_limit() {
+    let mut topics = Topics::default();
+    topics.add(Topic::FinalizedCheckpoint);
+    topics.add(Topic::Block);
+    let (mut teller, audience) = Teller::new(&Bell::new());
+    let one = event(100).as_bytes().len();
+    teller.most_unheard = 3 * one;
+    audience.want(topics);
+    for epoch in 100..103 {
+        teller.tell(Topic::FinalizedCheckpoint, || event(epoch));
+    }
+    teller.tell(Topic::FinalizedCheckpoint, || event(103));
+    // No more are made until the other side knows.
+    teller.tell(Topic::FinalizedCheckpoint, || panic!("there is no room"));
+    let (events, lost) = audience.take();
+    assert_eq!(events, [event(100), event(101), event(102)]);
+    assert!(lost.has(Topic::FinalizedCheckpoint) && !lost.has(Topic::Block));
+    // There is room again.
+    teller.tell(Topic::FinalizedCheckpoint, || event(104));
+    let (events, lost) = audience.take();
+    assert_eq!((events, lost), (vec![event(104)], Topics::default()));
+
+    beside(
+        "limit",
+        |_| {},
+        |play| {
+            play.write();
+            let teller = Arc::clone(play.front.teller());
+            let mut stream = asked(play.port, "/eth/v1/events?topics=finalized_checkpoint,head");
+            let mut other = asked(play.port, "/eth/v1/events?topics=block");
+            let (mut heard, mut others) = (String::new(), String::new());
+            assert!(hear(&mut stream, &mut heard, "text/event-stream"));
+            assert!(hear(&mut other, &mut others, "text/event-stream"));
+            // One that no queue has room for.
+            let huge = Event::new(Topic::FinalizedCheckpoint, &vec![b' '; 17 << 20]);
+            teller.tell(Topic::FinalizedCheckpoint, || event(222));
+            teller.tell(Topic::FinalizedCheckpoint, || huge);
+            assert!(!hear(&mut stream, &mut heard, "never"));
+            assert!(heard.contains("222"), "{heard}");
+            teller.block(444, &[4; 32], None, false);
+            assert!(hear(&mut other, &mut others, "444"));
         },
     );
 }

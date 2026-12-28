@@ -102,6 +102,15 @@ validator make-key --data-dir data --validators-dir keys --secrets-dir secrets N
   validator make-registration --data-dir data --validators-dir keys --secrets-dir secrets \
       --chain-id N NAME 0xVALIDATOR
   ```
+- **A new validator after Izar** needs no BLS key. `make-deposit` prints the call of the deposit
+  contract that starts it, with the new key and without a signature. Whoever sends it pays the stake, 32
+  ETH unless `--amount` says otherwise. **Send it only once Izar is there: before that, the stake is
+  lost.** All that is paid out goes to `0xADDRESS`, which nothing can change later. The program doesn't send
+  it itself.
+
+  ```sh
+  validator make-deposit --validators-dir keys --secrets-dir secrets --amount 32 NAME 0xADDRESS
+  ```
 - **For test networks**, `--height N` makes a smaller key with 2^N signatures and secrets for the first
   slots only.
 

@@ -1,7 +1,7 @@
 // One event of each topic, to see that they have the right shape. What the blocks have
 // is real. The rest is made up.
 
-use beacon_api::{Event, HeadChange, Reorg, Topic};
+use beacon_api::{Event, HeadChange, NextPayload, Reorg};
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::lists::{Bits, Seq};
 use types::network::{
@@ -13,6 +13,7 @@ use types::{
     Attestation, AttesterSlashing, BeaconBlock, BeaconBlockHeader, BlsToExecutionChange,
     Checkpoint, IndexedAttestation, PayloadAttestationData, ProposerSlashing, Root,
     SignedBeaconBlockHeader, SignedBlsToExecutionChange, SignedVoluntaryExit, Spec, VoluntaryExit,
+    Withdrawal,
 };
 
 /// What the samples are made from.
@@ -84,8 +85,29 @@ impl Samples<'_> {
         }));
         found.push(Event::data_column_sidecar(slot, &root, 127));
         found.push(Event::fast_confirmation(slot, &root, slot));
-        // The caller makes the JSON of this one.
-        found.push(Event::new(Topic::PayloadAttributes, b"{}"));
+        let withdrawal = Withdrawal {
+            index: 1,
+            validator_index: 5,
+            address: [4; 20],
+            amount: 7,
+        };
+        found.push(Event::payload_attributes(
+            self.s,
+            &NextPayload {
+                slot: slot.saturating_add(1),
+                proposer: 5,
+                parent_root: root,
+                parent_number: 9,
+                parent_hash: [5; 32],
+                safe_hash: [6; 32],
+                finalized_hash: [7; 32],
+                timestamp: 1000,
+                prev_randao: [8; 32],
+                fee_recipient: [4; 20],
+                withdrawals: &[withdrawal],
+                target_gas_limit: 60_000_000,
+            },
+        ));
         found
     }
 

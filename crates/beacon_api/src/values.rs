@@ -34,7 +34,14 @@ fn put_items<T: ToJson>(items: &[T], is_first: &mut bool, s: &Spec, out: &mut Ve
     }
 }
 
-/// Ends such a list.
+/// Writes a list with these items.
+pub(crate) fn put_list<T: ToJson>(items: &[T], s: &Spec, out: &mut Vec<u8>) {
+    let mut is_first = true;
+    put_items(items, &mut is_first, s, out);
+    end_items(is_first, out);
+}
+
+/// Ends a list that `put_items` began.
 fn end_items(is_first: bool, out: &mut Vec<u8>) {
     if is_first {
         out.push(b'[');
@@ -81,9 +88,7 @@ impl<const N: usize> ToJson for [u8; N] {
 impl<T: ToJson, C> ToJson for Seq<T, C> {
     fn put_json(&self, s: &Spec, out: &mut Vec<u8>) {
         if !T::IS_BYTE {
-            let mut is_first = true;
-            put_items(self, &mut is_first, s, out);
-            end_items(is_first, out);
+            put_list(self, s, out);
             return;
         }
         put(out, "\"0x");

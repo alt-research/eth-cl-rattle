@@ -286,12 +286,37 @@ fn two_blocks_of_a_proposer_are_not_held_back_for_long() {
 
 #[test]
 fn who_hands_in_preferences_works_here() {
-    with_late_block("handed", false, |node, desk, _, _, _| {
-        desk.note_own_preferences(&preferences(4, PROPOSER), 0);
-        desk.prepare(node);
-        assert_eq!(node.own_slots, [4]);
-        assert!(desk.ready.as_ref().unwrap().errand.is_some());
-    });
+    for was_told in [false, true] {
+        with_late_block("handed", false, |node, desk, _, _, _| {
+            // In their slot, they count more than what was told for all.
+            if was_told {
+                desk.pay(PROPOSER, [7; 20], 0);
+            }
+            desk.note_own_preferences(&preferences(4, PROPOSER), 0);
+            desk.prepare(node);
+            assert_eq!(node.own_slots, [4]);
+            let errand = desk.ready.as_ref().unwrap().errand.as_ref().unwrap();
+            assert_eq!(errand.attributes.suggested_fee_recipient, [8; 20]);
+        });
+    }
+}
+
+/// From Gloas on, a validator client may only hand in preferences, and no longer tell who gets the
+/// fees in each epoch.
+#[test]
+fn preferences_keep_a_proposer_known() {
+    let mut desk = Desk::new();
+    desk.pay(PROPOSER, [7; 20], 0);
+    for epoch in 1..10 {
+        desk.note_own_preferences(&preferences(8 * epoch, PROPOSER), epoch);
+        desk.forget_recipients(epoch + 1);
+        assert!(desk.is_own(PROPOSER), "epoch {epoch}");
+    }
+    // Who hands in none any more is forgotten.
+    desk.forget_recipients(12);
+    assert!(desk.is_own(PROPOSER));
+    desk.forget_recipients(13);
+    assert!(!desk.is_own(PROPOSER));
 }
 
 /// The last slot of an epoch: only a proposer of ours has the next one's start made early, and

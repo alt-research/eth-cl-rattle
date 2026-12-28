@@ -44,6 +44,8 @@ const USAGE: &str =
                      [--threads N] [--height N] NAME
        validator make-registration --data-dir FOLDER --validators-dir FOLDER
                      --secrets-dir FOLDER --chain-id N [--sweep-threshold ETH] NAME VALIDATOR
+       validator make-deposit --validators-dir FOLDER --secrets-dir FOLDER
+                     [--amount ETH] [--sweep-threshold ETH] NAME ADDRESS
        validator export-leaves --data-dir FOLDER FILE
        validator exit --help
        validator --version
@@ -119,6 +121,11 @@ Izar, early enough to be final then. --chain-id is the one of the execution laye
 signs it, so `run` has to be stopped for a moment here, too. From Izar on, a balance above
 --sweep-threshold is paid out, if one is given.
 
+`make-deposit` prints what starts a new validator with the key NAME: a call of the deposit
+contract, to be sent with --amount (32 ETH unless given) by anyone. Send it only once Izar is
+there: before that, the stake is lost. All that is paid out goes to ADDRESS, which can't be
+changed later. Another call for the same key adds to its stake.
+
 Such a key may sign only once with each of its 2^32 leaves. Which ones are used is in
 --data-dir too, on the disk before a signature leaves, and `run` doesn't start if this is
 lost. To move such a key, stop the program for good, take --data-dir along, or bring both
@@ -160,6 +167,7 @@ struct Options {
     height: Option<u32>,
     chain_id: Option<u64>,
     sweep_threshold: u16,
+    amount: u64,
     paths: Vec<String>,
 }
 
@@ -239,6 +247,7 @@ fn options() -> Result<Options, String> {
         height: None,
         chain_id: None,
         sweep_threshold: 0,
+        amount: 32,
         paths: Vec::new(),
     };
     let mut arguments = arguments()?.into_iter();
@@ -319,6 +328,10 @@ fn options() -> Result<Options, String> {
             }
             "--chain-id" => {
                 options.chain_id = Some(positive(joined.or_else(|| arguments.next()), &argument)?);
+                continue;
+            }
+            "--amount" => {
+                options.amount = positive(joined.or_else(|| arguments.next()), &argument)?;
                 continue;
             }
             "--sweep-threshold" => {
@@ -616,6 +629,25 @@ fn make_registration(options: &Options) -> Result<(), String> {
     })
 }
 
+fn make_deposit(options: &Options) -> Result<(), String> {
+    let [name, address] = options.paths.as_slice() else {
+        return Err(format!(
+            "make-deposit needs the name of a key and an address\n\n{USAGE}"
+        ));
+    };
+    let Some(address) = fixed(address) else {
+        return Err(format!("{address} isn't an address"));
+    };
+    registering::deposit(&registering::Stake {
+        keystores: needed(&options.keystores, "--validators-dir")?,
+        passwords: needed(&options.passwords, "--secrets-dir")?,
+        name,
+        address,
+        amount: options.amount,
+        sweep_threshold: options.sweep_threshold,
+    })
+}
+
 /// Does what the arguments say.
 pub fn main() -> ExitCode {
     let is_exit = matches!(arguments().as_deref(), Ok([first, ..]) if first == "exit");
@@ -648,6 +680,7 @@ fn others() -> Result<(), String> {
             "export" => export(&options),
             "make-key" => make_key(&options),
             "make-registration" => make_registration(&options),
+            "make-deposit" => make_deposit(&options),
             "export-leaves" => export_leaves(&options),
             "" => Err(USAGE.to_string()),
             other => Err(format!("there is no command {other}\n\n{USAGE}")),

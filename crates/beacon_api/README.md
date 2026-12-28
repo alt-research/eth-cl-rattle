@@ -62,7 +62,7 @@ socket:
 | `/v1/beacon/states/{state_id}/finality_checkpoints`, `/v1/beacon/states/{state_id}/fork` | JSON |
 | `/v1/beacon/states/{state_id}/validators`, with `?id=` and `?status=`, or as POST with both in the body | JSON |
 | `/v1/beacon/states/{state_id}/validators/{validator_id}` | JSON |
-| `/v1/events?topics=` | Server-sent events of 24 topics |
+| `/v1/events?topics=` | Server-sent events, as [below](#events) |
 | `/v1/config/fork_schedule`, `/v1/config/deposit_contract` | JSON |
 | `/v1/beacon/states/{state_id}/root`, `/v1/beacon/states/{state_id}/randao` | JSON |
 | `/v1/beacon/states/{state_id}/committees`, `/v1/beacon/states/{state_id}/sync_committees` | JSON |
@@ -143,10 +143,57 @@ client tries again. If the node is behind, the answer is 503 at the first item.
 | Body of other POST requests | 8 MiB |
 | Body of other requests, which isn't looked at | 64 KiB |
 | Events that wait for a client | 4 MiB, then it is cut off |
+| Events that wait for the thread with the clients | 16 MiB, then the streams that lack some end |
 
 Longer bodies get 413, compressed ones 415 and chunked ones 501. A client that sends
 `Expect: 100-continue`, as curl does for large bodies, is told to go on once its headers
 are fine.
+
+## Events
+
+`/v1/events` takes 24 topics, and `beacon node` sends all of them.
+
+These say what a message on gossip said. Each message is one event, once it has passed the checks
+of its gossip topic, whether it came by gossip or a client handed it in here, such as the node's
+own validators. One that is refused, or was here before, is none.
+
+| Topic | Message |
+|---|---|
+| `block_gossip` | A block. One that came before its parent gives none, as it couldn't be checked when it came. |
+| `attestation` | An aggregate, without its proof, and before Electra also the vote of a single validator |
+| `single_attestation` | The vote of a single validator from Electra on |
+| `contribution_and_proof` | A contribution of a sync committee |
+| `voluntary_exit` | A voluntary exit |
+| `bls_to_execution_change` | A validator's change to a withdrawal address |
+| `proposer_slashing`, `attester_slashing` | A slashing. Those that the node finds itself are none, as they were never received. |
+| `execution_payload_gossip` | A payload, from Gloas on. If it came before its block, once the block is here, too. |
+| `execution_payload_bid` | A builder's bid |
+| `payload_attestation_message` | The vote of a member of the payload committee |
+| `proposer_preferences` | What a proposer wants to have in its payload |
+
+These say what has become of the chain:
+
+| Topic | When |
+|---|---|
+| `block` | A block is in fork choice. From Gloas on, it names the builder and the payload of the block's bid. |
+| `head` | The head is another block |
+| `head_v2` | The same, or from Gloas on the head's payload has become part of the chain, or no longer is. Up to Fulu, a head is always `full`. |
+| `chain_reorg` | The head is another block, and the old one isn't in its chain |
+| `finalized_checkpoint` | A newer epoch is final |
+| `execution_payload_available` | A payload and its columns are here, from Gloas on |
+| `execution_payload` | A payload is in fork choice, from Gloas on |
+| `data_column_sidecar` | A column is here that passes the checks of its gossip topic, whoever it is from: gossip, an answer to a request, the execution client's blobs, or a block or a payload that was handed in. Each once. |
+| `payload_attributes` | The execution client is asked to build a payload for a validator that works through this node, up to a third of a slot before that begins. Again if the head or its payload changes. |
+| `light_client_finality_update`, `light_client_optimistic_update` | There is a newer update for light clients, if the node makes them |
+| `fast_confirmation` | The fast confirmation rule has run, at the start of each slot, also if the block is the same as before. `slot` is the block's. |
+
+The rule for `fast_confirmation` only runs as long as somebody listens and the node follows the
+chain. It then begins with the final block, and knows of newer ones once an epoch has begun since.
+
+No event of a topic is made without a client that wants it. Else the JSON of all votes would keep
+the chain waiting. Events go to the thread that has the clients, and up to 16 MiB of them may wait
+for it. If there are more, no client gets a stream with a gap that it can't see: the streams that
+lack an event end after those before it, and their clients can ask anew.
 
 ## What it learns from others
 
@@ -157,9 +204,9 @@ The code is written anew. These ideas come from the other clients:
 | Nimbus | JSON is written straight from the value into the answer, without a tree between them. Answers with events tell proxies not to hold them back. |
 | Teku | The most specific range in `Accept` decides, as RFC 9110 says. What waits for a client is limited. |
 | Prysm | A client that reads events too slowly is cut off, so others don't wait for it. Comments keep a quiet connection open, and the first comes at once. One bad item doesn't stop the rest of a list, and a fault of the node's own gives 500 with the same list. |
-| Lighthouse | How names such as `head` and `finalized` lead to a block, and when an answer is `execution_optimistic` or `finalized`. Names such as `active` stand for several statuses of a validator. |
+| Lighthouse | How names such as `head` and `finalized` lead to a block, and when an answer is `execution_optimistic` or `finalized`. Names such as `active` stand for several statuses of a validator. Events of messages are the same whether these came by gossip or were handed in, and no more than so many events wait. |
 | Lodestar | Weights in `Accept`, and `topics` both repeated and with commas. |
-| Grandine | One function for each endpoint, whether the answer is JSON or SSZ. |
+| Grandine | One function for each endpoint, whether the answer is JSON or SSZ. As Lighthouse and Lodestar do, it asks whether anybody listens before it makes an event. |
 | beacon-APIs | The schemas, the statuses, and when to answer 406. |
 
 ## Where it differs from Lighthouse

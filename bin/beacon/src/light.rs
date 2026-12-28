@@ -10,7 +10,8 @@
 // `full-node.md`.
 
 use crate::node::log;
-use beacon_api::Event;
+use crate::telling::Teller;
+use beacon_api::{Event, Topic as Subject};
 use database::Database;
 use gossip::{LightSent, Topic};
 use light::{Collector, is_better, update_to};
@@ -396,24 +397,26 @@ impl Light {
         self.optimistic.as_ref()
     }
 
-    /// The events for the Beacon API's clients about updates that are new.
-    pub fn events(&mut self) -> Vec<Event> {
-        let mut events = Vec::new();
+    /// Tells the Beacon API's clients of updates that are new.
+    pub fn tell(&mut self, teller: &Teller) {
         if let Some((fork, update)) = &self.finality
             && self.told.is_new_finality(update)
         {
             self.told.note_finality(update);
             let s = self.s.at(*fork);
-            events.push(Event::light_client_finality_update(&s, update));
+            teller.tell(Subject::LightClientFinalityUpdate, || {
+                Event::light_client_finality_update(&s, update)
+            });
         }
         if let Some((fork, update)) = &self.optimistic
             && self.told.is_new_optimistic(update)
         {
             self.told.note_optimistic(update);
             let s = self.s.at(*fork);
-            events.push(Event::light_client_optimistic_update(&s, update));
+            teller.tell(Subject::LightClientOptimisticUpdate, || {
+                Event::light_client_optimistic_update(&s, update)
+            });
         }
-        events
     }
 
     /// The updates that go on gossip now: those that are new, once the block with their

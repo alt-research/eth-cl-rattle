@@ -30,11 +30,12 @@ use crate::saver::{After, Job as SaveJob, Saving};
 use crate::serve::Library;
 use crate::slashing::{Link, exchange};
 use crate::splitter::{Columns, Splitting};
+use crate::telling::Teller;
 use crate::votes::{Vote, Waiting};
 use crate::writer::Writer;
 use bls::{Hashes, Signature};
 use follow::{Block, Place};
-use fork_choice::{Execution, RESTING, Store, Verdict as PayloadVerdict};
+use fork_choice::{Execution, FastConfirmation, RESTING, Store, Verdict as PayloadVerdict};
 use gossip::{Gate, Refusal, Seen, Topic, which_are_signed};
 use gossipsub::{MessageId, Verdict};
 use json::to_hex;
@@ -136,6 +137,10 @@ pub struct Chain<'a> {
     node: Node<'a>,
     /// What this node shows to its user and to other programs.
     front: Option<Front>,
+    /// Tells the clients of the API of events.
+    teller: Arc<Teller>,
+    /// The fast confirmation rule, and the slot in which it last ran.
+    confirming: Option<(u64, FastConfirmation)>,
     /// What the clients of the API were last told of.
     told: Told,
     pool: Pool,
@@ -313,9 +318,15 @@ impl<'a> Chain<'a> {
         let groups = (columns.kept.len() as u64).checked_div(per_group.unwrap_or(1).max(1));
         let mut desk = Desk::new();
         desk.custody = Custody::new(groups.unwrap_or(0));
+        let teller = match &front {
+            Some(front) => Arc::clone(front.teller()),
+            None => Arc::new(Teller::alone()),
+        };
         Chain {
             node,
             front,
+            teller,
+            confirming: None,
             told: Told::default(),
             pool,
             seen: Seen::new(),
@@ -353,6 +364,12 @@ impl<'a> Chain<'a> {
             packing: None,
             reviving: None,
         }
+    }
+
+    /// Has somebody else hear what clients are told.
+    #[cfg(test)]
+    pub fn set_teller(&mut self, teller: Teller) {
+        self.teller = Arc::new(teller);
     }
 
     pub fn set_builders(
@@ -495,10 +512,6 @@ impl<'a> Chain<'a> {
         if !front.has_begun() {
             return;
         }
-        let mut events = self.told.news(&self.node);
-        if let Some(light) = &mut self.node.light {
-            events.extend(light.events());
-        }
         if let Some(beside) = &mut self.beside {
             beside.run();
         }
@@ -510,6 +523,7 @@ impl<'a> Chain<'a> {
             desk: &mut self.desk,
             votes: &mut self.votes,
             orders: &self.orders,
+            teller: &self.teller,
             held: &self.pool,
             setup: &self.setup,
             columns: &self.columns.checked,
@@ -529,8 +543,9 @@ impl<'a> Chain<'a> {
         };
         front.write(&api);
         // Whoever hears of a head finds it on the board.
-        for event in events {
-            front.publish(&event);
+        self.told.tell(api.node, &self.teller);
+        if let Some(light) = &mut api.node.light {
+            light.tell(&self.teller);
         }
         front.serve(&mut api, &|api: &Api| api.metrics());
     }
@@ -539,13 +554,13 @@ impl<'a> Chain<'a> {
     fn serve_validators(&mut self) {
         for own in std::mem::take(&mut self.desk.blocks) {
             let Own { block, columns } = own;
-            let root = block.place.root;
-            let s = self.node.spec_at(block.place.slot);
+            let Place { slot, root } = block.place;
+            let s = self.node.spec_at(slot);
             let needs = self.needs(&s, &block.signed);
             self.pool.take_block(None, 0, block, needs, milliseconds());
             self.expect(&root);
             for (column, ssz) in columns {
-                self.pool.take_column(&root, column, ssz);
+                self.take_column(slot, &root, column, ssz);
             }
         }
         for own in std::mem::take(&mut self.desk.payloads) {
@@ -558,7 +573,7 @@ impl<'a> Chain<'a> {
             self.expect(&root);
             if self.pool.expects_payload(&root) {
                 for (column, ssz) in columns {
-                    self.pool.take_column(&root, column, ssz);
+                    self.take_column(slot, &root, column, ssz);
                 }
                 self.pool
                     .take_payload(&root, slot, 0, ssz, true, milliseconds());
@@ -568,6 +583,7 @@ impl<'a> Chain<'a> {
         if self.follows {
             self.note_lacking(Need::Vote);
             self.desk.prepare(&mut self.node);
+            self.desk.tell(&self.node, &self.teller);
             self.note_lacking(Need::Own);
         }
         let store = &self.node.store;
@@ -676,25 +692,40 @@ impl<'a> Chain<'a> {
         }
     }
 
-    fn publish(&mut self, event: &beacon_api::Event) {
-        if let Some(front) = &self.front {
-            front.publish(event);
-        }
-    }
-
     /// Uses the columns of own blocks and payloads that the splitter has published.
     fn use_own_columns(&mut self) {
         let Some(splitting) = &self.desk.splitting else {
             return;
         };
         for Columns { root, kept } in splitting.take() {
-            for (column, ssz) in kept {
-                if self.pool.needs_column(&root, column) {
-                    self.pool.take_column(&root, column, ssz);
-                }
-            }
-            self.announce(&root);
+            self.fill(&root, kept);
         }
+    }
+
+    /// Hands the pool a column that was checked. If it is new, the Beacon API's clients hear of
+    /// it.
+    fn take_column(&mut self, slot: u64, root: &Root, index: u64, ssz: Vec<u8>) {
+        if self.pool.take_column(root, index, ssz) {
+            self.teller.column(slot, root, index);
+        }
+    }
+
+    /// Hands a block or a payload that waits here the columns that it still lacks, as they can
+    /// have come from someone else meanwhile.
+    fn fill(&mut self, root: &Root, columns: Vec<(u64, Vec<u8>)>) {
+        let store = &self.node.store;
+        let entry = store.find(root).and_then(|place| store.entries.get(place));
+        let slot = match (entry, self.pool.block(root)) {
+            (Some(entry), _) => entry.slot,
+            (None, Some(block)) => block.slot,
+            (None, None) => return,
+        };
+        for (index, ssz) in columns {
+            if self.pool.needs_column(root, index) {
+                self.take_column(slot, root, index, ssz);
+            }
+        }
+        self.announce(root);
     }
 
     /// When the loop next has something to do at a time, if no news come before, in
@@ -924,18 +955,21 @@ impl<'a> Chain<'a> {
                 // It can be for the next epoch, whose start is made on several threads here.
                 self.prepare_epoch();
                 self.gate().bid(&bid)?;
+                self.teller.bid(&s, &bid);
                 self.desk.keep_bid(&bid);
                 Ok(())
             }
             Topic::Preferences => {
                 let preferences: SignedProposerPreferences = read(&s, &data)?;
                 self.gate().proposer_preferences(&preferences)?;
+                self.teller.preferences(&s, &preferences);
                 self.desk.keep_preferences(&preferences);
                 Ok(())
             }
             Topic::AttesterSlashing => {
                 let slashing: AttesterSlashing = read(&s, &data)?;
                 self.gate().attester_slashing(&slashing)?;
+                self.teller.attester_slashing(&s, &slashing);
                 // What can't count here is still good for others.
                 let _ = self.node.store.on_attester_slashing(&slashing);
                 self.desk.pools.operations.add_attester_slashing(&slashing);
@@ -944,18 +978,21 @@ impl<'a> Chain<'a> {
             Topic::ProposerSlashing => {
                 let slashing: ProposerSlashing = read(&s, &data)?;
                 self.gate().proposer_slashing(&slashing)?;
+                self.teller.proposer_slashing(&s, &slashing);
                 self.desk.pools.operations.add_proposer_slashing(&slashing);
                 Ok(())
             }
             Topic::Exit => {
                 let exit: SignedVoluntaryExit = read(&s, &data)?;
                 self.gate().voluntary_exit(&exit)?;
+                self.teller.exit(&s, &exit);
                 self.desk.pools.operations.add_exit(&exit);
                 Ok(())
             }
             Topic::CredentialsChange => {
                 let change: SignedBlsToExecutionChange = read(&s, &data)?;
                 self.gate().credentials_change(&change)?;
+                self.teller.credentials_change(&s, &change);
                 self.desk.pools.operations.add_credentials_change(&change);
                 Ok(())
             }
@@ -1110,7 +1147,8 @@ impl<'a> Chain<'a> {
                 self.node.store.find(&root).is_none()
             };
             if is_of_use {
-                self.pool.take_column(&root, sidecar.index, message.data);
+                let (slot, _) = self.block_of(sidecar);
+                self.take_column(slot, &root, sidecar.index, message.data);
             }
             self.orders
                 .put(Order::Verdict(message.id, verdict(&result)));
@@ -1211,8 +1249,7 @@ impl<'a> Chain<'a> {
         let proved = which_are_proved(&self.setup, &sidecars, &commitments, threads);
         for (sidecar, is_proved) in sidecars.iter().zip(proved) {
             if is_proved && self.pool.needs_column(root, sidecar.index) {
-                self.pool
-                    .take_column(root, sidecar.index, encode(&s, sidecar));
+                self.take_column(slot, root, sidecar.index, encode(&s, sidecar));
             }
         }
         self.announce(root);
@@ -1264,8 +1301,7 @@ impl<'a> Chain<'a> {
             },
         }
         self.desk.see_blobs(place.slot, root);
-        let event = beacon_api::Event::execution_payload_available(place.slot, root);
-        self.publish(&event);
+        self.teller.payload_available(place.slot, root);
     }
 
     /// Removes the envelope of a payload that is invalid, once it is saved, if it is.
@@ -1377,6 +1413,20 @@ impl<'a> Chain<'a> {
         }
     }
 
+    /// Notes that a payload has passed the checks of the gossip, and tells the clients of the API
+    /// the first time.
+    fn see_payload(&mut self, slot: u64, root: &Root) {
+        if !self.desk.see_payload(slot, root, milliseconds()) {
+            return;
+        }
+        let store = &self.node.store;
+        let Some(entry) = store.find(root).and_then(|place| store.entries.get(place)) else {
+            return;
+        };
+        self.teller
+            .payload_gossip(slot, entry.bid.builder_index, &entry.bid.block_hash, root);
+    }
+
     /// Checks the payloads that came by request, or before their blocks, once their blocks
     /// are here, as the gossip checks those that come by gossip.
     fn check_asked(&mut self) {
@@ -1402,7 +1452,12 @@ impl<'a> Chain<'a> {
             match self.node.check_payload(&root, &ssz) {
                 Ok(()) => {
                     self.pool.check_payload(&root);
-                    self.desk.see_payload(slot, &root, milliseconds());
+                    // Clients don't hear of old ones that this node asked for.
+                    if self.is_about_now(slot) {
+                        self.see_payload(slot, &root);
+                    } else {
+                        self.desk.see_payload(slot, &root, milliseconds());
+                    }
                     self.announce(&root);
                 }
                 Err(reason) => {
@@ -1526,14 +1581,7 @@ impl<'a> Chain<'a> {
         let is_checked = result.is_ok();
         if is_checked {
             self.expect(&root);
-            self.desk.see_payload(slot, &root, milliseconds());
-            let (builder, hash) = (
-                signed.message.builder_index,
-                signed.message.payload.block_hash,
-            );
-            self.publish(&beacon_api::Event::execution_payload(
-                slot, builder, &hash, &root, None,
-            ));
+            self.see_payload(slot, &root);
         }
         let is_early = matches!(result, Err(Refusal::Ignore(_)))
             && self.node.store.find(&root).is_none()
@@ -1597,22 +1645,31 @@ impl<'a> Chain<'a> {
         }
         let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
         match vote {
-            Vote::Early(vote, _) => self.desk.keep_aggregate(&mut gate, &vote, known),
+            Vote::Early(vote, _) => {
+                self.teller.attestation(s, &vote);
+                self.desk.keep_aggregate(&mut gate, &vote, known);
+            }
             Vote::One(vote, _) => {
+                self.teller.single_attestation(s, &vote);
                 self.desk.keep_vote(&mut gate, &vote, known);
                 self.votes.add_single(&vote, &mut self.node.store);
             }
             Vote::Aggregate(signed) => {
                 let aggregate = signed.message.aggregate;
+                self.teller.attestation(s, &aggregate);
                 self.desk.keep_aggregate(&mut gate, &aggregate, known);
                 self.votes.add(aggregate, &mut self.node.store);
             }
             Vote::Sync(message, subnet) => self.desk.keep_sync(&mut gate, &message, subnet, known),
             Vote::Contribution(signed) => {
+                self.teller.contribution(s, &signed);
                 self.desk
                     .keep_contribution(s, &signed.message.contribution, known);
             }
-            Vote::Payload(message) => self.desk.keep_payload_vote(&mut gate, &message, known),
+            Vote::Payload(message) => {
+                self.teller.payload_vote(s, &message);
+                self.desk.keep_payload_vote(&mut gate, &message, known);
+            }
         }
     }
 
@@ -1626,7 +1683,11 @@ impl<'a> Chain<'a> {
         self.note_lacking(Need::Vote);
         let result = self.gate().block(&signed);
         let is_of_use = match result {
-            Ok(()) => true,
+            Ok(()) => {
+                let block = &signed.message;
+                self.teller.block_gossip(block.slot, || block.root(&s));
+                true
+            }
             Err(Refusal::Reject(_) | Refusal::Known(_)) => false,
             // Its parent, that one's state, or the payload that it builds on may still come. The
             // signature shows that a validator made it.
@@ -1743,8 +1804,7 @@ impl<'a> Chain<'a> {
             for sidecar in sidecars {
                 let ssz = encode(&s, &sidecar);
                 if self.pool.needs_column(&place.root, sidecar.index) {
-                    self.pool
-                        .take_column(&place.root, sidecar.index, ssz.clone());
+                    self.take_column(place.slot, &place.root, sidecar.index, ssz.clone());
                 }
                 made.push(Made {
                     root: place.root,
@@ -1974,13 +2034,7 @@ impl<'a> Chain<'a> {
             self.orders.put(Order::Blame(proved.from, Fault::Wrong));
         }
         for block in proved.blocks {
-            for (index, ssz) in block.columns {
-                // They can have come from someone else meanwhile.
-                if self.pool.needs_column(&block.root, index) {
-                    self.pool.take_column(&block.root, index, ssz);
-                }
-            }
-            self.announce(&block.root);
+            self.fill(&block.root, block.columns);
         }
     }
 
@@ -2028,7 +2082,37 @@ impl<'a> Chain<'a> {
             // The votes can change the head, and the execution client hears of it again.
             self.node.settle()?;
         }
+        self.confirm(slot);
         Ok(())
+    }
+
+    /// Runs the fast confirmation rule if a client wants to hear of it, once the votes of the last
+    /// slot are counted. It looks back at the slot before, so after a gap it starts again from what
+    /// is final.
+    fn confirm(&mut self, slot: u64) {
+        let last = self.confirming.take();
+        if !self.follows || !self.teller.is_wanted(beacon_api::Topic::FastConfirmation) {
+            return;
+        }
+        let mut rule = match last {
+            Some((before, rule)) if before.checked_add(1) == Some(slot) => rule,
+            _ => FastConfirmation::new(&self.node.store),
+        };
+        let outcome = rule.on_slot(&mut self.node.store);
+        self.note_lacking(Need::Vote);
+        if let Err(invalid) = outcome {
+            log(&format!("No block is confirmed: {}", invalid.0));
+            return;
+        }
+        let store = &self.node.store;
+        if let Some(entry) = store
+            .find(&rule.confirmed_root)
+            .and_then(|place| store.entries.get(place))
+        {
+            self.teller
+                .fast_confirmation(entry.slot, &rule.confirmed_root, slot);
+        }
+        self.confirming = Some((slot, rule));
     }
 
     /// Adds the blocks and the payloads that have all they need.
@@ -2113,7 +2197,6 @@ impl<'a> Chain<'a> {
     /// that the node keeps.
     fn save_block(&mut self, block: Block, mut columns: Vec<(u64, Vec<u8>)>) -> Result<(), String> {
         let place = block.place;
-        let numbers: Vec<u64> = columns.iter().map(|(column, _)| *column).collect();
         self.columns
             .drop_unkept(&self.node.spec_at(place.slot), &mut columns);
         match &mut self.saving {
@@ -2129,21 +2212,24 @@ impl<'a> Chain<'a> {
             }
             None => self.node.save(block, columns)?,
         }
-        self.publish_block(place, &numbers);
+        self.publish_block(place);
         Ok(())
     }
 
-    /// Tells the Beacon API's clients of a block and the columns that came with it, at once.
-    fn publish_block(&mut self, place: Place, columns: &[u64]) {
+    /// Tells the Beacon API's clients of a block that is in fork choice, at once.
+    fn publish_block(&mut self, place: Place) {
         let Place { slot, root } = place;
-        let found = self.node.store.find(&root);
-        let is_optimistic = found.is_some_and(|found| self.node.store.is_optimistic(found));
-        for column in columns {
-            self.publish(&beacon_api::Event::data_column_sidecar(
-                slot, &root, *column,
-            ));
-        }
-        self.publish(&beacon_api::Event::block(slot, &root, None, is_optimistic));
+        let store = &self.node.store;
+        let Some(at) = store.find(&root) else {
+            return;
+        };
+        let Some(entry) = store.entries.get(at) else {
+            return;
+        };
+        let bid = entry
+            .has_late_payload()
+            .then_some((entry.bid.builder_index, &entry.bid.block_hash));
+        self.teller.block(slot, &root, bid, store.is_optimistic(at));
     }
 
     /// Adds the payload of a block that is in the chain, once the execution client has
@@ -2186,13 +2272,8 @@ impl<'a> Chain<'a> {
         };
         let (builder, hash) = (entry.bid.builder_index, entry.bid.block_hash);
         let is_optimistic = store.is_optimistic(place);
-        self.publish(&beacon_api::Event::execution_payload(
-            slot,
-            builder,
-            &hash,
-            root,
-            Some(is_optimistic),
-        ));
+        self.teller
+            .payload(slot, builder, &hash, root, is_optimistic);
     }
 
     /// Looks for payloads that have to be here: those that waiting blocks build on, and that

@@ -7,7 +7,7 @@
 use crate::leaves::Leaf;
 use crate::signing::Seal;
 use hashes::keccak::keccak256;
-use types::{PqPubkey, Pubkey, Reveal, Root, Seq};
+use types::{DepositData, PqPubkey, Pubkey, Reveal, Root, Seq, Spec, Ssz};
 
 /// Why nothing was signed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -58,6 +58,59 @@ pub fn registration(
     bytes.extend_from_slice(&sweep_threshold.to_le_bytes());
     bytes.extend_from_slice(proof.bytes());
     bytes
+}
+
+/// The first bytes of a call of `deposit(bytes,bytes,bytes,bytes32)`.
+const DEPOSIT: [u8; 4] = [0x22, 0x89, 0x51, 0x18];
+
+/// A number as the execution layer writes it.
+fn word(number: u64) -> [u8; 32] {
+    let mut word = [0; 32];
+    word[24..].copy_from_slice(&number.to_be_bytes());
+    word
+}
+
+/// What goes to the deposit contract together with `gwei` for a validator that starts with a key
+/// from Izar on: a call of 420 bytes. No signature is in it, but the root of the tree of secrets.
+/// `address` gets what is paid out, as with the threshold in `registration`.
+pub fn deposit(
+    s: &Spec,
+    key: &PqPubkey,
+    vrf_root: &vrf::Node,
+    address: &[u8; 20],
+    sweep_threshold: u16,
+    gwei: u64,
+) -> Vec<u8> {
+    let mut pubkey = [0; 48];
+    pubkey[8..].copy_from_slice(key);
+    let mut credentials = [0; 32];
+    credentials[0] = 2;
+    credentials[1..3].copy_from_slice(&sweep_threshold.to_le_bytes());
+    credentials[12..].copy_from_slice(address);
+    let mut signature = [0; 96];
+    signature[..40].copy_from_slice(vrf_root);
+    let data = DepositData {
+        pubkey,
+        withdrawal_credentials: credentials,
+        amount: gwei,
+        signature,
+    };
+
+    // Where the three lists of bytes are, the root, and then each list with its length.
+    let mut call = Vec::with_capacity(420);
+    call.extend_from_slice(&DEPOSIT);
+    call.extend_from_slice(&word(0x80));
+    call.extend_from_slice(&word(0xe0));
+    call.extend_from_slice(&word(0x120));
+    call.extend_from_slice(&data.root(s));
+    call.extend_from_slice(&word(48));
+    call.extend_from_slice(&pubkey);
+    call.extend_from_slice(&[0; 16]);
+    call.extend_from_slice(&word(32));
+    call.extend_from_slice(&credentials);
+    call.extend_from_slice(&word(96));
+    call.extend_from_slice(&signature);
+    call
 }
 
 /// The RANDAO reveal of a block at a slot: the secret of the slot, and its leaf's path to the

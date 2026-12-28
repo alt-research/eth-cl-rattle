@@ -2,58 +2,84 @@
 
 use crate::resting::RESTING;
 use crate::store::{Balances, Store};
+use std::sync::Arc;
+use table::Table;
 use transition::math::divide;
 use transition::{Outcome, Step, is_active};
 use types::{Checkpoint, Fork};
 
-/// How much each validator of a state counts, with or without the slashed ones. From Izar on,
-/// only the core counts.
-pub(crate) fn voting_balances(step: &Step, with_slashed: bool) -> Vec<u64> {
-    let epoch = step.current_epoch();
-    let validators = &step.state.validators;
-    if step.s.has(Fork::Izar) {
-        let mut balances = vec![0; validators.len()];
-        // Without the core, nobody counts.
-        if let Ok(set) = step.attesting_set(epoch) {
-            for index in set.core.iter() {
-                let place = *index as usize;
-                if let Some(validator) = validators.get(place)
-                    && (with_slashed || !validator.slashed())
-                    && let Some(balance) = balances.get_mut(place)
-                {
-                    *balance = validator.effective_balance;
+impl Balances {
+    /// How much each validator of a checkpoint's state counts. From Izar on, only the core
+    /// counts.
+    pub(crate) fn new(step: &Step, checkpoint: Checkpoint) -> Balances {
+        let epoch = step.current_epoch();
+        let validators = &step.state.validators;
+        let mut each;
+        let mut slashed = Table::new();
+        if step.s.has(Fork::Izar) {
+            each = vec![0; validators.len()];
+            // Without the core, nobody counts.
+            if let Ok(set) = step.attesting_set(epoch) {
+                for index in set.core.iter() {
+                    let place = *index as usize;
+                    if let Some(validator) = validators.get(place)
+                        && let Some(balance) = each.get_mut(place)
+                    {
+                        if validator.slashed() {
+                            slashed.insert(*index, validator.effective_balance);
+                        } else {
+                            *balance = validator.effective_balance;
+                        }
+                    }
+                }
+            }
+        } else {
+            each = Vec::with_capacity(validators.len());
+            for page in validators.pages() {
+                for validator in page.iter() {
+                    let mut balance = 0;
+                    if is_active(validator, epoch) {
+                        if validator.slashed() {
+                            slashed.insert(each.len() as u64, validator.effective_balance);
+                        } else {
+                            balance = validator.effective_balance;
+                        }
+                    }
+                    each.push(balance);
                 }
             }
         }
-        return balances;
-    }
-    let mut balances = Vec::with_capacity(validators.len());
-    for page in validators.pages() {
-        for validator in page.iter() {
-            balances.push(
-                if is_active(validator, epoch) && (with_slashed || !validator.slashed()) {
-                    validator.effective_balance
-                } else {
-                    0
-                },
-            );
+        let mut voting: u64 = 0;
+        for balance in &each {
+            voting = voting.saturating_add(*balance);
+        }
+        let mut total = voting;
+        for (_, balance) in slashed.entries() {
+            total = total.saturating_add(*balance);
+        }
+        // All together count as one increment at least.
+        let least = step.s.effective_balance_increment;
+        Balances {
+            checkpoint,
+            each,
+            slashed,
+            total: total.max(least),
+            per_slot: divide(voting.max(least), step.s.slots_per_epoch),
         }
     }
-    balances
-}
 
-/// All balances together, which count as one increment at least.
-pub(crate) fn sum_of(step: &Step, balances: &[u64]) -> u64 {
-    let mut sum: u64 = 0;
-    for balance in balances {
-        sum = sum.saturating_add(*balance);
+    /// What a validator counts if slashed ones do too.
+    pub(crate) fn with_slashed(&self, validator: usize) -> u64 {
+        match self.each.get(validator) {
+            // Few are slashed.
+            Some(0) => match self.slashed.get(&(validator as u64)) {
+                Some(balance) => *balance,
+                None => 0,
+            },
+            Some(balance) => *balance,
+            None => 0,
+        }
     }
-    sum.max(step.s.effective_balance_increment)
-}
-
-/// What a slot's committees have on average.
-pub(crate) fn balance_per_slot(step: &Step, balances: &[u64]) -> u64 {
-    divide(sum_of(step, balances), step.s.slots_per_epoch)
 }
 
 /// A part of what a slot's committees have.
@@ -83,6 +109,18 @@ impl Store {
         }
     }
 
+    /// How much validators count at a checkpoint, as `counted` gives it.
+    pub(crate) fn balances_at(&mut self, checkpoint: &Checkpoint) -> Outcome<Arc<Balances>> {
+        if let Some(balances) = &self.balances
+            && balances.checkpoint == *checkpoint
+        {
+            return Ok(Arc::clone(balances));
+        }
+        self.at_checkpoint(checkpoint, |step| {
+            Arc::new(Balances::new(step, *checkpoint))
+        })
+    }
+
     /// How much validators count now.
     pub(crate) fn balances(&mut self) -> Outcome<&Balances> {
         let checkpoint = self.counted(&self.justified);
@@ -91,23 +129,14 @@ impl Store {
             None => false,
         };
         if !is_known {
-            let found = self.at_checkpoint(&checkpoint, |step| {
-                let balances = voting_balances(step, false);
-                let per_slot = balance_per_slot(step, &balances);
-                (balances, per_slot)
-            });
-            match found {
+            match self.balances_at(&checkpoint) {
                 // Until its state is here, those of the checkpoint before count.
                 Err(invalid) if invalid == RESTING && self.balances.is_some() => {}
                 Err(invalid) => return Err(invalid),
-                Ok((each, per_slot)) => {
+                Ok(balances) => {
                     self.balances = None;
                     self.tally = None;
-                    return Ok(self.balances.insert(Balances {
-                        checkpoint,
-                        each,
-                        per_slot,
-                    }));
+                    return Ok(self.balances.insert(balances));
                 }
             }
         }
