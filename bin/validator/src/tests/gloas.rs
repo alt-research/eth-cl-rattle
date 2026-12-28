@@ -10,6 +10,7 @@ use bls::SecretKey;
 use json::{Json, to_hex};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
+use types::builder::BlindedBeaconBlock;
 use types::{
     BeaconBlock, ExecutionPayloadEnvelope, Fork, SignedBeaconBlock, SignedExecutionPayloadEnvelope,
     Spec, Ssz, encode,
@@ -48,10 +49,21 @@ fn takes_bid(path: &str, body: &[u8]) -> bool {
     [2, 7].contains(&(slot_of(path) % SLOTS_PER_EPOCH)) && body != bodies::NO_BUILDERS
 }
 
+/// Whether the node has a block with a builder's payload before Gloas, which is wrong: in the
+/// seventh slot of an epoch, if builders count.
+fn is_blinded(path: &str) -> bool {
+    path.starts_with("/eth/v3/validator/blocks/")
+        && slot_of(path) % SLOTS_PER_EPOCH == 6
+        && query(path, "builder_boost_factor") != "0"
+}
+
 /// The answer names the builder that the node asked.
 fn block_heads(path: &str, body: &[u8]) -> String {
     if path.starts_with("/eth/v4/validator/blocks/") && takes_bid(path, body) {
         return format!("Eth-Execution-Payload-Included: false\r\nEth-Builder-Url: {BUILDER}\r\n");
+    }
+    if is_blinded(path) {
+        return "Eth-Execution-Payload-Blinded: true\r\n".to_string();
     }
     String::new()
 }
@@ -201,6 +213,13 @@ fn a_validator_goes_into_gloas() {
             } else if path.starts_with("/eth/v1/validator/payload_attestation_data") {
                 let (status, text) = seen(query(path, "slot").parse().unwrap());
                 return (status, text.into_bytes());
+            } else if is_blinded(path) {
+                // It has another reveal.
+                let s = Spec::minimal(Fork::Fulu);
+                let mut block = BlindedBeaconBlock::zero(&s);
+                block.slot = slot_of(path);
+                block.proposer_index = 9;
+                return (200, encode(&s, &block));
             } else if path.starts_with("/eth/v3/validator/blocks/") {
                 return (200, new_block(path));
             } else if path.starts_with("/eth/v4/validator/blocks/") {
@@ -358,6 +377,10 @@ fn a_validator_goes_into_gloas() {
     }
     assert!(roots.len() >= 6 && bids >= 1, "{} blocks", roots.len());
     assert!(instead >= 1, "a wrong bid has cost the slot");
+    // The same before Gloas, if a block with a builder's payload was wrong.
+    let is_saved = to("/eth/v2/beacon/blocks").any(|one| one.time / SLOT == FIRST - 2);
+    assert!(is_saved, "a wrong blinded block has cost the slot");
+    assert!(to("/eth/v2/beacon/blinded_blocks").next().is_none());
     // Each of their payloads follows with its blobs, again and again until the node takes it.
     let place = |bytes: &[u8], i: usize| {
         u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap()) as usize

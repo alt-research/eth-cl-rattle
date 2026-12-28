@@ -238,10 +238,7 @@ fn ask_for_block(
         };
         nodes.post(&path, &fields, &body, read, end)
     } else {
-        let boost = board
-            .builders
-            .as_ref()
-            .map_or(0, |builders| builders.boost_factor);
+        let boost = builders.map_or(0, |builders| builders.boost_factor);
         let path = bodies::new_block(slot, ours, &graffiti, boost);
         nodes.get(&path, SSZ, read, end)
     }
