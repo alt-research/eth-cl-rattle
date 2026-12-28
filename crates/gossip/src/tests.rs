@@ -10,6 +10,7 @@ use types::{
 };
 
 mod izar;
+mod signed;
 
 #[test]
 fn names_are_read_back() {

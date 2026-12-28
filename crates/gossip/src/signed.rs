@@ -21,9 +21,9 @@ pub(crate) enum Note {
 
 /// What still has to be checked of a message.
 pub(crate) struct Signatures {
-    sets: Vec<SignatureSet>,
+    pub(crate) sets: Vec<SignatureSet>,
     /// Those from Izar on.
-    checks: Vec<PqCheck>,
+    pub(crate) checks: Vec<PqCheck>,
 }
 
 impl Signatures {
@@ -32,16 +32,6 @@ impl Signatures {
             sets: step.take_signatures(),
             checks: step.take_pq_checks(),
         }
-    }
-
-    /// Whether those from Izar on are right. Nothing is gained from checking them together.
-    fn are_checks_right(&self) -> bool {
-        for check in &self.checks {
-            if !check.is_right() {
-                return false;
-            }
-        }
-        true
     }
 }
 
@@ -74,19 +64,44 @@ fn are_signed(messages: &[Unsettled], hashes: &mut Hashes) -> bool {
     verify_batch_kept(&sets, hashes)
 }
 
+/// For each message, whether its signatures from Izar on are right. Those of all messages are
+/// checked side by side.
+fn which_checks_are_right(messages: &[Unsettled]) -> Vec<bool> {
+    let mut checks = Vec::new();
+    let mut places = Vec::new();
+    for (place, message) in messages.iter().enumerate() {
+        for check in &message.signatures.checks {
+            checks.push(check);
+            places.push(place);
+        }
+    }
+    let mut out = vec![true; messages.len()];
+    for (is_right, place) in PqCheck::which_are_right(&checks).iter().zip(places) {
+        if !*is_right && let Some(are_right) = out.get_mut(place) {
+            *are_right = false;
+        }
+    }
+    out
+}
+
 /// For each message, whether all of its signatures are right. `hashes` keeps the hashes
 /// of their messages for the next ones.
 pub fn which_are_signed(messages: &[Unsettled], hashes: &mut Hashes) -> Vec<bool> {
-    let mut out = Vec::with_capacity(messages.len());
-    let is_all_right = are_signed(messages, hashes);
+    let mut out = which_checks_are_right(messages);
+    if are_signed(messages, hashes) {
+        return out;
+    }
+    let mut place = 0usize;
     for group in messages.chunks(GROUP) {
-        let is_right = is_all_right || are_signed(group, hashes);
+        let is_right = are_signed(group, hashes);
         for message in group.chunks(1) {
-            let mut is_signed = is_right || are_signed(message, hashes);
-            for message in message {
-                is_signed = is_signed && message.signatures.are_checks_right();
+            if !is_right
+                && !are_signed(message, hashes)
+                && let Some(is_signed) = out.get_mut(place)
+            {
+                *is_signed = false;
             }
-            out.push(is_signed);
+            place = place.saturating_add(1);
         }
     }
     out
@@ -122,7 +137,7 @@ impl<'a> Gate<'a> {
     /// Both parts for one message.
     pub(crate) fn settle_alone(&mut self, message: Unsettled) -> Verdict {
         let signatures = &message.signatures;
-        let is_signed = verify_batch(&signatures.sets) && signatures.are_checks_right();
+        let is_signed = verify_batch(&signatures.sets) && PqCheck::are_right(&signatures.checks);
         self.settle(message, is_signed)
     }
 

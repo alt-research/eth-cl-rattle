@@ -12,8 +12,9 @@ use kzg::{CellProver, Setup};
 use peers::Fault;
 use reqresp::{Answer, Request, StatusV2};
 use std::sync::{Arc, Mutex};
+use transition::PqCheck;
 use types::network::DataColumnSidecar;
-use types::{Fork, Pubkey, Root, Seq, Spec, Ssz, encode};
+use types::{Fork, PqSignature, Pubkey, Root, Seq, Spec, Ssz, encode};
 
 fn setup() -> Arc<Setup> {
     let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
@@ -305,6 +306,45 @@ fn blocks_count_until_one_is_not_signed() {
     }
     drop(proving);
     thread.join().unwrap();
+}
+
+/// Signatures from before Izar and from after it can stand beside each other, and each kind is
+/// checked together.
+#[test]
+fn a_wrong_signature_of_either_kind_ends_the_count() {
+    let mut key = xmss::Key::generate(&[7; xmss::SEED], 4).unwrap();
+    // For each place, the right one and one of another message.
+    let mut checks = Vec::new();
+    for i in 0..12u8 {
+        let message = [i; 32];
+        checks.push([i, i + 100].map(|first| {
+            let mut padded = [0; xmss::MESSAGE];
+            padded[..32].copy_from_slice(&message);
+            padded[0] = first;
+            let signature = PqSignature::new(key.sign(i.into(), &padded).unwrap());
+            PqCheck::new(&key.public_key(), &message, &signature)
+        }));
+    }
+    for wrong in 0..=checks.len() {
+        for is_old in [false, true] {
+            let mut all = Vec::new();
+            for (i, [right, other]) in checks.iter().enumerate() {
+                let message = [i as u8; 32];
+                all.push(if i == wrong && is_old {
+                    signed(By::Other, message)
+                } else if i == wrong {
+                    Signed::PostQuantum(other.clone())
+                } else if i % 4 == 0 {
+                    signed(By::Right, message)
+                } else if i == 9 {
+                    signed(By::Unknown, message)
+                } else {
+                    Signed::PostQuantum(right.clone())
+                });
+            }
+            assert_eq!(count_right(&all), wrong);
+        }
+    }
 }
 
 #[test]

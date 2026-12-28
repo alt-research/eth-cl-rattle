@@ -104,10 +104,7 @@ impl Unchecked {
         let sums = shared.sums_of(validators, &self.groups());
         let sets = self.take_sets(s, shared, validators, &sums)?;
         ensure(sets.is_empty() || bls::verify_batch(&sets), WRONG_SIGNATURE)?;
-        for check in &self.pq_checks {
-            ensure(check.is_right(), WRONG_SIGNATURE)?;
-        }
-        Ok(())
+        ensure(PqCheck::are_right(&self.pq_checks), WRONG_SIGNATURE)
     }
 
     /// `s` has the rules of the state's fork.
@@ -202,10 +199,7 @@ impl<'a> Step<'a> {
         let is_valid = self.signatures.is_empty() || bls::verify_batch(&self.signatures);
         self.signatures.clear();
         ensure(is_valid, WRONG_SIGNATURE)?;
-        for check in self.take_pq_checks() {
-            ensure(check.is_right(), WRONG_SIGNATURE)?;
-        }
-        Ok(())
+        ensure(PqCheck::are_right(&self.take_pq_checks()), WRONG_SIGNATURE)
     }
 
     /// Gives all signatures since the last time instead, for a caller that checks them together
