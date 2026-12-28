@@ -106,9 +106,9 @@ index 05e3d1c..21220c4 100644
  };
  
 -mod izar;
+ mod signed;
  
  #[test]
- fn names_are_read_back() {
 diff --git a/crates/pools/src/tests.rs b/crates/pools/src/tests.rs
 index 5e44779..d05572d 100644
 --- a/crates/pools/src/tests.rs
