@@ -2978,6 +2978,37 @@ same share held in the hour above, the program with proofs would have taken abou
 They are close, and the one that took the most CPU also fetched the most older data. How much of that a node gets depends
 on its peers, so compare the CPU of two nodes only together with what they received.
 
+### Once the older data is there
+
+The hours on Hoodi above are a node's first ones, while it still fetches older blocks and columns. On December 27, 2026, from
+23:28 UTC, this node and Teku 26.12.0 started from the same state at Hoodi's head and ran beside each other for nine hours.
+Ours was the program with proofs of a7f6f1d, which is v0.5.1 but for the version. It had its older data after
+a little under seven hours. The averages before and after that, from notes each quarter of an hour:
+
+| | CPU, % of a core | Received, KB/s | Sent, KB/s | Folder at the end, MB |
+|---|---|---|---|---|
+| This node, 6.5 hours with older data | 35.5 | 1,040 | 536 | 16,646 |
+| Teku, the same hours | **28.6** | **32** | 8 | **1,985** |
+| This node, 1.25 hours after | **23.0** | 395 | 964 | 16,656 |
+| Teku, the same hours | 27.7 | **32** | 10 | **2,162** |
+
+The last hour was measured like those above, over 278 blocks:
+
+| | Block, median / nine of ten | Payload | CPU, % of a core | Memory, MB | Received, KB/s | Sent, KB/s | Peers |
+|---|---|---|---|---|---|---|---|
+| This node | **0.97 / 1.69 s** | 1.66 / 3.15 s | **23.8** | **1,459** | 410 | 972 | 64 |
+| Teku | 2.19 / 3.07 s | – | 32.7 | 9,954 | **43** | 11 | 47 |
+
+- **CPU:** after the older data, this node takes about a third less than before, and less than Teku in each of the five quarters
+  and in the hour. Before that, it took more in most quarters: 26 to 40 % of a core, and Teku 25 to 36.
+- **Blocks:** of the 289 that both announced, this node had each one first, 1.09 s sooner by the median.
+- **Traffic:** without older data, this node receives about as much as Lodestar and ethlambda did in the hour above. Teku gets
+  little by gossip in this setup, so the two don't do the same work. Ours sent more once it had the older data. We didn't
+  look at what that was.
+- **The folder** of ours is nearly eight times as large. It holds the older blocks and the columns of this node's custody groups.
+- **What this doesn't show:** the other clients weren't there, and some of them also fetch older data for hours. It is one run on one
+  machine.
+
 ### Validators on a public devnet
 
 Since December 23, 2026, validators of our own vote and propose on the public `hegota-devnet-0`: 4219 and 4220 at
