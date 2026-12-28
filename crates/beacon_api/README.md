@@ -151,7 +151,7 @@ are fine.
 
 ## Events
 
-`/v1/events` takes 24 topics. `beacon node` sends 23 of them, and never `payload_attributes`.
+`/v1/events` takes 24 topics, and `beacon node` sends all of them.
 
 These say what a message on gossip said. Each message is one event, once it has passed the checks
 of its gossip topic, whether it came by gossip or a client handed it in here, such as the node's
@@ -159,7 +159,7 @@ own validators. One that is refused, or was here before, is none.
 
 | Topic | Message |
 |---|---|
-| `block_gossip` | A block |
+| `block_gossip` | A block. One that came before its parent gives none, as it couldn't be checked when it came. |
 | `attestation` | An aggregate, without its proof, and before Electra also the vote of a single validator |
 | `single_attestation` | The vote of a single validator from Electra on |
 | `contribution_and_proof` | A contribution of a sync committee |
@@ -175,13 +175,15 @@ These say what has become of the chain:
 
 | Topic | When |
 |---|---|
-| `block` | A block is in fork choice. A block that came before its parent gives only this one, not `block_gossip`. |
-| `head`, `head_v2` | The head is another block. `head_v2` always says that its payload is `full`. |
-| `chain_reorg` | The same, if the old head isn't in the new one's chain |
+| `block` | A block is in fork choice. From Gloas on, it names the builder and the payload of the block's bid. |
+| `head` | The head is another block |
+| `head_v2` | The same, or from Gloas on the head's payload has become part of the chain, or no longer is. Up to Fulu, a head is always `full`. |
+| `chain_reorg` | The head is another block, and the old one isn't in its chain |
 | `finalized_checkpoint` | A newer epoch is final |
 | `execution_payload_available` | A payload and its columns are here, from Gloas on |
 | `execution_payload` | A payload is in fork choice, from Gloas on |
-| `data_column_sidecar` | A block is in fork choice that came with columns, for each of them. Not from Gloas on, when a block comes without them. |
+| `data_column_sidecar` | A column is here that passes the checks of its gossip topic, whoever it is from: gossip, an answer to a request, the execution client's blobs, or a block or a payload that was handed in. Each once. |
+| `payload_attributes` | The execution client is asked to build a payload for a validator that works through this node, up to a third of a slot before that begins. Again if the head or its payload changes. |
 | `light_client_finality_update`, `light_client_optimistic_update` | There is a newer update for light clients, if the node makes them |
 | `fast_confirmation` | The fast confirmation rule has run, at the start of each slot, also if the block is the same as before. `slot` is the block's. |
 
