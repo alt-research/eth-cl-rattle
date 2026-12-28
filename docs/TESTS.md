@@ -1702,6 +1702,51 @@ The large answers themselves, as the median in ms:
 
 Tests of these threads are in `tests/reception.rs`, `tests/beside.rs` and `tests/answers.rs`.
 
+### What a client of the events costs
+
+`beacon node` makes an event only if a client [listens to its topic](../crates/beacon_api/README.md#events), and
+only then runs the fast confirmation rule. On December 28, 2026, two nodes at a time followed Hoodi from one
+machine, without validators and without an execution client. In each run, a client of one or both began to listen
+at the head. CPU is in % of a core and memory in MB. A slot's start is what the chain's thread does at once
+when a slot begins, outside the first slot of an epoch, as the median and what nine of ten stayed within, in ms.
+Blocks came at the median of so many seconds into their slot.
+
+| Run | Slots | A client listens to | Chain's thread | All | Memory | A slot's start | Blocks |
+|---|---|---|---|---|---|---|---|
+| 1 | 48 | Nothing | 21.1 | 69.7 | 1,523 | 19 / 24 | 0.93 |
+| 1 | 48 | `fast_confirmation`, before | 21.1 | 59.6 | 1,550 | 110 / 135 | 0.94 |
+| 2 | 74 | Nothing | 20.1 | 50.0 | 1,535 | 21 / 29 | 0.93 |
+| 2 | 74 | All 23 other topics | 20.9 | 57.0 | 1,502 | 22 / 30 | 0.94 |
+| 3 | 91 | `fast_confirmation`, before | 17.1 | 39.0 | 1,541 | 108 / 316 | 1.00 |
+| 3 | 91 | **`fast_confirmation`, now** | **15.4** | **35.1** | **1,531** | **22 / 47** | **0.99** |
+
+- **Events of messages cost little.** 110,000 of them went to the client of run 2 in 15 minutes, most of them votes.
+  Equal nodes differ by about 3 points of CPU, so less than that says nothing here.
+- **The rule kept the chain's thread too long**, though no block came later for it. It looked at each of 1.7
+  million validators twice in each slot, and at the start of an epoch added up the same committees again for each
+  of about 30 blocks.
+- **Now it keeps what stays the same**, as [CLIENTS.md](CLIENTS.md#when-they-run-the-fast-confirmation-rule) says,
+  and adds up each slot once.
+
+What the rule alone took in run 3, in ms:
+
+| Slot | Before | Now |
+|---|---|---|
+| First of an epoch, three times | 801, 1,025, 1,053 | 31, 60, 54 |
+| Second | 349, 199, 184 | 13, 14, 14 |
+| Third | 270, 291, 196 | 18, 25, 18 |
+| 82 others: median, nine of ten, worst | 88, 299, 376 | 2.7, 32, 63 |
+
+The long ones among the others follow the third slot, for as long as no block of the new epoch is confirmed. Until
+then, the rule also asks how many of the epoch's voters are for its first block. In the worst one, the thread only
+worked for 8 ms, and otherwise waited for a core. In both nodes the rule confirmed the same block in each of 105
+slots, and all 1,686 official tests of it pass as before.
+
+The rule also made a state for each new head for as long as it asked that. The node before had up to ten of them,
+and the one now five at most, as those that votes are counted by are among them. They stayed for about 40 slots
+after the client had left, until newer epochs were final. Now the rule only makes one if the head is from an
+earlier epoch. What it keeps for itself goes with the next slot after the client has left.
+
 ## Validators
 
 For seven epochs, `bin/validator` stood in for the validator clients of Lighthouse, Teku and

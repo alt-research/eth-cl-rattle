@@ -188,7 +188,9 @@ These say what has become of the chain:
 | `fast_confirmation` | The fast confirmation rule has run, at the start of each slot, also if the block is the same as before. `slot` is the block's. |
 
 The rule for `fast_confirmation` only runs as long as somebody listens and the node follows the
-chain. It then begins with the final block, and knows of newer ones once an epoch has begun since.
+chain. It then begins with the final block, and knows of newer ones once an epoch has begun since. With the 1.7
+million validators of Hoodi, it [takes the chain's thread](../../docs/TESTS.md#what-a-client-of-the-events-costs)
+about 3 ms in most slots, and up to 60 ms in the first ones of an epoch.
 
 No event of a topic is made without a client that wants it. Else the JSON of all votes would keep
 the chain waiting. Events go to the thread that has the clients, and up to 16 MiB of them may wait
