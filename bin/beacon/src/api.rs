@@ -600,9 +600,9 @@ impl beacon_api::Node for Api<'_, '_> {
 /// What clients were last told of.
 #[derive(Default)]
 pub struct Told {
-    head: Root,
-    slot: u64,
-    state: Root,
+    /// The last head, as its last event said it.
+    head: HeadChange,
+    /// The last final epoch.
     epoch: u64,
 }
 
@@ -617,33 +617,35 @@ impl Told {
             return;
         };
         let is_optimistic = store.is_optimistic(place);
+        let is_full = !entry.has_late_payload() || node.is_full;
         // Whoever hears of a head can ask for its block, so it has to be here. The database and
         // the state roots are asked only of a new head, since this runs each time the chain's
         // thread wakes.
-        let is_new = entry.root != self.head
+        let is_new = entry.root != self.head.block
             && (entry.root == node.anchor.root
                 || node.database.slot_of_block(&entry.root).is_some());
         if is_new {
             let state = node.state_root_of(&entry.root).unwrap_or(NO_ROOT);
             let per_epoch = node.settings.spec.slots_per_epoch;
             let epoch = entry.slot.checked_div(per_epoch).unwrap_or(0);
-            let old_epoch = self.slot.checked_div(per_epoch).unwrap_or(0);
-            if self.head != NO_ROOT && !node.is_in_chain(&self.head) {
-                let depth = self.slot.saturating_sub(self.common_slot(node));
+            let old_epoch = self.head.slot.checked_div(per_epoch).unwrap_or(0);
+            let old = self.head;
+            if old.block != NO_ROOT && !node.is_in_chain(&old.block) {
+                let depth = old.slot.saturating_sub(self.common_slot(node));
                 teller.tell(Subject::ChainReorg, || {
                     Event::chain_reorg(&Reorg {
                         slot: entry.slot,
                         depth,
-                        old_block: self.head,
+                        old_block: old.block,
                         new_block: entry.root,
-                        old_state: self.state,
+                        old_state: old.state,
                         new_state: state,
                         epoch,
                         is_optimistic,
                     })
                 });
             }
-            let head = HeadChange {
+            self.head = HeadChange {
                 slot: entry.slot,
                 block: entry.root,
                 state,
@@ -651,13 +653,15 @@ impl Told {
                 previous_dependent_root: last_before(node, entry, epoch.saturating_sub(1)),
                 current_dependent_root: last_before(node, entry, epoch),
                 is_optimistic,
-                is_full: true,
+                is_full,
             };
-            teller.tell(Subject::Head, || Event::head(&head));
-            teller.tell(Subject::HeadV2, || Event::head_v2(entry.fork, &head));
-            self.head = entry.root;
-            self.slot = entry.slot;
-            self.state = state;
+            teller.tell(Subject::Head, || Event::head(&self.head));
+            teller.tell(Subject::HeadV2, || Event::head_v2(entry.fork, &self.head));
+        } else if entry.root == self.head.block && is_full != self.head.is_full {
+            // From Gloas on, the payload comes after its block, and votes can still leave it out.
+            self.head.is_full = is_full;
+            self.head.is_optimistic = is_optimistic;
+            teller.tell(Subject::HeadV2, || Event::head_v2(entry.fork, &self.head));
         }
         if store.finalized.epoch > self.epoch {
             self.epoch = store.finalized.epoch;
@@ -671,7 +675,7 @@ impl Told {
     /// The slot of the last block that the old head's chain and the new one share.
     fn common_slot(&self, node: &Node) -> u64 {
         let store = &node.store;
-        let mut next = store.find(&self.head);
+        let mut next = store.find(&self.head.block);
         for _ in 0..store.entries.len() {
             let Some(entry) = next.and_then(|place| store.entries.get(place)) else {
                 break;

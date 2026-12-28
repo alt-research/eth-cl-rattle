@@ -2218,9 +2218,17 @@ impl<'a> Chain<'a> {
     /// Tells the Beacon API's clients of a block that is in fork choice, at once.
     fn publish_block(&mut self, place: Place) {
         let Place { slot, root } = place;
-        let found = self.node.store.find(&root);
-        let is_optimistic = found.is_some_and(|found| self.node.store.is_optimistic(found));
-        self.teller.block(slot, &root, is_optimistic);
+        let store = &self.node.store;
+        let Some(at) = store.find(&root) else {
+            return;
+        };
+        let Some(entry) = store.entries.get(at) else {
+            return;
+        };
+        let bid = entry
+            .has_late_payload()
+            .then_some((entry.bid.builder_index, &entry.bid.block_hash));
+        self.teller.block(slot, &root, bid, store.is_optimistic(at));
     }
 
     /// Adds the payload of a block that is in the chain, once the execution client has

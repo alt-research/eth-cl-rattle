@@ -386,7 +386,7 @@ fn events_go_to_those_who_want_them() {
             let mut other = asked(play.port, "/eth/v1/events?topics=block");
             let mut others = String::new();
             assert!(hear(&mut other, &mut others, "text/event-stream"));
-            teller.block(444, &[4; 32], false);
+            teller.block(444, &[4; 32], None, false);
             teller.tell(final_one, || event(555));
             assert!(hear(&mut other, &mut others, "444"));
             assert!(hear(&mut stream, &mut heard, "555"));
@@ -449,7 +449,7 @@ fn events_that_wait_have_a_limit() {
             teller.tell(Topic::FinalizedCheckpoint, || huge);
             assert!(!hear(&mut stream, &mut heard, "never"));
             assert!(heard.contains("222"), "{heard}");
-            teller.block(444, &[4; 32], false);
+            teller.block(444, &[4; 32], None, false);
             assert!(hear(&mut other, &mut others, "444"));
         },
     );

@@ -100,10 +100,11 @@ impl Teller {
         self.events.put(event);
     }
 
-    /// A block is in fork choice.
-    pub fn block(&self, slot: u64, root: &Root, is_optimistic: bool) {
+    /// A block is in fork choice. From Gloas on, its bid names a builder and the hash of the
+    /// payload.
+    pub fn block(&self, slot: u64, root: &Root, bid: Option<(u64, &Root)>, is_optimistic: bool) {
         self.tell(Topic::Block, || {
-            Event::block(slot, root, None, is_optimistic)
+            Event::block(slot, root, bid, is_optimistic)
         });
     }
 

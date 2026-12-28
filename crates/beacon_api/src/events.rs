@@ -114,7 +114,7 @@ impl Topics {
 }
 
 /// A new head of the chain.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct HeadChange {
     pub slot: u64,
     pub block: Root,

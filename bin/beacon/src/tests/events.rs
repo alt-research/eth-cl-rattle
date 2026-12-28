@@ -2,7 +2,7 @@
 // API: each once, whether it came by gossip or somebody handed it in. The node is a running one,
 // and its clients read the stream as programs do.
 
-use super::arrival::{Feed, Stage, rules, run_on};
+use super::arrival::{Feed, Made, Stage, rules, run_on};
 use super::bids::know_builders;
 use super::execution::Mood;
 use super::gloas::{Chain as Maker, FIRST, SLOT_MS, key};
@@ -712,6 +712,99 @@ fn the_fast_confirmation_rule_is_heard_of_in_each_slot() {
                 format!(r#"{{"block":"{root}","slot":"{slot}","current_slot":"{now}"}}"#);
             assert_eq!(*event, expected);
         }
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// What becomes of a block, its columns and its payload, from Gloas on: the block names its bid,
+/// each column is an event as soon as it is right, and the head has no payload at first.
+#[test]
+fn a_payload_that_comes_later_changes_the_head() {
+    let topics = "block,data_column_sidecar,head,head_v2,execution_payload";
+    let (folder, _) = run_on("later", Mood::Well, true, &stage(), |feed| {
+        feed.join();
+        let heard = Heard::new(feed.port, topics);
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        let column = |made: &Made, slot: u64, place: usize| {
+            let (index, root) = (made.columns[place].0, to_hex(&made.root));
+            format!(r#"{{"block_root":"{root}","index":"{index}","slot":"{slot}"}}"#)
+        };
+        let send_column = |feed: &mut Feed, made: &Made, place: usize| {
+            let (subnet, data) = &made.columns[place];
+            feed.send(Topic::Column(*subnet), data);
+        };
+        feed.send(Topic::Block, &made.block);
+        heard.wait_for("block", 1);
+        heard.wait_for("head_v2", 1);
+        // One column, twice.
+        send_column(feed, &made, 0);
+        heard.wait_for("data_column_sidecar", 1);
+        send_column(feed, &made, 0);
+        pause(100);
+        assert_eq!(heard.of("data_column_sidecar"), [column(&made, slot, 0)]);
+        assert_eq!(heard.of("head_v2").len(), 1);
+        feed.send(Topic::Payload, &made.payload);
+        send_column(feed, &made, 1);
+        heard.wait_for("execution_payload", 1);
+        heard.wait_for("head_v2", 2);
+
+        // The columns of the next block come before it.
+        let next = feed.next_slot();
+        let early = feed.make(next);
+        feed.send_columns(&early);
+        pause(100);
+        assert_eq!(heard.of("data_column_sidecar").len(), 2);
+        feed.send(Topic::Block, &early.block);
+        heard.wait_for("data_column_sidecar", 4);
+        feed.send(Topic::Payload, &early.payload);
+        heard.wait_for("execution_payload", 2);
+        heard.wait_for("head_v2", 4);
+        pause(100);
+        let mut columns = heard.of("data_column_sidecar");
+        columns[2..].sort();
+        let mut wanted = Vec::new();
+        for (made, slot) in [(&made, slot), (&early, next)] {
+            wanted.push(column(made, slot, 0));
+            wanted.push(column(made, slot, 1));
+        }
+        assert_eq!(columns, wanted);
+
+        let s = late(feed.maker);
+        let mut blocks = Vec::new();
+        for (made, slot) in [(&made, slot), (&early, next)] {
+            let signed = SignedBeaconBlock::read(&s, &made.block).unwrap();
+            let bid = &signed.message.body.signed_execution_payload_bid.message;
+            blocks.push((
+                slot,
+                to_hex(&made.root),
+                format!(
+                    r#""builder_index":"{}","block_hash":"{}"}}"#,
+                    bid.builder_index,
+                    to_hex(&bid.block_hash)
+                ),
+            ));
+        }
+        for (event, (slot, root, bid)) in heard.of("block").iter().zip(&blocks) {
+            assert!(event.starts_with(&format!(r#"{{"slot":"{slot}","block":"{root}","#)));
+            assert!(event.ends_with(bid), "{event}");
+        }
+        // The old kind of event is only for another block.
+        assert_eq!(heard.of("head").len(), 2);
+        let mut heads = Vec::new();
+        for event in heard.of("head_v2") {
+            let event = json::parse(event.as_bytes()).unwrap();
+            let data = event.get("data").unwrap();
+            let text = |name: &str| data.get(name).unwrap().text().unwrap().to_string();
+            heads.push((text("slot"), text("block"), text("payload_status")));
+        }
+        let mut wanted = Vec::new();
+        for (slot, root, _) in &blocks {
+            for status in ["empty", "full"] {
+                wanted.push((slot.to_string(), root.clone(), status.to_string()));
+            }
+        }
+        assert_eq!(heads, wanted);
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }
