@@ -5,7 +5,7 @@ use crate::clock::milliseconds;
 use crate::execution::{Engine, Trouble, Watcher};
 use crate::node::Payloads;
 use crate::queue::Queue;
-use engine::PayloadAttributes;
+use engine::{GET_OLD_BODIES, PayloadAttributes};
 use fork_choice::{Execution, Verdict};
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -268,6 +268,22 @@ fn a_silent_client_is_not_waited_for_twice() {
     assert!(matches!(answer, Err(Trouble::Away(_))));
     let time = begin.elapsed();
     assert!(time >= Duration::from_millis(400) && time < Duration::from_millis(780));
+}
+
+/// A whole answer in the log would fill it, and a line end in it would look like another entry.
+#[test]
+fn an_error_page_of_the_client_is_one_short_line() {
+    let client = Client::new("page");
+    let mut engine = client.connect(1000);
+    let hash = [7; 32];
+    *client.old_bodies.lock().unwrap() = Some(vec![(hash, "no\n".repeat(5_000))]);
+    client.be(Mood::Few(0));
+    let s = Spec::minimal(Fork::Electra);
+    let Err(Trouble::Away(reason)) = engine.bodies(&s, GET_OLD_BODIES, &[hash]) else {
+        panic!("it answered");
+    };
+    assert!(reason.contains(" answered 500: {"), "{reason}");
+    assert!(reason.len() < 300 && !reason.contains('\n'), "{reason}");
 }
 
 /// The node does nothing else while it waits for a payload, so an answer that comes a byte at

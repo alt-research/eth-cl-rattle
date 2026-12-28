@@ -160,7 +160,7 @@ impl Engine {
     fn body_of(&self, answer: Result<(u16, Vec<u8>), String>) -> Result<Vec<u8>, Trouble> {
         let (status, answer) = answer.map_err(Trouble::Away)?;
         if status != 200 {
-            let answer = String::from_utf8_lossy(&answer).into_owned();
+            let answer = engine::short_line(&String::from_utf8_lossy(&answer));
             let host = &self.connection.address.host;
             let reason = format!("{host} answered {status}: {answer}");
             return Err(Trouble::Away(reason));
