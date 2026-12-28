@@ -9,7 +9,7 @@ use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
 use crate::prover::Prover;
 use crate::queue::Queue;
-use crate::serve::{Library, Piece};
+use crate::serve::{Library, MOST_BYTES, Piece};
 use crate::writer::Writer;
 use follow::Genesis;
 use json::to_hex;
@@ -187,6 +187,7 @@ fn run(
                 node: server,
                 columns: &all,
                 earliest: 0,
+                most: MOST_BYTES,
             };
             let spec = server.settings.spec;
             let mut reader = AnswerReader::new(spec, &ask.request);

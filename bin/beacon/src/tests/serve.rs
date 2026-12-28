@@ -2,7 +2,7 @@
 
 use crate::files::parse_block;
 use crate::node::Node;
-use crate::serve::{Library, Piece};
+use crate::serve::{Library, MOST_BYTES, Piece};
 use crate::tests::desk::with_gloas;
 use reqresp::{Answer, BlocksByRange, ColumnsByRange, Request, SlotRange, write_answer};
 use store::{Kind, Name, Record};
@@ -57,10 +57,15 @@ fn envelope(node: &Node, slot: u64, root: Root) -> SignedExecutionPayloadEnvelop
 }
 
 fn ask(node: &Node, request: Request) -> Vec<Vec<u8>> {
+    ask_for(node, request, MOST_BYTES)
+}
+
+fn ask_for(node: &Node, request: Request, most: usize) -> Vec<Vec<u8>> {
     let library = Library {
         node,
         columns: &[3],
         earliest: 0,
+        most,
     };
     let mut chunks = Vec::new();
     for piece in library.answer(&request).unwrap() {
@@ -127,6 +132,26 @@ fn blocks_and_columns_of_gloas_are_sent() {
                 columns: Seq::new(columns),
             });
             assert_eq!(ask(node, request).len(), count);
+        }
+    });
+}
+
+/// While other nodes have taken much of the memory, an answer has less. It is never empty then,
+/// so that the other node gets on.
+#[test]
+fn an_answer_ends_with_the_bytes_that_it_may_have() {
+    with_gloas("budget", None, 1, |node| {
+        save_chain(node, 4, &[]);
+        let request = Request::BlocksByRange(BlocksByRange {
+            start_slot: FIRST,
+            count: 4,
+            step: 1,
+        });
+        let all = ask(node, request.clone());
+        assert_eq!(all.len(), 4);
+        let two = all[0].len() + all[1].len();
+        for (most, count) in [(1, 1), (two, 2), (two + 1, 3), (MOST_BYTES, 4)] {
+            assert_eq!(ask_for(node, request.clone(), most), all[..count]);
         }
     });
 }

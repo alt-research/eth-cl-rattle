@@ -884,15 +884,17 @@ impl<'a> Chain<'a> {
                 peer,
                 stream,
                 request,
+                most,
             } => {
                 let pieces = Library {
                     node: &self.node,
                     columns: &self.columns.kept,
                     earliest: self.earliest,
+                    most,
                 }
                 .answer(&request)?;
                 let blinding = self.blinding.as_ref();
-                Blinding::answer(blinding, &self.orders, peer, stream, pieces);
+                Blinding::answer(blinding, &self.orders, peer, stream, pieces, most);
             }
             Event::SubnetPeers(counts) => self.subnet_peers = counts,
             Event::Columns(columns) => self.keep_columns(columns),

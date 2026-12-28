@@ -192,6 +192,11 @@ impl Pipe {
         Ok(count)
     }
 
+    /// How many bytes that were handed over aren't written yet.
+    pub fn waiting(&self) -> usize {
+        self.sending.lock().waiting
+    }
+
     /// Shuts the socket for writing once all that was handed over is written.
     pub fn shut(&mut self) -> io::Result<()> {
         if let Some(reason) = &self.sending.lock().trouble {

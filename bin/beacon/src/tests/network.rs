@@ -390,7 +390,7 @@ fn metadata_has_a_new_number_after_each_change() {
 }
 
 /// A chain whose rules have been those of Fulu from the start.
-fn clock() -> Clock {
+pub(super) fn clock() -> Clock {
     let mut spec = Spec::mainnet(Fork::Fulu);
     for (index, epoch) in spec.epochs.iter_mut().enumerate() {
         *epoch = if index <= Fork::Fulu.index() {
@@ -472,15 +472,15 @@ fn records_name_the_subnets() {
 }
 
 /// The ends that the chain's thread has.
-struct Ends {
-    orders: Queue<Order>,
-    events: Queue<Event>,
+pub(super) struct Ends {
+    pub(super) orders: Queue<Order>,
+    pub(super) events: Queue<Event>,
     dialed: Queue<(Contact, Option<TcpStream>)>,
 }
 
 impl Ends {
     /// Waits for an event, and drops all others.
-    fn wait<T>(&self, what: &str, choose: impl Fn(Event) -> Option<T>) -> T {
+    pub(super) fn wait<T>(&self, what: &str, choose: impl Fn(Event) -> Option<T>) -> T {
         for _ in 0..1000 {
             for event in self.events.take() {
                 if let Event::Failed(reason) = &event {
@@ -496,7 +496,7 @@ impl Ends {
     }
 }
 
-fn node(secret: u8, port: u16) -> (Settings, Queues, Ends) {
+pub(super) fn node(secret: u8, port: u16) -> (Settings, Queues, Ends) {
     let settings = Settings {
         clock: clock(),
         secret: [secret; 32],
@@ -531,7 +531,7 @@ fn peer_name(secret: u8) -> PeerId {
     key.public().peer_id()
 }
 
-fn metadata(event: Event) -> Option<MetaData> {
+pub(super) fn metadata(event: Event) -> Option<MetaData> {
     match event {
         Event::MetaData(metadata) => Some(metadata),
         _ => None,
@@ -891,7 +891,7 @@ fn more_custody_groups_are_told() {
 }
 
 /// The record of the node with this secret, at 127.0.0.1.
-fn record_of(secret: u8, tcp: u16, quic: Option<u16>) -> enr::Record {
+pub(super) fn record_of(secret: u8, tcp: u16, quic: Option<u16>) -> enr::Record {
     let place = Place {
         ip: Some(Ipv4Addr::LOCALHOST),
         tcp,
@@ -906,7 +906,7 @@ fn record_of(secret: u8, tcp: u16, quic: Option<u16>) -> enr::Record {
     builder.sign(&[secret; 32], &[6; 32]).unwrap()
 }
 
-fn genesis_status() -> Order {
+pub(super) fn genesis_status() -> Order {
     Order::Status(StatusV2 {
         fork_digest: [0; 4],
         finalized_root: [0; 32],
@@ -941,7 +941,7 @@ fn meet(ends: &Ends) -> beacon_api::Peer {
 
 /// A node that dials the other one from its record alone. It is handed the contacts that
 /// it wants to dial over TCP.
-fn dialing_node(
+pub(super) fn dialing_node(
     secret: u8,
     quic: Option<u16>,
     other: enr::Record,
