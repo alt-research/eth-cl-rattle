@@ -36,6 +36,8 @@ pub struct Api<'n, 'a> {
     /// Votes for the fork choice.
     pub votes: &'n mut Waiting,
     pub orders: &'n Queue<Order>,
+    /// Tells clients of what others hand in.
+    pub teller: &'n Teller,
     /// The blocks that came and wait for their columns or parents.
     pub held: &'n Pool,
     pub setup: &'n Setup,

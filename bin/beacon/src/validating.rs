@@ -514,7 +514,11 @@ impl Validating for Api<'_, '_> {
         let ssz = encode(&s, &signed);
         // It goes first, since the columns take longer.
         self.publish(Topic::Payload, epoch, ssz.clone());
-        self.desk.see_payload(slot, &root, milliseconds());
+        if self.desk.see_payload(slot, &root, milliseconds()) {
+            let message = &signed.message;
+            let (builder, hash) = (message.builder_index, &message.payload.block_hash);
+            self.teller.payload_gossip(slot, builder, hash, &root);
+        }
         if bundle.blobs.is_empty() || self.desk.splitting.is_none() {
             // If not, this is noted once the splitter has made the columns.
             self.desk.see_blobs(slot, &root);
@@ -949,6 +953,7 @@ impl Validating for Api<'_, '_> {
         let ssz = encode(&s, &signed);
         // The block goes first, since the columns take longer.
         self.publish(Topic::Block, epoch, ssz.clone());
+        self.teller.block_gossip(slot, || root);
         // From Gloas on, the columns come with the payload.
         let place = Place { slot, root };
         let has_columns = s.has(Fork::Fulu) && !s.has(Fork::Gloas);
@@ -987,6 +992,7 @@ impl Validating for Api<'_, '_> {
                     return Ok(());
                 }
                 self.publish(Topic::Vote(subnet), epoch, encode(&s, &vote));
+                self.teller.single_attestation(&s, &vote);
                 let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
                 self.desk.keep_vote(&mut gate, &vote, None);
                 self.votes.add_single(&vote, &mut self.node.store);
@@ -999,9 +1005,11 @@ impl Validating for Api<'_, '_> {
                 let s = self.node.spec_at(aggregate.data.slot);
                 let epoch = aggregate.data.target.epoch;
                 self.publish(Topic::Aggregate, epoch, encode(&s, &signed));
+                self.teller.attestation(&s, aggregate);
                 let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
                 self.desk.keep_aggregate(&mut gate, aggregate, None);
-                self.votes.add(signed.message.aggregate, &mut self.node.store);
+                self.votes
+                    .add(signed.message.aggregate, &mut self.node.store);
             }
             Handed::SyncMessage(message) => {
                 let subnets = self.sync_subnets(message.slot, message.validator_index)?;
@@ -1027,6 +1035,7 @@ impl Validating for Api<'_, '_> {
                 let s = self.node.spec_at(contribution.slot);
                 let epoch = self.epoch_of(contribution.slot);
                 self.publish(Topic::Contribution, epoch, encode(&s, &signed));
+                self.teller.contribution(&s, &signed);
                 self.desk.keep_contribution(&s, contribution, None);
             }
             Handed::Exit(signed) => {
@@ -1036,6 +1045,7 @@ impl Validating for Api<'_, '_> {
                 let epoch = self.node.store.current_epoch();
                 let s = self.node.settings.spec;
                 self.publish(Topic::Exit, epoch, encode(s, &signed));
+                self.teller.exit(s, &signed);
                 self.desk.pools.operations.add_exit(&signed);
             }
             Handed::PayloadVote(message) => {
@@ -1045,6 +1055,7 @@ impl Validating for Api<'_, '_> {
                 let slot = message.data.slot;
                 let (s, epoch) = (self.node.spec_at(slot), self.epoch_of(slot));
                 self.publish(Topic::PayloadVote, epoch, encode(&s, &message));
+                self.teller.payload_vote(&s, &message);
                 // It was checked, so it counts.
                 let _ = self.node.store.on_checked_payload_vote(&message);
                 let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
@@ -1058,6 +1069,7 @@ impl Validating for Api<'_, '_> {
                 let slot = signed.message.slot;
                 let (s, epoch) = (self.node.spec_at(slot), self.epoch_of(slot));
                 self.publish(Topic::Bid, epoch, encode(&s, &signed));
+                self.teller.bid(&s, &signed);
             }
             Handed::Preferences(signed) => {
                 let is_new = is_new(self.gate().proposer_preferences(&signed))?;
@@ -1070,6 +1082,7 @@ impl Validating for Api<'_, '_> {
                 let s = self.node.spec_at(signed.message.proposal_slot);
                 let epoch = self.node.store.current_epoch();
                 self.publish(Topic::Preferences, epoch, encode(&s, &signed));
+                self.teller.preferences(&s, &signed);
             }
         }
         Ok(())

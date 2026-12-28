@@ -514,6 +514,7 @@ impl<'a> Chain<'a> {
             desk: &mut self.desk,
             votes: &mut self.votes,
             orders: &self.orders,
+            teller: &self.teller,
             held: &self.pool,
             setup: &self.setup,
             columns: &self.columns.checked,
@@ -923,18 +924,21 @@ impl<'a> Chain<'a> {
                 // It can be for the next epoch, whose start is made on several threads here.
                 self.prepare_epoch();
                 self.gate().bid(&bid)?;
+                self.teller.bid(&s, &bid);
                 self.desk.keep_bid(&bid);
                 Ok(())
             }
             Topic::Preferences => {
                 let preferences: SignedProposerPreferences = read(&s, &data)?;
                 self.gate().proposer_preferences(&preferences)?;
+                self.teller.preferences(&s, &preferences);
                 self.desk.keep_preferences(&preferences);
                 Ok(())
             }
             Topic::AttesterSlashing => {
                 let slashing: AttesterSlashing = read(&s, &data)?;
                 self.gate().attester_slashing(&slashing)?;
+                self.teller.attester_slashing(&s, &slashing);
                 // What can't count here is still good for others.
                 let _ = self.node.store.on_attester_slashing(&slashing);
                 self.desk.pools.operations.add_attester_slashing(&slashing);
@@ -943,18 +947,21 @@ impl<'a> Chain<'a> {
             Topic::ProposerSlashing => {
                 let slashing: ProposerSlashing = read(&s, &data)?;
                 self.gate().proposer_slashing(&slashing)?;
+                self.teller.proposer_slashing(&s, &slashing);
                 self.desk.pools.operations.add_proposer_slashing(&slashing);
                 Ok(())
             }
             Topic::Exit => {
                 let exit: SignedVoluntaryExit = read(&s, &data)?;
                 self.gate().voluntary_exit(&exit)?;
+                self.teller.exit(&s, &exit);
                 self.desk.pools.operations.add_exit(&exit);
                 Ok(())
             }
             Topic::CredentialsChange => {
                 let change: SignedBlsToExecutionChange = read(&s, &data)?;
                 self.gate().credentials_change(&change)?;
+                self.teller.credentials_change(&s, &change);
                 self.desk.pools.operations.add_credentials_change(&change);
                 Ok(())
             }
@@ -1375,6 +1382,20 @@ impl<'a> Chain<'a> {
         }
     }
 
+    /// Notes that a payload has passed the checks of the gossip, and tells the clients of the API
+    /// the first time.
+    fn see_payload(&mut self, slot: u64, root: &Root) {
+        if !self.desk.see_payload(slot, root, milliseconds()) {
+            return;
+        }
+        let store = &self.node.store;
+        let Some(entry) = store.find(root).and_then(|place| store.entries.get(place)) else {
+            return;
+        };
+        self.teller
+            .payload_gossip(slot, entry.bid.builder_index, &entry.bid.block_hash, root);
+    }
+
     /// Checks the payloads that came by request, or before their blocks, once their blocks
     /// are here, as the gossip checks those that come by gossip.
     fn check_asked(&mut self) {
@@ -1400,7 +1421,12 @@ impl<'a> Chain<'a> {
             match self.node.check_payload(&root, &ssz) {
                 Ok(()) => {
                     self.pool.check_payload(&root);
-                    self.desk.see_payload(slot, &root, milliseconds());
+                    // Clients don't hear of old ones that this node asked for.
+                    if self.is_about_now(slot) {
+                        self.see_payload(slot, &root);
+                    } else {
+                        self.desk.see_payload(slot, &root, milliseconds());
+                    }
                     self.announce(&root);
                 }
                 Err(reason) => {
@@ -1524,12 +1550,7 @@ impl<'a> Chain<'a> {
         let is_checked = result.is_ok();
         if is_checked {
             self.expect(&root);
-            self.desk.see_payload(slot, &root, milliseconds());
-            let (builder, hash) = (
-                signed.message.builder_index,
-                signed.message.payload.block_hash,
-            );
-            self.teller.payload_gossip(slot, builder, &hash, &root);
+            self.see_payload(slot, &root);
         }
         let is_early = matches!(result, Err(Refusal::Ignore(_)))
             && self.node.store.find(&root).is_none()
@@ -1593,22 +1614,31 @@ impl<'a> Chain<'a> {
         }
         let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
         match vote {
-            Vote::Early(vote, _) => self.desk.keep_aggregate(&mut gate, &vote, known),
+            Vote::Early(vote, _) => {
+                self.teller.attestation(s, &vote);
+                self.desk.keep_aggregate(&mut gate, &vote, known);
+            }
             Vote::One(vote, _) => {
+                self.teller.single_attestation(s, &vote);
                 self.desk.keep_vote(&mut gate, &vote, known);
                 self.votes.add_single(&vote, &mut self.node.store);
             }
             Vote::Aggregate(signed) => {
                 let aggregate = signed.message.aggregate;
+                self.teller.attestation(s, &aggregate);
                 self.desk.keep_aggregate(&mut gate, &aggregate, known);
                 self.votes.add(aggregate, &mut self.node.store);
             }
             Vote::Sync(message, subnet) => self.desk.keep_sync(&mut gate, &message, subnet, known),
             Vote::Contribution(signed) => {
+                self.teller.contribution(s, &signed);
                 self.desk
                     .keep_contribution(s, &signed.message.contribution, known);
             }
-            Vote::Payload(message) => self.desk.keep_payload_vote(&mut gate, &message, known),
+            Vote::Payload(message) => {
+                self.teller.payload_vote(s, &message);
+                self.desk.keep_payload_vote(&mut gate, &message, known);
+            }
         }
     }
 
@@ -1622,7 +1652,11 @@ impl<'a> Chain<'a> {
         self.note_lacking(Need::Vote);
         let result = self.gate().block(&signed);
         let is_of_use = match result {
-            Ok(()) => true,
+            Ok(()) => {
+                let block = &signed.message;
+                self.teller.block_gossip(block.slot, || block.root(&s));
+                true
+            }
             Err(Refusal::Reject(_) | Refusal::Known(_)) => false,
             // Its parent, that one's state, or the payload that it builds on may still come. The
             // signature shows that a validator made it.
