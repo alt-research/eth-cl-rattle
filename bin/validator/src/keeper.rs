@@ -119,8 +119,7 @@ impl Keeper {
     /// (EIP-3076). If the file can't be read, nothing is written. An empty journal would say
     /// that these keys have never signed.
     pub fn open_importing(path: &str, network: &Root, text: &[u8]) -> Result<Keeper, String> {
-        let (keeper, _) =
-            Keeper::open_adding(path, Some(network), Start::OldOrNew, Some(text))?;
+        let (keeper, _) = Keeper::open_adding(path, Some(network), Start::OldOrNew, Some(text))?;
         Ok(keeper)
     }
 

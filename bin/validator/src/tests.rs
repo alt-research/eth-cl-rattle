@@ -237,8 +237,7 @@ fn a_failed_import_leaves_no_journal() {
     // It says of which network it is, but one of its numbers is none.
     let bad = text.replace("\"6\"", "\"x\"");
     assert_ne!(bad, text);
-    let import =
-        |text: &str| unlocked(|| Keeper::open_importing(&to, &NETWORK, text.as_bytes()));
+    let import = |text: &str| unlocked(|| Keeper::open_importing(&to, &NETWORK, text.as_bytes()));
     let error = import(&bad).err().unwrap();
     assert!(error.contains("nothing was imported"), "{error}");
     assert!(error_of(&to, Start::Old).contains("has no signed.journal"));
