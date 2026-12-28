@@ -712,7 +712,8 @@ block itself, and asks for the payload back as before if the builder doesn't kno
 or publish the block.** No other block can be signed for that slot without being slashable, and
 both the node and the validator client refuse to. Each other failure costs nothing but the
 builder's payload: no answer in time, a wrong bid, a builder that is away or a chain that missed
-slots.
+slots. If the block that a node gives with a builder's payload is wrong, the validator client
+asks again for one with the node's own payload, also from Gloas on.
 
 From Gloas on, builders send their bids to all nodes by gossip, and the node keeps the highest
 for each slot and parent. A block takes the best bid when the validator lets it, the bid pays the

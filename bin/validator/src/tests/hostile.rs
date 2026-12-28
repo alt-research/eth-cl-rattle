@@ -33,11 +33,11 @@ pub type Node = Arc<dyn Fn(&str, &[u8], &str) -> (u16, Vec<u8>) + Send + Sync>;
 
 /// Serves a node on a port of its own, which it gives.
 pub fn serve(node: Node) -> u16 {
-    serve_heads(node, |_| String::new())
+    serve_heads(node, |_, _| String::new())
 }
 
-/// The same, with lines for the head of the answer to each path.
-pub fn serve_heads(node: Node, heads: fn(&str) -> String) -> u16 {
+/// The same, with lines for the head of the answer to each path and body.
+pub fn serve_heads(node: Node, heads: fn(&str, &[u8]) -> String) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -69,7 +69,7 @@ pub fn serve_heads(node: Node, heads: fn(&str) -> String) -> u16 {
                     let (status, answer) = node(&path, &body, &head);
                     let head = format!(
                         "HTTP/1.1 {status} X\r\n{}Content-Length: {}\r\n\r\n",
-                        heads(&path),
+                        heads(&path, &body),
                         answer.len()
                     );
                     let _ = stream.write_all(&[head.as_bytes(), &answer].concat());

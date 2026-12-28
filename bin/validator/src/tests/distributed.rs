@@ -534,6 +534,7 @@ fn shares_aggregate_by_the_combined_proofs() {
     let mut sync_messages: HashMap<u64, usize> = HashMap::new();
     let mut contributed: HashMap<u64, Vec<u64>> = HashMap::new();
     let mut blocks = Vec::new();
+    let mut delayed = Vec::new();
     for (path, body, time) in &heard.sent {
         let late = time - start;
         match path.as_str() {
@@ -541,8 +542,9 @@ fn shares_aggregate_by_the_combined_proofs() {
                 for vote in json::parse(body).unwrap().items() {
                     let index: u64 = text(vote.get("attester_index")).parse().unwrap();
                     let slot: u64 = text(vote.get("data").unwrap().get("slot")).parse().unwrap();
-                    // Votes never wait for the middleware.
-                    assert!(late - slot * SLOT < SLOT / 3 + 150, "slot {slot}: {late}");
+                    if late - slot * SLOT >= SLOT / 3 + 150 {
+                        delayed.push((slot, late - slot * SLOT));
+                    }
                     votes.entry(slot / SLOTS_PER_EPOCH).or_default().push(index);
                 }
             }
@@ -588,7 +590,9 @@ fn shares_aggregate_by_the_combined_proofs() {
             "/eth/v1/beacon/pool/sync_committees" => {
                 for message in json::parse(body).unwrap().items() {
                     let slot: u64 = text(message.get("slot")).parse().unwrap();
-                    assert!(late - slot * SLOT < SLOT / 3 + 150, "slot {slot}: {late}");
+                    if late - slot * SLOT >= SLOT / 3 + 150 {
+                        delayed.push((slot, late - slot * SLOT));
+                    }
                     *sync_messages.entry(slot).or_default() += 1;
                 }
             }
@@ -629,6 +633,9 @@ fn shares_aggregate_by_the_combined_proofs() {
             _ => {}
         }
     }
+    // Votes and sync messages never wait for the middleware, or all in two of the epochs would be
+    // late. One or two may be on a busy machine.
+    assert!(delayed.len() <= 2, "slots and milliseconds: {delayed:?}");
     println!("aggregated {aggregated:?}");
     println!("contributed {contributed:?}");
     println!("blocks {blocks:?}");

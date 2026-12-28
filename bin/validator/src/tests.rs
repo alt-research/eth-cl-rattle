@@ -46,9 +46,16 @@ fn free_port() -> u16 {
     }
 }
 
-/// An empty folder of its own for each test.
+/// An empty folder of its own for each test, in memory if there is a place for that: some look at
+/// the time, and a busy disk can take half a second for a record that has to be on it.
 fn folder(name: &str) -> String {
-    let path = std::env::temp_dir().join(format!("validator-test-{}-{name}", std::process::id()));
+    let memory = std::path::Path::new("/dev/shm");
+    let base = if memory.is_dir() {
+        memory.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    };
+    let path = base.join(format!("validator-test-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     path.to_str().unwrap().to_string()
 }

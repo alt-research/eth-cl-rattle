@@ -6,8 +6,11 @@
 // it doesn't, the slot is lost: slashing protection refuses any other block of the slot.
 // From Gloas on, a block can take the bid of a builder instead, who publishes the payload
 // after it. If the payload doesn't come, the block stays, without it.
+//
+// A block that isn't right is never signed. If builders may take part, a node is asked again
+// then, for a block without them.
 
-use crate::board::{Board, log};
+use crate::board::{Board, Builders, log};
 use crate::clock::{now, pause};
 use crate::distributed::{block_bytes, randao_of};
 use crate::keeper::Approved;
@@ -143,6 +146,107 @@ fn reveal(board: &Board, duty: &BlockDuty, ahead: Option<Ahead>) -> Result<Revea
         .ok_or_else(|| "its key has no secret for the slot".to_string())
 }
 
+/// Has a node make a block, and checks it. Gives whose payload it has, and its bytes. A
+/// builder's payload is only taken with `builders`, which say what the user wants of them.
+fn ask_for_block(
+    board: &Board,
+    nodes: &mut Nodes,
+    s: &Spec,
+    duty: &BlockDuty,
+    ours: &Reveal,
+    builders: Option<&Builders>,
+) -> Result<(Made, Vec<u8>), String> {
+    let slot = duty.slot;
+    let end = board.end_of(slot);
+    let graffiti = board.graffiti_of(&duty.pubkey);
+    let read = |response: &Response| {
+        if let Some(blinded) = response.field(BLINDED)
+            && !blinded.eq_ignore_ascii_case("false")
+        {
+            if builders.is_none() || s.has(Fork::Gloas) {
+                return Err("the block's payload is a builder's".to_string());
+            }
+            let bytes = block_bytes(board, s, response, true)?;
+            let block = BlindedBeaconBlock::read(s, &bytes).map_err(|fault| fault.name())?;
+            let Reveal::Signature(randao) = randao_of(board, ours, &block.body.randao_reveal)
+            else {
+                return Err("a blinded block has no such reveal".to_string());
+            };
+            check_blinded(s, &block, duty, &randao)?;
+            return Ok((Made::Blinded, bytes));
+        }
+        if s.has(Fork::Gloas)
+            && let Some(included) = response.field(INCLUDED)
+            && !included.eq_ignore_ascii_case("true")
+        {
+            if builders.is_none() {
+                return Err("the block came without its payload".to_string());
+            }
+            let block = BeaconBlock::read(s, &response.body).map_err(|fault| fault.name())?;
+            let found = &block
+                .body
+                .signed_execution_payload_bid
+                .message
+                .fee_recipient;
+            let recipient = board.fee_recipient_in(slot, &duty.pubkey, found);
+            let randao = randao_of(board, ours, &block.body.randao_reveal);
+            check_bid_block(s, &block, duty, &randao, &recipient)?;
+            // It goes back with the block, in a head of its own, so it can't hold a line end.
+            let url = response
+                .field(BUILDER_URL)
+                .filter(|url| url.bytes().all(|byte| byte.is_ascii_graphic()))
+                .map(str::to_string);
+            return Ok((Made::Bid(url), response.body.clone()));
+        }
+        let bytes = block_bytes(board, s, response, false)?;
+        {
+            let contents = Contents::read(s, &bytes)?;
+            let body = &contents.block.body;
+            let found = if s.has(Fork::Gloas) {
+                &body.signed_execution_payload_bid.message.fee_recipient
+            } else {
+                &body.execution_payload.fee_recipient
+            };
+            let recipient = board.fee_recipient_in(slot, &duty.pubkey, found);
+            let randao = randao_of(board, ours, &body.randao_reveal);
+            check_block(s, &contents, duty, &randao, &recipient)?;
+        }
+        Ok((Made::Own, bytes))
+    };
+    if s.has(Fork::Gloas) {
+        let path = bodies::new_late_block(slot, ours, &graffiti);
+        let fields = [
+            ("Content-Type", JSON),
+            ("Accept", SSZ),
+            ("Eth-Consensus-Version", s.fork.name()),
+        ];
+        let body = match builders {
+            Some(builders) => {
+                // Only the builders for which the proposer has signed a request ahead.
+                let auths = board
+                    .facts
+                    .lock()
+                    .auths
+                    .iter()
+                    .find(|(wanted, pubkey, _)| *wanted == slot && *pubkey == duty.pubkey)
+                    .map(|(_, _, auths)| auths.clone())
+                    .unwrap_or_default();
+                let config = builders::config(&builders.of(&duty.pubkey), slot, &auths);
+                bodies::builder_config(s, &config)
+            }
+            None => bodies::NO_BUILDERS.to_vec(),
+        };
+        nodes.post(&path, &fields, &body, read, end)
+    } else {
+        let boost = board
+            .builders
+            .as_ref()
+            .map_or(0, |builders| builders.boost_factor);
+        let path = bodies::new_block(slot, ours, &graffiti, boost);
+        nodes.get(&path, SSZ, read, end)
+    }
+}
+
 /// Has a node make a block, signs it and publishes it. Once a block is signed, it's that one
 /// or none, whatever happens.
 fn make(
@@ -156,93 +260,19 @@ fn make(
     let s = chain.spec_at(slot);
     let end = board.end_of(slot);
     let ours = reveal(board, duty, ahead)?;
-    let graffiti = board.graffiti_of(&duty.pubkey);
-    let read = |response: &Response| {
-        if let Some(blinded) = response.field(BLINDED)
-            && !blinded.eq_ignore_ascii_case("false")
-        {
-            if board.builders.is_none() || s.has(Fork::Gloas) {
-                return Err("the block's payload is a builder's".to_string());
-            }
-            let bytes = block_bytes(board, &s, response, true)?;
-            let block = BlindedBeaconBlock::read(&s, &bytes).map_err(|fault| fault.name())?;
-            let Reveal::Signature(randao) = randao_of(board, &ours, &block.body.randao_reveal)
-            else {
-                return Err("a blinded block has no such reveal".to_string());
-            };
-            check_blinded(&s, &block, duty, &randao)?;
-            return Ok((Made::Blinded, bytes));
-        }
-        if s.has(Fork::Gloas)
-            && let Some(included) = response.field(INCLUDED)
-            && !included.eq_ignore_ascii_case("true")
-        {
-            if board.builders.is_none() {
-                return Err("the block came without its payload".to_string());
-            }
-            let block = BeaconBlock::read(&s, &response.body).map_err(|fault| fault.name())?;
-            let found = &block
-                .body
-                .signed_execution_payload_bid
-                .message
-                .fee_recipient;
-            let recipient = board.fee_recipient_in(slot, &duty.pubkey, found);
-            let randao = randao_of(board, &ours, &block.body.randao_reveal);
-            check_bid_block(&s, &block, duty, &randao, &recipient)?;
-            // It goes back with the block, in a head of its own, so it can't hold a line end.
-            let url = response
-                .field(BUILDER_URL)
-                .filter(|url| url.bytes().all(|byte| byte.is_ascii_graphic()))
-                .map(str::to_string);
-            return Ok((Made::Bid(url), response.body.clone()));
-        }
-        let bytes = block_bytes(board, &s, response, false)?;
-        {
-            let contents = Contents::read(&s, &bytes)?;
-            let body = &contents.block.body;
-            let found = if s.has(Fork::Gloas) {
-                &body.signed_execution_payload_bid.message.fee_recipient
-            } else {
-                &body.execution_payload.fee_recipient
-            };
-            let recipient = board.fee_recipient_in(slot, &duty.pubkey, found);
-            let randao = randao_of(board, &ours, &body.randao_reveal);
-            check_block(&s, &contents, duty, &randao, &recipient)?;
-        }
-        Ok((Made::Own, bytes))
-    };
-    let (whose, bytes) = if s.has(Fork::Gloas) {
-        let path = bodies::new_late_block(slot, &ours, &graffiti);
-        let fields = [
-            ("Content-Type", JSON),
-            ("Accept", SSZ),
-            ("Eth-Consensus-Version", s.fork.name()),
-        ];
-        let body = match &board.builders {
-            Some(builders) => {
-                // Only the builders for which the proposer has signed a request ahead.
-                let auths = board
-                    .facts
-                    .lock()
-                    .auths
-                    .iter()
-                    .find(|(wanted, pubkey, _)| *wanted == slot && *pubkey == duty.pubkey)
-                    .map(|(_, _, auths)| auths.clone())
-                    .unwrap_or_default();
-                let config = builders::config(&builders.of(&duty.pubkey), slot, &auths);
-                bodies::builder_config(&s, &config)
-            }
-            None => bodies::NO_BUILDERS.to_vec(),
-        };
-        nodes.post(&path, &fields, &body, read, end)?
-    } else {
-        let boost = board
-            .builders
-            .as_ref()
-            .map_or(0, |builders| builders.boost_factor);
-        let path = bodies::new_block(slot, &ours, &graffiti, boost);
-        nodes.get(&path, SSZ, read, end)?
-    };
+    let builders = board.builders.as_ref();
+    let mut found = ask_for_block(board, nodes, &s, duty, &ours, builders);
+    if let Err(reason) = &found
+        && builders.is_some()
+        && now() < end
+    {
+        // Nothing is signed yet, so the slot isn't lost.
+        log(&format!(
+            "slot {slot}: no block with builders, so one is made without them: {reason}"
+        ));
+        found = ask_for_block(board, nodes, &s, duty, &ours, None);
+    }
+    let (whose, bytes) = found?;
     let made = now().saturating_sub(board.clock.start_of(slot));
     match whose {
         Made::Blinded => return propose_blinded(board, nodes, &s, duty, &bytes, made),
