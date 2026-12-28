@@ -160,7 +160,7 @@ impl Engine {
     fn body_of(&self, answer: Result<(u16, Vec<u8>), String>) -> Result<Vec<u8>, Trouble> {
         let (status, answer) = answer.map_err(Trouble::Away)?;
         if status != 200 {
-            let answer = String::from_utf8_lossy(&answer).into_owned();
+            let answer = engine::short_line(&String::from_utf8_lossy(&answer));
             let host = &self.connection.address.host;
             let reason = format!("{host} answered {status}: {answer}");
             return Err(Trouble::Away(reason));
@@ -242,10 +242,16 @@ impl Engine {
     }
 
     /// Gets the transactions, withdrawals and block access lists of payloads by their hashes,
-    /// at most `MOST_BODIES` at a time. `None` for one that the client doesn't have.
-    pub fn bodies(&mut self, s: &Spec, hashes: &[Root]) -> Result<Vec<Option<Body>>, Trouble> {
+    /// at most `MOST_BODIES` at a time, with one of the methods for that. `None` for one that the
+    /// client doesn't have.
+    pub fn bodies(
+        &mut self,
+        s: &Spec,
+        method: &str,
+        hashes: &[Root],
+    ) -> Result<Vec<Option<Body>>, Trouble> {
         let id = self.id();
-        let answer = self.call(&engine::get_bodies(hashes, id), BODIES_MS)?;
+        let answer = self.call(&engine::get_bodies(method, hashes, id), BODIES_MS)?;
         engine::read_bodies(s, hashes.len(), &answer)
             .map_err(|error| Trouble::Call(format!("{error:?}")))
     }

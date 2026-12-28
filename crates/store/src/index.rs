@@ -22,6 +22,8 @@ struct Block {
     slot: u64,
     /// `None` if the file wasn't read since the start, as with those before the anchor.
     parent: Option<Root>,
+    /// Whether it is in a pack without the transactions and withdrawals of its payload.
+    is_blinded: bool,
 }
 
 /// From which slots on things stay after they are final. What is needed for a restart
@@ -88,9 +90,10 @@ pub struct Index {
     periods: Vec<u64>,
     /// The numbers of all packs, whether they can be read or not.
     packs: Set<u64>,
-    /// The numbers of the packs that blocks and blinded envelopes with files of their own would
-    /// go into.
+    /// The numbers of the packs that blocks and envelopes with files of their own would go into.
     loose: Set<u64>,
+    /// The first slot of a whole block in each pack, or `u64::MAX` if it has none.
+    wholes: Table<u64, u64>,
     /// The same for packs of columns.
     column_packs: Set<u64>,
     loose_columns: Set<u64>,
@@ -128,11 +131,15 @@ impl Index {
                 let block = Block {
                     slot: name.slot,
                     parent: None,
+                    is_blinded: false,
                 };
                 self.blocks.insert(name.root, block);
                 self.loose.insert(window_of(name.slot), ());
             }
-            Kind::Envelope => self.envelopes.insert(name.root, name.slot),
+            Kind::Envelope => {
+                self.envelopes.insert(name.root, name.slot);
+                self.loose.insert(window_of(name.slot), ());
+            }
             Kind::Blinded => {
                 self.blinded.insert(name.root, name.slot);
                 self.loose.insert(window_of(name.slot), ());
@@ -181,6 +188,8 @@ impl Index {
             Kind::Diff => self.diffs.insert(name.root, name.slot),
             Kind::Pack => self.packs.insert(name.number, ()),
             Kind::ColumnPack => self.column_packs.insert(name.number, ()),
+            // Only packs have these, and `add_packed` knows them.
+            Kind::BlindedBlock => {}
             // The slasher's files aren't in the node's folder.
             Kind::Cells | Kind::Votes | Kind::Proposals | Kind::Progress => {}
         }
@@ -236,7 +245,7 @@ impl Index {
                 Kind::State => self
                     .states
                     .retain(|state| state.slot != name.slot || state.root != name.root),
-                Kind::Block => blocks.insert(name.root, ()),
+                Kind::Block | Kind::BlindedBlock => blocks.insert(name.root, ()),
                 Kind::Envelope => envelopes.insert(name.root, ()),
                 Kind::Blinded => blinded.insert(name.root, ()),
                 Kind::Column => columns.insert((name.root, name.number), ()),
@@ -274,6 +283,7 @@ impl Index {
         }
         if !packs.is_empty() {
             self.packs.retain(|pack, _| !packs.contains(pack));
+            self.wholes.retain(|pack, _| !packs.contains(pack));
         }
         if !column_packs.is_empty() {
             self.column_packs
@@ -304,9 +314,22 @@ impl Index {
         }
     }
 
+    /// A whole block.
     pub fn block(&self, root: &Root) -> Option<Name> {
-        let slot = self.blocks.get(root)?.slot;
-        Some(Name::of_block(Kind::Block, slot, *root))
+        let block = self.blocks.get(root)?;
+        (!block.is_blinded).then(|| Name::of_block(Kind::Block, block.slot, *root))
+    }
+
+    /// The name that a block has in its pack if it is blinded. Another thread may have done that
+    /// before the index knows it, so this gives it for all blocks.
+    pub fn blinded_block(&self, root: &Root) -> Option<Name> {
+        let slot = self.slot_of_block(root)?;
+        Some(Name::of_block(Kind::BlindedBlock, slot, *root))
+    }
+
+    /// The slot of a block, whole or blinded.
+    pub fn slot_of_block(&self, root: &Root) -> Option<u64> {
+        Some(self.blocks.get(root)?.slot)
     }
 
     /// The whole envelope of a block.
@@ -362,6 +385,15 @@ impl Index {
     /// Notes the records that a pack has.
     pub fn add_packed(&mut self, pack: &Name, names: &[Name]) {
         self.add(pack);
+        if pack.kind == Kind::Pack {
+            let mut first = u64::MAX;
+            for name in names {
+                if name.kind == Kind::Block {
+                    first = first.min(name.slot);
+                }
+            }
+            self.wholes.insert(pack.number, first);
+        }
         for name in names {
             match name.kind {
                 // What is known of a block's parent stays known.
@@ -369,9 +401,22 @@ impl Index {
                     let block = Block {
                         slot: name.slot,
                         parent: None,
+                        is_blinded: false,
                     };
                     self.blocks.insert(name.root, block);
                 }
+                Kind::BlindedBlock => match self.blocks.get_mut(&name.root) {
+                    Some(block) => block.is_blinded = true,
+                    None => {
+                        let block = Block {
+                            slot: name.slot,
+                            parent: None,
+                            is_blinded: true,
+                        };
+                        self.blocks.insert(name.root, block);
+                    }
+                },
+                Kind::Envelope => self.envelopes.insert(name.root, name.slot),
                 Kind::Blinded => self.blinded.insert(name.root, name.slot),
                 Kind::Columns => self
                     .packed_columns
@@ -391,14 +436,17 @@ impl Index {
     }
 
     /// The oldest packs that can be made, or made again, and at most so many. Each comes with
-    /// the names of all blocks and blinded envelopes that belong into it, wherever they are. No
-    /// restart needs them, and nothing more is to come: the slots are before the anchors of all
-    /// pointers that stay, the blocks go back further, and no whole envelope is left.
-    pub fn packable(&self, most: usize) -> Vec<(Name, Vec<Name>)> {
+    /// the names of all blocks and envelopes that belong into it, wherever they are. No restart
+    /// needs them, and nothing more is to come: the slots are before the anchors of all pointers
+    /// that stay, the blocks go back further, and no whole envelope is left that may still be
+    /// blinded. Those from before the slot `stay_before` stay whole.
+    pub fn packable(&self, stay_before: u64, most: usize) -> Vec<(Name, Vec<Name>)> {
         let (from, before) = self.settled_windows();
         let mut unready: Set<u64> = Set::new();
         for (_, slot) in self.envelopes.entries() {
-            unready.insert(window_of(*slot), ());
+            if *slot >= stay_before {
+                unready.insert(window_of(*slot), ());
+            }
         }
         let mut numbers = Vec::new();
         for (number, _) in self.loose.entries() {
@@ -424,6 +472,15 @@ impl Index {
                 names.push(Name::of_block(Kind::Block, block.slot, *root));
             }
         }
+        for (root, slot) in self.envelopes.entries() {
+            // One that is blinded too is on its way out.
+            if !self.blinded.contains(root)
+                && let Some(place) = places.get(&window_of(*slot))
+                && let Some((_, names)) = packs.get_mut(*place)
+            {
+                names.push(Name::of_block(Kind::Envelope, *slot, *root));
+            }
+        }
         for (root, slot) in self.blinded.entries() {
             if let Some(place) = places.get(&window_of(*slot))
                 && let Some((_, names)) = packs.get_mut(*place)
@@ -432,6 +489,28 @@ impl Index {
             }
         }
         packs
+    }
+
+    /// The packs that have whole blocks from before a slot, the newest first. Those into which
+    /// something with a file of its own belongs aren't among them, as `packable` has them.
+    pub fn packs_with_wholes(&self, before_slot: u64) -> Vec<Name> {
+        let (from, before) = self.settled_windows();
+        let mut numbers = Vec::new();
+        for (number, first) in self.wholes.entries() {
+            if *first < before_slot
+                && from <= *number
+                && *number < before
+                && !self.loose.contains(number)
+            {
+                numbers.push(*number);
+            }
+        }
+        numbers.sort_unstable();
+        let mut names = Vec::with_capacity(numbers.len());
+        for number in numbers.iter().rev() {
+            names.push(Name::numbered(Kind::Pack, *number));
+        }
+        names
     }
 
     /// From which window on, and before which, all blocks are here and no restart needs them.
@@ -595,6 +674,11 @@ impl Index {
     /// each window of so many slots.
     pub fn keep_archive(&mut self, window: u64) {
         self.archive = Some(window);
+    }
+
+    /// Whether it keeps an archive, which makes states again from whole blocks.
+    pub fn has_archive(&self) -> bool {
+        self.archive.is_some()
     }
 
     /// The newest state or diff of a block up to a slot, which the archive starts from.
@@ -916,7 +1000,7 @@ impl Index {
         for (root, slot) in self.envelopes.entries() {
             // One that is blinded too was being blinded when the node stopped.
             let is_blinded = *slot < needed_from && self.blinded.contains(root);
-            if *slot < blocks_from || lost.contains(root) || is_blinded {
+            if is_old(*slot) || lost.contains(root) || is_blinded {
                 names.push(Name::of_block(Kind::Envelope, *slot, *root));
             }
         }

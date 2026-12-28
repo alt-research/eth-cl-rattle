@@ -460,7 +460,12 @@ impl<'a> Chain<'a> {
             }
             if let Some(packing) = &mut self.packing {
                 let settled_from = self.backfill.columns_settled_from(&self.node);
-                packing.run(&mut self.node, settled_from);
+                // Without an execution client, all payloads stay whole.
+                let stay_before = match &self.blinding {
+                    Some(blinding) => blinding.stay_before(),
+                    None => u64::MAX,
+                };
+                packing.run(&mut self.node, settled_from, stay_before);
             }
             self.show();
             self.publish_light(now);

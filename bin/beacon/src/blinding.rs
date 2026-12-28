@@ -1,7 +1,8 @@
 // Keeps old payloads without what the execution client keeps of them too: their transactions
-// and withdrawals. Those are nearly all of a payload. When another node or the Beacon API asks for such a payload,
-// this asks the execution client for them, puts them back, and gives the envelope out only if
-// it has the SHA-256 of the one that came, so byte for byte as it came.
+// and withdrawals. Those are nearly all of a payload. When another node or the Beacon API asks for
+// such a payload, this asks the execution client for them, puts them back, and gives the envelope
+// out only if it has the SHA-256 of the one that came, so byte for byte as it came. It does the
+// same for the blocks from before Gloas that `bodies.rs` took them out of.
 //
 // It works on a thread of its own, 32 envelopes at a time, the oldest first, and the chain's
 // thread goes on meanwhile. So a folder of an older version gets smaller while the node
@@ -15,19 +16,20 @@
 // execution client for them when another node wants them, and from Lighthouse, Prysm and
 // Grandine, which did that with the payloads in the blocks of Bellatrix to Fulu.
 
+use crate::bodies::{Old, empty, spec_at};
 use crate::clock::milliseconds;
 use crate::execution::{Engine, Trouble};
 use crate::network::Order;
 use crate::node::{Node, log};
 use crate::queue::{Bell, Queue};
-use crate::serve::{MOST_BYTES, Piece};
+use crate::serve::{MOST_BYTES, Piece, unavailable};
 use database::Files;
 use engine::{GET_BODIES, MOST_BODIES};
 use hashes::sha256;
 use json::to_hex;
-use reqresp::{Answer, write_answer};
-use store::{Name, Record, blinded_parts};
-use types::{Root, Seq, SignedExecutionPayloadEnvelope, Spec, Ssz, encode};
+use reqresp::write_answer;
+use store::{Name, Record};
+use types::{Root, SignedExecutionPayloadEnvelope, Spec, Ssz, encode};
 
 /// How long the thread sleeps at most while it has nothing to do, in milliseconds. A job, or
 /// the chain's end going away, wakes it sooner.
@@ -59,7 +61,8 @@ const GROW_AFTER: u32 = 8;
 /// milliseconds, since the other node waits only 10 s in all.
 const ANSWER_MS: u64 = 5_000;
 
-/// How many envelopes that were filled again the Beacon API's answers keep, and how long.
+/// How many envelopes and blocks that were filled again the Beacon API's answers keep, and how
+/// long.
 const MOST_KEPT: usize = 16;
 const KEPT_MS: u64 = 60_000;
 
@@ -68,14 +71,14 @@ enum Job {
     Blind(Vec<Name>),
     /// Whole envelopes whose blinded ones the database knows now.
     Remove(Vec<Name>),
-    /// An answer to another node with blinded envelopes among its chunks.
+    /// An answer to another node with blinded envelopes or blocks among its chunks.
     Answer {
         peer: u64,
         stream: u32,
         pieces: Vec<Piece>,
     },
-    /// A blinded envelope for the Beacon API.
-    Envelope { root: Root, piece: Piece },
+    /// A blinded envelope or block for the Beacon API.
+    One { root: Root, piece: Piece },
 }
 
 enum Done {
@@ -98,8 +101,37 @@ enum Done {
         stream: u32,
         chunks: Vec<Vec<u8>>,
     },
-    /// The whole envelope in SSZ, if it could be had.
-    Envelope { root: Root, ssz: Option<Vec<u8>> },
+    /// The whole one in SSZ, if it could be had.
+    One { root: Root, ssz: Option<Vec<u8>> },
+}
+
+/// The chunks of an answer, as far as it goes.
+#[derive(Default)]
+struct Chunks {
+    all: Vec<Vec<u8>>,
+    length: usize,
+    /// Whether nothing more comes.
+    is_over: bool,
+}
+
+impl Chunks {
+    fn push(&mut self, chunk: Vec<u8>) {
+        self.length = self.length.saturating_add(chunk.len());
+        self.is_over = self.length >= MOST_BYTES;
+        self.all.push(chunk);
+    }
+
+    /// One can't be filled. Those of a range have to follow on each other, so there the answer
+    /// ends with the one before. Without any, it says that they can't be had, and not that there
+    /// are none.
+    fn lacks_one(&mut self, is_in_range: bool) {
+        if is_in_range {
+            self.is_over = true;
+            if self.all.is_empty() {
+                self.all.push(unavailable());
+            }
+        }
+    }
 }
 
 /// The chain's side of the thread.
@@ -124,8 +156,9 @@ pub struct Blinding {
     most: usize,
     /// The rounds since `most` changed.
     good: u32,
-    /// Envelopes for the Beacon API, the newest last, with when they came. `None` if the
-    /// execution client couldn't fill one.
+    /// Envelopes and blocks for the Beacon API, the newest last, with when they came. `None` if
+    /// the execution client couldn't fill one. No block has both: envelopes come with the blocks
+    /// since Gloas, and only older ones are blinded.
     kept: Vec<(Root, Option<Vec<u8>>, u64)>,
     /// Those that the Beacon API waits for and that are with the thread.
     asked: Vec<Root>,
@@ -134,9 +167,11 @@ pub struct Blinding {
 }
 
 impl Blinding {
-    /// The answers ring the bell of the chain's thread from now on, which then wakes for them.
+    /// The answers and what the Beacon API wants ring the bell of the chain's thread from now on,
+    /// which then wakes for them.
     pub fn ring(&self, bell: &Bell) {
         self.done.ring(bell);
+        self.wanted.ring(bell);
     }
 
     /// Takes what the thread did, and hands it more. `orders` go to the network. While the node
@@ -212,7 +247,7 @@ impl Blinding {
                     stream,
                     chunks,
                 }),
-                Done::Envelope { root, ssz } => {
+                Done::One { root, ssz } => {
                     self.asked.retain(|other| *other != root);
                     self.kept.push((root, ssz, now));
                 }
@@ -223,7 +258,7 @@ impl Blinding {
         for (root, piece) in self.wanted.take() {
             if !self.asked.contains(&root) && !self.kept.iter().any(|kept| kept.0 == root) {
                 self.asked.push(root);
-                self.jobs.put(Job::Envelope { root, piece });
+                self.jobs.put(Job::One { root, piece });
             }
         }
         if self.is_able && !self.is_blinding && now >= self.next_ms {
@@ -261,8 +296,21 @@ impl Blinding {
         }
     }
 
-    /// Sends the answer to another node, or hands it to the thread if blinded envelopes in it
-    /// have to be filled first. Without the thread, these are left out.
+    /// The slot before which all whole envelopes stay so for now, as the execution client doesn't
+    /// give their bodies. Those may go into packs as they are.
+    pub fn stay_before(&self) -> u64 {
+        if !self.is_able {
+            return u64::MAX;
+        }
+        match self.after {
+            // The last look went that far, and the next one is tomorrow.
+            Some((slot, _)) if self.try_again_ms != 0 => slot.saturating_add(1),
+            _ => 0,
+        }
+    }
+
+    /// Sends the answer to another node, or hands it to the thread if something blinded in it
+    /// has to be filled first. Without the thread, none of that can be had.
     pub fn answer(
         blinding: Option<&Blinding>,
         orders: &Queue<Order>,
@@ -278,35 +326,42 @@ impl Blinding {
                 pieces,
             }),
             _ => {
-                let mut chunks = Vec::with_capacity(pieces.len());
+                let mut chunks = Chunks::default();
                 for piece in pieces {
-                    if let Piece::Ready(chunk) = piece {
-                        chunks.push(chunk);
+                    if chunks.is_over {
+                        break;
+                    }
+                    match piece {
+                        Piece::Ready(chunk) => chunks.push(chunk),
+                        other => chunks.lacks_one(other.is_in_range()),
                     }
                 }
                 orders.put(Order::Answer {
                     peer,
                     stream,
-                    chunks,
+                    chunks: chunks.all,
                 });
             }
         }
     }
 
-    /// The whole envelope of a blinded one, in SSZ, once the thread has filled it. `None`
+    /// The whole envelope or block of a blinded one, in SSZ, once the thread has filled it. `None`
     /// while it doesn't have it, or if the execution client couldn't give its body.
-    pub fn envelope(&self, root: &Root) -> Option<Vec<u8>> {
+    pub fn filled(&self, root: &Root) -> Option<Vec<u8>> {
         let (_, ssz, _) = self.kept.iter().find(|kept| kept.0 == *root)?;
         ssz.clone()
     }
 
-    /// Whether the Beacon API's answer for a blinded envelope has to wait for the thread. It
-    /// asks the thread for the envelope, if nobody did yet.
+    /// Whether the Beacon API's answer for a blinded envelope or block has to wait for the thread.
+    /// It asks the thread for it, if nobody did yet.
     pub fn is_coming(&self, root: &Root, piece: Piece) -> bool {
         if self.kept.iter().any(|kept| kept.0 == *root) {
             return false;
         }
-        self.wanted.put((*root, piece));
+        // This wakes the chain's thread, which looks here again and again while it waits.
+        if !self.asked.contains(root) {
+            self.wanted.put((*root, piece));
+        }
         true
     }
 }
@@ -374,12 +429,9 @@ impl Blinder {
                             chunks,
                         });
                     }
-                    Job::Envelope { root, piece } => {
-                        let ssz = match piece {
-                            Piece::Blinded { slot, content } => self.fill_one(slot, content),
-                            Piece::Ready(_) => None,
-                        };
-                        self.done.put(Done::Envelope { root, ssz });
+                    Job::One { root, piece } => {
+                        let ssz = self.fill_one(&piece);
+                        self.done.put(Done::One { root, ssz });
                     }
                     other => later.push(other),
                 }
@@ -405,8 +457,7 @@ impl Blinder {
 
     /// The rules of the fork of a slot.
     fn spec_at(&self, slot: u64) -> Spec {
-        let epoch = slot.checked_div(self.spec.slots_per_epoch).unwrap_or(0);
-        self.spec.at(self.spec.fork_at(epoch))
+        spec_at(&self.spec, slot)
     }
 
     /// Blinds envelopes whose bodies the execution client gives, and which these make whole
@@ -446,7 +497,7 @@ impl Blinder {
             }
         }
         let s = self.spec_at(names.first().map_or(0, |name| name.slot));
-        let bodies = match self.engine.bodies(&s, &hashes) {
+        let bodies = match self.engine.bodies(&s, GET_BODIES, &hashes) {
             Ok(bodies) => bodies,
             Err(Trouble::Away(reason)) => return Done::Slow { last, reason },
             Err(Trouble::Call(reason)) => {
@@ -468,7 +519,8 @@ impl Blinder {
             let Some(body) = body else {
                 continue;
             };
-            let blinded = blind(signed);
+            let mut blinded = signed;
+            empty(&mut blinded.message.payload);
             let ssz = encode(&s, &blinded);
             let mut again = blinded;
             body.fill(&mut again.message.payload);
@@ -492,48 +544,51 @@ impl Blinder {
         }
     }
 
-    /// The chunks of an answer, with the blinded envelopes filled again. Those that can't be
-    /// are left out, and so is what comes after the most bytes of an answer.
+    /// The chunks of an answer, with what is blinded filled again. Envelopes that can't be are
+    /// left out, and so is what comes after the most bytes of an answer.
     fn fill_answer(&mut self, pieces: Vec<Piece>) -> Vec<Vec<u8>> {
         let mut blinded = Vec::new();
         for piece in &pieces {
-            if let Piece::Blinded { slot, content } = piece {
-                blinded.push((*slot, content.as_slice()));
+            if !matches!(piece, Piece::Ready(_)) {
+                blinded.push(piece);
             }
         }
         let mut filled = self.fill(&blinded).into_iter();
-        let mut chunks = Vec::with_capacity(pieces.len());
-        let mut length = 0usize;
+        let mut chunks = Chunks::default();
         for piece in pieces {
-            if length >= MOST_BYTES {
+            if chunks.is_over {
                 break;
             }
+            let is_in_range = piece.is_in_range();
             let chunk = match piece {
                 Piece::Ready(chunk) => Some(chunk),
-                Piece::Blinded { .. } => filled.next().flatten().map(|signed| {
-                    let answer = Answer::Payload(signed);
-                    write_answer(&self.spec, self.validators_root, &answer)
-                }),
+                _ => match filled.next().flatten() {
+                    Some(old) => {
+                        let answer = old.answer();
+                        Some(write_answer(&self.spec, self.validators_root, &answer))
+                    }
+                    None => None,
+                },
             };
-            if let Some(chunk) = chunk {
-                length = length.saturating_add(chunk.len());
-                chunks.push(chunk);
+            match chunk {
+                Some(chunk) => chunks.push(chunk),
+                None => chunks.lacks_one(is_in_range),
             }
         }
-        chunks
+        chunks.all
     }
 
-    /// A blinded envelope filled again, in SSZ.
-    fn fill_one(&mut self, slot: u64, content: Vec<u8>) -> Option<Vec<u8>> {
-        let filled = self.fill(&[(slot, content.as_slice())]).pop()??;
-        Some(encode(&self.spec_at(slot), &filled))
+    /// A blinded envelope or block filled again, in SSZ.
+    fn fill_one(&mut self, piece: &Piece) -> Option<Vec<u8>> {
+        let filled = self.fill(&[piece]).pop()??;
+        Some(filled.ssz(&self.spec_at(piece.slot())))
     }
 
-    /// Blinded envelopes, with their slots, filled again by the execution client, in their
-    /// order. `None` for one whose body it doesn't give, or which doesn't make the same bytes.
-    /// If it doesn't answer for so many, it is asked for fewer. No more is asked once
-    /// `ANSWER_MS` are over, as the one who waits gives up then, and the rest are `None`.
-    fn fill(&mut self, blinded: &[(u64, &[u8])]) -> Vec<Option<SignedExecutionPayloadEnvelope>> {
+    /// Blinded envelopes or blocks, filled again by the execution client, in their order. `None`
+    /// for one whose body it doesn't give, or which doesn't make the same bytes. If it doesn't
+    /// answer for so many, it is asked for fewer. No more is asked once `ANSWER_MS` are over, as
+    /// the one who waits gives up then, and the rest are `None`.
+    fn fill(&mut self, blinded: &[&Piece]) -> Vec<Option<Old>> {
         let until = milliseconds().saturating_add(ANSWER_MS);
         let mut filled = Vec::with_capacity(blinded.len());
         let mut most = MOST_BODIES;
@@ -545,9 +600,9 @@ impl Blinder {
                 break;
             }
             match self.fill_batch(batch) {
-                Ok(envelopes) => {
-                    for envelope in envelopes {
-                        filled.push(envelope);
+                Ok(some) => {
+                    for old in some {
+                        filled.push(old);
                     }
                 }
                 Err(trouble) => {
@@ -576,47 +631,46 @@ impl Blinder {
         filled
     }
 
-    /// The same for at most `MOST_BODIES`, in one call, with one for each of them.
-    fn fill_batch(
-        &mut self,
-        batch: &[(u64, &[u8])],
-    ) -> Result<Vec<Option<SignedExecutionPayloadEnvelope>>, Trouble> {
+    /// The same for at most `MOST_BODIES`, in one call, with one for each of them. An answer has
+    /// only envelopes or only blocks, so they all go by the same method.
+    fn fill_batch(&mut self, batch: &[&Piece]) -> Result<Vec<Option<Old>>, Trouble> {
         let mut read = Vec::with_capacity(batch.len());
         let mut hashes = Vec::new();
-        for (slot, content) in batch {
-            let s = self.spec_at(*slot);
-            let envelope = blinded_parts(content).and_then(|(sum, ssz)| {
-                let signed = SignedExecutionPayloadEnvelope::read(&s, ssz).ok()?;
-                Some((sum, signed))
-            });
-            if let Some((_, signed)) = &envelope {
-                hashes.push(signed.message.payload.block_hash);
+        let mut method = GET_BODIES;
+        let mut newest = 0;
+        for piece in batch {
+            let s = self.spec_at(piece.slot());
+            let mut old = Old::read(&s, piece);
+            if let Some((_, old)) = &mut old {
+                hashes.push(old.payload().block_hash);
+                method = old.method();
+                newest = newest.max(piece.slot());
             }
-            read.push((s, envelope));
+            read.push((s, old));
         }
-        let first = batch.first().map_or(0, |(slot, _)| *slot);
         let mut bodies = if hashes.is_empty() {
             Vec::new().into_iter()
         } else {
+            // The rules of the newest one know all that a body from before may have.
             self.engine
-                .bodies(&self.spec_at(first), &hashes)?
+                .bodies(&self.spec_at(newest), method, &hashes)?
                 .into_iter()
         };
         let mut filled = Vec::with_capacity(batch.len());
-        for (s, envelope) in read {
-            let Some((sum, mut signed)) = envelope else {
+        for (s, old) in read {
+            let Some((sum, mut old)) = old else {
                 filled.push(None);
                 continue;
             };
-            let hash = to_hex(&signed.message.payload.block_hash);
+            let hash = to_hex(&old.payload().block_hash);
             filled.push(match bodies.next().flatten() {
                 Some(body) => {
-                    body.fill(&mut signed.message.payload);
-                    let is_same = sha256(&encode(&s, &signed)) == sum;
+                    body.fill(old.payload());
+                    let is_same = sha256(&old.ssz(&s)) == sum;
                     if !is_same {
                         log(&format!("The body of the old payload {hash} isn't its own"));
                     }
-                    is_same.then_some(signed)
+                    is_same.then_some(old)
                 }
                 None => {
                     log(&format!(
@@ -628,14 +682,4 @@ impl Blinder {
         }
         Ok(filled)
     }
-}
-
-/// An envelope without its transactions and withdrawals. The block access list stays, which is a
-/// small part: an execution client only has those of blocks that it ran itself, so not of those
-/// from before its start, and may drop them after some weeks (EIP-7928).
-fn blind(mut signed: SignedExecutionPayloadEnvelope) -> SignedExecutionPayloadEnvelope {
-    let payload = &mut signed.message.payload;
-    payload.transactions = Seq::new(Vec::new());
-    payload.withdrawals = Seq::new(Vec::new());
-    signed
 }

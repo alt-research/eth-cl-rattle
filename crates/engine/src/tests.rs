@@ -745,9 +745,12 @@ fn blobs_of_the_pool() {
 #[test]
 fn bodies_of_old_payloads() {
     let hashes = [[0xab; 32], [0xcd; 32]];
-    let call = parse(get_bodies(&hashes, 9).as_bytes()).unwrap();
-    assert_eq!(call.get("method").unwrap().text(), Some(GET_BODIES));
-    assert!(exchange_capabilities(1).contains(GET_BODIES));
+    for method in [GET_BODIES, GET_OLD_BODIES] {
+        let call = parse(get_bodies(method, &hashes, 9).as_bytes()).unwrap();
+        assert_eq!(call.get("method").unwrap().text(), Some(method));
+        assert!(exchange_capabilities(1).contains(method));
+    }
+    let call = parse(get_bodies(GET_BODIES, &hashes, 9).as_bytes()).unwrap();
     let params = call.get("params").unwrap().items();
     assert_eq!(params.len(), 1);
     let asked: Vec<Vec<u8>> = params[0]
@@ -795,6 +798,25 @@ fn bodies_of_old_payloads() {
         body.fill(&mut payload);
         assert_eq!(payload.transactions.len(), count);
         assert_eq!(payload.block_access_list.to_vec(), [0xc2]);
+    }
+
+    // The first version of the method has no block access list, and before Capella there are no
+    // withdrawals.
+    let old = first.replace(r#","blockAccessList":"0xc0c1""#, "");
+    let oldest = r#"{"transactions":["0x05"],"withdrawals":null}"#;
+    let text = format!(r#"{{"jsonrpc":"2.0","id":9,"result":[{old},{oldest}]}}"#);
+    for fork in [Fork::Capella, Fork::Fulu] {
+        let s = Spec::mainnet(fork);
+        let bodies = read_bodies(&s, 2, text.as_bytes()).unwrap();
+        let [Some(old), Some(oldest)] = &bodies[..] else {
+            panic!("a body is missing");
+        };
+        assert_eq!((old.transactions.len(), old.withdrawals.len()), (2, 1));
+        assert_eq!(
+            (oldest.transactions.len(), oldest.withdrawals.len()),
+            (1, 0)
+        );
+        assert!(old.block_access_list.is_empty());
     }
 
     let too_many = format!("[{}]", vec![r#""0x01""#; 1_048_577].join(","));

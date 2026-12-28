@@ -2,7 +2,7 @@
 
 use super::desk::with_gloas;
 use crate::node::Node;
-use crate::packing::{Packer, Packing};
+use crate::packing::Packing;
 use crate::serve::{Library, Piece};
 use reqresp::{BlocksByRange, Request};
 use std::time::{Duration, Instant};
@@ -75,7 +75,7 @@ fn answers(node: &Node) -> Vec<Vec<u8>> {
         for piece in library.answer(&request).unwrap() {
             match piece {
                 Piece::Ready(chunk) => chunks.push(chunk),
-                Piece::Blinded { .. } => panic!("a payload"),
+                _ => panic!("it has to be filled"),
             }
         }
     }
@@ -94,7 +94,7 @@ fn run_until(node: &mut Node, packing: &mut Packing, mut done: impl FnMut(&Node)
             start.elapsed() < Duration::from_secs(20),
             "it took too long"
         );
-        packing.run(node, 0);
+        packing.run(node, 0, 0);
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -105,10 +105,10 @@ fn old_blocks_are_packed_and_given_out_as_before() {
         let roots = save_chain(node);
         let before = answers(node);
         assert_eq!(before.len(), roots.len());
-        let (packer, mut packing) = Packer::new(node.database.files());
+        let (packer, mut packing) = node.packer();
         let thread = std::thread::spawn(move || packer.run());
         run_until(node, &mut packing, |node| {
-            count(node, "packs") == 2 && node.database.index().packable(9).is_empty()
+            count(node, "packs") == 2 && node.database.index().packable(0, 9).is_empty()
         });
         // Slots 128 to 140 aren't old enough.
         assert_eq!(count(node, "blocks"), 13);
@@ -133,11 +133,11 @@ fn a_disk_that_refuses_a_pack_costs_nothing() {
         let path = format!("{}/packs", node.settings.folder);
         std::fs::remove_dir(&path).unwrap();
         std::fs::write(&path, b"no folder").unwrap();
-        let (packer, mut packing) = Packer::new(node.database.files());
+        let (packer, mut packing) = node.packer();
         let thread = std::thread::spawn(move || packer.run());
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(500) {
-            packing.run(node, 0);
+            packing.run(node, 0, 0);
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(count(node, "blocks"), roots.len());
@@ -146,7 +146,7 @@ fn a_disk_that_refuses_a_pack_costs_nothing() {
         // Later it is tried again.
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        packing.run(node, 0);
+        packing.run(node, 0, 0);
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(count(node, "packs"), 0);
         let later = crate::clock::milliseconds() + 700_000;
@@ -155,7 +155,7 @@ fn a_disk_that_refuses_a_pack_costs_nothing() {
                 start.elapsed() < Duration::from_secs(20),
                 "it took too long"
             );
-            packing.run_at(later, node, 0);
+            packing.run_at(later, node, 0, 0);
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(answers(node), before);
