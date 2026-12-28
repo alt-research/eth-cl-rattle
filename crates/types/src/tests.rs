@@ -3,8 +3,8 @@
 
 use crate::compare::{Difference, MOST, compare_items};
 use crate::{
-    Capacity, Checkpoint, ConsolidationRequest, Fork, Root, Seq, Spec, Ssz, Tracked, Validator,
-    encode, shape,
+    Capacity, Checkpoint, ConsolidationRequest, Fork, PqSignature, Root, Seq, Spec, Ssz, Tracked,
+    Validator, encode, shape,
 };
 
 fn places(found: &[Difference]) -> Vec<String> {
@@ -186,6 +186,38 @@ fn items_hashed_side_by_side_have_their_own_roots() {
             source_address: [i as u8; 20],
             source_pubkey: key(i),
             target_pubkey: key(i + 1000),
+        });
+    }
+}
+
+/// Signatures are hashed eight at a time. Before Izar they are empty, and nothing keeps a list
+/// from having some of another length.
+#[test]
+fn vectors_hashed_side_by_side_have_their_own_roots() {
+    for fork in [Fork::Gloas, Fork::Izar] {
+        let s = Spec::minimal(fork);
+        let size = if fork == Fork::Izar { 2264 } else { 0 };
+        let signature = |i: u64, size: u64| -> PqSignature {
+            let bytes = (0..size).map(|k| (i * 31 + k * k + k / 256) as u8);
+            Seq::new(bytes.collect())
+        };
+        for count in (0..20).chain([255, 256, 257, 300]) {
+            same_roots(&s, count, |i| signature(i, size));
+            for odd in [0, 7, 8, count / 2, count.saturating_sub(1)] {
+                for other in [0, 1, 32, 33, 2263, 2265, 5000] {
+                    if count < 20 {
+                        let size = |i| if i == odd { other } else { size };
+                        same_roots(&s, count, |i| signature(i, size(i)));
+                    }
+                }
+            }
+        }
+        // Vectors of longer numbers, and lists, which no signature is.
+        same_roots(&s, 20, |i| -> Seq<u64, shape::PqSignatureSize> {
+            Seq::new((0..size).map(|k| k * i + 1).collect())
+        });
+        same_roots(&s, 20, |i| -> Seq<u8, shape::ExtraData> {
+            Seq::new(vec![i as u8; 32])
         });
     }
 }

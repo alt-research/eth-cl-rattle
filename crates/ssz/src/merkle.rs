@@ -63,6 +63,29 @@ pub fn root_at_depth(chunks: &[Root], depth: usize) -> Root {
     }
 }
 
+/// The roots of several trees of a depth. `chunks` has the first `width` leaves of each, one
+/// tree after another, and the rest of their leaves are zero. As every level of a tree gets an
+/// even number of nodes, the trees' levels are hashed as if they were one.
+pub fn roots_side_by_side(chunks: Vec<Root>, width: usize, depth: usize) -> Vec<Root> {
+    let mut level = chunks;
+    let mut width = width;
+    for height in 0..depth {
+        if width % 2 == 1 {
+            let mut even = Vec::with_capacity(level.len().saturating_mul(2));
+            for nodes in level.chunks(width) {
+                even.extend_from_slice(nodes);
+                even.push(zero_root(height));
+            }
+            level = even;
+        }
+        let mut above = Vec::with_capacity(level.len() / 2);
+        sha256_level(&level, &ZERO_ROOT, &mut above);
+        level = above;
+        width = width.div_ceil(2);
+    }
+    level
+}
+
 /// Puts a tree of height `from` into the left corner of one of height `to`.
 pub fn pad(root: Root, from: usize, to: usize) -> Root {
     let mut root = root;

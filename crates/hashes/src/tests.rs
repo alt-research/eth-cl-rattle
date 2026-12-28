@@ -50,7 +50,7 @@ fn levels_are_hashed_like_single_pairs() {
         nodes.push(crate::sha256(&i.to_le_bytes()));
     }
     let spare = crate::sha256(b"spare");
-    for count in [0, 1, 2, 15, 16, 17, 32, 33, 75] {
+    for count in (0..=50).chain([75]) {
         let mut above = Vec::new();
         crate::sha256_level(&nodes[..count], &spare, &mut above);
         assert_eq!(above.len(), count.div_ceil(2));

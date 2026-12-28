@@ -3,7 +3,7 @@
 
 use crate::merkle::{
     MAX_DEPTH, Root, ZERO_ROOT, depth_for, merkleize, merkleize_progressive, number_chunk,
-    root_at_depth, zero_root,
+    root_at_depth, roots_side_by_side, zero_root,
 };
 use crate::pages::Pages;
 use crate::tree::{Form, Part, Span, Tree, binary, spans_for};
@@ -43,6 +43,24 @@ fn roots_follow_the_definition() {
                 root_at_depth(&chunks[..n], depth),
                 plain(&chunks[..n], depth)
             );
+        }
+    }
+}
+
+#[test]
+fn trees_side_by_side_have_their_own_roots() {
+    let chunks: Vec<Root> = (0..60).map(|i| number_chunk(i * i + 1)).collect();
+    for width in 1..=20 {
+        for depth in depth_for(width as u64)..8 {
+            for count in 0..=chunks.len() / width {
+                let some = &chunks[..count * width];
+                let expected: Vec<Root> = some.chunks(width).map(|it| plain(it, depth)).collect();
+                assert_eq!(
+                    roots_side_by_side(some.to_vec(), width, depth),
+                    expected,
+                    "{count} trees of {width} chunks"
+                );
+            }
         }
     }
 }
