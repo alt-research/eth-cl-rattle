@@ -3,7 +3,7 @@
 use super::desk::with_gloas;
 use crate::node::Node;
 use crate::packing::{Packer, Packing};
-use crate::serve::{Library, Piece};
+use crate::serve::{Library, MOST_BYTES, Piece};
 use reqresp::{BlocksByRange, Request};
 use std::time::{Duration, Instant};
 use store::{Checkpoint, Place, Pointers, Record};
@@ -64,6 +64,7 @@ fn answers(node: &Node) -> Vec<Vec<u8>> {
         node,
         columns: &[],
         earliest: 0,
+        most: MOST_BYTES,
     };
     let mut chunks = Vec::new();
     for start_slot in [1, 65, 129] {

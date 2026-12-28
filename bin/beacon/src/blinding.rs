@@ -20,7 +20,7 @@ use crate::execution::{Engine, Trouble};
 use crate::network::Order;
 use crate::node::{Node, log};
 use crate::queue::{Bell, Queue};
-use crate::serve::{MOST_BYTES, Piece};
+use crate::serve::Piece;
 use database::Files;
 use engine::{GET_BODIES, MOST_BODIES};
 use hashes::sha256;
@@ -73,6 +73,8 @@ enum Job {
         peer: u64,
         stream: u32,
         pieces: Vec<Piece>,
+        /// With so many bytes it ends.
+        most: usize,
     },
     /// A blinded envelope for the Beacon API.
     Envelope { root: Root, piece: Piece },
@@ -269,6 +271,7 @@ impl Blinding {
         peer: u64,
         stream: u32,
         pieces: Vec<Piece>,
+        most: usize,
     ) {
         let is_ready = pieces.iter().all(|piece| matches!(piece, Piece::Ready(_)));
         match blinding {
@@ -276,6 +279,7 @@ impl Blinding {
                 peer,
                 stream,
                 pieces,
+                most,
             }),
             _ => {
                 let mut chunks = Vec::with_capacity(pieces.len());
@@ -366,8 +370,9 @@ impl Blinder {
                         peer,
                         stream,
                         pieces,
+                        most,
                     } => {
-                        let chunks = self.fill_answer(pieces);
+                        let chunks = self.fill_answer(pieces, most);
                         self.done.put(Done::Answer {
                             peer,
                             stream,
@@ -494,7 +499,7 @@ impl Blinder {
 
     /// The chunks of an answer, with the blinded envelopes filled again. Those that can't be
     /// are left out, and so is what comes after the most bytes of an answer.
-    fn fill_answer(&mut self, pieces: Vec<Piece>) -> Vec<Vec<u8>> {
+    fn fill_answer(&mut self, pieces: Vec<Piece>, most: usize) -> Vec<Vec<u8>> {
         let mut blinded = Vec::new();
         for piece in &pieces {
             if let Piece::Blinded { slot, content } = piece {
@@ -505,7 +510,7 @@ impl Blinder {
         let mut chunks = Vec::with_capacity(pieces.len());
         let mut length = 0usize;
         for piece in pieces {
-            if length >= MOST_BYTES {
+            if length >= most {
                 break;
             }
             let chunk = match piece {

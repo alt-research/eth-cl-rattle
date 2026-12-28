@@ -29,6 +29,7 @@ dependencies = [
  "link",
  "noise",
  "p2p_address",
+ "p2p_connection",
  "p2p_quic",
  "payload_hash",
  "peers",

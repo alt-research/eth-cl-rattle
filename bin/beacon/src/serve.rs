@@ -13,7 +13,7 @@ use types::{Fork, Root, Seq, SignedExecutionPayloadEnvelope, Ssz};
 /// `MAX_REQUEST_BLOCKS_DENEB` and `MAX_REQUEST_PAYLOADS` of the consensus specs.
 const MOST_BLOCKS: u64 = 128;
 
-/// An answer ends after so many bytes. The other node asks for the rest again.
+/// An answer ends after so many bytes at the latest. The other node asks for the rest again.
 pub const MOST_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct Library<'n, 'a> {
@@ -21,6 +21,8 @@ pub struct Library<'n, 'a> {
     /// The columns that are kept.
     pub columns: &'n [u64],
     pub earliest: u64,
+    /// With so many bytes an answer ends.
+    pub most: usize,
 }
 
 /// A chunk of an answer, or a blinded envelope that has to be filled first.
@@ -34,15 +36,15 @@ pub enum Piece {
 }
 
 /// The chunks of an answer.
-#[derive(Default)]
 struct Chunks {
     all: Vec<Piece>,
     length: usize,
+    most: usize,
 }
 
 impl Chunks {
     fn is_full(&self) -> bool {
-        self.length >= MOST_BYTES
+        self.length >= self.most
     }
 
     fn push(&mut self, chunk: Vec<u8>) {
@@ -67,7 +69,11 @@ pub struct Kept {
 impl Library<'_, '_> {
     /// All chunks of the answer to a request. It fails if the disk does.
     pub fn answer(&self, request: &Request) -> Result<Vec<Piece>, String> {
-        let mut chunks = Chunks::default();
+        let mut chunks = Chunks {
+            all: Vec::new(),
+            length: 0,
+            most: self.most,
+        };
         match request {
             Request::BlocksByRange(range) => {
                 if range.start_slot < self.first_slot() {
