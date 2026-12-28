@@ -288,7 +288,7 @@ fn two_blocks_of_a_proposer_are_not_held_back_for_long() {
 fn who_hands_in_preferences_works_here() {
     for was_told in [false, true] {
         with_late_block("handed", false, |node, desk, _, _, _| {
-            // What was told for all slots stays.
+            // In their slot, they count more than what was told for all.
             if was_told {
                 desk.pay(PROPOSER, [7; 20], 0);
             }
@@ -296,8 +296,7 @@ fn who_hands_in_preferences_works_here() {
             desk.prepare(node);
             assert_eq!(node.own_slots, [4]);
             let errand = desk.ready.as_ref().unwrap().errand.as_ref().unwrap();
-            let recipient = if was_told { [7; 20] } else { [8; 20] };
-            assert_eq!(errand.attributes.suggested_fee_recipient, recipient);
+            assert_eq!(errand.attributes.suggested_fee_recipient, [8; 20]);
         });
     }
 }
