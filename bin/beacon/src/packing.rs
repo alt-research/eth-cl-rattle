@@ -98,6 +98,12 @@ impl Packing {
         self.done.ring(bell);
     }
 
+    /// Whether the thread still has something to do.
+    #[cfg(test)]
+    pub fn is_busy(&self) -> bool {
+        self.waiting > 0
+    }
+
     /// Tells the database of the packs that the thread made, and hands it more. From a slot on,
     /// all columns that the node keeps are here, and whole payloads from before `stay_before`
     /// aren't blinded any more for now.

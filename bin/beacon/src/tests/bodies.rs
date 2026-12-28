@@ -136,14 +136,22 @@ fn with_both(node: &mut Node, act: impl FnOnce(&mut Node, &mut Both)) {
 }
 
 impl Both {
-    /// Lets so many minutes go by, with time for the thread after each.
+    /// Lets so many minutes go by. Each time, the thread does all that it has to do.
     fn pass(&mut self, node: &mut Node, minutes: u64) {
         for _ in 0..minutes {
             self.now += MINUTE;
             for _ in 0..3 {
                 self.now += 200;
                 self.packing.run_at(self.now, node, 0, u64::MAX);
-                std::thread::sleep(Duration::from_millis(10));
+                let start = Instant::now();
+                while self.packing.is_busy() {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(20),
+                        "it took too long"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                    self.packing.run_at(self.now, node, 0, u64::MAX);
+                }
             }
         }
     }
