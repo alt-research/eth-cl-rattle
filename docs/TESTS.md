@@ -1395,6 +1395,71 @@ code with this change fetched older blocks of Hoodi on one machine for 30 minute
 - **Mistakes on purpose.** Each of 13 in the code of this change makes a test fail. One of them, columns that
   come unsorted, got its test only after nothing had noticed it.
 
+### Large old blocks
+
+Until v0.5.2, blocks of more than 64 KiB weren't packed or compressed, and without an execution client,
+nothing since Gloas was. Now both go into packs, and with an execution client, blocks from before Gloas
+[lose their transactions and withdrawals](../crates/store/README.md#the-files) on the way. A program of its own packed
+real records on December 28, 2026 as the node does it. It read each one back and compared it with the original, a
+blinded one after filling it again with the original's lists. All were the same, byte for byte. The times are from the quieter
+of two runs. In the other, with other builds on the machine, the sizes were the same, and packing took up to 45 % more CPU.
+All folders were in memory, so what a disk takes to read comes on top, before and after.
+
+**Mainnet**, whose blocks are large until Gloas: 493 blocks from the last five months, fetched over a public Beacon
+API. 237 were picked at random, one from each part of that time, and the rest are four whole windows of 64 slots. Of the 237, 217 had
+more than 64 KiB, half had more than 171 KB, and the largest had 461 KB. Transactions were 95.5 % of the bytes.
+
+| The 256 blocks of the four windows | As in v0.5.2 | Packed whole | Without transactions |
+|---|--:|--:|--:|
+| On the disk, MiB | 43.9 | 17.6 | 0.75 |
+| CPU for the pack of 64 slots | | 543 ms | 242 ms |
+| Reading one block | 0.8 to 0.9 ms | 0.5 ms | 1.5 ms, and the execution client's answer |
+| **All blocks that the specs ask for, worked out from that** | **190 GB** | **76 to 78 GB** | **3 to 5 GB** |
+
+- That is for 33,024 epochs with a block in 99.4 % of the slots. The columns of 4 custody groups for 4,096 epochs would add
+  about 5 GB, with the 4.7 blobs that these blocks had on average, and states and keys about 1 GB. No node of ours has
+  followed mainnet for so long, so this isn't measured.
+- A folder of v0.5.2 would need about 2.4 hours of CPU to be packed whole, on one thread in the background, and 65 minutes with an
+  execution client, not counting what that needs.
+- **It won't stay so.** Mainnet's configuration has Gloas for January 26, 2027. After it, new blocks are small, and
+  the specs want fewer: 14,299 epochs. So by April, no node needs large old blocks any more.
+
+**Hoodi**, where Gloas is active already: the settled folder of v0.5.2 from [the comparison of seven clients](#seven-clients-all-settled), without its
+columns. It has 7,148 packs' worth of slots with 503,306 blocks and payloads. The second half is worked out for a node
+with an execution client, by taking the transactions out of the payloads first, which v0.5.2 did too:
+
+| | v0.5.2 | Now |
+|---|--:|--:|
+| Without an execution client: files | 188,828 | 7,148 |
+| On the disk, MiB | 7,116 | 5,455 |
+| CPU for one pack, at most | | 48 ms, 577 |
+| Reading one block, 99 % of them | 3.2 ms, 4.4 | 3.3 ms, 4.3 |
+| With one: files | 17,773 | 7,148 |
+| On the disk, MiB | 5,483 | 2,923 |
+| CPU for one pack, at most | | 82 ms, 396 |
+| Reading one block | 3.3 ms | 2.8 ms, and the execution client's answer |
+
+- So the whole folder of 16.0 GB, most of which are columns, gets 1.7 GB smaller without an execution client, and one with it 2.7 GB.
+- Hoodi's blocks without transactions still have about 8 KB each, since more than a million validators vote there.
+- **Memory.** A pack of 64 blocks of 10 MiB each took at most 87 MiB, and 51 to 82 s of the background thread. As much as fits into
+  32 MiB goes in, compressed: 3 blocks of noise, 5 that were half text, or 59 of zeros. The rest stays in files of its own, as before.
+- **v0.5.2 with the new folder.** It reads packs of large blocks. It says that those with blinded blocks or whole payloads can't be read,
+  goes on without them, and changes none of them. The new version then finds all again.
+
+**With real execution clients.** The same day, two of our nodes followed a local network whose validators ran on Lighthouse, one with
+eth-rattle and one with reth. It had the minimal preset, and Gloas from slot 144 on.
+
+- Both took the transactions out of the 126 blocks of slots 2 to 127, and the one with reth out of the 16 up to slot 143 too, which the
+  other hadn't packed yet at the end. Of slots 1 to 300, both then gave the same 300 blocks over the Beacon API as Lighthouse, byte for byte.
+- A third node came when only those two could be asked, and got 192 old blocks from them.
+- Over the Beacon API, 90 % of the first 210 blocks took at most 5.2 ms from the node with eth-rattle, more than half of them filled again.
+  At first that was 104 ms, since the node slept for up to 100 ms before it asked for a body. Payloads waited like that before, too. The
+  node with reth kept that build to the end, with 106 ms.
+
+**On purpose:** of 24 mistakes put into the code, one at a time, tests found 22. The other two change nothing that a node does: reading
+blocks since Gloas for lists that they don't have, and not forgetting a blinded block by a name that nobody uses for that. The second
+has a check now. The tests of [the store](../crates/store/README.md#tests) lose power at 15,764 more moments than before.
+
 ### Columns that wait for the disk
 
 On December 25, 2026, our node with validators on `hegota-devnet-0` took 4.5 GB of memory. More ETH for them had
@@ -3068,8 +3133,8 @@ older data would have needed more room than there was. The hour began at 16:13, 
   what each could serve at the end. Lighthouse was still fetching: its folder grew by 2.5 GB in the last two hours.
 - **What fills the folder:** another settled node of ours, v0.5.2 on the same day, had 16.0 GB. Of that, 8.2 were the columns of 4 custody
   groups for 18 days, 3.4 packs with older blocks, 2.6 blocks and 1.2 payloads with files of their own, and 0.7 the rest. Without
-  an execution client, payloads stay whole, and then blocks since Gloas don't go into packs. Neither do blocks of more than 64 KiB. By
-  a sample of 60 groups each, compressed packs of both would save about 1.7 GB. The columns don't get smaller.
+  an execution client, payloads stay whole, and then blocks since Gloas didn't go into packs. Neither did blocks of more than 64 KiB.
+  Now [both do](#large-old-blocks), which takes 1.7 GB off this folder. The columns don't get smaller.
 - **What this doesn't show:** it is one run on one machine in one place. No client had an execution client that runs payloads,
   and none had validators. Prysm isn't there.
 
