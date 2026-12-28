@@ -6,7 +6,6 @@ use super::gloas::genesis;
 use super::packing::note_anchor;
 use crate::backfill::Backfiller;
 use crate::node::Node;
-use crate::packing::Packer;
 use crate::prover::Prover;
 use crate::writer::Writer;
 use kzg::CellProver;
@@ -201,7 +200,7 @@ fn pack_the_rest(node: &mut Node, made: &[Made]) {
     for one in &made[made.len() - 2..] {
         note_anchor(node, one.slot(), one.root);
     }
-    let (packer, mut packing) = Packer::new(node.database.files());
+    let (packer, mut packing) = node.packer();
     let thread = std::thread::spawn(move || packer.run());
     let mut now = 0;
     for round in 0..20_000 {
@@ -209,7 +208,7 @@ fn pack_the_rest(node: &mut Node, made: &[Made]) {
         if round >= 200 && alone(node, made).is_empty() {
             break;
         }
-        packing.run_at(now, node, 0);
+        packing.run_at(now, node, 0, 0);
         now += 100_000;
         crate::clock::pause(1);
     }

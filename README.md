@@ -217,7 +217,7 @@ of it is here:
 |---|---|---|
 | ✅ | State transition and fork choice | The rules of the [consensus specs v1.7.3][specs], with [their tests](docs/TESTS.md#izar) of both presets |
 | ✅ | Checking the new signatures and the secrets of proposers | [xmss](crates/xmss/src), [post_quantum.rs](crates/transition/src/post_quantum.rs) |
-| 🟡 | Gossip, requests, pools, making blocks, slasher, Beacon API | Written, with tests of our own. [A private network](docs/TESTS.md#a-network-with-izar) of our nodes alone went through the fork and on. No other client has Izar yet. |
+| 🟡 | Gossip, requests, pools, making blocks, slasher, Beacon API | Written, with tests of our own. A node without validators [follows `orb-devnet-1`](docs/TESTS.md#a-public-network-with-izar), a public devnet of eight other clients with Izar. [A private network](docs/TESTS.md#a-network-with-izar) of our nodes alone went through the fork and on. |
 | 🟡 | Validator client | `validator make-key` makes the new keys, and `run` signs with them, each of a key's 2^32 leaves [once at most](crates/xmss/README.md#each-leaf-once). It ran in the same private network, with small keys. |
 | ❌ | Light clients | The specs have none for Izar yet. |
 
@@ -237,8 +237,8 @@ before:
   in home routers.
 - [ ] **Slasher.** Left to do: a run with as many validators as mainnet's, whose cells would
   take 32 GiB.
-- [ ] **Izar.** Left to do: networks with other clients once they have it, a key of full size,
-  and the new keys in the key manager API, remote signers and distributed validators.
+- [ ] **Izar.** Left to do: validators beside those of other clients, a key of full size, and
+  the new keys in the key manager API, remote signers and distributed validators.
 - [ ] **Mainnet.** The node has followed it [for three hours](docs/TESTS.md#mainnet), without an
   execution client. Left to do: longer runs with one, and validators.
 
@@ -464,24 +464,24 @@ of a run:
 
 ### At the head of a large network
 
-Seven clients followed Hoodi, with more than a million validators, for an hour on one machine on
-December 26, 2026. All started at the same moment, and none had an execution client that runs payloads.
-The times are medians over the same 279 blocks, after the start of the slot:
+Seven clients followed Hoodi, with more than a million validators, on one machine on December 28, 2026.
+None had an execution client that runs payloads. The numbers are from an hour after seven and a half, when nearly
+all had fetched their older data. The times are medians over the same 281 blocks, after the start of the slot:
 
 | | Block | Payload | CPU, % of a core | Memory | From a checkpoint to the head |
 |---|---|---|---|---|---|
-| This program | **0.94 s** | **1.57 s** | 39 | **1,391 MB** | **24 s** |
-| Lodestar | 1.02 s | 1.62 s | 75 | 3,548 MB | 73 s |
-| ethlambda | 1.08 s | 1.63 s | 122 | 1,816 MB | 512 s |
-| Grandine | 1.13 s | 1.76 s | 75 | 5,077 MB | 427 s |
-| Lighthouse | 1.25 s | 1.74 s | 147 | 4,625 MB | 173 s |
-| Nimbus | 1.81 s | 2.62 s | 100 | 3,293 MB | 373 s |
-| Teku | 2.45 s | – | 37 | 9,531 MB | 224 s |
+| This program | **0.98 s** | 1.69 s | **26.5** | **1,464 MB** | **23 s** |
+| Lodestar | 1.03 s | **1.67 s** | 93.7 | 4,251 MB | 58 s |
+| ethlambda | 1.14 s | 1.74 s | 131.0 | 2,018 MB | 434 s |
+| Grandine | 1.15 s | 1.77 s | 87.1 | 5,009 MB | 401 s |
+| Lighthouse | 1.38 s | 1.87 s | 168.8 | 6,195 MB | 279 s |
+| Nimbus | 1.87 s | 2.77 s | 99.9 | 3,988 MB | 436 s |
+| Teku | 2.66 s | – | 32.1 | 9,934 MB | 213 s |
 
-It was the first of the seven with 285 of 293 blocks and 185 of 290 payloads. Teku took less CPU, but got
-little by gossip in this setup. The clients also fetched older blocks meanwhile, some many more than
-others, and this program's folder was the second largest. It is one hour in one place.
-[docs/TESTS.md](docs/TESTS.md#seven-clients-again) has the details.
+It was the first of the seven with 282 of 294 blocks. With payloads, it and Lodestar are level. **Its folder is the
+largest,** 16.6 GB, where Lodestar's has 0.9: it fetches and keeps the older blocks and columns that the specs ask for, and
+while it does, it takes more CPU, 37 % of a core over the whole run and Teku 33. Nimbus joined late and still fetched. It
+is one run in one place. [docs/TESTS.md](docs/TESTS.md#seven-clients-all-settled) has the details.
 
 ### The root of a state that was just read
 

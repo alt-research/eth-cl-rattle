@@ -14,10 +14,12 @@ const TRIES: usize = 32;
 const MOST_LITERAL: usize = 1 << 16;
 
 /// Where words were seen, each place plus one.
-struct Places {
+pub(crate) struct Places {
     /// The last place of a word with each hash.
     last: Vec<usize>,
-    /// For each place, the one before it with the same hash.
+    /// For each of the last `FAR + 1` places, the one before it with the same hash. A later place
+    /// takes the entry of the one that no copy reaches any more, so it takes no more memory for a
+    /// large message.
     before: Vec<usize>,
 }
 
@@ -52,8 +54,15 @@ fn common(input: &[u8], from: usize, at: usize) -> usize {
 }
 
 impl Places {
+    pub(crate) fn new() -> Places {
+        Places {
+            last: vec![0usize; 1 << TABLE_BITS],
+            before: vec![0usize; FAR + 1],
+        }
+    }
+
     /// Notes the next place.
-    fn add(&mut self, input: &[u8], at: usize) {
+    pub(crate) fn add(&mut self, input: &[u8], at: usize) {
         let mut before = 0;
         if let Some(word) = word_at(input, at)
             && let Some(last) = self.last.get_mut(slot_of(word))
@@ -61,11 +70,13 @@ impl Places {
             before = *last;
             *last = at.saturating_add(1);
         }
-        self.before.push(before);
+        if let Some(entry) = self.before.get_mut(at & FAR) {
+            *entry = before;
+        }
     }
 
     /// The longest repeat of what begins at a place: where it was before, and its size.
-    fn longest(&self, input: &[u8], at: usize) -> (usize, usize) {
+    pub(crate) fn longest(&self, input: &[u8], at: usize) -> (usize, usize) {
         let mut best = (0, 0);
         let Some(word) = word_at(input, at) else {
             return best;
@@ -80,7 +91,7 @@ impl Places {
             if size > best.1 {
                 best = (from, size);
             }
-            next = self.before.get(from).copied().unwrap_or(0);
+            next = self.before.get(from & FAR).copied().unwrap_or(0);
         }
         best
     }
@@ -91,10 +102,7 @@ impl Places {
 pub fn compress_well(input: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     put_length(&mut out, input.len());
-    let mut places = Places {
-        last: vec![0usize; 1 << TABLE_BITS],
-        before: Vec::with_capacity(input.len()),
-    };
+    let mut places = Places::new();
     let mut literal = Vec::new();
     let mut at = 0usize;
     while let Some(byte) = input.get(at) {

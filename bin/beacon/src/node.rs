@@ -5,6 +5,7 @@
 
 use crate::backfill::kept_epochs;
 use crate::blinding::{Blinder, Blinding};
+use crate::bodies::BlockBlinder;
 use crate::clock::{milliseconds, pause};
 use crate::commands::{check_payload_hash, print};
 use crate::execution::{Engine, Trouble, Watcher, word};
@@ -13,6 +14,7 @@ use crate::fetcher::{Fetcher, Fetching};
 use crate::files::{parse_block, parse_envelope, parse_state, read};
 use crate::keys::learn_keys;
 use crate::light::{Light, period_of};
+use crate::packing::{Packer, Packing};
 use crate::queue::Queue;
 use crate::reviving::{Job, distance};
 use crate::source::Source;
@@ -762,6 +764,19 @@ impl Node<'_> {
         let spec = self.settings.spec.clone();
         let root = self.genesis.validators_root;
         Some(Blinder::new(engine, self.database.files(), spec, root))
+    }
+
+    /// Lets another thread put old blocks into packs, without what the execution client has of
+    /// them, if there is such a client.
+    pub fn packer(&self) -> (Packer, Packing) {
+        let blinder = match &self.payloads.engine {
+            Some(engine) => {
+                let spec = self.settings.spec.clone();
+                Some(BlockBlinder::new(engine.twin(), spec))
+            }
+            None => None,
+        };
+        Packer::new(self.database.files(), blinder)
     }
 
     /// Lets another thread get blobs from the execution client. `None` if there is no such

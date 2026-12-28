@@ -30,7 +30,7 @@ use crate::saver::{After, Job as SaveJob, Saving};
 use crate::serve::Library;
 use crate::slashing::{Link, exchange};
 use crate::splitter::{Columns, Splitting};
-use crate::votes::Vote;
+use crate::votes::{Vote, Waiting};
 use crate::writer::Writer;
 use bls::{Hashes, Signature};
 use follow::{Block, Place};
@@ -47,8 +47,8 @@ use store::{Kind, Missing, Name};
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::{DataColumnSidecar, SignedProposerPreferences};
 use types::{
-    Attestation, AttesterSlashing, BeaconBlock, ExecutionRequests, Fork, ProposerSlashing, Pubkey,
-    Root, SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadBid,
+    AttesterSlashing, BeaconBlock, ExecutionRequests, Fork, ProposerSlashing, Pubkey, Root,
+    SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadBid,
     SignedExecutionPayloadEnvelope, SignedVoluntaryExit, Spec, Ssz, encode,
 };
 
@@ -98,9 +98,6 @@ const MADE_AT_ONCE: usize = 16;
 /// How many columns wait whose blocks nobody has seen, and how many of one node.
 const MOST_STRANGE: usize = 512;
 const MOST_STRANGE_OF_ONE: usize = 128;
-
-/// How many votes wait for the next slot.
-const MOST_VOTES: usize = 4096;
 
 /// Columns of one block that came by gossip. They are proved together, too.
 struct Gossiped {
@@ -177,7 +174,7 @@ pub struct Chain<'a> {
     /// Columns that came before their blocks, and who sent them.
     strange: Vec<(u64, DataColumnSidecar)>,
     /// Votes count from the slot after theirs on.
-    votes: Vec<Attestation>,
+    votes: Waiting,
     /// The slot when the last votes were counted.
     slot: u64,
     follows: bool,
@@ -341,7 +338,7 @@ impl<'a> Chain<'a> {
             unproved: Vec::new(),
             proving: None,
             strange: Vec::new(),
-            votes: Vec::new(),
+            votes: Waiting::new(),
             slot: 0,
             follows: false,
             next_status: 0,
@@ -463,7 +460,12 @@ impl<'a> Chain<'a> {
             }
             if let Some(packing) = &mut self.packing {
                 let settled_from = self.backfill.columns_settled_from(&self.node);
-                packing.run(&mut self.node, settled_from);
+                // Without an execution client, all payloads stay whole.
+                let stay_before = match &self.blinding {
+                    Some(blinding) => blinding.stay_before(),
+                    None => u64::MAX,
+                };
+                packing.run(&mut self.node, settled_from, stay_before);
             }
             self.show();
             self.publish_light(now);
@@ -1601,13 +1603,14 @@ impl<'a> Chain<'a> {
         let mut gate = Gate::new(&mut self.node.store, &mut self.seen, milliseconds());
         match vote {
             Vote::Early(vote, _) => self.desk.keep_aggregate(&mut gate, &vote, known),
-            Vote::One(vote, _) => self.desk.keep_vote(&mut gate, &vote, known),
+            Vote::One(vote, _) => {
+                self.desk.keep_vote(&mut gate, &vote, known);
+                self.votes.add_single(&vote, &mut self.node.store);
+            }
             Vote::Aggregate(signed) => {
                 let aggregate = signed.message.aggregate;
                 self.desk.keep_aggregate(&mut gate, &aggregate, known);
-                if self.votes.len() < MOST_VOTES {
-                    self.votes.push(aggregate);
-                }
+                self.votes.add(aggregate, &mut self.node.store);
             }
             Vote::Sync(message, subnet) => self.desk.keep_sync(&mut gate, &message, subnet, known),
             Vote::Contribution(signed) => {
@@ -2009,15 +2012,7 @@ impl<'a> Chain<'a> {
             }
         }
         self.desk.on_slot(&self.node.spec_at(slot), slot);
-        let votes = std::mem::take(&mut self.votes);
-        for vote in votes {
-            if vote.data.slot >= slot {
-                self.votes.push(vote);
-            } else {
-                // Its block or its target can be gone by now.
-                let _ = self.node.store.on_checked_attestation(&vote);
-            }
-        }
+        self.votes.count(&mut self.node.store, slot);
         let per_epoch = self.node.settings.spec.slots_per_epoch;
         let is_new_epoch = slot.checked_rem(per_epoch) == Some(0);
         if is_new_epoch {

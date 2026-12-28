@@ -13,10 +13,10 @@ mod version;
 
 pub use answers::{
     EngineError, ForkchoiceAnswer, PayloadStatus, Status, read_forkchoice_answer,
-    read_forkchoice_status, read_payload_status,
+    read_forkchoice_status, read_payload_status, short_line,
 };
 pub use blobs::{GET_BLOBS, get_blobs, read_blobs};
-pub use bodies::{Body, GET_BODIES, MOST_BODIES, get_bodies, read_bodies};
+pub use bodies::{Body, GET_BODIES, GET_OLD_BODIES, MOST_BODIES, get_bodies, read_bodies};
 pub use built::{BlobsBundle, BuiltPayload, read_built_payload};
 pub use calls::{
     CustodyColumns, Forkchoice, PayloadAttributes, PayloadId, custody_columns,

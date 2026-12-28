@@ -1,7 +1,7 @@
 // Which of the endpoints for explorers a request is for. `answers` has the older ones.
 
 use crate::accept::choose;
-use crate::answers::{data, find_block, open_data, spec_at, versioned};
+use crate::answers::{data, find_block, missing_block, open_data, spec_at, versioned};
 use crate::duties::{Answered, asked_numbers, asked_roots, put_list, refused};
 use crate::exploring::Exploring;
 use crate::node::{Node, Stored};
@@ -239,7 +239,7 @@ fn read_block<N: Node>(
         Some(Stored::Made(block)) => Ok(*block),
         Some(Stored::Encoded(bytes)) => SignedBeaconBlock::read(s, &bytes)
             .map_err(|_| Response::error(500, "the stored data can't be read")),
-        None => Err(Response::error(404, "Block not found")),
+        None => Err(missing_block(node, root)),
     }
 }
 

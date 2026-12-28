@@ -10,9 +10,10 @@ use crate::node::{NO_ROOT, Node};
 use crate::queue::Queue;
 use crate::serve::Piece;
 use crate::slashing::Report;
+use crate::votes::Waiting;
 use beacon_api::{
-    About, BlockPlace, ClientVersion, Event, Genesis, HeadChange, Id, Identity, Length, Peer,
-    Refusal, Reorg, Request, Response, Stored, Syncing, Taken,
+    About, Absence, BlockPlace, ClientVersion, Event, Genesis, HeadChange, Id, Identity, Length,
+    Peer, Refusal, Reorg, Request, Response, Stored, Syncing, Taken,
 };
 use fork_choice::{Entry, Verdict};
 use gossip::{Seen, Topic};
@@ -21,9 +22,7 @@ use kzg::Setup;
 use p2p_address::PeerId;
 use peers::Pool;
 use transition::Shared;
-use types::{
-    Attestation, Checkpoint, Fork, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec,
-};
+use types::{Checkpoint, Fork, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec};
 
 /// What `--version` and the Beacon API say.
 pub const VERSION: &str = "eth-cl-rattle/v0.5.2/x86_64-linux";
@@ -34,7 +33,7 @@ pub struct Api<'n, 'a> {
     pub seen: &'n mut Seen,
     pub desk: &'n mut Desk,
     /// Votes for the fork choice.
-    pub votes: &'n mut Vec<Attestation>,
+    pub votes: &'n mut Waiting,
     pub orders: &'n Queue<Order>,
     /// The blocks that came and wait for their columns or parents.
     pub held: &'n Pool,
@@ -54,7 +53,7 @@ pub struct Api<'n, 'a> {
     pub is_syncing: bool,
     /// Makes old states, with --archive.
     pub archive: Option<&'n Archive>,
-    /// Fills old payloads that are kept without their bodies.
+    /// Fills old blocks and payloads that are kept without their bodies.
     pub blinding: Option<&'n Blinding>,
     /// Answers questions about states on other threads. Without it, this one does.
     pub beside: Option<&'n mut Beside>,
@@ -125,8 +124,7 @@ impl Api<'_, '_> {
         {
             return Some(Self::old_place(*root, 0));
         }
-        let ssz = self.node.database.block(root).ok()??;
-        let (slot, _) = store::block_place(&ssz)?;
+        let slot = self.node.database.slot_of_block(root)?;
         Some(Self::old_place(*root, slot))
     }
 
@@ -530,7 +528,30 @@ impl beacon_api::Node for Api<'_, '_> {
         {
             return Some(Stored::Value(&first.signed));
         }
-        Some(Stored::Encoded(self.node.database.block(root).ok()??))
+        let ssz = match self.node.database.block(root).ok()? {
+            Some(ssz) => ssz,
+            None => self.blinding?.filled(root)?,
+        };
+        Some(Stored::Encoded(ssz))
+    }
+
+    /// An old block that is kept blinded is there once it was filled again.
+    fn why_no_block(&self, root: &Root) -> Absence {
+        let database = &self.node.database;
+        let (Some(slot), Ok(Some(content))) =
+            (database.slot_of_block(root), database.blinded_block(root))
+        else {
+            return Absence::Unknown;
+        };
+        let piece = Piece::BlindedBlock {
+            slot,
+            content,
+            is_in_range: false,
+        };
+        match self.blinding {
+            Some(blinding) if blinding.is_coming(root, piece) => Absence::Coming,
+            _ => Absence::Unavailable,
+        }
     }
 
     /// There are none before Gloas. An old one that is kept blinded is there once it was
@@ -538,7 +559,7 @@ impl beacon_api::Node for Api<'_, '_> {
     fn envelope(&self, root: &Root) -> Option<(Stored<'_, SignedExecutionPayloadEnvelope>, bool)> {
         let ssz = match self.node.database.envelope(root).ok()? {
             Some(ssz) => ssz,
-            None => self.blinding?.envelope(root)?,
+            None => self.blinding?.filled(root)?,
         };
         let store = &self.node.store;
         // What the fork choice has forgotten is final.

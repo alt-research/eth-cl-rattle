@@ -14,7 +14,6 @@ use crate::files;
 use crate::network::mapping::{Mapper, Ports, stop_on_signal};
 use crate::network::{self, Clock, Dialer, Queues, Random, Share, custody_name, run_with};
 use crate::node::{Node, Origin, Settings, insist, log, open_with};
-use crate::packing::Packer;
 use crate::prover::Prover;
 use crate::queue::{Bell, Queue};
 use crate::reception::Reception;
@@ -485,7 +484,7 @@ fn join_with(
         None => (None, None),
     };
     let (saver, saving) = Saver::new(node.database.files());
-    let (packer, packing) = Packer::new(node.database.files());
+    let (packer, packing) = node.packer();
     let (reviver, reviving) = Reviver::new(spec, node.database.files());
     let (answerers, beside) = Answerers::new(spec);
     let threads = node.settings.threads;

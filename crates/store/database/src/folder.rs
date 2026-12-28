@@ -6,9 +6,33 @@ use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 use store::{
-    Action, ColumnPack, FOLDERS, Kind, Loose, MOST_PACKED, Name, Pack, Packed, Record,
-    SLASHER_FOLDERS, is_unfinished, opening, removals, unpack_column, writes, writes_together,
+    Action, ColumnPack, FOLDERS, Kind, Loose, Maker, Name, Pack, Packed, Record, SLASHER_FOLDERS,
+    is_unfinished, opening, removals, stands_for, unpack_column, writes_together,
 };
+
+/// Takes out of old blocks what can be had again from elsewhere, before they go into a pack.
+pub trait Blind {
+    /// The blinded ones of some blocks, in the same order. `None` for one that has to stay whole,
+    /// and so are those that are left out at the end. It gets as many at once as
+    /// `BLOCKS_AT_ONCE` and `BYTES_AT_ONCE` allow.
+    fn blind(&mut self, blocks: &[Record]) -> Vec<Option<Record>>;
+}
+
+/// Leaves all blocks whole.
+pub struct Whole;
+
+impl Blind for Whole {
+    fn blind(&mut self, _: &[Record]) -> Vec<Option<Record>> {
+        Vec::new()
+    }
+}
+
+/// So many blocks are blinded at once at most, which is what an execution client has to give the
+/// bodies of in one answer.
+const BLOCKS_AT_ONCE: usize = 32;
+
+/// No more are added to them once they have so many bytes.
+const BYTES_AT_ONCE: usize = 1 << 23;
 
 /// The files whose columns go into one pack have at most so many bytes together, as the pack is
 /// in memory while it is made. A node that keeps all columns can have more, but in few files.
@@ -243,55 +267,54 @@ impl Files {
     }
 
     /// Puts records that have files of their own into a pack, and then removes those files. What
-    /// the pack had already stays in it. Large ones stay as they are, and so do those that
-    /// can't be read. Gives the names of the records that are in the pack now.
+    /// the pack had already stays in it, but `blind` may make its whole blocks smaller, too.
+    /// Those that can't be read stay as they are, and so do those that a full pack has no room
+    /// for. Gives the names of the records that are in the pack now.
     ///
     /// Whoever reads one of them meanwhile finds it: its own file goes once the pack is on the
-    /// disk, and is looked for first.
-    pub fn pack(&self, pack: &Name, names: &[Name]) -> Result<Vec<Name>, String> {
-        let mut records = Vec::new();
-        if let Some(bytes) = read(&self.path, pack)? {
-            let there = Record::read(pack, bytes).and_then(|pack| Pack::records(&pack));
-            match there {
-                Ok(there) => records = there,
-                // Then nothing takes its place, as someone may still get something out of it.
-                Err(_) => return Ok(Vec::new()),
-            }
+    /// disk, and is looked for first. A block may be blinded in the pack before the database
+    /// knows it.
+    pub fn pack<B: Blind>(
+        &self,
+        pack: &Name,
+        names: &[Name],
+        blind: &mut B,
+    ) -> Result<Vec<Name>, String> {
+        let mut packing = Packing {
+            maker: Maker::new(pack.number),
+            waiting: Vec::new(),
+            bytes: 0,
+            is_new: false,
+            done: Vec::new(),
+        };
+        if let Some(bytes) = read(&self.path, pack)?
+            && !packing.take_pack(pack, bytes, blind)
+        {
+            // Then nothing takes its place, as someone may still get something out of it.
+            return Ok(Vec::new());
         }
-        let mut packed = Vec::new();
-        for record in &records {
-            packed.push(record.name);
-        }
-        let mut done = Vec::new();
-        let mut is_new = false;
         for name in names {
-            if !is_small(&self.path, name)? {
-                continue;
-            }
             let Some(record) = read_alone(&self.path, name)? else {
                 continue;
             };
-            match records.iter().find(|other| other.name == *name) {
+            match packing.maker.has(&record) {
                 // A crash came before its own file was gone.
-                Some(other) if *other == record => {}
-                Some(_) => continue,
+                Some(true) => packing.done.push(*name),
+                Some(false) => {}
                 None => {
-                    records.push(record);
-                    packed.push(*name);
-                    is_new = true;
+                    packing.take(record, true, blind);
                 }
             }
-            done.push(*name);
         }
-        if is_new {
-            let Some(record) = Pack::make(pack.number, records) else {
+        packing.end_batch(true, blind);
+        let packed = packing.maker.names();
+        if packing.is_new {
+            let Some(record) = packing.maker.finish() else {
                 return Err(format!("{} can't be made", pack.path()));
             };
-            for action in writes(&[record]) {
-                perform(&self.path, &action)?;
-            }
+            self.write(&[record])?;
         }
-        self.remove(&done)?;
+        self.remove(&packing.done)?;
         Ok(packed)
     }
 
@@ -393,6 +416,88 @@ impl Files {
             perform(&self.path, &action)?;
         }
         Ok(())
+    }
+}
+
+/// A pack that is being made of what there was, and what belongs into it.
+struct Packing {
+    maker: Maker,
+    /// Whole blocks that wait until there are enough of them to be blinded together.
+    waiting: Vec<Record>,
+    bytes: usize,
+    /// Whether anything changes.
+    is_new: bool,
+    /// The names of the files that can go once the pack is on the disk.
+    done: Vec<Name>,
+}
+
+impl Packing {
+    /// Takes all that is in a pack, group by group. `false` if it isn't whole.
+    fn take_pack<B: Blind>(&mut self, name: &Name, bytes: Vec<u8>, blind: &mut B) -> bool {
+        let Ok(pack) = Record::read(name, bytes) else {
+            return false;
+        };
+        let Ok(table) = Pack::of(&pack) else {
+            return false;
+        };
+        for group in 0..table.groups() {
+            let Ok(records) = table.records_in(group, &pack.content) else {
+                return false;
+            };
+            for record in records {
+                if !self.take(record, false, blind) {
+                    return false;
+                }
+            }
+        }
+        self.end_batch(false, blind)
+    }
+
+    /// Takes a record, from a file of its own or from the pack that there was. `false` if one from
+    /// the pack doesn't fit any more.
+    fn take<B: Blind>(&mut self, record: Record, is_alone: bool, blind: &mut B) -> bool {
+        if record.name.kind != Kind::Block {
+            return self.add(record.name, record, is_alone);
+        }
+        self.bytes = self.bytes.saturating_add(record.content.len());
+        self.waiting.push(record);
+        if self.waiting.len() < BLOCKS_AT_ONCE && self.bytes < BYTES_AT_ONCE {
+            return true;
+        }
+        self.end_batch(is_alone, blind)
+    }
+
+    /// Blinds the blocks that wait, as far as possible, and adds them.
+    fn end_batch<B: Blind>(&mut self, is_alone: bool, blind: &mut B) -> bool {
+        self.bytes = 0;
+        let blocks = std::mem::take(&mut self.waiting);
+        if blocks.is_empty() {
+            return true;
+        }
+        let mut blinded = blind.blind(&blocks).into_iter();
+        let mut fits = true;
+        for block in blocks {
+            let name = block.name;
+            let record = match blinded.next().flatten() {
+                Some(blinded) if stands_for(&blinded, &block) => blinded,
+                _ => block,
+            };
+            fits = self.add(name, record, is_alone) && fits;
+        }
+        fits
+    }
+
+    /// Adds a record that was there by a name.
+    fn add(&mut self, name: Name, record: Record, is_alone: bool) -> bool {
+        let is_new = is_alone || record.name != name;
+        let fits = self.maker.add(record);
+        if fits {
+            self.is_new = self.is_new || is_new;
+            if is_alone {
+                self.done.push(name);
+            }
+        }
+        fits
     }
 }
 
@@ -518,12 +623,6 @@ fn read_alone(folder: &str, name: &Name) -> Result<Option<Record>, String> {
         Some(bytes) => Record::read(name, bytes).ok(),
         None => None,
     })
-}
-
-/// Whether a record has a file of its own, and is small enough for a pack.
-fn is_small(folder: &str, name: &Name) -> Result<bool, String> {
-    // The content comes after a head.
-    Ok(size_of(folder, name)?.is_some_and(|size| size <= MOST_PACKED as u64))
 }
 
 /// How many bytes a file has. `None` if there is none.

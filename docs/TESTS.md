@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# efac073df35bc6dba8374b18f67991a3880193c365563b3a9f399686dce2f4ce
+# 23922675e52fe06e8827aad255276a90f74d3bf5d09087a2772cb57b15bc155d
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # f1390552fe50dedb4c141946b3d44c68cb60663ce1bec92c9daacd1abe639260
-# b8574f0d208318253e0e8a9534b44de0d4c75643ef961ff6e9bef276a62b46cf
-# b44347296e8b788242873a48935c0fea232bf9c4dc634cd2d85863742bd81795
+# 84ab60391d9a59614c2290260c3d8e15e6cd959535e6d902b81d8d59ff6b2cbb
+# 7c6cd094704ec95745bb5dd9d8925a4ef66fdd750b422686b188e24fbe4d5e54
 # c5e8c3014760fb7d7728adbc7e170df93fe59d4c6408eb8478908d38fa2b5bfb
 ```
 
@@ -1400,6 +1400,71 @@ code with this change fetched older blocks of Hoodi on one machine for 30 minute
   go into files first, as before.
 - **Mistakes on purpose.** Each of 13 in the code of this change makes a test fail. One of them, columns that
   come unsorted, got its test only after nothing had noticed it.
+
+### Large old blocks
+
+Until v0.5.2, blocks of more than 64 KiB weren't packed or compressed, and without an execution client,
+nothing since Gloas was. Now both go into packs, and with an execution client, blocks from before Gloas
+[lose their transactions and withdrawals](../crates/store/README.md#the-files) on the way. A program of its own packed
+real records on December 28, 2026 as the node does it. It read each one back and compared it with the original, a
+blinded one after filling it again with the original's lists. All were the same, byte for byte. The times are from the quieter
+of two runs. In the other, with other builds on the machine, the sizes were the same, and packing took up to 45 % more CPU.
+All folders were in memory, so what a disk takes to read comes on top, before and after.
+
+**Mainnet**, whose blocks are large until Gloas: 493 blocks from the last five months, fetched over a public Beacon
+API. 237 were picked at random, one from each part of that time, and the rest are four whole windows of 64 slots. Of the 237, 217 had
+more than 64 KiB, half had more than 171 KB, and the largest had 461 KB. Transactions were 95.5 % of the bytes.
+
+| The 256 blocks of the four windows | As in v0.5.2 | Packed whole | Without transactions |
+|---|--:|--:|--:|
+| On the disk, MiB | 43.9 | 17.6 | 0.75 |
+| CPU for the pack of 64 slots | | 543 ms | 242 ms |
+| Reading one block | 0.8 to 0.9 ms | 0.5 ms | 1.5 ms, and the execution client's answer |
+| **All blocks that the specs ask for, worked out from that** | **190 GB** | **76 to 78 GB** | **3 to 5 GB** |
+
+- That is for 33,024 epochs with a block in 99.4 % of the slots. The columns of 4 custody groups for 4,096 epochs would add
+  about 5 GB, with the 4.7 blobs that these blocks had on average, and states and keys about 1 GB. No node of ours has
+  followed mainnet for so long, so this isn't measured.
+- A folder of v0.5.2 would need about 2.4 hours of CPU to be packed whole, on one thread in the background, and 65 minutes with an
+  execution client, not counting what that needs.
+- **It won't stay so.** Mainnet's configuration has Gloas for January 26, 2027. After it, new blocks are small, and
+  the specs want fewer: 14,299 epochs. So by April, no node needs large old blocks any more.
+
+**Hoodi**, where Gloas is active already: the settled folder of v0.5.2 from [the comparison of seven clients](#seven-clients-all-settled), without its
+columns. It has 7,148 packs' worth of slots with 503,306 blocks and payloads. The second half is worked out for a node
+with an execution client, by taking the transactions out of the payloads first, which v0.5.2 did too:
+
+| | v0.5.2 | Now |
+|---|--:|--:|
+| Without an execution client: files | 188,828 | 7,148 |
+| On the disk, MiB | 7,116 | 5,455 |
+| CPU for one pack, at most | | 48 ms, 577 |
+| Reading one block, 99 % of them | 3.2 ms, 4.4 | 3.3 ms, 4.3 |
+| With one: files | 17,773 | 7,148 |
+| On the disk, MiB | 5,483 | 2,923 |
+| CPU for one pack, at most | | 82 ms, 396 |
+| Reading one block | 3.3 ms | 2.8 ms, and the execution client's answer |
+
+- So the whole folder of 16.0 GB, most of which are columns, gets 1.7 GB smaller without an execution client, and one with it 2.7 GB.
+- Hoodi's blocks without transactions still have about 8 KB each, since more than a million validators vote there.
+- **Memory.** A pack of 64 blocks of 10 MiB each took at most 87 MiB, and 51 to 82 s of the background thread. As much as fits into
+  32 MiB goes in, compressed: 3 blocks of noise, 5 that were half text, or 59 of zeros. The rest stays in files of its own, as before.
+- **v0.5.2 with the new folder.** It reads packs of large blocks. It says that those with blinded blocks or whole payloads can't be read,
+  goes on without them, and changes none of them. The new version then finds all again.
+
+**With real execution clients.** The same day, two of our nodes followed a local network whose validators ran on Lighthouse, one with
+eth-rattle and one with reth. It had the minimal preset, and Gloas from slot 144 on.
+
+- Both took the transactions out of the 126 blocks of slots 2 to 127, and the one with reth out of the 16 up to slot 143 too, which the
+  other hadn't packed yet at the end. Of slots 1 to 300, both then gave the same 300 blocks over the Beacon API as Lighthouse, byte for byte.
+- A third node came when only those two could be asked, and got 192 old blocks from them.
+- Over the Beacon API, 90 % of the first 210 blocks took at most 5.2 ms from the node with eth-rattle, more than half of them filled again.
+  At first that was 104 ms, since the node slept for up to 100 ms before it asked for a body. Payloads waited like that before, too. The
+  node with reth kept that build to the end, with 106 ms.
+
+**On purpose:** of 24 mistakes put into the code, one at a time, tests found 22. The other two change nothing that a node does: reading
+blocks since Gloas for lists that they don't have, and not forgetting a blinded block by a name that nobody uses for that. The second
+has a check now. The tests of [the store](../crates/store/README.md#tests) lose power at 15,764 more moments than before.
 
 ### Columns that wait for the disk
 
@@ -3044,6 +3109,41 @@ The last hour was measured like those above, over 278 blocks:
 - **What this doesn't show:** the other clients weren't there, and some of them also fetch older data for hours. It is one run on one
   machine.
 
+### Seven clients, all settled
+
+On December 28, 2026, v0.5.1 of this client and six others followed Hoodi on the same machine again, this time for eight and
+a half hours, so that nearly all had their older data before the hour that counts. Ours was the released program, built
+with proofs. Six started together at 08:40 UTC. Nimbus joined at 14:49, since its
+older data would have needed more room than there was. The hour began at 16:13, and the times are over the same
+281 blocks, in seconds after the start of the slot, as the median and as the time that nine of ten had:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB | Received, KB/s | Sent, KB/s | Folder, MB | Peers |
+|---|---|---|---|---|---|---|---|---|
+| This node | **0.98 / 1.67** | 1.69 / 3.20 | **26.5** | **1,464** | 394 | 422 | 16,558 | 64 |
+| Lodestar | 1.03 / 1.74 | **1.67 / 3.19** | 93.7 | 4,251 | 719 | 688 | **866** | 196 |
+| ethlambda | 1.14 / 1.84 | 1.74 / 3.22 | 131.0 | 2,018 | 386 | 380 | 1,135 | 60 |
+| Grandine | 1.15 / 1.84 | 1.77 / 3.20 | 87.1 | 5,009 | 566 | 610 | 1,439 | 197 |
+| Lighthouse | 1.38 / 2.08 | 1.87 / 3.22 | 168.8 | 6,195 | 1,230 | 544 | 11,110 | 172 |
+| Nimbus, still with older data | 1.87 / 2.71 | 2.77 / 3.81 | 99.9 | 3,988 | 20,988 | 278 | 9,088 | 23 |
+| Teku | 2.66 / 7.24 | – | 32.1 | 9,934 | **39** | **10** | 2,158 | 52 |
+
+- **Blocks:** this node was the first of the seven with 282 of 294, and Lodestar with the other 12. Slot by slot, the others
+  had a block later by these medians: Lodestar 52 ms, Grandine 154, ethlambda 159, Lighthouse 322, Nimbus 740 and Teku 1,362.
+- **Payloads are a tie at the top.** Lodestar's median is 13 ms better over all, and ours is 8 ms better slot by slot. This node
+  was the first with 118 of 289, Grandine with 85, Lodestar with 50, ethlambda with 22 and Lighthouse with 14.
+- **CPU:** this node took the least, also beside Teku, which gets little by gossip in this setup. Over all eight and a half
+  hours, with the older data, it was different: Teku took 33 % of a core, this node 37, Grandine 84,
+  Lodestar 88, ethlambda 129 and Lighthouse 162.
+- **The folder** of ours is the largest, and that is its weakest point here. It has the older blocks and the columns of its custody
+  groups for the time that the specs ask for. The clients keep and fetch different amounts, and we didn't compare
+  what each could serve at the end. Lighthouse was still fetching: its folder grew by 2.5 GB in the last two hours.
+- **What fills the folder:** another settled node of ours, v0.5.2 on the same day, had 16.0 GB. Of that, 8.2 were the columns of 4 custody
+  groups for 18 days, 3.4 packs with older blocks, 2.6 blocks and 1.2 payloads with files of their own, and 0.7 the rest. Without
+  an execution client, payloads stay whole, and then blocks since Gloas didn't go into packs. Neither did blocks of more than 64 KiB.
+  Now [both do](#large-old-blocks), which takes 1.7 GB off this folder. The columns don't get smaller.
+- **What this doesn't show:** it is one run on one machine in one place. No client had an execution client that runs payloads,
+  and none had validators. Prysm isn't there.
+
 ### Validators on a public devnet
 
 Since December 23, 2026, validators of our own vote and propose on the public `hegota-devnet-0`: 4219 and 4220 at
@@ -3606,7 +3706,7 @@ that were on the disk, and in the end the two caches were, byte for byte, those 
 stopped. [The README](../crates/xmss/README.md#how-fast) of `xmss` has the times: a whole
 key would take one core of an M1 Pro about 82 hours.
 
-Not tried: a whole key of 2^32 signatures, and any other consensus client, since none has Izar yet.
+Not tried: a whole key of 2^32 signatures, and validators in a network with other consensus clients.
 
 ### A network with Izar
 
@@ -3629,6 +3729,61 @@ places of its file, which are right only as long as signatures have 96 bytes. Th
 use the store, so none had shown it. Now it reads where the block starts, and
 `blocks_of_all_forks_are_known_by_their_bytes` in
 [serve.rs](../bin/beacon/src/tests/serve.rs) saves and reads a block of each fork.
+
+### A public network with Izar
+
+Since December 28, 2026, ethPandaOps has run `orb-devnet-1`, a public devnet that has Izar's rules
+from its first slot on. It is there to measure what post-quantum signatures cost. Lighthouse, Prysm,
+Teku, Lodestar, Nimbus, Grandine, ethlambda and Silver make its blocks, with 45,216 validators, all
+over Geth. On that day, v0.5.2 [followed it](NETWORKS.md#a-devnet-with-izar) without validators and
+without an execution client:
+
+- **The first state** has the root that the network names.
+- **All 600 blocks of slots 1 to 640 are valid** by our rules, with the right roots. They are 350 MB in
+  all, 1.6 MB the largest. `beacon blocks` took 21 s for them on one thread of an
+  AMD EPYC 7B12, 35 ms each. More threads made it no faster, since it checks these signatures one after
+  another.
+- **From slot 0 to the head**, 630 slots, it took about a minute over the network, with 48 peers. At
+  the head, it needed up to 265 MB of memory.
+- **The same head.** For 70 moments in slots 635 to 689, we asked a public node for the block in the slot
+  of our head. It was the same 62 times. The other 8 times, at 7 slots, that node had none yet. Later
+  it had the same one for 6 of these slots. The block of the seventh, slot 674, was left out of the chain,
+  which both nodes said later.
+
+**It found a fault.** In these slots, our head went back to an earlier block three times. A node put only
+aggregates into its fork choice, and single votes just into the pool for its own blocks. That hardly
+shows until Heze, as aggregates bring nearly all votes in time. From Izar on there are none, so the
+newest votes counted only once the next block had brought them. Now each checked vote counts
+from the slot after its own on, wherever it came from, as the specs say and as Lighthouse and Lodestar do.
+The official tests hand their votes to the fork choice itself, so none had shown it.
+`single_votes_count_in_the_next_slot` in [arrival.rs](../bin/beacon/src/tests/arrival.rs) goes the whole
+way from the gossip to the weights.
+
+This is what the newest block weighed 0.35 s after the next slot had begun, in ETH, by the
+`/eth/v1/debug/fork_choice` of both nodes:
+
+| | Block of slot | Ours | The public node |
+|---|---|---|---|
+| Before | 735 | 0 | 31,213 |
+| | 736 | 0 | 33,168 |
+| | 737 | 0 | 23,045 |
+| | 748 | 0 | 414,524 |
+| After | 770 | 266,538 | 284,142 |
+| | 771 | 309,651 | 323,271 |
+| | 772 | 412,799 | 412,799 |
+| | 773 | 148,049 | 148,049 |
+
+The public address has several nodes behind it, and not each had counted all votes by then. For
+older blocks, ours still weighed up to a third less until the next blocks brought the votes: some say
+that a payload was there, and those only count once an execution client has found it valid.
+
+**With an execution client**, we followed it again from slot 0 on the same day, with this change and
+[eth-rattle](https://github.com/alt-research/eth-rattle) (its main branch with
+[one more fix](https://github.com/alt-research/eth-rattle/pull/65)). It found all payloads up to block 794
+valid, most in 4 to 20 ms, and both nodes had the same block in slot 859. The block before the newest one
+then weighed 95 to 100% of what the public node said.
+
+Not tested there yet: validators of ours.
 
 ### What Izar costs before it
 
