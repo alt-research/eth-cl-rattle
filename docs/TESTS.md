@@ -169,6 +169,12 @@ the same as in those named above: the 116 changes to `beacon` and `store` on b23
 40a4114, the 43 to `bls`, `ssz`, `types` and `cores` on 2b4a846, the 28 to `json`, `fork_choice` and `peers`
 on dbda7fa, and the one to `commands.rs` of `validator` on v0.1.0.
 
+Four faults for the hashes side by side came to the list on December 28, 2026. They were run on that day
+with the others for `hashes`, `ssz`, `xmss`, `types`, `transition`, `gossip` and `fork_choice` and for five
+files of `beacon`, on the sources of a9c4085: 87 were refused, and four harmless changes accepted. Seventeen changes on
+the list name code that isn't there any more since then, also in v0.5.2: 7 for `beacon`, 4 for `ssz`, 2 each
+for `transition`, `cores` and `beacon_api`. They need new places before the complete list can run again.
+
 Seven of the harmless ones were on the list of faults at first, until the proofs accepted them.
 
 ## Fuzzing
@@ -3649,6 +3655,57 @@ Lighthouse's and Teku's. We looked at slots 1 to 225, with Heze from slot 32 on.
 block, all ten nodes and all execution clients had the same ones, and each payload was used, with
 27,379 transactions and 2,893 blobs in all. In epochs 6 to 25, all votes, sync messages, blocks and
 votes on payloads that were due came into the chain, for the validators of each of the ten nodes.
+
+### The time that a block of Izar takes
+
+From Izar on, each vote in a block has a post-quantum signature of 2,264 bytes, and checking one
+takes 126 permutations of Keccak. The devnet `orb-devnet-1` of ethPandaOps has run the fork since
+December 28, 2026, with eight clients. `beacon blocks` applied its first 600 blocks from the genesis
+state on, with about 265 signatures in each. v0.5.2 and the version after it, both built with proofs,
+ran in turns on that day (UTC), three times each, on a 2.25 GHz EPYC 7B12 with 32 vCPUs and a load of
+3 to 6. These are medians:
+
+| | v0.5.2 | After it |
+|---|---|---|
+| 600 blocks, one thread | 18.5 s | 6.0 s |
+| 600 blocks, 8 threads | 18.2 s | 3.8 s |
+| So a block, without the start, one thread | 30.4 ms | 9.4 ms |
+| A block, 8 threads | 30.2 ms | 6.3 ms |
+
+All runs found all blocks valid, with the same roots. What brought how much, by the first 200
+blocks on one thread, by the median of nine runs:
+
+| | Seconds |
+|---|---|
+| v0.5.2 | 6.31 |
+| Signatures side by side, with [Keccak on four lanes](../crates/hashes/src/wide_keccak.rs) | 4.48 |
+| The trees of a block's signatures, and the last pairs of a level, side by side | 3.68 |
+| The sets of who votes keep their root | 3.38 |
+| [A block's root](../crates/transition/src/rooted.rs) is worked out once | 2.45 |
+| The draws of proposers and of who votes, eight at a time | 2.23 |
+
+On 2, 4, 8 and 16 threads, the 200 blocks then took 2.07, 1.53, 1.33 and 1.45 s, by the median of
+seven runs. So more than 8 don't help: the thread that applies the blocks is busy all the time, and
+about half of that is SHA-256, for the most part for the block's root.
+
+A signature alone takes 0.034 ms instead of 0.054, and 0.020 ms each with many others, by `speed xmss`
+(the median of five runs). So 32 votes from gossip take 0.6 ms on one thread, and 256 take 5 ms, where
+they took 1.7 and 14 ms. Cargo's build has no vectors, and with numbers in lists four side by side took
+longer, so it still hashes one message after the other. Its 200 blocks went from 12.4 to 7.0 s, by the
+rest.
+
+Blocks from before Izar take as long as before. 63 of Hoodi and 81 of Sepolia had the same results with
+both programs, five times each on 1 and on 8 threads. Applying one of Hoodi and checking it took 94 ms
+with both on one thread, by the median of `speed apart`.
+
+In 108 runs, blocks with one changed bit in a signature were refused: four of the first 60
+blocks, at nine places each, on 1, 4 and 8 threads. Thirty-one mistakes were put in on purpose, one at a
+time, such as two lanes mixed up, or a signature that nobody checks. One wasn't noticed at first: a
+signature left out where the work is split between two threads. So there is now a test with a wrong one
+at each place among up to 45, and each of the 31 is noticed.
+
+Cargo's tests use the lists. The vectors are tested by the runs above, and by `speed xmss`, which also
+checks nine signatures with each of them wrong in turn.
 
 ## Over QUIC
 
