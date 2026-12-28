@@ -42,18 +42,23 @@ fn slot_of(path: &str) -> u64 {
     path.split(['/', '?']).nth(5).unwrap().parse().unwrap()
 }
 
-/// The answer to a request for a block takes a builder's bid in the last slot of an epoch,
-/// with the builder that the node asked.
-fn block_heads(path: &str) -> String {
-    if path.starts_with("/eth/v4/validator/blocks/") && slot_of(path) % SLOTS_PER_EPOCH == 7 {
+/// Whether the answer to a request for a block takes a builder's bid: in the last slot of an
+/// epoch, and in the third one, where the bid is wrong. Never if no builder may bid.
+fn takes_bid(path: &str, body: &[u8]) -> bool {
+    [2, 7].contains(&(slot_of(path) % SLOTS_PER_EPOCH)) && body != bodies::NO_BUILDERS
+}
+
+/// The answer names the builder that the node asked.
+fn block_heads(path: &str, body: &[u8]) -> String {
+    if path.starts_with("/eth/v4/validator/blocks/") && takes_bid(path, body) {
         return format!("Eth-Execution-Payload-Included: false\r\nEth-Builder-Url: {BUILDER}\r\n");
     }
     String::new()
 }
 
-/// A block, its payload, a proof and a blob. Some are wrong. In the last slot of an epoch,
-/// the block alone, with a builder's bid.
-fn late_block(path: &str) -> Vec<u8> {
+/// A block, its payload, a proof and a blob. Some are wrong. With a builder's bid, the block
+/// alone.
+fn late_block(path: &str, body: &[u8]) -> Vec<u8> {
     let slot = slot_of(path);
     let s = Spec::minimal(Fork::Gloas);
     let mut envelope = ExecutionPayloadEnvelope::zero(&s);
@@ -69,14 +74,17 @@ fn late_block(path: &str) -> Vec<u8> {
     bid.builder_index = u64::MAX;
     bid.block_hash = [6; 32];
     bid.execution_requests_root = envelope.execution_requests.root(&s);
-    match slot % SLOTS_PER_EPOCH {
-        1 => envelope.payload.fee_recipient = THEIRS,
-        2 => bid.builder_index = 3,
-        _ => {}
+    if slot % SLOTS_PER_EPOCH == 1 {
+        envelope.payload.fee_recipient = THEIRS;
     }
-    if slot % SLOTS_PER_EPOCH == 7 {
+    if takes_bid(path, body) {
         bid.builder_index = 3;
-        bid.fee_recipient = OURS;
+        // In the third slot, the builder pays somebody else.
+        bid.fee_recipient = if slot % SLOTS_PER_EPOCH == 7 {
+            OURS
+        } else {
+            THEIRS
+        };
         bid.slot = slot;
         return encode(&s, &block);
     }
@@ -197,10 +205,13 @@ fn a_validator_goes_into_gloas() {
                 return (200, new_block(path));
             } else if path.starts_with("/eth/v4/validator/blocks/") {
                 assert!(head.starts_with("POST") && head.contains("Eth-Consensus-Version: gloas"));
-                // Builders may bid, and count as much as the node's own payload.
-                assert!(body == bodies::builders(100));
+                // Builders may bid, and count as much as the node's own payload. Only after a
+                // wrong block, one is asked for without them.
+                let is_again = body == bodies::NO_BUILDERS;
+                let is_wrong = (1..4).contains(&(slot_of(path) % SLOTS_PER_EPOCH));
+                assert!(body == bodies::builders(100) || is_again && is_wrong);
                 assert!(query(path, "include_payload").starts_with("true"));
-                return (200, late_block(path));
+                return (200, late_block(path, body));
             } else if path.starts_with("/eth/v1/events") {
                 // It has the payload of this slot, and says nothing more, so it's asked again.
                 assert!(path.ends_with("topics=head,execution_payload_available"));
@@ -322,17 +333,19 @@ fn a_validator_goes_into_gloas() {
     assert!(votes.windows(2).all(|two| two[0] < two[1]), "{votes:?}");
 
     // Blocks go alone, and only if they are right. One with a builder's bid names the builder
-    // that the node asked, which publishes the payload.
+    // that the node asked, which publishes the payload. If the bid was wrong, the slot has a
+    // block with the node's own payload.
     let mut roots = Vec::new();
-    let mut bids = 0;
+    let (mut bids, mut instead) = (0, 0);
     for one in to("/eth/v2/beacon/blocks") {
         if one.head.contains("Eth-Consensus-Version: fulu") {
             continue;
         }
         let signed = SignedBeaconBlock::read(&s, &one.body).unwrap();
         let slot = signed.message.slot;
-        assert!(slot >= FIRST && !(1..4).contains(&(slot % SLOTS_PER_EPOCH)));
+        assert!(slot >= FIRST && ![1, 3].contains(&(slot % SLOTS_PER_EPOCH)));
         assert_eq!(slot, one.time / SLOT);
+        instead += u64::from(slot % SLOTS_PER_EPOCH == 2);
         let named = one
             .head
             .contains(&format!("Eth-Builder-Url: {BUILDER}\r\n"));
@@ -344,6 +357,7 @@ fn a_validator_goes_into_gloas() {
         }
     }
     assert!(roots.len() >= 6 && bids >= 1, "{} blocks", roots.len());
+    assert!(instead >= 1, "a wrong bid has cost the slot");
     // Each of their payloads follows with its blobs, again and again until the node takes it.
     let place = |bytes: &[u8], i: usize| {
         u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap()) as usize
