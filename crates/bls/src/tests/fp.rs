@@ -52,6 +52,32 @@ fn the_largest_values_do_not_overflow() {
     assert_eq!(Fp::sum_of_products([&loose; 4], [&top; 4]), sum);
 }
 
+/// Squares have to be the same limbs as products, also before the last reduction, for every
+/// value below `2 P`. Limbs of ones make the most carries.
+#[test]
+fn squares_are_products() {
+    let mut random = Random::new(3);
+    let below = raw_sub(&P, &[1, 0, 0, 0, 0, 0]).0;
+    let top = Fp(below).loose_add(&Fp(below));
+    let mut values = vec![Fp::ZERO, Fp::ONE, Fp(P), Fp(below), top];
+    for ones in 0..64u32 {
+        let limb = |i: u32| if ones >> i & 1 == 1 { u64::MAX } else { 0 };
+        let last = limb(5) >> 3;
+        values.push(Fp([limb(0), limb(1), limb(2), limb(3), limb(4), last]));
+    }
+    for _ in 0..2_000 {
+        let a = random.fp();
+        values.push(a);
+        values.push(a.loose_add(&Fp(P)));
+    }
+    for a in values {
+        assert!(is_at_least(&top.0, &a.0));
+        assert_eq!(a.loose_square(), a.loose_mul(&a));
+        assert!(is_at_least(&top.0, &a.loose_square().0));
+        assert_eq!(a.square(), a.mul(&a));
+    }
+}
+
 /// A power by multiplying, one bit at a time, with each product reduced.
 fn slow_pow(base: &Fp, exponent: &[u64]) -> Fp {
     let mut result = Fp::ONE;

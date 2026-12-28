@@ -3,7 +3,7 @@
 use crate::constants::{P, P_HALF, P_INVERSE, P_MINUS_TWO, P_RADIX, P_RADIX_SQUARED, P_ROOT};
 use crate::field::{Field, Ring};
 use crate::invert::invert;
-use crate::limbs::{add_row6, is_at_least, read_limb, write_limb};
+use crate::limbs::{add_row6, is_at_least, read_limb, square6, write_limb};
 
 /// An element `a`, as the limbs of `a * 2^384` modulo `P`.
 ///
@@ -58,6 +58,14 @@ fn reduce(t: &[u64; 6]) -> Fp {
     Fp(pick(below, t, &less))
 }
 
+/// `t / 2^64` modulo `P`, for six limbs: adds the multiple of `P` that makes the lowest limb zero.
+#[inline(always)]
+fn without_lowest(t: &[u64; 6]) -> [u64; 6] {
+    let scale = t[0].wrapping_mul(P_INVERSE);
+    let (_, rest) = add_row6(t, &P, scale);
+    rest
+}
+
 impl Fp {
     pub const ZERO: Fp = Fp([0; 6]);
     pub const ONE: Fp = Fp(P_RADIX);
@@ -110,6 +118,23 @@ impl Fp {
     #[inline(always)]
     pub fn loose_mul(&self, other: &Fp) -> Fp {
         Fp::loose_sum_of_products([self], [other])
+    }
+
+    /// The square, loose, also of a loose value. It has the same limbs as `loose_mul` with
+    /// itself, for 63 products of two limbs instead of 78.
+    ///
+    /// The low half of the square is brought down to at most `P`. The high half is below
+    /// `4 P^2 / 2^384`, which is less than half of `P`, so the sum is below `2 P`.
+    #[inline(always)]
+    pub fn loose_square(&self) -> Fp {
+        let (low, high) = square6(&self.0);
+        let t = without_lowest(&low);
+        let t = without_lowest(&t);
+        let t = without_lowest(&t);
+        let t = without_lowest(&t);
+        let t = without_lowest(&t);
+        let t = without_lowest(&t);
+        Fp(raw_add(&t, &high))
     }
 
     /// The element for limbs that are below `2 P`.
@@ -251,7 +276,7 @@ impl Ring for Fp {
     }
 
     fn square(&self) -> Fp {
-        self.mul(self)
+        reduce(&self.loose_square().0)
     }
 
     fn mul_sub(&self, a: &Fp, b: &Fp, c: &Fp) -> Fp {
@@ -278,10 +303,11 @@ impl Ring for Fp {
             while left > 0 {
                 left -= 1;
                 if started {
-                    let twice = result.loose_mul(&result);
-                    let four = twice.loose_mul(&twice);
-                    let eight = four.loose_mul(&four);
-                    result = eight.loose_mul(&eight);
+                    result = result
+                        .loose_square()
+                        .loose_square()
+                        .loose_square()
+                        .loose_square();
                 }
                 let digit = (exponent[limb] >> (4 * left) & 15) as usize;
                 if digit != 0 {
