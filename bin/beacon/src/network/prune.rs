@@ -72,7 +72,14 @@ pub fn to_dial(
     }
     // A few come at a time, since only then it shows what is still lacking.
     let few = most.min(all.saturating_add(FEW));
-    (few, if has_few_dialed(dialed, target) { few } else { 0 })
+    (
+        few,
+        if has_few_dialed(dialed, target) {
+            few
+        } else {
+            0
+        },
+    )
 }
 
 /// Whether more nodes should be here that this one has dialed.
