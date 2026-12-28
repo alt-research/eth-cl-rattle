@@ -14,7 +14,7 @@ const TRIES: usize = 32;
 const MOST_LITERAL: usize = 1 << 16;
 
 /// Where words were seen, each place plus one.
-struct Places {
+pub(crate) struct Places {
     /// The last place of a word with each hash.
     last: Vec<usize>,
     /// For each of the last `FAR + 1` places, the one before it with the same hash. A later place
@@ -54,7 +54,7 @@ fn common(input: &[u8], from: usize, at: usize) -> usize {
 }
 
 impl Places {
-    fn new() -> Places {
+    pub(crate) fn new() -> Places {
         Places {
             last: vec![0usize; 1 << TABLE_BITS],
             before: vec![0usize; FAR + 1],
@@ -62,7 +62,7 @@ impl Places {
     }
 
     /// Notes the next place.
-    fn add(&mut self, input: &[u8], at: usize) {
+    pub(crate) fn add(&mut self, input: &[u8], at: usize) {
         let mut before = 0;
         if let Some(word) = word_at(input, at)
             && let Some(last) = self.last.get_mut(slot_of(word))
@@ -76,7 +76,7 @@ impl Places {
     }
 
     /// The longest repeat of what begins at a place: where it was before, and its size.
-    fn longest(&self, input: &[u8], at: usize) -> (usize, usize) {
+    pub(crate) fn longest(&self, input: &[u8], at: usize) -> (usize, usize) {
         let mut best = (0, 0);
         let Some(word) = word_at(input, at) else {
             return best;
@@ -131,32 +131,4 @@ pub fn compress_well(input: &[u8]) -> Vec<u8> {
     }
     put_literal(&mut out, &literal);
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A long message goes through the entries for the places before many times.
-    #[test]
-    fn a_longer_repeat_is_found_behind_a_newer_one() {
-        let mut state = 1u64;
-        for newer in [65_535, 65_536, 65_537, 196_606, 196_607, 196_608, 300_000] {
-            let mut input = Vec::new();
-            while input.len() < newer {
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-                input.push((state >> 56) as u8);
-            }
-            let older = newer - 5_000;
-            input.extend_from_within(older..older + 8);
-            input.extend_from_within(..50);
-            let at = input.len();
-            input.extend_from_within(older..older + 100);
-            let mut places = Places::new();
-            for place in 0..at {
-                places.add(&input, place);
-            }
-            assert_eq!(places.longest(&input, at), (older, 100), "{newer}");
-        }
-    }
 }
