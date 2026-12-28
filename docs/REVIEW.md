@@ -134,3 +134,14 @@ payloads and requests can take so much memory.
   behind. The next `validator run` took that for the record of what was signed, so keys could sign again what
   another client had signed before. Now the whole file is read before anything is written. The validator also says
   at its start how many of its keys have nothing in the record.
+- Medium: Discovery looked at every packet that came, and a wrong handshake left the question open that it
+  answered. One takes up to three multiplications on the curve, so 2,500 in a second from one address kept the
+  network's thread busy all the time. Now an address has a limit and all of them have one together, both lower for
+  handshakes, and each question has one answer. The same packets take half a hundredth of the thread. Answers to
+  what this node asked come through all the same.
+- Medium: One node could send so many votes that nothing else had room to wait for a verdict. Blocks and columns
+  were dropped then, and counted as seen. Now a node can take a quarter of the room, or an equal part if fewer
+  than four are connected, and what isn't a block, a payload or a column leaves a quarter of the places and half
+  of the bytes. What has no room can come again.
+- Low: Whoever was asked for a message of a topic that this node left right after it lost score, though the answer
+  had come. It happened when subnets changed.
