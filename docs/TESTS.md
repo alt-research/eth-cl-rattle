@@ -3895,8 +3895,9 @@ network in turns. These are the medians of six rounds, and of 14 for the small a
 | 3,000 answers of 128 KiB over TCP, two at a time | 6.24 s, with 3.10 s | 6.24 s, with 3.34 s |
 | 1,500 answers of 128 KiB over QUIC, two at a time | 3.29 s, with 3.37 s | 3.32 s, with 3.46 s |
 
-The differences are smaller than those between rounds: the CPU time for the small answers over TCP was
-between 2.9 and 3.9 s before, and between 3.0 and 4.0 s after. In a profile, no function of the new limits shows up.
+For the small answers, the differences are smaller than those between rounds: the CPU time over TCP was
+between 2.9 and 3.9 s before, and between 3.0 and 4.0 s after. Nobody has looked into why QUIC got faster
+with the longest answers.
 
 The first version of the change made the last row more than four times slower, which only this comparison showed.
 A node that has read an answer asks for the next one before it has confirmed the last bytes, and those

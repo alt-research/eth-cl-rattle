@@ -31,6 +31,7 @@ dependencies = [
  "p2p_address",
  "p2p_connection",
  "p2p_quic",
+ "p2p_wire",
  "payload_hash",
  "peers",
  "pools",
@@ -49,6 +50,7 @@ dependencies = [
  "types",
  "validator_core",
  "yaml",
+ "yamux",
 ]
 
 [[package]]
