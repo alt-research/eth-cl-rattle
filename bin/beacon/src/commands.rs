@@ -20,7 +20,7 @@ use std::io::{Write, stderr, stdout};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::process::ExitCode;
 use std::thread::available_parallelism;
-use transition::{KeyBatch, Shared, Step};
+use transition::{KeyBatch, Outcome, Shared, Step};
 use types::{
     BeaconState, Checkpoint, Fork, NewPayloadRequest, Pubkey, Root, SignedBeaconBlock, Spec, Ssz,
     encode,
@@ -791,6 +791,12 @@ pub(crate) fn archive_layers(options: &Options) -> Result<Option<Layers>, String
     Ok(Layers::of(first, second))
 }
 
+/// Applies a block, and checks its signatures and its state's root on up to `threads` threads.
+fn apply(step: &mut Step, block: &SignedBeaconBlock, threads: usize) -> Outcome {
+    let mut unchecked = step.apply_unchecked(block)?;
+    cores::check_block(&step.s, step.state, step.shared, &mut unchecked, threads)
+}
+
 fn blocks(options: &Options) -> Result<bool, String> {
     let [first, paths @ ..] = options.paths.as_slice() else {
         return Err("no state is given".to_string());
@@ -820,7 +826,7 @@ fn blocks(options: &Options) -> Result<bool, String> {
         if slot > step.state.slot.saturating_add(MOST_SLOTS) {
             return Err(format!("{path}: slot {slot} is too far ahead"));
         }
-        let mut outcome = match step.apply(&signed) {
+        let mut outcome = match apply(&mut step, &signed, options.threads) {
             Ok(()) => check_payload_hash(&at, &signed).map_err(|reason| reason.to_string()),
             Err(invalid) => Err(invalid.0.to_string()),
         };
