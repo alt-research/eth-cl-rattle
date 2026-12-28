@@ -112,6 +112,25 @@ impl Keeper {
         network: Option<&Root>,
         start: Start,
     ) -> Result<(Keeper, bool), String> {
+        Keeper::open_adding(path, network, start, None)
+    }
+
+    /// Opens a folder, or begins one, and adds what another client has signed, from its file
+    /// (EIP-3076). If the file can't be read, nothing is written. An empty journal would say
+    /// that these keys have never signed.
+    pub fn open_importing(path: &str, network: &Root, text: &[u8]) -> Result<Keeper, String> {
+        let (keeper, _) =
+            Keeper::open_adding(path, Some(network), Start::OldOrNew, Some(text))?;
+        Ok(keeper)
+    }
+
+    /// Opens a folder. What is added is in the first journal that is written.
+    fn open_adding(
+        path: &str,
+        network: Option<&Root>,
+        start: Start,
+        added: Option<&[u8]>,
+    ) -> Result<(Keeper, bool), String> {
         let told = |error| format!("{path}: {error}");
         if start == Start::OldOrNew {
             fs::create_dir_all(path).map_err(told)?;
@@ -120,7 +139,7 @@ impl Keeper {
         let file = File::create(&lock_path).map_err(|error| format!("{lock_path}: {error}"))?;
         let lock = lock(file, path)?;
         let journal_path = format!("{path}/{JOURNAL}");
-        let (network, protection, was_cut) = match fs::read(&journal_path) {
+        let (network, mut protection, was_cut) = match fs::read(&journal_path) {
             Ok(bytes) => {
                 let (found, recovered) = journal::read(&bytes).map_err(|broken| {
                     format!("{journal_path}: {}, so nothing may be signed", why(&broken))
@@ -139,6 +158,11 @@ impl Keeper {
             },
             Err(error) => return Err(format!("{journal_path}: {error}")),
         };
+        if let Some(text) = added {
+            protection.import(text).map_err(|error| {
+                format!("the file can't be read, so nothing was imported: {error:?}")
+            })?;
+        }
         // The folder may be new itself, and then its name is in the one above.
         sync_folder(&format!("{path}/.."))?;
         let bytes = journal::start(&network, &protection);

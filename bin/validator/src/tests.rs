@@ -226,6 +226,39 @@ fn protection_moves_from_folder_to_folder() {
     fs::remove_dir_all(&to).unwrap();
 }
 
+/// With an empty journal, everything might be signed, although the import has failed.
+#[test]
+fn a_failed_import_leaves_no_journal() {
+    let (from, to) = (folder("whole"), folder("failed"));
+    let (mut keeper, _) = open(&from, Start::OldOrNew).unwrap();
+    assert!(approves(&mut keeper, vote(1, 5, 6, 1)));
+    let text = keeper.export();
+    drop(keeper);
+    // It says of which network it is, but one of its numbers is none.
+    let bad = text.replace("\"6\"", "\"x\"");
+    assert_ne!(bad, text);
+    let import =
+        |text: &str| unlocked(|| Keeper::open_importing(&to, &NETWORK, text.as_bytes()));
+    let error = import(&bad).err().unwrap();
+    assert!(error.contains("nothing was imported"), "{error}");
+    assert!(error_of(&to, Start::Old).contains("has no signed.journal"));
+
+    drop(import(&text).unwrap());
+    let (mut other, _) = open(&to, Start::Old).unwrap();
+    assert!(!approves(&mut other, vote(1, 5, 6, 2)));
+    assert!(approves(&mut other, vote(1, 6, 7, 1)));
+    drop(other);
+
+    // What is there already stays, whatever comes to it.
+    assert!(import(&bad).is_err());
+    drop(import(&text).unwrap());
+    let (mut other, _) = open(&to, Start::Old).unwrap();
+    assert!(!approves(&mut other, vote(1, 6, 7, 2)));
+    drop(other);
+    fs::remove_dir_all(&from).unwrap();
+    fs::remove_dir_all(&to).unwrap();
+}
+
 /// Not a test of its own: what `killed_at_any_time` starts and kills. It says what it would
 /// sign, but only once it may.
 #[test]

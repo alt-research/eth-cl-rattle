@@ -555,10 +555,9 @@ fn import(options: &Options) -> Result<(), String> {
             .import(&text)
             .map_err(|error| format!("{path}: {error}"));
     }
-    let (mut keeper, _) = Keeper::open(folder, Some(&network), Start::OldOrNew)?;
-    keeper
-        .import(&text)
-        .map_err(|error| format!("{path}: {error}"))
+    let _keeper = Keeper::open_importing(folder, &network, &text)
+        .map_err(|error| format!("{path}: {error}"))?;
+    Ok(())
 }
 
 fn export(options: &Options) -> Result<(), String> {
