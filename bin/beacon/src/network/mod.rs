@@ -827,22 +827,19 @@ impl Network {
     fn look_for_nodes(&mut self, now: u64) {
         let lacking = self.lacking();
         let all = self.here().saturating_add(self.dialing);
-        let most = if all < self.target {
-            self.target
-        } else if self.dialing == 0 {
-            // For these there is room if all other places are taken. A few come at a time,
-            // since only then it shows what is still lacking.
-            let most = self.most().saturating_add(EXTRA);
-            most.min(all.saturating_add(FEW))
-        } else {
-            0
-        };
+        let dialed = self
+            .calls
+            .iter()
+            .filter(|call| call.dialed.is_some())
+            .count();
+        let room = self.most().saturating_add(EXTRA);
+        let (most, any) = prune::to_dial(all, self.dialing > 0, dialed, self.target, room);
         // Before dialing, as those that are dialed can't be dialed again for a while.
         let missing = self.missing(lacking, now);
         if !lacking.is_empty() {
             self.dial(now, most, &|contact| lacking.shares(subnets_of(contact)));
         }
-        self.dial(now, self.target, &|_| true);
+        self.dial(now, any, &|_| true);
         let bits = (missing.votes, missing.sync, missing.columns);
         let was_on = self.search.is_on(now);
         self.searches = self.search.lookups(now, bits);
@@ -854,7 +851,7 @@ impl Network {
         }
         self.lookup_time = if self.here() < self.target {
             SOON
-        } else if !lacking.is_empty() {
+        } else if !lacking.is_empty() || prune::has_few_dialed(dialed, self.target) {
             SOME_TIME
         } else {
             LATER

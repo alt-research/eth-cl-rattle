@@ -1,6 +1,6 @@
 // Which nodes go when there are too many.
 
-use crate::network::prune::{Peer, to_prune};
+use crate::network::prune::{Peer, to_dial, to_prune};
 use crate::network::subnets::Subnets;
 
 fn votes(subnets: &[u32]) -> Subnets {
@@ -104,4 +104,40 @@ fn dialed_and_new_nodes_stay() {
     assert_eq!(to_prune(&peers, votes(&[1]), 5), vec![5, 4, 3, 2, 1]);
     assert_eq!(to_prune(&peers, votes(&[1]), 4), vec![5, 4, 3, 2, 1, 0]);
     assert_eq!(to_prune(&peers, votes(&[1]), 6), vec![5, 4, 3, 2]);
+}
+
+#[test]
+fn some_are_dialed_even_if_others_take_all_places() {
+    // 50 are wanted, and 68 fit in.
+    let room = |all, is_dialing, dialed| to_dial(all, is_dialing, dialed, 50, 68);
+    assert_eq!(room(0, false, 0), (50, 50));
+    assert_eq!(room(49, true, 3), (50, 50));
+    // With enough nodes, it is for the subnets alone.
+    assert_eq!(room(50, false, 10), (53, 0));
+    // But too few of these were dialed.
+    assert_eq!(room(50, false, 9), (53, 53));
+    assert_eq!(room(60, false, 0), (63, 63));
+    assert_eq!(room(67, false, 0), (68, 68));
+    assert_eq!(room(70, false, 0), (68, 68));
+    // Those that are being dialed come first.
+    assert_eq!(room(63, true, 3), (0, 0));
+
+    // All others have called, and wait to call again. Each round, some more are dialed, and the
+    // others go until a fifth are dialed ones, which stay.
+    let (mut called, mut dialed) = (60, 0);
+    for _ in 0..10 {
+        let all = called + dialed;
+        dialed += room(all, false, dialed).1.saturating_sub(all);
+        let mut peers: Vec<Peer> = (0..called + dialed)
+            .map(|i| peer(Subnets::NONE, i as u64))
+            .collect();
+        for peer in &mut peers[..dialed] {
+            peer.is_dialed = true;
+        }
+        let gone = to_prune(&peers, Subnets::NONE, 50);
+        let gone_dialed = gone.iter().filter(|place| **place < dialed).count();
+        dialed -= gone_dialed;
+        called = 60 - dialed;
+    }
+    assert!((10..=12).contains(&dialed), "{dialed}");
 }

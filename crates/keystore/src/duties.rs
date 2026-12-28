@@ -149,16 +149,24 @@ pub fn sync_duties(step: &Step, epoch: u64, indices: &[u64]) -> Outcome<Vec<Sync
         )?;
         &step.state.next_sync_committee
     };
+    // Going through the whole committee for each validator would take long if there are many.
+    let mut places: Vec<(Pubkey, u64)> = Vec::new();
+    let mut position: u64 = 0;
+    for member in committee.pubkeys.iter() {
+        places.push((*member, position));
+        position = position.saturating_add(1);
+    }
+    places.sort_unstable();
     let mut duties = Vec::new();
     for index in indices {
         let pubkey = step.validator(*index)?.pubkey;
+        let first = places.partition_point(|(member, _)| *member < pubkey);
         let mut positions = Vec::new();
-        let mut position: u64 = 0;
-        for member in committee.pubkeys.iter() {
-            if *member == pubkey {
-                positions.push(position);
+        for (member, position) in places.get(first..).unwrap_or(&[]) {
+            if *member != pubkey {
+                break;
             }
-            position = position.saturating_add(1);
+            positions.push(*position);
         }
         if !positions.is_empty() {
             duties.push(SyncDuty {

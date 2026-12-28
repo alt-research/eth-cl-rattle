@@ -674,6 +674,8 @@ fn duties() {
     let wanted = format!("{start}{},{}]}}", duty(9), duty(8));
     assert_eq!(post(&mut node, path, r#"["9","8"]"#), (200, wanted));
     assert_eq!(post(&mut node, path, "[]"), (200, format!("{start}]}}")));
+    // Each is asked for once, however often it is named.
+    post(&mut node, path, r#"["9","8","9","10","8"]"#);
 
     let duty = format!(r#"{{"pubkey":"0x{key}","validator_index":"6","slot":"7"}}"#);
     assert_eq!(
@@ -698,6 +700,7 @@ fn duties() {
         [
             "votes 3 [9, 8]",
             "votes 3 []",
+            "votes 3 [9, 8, 10]",
             "blocks 4 v1",
             "blocks 4 v2",
             "sync 5 [6]"
