@@ -805,6 +805,25 @@ fn a_payload_that_comes_later_changes_the_head() {
             }
         }
         assert_eq!(heads, wanted);
+
+        // Somebody hands in a payload after one of its columns has come.
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        feed.send(Topic::Block, &made.block);
+        heard.wait_for("block", 3);
+        send_column(feed, &made, 0);
+        heard.wait_for("data_column_sidecar", 5);
+        let signed = SignedExecutionPayloadEnvelope::read(&s, &made.payload).unwrap();
+        let body = with_blobs(feed.maker, &signed);
+        let path = "/eth/v1/beacon/execution_payload_envelopes";
+        assert_eq!(post(feed.port, path, &body), 200);
+        heard.wait_for("execution_payload", 3);
+        pause(100);
+        let columns = heard.of("data_column_sidecar");
+        for place in 0..2 {
+            let wanted = column(&made, slot, place);
+            assert_eq!(columns.iter().filter(|one| **one == wanted).count(), 1);
+        }
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }
