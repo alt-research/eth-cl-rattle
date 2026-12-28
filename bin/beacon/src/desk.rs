@@ -437,12 +437,16 @@ impl Desk {
         }
     }
 
-    /// Notes that a proposer works through this node, as its preferences were handed in here.
+    /// Notes that a proposer works through this node, as its preferences were handed in here. From
+    /// Gloas on, a validator client may send nothing else, so they keep it known. They are for
+    /// one slot: who gets the fees of the others stays as it was told.
     pub fn note_own_preferences(&mut self, signed: &SignedProposerPreferences, epoch: u64) {
         let wanted = &signed.message;
-        if !self.is_own(wanted.validator_index) {
-            self.pay(wanted.validator_index, wanted.fee_recipient, epoch);
-        }
+        let known = self.recipients.get(&wanted.validator_index);
+        let recipient = known
+            .map(|(address, _)| *address)
+            .unwrap_or(wanted.fee_recipient);
+        self.pay(wanted.validator_index, recipient, epoch);
     }
 
     /// Whether a validator proposes through this node.
