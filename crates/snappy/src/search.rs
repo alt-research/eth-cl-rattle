@@ -17,7 +17,9 @@ const MOST_LITERAL: usize = 1 << 16;
 struct Places {
     /// The last place of a word with each hash.
     last: Vec<usize>,
-    /// For each place, the one before it with the same hash.
+    /// For each of the last `FAR + 1` places, the one before it with the same hash. A later place
+    /// takes the entry of the one that no copy reaches any more, so it takes no more memory for a
+    /// large message.
     before: Vec<usize>,
 }
 
@@ -52,6 +54,13 @@ fn common(input: &[u8], from: usize, at: usize) -> usize {
 }
 
 impl Places {
+    fn new() -> Places {
+        Places {
+            last: vec![0usize; 1 << TABLE_BITS],
+            before: vec![0usize; FAR + 1],
+        }
+    }
+
     /// Notes the next place.
     fn add(&mut self, input: &[u8], at: usize) {
         let mut before = 0;
@@ -61,7 +70,9 @@ impl Places {
             before = *last;
             *last = at.saturating_add(1);
         }
-        self.before.push(before);
+        if let Some(entry) = self.before.get_mut(at & FAR) {
+            *entry = before;
+        }
     }
 
     /// The longest repeat of what begins at a place: where it was before, and its size.
@@ -80,7 +91,7 @@ impl Places {
             if size > best.1 {
                 best = (from, size);
             }
-            next = self.before.get(from).copied().unwrap_or(0);
+            next = self.before.get(from & FAR).copied().unwrap_or(0);
         }
         best
     }
@@ -91,10 +102,7 @@ impl Places {
 pub fn compress_well(input: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     put_length(&mut out, input.len());
-    let mut places = Places {
-        last: vec![0usize; 1 << TABLE_BITS],
-        before: Vec::with_capacity(input.len()),
-    };
+    let mut places = Places::new();
     let mut literal = Vec::new();
     let mut at = 0usize;
     while let Some(byte) = input.get(at) {
@@ -123,4 +131,32 @@ pub fn compress_well(input: &[u8]) -> Vec<u8> {
     }
     put_literal(&mut out, &literal);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A long message goes through the entries for the places before many times.
+    #[test]
+    fn a_longer_repeat_is_found_behind_a_newer_one() {
+        let mut state = 1u64;
+        for newer in [65_535, 65_536, 65_537, 196_606, 196_607, 196_608, 300_000] {
+            let mut input = Vec::new();
+            while input.len() < newer {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                input.push((state >> 56) as u8);
+            }
+            let older = newer - 5_000;
+            input.extend_from_within(older..older + 8);
+            input.extend_from_within(..50);
+            let at = input.len();
+            input.extend_from_within(older..older + 100);
+            let mut places = Places::new();
+            for place in 0..at {
+                places.add(&input, place);
+            }
+            assert_eq!(places.longest(&input, at), (older, 100), "{newer}");
+        }
+    }
 }
