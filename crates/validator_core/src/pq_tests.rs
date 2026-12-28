@@ -4,8 +4,8 @@ use crate::answers::BlockDuty;
 use crate::checks::{Contents, check_block};
 use crate::leaves::{LEAVES, Leaf, Leaves, Origin};
 use crate::post_quantum::{
-    Seeds, Signer, Unopened, Unsigned, deposit, message, open_keys, registration, registration_root,
-    reveal,
+    Seeds, Signer, Unopened, Unsigned, deposit, message, open_keys, registration,
+    registration_root, reveal,
 };
 use crate::signing::{Chain, Message, Seal};
 use hashes::sha256;
@@ -348,7 +348,10 @@ fn deposits_are_the_contracts() {
         assert_eq!(make(33_000_000_000), known);
         // Of the amount, only the root knows.
         let other = make(32_000_000_000);
-        assert_eq!((&other[..100], &other[132..]), (&known[..100], &known[132..]));
+        assert_eq!(
+            (&other[..100], &other[132..]),
+            (&known[..100], &known[132..])
+        );
         assert_ne!(other[100..132], known[100..132]);
     }
 }
