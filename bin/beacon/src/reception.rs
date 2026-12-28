@@ -14,9 +14,10 @@ use crate::clock::{milliseconds, seconds};
 use crate::locks::Mutex;
 use crate::queue::{Bell, Queue};
 use crate::server::Server;
+use crate::telling::{Audience, Teller};
 use beacon_api::{
-    BlockPlace, ClientVersion, Event, Exploring, Genesis, Id, Identity, Node, Passed, Peer,
-    Request, Response, Stored, Syncing, Validating, header_of,
+    BlockPlace, ClientVersion, Exploring, Genesis, Id, Identity, Node, Passed, Peer, Request,
+    Response, Stored, Syncing, Topics, Validating, header_of,
 };
 use json::Json;
 use p2p_address::PeerId;
@@ -59,13 +60,10 @@ struct Board {
     known: Option<Known>,
     /// When the chain's thread last wrote on it.
     written: u64,
-    /// Whether clients get events. Else none are made for them.
-    has_listeners: bool,
 }
 
 /// What the chain's thread tells this one.
 enum Word {
-    Event(Event),
     Answer(u64, Response),
     /// The answer with this number needs something that is being made, such as an old state.
     Waits(u64),
@@ -85,6 +83,8 @@ pub struct Front {
     board: Arc<Mutex<Board>>,
     words: Queue<Word>,
     asks: Queue<Ask>,
+    /// Has what clients want events of.
+    teller: Arc<Teller>,
     /// The network's configuration file.
     config: Arc<Json>,
     /// It has no record before the network has begun.
@@ -192,13 +192,9 @@ impl Front {
         board.written = milliseconds();
     }
 
-    /// Tells the clients that want events of one. What it is about has to be on the board
-    /// already, as clients ask for it.
-    pub fn publish(&self, event: &Event) {
-        let has_listeners = self.board.lock().has_listeners;
-        if has_listeners {
-            self.words.put(Word::Event(event.clone()));
-        }
+    /// Tells clients of events.
+    pub fn teller(&self) -> &Arc<Teller> {
+        &self.teller
     }
 
     /// Answers the requests that were passed on, as far as the round has time. `metrics` makes
@@ -267,6 +263,7 @@ struct Desk {
     header: Option<(Root, SignedBeaconBlockHeader)>,
     board: Arc<Mutex<Board>>,
     asks: Queue<Ask>,
+    audience: Audience,
     /// The number of the last request that was passed on.
     last: u64,
     /// Those that the chain's thread has, and whether they take long.
@@ -393,10 +390,10 @@ impl Node for Desk {
             .any(|(asked, is_long)| *asked == number && !*is_long)
     }
 
-    /// The flag is set before the client is told that it gets events, so that it misses none
-    /// from then on.
-    fn has_listener(&mut self) {
-        self.board.lock().has_listeners = true;
+    /// The chain's thread knows it before the client is told that it gets events, so that it
+    /// misses none from then on.
+    fn has_listener(&mut self, topics: Topics) {
+        self.audience.want_more(topics);
     }
 
     fn taken_over(&mut self, number: u64) -> Option<Response> {
@@ -438,6 +435,7 @@ pub struct Reception {
     board: Arc<Mutex<Board>>,
     words: Queue<Word>,
     asks: Queue<Ask>,
+    audience: Audience,
     /// `FRESH`, which tests make smaller.
     pub(crate) fresh_ms: u64,
 }
@@ -454,15 +452,16 @@ impl Reception {
         let board = Arc::new(Mutex::new(Board {
             known: None,
             written: 0,
-            has_listeners: false,
         }));
         let (words, asks) = (Queue::new(), Queue::new());
         let config = Arc::new(config);
         words.ring(bell);
+        let (teller, audience) = Teller::new(bell);
         let front = Front {
             board: Arc::clone(&board),
             words: words.other_end(),
             asks: asks.other_end(),
+            teller: Arc::new(teller),
             config: Arc::clone(&config),
             identity: Arc::new(identity),
             numbers: Vec::new(),
@@ -479,6 +478,7 @@ impl Reception {
             board,
             words,
             asks,
+            audience,
             fresh_ms: FRESH,
         };
         (reception, front)
@@ -493,6 +493,7 @@ impl Reception {
             board,
             words,
             asks,
+            audience,
             fresh_ms,
         } = self;
         let bell = words.bell();
@@ -515,6 +516,7 @@ impl Reception {
             header: None,
             board,
             asks,
+            audience,
             last: 0,
             asked: Vec::new(),
             answers: Vec::new(),
@@ -524,6 +526,7 @@ impl Reception {
         while !words.is_alone() {
             // They come first: what an event or an answer is about is on the board already.
             let news = words.take();
+            let (events, lost) = desk.audience.take();
             {
                 let board = desk.board.lock();
                 if let Some(known) = &board.known {
@@ -531,13 +534,8 @@ impl Reception {
                 }
                 desk.is_fresh = milliseconds().saturating_sub(board.written) <= fresh_ms;
             }
-            let mut has_events = false;
             for word in news {
                 match word {
-                    Word::Event(event) => {
-                        server.publish(&event);
-                        has_events = true;
-                    }
                     Word::Answer(number, answer) => {
                         let before = desk.asked.len();
                         desk.asked.retain(|(asked, _)| *asked != number);
@@ -559,16 +557,19 @@ impl Reception {
                     }
                 }
             }
-            if has_events {
+            for event in &events {
+                server.publish(event);
+            }
+            if !events.is_empty() {
                 server.send_events();
             }
+            server.miss(lost);
             desk.read_header();
             server.round(&mut desk, &|desk: &mut Desk| desk.metrics(), seconds());
             if !server.awaits_metrics() {
                 desk.metrics = None;
             }
-            let has_listeners = server.has_listeners();
-            desk.board.lock().has_listeners = has_listeners;
+            desk.audience.want(server.topics());
             if !server.has_more() {
                 bell.listen(REST);
             }

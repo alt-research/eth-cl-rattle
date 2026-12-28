@@ -75,8 +75,10 @@ pub(crate) fn answer<N: Node + Validating + Exploring>(node: &mut N, request: &R
     }
     if let ["eth", "v1", "events"] = parts.as_slice() {
         let answer = events(request, &target);
-        if answer.topics.is_some() && request.method != "HEAD" {
-            node.has_listener();
+        if let Some(topics) = answer.topics
+            && request.method != "HEAD"
+        {
+            node.has_listener(topics);
         }
         return answer;
     }

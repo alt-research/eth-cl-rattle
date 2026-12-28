@@ -6,7 +6,7 @@ use crate::clock::milliseconds;
 use crate::pipe::{Door, Pipe};
 use crate::queue::Bell;
 use crate::secure::entropy;
-use beacon_api::{Connection, Event, Exploring, Node, Validating};
+use beacon_api::{Connection, Event, Exploring, Node, Topics, Validating};
 use std::io::ErrorKind;
 use std::net::TcpListener;
 use tls::{ServerConfig, Session};
@@ -212,6 +212,15 @@ impl Server {
         }
     }
 
+    /// Ends the streams of clients that wanted events of these topics, some of which are lost.
+    pub fn miss(&mut self, lost: Topics) {
+        for client in &mut self.clients {
+            if let Talk::Api(connection) = &mut client.talk {
+                connection.miss(lost);
+            }
+        }
+    }
+
     /// Sends the events that wait, without reading or answering anything, so that they need
     /// not wait for the next round.
     pub fn send_events(&mut self) {
@@ -306,9 +315,15 @@ impl Server {
             .any(|client| client.talk.awaits_metrics())
     }
 
-    /// Whether a client gets events.
-    pub fn has_listeners(&self) -> bool {
-        self.clients.iter().any(|client| client.talk.has_events())
+    /// What clients get events of.
+    pub fn topics(&self) -> Topics {
+        let mut topics = Topics::default();
+        for client in &self.clients {
+            if let Talk::Api(connection) = &client.talk {
+                topics.join(connection.topics());
+            }
+        }
+        topics
     }
 
     /// Does what can be done without waiting. `metrics` gives the text of the metrics, or nothing

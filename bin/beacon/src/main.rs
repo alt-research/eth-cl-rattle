@@ -40,6 +40,7 @@ mod slashing;
 mod source;
 mod splitter;
 mod state_diff;
+mod telling;
 mod trusted;
 mod validating;
 mod votes;

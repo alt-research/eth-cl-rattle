@@ -30,6 +30,7 @@ use crate::saver::{After, Job as SaveJob, Saving};
 use crate::serve::Library;
 use crate::slashing::{Link, exchange};
 use crate::splitter::{Columns, Splitting};
+use crate::telling::Teller;
 use crate::votes::{Vote, Waiting};
 use crate::writer::Writer;
 use bls::{Hashes, Signature};
@@ -47,8 +48,8 @@ use store::{Kind, Missing, Name};
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::{DataColumnSidecar, SignedProposerPreferences};
 use types::{
-    AttesterSlashing, BeaconBlock, ExecutionRequests, Fork, ProposerSlashing, Pubkey,
-    Root, SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadBid,
+    AttesterSlashing, BeaconBlock, ExecutionRequests, Fork, ProposerSlashing, Pubkey, Root,
+    SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadBid,
     SignedExecutionPayloadEnvelope, SignedVoluntaryExit, Spec, Ssz, encode,
 };
 
@@ -136,6 +137,8 @@ pub struct Chain<'a> {
     node: Node<'a>,
     /// What this node shows to its user and to other programs.
     front: Option<Front>,
+    /// Tells the clients of the API of events.
+    teller: Arc<Teller>,
     /// What the clients of the API were last told of.
     told: Told,
     pool: Pool,
@@ -313,9 +316,14 @@ impl<'a> Chain<'a> {
         let groups = (columns.kept.len() as u64).checked_div(per_group.unwrap_or(1).max(1));
         let mut desk = Desk::new();
         desk.custody = Custody::new(groups.unwrap_or(0));
+        let teller = match &front {
+            Some(front) => Arc::clone(front.teller()),
+            None => Arc::new(Teller::alone()),
+        };
         Chain {
             node,
             front,
+            teller,
             told: Told::default(),
             pool,
             seen: Seen::new(),
@@ -495,10 +503,6 @@ impl<'a> Chain<'a> {
         if !front.has_begun() {
             return;
         }
-        let mut events = self.told.news(&self.node);
-        if let Some(light) = &mut self.node.light {
-            events.extend(light.events());
-        }
         if let Some(beside) = &mut self.beside {
             beside.run();
         }
@@ -529,8 +533,9 @@ impl<'a> Chain<'a> {
         };
         front.write(&api);
         // Whoever hears of a head finds it on the board.
-        for event in events {
-            front.publish(&event);
+        self.told.tell(api.node, &self.teller);
+        if let Some(light) = &mut api.node.light {
+            light.tell(&self.teller);
         }
         front.serve(&mut api, &|api: &Api| api.metrics());
     }
@@ -673,12 +678,6 @@ impl<'a> Chain<'a> {
                 epoch: message.epoch,
                 data: message.data,
             });
-        }
-    }
-
-    fn publish(&mut self, event: &beacon_api::Event) {
-        if let Some(front) = &self.front {
-            front.publish(event);
         }
     }
 
@@ -1264,8 +1263,7 @@ impl<'a> Chain<'a> {
             },
         }
         self.desk.see_blobs(place.slot, root);
-        let event = beacon_api::Event::execution_payload_available(place.slot, root);
-        self.publish(&event);
+        self.teller.payload_available(place.slot, root);
     }
 
     /// Removes the envelope of a payload that is invalid, once it is saved, if it is.
@@ -1531,9 +1529,7 @@ impl<'a> Chain<'a> {
                 signed.message.builder_index,
                 signed.message.payload.block_hash,
             );
-            self.publish(&beacon_api::Event::execution_payload(
-                slot, builder, &hash, &root, None,
-            ));
+            self.teller.payload_gossip(slot, builder, &hash, &root);
         }
         let is_early = matches!(result, Err(Refusal::Ignore(_)))
             && self.node.store.find(&root).is_none()
@@ -2139,11 +2135,9 @@ impl<'a> Chain<'a> {
         let found = self.node.store.find(&root);
         let is_optimistic = found.is_some_and(|found| self.node.store.is_optimistic(found));
         for column in columns {
-            self.publish(&beacon_api::Event::data_column_sidecar(
-                slot, &root, *column,
-            ));
+            self.teller.column(slot, &root, *column);
         }
-        self.publish(&beacon_api::Event::block(slot, &root, None, is_optimistic));
+        self.teller.block(slot, &root, is_optimistic);
     }
 
     /// Adds the payload of a block that is in the chain, once the execution client has
@@ -2186,13 +2180,8 @@ impl<'a> Chain<'a> {
         };
         let (builder, hash) = (entry.bid.builder_index, entry.bid.block_hash);
         let is_optimistic = store.is_optimistic(place);
-        self.publish(&beacon_api::Event::execution_payload(
-            slot,
-            builder,
-            &hash,
-            root,
-            Some(is_optimistic),
-        ));
+        self.teller
+            .payload(slot, builder, &hash, root, is_optimistic);
     }
 
     /// Looks for payloads that have to be here: those that waiting blocks build on, and that

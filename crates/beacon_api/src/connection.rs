@@ -325,14 +325,24 @@ impl Connection {
         self.topics.is_some()
     }
 
+    /// What this client gets events of.
+    pub fn topics(&self) -> Topics {
+        self.topics.unwrap_or_default()
+    }
+
     /// Passes an event on, if the client asked for its topic.
     pub fn publish(&mut self, event: &Event) {
-        if self
-            .topics
-            .as_ref()
-            .is_some_and(|topics| topics.has(event.topic()))
-        {
+        if self.topics().has(event.topic()) {
             self.add(event.as_bytes());
+        }
+    }
+
+    /// Says that events of these topics are lost. A client that wanted one gets what came before,
+    /// and then the stream ends, so that it doesn't go on as if it had heard all.
+    pub fn miss(&mut self, lost: Topics) {
+        if self.topics().meets(lost) {
+            self.topics = None;
+            self.is_closing = true;
         }
     }
 

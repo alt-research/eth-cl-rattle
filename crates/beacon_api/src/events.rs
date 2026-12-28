@@ -65,34 +65,51 @@ topics! {
     ProposerPreferences "proposer_preferences",
 }
 
-/// The topics that a client asked for.
-#[derive(Clone, PartialEq, Eq, Debug)]
+impl Topic {
+    /// Its bit in `Topics`.
+    fn bit(&self) -> u32 {
+        1u32.checked_shl(*self as u32).unwrap_or(0)
+    }
+}
+
+/// Some of the topics, such as those that a client asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Topics {
-    list: Vec<Topic>,
+    bits: u32,
 }
 
 impl Topics {
     /// Reads their names. The error is the first that isn't one, and it is empty
     /// if there are no names.
     pub(crate) fn parse(names: &[&str]) -> Result<Topics, String> {
-        let mut list = Vec::new();
+        let mut topics = Topics::default();
         for name in names {
             let Some(topic) = Topic::from_name(name) else {
                 return Err(name.to_string());
             };
-            // So the list can't be longer than there are topics.
-            if !list.contains(&topic) {
-                list.push(topic);
-            }
+            topics.add(topic);
         }
-        if list.is_empty() {
+        if topics == Topics::default() {
             return Err(String::new());
         }
-        Ok(Topics { list })
+        Ok(topics)
     }
 
     pub fn has(&self, topic: Topic) -> bool {
-        self.list.contains(&topic)
+        self.bits & topic.bit() != 0
+    }
+
+    pub fn add(&mut self, topic: Topic) {
+        self.bits |= topic.bit();
+    }
+
+    pub fn join(&mut self, others: Topics) {
+        self.bits |= others.bits;
+    }
+
+    /// Whether some topic is in both.
+    pub fn meets(&self, others: Topics) -> bool {
+        self.bits & others.bits != 0
     }
 }
 
