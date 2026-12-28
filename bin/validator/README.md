@@ -55,6 +55,9 @@ validator import --data-dir data slashing-protection.json
 validator export --data-dir data slashing-protection.json    # and back
 ```
 
+If the import fails, nothing has changed, and `validator run` refuses a new folder. When it starts, it says how
+many keys have nothing in the record of what was signed.
+
 ## What keeps it from signing twice
 
 - A key signs a block or a vote only with an `Approved`, which nothing but

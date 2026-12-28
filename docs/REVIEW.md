@@ -127,3 +127,10 @@ payloads and requests can take so much memory.
 - Low: The key manager wanted `Bearer` in just this case, and a validator's own `min_bid` and
   `builder_boost_factor` didn't come before those of a builder that it inherits.
 - Low: The Beacon API took a wrong peer ID for one that it doesn't know, and `config/spec` lacked 24 constants.
+
+## What was fixed since v0.5.1
+
+- Medium: If `validator import` failed because the file was damaged after its first part, it left an empty journal
+  behind. The next `validator run` took that for the record of what was signed, so keys could sign again what
+  another client had signed before. Now the whole file is read before anything is written. The validator also says
+  at its start how many of its keys have nothing in the record.

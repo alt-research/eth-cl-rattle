@@ -249,6 +249,21 @@ pub fn run(settings: &Settings) -> Result<String, String> {
         log(&format!("{waiting} of them have keys for Izar"));
     }
     add_remote_keys(&keys, settings)?;
+    if start == Start::Old {
+        let (_, known) = keeper.export_of(&keys.pubkeys())?;
+        let mut unknown = 0usize;
+        for is_known in known {
+            if !is_known {
+                unknown = unknown.saturating_add(1);
+            }
+        }
+        if unknown > 0 {
+            log(&format!(
+                "{unknown} keys have nothing in the record of what was signed. If they have \
+                 signed anywhere before, stop this and import that first"
+            ));
+        }
+    }
     let mut per_key = PerKey::new(settings.defaults);
     let path = format!("{}/{PER_KEY}", settings.folder);
     match fs::read(&path) {
