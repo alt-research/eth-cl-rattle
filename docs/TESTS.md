@@ -2319,7 +2319,7 @@ The tests do the rest, with a made-up builder and execution client over HTTP:
   node had it, and not with two such headers. The validator client names the builder again when
   it publishes a block with a bid. If a node's block takes a bid that pays somebody else, the
   validator client doesn't sign it, asks again without builders, and publishes the block with the
-  node's own payload in the same slot.
+  node's own payload in the same slot. The same holds before Gloas for a wrong blinded block.
 
 On December 22, 2026, [`bids.yaml`](../devnet/bids.yaml) ran as
 [NETWORKS.md](NETWORKS.md#with-a-builder) says, once as it is and once with Gloas from the genesis,
