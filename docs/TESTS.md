@@ -3668,10 +3668,16 @@ This is what the newest block weighed 0.35 s after the next slot had begun, in E
 | | 773 | 148,049 | 148,049 |
 
 The public address has several nodes behind it, and not each had counted all votes by then. For
-older blocks, ours still weighed up to a third less until the next blocks brought the votes: some say that a
-payload was there, and those only count once an execution client has found it valid.
+older blocks, ours still weighed up to a third less until the next blocks brought the votes: some say
+that a payload was there, and those only count once an execution client has found it valid.
 
-Not tested there: validators, and a node with an execution client.
+**With an execution client**, we followed it again from slot 0 on the same day, with this change and
+[eth-rattle](https://github.com/alt-research/eth-rattle) (its main branch with
+[one more fix](https://github.com/alt-research/eth-rattle/pull/65)). It found all payloads up to block 794
+valid, most in 4 to 20 ms, and both nodes had the same block in slot 859. The block before the newest one
+then weighed 95 to 100% of what the public node said.
+
+Not tested there yet: validators of ours.
 
 ### What Izar costs before it
 

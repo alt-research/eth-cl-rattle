@@ -93,6 +93,9 @@ beacon node --network orb --start genesis --data-dir orb-data \
 The first nodes alone, in `bootstrap_nodes.txt`, named no others within a minute when we tried, so
 this adds a node behind the public Beacon API.
 
+An execution client takes the network's `genesis.json`, from the folder `el` beside `cl`. eth-rattle found no
+peers there, but starting from slot 0 hands it all blocks in order.
+
 ## Private networks
 
 [`ethereum-package`](https://github.com/ethpandaops/ethereum-package) starts a network of
