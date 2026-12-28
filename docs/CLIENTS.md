@@ -354,6 +354,28 @@ bytes of the envelope, so that it is the envelope as it came. Without an executi
 that doesn't answer, payloads stay whole, as in Lighthouse. [TESTS.md](TESTS.md#old-payloads-without-their-bodies)
 has the sizes of the folders before and after, beside those of the other clients.
 
+## When they run the fast confirmation rule
+
+[That rule](https://github.com/ethereum/consensus-specs/blob/master/specs/phase0/fast-confirmation.md) finds
+blocks that stay in the chain long before they are final. It runs at the start of each slot, and what it needs
+changes seldom, but there is much of it: the balance of each validator at two checkpoints, and who attests in
+which slot. On December 28, 2026, the sources of the six clients were looked at for how they do that:
+
+| Client | Runs | Where | Kept from slot to slot |
+|---|---|---|---|
+| Lighthouse | With `--enable-fast-confirmation` | On a thread of its own, each time the head is looked for | The balances at both checkpoints and in the head's state, and the committees of three epochs |
+| Teku | With `--Xfast-confirmation-enabled` | On a thread of its own, for half a slot at most | |
+| Prysm | With `--enable-fast-confirmation` | Beside the rest, once the votes of the last slot count | The committees of three epochs, and what each slot's have |
+| Lodestar | With `chain.fastConfirmation` | On the main thread | The balances at both checkpoints |
+| Grandine | With `--fast-confirmation` | As a task of its own, on a copy of the store | |
+| Nimbus | Always | On the main thread, each time the head is looked for | The balances, and who attests when |
+
+Here it runs on the chain's thread, but only while a client of the Beacon API
+[listens to it](../crates/beacon_api/README.md#events). It learns from Lighthouse and Lodestar to keep the
+balances. Like Grandine, it takes the votes as fork choice has counted them already, if both go by the same
+checkpoint. So there is little left to move to a thread or to turn off.
+[TESTS.md](TESTS.md#what-a-client-of-the-events-costs) has what it takes.
+
 ## The EIPs and tests that they use
 
 The sources of the clients name these EIPs most often: 7732, 7251, 3076, 7688, 2335, 6110,
