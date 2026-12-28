@@ -53,6 +53,11 @@ pub struct Client {
     pub bodies: Arc<Mutex<Option<Bodies>>>,
     /// How many bodies it was asked for.
     pub asked_bodies: Arc<AtomicUsize>,
+    /// The same two for the method that gives the bodies from before Gloas.
+    pub old_bodies: Arc<Mutex<Option<Bodies>>>,
+    pub asked_old: Arc<AtomicUsize>,
+    /// How many requests came while it was gone.
+    pub missed: Arc<AtomicUsize>,
 }
 
 impl Client {
@@ -71,6 +76,11 @@ impl Client {
         let asked_bodies = Arc::new(AtomicUsize::new(0));
         let body_count = Arc::clone(&asked_bodies);
         let kept = Arc::clone(&bodies);
+        let old_bodies: Arc<Mutex<Option<Bodies>>> = Arc::new(Mutex::new(None));
+        let asked_old = Arc::new(AtomicUsize::new(0));
+        let (old_kept, old_count) = (Arc::clone(&old_bodies), Arc::clone(&asked_old));
+        let missed = Arc::new(AtomicUsize::new(0));
+        let missed_count = Arc::clone(&missed);
         let pool: Arc<Mutex<Option<String>>> = Arc::clone(&blobs);
         let (shared, counter, told) = (Arc::clone(&mood), Arc::clone(&heads), Arc::clone(&last));
         let handed = Arc::clone(&payloads);
@@ -80,12 +90,15 @@ impl Client {
                 let (last, pool) = (Arc::clone(&told), Arc::clone(&pool));
                 let handed = Arc::clone(&handed);
                 let (kept, body_count) = (Arc::clone(&kept), Arc::clone(&body_count));
+                let (old_kept, old_count) = (Arc::clone(&old_kept), Arc::clone(&old_count));
+                let missed = Arc::clone(&missed_count);
                 std::thread::spawn(move || {
                     let mut stream = stream.unwrap();
                     let mut buffer = vec![0; 1 << 16];
                     while let Ok(count) = stream.read(&mut buffer) {
                         let now = *mood.lock().unwrap();
                         if count == 0 || now == Mood::Gone {
+                            missed.fetch_add(count.min(1), SeqCst);
                             return;
                         }
                         if now == Mood::Silent {
@@ -110,16 +123,24 @@ impl Client {
                             if kept.lock().unwrap().is_some() {
                                 more.push_str(",\"engine_getPayloadBodiesByHashV2\"");
                             }
+                            if old_kept.lock().unwrap().is_some() {
+                                more.push_str(",\"engine_getPayloadBodiesByHashV1\"");
+                            }
                             format!("\"result\":[\"engine_newPayloadV4\"{more}]")
                         } else if asked.contains("getClientVersion") {
                             "\"result\":[{\"code\":\"XX\",\"name\":\"made up\",\"version\":\"1\",\"commit\":\"0x01020304\"}]"
                                 .to_string()
                         } else if now == Mood::Confused {
                             "\"error\":{\"code\":-32603,\"message\":\"I'm confused\"}".to_string()
-                        } else if asked.contains("getPayloadBodiesByHashV2") {
+                        } else if asked.contains("getPayloadBodiesByHashV") {
+                            let is_old = asked.contains("getPayloadBodiesByHashV1");
+                            let (kept, count) = match is_old {
+                                true => (&old_kept, &old_count),
+                                false => (&kept, &body_count),
+                            };
                             let kept = kept.lock().unwrap().clone().expect("it has no such method");
                             let hashes = hashes_in(&asked);
-                            body_count.fetch_add(hashes.len(), SeqCst);
+                            count.fetch_add(hashes.len(), SeqCst);
                             if let Mood::Few(most) = now
                                 && hashes.len() > most
                             {
@@ -172,6 +193,9 @@ impl Client {
             payloads,
             bodies,
             asked_bodies,
+            old_bodies,
+            asked_old,
+            missed,
         }
     }
 

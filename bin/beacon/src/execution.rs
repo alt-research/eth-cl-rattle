@@ -242,10 +242,16 @@ impl Engine {
     }
 
     /// Gets the transactions, withdrawals and block access lists of payloads by their hashes,
-    /// at most `MOST_BODIES` at a time. `None` for one that the client doesn't have.
-    pub fn bodies(&mut self, s: &Spec, hashes: &[Root]) -> Result<Vec<Option<Body>>, Trouble> {
+    /// at most `MOST_BODIES` at a time, with one of the methods for that. `None` for one that the
+    /// client doesn't have.
+    pub fn bodies(
+        &mut self,
+        s: &Spec,
+        method: &str,
+        hashes: &[Root],
+    ) -> Result<Vec<Option<Body>>, Trouble> {
         let id = self.id();
-        let answer = self.call(&engine::get_bodies(hashes, id), BODIES_MS)?;
+        let answer = self.call(&engine::get_bodies(method, hashes, id), BODIES_MS)?;
         engine::read_bodies(s, hashes.len(), &answer)
             .map_err(|error| Trouble::Call(format!("{error:?}")))
     }

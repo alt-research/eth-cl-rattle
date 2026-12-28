@@ -244,6 +244,33 @@ fn one_packed_column(pack: &Name, bytes: &[u8], block: &Root, column: u64) -> Op
         .then(|| unpack_column(packed).unwrap())
 }
 
+/// The records of a pack that was read whole.
+fn records_in(pack: &Record) -> Result<Vec<Record>, Fault> {
+    let table = Pack::of(pack)?;
+    let mut records = Vec::new();
+    for group in 0..table.groups() {
+        records.extend(table.records_in(group, &pack.content)?);
+    }
+    Ok(records)
+}
+
+/// A pack of all these records, if there can be one.
+fn pack_of(number: u64, records: Vec<Record>) -> Option<Record> {
+    let mut maker = Maker::new(number);
+    for record in records {
+        if !maker.add(record) {
+            return None;
+        }
+    }
+    maker.finish()
+}
+
+/// What stands for a block without its transactions here: its first bytes.
+fn blinded_block_of(block: &Record) -> Record {
+    let size = block.content.len().min(150);
+    Record::blinded_block(block.name.root, &block.content, &block.content[..size]).unwrap()
+}
+
 /// A record from a pack, with only the group that it is in, as `Database` reads it.
 fn one_packed(pack: &Name, bytes: &[u8], name: &Name) -> Option<Record> {
     let table = table_of(pack, bytes)?;
@@ -1495,7 +1522,7 @@ fn before_packing(slots: u64) -> (Disk, BTreeMap<String, Record>) {
 
 /// The packs that can be made, of blocks and of columns.
 fn packable(index: &Index, most: usize) -> Vec<(Name, Vec<Name>)> {
-    let mut jobs = index.packable(most);
+    let mut jobs = index.packable(0, most);
     jobs.extend(index.columns_packable(0, most));
     jobs
 }
@@ -1525,33 +1552,54 @@ fn column_actions(disk: &Disk, pack: &Name, names: &[Name]) -> Vec<Action> {
     actions
 }
 
-/// What `Files::pack` does, one pack after the other, with what the disk has.
+/// What `Files::pack` does, one pack after the other, with what the disk has. No block is
+/// blinded.
 fn packing_actions(disk: &Disk, jobs: &[(Name, Vec<Name>)]) -> Vec<Action> {
+    blinding_actions(disk, jobs, |_| false)
+}
+
+/// The same, but the execution client gives the bodies of the blocks of some slots.
+fn blinding_actions(
+    disk: &Disk,
+    jobs: &[(Name, Vec<Name>)],
+    is_given: fn(u64) -> bool,
+) -> Vec<Action> {
     let mut actions = Vec::new();
     for (pack, names) in jobs {
         if pack.kind == Kind::ColumnPack {
             actions.extend(column_actions(disk, pack, names));
             continue;
         }
-        let mut records = match disk.read(pack) {
-            Some(bytes) => Pack::records(&Record::read(pack, bytes).unwrap()).unwrap(),
-            None => Vec::new(),
+        let mut maker = Maker::new(pack.number);
+        let mut is_new = false;
+        let mut take = |maker: &mut Maker, record: Record, is_alone: bool| {
+            let is_blinded = record.name.kind == Kind::Block && is_given(record.name.slot);
+            is_new |= is_alone || is_blinded;
+            let record = match is_blinded {
+                true => blinded_block_of(&record),
+                false => record,
+            };
+            assert!(maker.add(record));
         };
+        if let Some(bytes) = disk.read(pack) {
+            for record in records_in(&Record::read(pack, bytes).unwrap()).unwrap() {
+                take(&mut maker, record, false);
+            }
+        }
         let mut alone = Vec::new();
-        let before = records.len();
         for name in names {
             let Some(bytes) = disk.read(name) else {
                 continue;
             };
             let record = Record::read(name, bytes).unwrap();
-            match records.iter().find(|other| other.name == *name) {
-                Some(other) => assert_eq!(*other, record),
-                None => records.push(record),
+            match maker.has(&record) {
+                Some(is_same) => assert!(is_same),
+                None => take(&mut maker, record, true),
             }
             alone.push(*name);
         }
-        if records.len() > before {
-            let made = Pack::make(pack.number, records).unwrap();
+        if is_new {
+            let made = maker.finish().unwrap();
             assert_eq!(made.name, *pack);
             actions.extend(writes(&[made]));
         }
@@ -1588,6 +1636,16 @@ fn check_packed(
     if !recovered.found.is_some_and(|found| found.is_whole) {
         return Err("a restart doesn't find its blocks".to_string());
     }
+    // Each pack is read once, and not for each record.
+    let mut packed: BTreeMap<String, Record> = BTreeMap::new();
+    for pack in recovered.index.packs() {
+        if pack.kind == Kind::Pack {
+            let bytes = disk.read(&pack).unwrap_or_default();
+            let there = Record::read(&pack, bytes).and_then(|pack| records_in(&pack));
+            let there = there.map_err(|fault| format!("{}: {fault:?}", pack.path()))?;
+            packed.extend(there.into_iter().map(|record| (record.name.path(), record)));
+        }
+    }
     for (path, record) in wanted {
         let name = record.name;
         if name.slot < from {
@@ -1601,20 +1659,31 @@ fn check_packed(
             }
             continue;
         }
+        let index = &recovered.index;
+        if name.kind == Kind::Block && index.block(&name.root).is_none() {
+            let Some(blinded) = index.blinded_block(&name.root) else {
+                return Err(format!("{path} is lost"));
+            };
+            if packed.get(&blinded.path()) != Some(&blinded_block_of(record)) {
+                return Err(format!("{path} came back wrong, blinded"));
+            }
+            continue;
+        }
         let known = match name.kind {
-            Kind::Block => recovered.index.block(&name.root),
-            _ => recovered.index.blinded(&name.root),
+            Kind::Block => index.block(&name.root),
+            // Its blinded one says all that it does.
+            Kind::Envelope => match index.envelope(&name.root) {
+                None if index.blinded(&name.root).is_some() => continue,
+                known => known,
+            },
+            _ => index.blinded(&name.root),
         };
         if known != Some(name) {
             return Err(format!("{path} is lost"));
         }
         let there = match disk.read(&name) {
             Some(bytes) => Record::read(&name, bytes).ok(),
-            None => {
-                let pack = name.pack().unwrap();
-                let bytes = disk.read(&pack).unwrap_or_default();
-                one_packed(&pack, &bytes, &name)
-            }
+            None => packed.get(path).cloned(),
         };
         if there.as_ref() != Some(record) {
             return Err(format!("{path} came back wrong"));
@@ -1747,7 +1816,7 @@ fn a_crash_while_packing_loses_nothing() {
 fn packing_without_a_sync_is_noticed() {
     let (disk, wanted) = before_packing(140);
     let index = disk.clone().recover().index;
-    for jobs in [index.packable(1), index.columns_packable(0, 1)] {
+    for jobs in [index.packable(0, 1), index.columns_packable(0, 1)] {
         assert_eq!(jobs.len(), 1);
         packs_need_their_syncs(&disk, &wanted, &jobs);
     }
@@ -1824,14 +1893,38 @@ fn only_what_is_old_and_whole_is_packed() {
         periods_from: 0,
     };
     let mut index = done(&deeds(210, &keep)).recover().index;
-    assert!(index.packable(8).is_empty());
+    assert!(index.packable(0, 8).is_empty());
     let wholes = index.blindable(None, 1000);
+    // Unless they stay whole. Then they are packed, too, up to the anchor.
+    let of_wholes = |stay_before| -> Vec<(u64, usize)> {
+        let jobs = index.packable(stay_before, 8);
+        jobs.iter()
+            .map(|(pack, names)| {
+                let mut count = 0;
+                for name in names {
+                    assert_eq!(name.slot / PACK_SLOTS, pack.number);
+                    count += (name.kind == Kind::Envelope) as usize;
+                }
+                (pack.number, count)
+            })
+            .collect()
+    };
+    let counts = of_wholes(u64::MAX);
+    assert_eq!(counts.len(), 3);
+    let old = |name: &&Name| name.slot < 3 * PACK_SLOTS;
+    let count: usize = counts.iter().map(|(_, count)| count).sum();
+    assert_eq!(count, wholes.iter().filter(old).count());
+    assert_eq!(of_wholes(2 * PACK_SLOTS), counts[..2]);
+    // This one may still be blinded.
+    let last = wholes.iter().rfind(|name| name.slot < PACK_SLOTS).unwrap();
+    assert_eq!(of_wholes(last.slot), []);
+    assert_eq!(of_wholes(last.slot + 1), counts[..1]);
     let (some, rest) = wholes.split_at(80);
     index.remove_all(some);
     let first: Vec<u64> = some.iter().map(|name| name.slot / PACK_SLOTS).collect();
     assert_eq!((first[0], first[79]), (0, 1));
     let packs = |index: &Index, most| -> Vec<u64> {
-        let jobs = index.packable(most);
+        let jobs = index.packable(0, most);
         jobs.iter().map(|(pack, _)| pack.number).collect()
     };
     assert_eq!(packs(&index, 8), [0]);
@@ -1839,7 +1932,7 @@ fn only_what_is_old_and_whole_is_packed() {
     assert_eq!(packs(&index, 8), [0, 1, 2]);
     assert_eq!(packs(&index, 2), [0, 1]);
     assert!(packs(&index, 0).is_empty());
-    for (pack, names) in index.packable(8) {
+    for (pack, names) in index.packable(0, 8) {
         let slots = pack.number * PACK_SLOTS..(pack.number + 1) * PACK_SLOTS;
         let places = index.blocks_between(slots.start, slots.end - 1);
         assert_eq!(names.len(), places.len());
@@ -1888,22 +1981,22 @@ fn records_of(slot: u64, sizes: [usize; 2]) -> [Record; 2] {
 fn each_record_comes_back_from_a_pack() {
     let mut records = Vec::new();
     for slot in 128..192 {
-        // Together they have several groups of each kind, and one is as large as can be.
+        // Together they have several groups of each kind, and one is as large as can be there.
         let block = if slot == 150 {
-            MOST_PACKED - 148
+            MOST_SHARED - 148
         } else {
             20_000
         };
         records.extend(records_of(slot, [block, 50_000]));
     }
     let largest = records.iter().map(|record| record.content.len()).max();
-    assert_eq!(largest, Some(MOST_PACKED));
-    let pack = Pack::make(2, records.clone()).unwrap();
+    assert_eq!(largest, Some(MOST_SHARED));
+    let pack = pack_of(2, records.clone()).unwrap();
     let name = Name::numbered(Kind::Pack, 2);
     assert_eq!(pack.name, name);
     let bytes = pack.to_bytes();
     assert_eq!(Record::read(&name, bytes.clone()), Ok(pack.clone()));
-    let mut all = Pack::records(&pack).unwrap();
+    let mut all = records_in(&pack).unwrap();
     all.sort_by_key(|record| (record.name.slot, record.name.kind != Kind::Block));
     assert_eq!(all, records);
     let table = table_of(&name, &bytes).unwrap();
@@ -1929,26 +2022,193 @@ fn each_record_comes_back_from_a_pack() {
 
     // In whatever order they come, the pack is the same.
     records.reverse();
-    assert_eq!(Pack::make(2, records.clone()), Some(pack));
-    // Those of other slots don't belong into it, nor others twice, nor larger ones.
-    assert_eq!(Pack::make(1, records.clone()), None);
+    assert_eq!(pack_of(2, records.clone()), Some(pack));
+    // Those of other slots don't belong into it, nor others twice, nor other kinds.
+    assert_eq!(pack_of(1, records.clone()), None);
     let mut twice = records.clone();
     twice.push(records[7].clone());
-    assert_eq!(Pack::make(2, twice), None);
-    let mut large = records.clone();
-    large[0].content.resize(MOST_PACKED + 1, 7);
-    assert_eq!(Pack::make(2, large), None);
+    assert_eq!(pack_of(2, twice), None);
     let mut other = records.clone();
-    other.push(Record::envelope(130, root_of(130), vec![1; 50]));
-    assert_eq!(Pack::make(2, other), None);
-    assert_eq!(Pack::make(2, Vec::new()), None);
+    other.push(Record::state(root_of(130), state_ssz(&NETWORK, 130)).unwrap());
+    assert_eq!(pack_of(2, other), None);
+    assert_eq!(pack_of(2, Vec::new()), None);
     // A block whose content says that it has another parent wouldn't come back as it was.
     let mut wrong = records;
     let block = wrong
         .iter_mut()
         .find(|record| record.name.kind == Kind::Block);
     block.unwrap().parent = [1; 32];
-    assert_eq!(Pack::make(2, wrong), None);
+    assert_eq!(pack_of(2, wrong), None);
+}
+
+/// A block and a payload, whole and blinded, whose contents have so many bytes.
+fn large_ones(slot: u64, size: usize) -> [Record; 4] {
+    let [block, _] = records_of(slot, [size - 148, 0]);
+    let mut noise = Noise(slot + 1000);
+    let payload: Vec<u8> = (0..size).map(|_| noise.next() as u8).collect();
+    let blinded = Record::blinded(slot, block.name.root, &payload, &payload[32..]);
+    // This one has its own SHA-256 and length first.
+    let other = block_ssz(slot, &root_of(slot + 500), size - 148 - 40);
+    [
+        Record::blinded_block(block.name.root, &block.content, &other).unwrap(),
+        block,
+        Record::envelope(slot, root_of(slot + 700), payload),
+        blinded,
+    ]
+}
+
+#[test]
+fn a_large_record_has_a_group_of_its_own() {
+    let mut records = Vec::new();
+    let sizes = [
+        1000,
+        MOST_SHARED - 1,
+        MOST_SHARED,
+        MOST_SHARED + 1,
+        300_000,
+        3_000_000,
+    ];
+    for (slot, size) in (64..).zip(sizes) {
+        let [blinded_block, block, envelope, blinded] = large_ones(slot, size);
+        for record in [&blinded_block, &block, &envelope, &blinded] {
+            assert_eq!(record.content.len(), size);
+        }
+        // The blinded block takes the place of a whole one, so they have different slots here.
+        records.extend([block, envelope, blinded]);
+        let mut later = blinded_block;
+        later.name.slot += 32;
+        later.name.root = root_of(slot + 900);
+        later.content[40 + 100] += 32;
+        records.push(later);
+    }
+    let pack = pack_of(1, records.clone()).unwrap();
+    let bytes = pack.to_bytes();
+    assert_eq!(Record::read(&pack.name, bytes.clone()), Ok(pack.clone()));
+    let table = table_of(&pack.name, &bytes).unwrap();
+    let mut alone = BTreeSet::new();
+    for record in &records {
+        assert_eq!(
+            one_packed(&pack.name, &bytes, &record.name).as_ref(),
+            Some(record)
+        );
+        let group = table.group_of(&record.name).unwrap();
+        let others = records
+            .iter()
+            .filter(|other| table.group_of(&other.name) == Some(group))
+            .count();
+        if record.content.len() > MOST_SHARED {
+            assert_eq!(others, 1);
+            alone.insert(group);
+        } else {
+            assert_eq!(others, 3);
+        }
+    }
+    assert_eq!((alone.len(), table.groups()), (12, 16));
+    records.reverse();
+    assert_eq!(pack_of(1, records), Some(pack));
+}
+
+#[test]
+fn a_pack_that_is_full_leaves_the_rest_alone() {
+    // These don't get smaller, so three of 10 MiB fit.
+    let mut maker = Maker::new(0);
+    let mut inside = Vec::new();
+    for slot in 0..5 {
+        let [block, _] = records_of(slot, [10 << 20, 0]);
+        assert_eq!(maker.has(&block), None);
+        let fits = maker.add(block.clone());
+        assert_eq!(fits, slot < 3);
+        assert_eq!(maker.has(&block), fits.then_some(true));
+        if fits {
+            inside.push(block);
+        }
+    }
+    // What is smaller still fits, up to the last bytes.
+    let mut slot = 10;
+    let mut held: usize = 0;
+    loop {
+        let [block, _] = records_of(slot, [60_000, 0]);
+        if !maker.add(block.clone()) {
+            break;
+        }
+        held += block.content.len();
+        inside.push(block);
+        slot += 1;
+    }
+    let left = MOST_HELD - (30 << 20);
+    assert!(held < left && held + 70_000 > left, "{held} of {left}");
+    let names: Vec<Name> = inside.iter().map(|record| record.name).collect();
+    assert_eq!(maker.names(), names);
+    let pack = maker.finish().unwrap();
+    assert!(pack.content.len() < MOST_HELD + 100_000);
+    let mut all = records_in(&pack).unwrap();
+    all.sort_by_key(|record| record.name.slot);
+    assert!(all == inside);
+}
+
+#[test]
+fn a_blinded_one_takes_the_place_of_its_whole() {
+    for size in [1000, 100_000] {
+        let [blinded_block, block, _, blinded] = large_ones(70, size);
+        let mut whole = Record::envelope(70, block.name.root, vec![7; size]);
+        let envelope = {
+            // The one that `blinded` is of.
+            let mut noise = Noise(1070);
+            whole.content = (0..size).map(|_| noise.next() as u8).collect();
+            whole
+        };
+        for (whole, blinded) in [(&block, &blinded_block), (&envelope, &blinded)] {
+            assert!(stands_for(blinded, whole));
+            assert!(!stands_for(whole, blinded) && !stands_for(whole, whole));
+            let mut maker = Maker::new(1);
+            assert!(maker.add(whole.clone()));
+            assert_eq!(maker.has(whole), Some(true));
+            assert_eq!(maker.has(blinded), None);
+            assert!(maker.add(blinded.clone()));
+            assert_eq!(maker.names(), [blinded.name]);
+            assert_eq!(
+                (maker.has(whole), maker.has(blinded)),
+                (Some(true), Some(true))
+            );
+            let pack = maker.finish().unwrap();
+            assert_eq!(records_in(&pack), Ok(vec![blinded.clone()]));
+            // The room is there again.
+            let mut maker = Maker::new(1);
+            for slot in 0..20 {
+                let mut other = whole.clone();
+                other.name.slot = 80 + slot;
+                other.name.root = root_of(slot);
+                if other.name.kind == Kind::Block {
+                    other.content[100] = 80 + slot as u8;
+                }
+                assert!(maker.add(other));
+            }
+            assert!(maker.add(whole.clone()) && maker.add(blinded.clone()));
+            assert_eq!(maker.names().len(), 21);
+            assert_eq!(records_in(&maker.finish().unwrap()).unwrap().len(), 21);
+
+            // Another one by the same name isn't touched, since its blinded one says nothing
+            // of it.
+            let mut other = whole.clone();
+            other.content[size - 1] ^= 1;
+            assert!(!stands_for(blinded, &other));
+            let mut maker = Maker::new(1);
+            assert!(maker.add(other.clone()));
+            assert_eq!(maker.has(whole), Some(false));
+            assert!(!maker.add(whole.clone()));
+            assert!(maker.add(blinded.clone()));
+            assert_eq!(maker.names(), [other.name, blinded.name]);
+            assert_eq!(maker.has(whole), Some(true));
+        }
+        assert!(!stands_for(&blinded, &block) && !stands_for(&blinded_block, &envelope));
+    }
+    let [blinded_block, block, ..] = large_ones(70, 1000);
+    let parts = blinded_block_parts(&blinded_block.content).unwrap();
+    assert_eq!(parts.sum, hashes::sha256(&block.content));
+    assert_eq!((parts.size, parts.ssz.len()), (1000, 960));
+    assert_eq!(blinded_block.parent, block.parent);
+    assert_eq!(blinded_block_parts(&[0; 39]), None);
+    assert_eq!(Record::blinded_block([1; 32], &[0; 500], &[0; 9]), None);
 }
 
 #[test]
@@ -1961,7 +2221,7 @@ fn neighbours_take_less_room_in_a_pack() {
         alone += record.to_bytes().len();
         records.push(record);
     }
-    let pack = Pack::make(0, records).unwrap().to_bytes();
+    let pack = pack_of(0, records).unwrap().to_bytes();
     assert!(pack.len() * 10 < alone, "{} of {alone}", pack.len());
 }
 
@@ -1971,7 +2231,7 @@ fn changes_in_a_pack_are_noticed() {
     for slot in [64, 65, 127] {
         records.extend(records_of(slot, [10, 20]));
     }
-    let pack = Pack::make(1, records.clone()).unwrap();
+    let pack = pack_of(1, records.clone()).unwrap();
     let mut other = pack.clone();
     other.name.number = 0;
     // `each_change_is_noticed` asks for another slot, which a pack's name doesn't have.
@@ -2010,7 +2270,7 @@ fn changes_in_a_pack_are_noticed() {
         (8, 5000),
         (0, 1),
         (8, 7),
-        (16, 3),
+        (16, 1),
         (24, 2),
         (24, 9),
     ] {
@@ -2024,8 +2284,168 @@ fn changes_in_a_pack_are_noticed() {
             table_of(&name, &wrong.to_bytes()).is_none(),
             "{place} {value}"
         );
-        assert!(Pack::records(&wrong).is_err());
+        assert!(records_in(&wrong).is_err());
     }
+}
+
+/// Blocks that are blinded in their packs while the power fails: some when the pack is made, and
+/// the others later, once the execution client has their bodies.
+#[test]
+fn a_crash_while_blocks_are_blinded_loses_none() {
+    let (mut disk, wanted) = before_packing(210);
+    let index = disk.recover().index;
+    assert_eq!(index.packs_with_wholes(u64::MAX), []);
+    let jobs = index.packable(0, 8);
+    let numbers: Vec<u64> = jobs.iter().map(|(pack, _)| pack.number).collect();
+    assert_eq!(numbers, [0, 1, 2]);
+    // All of the last pack's stay whole.
+    let some = |slot| slot % 3 != 0 && slot < 128;
+    let actions = blinding_actions(&disk, &jobs, some);
+    let (mut crashes, wrong) = crash_while(&mut disk, &actions, &wanted, 0);
+    assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong[0]);
+    let is_whole = |index: &Index, slot| {
+        let root = root_of(slot);
+        let name = Name::of_block(Kind::Block, slot, root);
+        assert_eq!(index.slot_of_block(&root), Some(slot));
+        assert_eq!(index.block(&root), index.block(&root).map(|_| name));
+        index.block(&root).is_some()
+    };
+    let mut index = disk.recover().index;
+    let numbered = |number| Name::numbered(Kind::Pack, number);
+    let mut counts = [0, 0];
+    for record in wanted.values() {
+        if record.name.kind == Kind::Block && record.name.root == root_of(record.name.slot) {
+            let slot = record.name.slot;
+            assert_eq!(is_whole(&index, slot), !some(slot), "slot {slot}");
+            counts[some(slot) as usize] += 1;
+        }
+    }
+    assert!(counts[0] > 80 && counts[1] > 60, "{counts:?}");
+    let first = wanted
+        .values()
+        .filter(|record| record.name.kind == Kind::Block && !some(record.name.slot))
+        .map(|record| record.name.slot)
+        .min();
+    let first = first.unwrap();
+    let all = [numbered(2), numbered(1), numbered(0)];
+    assert_eq!(index.packs_with_wholes(u64::MAX), all);
+    // Those of a later fork aren't blinded.
+    assert_eq!(index.packs_with_wholes(100), all[1..]);
+    assert_eq!(index.packs_with_wholes(first + 1), all[2..]);
+    assert_eq!(index.packs_with_wholes(first), []);
+    assert!(index.packable(0, 8).is_empty());
+    // What comes in a file of its own goes into the pack first.
+    index.add(&Name::of_block(Kind::Block, 65, root_of(65)));
+    assert_eq!(
+        index.packs_with_wholes(u64::MAX),
+        [numbered(2), numbered(0)]
+    );
+
+    let jobs: Vec<(Name, Vec<Name>)> = all.iter().map(|pack| (*pack, Vec::new())).collect();
+    let rest = |slot| slot != 132;
+    let actions = blinding_actions(&disk, &jobs, rest);
+    assert_eq!(actions.len(), 3 * 4);
+    let (more, wrong) = crash_while(&mut disk, &actions, &wanted, 0);
+    assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong[0]);
+    crashes += more;
+    let index = disk.recover().index;
+    assert_eq!(index.packs_with_wholes(u64::MAX), [numbered(2)]);
+    assert!(is_whole(&index, 132) && !is_whole(&index, 133) && is_whole(&index, 200));
+    // They go with their packs, as whole ones do.
+    let keep = Keep {
+        blocks_from: 128,
+        columns_from: 0,
+        periods_from: 0,
+    };
+    let mut pruned = disk.recover().index;
+    pruned.remove_all(&index.prunable(&keep));
+    assert_eq!(pruned.blocks_between(0, 127), []);
+    assert_eq!(pruned.slot_of_block(&root_of(4)), None);
+    assert_eq!(pruned.packs_with_wholes(u64::MAX), [numbered(2)]);
+    // One is forgotten by the name that it has in the pack, too.
+    let name = pruned.blinded_block(&root_of(133)).unwrap();
+    pruned.remove(&name);
+    assert_eq!(pruned.slot_of_block(&root_of(133)), None);
+    assert!(crashes > 1000, "only {crashes}");
+    println!("{crashes} crashes");
+}
+
+/// Without an execution client, whole envelopes go into packs. If there is one later, they are
+/// blinded, and their packs are made again.
+#[test]
+fn a_crash_while_whole_envelopes_are_packed_or_blinded_loses_none() {
+    let keep = Keep {
+        blocks_from: 0,
+        columns_from: 20,
+        periods_from: 0,
+    };
+    let deeds = deeds(210, &keep);
+    let mut disk = done(&deeds);
+    let mut wanted = BTreeMap::new();
+    for record in written(&deeds).into_values() {
+        let is_wanted = matches!(record.name.kind, Kind::Block | Kind::Envelope);
+        if is_wanted && disk.read(&record.name).is_some() {
+            wanted.insert(record.name.path(), record);
+        }
+    }
+    let index = disk.recover().index;
+    assert!(index.packable(0, 8).is_empty());
+    let jobs = index.packable(u64::MAX, 8);
+    assert_eq!(jobs.len(), 3);
+    let actions = packing_actions(&disk, &jobs);
+    let (mut crashes, wrong) = crash_while(&mut disk, &actions, &wanted, 0);
+    assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong[0]);
+    let mut index = disk.recover().index;
+    assert!(index.packable(u64::MAX, 8).is_empty());
+    let old = |name: &Name| name.slot < 3 * PACK_SLOTS;
+    let wholes = index.blindable(None, 1000);
+    assert!(wholes.iter().filter(|name| old(name)).count() > 100);
+    for name in &wholes {
+        assert_eq!(disk.read(name).is_none(), old(name));
+    }
+
+    // As the thread that blinds does it, with those of two packs.
+    let some: Vec<Name> = wholes.into_iter().filter(|name| name.slot < 100).collect();
+    let mut blinded = Vec::new();
+    for name in &some {
+        assert_eq!(wanted[&name.path()].content, vec![name.slot as u8; 30]);
+        blinded.push(blinded_of(name));
+    }
+    let mut actions = writes(&blinded);
+    actions.extend(removals(&some));
+    let (more, wrong) = crash_while(&mut disk, &actions, &wanted, 0);
+    assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong[0]);
+    crashes += more;
+    for record in &blinded {
+        index.add_record(record);
+    }
+    index.remove_all(&some);
+    // After a restart, the packs still have the whole ones, too, until the next prune.
+    let mut again = disk.recover().index;
+    assert!(some.iter().all(|name| again.envelope(&name.root).is_some()));
+    let names = again.prunable(&NOTHING_MORE);
+    assert!(some.iter().all(|name| names.contains(name)));
+    again.remove_all(&names);
+    let jobs = index.packable(u64::MAX, 8);
+    let numbers = |jobs: &[(Name, Vec<Name>)]| -> Vec<u64> {
+        jobs.iter().map(|(pack, _)| pack.number).collect()
+    };
+    assert_eq!(numbers(&jobs), [0, 1]);
+    assert_eq!(numbers(&again.packable(u64::MAX, 8)), [0, 1]);
+    let actions = packing_actions(&disk, &jobs);
+    let (more, wrong) = crash_while(&mut disk, &actions, &wanted, 0);
+    assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong[0]);
+    crashes += more;
+    let index = disk.recover().index;
+    assert!(index.packable(u64::MAX, 8).is_empty());
+    for record in &blinded {
+        let (root, pack) = (&record.name.root, record.name.pack().unwrap());
+        assert_eq!(index.envelope(root), None);
+        let there = one_packed(&pack, &disk.read(&pack).unwrap(), &record.name);
+        assert_eq!(there.as_ref(), Some(record));
+    }
+    assert!(crashes > 1000, "only {crashes}");
+    println!("{crashes} crashes");
 }
 
 /// Columns with so many bytes, half of which look random.

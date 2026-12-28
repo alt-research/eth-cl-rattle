@@ -233,9 +233,10 @@ enum Writing {
     History,
 }
 
-/// The parent of a block on the disk, and what is needed of the blocks before it.
+/// The parent of a block on the disk, and what is needed of the blocks before it. An
+/// old one may lack its transactions.
 pub(crate) fn read_block(node: &Node, root: &Root) -> Option<(Link, SignedBeaconBlock)> {
-    let ssz = node.database.block(root).ok()??;
+    let ssz = node.database.block_or_blinded(root).ok()??;
     let (_, signed) = crate::files::parse_block(node.settings.spec, &ssz, "a saved block").ok()?;
     let link = Link {
         slot: signed.message.slot,
@@ -576,7 +577,12 @@ impl Backfiller {
         let final_slot = finalized
             .epoch
             .saturating_mul(node.settings.spec.slots_per_epoch);
-        if final_slot < self.custody_from || node.database.index().block(&finalized.root).is_none()
+        if final_slot < self.custody_from
+            || node
+                .database
+                .index()
+                .slot_of_block(&finalized.root)
+                .is_none()
         {
             return None;
         }
@@ -730,7 +736,7 @@ impl Backfiller {
     fn walk(&mut self, node: &mut Node, mut oldest: Link, steps: usize) {
         let index = node.database.index();
         for _ in 0..WALK {
-            if index.block(&oldest.parent).is_none() {
+            if index.slot_of_block(&oldest.parent).is_none() {
                 self.begin(node, oldest, steps);
                 return;
             }
@@ -1282,7 +1288,7 @@ fn read_for_fill(
             return;
         }
         let index = node.database.index();
-        if index.block(&fill.next).is_none() {
+        if index.slot_of_block(&fill.next).is_none() {
             // Older blocks come with all columns, if they come.
             fill.is_read = true;
             fill.is_bottom = true;

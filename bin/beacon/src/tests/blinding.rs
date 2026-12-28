@@ -93,7 +93,7 @@ fn save_chain(node: &mut Node) -> (Vec<Root>, Vec<SignedExecutionPayloadEnvelope
 }
 
 /// A body as the Engine API has it.
-fn body(payload: &ExecutionPayload) -> String {
+pub(super) fn body(payload: &ExecutionPayload) -> String {
     let mut transactions = Vec::new();
     for transaction in payload.transactions.iter() {
         transactions.push(format!("\"{}\"", to_hex(transaction)));
@@ -125,7 +125,7 @@ fn bodies(envelopes: &[SignedExecutionPayloadEnvelope]) -> Vec<([u8; 32], String
     bodies
 }
 
-fn pieces(node: &Node, request: &Request) -> Vec<Piece> {
+pub(super) fn pieces(node: &Node, request: &Request) -> Vec<Piece> {
     let library = Library {
         node,
         columns: &[],
@@ -135,19 +135,19 @@ fn pieces(node: &Node, request: &Request) -> Vec<Piece> {
 }
 
 /// The chunks of an answer in which all are ready.
-fn ready(pieces: Vec<Piece>) -> Vec<Vec<u8>> {
+pub(super) fn ready(pieces: Vec<Piece>) -> Vec<Vec<u8>> {
     let mut chunks = Vec::new();
     for piece in pieces {
         match piece {
             Piece::Ready(chunk) => chunks.push(chunk),
-            Piece::Blinded { .. } => panic!("a blinded envelope"),
+            _ => panic!("a blinded envelope"),
         }
     }
     chunks
 }
 
 /// The files in a folder of the database, and their bytes.
-fn files_in(node: &Node, folder: &str) -> (usize, u64) {
+pub(super) fn files_in(node: &Node, folder: &str) -> (usize, u64) {
     let path = format!("{}/{folder}", node.settings.folder);
     let (mut count, mut bytes) = (0, 0);
     for entry in std::fs::read_dir(path).into_iter().flatten() {
@@ -179,7 +179,7 @@ fn run_until(
 }
 
 /// The answer to another node, once the thread has filled it.
-fn answer(
+pub(super) fn answer(
     node: &mut Node,
     blinding: &mut Blinding,
     orders: &Queue<Order>,
@@ -255,15 +255,12 @@ fn old_payloads_are_kept_blinded_and_given_out_as_they_came() {
             slot: FIRST + i as u64,
             content: node.database.blinded(&roots[i]).unwrap().unwrap(),
         };
-        assert!(blinding.envelope(&roots[0]).is_none());
+        assert!(blinding.filled(&roots[0]).is_none());
         assert!(blinding.is_coming(&roots[0], piece(node, 0)));
         run_until(node, &mut blinding, &orders, |_, blinding| {
-            blinding.envelope(&roots[0]).is_some()
+            blinding.filled(&roots[0]).is_some()
         });
-        assert_eq!(
-            blinding.envelope(&roots[0]),
-            Some(encode(&s, &envelopes[0]))
-        );
+        assert_eq!(blinding.filled(&roots[0]), Some(encode(&s, &envelopes[0])));
         assert!(!blinding.is_coming(&roots[0], piece(node, 0)));
 
         // A body that isn't the payload's, and one that the execution client doesn't have:
@@ -279,7 +276,7 @@ fn old_payloads_are_kept_blinded_and_given_out_as_they_came() {
         run_until(node, &mut blinding, &orders, |node, blinding| {
             !blinding.is_coming(&roots[1], piece(node, 1))
         });
-        assert!(blinding.envelope(&roots[1]).is_none());
+        assert!(blinding.filled(&roots[1]).is_none());
         // Without an answer from the execution client, all of them are.
         client.be(Mood::Confused);
         assert!(answer(node, &mut blinding, &orders, &some).is_empty());
@@ -329,6 +326,7 @@ fn payloads_stay_whole_unless_the_execution_client_gives_them_back() {
         });
         assert_eq!(files_in(node, "envelopes").0, 7);
         assert_eq!(files_in(node, "blinded_envelopes").0, 0);
+        assert_eq!(blinding.stay_before(), u64::MAX);
         drop(blinding);
         thread.join().unwrap();
 
@@ -429,9 +427,12 @@ fn payloads_that_stay_whole_are_tried_again_after_a_day() {
                 std::thread::sleep(Duration::from_millis(if minutes < 100 { 20 } else { 1 }));
             }
         };
+        // Until they were all asked for, none is said to stay whole.
+        assert_eq!(blinding.stay_before(), 0);
         pass(node, &mut blinding, 20);
         assert_eq!(files_in(node, "blinded_envelopes").0, 2);
         assert_eq!(client.asked_bodies.load(SeqCst), OLD);
+        assert_eq!(blinding.stay_before(), FIRST + OLD as u64);
         // They aren't asked for again that day, though the client has them now.
         *client.bodies.lock().unwrap() = Some(bodies(&envelopes));
         pass(node, &mut blinding, 23 * 60);

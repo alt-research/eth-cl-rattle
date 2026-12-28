@@ -262,7 +262,7 @@ fn fetch<B: Blocks>(
     let spec = node.settings.spec;
     let root = child.parent;
     let name = to_hex(&root);
-    let (block, is_saved) = match node.database.block(&root)? {
+    let (block, is_saved) = match node.database.block_or_blinded(&root)? {
         Some(ssz) => {
             let (_, signed) = parse_block(spec, &ssz, "a saved block")?;
             let place = Place {

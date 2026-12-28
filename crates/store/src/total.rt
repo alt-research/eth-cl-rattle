@@ -23,7 +23,9 @@ pub use columns::Part;
 pub use history::History;
 pub use index::{Index, Keep, Missing, Place};
 pub use names::{FOLDERS, Kind, Name, Root, SLASHER_FOLDERS, is_unfinished};
-pub use pack::{MOST_GROUP, MOST_PACKED, PACK_SLOTS, Pack};
+pub use pack::{MOST_GROUP, MOST_HELD, MOST_SHARED, Maker, PACK_SLOTS, Pack, stands_for};
 pub use pointers::{Checkpoint, Pointers};
-pub use record::{Fault, KeyPair, Record, blinded_parts, block_place};
+pub use record::{
+    BlindedBlock, Fault, KeyPair, Record, blinded_block_parts, blinded_parts, block_place,
+};
 pub use recovery::{Found, Recovered, Recovery};

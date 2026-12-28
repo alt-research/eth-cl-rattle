@@ -101,13 +101,14 @@ enough. A damaged file counts as missing, so its keys are decompressed again, an
 key that the registry doesn't have is left out. More than 16 files, or one that is damaged,
 become one file.
 
-**Packs** have the old blocks and blinded envelopes of 64 slots each. A disk gives each file whole
+**Packs** have the old blocks and envelopes of 64 slots each. A disk gives each file whole
 blocks of 4 KiB, so a block of 1.4 KB in a file of its own takes almost three times as much. And
 neighbours have a lot in common, such as the keys and roots that they repeat, so they are compressed
-together, all blocks of a pack in one group and all envelopes in another, up to 1 MiB each. Snappy
-looks back 64 KiB, so more in a group saves nothing, but costs each reader of a record. On
-`hegota-devnet-0`, 148,708 files became 1,185 packs, and what had taken 766 MiB takes 275.
-[TESTS.md](../../docs/TESTS.md#old-blocks-in-packs) has what else that changed.
+together, those of each kind in groups of up to 1 MiB. Snappy looks back 64 KiB, so more in a group
+saves nothing, but costs each reader of a record. What has more than 64 KiB, as most blocks of mainnet
+from before Gloas, has a group of its own. On `hegota-devnet-0`, 148,708 files became 1,185 packs, and
+what had taken 766 MiB takes 275. [TESTS.md](../../docs/TESTS.md#old-blocks-in-packs) has what else that
+changed, and [what large blocks take](../../docs/TESTS.md#large-old-blocks).
 
 - [`pack.rs`](src/pack.rs) describes the format. A table has the slot and root of each record and the
   SHA-256 of each group, and the head's SHA-256 is only of the table. So a start reads just the
@@ -116,14 +117,19 @@ looks back 64 KiB, so more in a group saves nothing, but costs each reader of a 
   The files go only once the pack is written and synced, so after a crash some are there twice, and
   the next round removes them.
 - A pack is made once all its slots are before the oldest anchor, all older blocks have been fetched
-  up to there, and none of its envelopes is whole any more. So a restart needs no pack.
-  Without an execution client the envelopes stay whole, and then nothing is packed from Gloas on.
-- What has more than 64 KiB stays alone, and so does what is damaged or differs from what the pack
-  has by the same name.
+  up to there, and none of its whole envelopes may still be blinded. So a restart needs no pack.
+  Without an execution client that gives their bodies, whole envelopes go into the packs as they are.
+- A pack is only written once all of its records came back from it, by their SHA-256.
+- While a pack is made, it has at most 32 MiB in memory: small records as they are, and large ones
+  compressed. What there is no room for stays alone, and so does what is damaged or differs from what
+  the pack has by the same name. The blocks of 64 slots of mainnet take 5 MB.
 - `prune` removes a pack once all of its slots are old enough.
 - [`packing.rs`](../../bin/beacon/src/packing.rs) makes them on a thread of its own, 64 packs at a
-  time, so a folder of an older version gets smaller while the node goes on. Older versions don't know
-  packs, and for them, those blocks count as missing.
+  time, so a folder of an older version gets smaller while the node goes on.
+- **Older versions.** Those before v0.2.1 don't know packs, and for them, all blocks in there count as
+  missing. Up to v0.5.2 they do know them, also with large blocks, but not those with blinded blocks or
+  whole envelopes: they say in their log that such a pack can't be read, count what is in it as
+  missing, and leave it as it is. A newer version finds all of it again.
 
 **Packs of columns** have the old columns of 64 slots each. A file for the columns of a block ends in a
 block of the disk that is half empty on average, and Snappy takes a fifth off the columns of
@@ -150,7 +156,29 @@ on the way is checked against its block, so a damaged diff leads to the whole st
 instead. Older versions don't know the folder, and leave it alone. A start without
 `--archive` removes the diffs and the blocks and states that only the archive needs.
 
-**Blinded envelopes** are final payloads without their transactions and withdrawals, which the
+**Blinded blocks** are old blocks from Bellatrix to Fulu without the transactions and withdrawals of the
+payload in them, which the execution client keeps too. Those were 95.5 % of the bytes of 237 random blocks
+of mainnet. Only packs have such blocks. Each has the SHA-256 of the whole block's SSZ, how many
+bytes that has, and then the SSZ of the block in which those two lists are empty.
+
+- A block is blinded on its way into a pack, if the execution client gives its body for its block hash with
+  `engine_getPayloadBodiesByHashV1`, and the blinded one with that body comes to the same bytes.
+  All others stay whole. The whole one's file goes once the pack is written and synced.
+- Packs of an older version, or that were made while the execution client was away, are made
+  again once nothing else is to do, the newest first. If the execution client has no body for eight packs in a
+  row, it isn't asked for an hour: it may still fetch the older ones itself, or have dropped them.
+- When another node or the Beacon API asks for such a block, the body comes from the execution client
+  again, and the block goes out only if it has the SHA-256 that was saved. If it can't be had, it is
+  left out of an answer by roots. An answer for a range ends before it, since its blocks have to
+  follow on each other, or is `ResourceUnavailable` if it would be the first. The Beacon API then gives 503.
+- With `--archive`, all blocks stay whole, since old states are made again from them.
+- [`bodies.rs`](../../bin/beacon/src/bodies.rs) blinds them, on the thread that packs, and
+  `blinding.rs` fills them again, on the one for envelopes.
+
+Mainnet has such blocks until Gloas, which its configuration has for January 26, 2027. From then on the
+specs want blocks for 14,299 epochs, about two months, so by April the last of them can go.
+
+**Blinded envelopes** are final payloads since Gloas without their transactions and withdrawals, which the
 execution client keeps too. Each has the SHA-256 of the whole envelope's SSZ, and then the SSZ of
 the envelope in which those two lists are empty. The block access list stays, since an execution
 client has it only for blocks that it executed itself, and not for those that it fetched when it
@@ -178,7 +206,7 @@ envelopes of a node there take 6.4 KB each on the disk on average, as files have
   the Beacon API waits for it, as one for an old state that the archive makes, and the last
   16 that were filled are kept for a minute.
 - Without an execution client, or with one that doesn't answer
-  `engine_getPayloadBodiesByHashV2`, all envelopes stay whole.
+  `engine_getPayloadBodiesByHashV2`, all envelopes stay whole, and go into packs so.
 - [`blinding.rs`](../../bin/beacon/src/blinding.rs) does this on a thread of its own, 32
   envelopes at a time, the oldest first, and fills them again there for those who ask. So a
   folder of an older version gets smaller while the node goes on, and the chain's thread
@@ -187,11 +215,11 @@ envelopes of a node there take 6.4 KB each on the disk on average, as files have
   doesn't come alone stays whole until the next round. Older versions don't know the folder,
   and for them, the blinded envelopes count as missing.
 
-What this costs: an old envelope comes only after the execution client has answered, and the
-execution client has to keep the bodies for as long as the envelopes are given out. One that
-prunes them, a new one that got the chain without its history, or none at all, and the blinded
-envelopes can't be given out any more, as in the other clients that do this. The node then
-leaves them out, and says so in its log.
+What this costs: an old block or envelope comes only after the execution client has answered, and the
+execution client has to keep the bodies for as long as they are given out. One that
+prunes them, a new one that got the chain without its history, or none at all, and what is blinded
+can't be given out any more, as in the other clients that do this. The node then
+leaves it out, and says so in its log.
 
 The SHA-256 is of all bytes, where the block hash of the payload is of the execution client's
 header, in which the three lists are tries. A check of the block hash, as Lighthouse has it,
@@ -231,6 +259,7 @@ The code is written anew. These ideas were known before:
 | Snappy for blocks | Prysm, Nimbus and Teku |
 | Old columns compressed | Nimbus, which has each in Snappy's frames; Teku and ethlambda, whose databases compress what is in them |
 | Final payloads without their transactions, withdrawals and block access list, given again with `engine_getPayloadBodiesByHashV2`, 32 at a time | Lighthouse, Teku, Lodestar, Prysm and Grandine. Lodestar does it once a payload is final, and only if it was found valid. Lighthouse keeps all of them without an execution client. Here the block access list stays. [CLIENTS.md](../../docs/CLIENTS.md#what-they-keep-of-a-payload-once-it-is-final) has the details. |
+| Old blocks from before Gloas without the transactions and withdrawals in them, given again with `engine_getPayloadBodiesByHashV1` | Lighthouse, Prysm and Grandine |
 
 What was left out, and why:
 
@@ -242,9 +271,9 @@ What was left out, and why:
   MB. So for the same time to make a state, a whole state every 8 epochs would take about 19
   GB for each 1,024 epochs, and the diffs about 1 GB.
   [`docs/TESTS.md`](../../docs/TESTS.md#old-states) has the numbers.
-- **Compressing payloads.** Nimbus keeps them in Snappy's frames, and Grandine compresses them
-  with zstd. Of the nine envelopes above, zlib kept 94 % of the bytes of their transactions and
-  access lists, at level 1 as at level 6, and xz 93.5 %. Snappy compresses less than zlib.
+- **Zstandard for large blocks**, as Grandine has it. Of 237 random blocks of mainnet, zstd at level 3 kept
+  38.3 % of the bytes, zlib at level 1 41.0 %, and the longer search for Snappy's format, which is here
+  already, 41.3 %.
 - **More than two layers.** Lighthouse has seven. Two make a diff against a state up to
   1,024 epochs older, which on Hoodi took 5.5 MB for 326 epochs.
 
@@ -285,7 +314,9 @@ crates/store/check/kill.py $C CHAIN OTHER_FOLDER 50
   same test fails if a whole one goes before its blinded one is there, or if one after the
   anchor is blinded.
 - **Packing.** The same disk loses power before, during and after each step of a chain whose old
-  blocks and columns are packed: 10,164 crashes, and 908 more in runs that go on after each. After each,
+  blocks and columns are packed: 10,164 crashes, and 897 more in runs that go on after each. It also does
+  while blocks are blinded, on their way into a pack and in one that is there, 4,928 times, and while whole
+  envelopes go into packs and are blinded there, 10,836 times. After each,
   every block, envelope and column is there, in its own file or in its pack. The same test fails if the
   packs' folder isn't synced before the files go. Mistakes put in on purpose, such as files that go
   before their pack is there, or packs made while older blocks still come, make tests fail: 13 of 13 for
@@ -295,5 +326,7 @@ crates/store/check/kill.py $C CHAIN OTHER_FOLDER 50
 - **Real chains.** `store_check` writes them as a node would, and compares all that it finds
   after a restart, byte for byte. `kill.py` kills it at random moments. With 675 blocks of
   `hegota-devnet-0`, of which it packed ten times 64 slots, it was killed 404 times, with nothing lost.
+  With 236 blocks of a local network, which it blinded on their way into the packs, it was killed 44 times,
+  with the same end.
 
 The crashes are those of a model of a disk. Nobody pulled the plug of a real one.

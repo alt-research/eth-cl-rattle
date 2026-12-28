@@ -13,6 +13,9 @@ use types::{ExecutionPayload, Root, Seq, Spec, Ssz, Transaction, Withdrawal, enc
 /// (EIP-7928).
 pub const GET_BODIES: &str = "engine_getPayloadBodiesByHashV2";
 
+/// The version for the payloads in blocks from before Gloas, which more clients have.
+pub const GET_OLD_BODIES: &str = "engine_getPayloadBodiesByHashV1";
+
 /// The most hashes in one call that every execution client has to take.
 pub const MOST_BODIES: usize = 32;
 
@@ -46,14 +49,14 @@ impl Body {
     }
 }
 
-/// Asks for the bodies of payloads by their hashes. A client may refuse more than
-/// `MOST_BODIES` of them.
-pub fn get_bodies(hashes: &[Root], id: u64) -> String {
+/// Asks for the bodies of payloads by their hashes, with one of the methods above. A client may
+/// refuse more than `MOST_BODIES` of them.
+pub fn get_bodies(method: &str, hashes: &[Root], id: u64) -> String {
     let mut list = Vec::with_capacity(hashes.len());
     for hash in hashes {
         list.push(Json::Text(to_hex(hash)));
     }
-    call(id, GET_BODIES.to_string(), vec![Json::List(list)])
+    call(id, method.to_string(), vec![Json::List(list)])
 }
 
 /// Reads the answer to a call for `count` hashes, with the rules of `s`. The body of a payload

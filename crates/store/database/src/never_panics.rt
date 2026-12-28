@@ -10,7 +10,7 @@ mod folder;
 mod whole;
 
 pub use database::{Database, Restart};
-pub use folder::{Files, Folder};
+pub use folder::{Blind, Files, Folder, Whole};
 pub use whole::write_whole;
 
 /// `lib.rs` has a stand-in for Cargo's builds.

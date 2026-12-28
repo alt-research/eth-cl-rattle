@@ -261,7 +261,7 @@ fn calls_of_lodestar() {
     let third = bodies[2].as_ref().unwrap();
     tally.check("bodies, no access list", third.block_access_list.is_empty());
     let hashes = [fixed(&hash)];
-    let call = json::parse(get_bodies(&hashes, 1).as_bytes()).unwrap();
+    let call = json::parse(get_bodies(GET_BODIES, &hashes, 1).as_bytes()).unwrap();
     tally.compare(
         "bodies, the method",
         text(&call, "method"),
