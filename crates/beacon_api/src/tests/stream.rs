@@ -9,12 +9,12 @@ use types::network::{
 };
 use types::{
     Attestation, AttesterSlashing, Checkpoint, Fork, ProposerSlashing, SignedBlsToExecutionChange,
-    SignedExecutionPayloadBid, SignedVoluntaryExit, Spec, Ssz,
+    SignedExecutionPayloadBid, SignedVoluntaryExit, Spec, Ssz, Withdrawal,
 };
 
 /// The examples of the Beacon API's specification, with shorter hashes. Where the values are of
 /// one kind only, one is left.
-const EXAMPLES: [(&str, &str); 19] = [
+const EXAMPLES: [(&str, &str); 20] = [
     (
         "head",
         r#"{"slot":"10", "block":"0x9a", "state":"0x60", "epoch_transition":false, "previous_duty_dependent_root":"0x5e", "current_duty_dependent_root":"0x5e", "execution_optimistic": false}"#,
@@ -69,6 +69,10 @@ const EXAMPLES: [(&str, &str); 19] = [
         r#"{"block_root": "0xcf", "index": "1", "slot": "1"}"#,
     ),
     (
+        "payload_attributes",
+        r#"{"version": "gloas", "data": {"proposer_index": "123", "proposal_slot": "10", "parent_block_root": "0xcf", "parent_block_hash": "0x9a", "safe_block_hash": "0x9a", "finalized_block_hash": "0x9a", "payload_attributes": {"timestamp": "123456", "prev_randao": "0xcf", "suggested_fee_recipient": "0x00", "withdrawals": [{"index": "5", "validator_index": "10", "address": "0x00", "amount": "15640"}], "parent_beacon_block_root": "0xcf", "slot_number": "10", "target_gas_limit": "60000000"}}}"#,
+    ),
+    (
         "execution_payload_gossip",
         r#"{"slot":"10", "builder_index":"42", "block_hash":"0x12", "block_root":"0x9a"}"#,
     ),
@@ -107,6 +111,23 @@ fn form(value: &Json) -> String {
                 .collect();
             format!("{{{}}}", members.join(", "))
         }
+    }
+}
+
+fn next_payload(withdrawals: &[Withdrawal]) -> NextPayload<'_> {
+    NextPayload {
+        slot: 10,
+        proposer: 123,
+        parent_root: BLOCK,
+        parent_number: 9,
+        parent_hash: [2; 32],
+        safe_hash: [3; 32],
+        finalized_hash: [4; 32],
+        timestamp: 123456,
+        prev_randao: [5; 32],
+        fee_recipient: [6; 20],
+        withdrawals,
+        target_gas_limit: 60_000_000,
     }
 }
 
@@ -156,6 +177,7 @@ fn samples(s: &Spec) -> Vec<Event> {
         Event::chain_reorg(&reorg),
         Event::contribution_and_proof(s, &SignedContributionAndProof::zero(s)),
         Event::data_column_sidecar(1, &BLOCK, 1),
+        Event::payload_attributes(s, &next_payload(&[Withdrawal::zero(s)])),
         Event::execution_payload(10, 42, &BLOCK, &BLOCK, None),
         Event::execution_payload_bid(s, &bid),
         Event::payload_attestation_message(s, &PayloadAttestationMessage::zero(s)),
@@ -183,6 +205,40 @@ fn events_look_as_the_specification_says() {
             .into();
         assert_eq!(form(&ours), form(&theirs), "{topic}");
     }
+}
+
+/// The attributes are those that the Engine API has for the fork of the payload's slot.
+#[test]
+fn payload_attributes_in_each_fork() {
+    let withdrawals = [Withdrawal::zero(&Spec::minimal(Fork::Gloas))];
+    let next = next_payload(&withdrawals);
+    let members = |fork: Fork| -> [String; 2] {
+        let event = Event::payload_attributes(&Spec::minimal(fork), &next);
+        let text = std::str::from_utf8(event.as_bytes()).unwrap();
+        let data = json::parse(text.split_once("data: ").unwrap().1.as_bytes()).unwrap();
+        assert_eq!(data.get("version").unwrap().text(), Some(fork.name()));
+        let data = data.get("data").unwrap();
+        [data, data.get("payload_attributes").unwrap()].map(|value| match value {
+            Json::Object(members) => {
+                let names: Vec<&str> = members.iter().map(|(name, _)| name.as_str()).collect();
+                names.join(" ")
+            }
+            _ => String::new(),
+        })
+    };
+    let before = "proposer_index proposal_slot parent_block_root parent_block_number \
+                  parent_block_hash payload_attributes";
+    let first = "timestamp prev_randao suggested_fee_recipient";
+    assert_eq!(members(Fork::Bellatrix), [before, first]);
+    let second = format!("{first} withdrawals");
+    assert_eq!(members(Fork::Capella), [before, &second]);
+    let third = format!("{second} parent_beacon_block_root");
+    assert_eq!(members(Fork::Deneb), [before, &third]);
+    assert_eq!(members(Fork::Fulu), [before, &third]);
+    let last = format!("{third} slot_number target_gas_limit");
+    let after = "proposer_index proposal_slot parent_block_root parent_block_hash \
+                 safe_block_hash finalized_block_hash payload_attributes";
+    assert_eq!(members(Fork::Gloas), [after, &last]);
 }
 
 /// Nobody gets what they haven't asked for, and the node hears what they have asked for.

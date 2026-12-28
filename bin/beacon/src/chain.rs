@@ -583,6 +583,7 @@ impl<'a> Chain<'a> {
         if self.follows {
             self.note_lacking(Need::Vote);
             self.desk.prepare(&mut self.node);
+            self.desk.tell(&self.node, &self.teller);
             self.note_lacking(Need::Own);
         }
         let store = &self.node.store;

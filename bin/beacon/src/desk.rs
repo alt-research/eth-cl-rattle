@@ -14,7 +14,8 @@ use crate::clock::{milliseconds, pause};
 use crate::direct::Direct;
 use crate::node::{Node, log};
 use crate::splitter::Splitting;
-use beacon_api::{NewBlock, Refusal, SyncWish, Wishes};
+use crate::telling::Teller;
+use beacon_api::{NewBlock, NextPayload, Refusal, SyncWish, Wishes};
 use bls::Signature;
 use builder::{
     BID_MS, Breaker, BuilderUrl, Choice, Expected, Wei, beats_local, bid_total, check_bid, choose,
@@ -127,6 +128,8 @@ pub struct Ready {
     proposer: u64,
     /// `None` if nobody has said who gets the fees.
     pub errand: Option<Errand>,
+    /// Whether the Beacon API's clients have heard of that.
+    is_told: bool,
     built: Option<BuiltPayload>,
     parent_gas_limit: u64,
 }
@@ -588,6 +591,35 @@ impl Desk {
         }
     }
 
+    /// Tells the Beacon API's clients what the next payload is built from, if that is new.
+    pub fn tell(&mut self, node: &Node, teller: &Teller) {
+        let Some(ready) = &mut self.ready else {
+            return;
+        };
+        let Some(errand) = &ready.errand else {
+            return;
+        };
+        if ready.is_told {
+            return;
+        }
+        ready.is_told = true;
+        let attributes = &errand.attributes;
+        teller.payload_attributes(&ready.s, || NextPayload {
+            slot: ready.slot,
+            proposer: ready.proposer,
+            parent_root: ready.parent,
+            parent_number: ready.state.latest_execution_payload_header.block_number,
+            parent_hash: errand.parent_hash,
+            safe_hash: node.payload_of(&node.store.justified.root),
+            finalized_hash: node.payload_of(&node.store.finalized.root),
+            timestamp: attributes.timestamp,
+            prev_randao: attributes.prev_randao,
+            fee_recipient: attributes.suggested_fee_recipient,
+            withdrawals: &attributes.withdrawals,
+            target_gas_limit: attributes.target_gas_limit,
+        });
+    }
+
     /// Tells the node whether the next slot's proposer is one of ours. From Fulu on, the
     /// head's state knows that.
     fn look_for_proposer(&mut self, node: &mut Node) {
@@ -749,6 +781,7 @@ impl Desk {
             parent_requests,
             proposer,
             errand,
+            is_told: false,
             built: None,
             parent_gas_limit,
         });

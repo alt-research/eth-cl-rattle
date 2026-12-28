@@ -29,9 +29,9 @@ use types::network::{
 };
 use types::{
     AttesterSlashing, BeaconState, Bits, Fork, IndexedAttestation, PayloadAttestationData,
-    ProposerSlashing, Root, Signature, SignedBeaconBlock, SignedBeaconBlockHeader,
+    ProposerSlashing, Root, Seq, Signature, SignedBeaconBlock, SignedBeaconBlockHeader,
     SignedBlsToExecutionChange, SignedExecutionPayloadBid, SignedExecutionPayloadEnvelope,
-    SignedVoluntaryExit, Spec, Ssz, encode,
+    SignedVoluntaryExit, Spec, Ssz, Withdrawal, encode,
 };
 
 /// The events of messages.
@@ -805,6 +805,85 @@ fn a_payload_that_comes_later_changes_the_head() {
             }
         }
         assert_eq!(heads, wanted);
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The attributes of the payload that the node has its execution client build for a validator
+/// here, each time they change.
+#[test]
+fn the_attributes_of_the_next_payload_are_an_event() {
+    let (folder, _) = run_on("attributes", Mood::Well, true, &stage(), |feed| {
+        feed.join();
+        let heard = Heard::new(feed.port, "payload_attributes");
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        feed.send(Topic::Block, &made.block);
+        feed.send(Topic::Payload, &made.payload);
+        feed.send_columns(&made);
+        assert!(
+            feed.wait_for("execution_payload", &made.root, 2000)
+                .is_some()
+        );
+        // Nobody works through the node, so it has nothing built.
+        let next = slot + 1;
+        let start = feed.maker.node.store.genesis_time_ms + next * SLOT_MS;
+        while milliseconds() < start {
+            pause(5);
+        }
+        assert!(heard.of("payload_attributes").is_empty());
+
+        let everyone: Vec<String> = (0..64)
+            .map(|index| {
+                let recipient = to_hex(&[7; 20]);
+                format!(r#"{{"validator_index":"{index}","fee_recipient":"{recipient}"}}"#)
+            })
+            .collect();
+        let path = "/eth/v1/validator/prepare_beacon_proposer";
+        assert_eq!(
+            post(feed.port, path, &format!("[{}]", everyone.join(","))),
+            200
+        );
+        heard.wait_for("payload_attributes", 1);
+        // The maker prepares the same for the same slot.
+        let after = next + 1;
+        while milliseconds() + SLOT_MS / 5 < start + SLOT_MS {
+            pause(5);
+        }
+        let s = late(feed.maker);
+        let maker = &mut *feed.maker;
+        maker.node.tick();
+        maker.desk.prepare(&mut maker.node);
+        let duties = maker.api(|api| api.block_duties(after / 8, 1));
+        let duties = duties.unwrap().list;
+        let duty = duties.iter().find(|duty| duty.slot == after).unwrap();
+        let ready = maker.desk.ready.as_ref().unwrap();
+        assert_eq!((ready.slot, ready.parent), (after, made.root));
+        let errand = ready.errand.as_ref().unwrap();
+        let attributes = &errand.attributes;
+        let withdrawals = Seq::<Withdrawal, ()>::new(attributes.withdrawals.clone());
+        let last = |root: &Root| to_hex(&maker.node.payload_of(root));
+        let store = &maker.node.store;
+        let expected = format!(
+            "{{\"version\":\"gloas\",\"data\":{{\"proposer_index\":\"{}\",\
+             \"proposal_slot\":\"{after}\",\"parent_block_root\":\"{root}\",\
+             \"parent_block_hash\":\"{}\",\"safe_block_hash\":\"{}\",\
+             \"finalized_block_hash\":\"{}\",\"payload_attributes\":{{\"timestamp\":\"{}\",\
+             \"prev_randao\":\"{}\",\"suggested_fee_recipient\":\"{}\",\"withdrawals\":{},\
+             \"parent_beacon_block_root\":\"{root}\",\"slot_number\":\"{after}\",\
+             \"target_gas_limit\":\"{}\"}}}}}}",
+            duty.validator_index,
+            to_hex(&errand.parent_hash),
+            last(&store.justified.root),
+            last(&store.finalized.root),
+            (store.genesis_time_ms + after * SLOT_MS) / 1000,
+            to_hex(&attributes.prev_randao),
+            to_hex(&[7; 20]),
+            String::from_utf8(to_json(&s, &withdrawals)).unwrap(),
+            attributes.target_gas_limit,
+            root = to_hex(&made.root),
+        );
+        assert_eq!(heard.of("payload_attributes"), [expected]);
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }

@@ -39,7 +39,7 @@ pub use about::{About, Length, Taken};
 pub use answers::{header_of, respond};
 pub use connection::{Connection, Passed};
 pub use contents::new_block_in_ssz;
-pub use events::{Event, HeadChange, Reorg, Topic, Topics};
+pub use events::{Event, HeadChange, NextPayload, Reorg, Topic, Topics};
 pub use exploring::{
     AttestationReward, AttestationRewards, BlockRewards, ChoiceNode, Committee, Exploring,
     ForkChoice, IdealReward, Leaf, LightUpdate, Operation, PayloadState, Validity,

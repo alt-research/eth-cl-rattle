@@ -7,7 +7,7 @@
 
 use crate::locks::Mutex;
 use crate::queue::{Bell, Queue};
-use beacon_api::{Event, Topic, Topics};
+use beacon_api::{Event, NextPayload, Topic, Topics};
 use std::sync::Arc;
 use types::network::{
     PayloadAttestationMessage, SignedContributionAndProof, SignedProposerPreferences,
@@ -126,6 +126,14 @@ impl Teller {
     pub fn payload_available(&self, slot: u64, block: &Root) {
         self.tell(Topic::ExecutionPayloadAvailable, || {
             Event::execution_payload_available(slot, block)
+        });
+    }
+
+    /// The execution client is asked for a payload that is built from these. `s` has the rules of
+    /// its slot.
+    pub fn payload_attributes<'a>(&self, s: &Spec, next: impl FnOnce() -> NextPayload<'a>) {
+        self.tell(Topic::PayloadAttributes, || {
+            Event::payload_attributes(s, &next())
         });
     }
 
