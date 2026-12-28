@@ -57,7 +57,7 @@ pub(super) fn state(s: &Spec) -> BeaconState {
         }
     }
     if s.has(Fork::Izar) {
-        state.attesting_sets = Seq::new(attesting_sets());
+        state.attesting_sets = Memo::new(Seq::new(attesting_sets()));
     }
     state
 }

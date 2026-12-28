@@ -9,7 +9,7 @@ use crate::shuffle::Shuffle;
 use crate::step::Step;
 use crate::validators::is_active;
 use hashes::low_word;
-use types::{AttestingSet, FAR_FUTURE, Fork, Root, Seq, Validator};
+use types::{AttestingSet, FAR_FUTURE, Fork, Memo, Root, Seq, Validator};
 
 /// Where a validator stands among those who could be in the core, the best first: how much
 /// its balance lacks to the largest one, a lot that is drawn anew for each epoch, and its
@@ -208,13 +208,13 @@ impl<'a> Step<'a> {
 
     fn keep_attesting_set(&mut self, set: AttestingSet) -> Outcome {
         let place = remainder(set.epoch, self.s.attesting_set_epochs);
-        match self.state.attesting_sets.get_mut(place as usize) {
-            Some(kept) => {
-                *kept = set;
-                Ok(())
-            }
-            None => Err(Invalid::SHORT),
+        let mut sets = self.state.attesting_sets.to_vec();
+        match sets.get_mut(place as usize) {
+            Some(kept) => *kept = set,
+            None => return Err(Invalid::SHORT),
         }
+        self.state.attesting_sets = Memo::new(Seq::new(sets));
+        Ok(())
     }
 
     /// Fixes who attests in the epoch after the next one.
