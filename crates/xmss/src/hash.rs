@@ -26,7 +26,7 @@ const TAG: &[u8; 8] = b"leanXMSS";
 pub(crate) const FRAME: [u8; 20] = *b"\x00\x12leanXMSS:160-v1\x00\x00\x00";
 
 /// The first 20 bytes of a hash.
-fn cut(hash: &[u8; 32]) -> Node {
+pub(crate) fn cut(hash: &[u8; 32]) -> Node {
     let mut node = [0; NODE];
     node.copy_from_slice(&hash[..NODE]);
     node
@@ -51,11 +51,21 @@ fn begin(message: &mut [u8], own: &Node, kind: u8, a: u32, b: u32, c: u32) {
     message[NODE..START].copy_from_slice(&place(kind, a, b, c));
 }
 
+/// What a step of a chain hashes: where it is, and the value.
+pub(crate) type StepInput = [u8; START + NODE];
+
+/// The input of the step of a chain from a position, where it has some value.
+pub(crate) fn step_input(own: &Node, leaf: u32, chain: u32, from: u8, value: &Node) -> StepInput {
+    let mut message = [0; START + NODE];
+    begin(&mut message, own, CHAIN, leaf, chain, from as u32);
+    message[START..].copy_from_slice(value);
+    message
+}
+
 /// The value of a chain at position `to`, from the one at position `from`, which is lower.
 /// Each step hashes the value with the place of the step.
 pub(crate) fn chain(own: &Node, leaf: u32, chain: u32, from: u8, to: u8, value: Node) -> Node {
-    let mut message = [0; START + NODE];
-    begin(&mut message, own, CHAIN, leaf, chain, 0);
+    let mut message = step_input(own, leaf, chain, from, &value);
     let mut value = value;
     let mut at = from;
     while at < to {
@@ -67,30 +77,46 @@ pub(crate) fn chain(own: &Node, leaf: u32, chain: u32, from: u8, to: u8, value: 
     value
 }
 
-/// The value of a chain at its end, position 3, from the one at some position.
-pub(crate) fn walk(own: &Node, leaf: u32, number: u32, from: u8, value: Node) -> Node {
-    chain(own, leaf, number, from, 3, value)
-}
-
-/// A leaf of the tree: the hash of the ends of its chains.
-pub(crate) fn leaf(own: &Node, leaf: u32, ends: &[Node; CHAINS]) -> Node {
-    let mut message = [0; START];
+/// What is hashed to a leaf of the tree: the ends of its chains.
+pub(crate) fn leaf_input(
+    own: &Node,
+    leaf: u32,
+    ends: &[Node; CHAINS],
+) -> [u8; START + CHAINS * NODE] {
+    let mut message = [0; START + CHAINS * NODE];
     begin(&mut message, own, LEAF, leaf, 0, 0);
-    let mut whole = Vec::with_capacity(START + CHAINS * NODE);
-    whole.extend_from_slice(&message);
-    for end in ends {
-        whole.extend_from_slice(end);
+    let mut i = 0;
+    while i < CHAINS {
+        let at = START + i * NODE;
+        message[at..at + NODE].copy_from_slice(&ends[i]);
+        i += 1;
     }
-    cut(&keccak256(&whole))
+    message
 }
 
-/// Node `index` at some height, from the two below it.
-pub(crate) fn parent(own: &Node, height: u32, index: u32, left: &Node, right: &Node) -> Node {
+/// A leaf of the tree.
+pub(crate) fn leaf(own: &Node, leaf: u32, ends: &[Node; CHAINS]) -> Node {
+    cut(&keccak256(&leaf_input(own, leaf, ends)))
+}
+
+/// What is hashed to node `index` at some height: the two below it.
+pub(crate) fn parent_input(
+    own: &Node,
+    height: u32,
+    index: u32,
+    left: &Node,
+    right: &Node,
+) -> [u8; START + 2 * NODE] {
     let mut message = [0; START + 2 * NODE];
     begin(&mut message, own, TREE, 0, height, index);
     message[START..START + NODE].copy_from_slice(left);
     message[START + NODE..].copy_from_slice(right);
-    cut(&keccak256(&message))
+    message
+}
+
+/// Node `index` at some height, from the two below it.
+pub(crate) fn parent(own: &Node, height: u32, index: u32, left: &Node, right: &Node) -> Node {
+    cut(&keccak256(&parent_input(own, height, index, left, right)))
 }
 
 /// What SHAKE256 makes of the key's number, a place and the seed. Only the seed's holder can

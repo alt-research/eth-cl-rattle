@@ -1,65 +1,92 @@
-// Eight numbers side by side, for builds by Cargo. Stable Rust has no vectors of its
-// own yet, so this stands in for `std::simd::u32x8`, with the few operations that
-// SHA-256 needs. The builds with proofs use the real one.
+// Numbers side by side, for builds by Cargo. Stable Rust has no vectors of its own yet, so
+// `Lanes` stands in for `std::simd::u32x8`, with the few operations that SHA-256 needs, and
+// `LongLanes` for `std::simd::u64x4`, with those of Keccak. The builds with proofs use the
+// real ones.
 
-use std::ops::{Add, BitAnd, BitOr, BitXor, Shl, Shr};
+use std::ops::{Add, BitAnd, BitOr, BitXor, Not, Shl, Shr};
+
+/// Whether four messages side by side take Keccak less time than one after the other. With these
+/// lanes they don't.
+pub const FOUR_ARE_FASTER: bool = false;
 
 #[derive(Clone, Copy)]
 pub struct Lanes([u32; 8]);
 
-impl Lanes {
-    pub fn splat(value: u32) -> Lanes {
-        Lanes([value; 8])
-    }
-
-    pub fn from_array(lanes: [u32; 8]) -> Lanes {
-        Lanes(lanes)
-    }
-}
+#[derive(Clone, Copy)]
+pub struct LongLanes([u64; 4]);
 
 macro_rules! by_lane {
-    ($trait:ident, $method:ident, |$a:ident, $b:ident| $result:expr) => {
-        impl $trait for Lanes {
-            type Output = Lanes;
+    ($Lanes:ident: $trait:ident, $method:ident, |$a:ident, $b:ident| $result:expr) => {
+        impl $trait for $Lanes {
+            type Output = $Lanes;
 
-            fn $method(self, other: Lanes) -> Lanes {
+            fn $method(self, other: $Lanes) -> $Lanes {
                 let mut out = self.0;
                 for (place, $b) in out.iter_mut().zip(other.0) {
                     let $a = *place;
                     *place = $result;
                 }
-                Lanes(out)
+                $Lanes(out)
             }
         }
     };
 }
 
-by_lane!(Add, add, |a, b| a.wrapping_add(b));
-by_lane!(BitAnd, bitand, |a, b| a & b);
-by_lane!(BitOr, bitor, |a, b| a | b);
-by_lane!(BitXor, bitxor, |a, b| a ^ b);
+macro_rules! shift_lanes {
+    ($Lanes:ident: $trait:ident<$T:ident>, $method:ident, $shift:ident) => {
+        impl $trait<$T> for $Lanes {
+            type Output = $Lanes;
 
-impl Shl<u32> for Lanes {
-    type Output = Lanes;
-
-    fn shl(self, amount: u32) -> Lanes {
-        let mut out = self.0;
-        for place in out.iter_mut() {
-            *place = place.wrapping_shl(amount);
+            fn $method(self, amount: $T) -> $Lanes {
+                let mut out = self.0;
+                for place in out.iter_mut() {
+                    *place = place.$shift(amount as u32);
+                }
+                $Lanes(out)
+            }
         }
-        Lanes(out)
+    };
+}
+
+macro_rules! lanes {
+    ($Lanes:ident: $T:ident $count:literal) => {
+        impl $Lanes {
+            pub fn splat(value: $T) -> $Lanes {
+                $Lanes([value; $count])
+            }
+
+            pub fn from_array(lanes: [$T; $count]) -> $Lanes {
+                $Lanes(lanes)
+            }
+        }
+
+        by_lane!($Lanes: BitAnd, bitand, |a, b| a & b);
+        by_lane!($Lanes: BitOr, bitor, |a, b| a | b);
+        by_lane!($Lanes: BitXor, bitxor, |a, b| a ^ b);
+        shift_lanes!($Lanes: Shl<$T>, shl, wrapping_shl);
+        shift_lanes!($Lanes: Shr<$T>, shr, wrapping_shr);
+    };
+}
+
+lanes!(Lanes: u32 8);
+lanes!(LongLanes: u64 4);
+by_lane!(Lanes: Add, add, |a, b| a.wrapping_add(b));
+
+impl LongLanes {
+    pub fn to_array(self) -> [u64; 4] {
+        self.0
     }
 }
 
-impl Shr<u32> for Lanes {
-    type Output = Lanes;
+impl Not for LongLanes {
+    type Output = LongLanes;
 
-    fn shr(self, amount: u32) -> Lanes {
+    fn not(self) -> LongLanes {
         let mut out = self.0;
         for place in out.iter_mut() {
-            *place = place.wrapping_shr(amount);
+            *place = !*place;
         }
-        Lanes(out)
+        LongLanes(out)
     }
 }
 

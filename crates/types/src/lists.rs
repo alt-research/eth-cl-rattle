@@ -7,7 +7,8 @@ use crate::spec::Spec;
 use hashes::{sha256_level, sha256_pair};
 use ssz::Fault;
 use ssz::merkle::{
-    Root, ZERO_ROOT, chunks_of, merkleize, merkleize_progressive, mix_in_length, number_chunk,
+    Root, ZERO_ROOT, chunks_of, depth_for, merkleize, merkleize_progressive, mix_in_length,
+    number_chunk, roots_side_by_side,
 };
 use ssz::pages::Pages;
 use ssz::parts::{patch_offset, reserve_offset, write_bit_list};
@@ -266,8 +267,51 @@ fn block_roots<T: Ssz>(s: &Spec, items: &[T], roots: &mut Vec<Root>) {
         roots.extend_from_slice(&tops);
         return;
     }
+    if add_roots_of_vectors(s, items, roots) {
+        return;
+    }
     for item in items {
         roots.push(item.root(s));
+    }
+}
+
+/// How many vectors are hashed side by side: as many as SHA-256 has lanes.
+const VECTORS: usize = 8;
+
+/// Adds the roots of vectors of numbers, such as signatures, whose trees all have the same
+/// shape. For others, nothing is added and the answer is false.
+fn add_roots_of_vectors<T: Ssz>(s: &Spec, items: &[T], roots: &mut Vec<Root>) -> bool {
+    let before = roots.len();
+    for some in items.chunks(VECTORS) {
+        let Some(tops) = tops_of_vectors(s, some) else {
+            roots.truncate(before);
+            return false;
+        };
+        roots.extend_from_slice(&tops);
+    }
+    true
+}
+
+/// The roots of a few vectors of numbers with the same shape, and `None` for others.
+fn tops_of_vectors<T: Ssz>(s: &Spec, items: &[T]) -> Option<Vec<Root>> {
+    let mut chunks = Vec::new();
+    let mut shape = None;
+    let mut before = 0usize;
+    for item in items {
+        let depth = item.vector_into(s, &mut chunks)?;
+        let found = (chunks.len().checked_sub(before)?, depth);
+        if shape.is_some_and(|shape| shape != found) {
+            return None;
+        }
+        shape = Some(found);
+        before = chunks.len();
+    }
+    let (width, depth) = shape?;
+    let tops = roots_side_by_side(chunks, width, depth);
+    if tops.len() == items.len() {
+        Some(tops)
+    } else {
+        None
     }
 }
 
@@ -372,6 +416,18 @@ impl<T: Ssz, C: Capacity> Ssz for Seq<T, C> {
     fn root(&self, s: &Spec) -> Root {
         let length = self.items.len() as u64;
         items_root(s, &[&self.items[..]], length, C::shape(s))
+    }
+
+    fn vector_into(&self, s: &Spec, chunks: &mut Vec<Root>) -> Option<usize> {
+        let Shape::Vector(n) = C::shape(s) else {
+            return None;
+        };
+        let length = self.items.len() as u64;
+        if T::PACKED == 0 || length == 0 || length > n {
+            return None;
+        }
+        add_chunks(s, &self.items, chunks);
+        Some(depth_for(chunk_count::<T>(n)))
     }
 
     fn compare(&self, other: &Self, s: &Spec, place: &str, found: &mut Vec<Difference>) {

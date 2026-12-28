@@ -14,8 +14,9 @@ use std::sync::Arc;
 use transition::{Outcome, PqCheck, Shared, Unchecked, WRONG_SIGNATURE, ensure};
 use types::{BeaconState, Spec, Ssz, Validator, Validators};
 
-/// A thread gets at least so many signatures, or keys to add up.
+/// A thread gets at least so many signatures, those from Izar on, or keys to add up.
 pub const FEWEST_SETS: usize = 3;
+pub const FEWEST_PQ_CHECKS: usize = 8;
 pub const FEWEST_KEYS: usize = 1500;
 
 /// Checks a block's signatures and its state's root on up to `threads` threads. `s` has the
@@ -133,24 +134,20 @@ pub fn are_signed(sets: &[SignatureSet], threads: usize) -> bool {
     sets.is_empty() || verify_batch(sets)
 }
 
-/// The same for those from Izar on, each of which is checked by itself.
-fn are_pq_signed(checks: &[PqCheck], threads: usize) -> bool {
-    let half = checks.len() / 2;
+/// The same for those from Izar on, a few of which are checked side by side.
+pub(crate) fn are_pq_signed(checks: &[PqCheck], threads: usize) -> bool {
+    // Whole fours to the left, so that only the last few are fewer.
+    let half = (checks.len() / 2).div_ceil(4).saturating_mul(4);
     if threads >= 2
-        && half >= 1
+        && checks.len() / 2 >= FEWEST_PQ_CHECKS
         && let (Some(left), Some(right)) = (checks.get(..half), checks.get(half..))
     {
         let share = threads / 2;
         let (a, b) = both(
-            || are_pq_signed(left, share),
-            || are_pq_signed(right, threads.saturating_sub(share)),
+            || are_pq_signed(left, threads.saturating_sub(share)),
+            || are_pq_signed(right, share),
         );
         return a && b;
     }
-    for check in checks {
-        if !check.is_right() {
-            return false;
-        }
-    }
-    true
+    PqCheck::are_right(checks)
 }

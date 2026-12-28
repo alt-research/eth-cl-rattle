@@ -264,7 +264,7 @@ Caveats:
   built has none.
 - **Threads**: of the crates, only `crates/cores` starts them, to hash the lists of a state
   that was just read, and to check a block in `beacon node`. `beacon blocks` starts them too, to decompress public keys before the
-  first block, and `--threads 1` leaves both out. `beacon node` has one for each of its parts
+  first block and to check each block, and `--threads 1` leaves all of that out. `beacon node` has one for each of its parts
   and two for each connection over TCP. All start through Rattle's library, so the proofs cover
   them, and safe code has no data races.
 
@@ -392,8 +392,10 @@ blocks took 100 s.
 The threads do two things. After `beacon` reads a state, it hashes the state's lists on
 them, as [below](#the-root-of-a-state-that-was-just-read). Before the first of four or more
 blocks, `beacon blocks` splits the public keys of the active validators among them, and each
-decompresses its part. Applying a block is still the work of one thread, so the last two
-rows stay as they are. The machine has 32 threads on 16 cores.
+decompresses its part. When the rows above were measured, applying a block was still the work of
+one thread, so the last two rows stayed as they are. By now `beacon blocks` also checks a block's
+signatures and the root of its state on them, as `beacon node` does. The machine has 32 threads on
+16 cores.
 
 The rows above were measured before the state was hashed on threads, and before square
 roots took fewer steps. Later, on the same machine, Hoodi's blocks took 40.2 s with both and

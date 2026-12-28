@@ -610,7 +610,7 @@ container! {
         builder_pq_registrations:
             Tracked<BuilderPqRegistration, shape::Unlimited> [from Heze until Izar];
         /// Those of the last epoch, this one and the next, by the epoch modulo their number.
-        attesting_sets: Seq<AttestingSet, shape::AttestingSets> [from Izar];
+        attesting_sets: Memo<Seq<AttestingSet, shape::AttestingSets>> [from Izar];
         core_entry_balance: u64 [from Izar];
     }
 }

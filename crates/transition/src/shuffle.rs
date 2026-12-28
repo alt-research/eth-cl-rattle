@@ -47,14 +47,19 @@ impl Shuffle {
         }
     }
 
+    /// The place that a round may swap with place `index`.
+    fn flip(&self, pivot: u64, index: u64) -> u64 {
+        // Both are less than the count, and that is much less than 2^63.
+        let sum = pivot.wrapping_add(self.count).wrapping_sub(index);
+        remainder(sum, self.count)
+    }
+
     /// Where the element comes from that the shuffle puts in place `index`.
     pub fn at(&self, index: u64) -> u64 {
         let mut index = index;
         let mut round = 0usize;
         for pivot in &self.pivots {
-            // Both are less than the count, and that is much less than 2^63.
-            let sum = pivot.wrapping_add(self.count).wrapping_sub(index);
-            let flip = remainder(sum, self.count);
+            let flip = self.flip(*pivot, index);
             let position = index.max(flip);
             let source = round_hash(&self.seed, round, Some((position / 256) as u32));
             if bit_of(&source, position) {
@@ -63,6 +68,35 @@ impl Shuffle {
             round = round.saturating_add(1);
         }
         index
+    }
+
+    /// The same as `at` for eight places in a row from `first` on, counted round the list. Their
+    /// hashes are made side by side.
+    pub fn eight_from(&self, first: u64) -> [u64; 8] {
+        let mut indices = [0; 8];
+        let mut place = first;
+        for index in indices.iter_mut() {
+            *index = remainder(place, self.count);
+            place = place.wrapping_add(1);
+        }
+        let mut round = 0usize;
+        for pivot in &self.pivots {
+            let mut flips = [0; 8];
+            let mut blocks = [self.round_block(round); 8];
+            for ((index, flip), block) in indices.iter().zip(&mut flips).zip(&mut blocks) {
+                *flip = self.flip(*pivot, *index);
+                let bucket = ((*index).max(*flip) / 256) as u32;
+                block[33..37].copy_from_slice(&bucket.to_le_bytes());
+            }
+            let sources = sha256_blocks(&blocks);
+            for ((index, flip), source) in indices.iter_mut().zip(&flips).zip(&sources) {
+                if bit_of(source, (*index).max(*flip)) {
+                    *index = *flip;
+                }
+            }
+            round = round.saturating_add(1);
+        }
+        indices
     }
 
     /// Shuffles a whole list of `count` elements, which is much faster than one
@@ -87,17 +121,22 @@ impl Shuffle {
         }
     }
 
-    /// Puts the hashes of a round with each of the first buckets in a list, in order.
-    /// They are hashed eight at a time, so there can be a few more.
-    fn round_hashes(&self, round: usize, buckets: usize, hashes: &mut Vec<Root>) {
-        hashes.clear();
-        // The message of `round_hash` takes 37 bytes. With its padding it fills a block.
+    /// What is hashed for a round's bucket 0. The message of `round_hash` takes 37 bytes. With its
+    /// padding it fills a block.
+    fn round_block(&self, round: usize) -> [u8; 64] {
         let mut block = [0u8; 64];
         block[..32].copy_from_slice(&self.seed);
         block[32] = round as u8;
         block[37] = 0x80;
         block[56..].copy_from_slice(&(37u64 * 8).to_be_bytes());
-        let mut blocks = [block; 8];
+        block
+    }
+
+    /// Puts the hashes of a round with each of the first buckets in a list, in order.
+    /// They are hashed eight at a time, so there can be a few more.
+    fn round_hashes(&self, round: usize, buckets: usize, hashes: &mut Vec<Root>) {
+        hashes.clear();
+        let mut blocks = [self.round_block(round); 8];
         let mut bucket = 0usize;
         while bucket < buckets {
             let mut lane = 0;

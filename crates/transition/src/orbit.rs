@@ -5,11 +5,10 @@
 use crate::constants::DOMAIN_ORBIT;
 use crate::edit::Edit;
 use crate::math::{Invalid, Outcome, add, at, ensure, multiply, remainder};
-use crate::shuffle::Shuffle;
 use crate::step::Step;
 use crate::validators::is_active;
-use hashes::low_word;
-use types::{AttestingSet, FAR_FUTURE, Fork, Root, Seq, Validator};
+use hashes::{low_word, sha256_blocks};
+use types::{AttestingSet, FAR_FUTURE, Fork, Memo, Root, Seq, Validator};
 
 /// Where a validator stands among those who could be in the core, the best first: how much
 /// its balance lacks to the largest one, a lot that is drawn anew for each epoch, and its
@@ -54,6 +53,27 @@ pub(crate) fn is_candidate(validator: &Validator, epoch: u64) -> bool {
     is_active(validator, epoch) && !validator.slashed()
 }
 
+/// The lots that the seed of an epoch gives to validators: the first word of the hash of the
+/// seed and the index, as `slot_seed` has it for a slot. They are drawn eight at a time.
+pub(crate) fn lots(seed: &Root, indices: &[u64]) -> Vec<u64> {
+    // The message takes 40 bytes. With its padding it fills a block.
+    let mut block = [0u8; 64];
+    block[..32].copy_from_slice(seed);
+    block[40] = 0x80;
+    block[56..].copy_from_slice(&(40u64 * 8).to_be_bytes());
+    let mut blocks = [block; 8];
+    let mut lots = Vec::with_capacity(indices.len());
+    for some in indices.chunks(8) {
+        for (block, index) in blocks.iter_mut().zip(some) {
+            block[32..40].copy_from_slice(&index.to_le_bytes());
+        }
+        for (_, hash) in some.iter().zip(&sha256_blocks(&blocks)) {
+            lots.push(low_word(hash));
+        }
+    }
+    lots
+}
+
 impl<'a> Step<'a> {
     /// The core and the orbit of the last epoch, this one or the next.
     pub fn attesting_set(&self, epoch: u64) -> Outcome<&AttestingSet> {
@@ -95,26 +115,27 @@ impl<'a> Step<'a> {
         candidates
     }
 
-    fn rank(&self, seed: &Root, index: u64, balance: u64) -> Rank {
-        let most = self.s.max_effective_balance_izar;
-        let lot = low_word(&self.slot_seed(seed, index));
-        (most.saturating_sub(balance), lot, index)
-    }
-
     /// Those who can enter the core of an epoch and those who are in it, the best first.
     fn ranks(&self, epoch: u64, in_core: &[bool]) -> Outcome<Vec<Rank>> {
         let seed = self.seed(epoch, DOMAIN_ORBIT)?;
-        let mut ranks = Vec::new();
+        let mut indices = Vec::new();
+        let mut balances = Vec::new();
         let mut i = 0u64;
         for page in self.state.validators.pages() {
             for validator in page.iter() {
                 let can_enter =
                     is_candidate(validator, epoch) && validator.exit_epoch == FAR_FUTURE;
                 if can_enter || is_marked(in_core, i) {
-                    ranks.push(self.rank(&seed, i, validator.effective_balance));
+                    indices.push(i);
+                    balances.push(validator.effective_balance);
                 }
                 i = i.saturating_add(1);
             }
+        }
+        let most = self.s.max_effective_balance_izar;
+        let mut ranks = Vec::with_capacity(indices.len());
+        for ((index, balance), lot) in indices.iter().zip(&balances).zip(&lots(&seed, &indices)) {
+            ranks.push((most.saturating_sub(*balance), *lot, *index));
         }
         ranks.sort();
         Ok(ranks)
@@ -184,7 +205,7 @@ impl<'a> Step<'a> {
     }
 
     /// Draws the orbit that goes with a core.
-    fn with_orbit(&self, epoch: u64, core: Vec<u64>) -> Outcome<AttestingSet> {
+    pub(crate) fn with_orbit(&self, epoch: u64, core: Vec<u64>) -> Outcome<AttestingSet> {
         let in_core = marked(self.state.validators.len(), &core);
         let mut candidates = self.candidates(epoch);
         candidates.retain(|index| !is_marked(&in_core, *index));
@@ -192,9 +213,10 @@ impl<'a> Step<'a> {
         let mut orbit = Vec::new();
         if total > 0 {
             let seed = self.seed(epoch, DOMAIN_ORBIT)?;
-            let order = Shuffle::new(seed, total, self.s.shuffle_round_count);
-            for i in 0..self.s.orbit_size.min(total) {
-                orbit.push(*at(&candidates, order.at(i) as usize)?);
+            // One place takes a hash for each round, and the whole list only one for 256 places.
+            let order = self.shuffled(&candidates, &seed)?;
+            for index in order.iter().take(self.s.orbit_size as usize) {
+                orbit.push(*index as u64);
             }
         }
         orbit.sort();
@@ -208,13 +230,13 @@ impl<'a> Step<'a> {
 
     fn keep_attesting_set(&mut self, set: AttestingSet) -> Outcome {
         let place = remainder(set.epoch, self.s.attesting_set_epochs);
-        match self.state.attesting_sets.get_mut(place as usize) {
-            Some(kept) => {
-                *kept = set;
-                Ok(())
-            }
-            None => Err(Invalid::SHORT),
+        let mut sets = self.state.attesting_sets.to_vec();
+        match sets.get_mut(place as usize) {
+            Some(kept) => *kept = set,
+            None => return Err(Invalid::SHORT),
         }
+        self.state.attesting_sets = Memo::new(Seq::new(sets));
+        Ok(())
     }
 
     /// Fixes who attests in the epoch after the next one.

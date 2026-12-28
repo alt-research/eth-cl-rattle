@@ -291,12 +291,18 @@ fn each_vote_in_a_block_has_one_signature() {
         signed.message.parent_root = [1; 32];
         signed.message.body.attestations = Seq::new(vec![attestation]);
         signed.message.body.attester_slashings = Seq::new(vec![slashing]);
-        let verdict = at_slot(&mut store, &mut seen, slots, |gate| gate.block(&signed));
+        let (verdict, root) = at_slot(&mut store, &mut seen, slots, |gate| {
+            let mut root = None;
+            (gate.block_with_root(&signed, &mut root), root)
+        });
         let refused = Err(Refusal::Reject(
             "a block has votes with too few or too many signatures",
         ));
         assert_eq!(verdict == refused, is_refused, "{counts:?}: {verdict:?}");
         assert!(is_refused || matches!(verdict, Err(Refusal::Ignore(_))));
+        // The root is only worked out for a block that gets so far.
+        let expected = (!is_refused).then(|| signed.message.root(&izar));
+        assert_eq!(root, expected);
     }
 }
 

@@ -5,11 +5,13 @@ use crate::edit::Edit;
 use crate::math::{Outcome, ensure, remainder, subtract};
 use crate::orbit::has;
 use crate::post_quantum::{is_vrf_proof, mix_in};
+use crate::rooted::Rooted;
+use crate::signing::signing_root_of;
 use crate::step::Step;
 use hashes::sha256;
 use types::{
-    AttesterSlashing, BeaconBlock, BeaconBlockBody, BeaconBlockHeader, Eth1Data, Fork,
-    SignedBeaconBlock, Spec, Ssz,
+    AttesterSlashing, BeaconBlock, BeaconBlockBody, BeaconBlockHeader, Eth1Data, Fork, Root, Spec,
+    Ssz,
 };
 
 /// Whether a block has no more signatures of attesters than it may have, from Izar on. They
@@ -55,21 +57,28 @@ pub fn slashing_signatures(slashing: &AttesterSlashing) -> u64 {
 
 impl<'a> Step<'a> {
     /// Notes that the proposer has to have signed the block.
-    pub fn expect_block_signature(&mut self, signed: &SignedBeaconBlock) -> Outcome {
+    pub fn expect_block_signature(&mut self, block: &Rooted) -> Outcome {
+        let signed = block.signed();
+        let domain = self.domain(DOMAIN_BEACON_PROPOSER, self.current_epoch());
+        let message = signing_root_of(&block.root(), &domain);
         let index = signed.message.proposer_index;
-        let epoch = self.current_epoch();
-        let message = self.message(&signed.message, DOMAIN_BEACON_PROPOSER, epoch);
         self.expect_signed_by(index, &message, &signed.signature, &signed.pq_signature)
     }
 
     /// Applies a block for the state's slot.
     pub fn process_block(&mut self, block: &BeaconBlock) -> Outcome {
+        let body_root = block.body.root(&self.s);
+        self.process_block_with(block, &body_root)
+    }
+
+    /// The same if the root of its body is known.
+    pub(crate) fn process_block_with(&mut self, block: &BeaconBlock, body_root: &Root) -> Outcome {
         let body = &block.body;
         let parent_slot = self.state.latest_block_header.slot;
         if self.s.has(Fork::Gloas) {
             self.process_parent_execution_payload(block)?;
         }
-        self.process_block_header(block)?;
+        self.process_header(block, body_root)?;
         if self.s.has(Fork::Gloas) {
             self.process_expected_withdrawals()?;
             self.process_execution_payload_bid(&body.signed_execution_payload_bid)?;
@@ -91,6 +100,11 @@ impl<'a> Step<'a> {
     }
 
     pub fn process_block_header(&mut self, block: &BeaconBlock) -> Outcome {
+        let body_root = block.body.root(&self.s);
+        self.process_header(block, &body_root)
+    }
+
+    fn process_header(&mut self, block: &BeaconBlock, body_root: &Root) -> Outcome {
         ensure(block.slot == self.state.slot, "a block is for another slot")?;
         ensure(
             block.slot > self.state.latest_block_header.slot,
@@ -114,7 +128,7 @@ impl<'a> Step<'a> {
             parent_root: block.parent_root,
             // Known once the block is processed. The next slot fills it in.
             state_root: [0; 32],
-            body_root: block.body.root(&self.s),
+            body_root: *body_root,
         };
         Ok(())
     }

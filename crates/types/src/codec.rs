@@ -43,6 +43,12 @@ pub trait Ssz: Sized {
         None
     }
 
+    /// Adds the chunks of a vector of numbers, and gives the depth of its tree. `None` for all
+    /// others. Then nothing was added.
+    fn vector_into(&self, _s: &Spec, _chunks: &mut Vec<Root>) -> Option<usize> {
+        None
+    }
+
     /// The two chunks of a value that has just two, whose root is their hash.
     fn halves(&self) -> Option<(Root, Root)> {
         None

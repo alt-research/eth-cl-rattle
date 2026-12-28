@@ -5,12 +5,12 @@ use crate::confirmation::View;
 use crate::resting::stays_long;
 use crate::store::{CheckpointState, PayloadVote};
 use crate::tree::{add_score, pending};
-use crate::{RESTING, Store, Wanted};
-use transition::{Invalid, Shared, Step, Totals};
+use crate::{Begun, RESTING, Store, Wanted};
+use transition::{Invalid, Outcome, Rooted, Shared, Step, Totals};
 use types::{
     Aside, Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
-    Bits, Checkpoint, Extra, FAR_FUTURE, Fork, PqSignature, Root, Seq, SignedBeaconBlock, Spec,
-    Ssz, Validator, ValidatorPqRegistration,
+    Bits, Checkpoint, Extra, FAR_FUTURE, Fork, Memo, PqSignature, Root, Seq, SignedBeaconBlock,
+    Spec, Ssz, Validator, ValidatorPqRegistration,
 };
 
 const COUNT: u64 = 64;
@@ -258,7 +258,7 @@ fn changing_core(s: &Spec) -> Store {
                 orbit_candidate_count: COUNT - CORE,
             });
         }
-        state.attesting_sets = Seq::new(sets);
+        state.attesting_sets = Memo::new(Seq::new(sets));
         let seats = 2 * s.slots_per_epoch as usize;
         state.proposer_lookahead = Seq::new(vec![0; seats]);
     })
@@ -293,9 +293,11 @@ fn committees_come_from_the_chain_as_it_was() {
     // A later block's state, which only has the committees of later epochs.
     let mut state = store.entries[0].state.clone().unwrap();
     state.slot = 4 * slots;
-    for (place, epoch) in [(0, 3), (1, 4), (2, 5)] {
-        state.attesting_sets.get_mut(place).unwrap().epoch = epoch;
+    let mut sets = state.attesting_sets.to_vec();
+    for (set, epoch) in sets.iter_mut().zip([3, 4, 5]) {
+        set.epoch = epoch;
     }
+    state.attesting_sets = Memo::new(Seq::new(sets));
     let mut block = BeaconBlock::zero(&store.s);
     block.slot = 4 * slots;
     block.parent_root = store.entries[0].root;
@@ -407,12 +409,12 @@ fn totals_follow_the_votes() {
 fn who_signed_twice_counts_for_the_block_even_if_slashed() {
     let s = spec(0);
     let mut store = store(&s, |state| {
-        state.attesting_sets = Seq::new(vec![AttestingSet {
+        state.attesting_sets = Memo::new(Seq::new(vec![AttestingSet {
             epoch: 0,
             core: Seq::new((0..CORE).collect()),
             orbit: Seq::new((CORE..CORE + 8).collect()),
             orbit_candidate_count: COUNT - CORE,
-        }]);
+        }]));
         for index in 0..COUNT as usize {
             state.validators.get_mut(index).unwrap().set_slashed();
         }
@@ -1044,4 +1046,23 @@ fn many_epochs_are_left_to_others() {
     store.rests = false;
     assert!(store.checkpoint_state(&checkpoint(7)).is_ok());
     assert_eq!(store.take_wanted(), []);
+}
+
+/// The root of a block depends on the rules of its fork. One by those of another fork would give
+/// the block another name.
+#[test]
+fn a_root_is_by_the_rules_of_the_slot() {
+    let s = spec(1);
+    let mut store = store(&s, |_| {});
+    let slots = s.slots_per_epoch;
+    go_to(&mut store, slots);
+    let mut signed = SignedBeaconBlock::zero(&s.at(Fork::Izar));
+    signed.message.slot = slots;
+    let refused = |outcome: Outcome<Option<Begun>>| {
+        outcome.is_err_and(|invalid| invalid.0 == "a block has the root of another fork")
+    };
+    let other = Rooted::new(&s.at(Fork::Heze), &signed);
+    assert!(refused(store.begin_rooted(&other, true)));
+    let own = Rooted::new(&s.at(Fork::Izar), &signed);
+    assert!(!refused(store.begin_rooted(&own, true)));
 }

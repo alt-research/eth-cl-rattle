@@ -50,6 +50,10 @@ fn both_ways_agree() {
             for i in 0..count {
                 assert_eq!(items[i as usize] as u64, shuffle.at(i));
             }
+            for first in (0..count).chain([u64::MAX - 20, u64::MAX - 7]) {
+                let expected = std::array::from_fn(|i| shuffle.at((first + i as u64) % count));
+                assert_eq!(shuffle.eight_from(first), expected);
+            }
         }
     }
 }
@@ -288,5 +292,77 @@ fn a_flat_list_of_balances_picks_the_same() {
         let mut state = BeaconState::zero(&s);
         state.validators.replace(validators.clone());
         assert!(Step::new(&s, &mut state, &mut shared).weigh().is_none());
+    }
+}
+
+#[test]
+fn lots_are_the_hashes_of_the_seed_and_each_index() {
+    use crate::orbit::lots;
+    use hashes::{low_word, sha256};
+    let seed = sha256(b"seed");
+    for count in 0..30u64 {
+        let indices: Vec<u64> = (0..count).map(|i| i * i * 0x1_0000_0301).collect();
+        let mut expected = Vec::new();
+        for index in &indices {
+            let mut message = seed.to_vec();
+            message.extend(index.to_le_bytes());
+            expected.push(low_word(&sha256(&message)));
+        }
+        assert_eq!(lots(&seed, &indices), expected);
+    }
+}
+
+#[test]
+fn the_orbit_is_drawn_like_one_place_after_another() {
+    use crate::constants::DOMAIN_ORBIT;
+    use crate::{Shared, Step};
+    let mut s = rewards::spec(types::Fork::Izar);
+    let mut state = rewards::state(&s);
+    for size in [0, 1, 5, 1000] {
+        s.orbit_size = size;
+        let mut shared = Shared::new();
+        let step = Step::new(&s, &mut state, &mut shared);
+        let epoch = step.current_epoch();
+        let core = vec![7, 1, 30];
+        let set = step.with_orbit(epoch, core.clone()).unwrap();
+        let mut candidates = step.candidates(epoch);
+        candidates.retain(|index| !core.contains(index));
+        let total = candidates.len() as u64;
+        assert!(total > 5);
+        let seed = step.seed(epoch, DOMAIN_ORBIT).unwrap();
+        let order = Shuffle::new(seed, total, s.shuffle_round_count);
+        let mut expected = Vec::new();
+        for i in 0..size.min(total) {
+            expected.push(candidates[order.at(i) as usize]);
+        }
+        expected.sort();
+        assert_eq!(set.orbit.to_vec(), expected);
+        assert_eq!(set.core.to_vec(), core);
+        assert_eq!(set.orbit_candidate_count, total);
+    }
+}
+
+#[test]
+fn who_has_the_most_balance_is_selected_in_the_shuffled_order() {
+    use crate::{Shared, Step};
+    use types::{BeaconState, Fork, Spec, Ssz, Validator};
+    let s = Spec::mainnet(Fork::Gloas);
+    let mut state = BeaconState::zero(&s);
+    let mut validator = Validator::zero(&s);
+    validator.effective_balance = s.max_effective_balance_electra;
+    state.validators.replace(vec![validator; 300]);
+    let mut shared = Shared::new();
+    let step = Step::new(&s, &mut state, &mut shared);
+    for count in [1, 7, 8, 13, 300] {
+        let candidates: Vec<u64> = (0..count).rev().collect();
+        let order = Shuffle::new([7; 32], count, s.shuffle_round_count);
+        for size in [1, 8, 30] {
+            let mut expected = Vec::new();
+            for i in 0..size {
+                expected.push(candidates[order.at(i % count) as usize]);
+            }
+            let selected = step.select(&candidates, &[7; 32], size, true, &[]);
+            assert!(selected == Ok(expected));
+        }
     }
 }

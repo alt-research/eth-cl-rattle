@@ -235,11 +235,16 @@ impl<'a> Step<'a> {
         let mut selected = Vec::new();
         let most = multiply(size, TRIES)?;
         let mut i = 0;
+        let mut places = [0; 8];
         while i < most {
             if selected.len() as u64 >= size {
                 return Ok(selected);
             }
-            let candidate = *at(candidates, order.at(remainder(i, total)) as usize)?;
+            let lane = (i % 8) as usize;
+            if lane == 0 {
+                places = order.eight_from(i);
+            }
+            let candidate = *at(candidates, places[lane] as usize)?;
             let balance = self.effective_balance_of(candidate, weights)?;
             let is_selected = if is_fine {
                 let most = largest_balance(&self.s);

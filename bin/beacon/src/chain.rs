@@ -1629,7 +1629,8 @@ impl<'a> Chain<'a> {
             return Err(Refusal::Reject("a block is of another fork than its topic"));
         }
         self.note_lacking(Need::Vote);
-        let result = self.gate().block(&signed);
+        let mut root = None;
+        let result = self.gate().block_with_root(&signed, &mut root);
         let is_of_use = match result {
             Ok(()) => true,
             Err(Refusal::Reject(_) | Refusal::Known(_)) => false,
@@ -1648,7 +1649,8 @@ impl<'a> Chain<'a> {
         };
         self.note_lacking(need_of(is_of_use));
         if is_of_use {
-            self.hold(None, from, &s, signed, ssz);
+            let root = root.unwrap_or_else(|| signed.message.root(&s));
+            self.hold(None, from, &s, root, signed, ssz);
         }
         result
     }
@@ -1659,12 +1661,13 @@ impl<'a> Chain<'a> {
         number: Option<u64>,
         from: u64,
         s: &Spec,
+        root: Root,
         signed: SignedBeaconBlock,
         ssz: Vec<u8>,
     ) {
         let place = Place {
             slot: signed.message.slot,
-            root: signed.message.root(s),
+            root,
         };
         if self.node.store.find(&place.root).is_some() {
             return;
@@ -1847,7 +1850,8 @@ impl<'a> Chain<'a> {
             Answer::Block(signed) => {
                 let s = self.node.spec_at(signed.message.slot);
                 let ssz = encode(&s, &signed);
-                self.hold(Some(number), from, &s, signed, ssz);
+                let root = signed.message.root(&s);
+                self.hold(Some(number), from, &s, root, signed, ssz);
             }
             Answer::Column(sidecar) => {
                 let (slot, root) = self.block_of(&sidecar);

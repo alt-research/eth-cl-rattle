@@ -212,6 +212,10 @@ pub fn sha256_blocks(blocks: &[[u8; 64]; 8]) -> [[u8; 32]; 8] {
     digests(&compress(&start(), &words))
 }
 
+/// From so many pairs on, eight lanes take less time than one pair after another, also if some
+/// of the lanes have nothing to do.
+const FEWEST_PAIRS: usize = 3;
+
 /// Adds the parents of a tree's level to `above`. If the level has an odd number of
 /// nodes, `spare` is the last one's sibling.
 pub fn sha256_level(below: &[[u8; 32]], spare: &[u8; 32], above: &mut Vec<[u8; 32]>) {
@@ -219,6 +223,13 @@ pub fn sha256_level(below: &[[u8; 32]], spare: &[u8; 32], above: &mut Vec<[u8; 3
     while let Some((nodes, after)) = rest.split_first_chunk::<16>() {
         above.extend_from_slice(&sha256_pairs(nodes));
         rest = after;
+    }
+    let pairs = rest.len().div_ceil(2);
+    if pairs >= FEWEST_PAIRS {
+        let mut nodes = [*spare; 16];
+        nodes[..rest.len()].copy_from_slice(rest);
+        above.extend_from_slice(&sha256_pairs(&nodes)[..pairs]);
+        return;
     }
     while let Some((nodes, after)) = rest.split_first_chunk::<2>() {
         above.push(sha256_pair(&nodes[0], &nodes[1]));

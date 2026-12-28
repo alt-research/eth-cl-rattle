@@ -6,7 +6,7 @@
 // so its time is that of one part times their number, divided by the threads that make them.
 
 use std::time::Instant;
-use xmss::{Key, MESSAGE, PART, part, parts, verify};
+use xmss::{Key, MESSAGE, PART, Signed, part, parts, verify, which_are_right};
 
 /// A test seed, never a real one.
 const SEED: [u8; 32] = [7; 32];
@@ -69,6 +69,37 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     }
     let checked = seconds(start) / signatures.len().max(1) as f64;
     println!("{:<52} {:>9.3} ms", "checking one", checked * 1e3);
+    let mut all = Vec::new();
+    for (message, signature) in &signatures {
+        all.push(Signed {
+            public_key: &public_key,
+            message,
+            signature,
+        });
+    }
+    let start = Instant::now();
+    let are_right = which_are_right(&all);
+    let checked = seconds(start) / signatures.len().max(1) as f64;
+    if are_right.contains(&false) {
+        return Err("a signature is wrong".to_string());
+    }
+    println!(
+        "{:<52} {:>9.4} ms",
+        "checking many together, each",
+        checked * 1e3
+    );
+    // The build with proofs has other vectors than Cargo's, which the tests of the crate use.
+    for wrong in 0..all.len().min(9) {
+        let mut some: Vec<Signed> = all.iter().copied().take(9).collect();
+        some[wrong].message = &[0xff; MESSAGE];
+        for (place, is_right) in which_are_right(&some).iter().enumerate() {
+            if *is_right != (place != wrong) {
+                return Err(format!(
+                    "{wrong} is wrong, and {place} is found to be {is_right}"
+                ));
+            }
+        }
+    }
     Ok(())
 }
 

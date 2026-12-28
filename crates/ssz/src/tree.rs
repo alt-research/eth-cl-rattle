@@ -7,7 +7,7 @@
 
 use crate::merkle::{Root, ZERO_ROOT, close_spine, depth_for, pad, zero_root};
 use crate::pages::Pages;
-use hashes::{sha256_level, sha256_pair, sha256_pairs};
+use hashes::sha256_level;
 
 /// What a tree looks like above its chunks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -471,23 +471,17 @@ fn join_changed(
     }
     changed.truncate(kept);
     let spare = zero_root(height);
-    // Eight parents at a time, as far as that goes.
-    let mut rest = changed.as_slice();
-    while let Some((parents, after)) = rest.split_first_chunk::<8>() {
-        let mut nodes = [ZERO_ROOT; 16];
-        let mut pair = 0;
-        while pair < 8 {
-            let (left, right) = children(below, width, parents[pair], &spare);
-            nodes[2 * pair] = left;
-            nodes[2 * pair + 1] = right;
-            pair += 1;
+    // As many parents at a time as SHA-256 has lanes.
+    for parents in changed.chunks(8) {
+        let mut nodes = Vec::with_capacity(16);
+        for parent in parents {
+            let (left, right) = children(below, width, *parent, &spare);
+            nodes.push(left);
+            nodes.push(right);
         }
-        above.put(parents, &sha256_pairs(&nodes));
-        rest = after;
-    }
-    for parent in rest {
-        let (left, right) = children(below, width, *parent, &spare);
-        above.put(&[*parent], &[sha256_pair(&left, &right)]);
+        let mut hashes = Vec::with_capacity(8);
+        sha256_level(&nodes, &spare, &mut hashes);
+        above.put(parents, &hashes);
     }
 }
 

@@ -4,7 +4,9 @@ use crate::execution::{Execution, NO_ANSWER, Payload, Verdict};
 use crate::store::{Entry, Store};
 use crate::tree::PayloadStatus;
 use std::mem::take;
-use transition::{Invalid, Outcome, Step, Totals, Unchecked, ensure, has_whole_transactions};
+use transition::{
+    Invalid, Outcome, Rooted, Step, Totals, Unchecked, ensure, has_whole_transactions,
+};
 use types::{
     BeaconBlock, BeaconState, ExecutionPayload, ExecutionPayloadHeader, Fork, NewPayloadRequest,
     Root, SignedBeaconBlock, Spec, Ssz,
@@ -142,10 +144,29 @@ impl Store {
         signed: &SignedBeaconBlock,
         is_data_available: bool,
     ) -> Outcome<Option<Begun>> {
-        let block = &signed.message;
-        let fork = self.s.fork_at(self.epoch_of(block.slot));
-        let s = self.s.at(fork);
-        let root = block.root(&s);
+        let s = self.rules_at(signed.message.slot);
+        self.begin_rooted(&Rooted::new(&s, signed), is_data_available)
+    }
+
+    /// The rules of a slot.
+    fn rules_at(&self, slot: u64) -> Spec {
+        self.s.at(self.s.fork_at(self.epoch_of(slot)))
+    }
+
+    /// The same for a block whose root was worked out with the rules of its slot.
+    pub fn begin_rooted(
+        &mut self,
+        rooted: &Rooted,
+        is_data_available: bool,
+    ) -> Outcome<Option<Begun>> {
+        let block = &rooted.signed().message;
+        let s = self.rules_at(block.slot);
+        let fork = s.fork;
+        ensure(
+            rooted.fork() == fork,
+            "a block has the root of another fork",
+        )?;
+        let root = rooted.root();
         if self.find(&root).is_some() {
             return Ok(None);
         }
@@ -166,7 +187,7 @@ impl Store {
             && block.body.execution_payload != ExecutionPayload::zero(&s);
         let mut step = Step::new(&self.s.at(from), &mut state, &mut self.shared);
         step.recall(&totals);
-        let unchecked = step.apply_unchecked(signed)?;
+        let unchecked = step.apply_rooted(rooted)?;
         let totals = step.totals();
         let request = step.payload_request.take();
         Ok(Some(Begun {

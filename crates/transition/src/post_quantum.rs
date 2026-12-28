@@ -4,6 +4,7 @@
 use crate::constants::DOMAIN_RANDAO;
 use hashes::{Hasher, keccak256, shake256};
 use types::{PendingDeposit, PqPubkey, PqSignature, Pubkey, Root, VrfProof, key_in};
+use xmss::Signed;
 
 /// What tells apart the numbers that stand in for the keys of those who registered none.
 const LEGACY_KEY: u8 = 0;
@@ -32,6 +33,29 @@ impl PqCheck {
 
     pub fn is_right(&self) -> bool {
         xmss::verify(&self.key, &self.message, &self.signature)
+    }
+
+    /// Whether each of these is right. Checking a few together takes about a third of the time
+    /// that they take one by one.
+    pub fn which_are_right(checks: &[&PqCheck]) -> Vec<bool> {
+        let mut all = Vec::with_capacity(checks.len());
+        for check in checks {
+            all.push(Signed {
+                public_key: &check.key,
+                message: &check.message,
+                signature: &check.signature,
+            });
+        }
+        xmss::which_are_right(&all)
+    }
+
+    /// Whether all of these are right.
+    pub fn are_right(checks: &[PqCheck]) -> bool {
+        let mut all = Vec::with_capacity(checks.len());
+        for check in checks {
+            all.push(check);
+        }
+        !PqCheck::which_are_right(&all).contains(&false)
     }
 }
 

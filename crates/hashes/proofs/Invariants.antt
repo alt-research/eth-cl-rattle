@@ -6,7 +6,8 @@ from Rattle.hashes.crate.given use
     keccak-squeeze-given, sha256-compress-given, sha256-compress_all-given,
     sha256-digest-given, sha256-impl-Hasher-finish-given, sha256-rounds-given, sha256-schedule-given,
     sha256-sha256_pair-given, wide-compress-given, wide-pad-given, wide-sha256_level-given,
-    wide-sha256_blocks-given
+    wide-sha256_blocks-given, wide_keccak-hash_four-given, wide_keccak-side_by_side-given,
+    wide_keccak-permute-given
 from RattleGenerated.Prelude use length, ℕ, ⊤, ◌%◌, ◌-◌, ◌≡◌, ◌≤◌
 
 abbrev pub keccak-permute {𝓁} : keccak-permute-given {𝓁, _}
@@ -115,4 +116,24 @@ wide-sha256_level = record {
   loop-rest-measure = λ now. length now.rest;
   loop-rest-2 = λ now. ⊤;
   loop-rest-2-measure = λ now. length now.rest;
+}
+
+abbrev pub wide_keccak-permute {𝓁} : wide_keccak-permute-given {𝓁, _}
+wide_keccak-permute = record {
+  loop-i = λ now. now.i % 2 ≡ 0;
+  loop-i-measure = λ now. 24 - now.i;
+}
+
+abbrev pub wide_keccak-hash_four {𝓁} : (N : _) → wide_keccak-hash_four-given {𝓁, _} N
+wide_keccak-hash_four N = record {
+  loop-a0 = λ now. now.w ≤ 16;
+  loop-a0-measure = λ now. length now.a;
+  loop-lane = λ now. ⊤;
+  loop-lane-measure = λ now. 4 - now.lane;
+}
+
+abbrev pub wide_keccak-side_by_side {𝓁} : (N : _) → wide_keccak-side_by_side-given {𝓁, _} N
+wide_keccak-side_by_side N = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. length now.rest;
 }

@@ -18,3 +18,6 @@ sidecars = { path = "../sidecars" }
 table = { path = "../table" }
 transition = { path = "../transition" }
 types = { path = "../types" }
+
+[dev-dependencies]
+xmss = { path = "../xmss" }

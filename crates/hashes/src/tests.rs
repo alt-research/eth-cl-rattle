@@ -50,7 +50,7 @@ fn levels_are_hashed_like_single_pairs() {
         nodes.push(crate::sha256(&i.to_le_bytes()));
     }
     let spare = crate::sha256(b"spare");
-    for count in [0, 1, 2, 15, 16, 17, 32, 33, 75] {
+    for count in (0..=50).chain([75]) {
         let mut above = Vec::new();
         crate::sha256_level(&nodes[..count], &spare, &mut above);
         assert_eq!(above.len(), count.div_ceil(2));
@@ -209,4 +209,67 @@ fn the_rounds_are_the_standards() {
             state[i] ^= seed;
         }
     }
+}
+
+/// Numbers that look random, always the same ones.
+struct Numbers(u64);
+
+impl Numbers {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 ^ self.0 >> 31
+    }
+
+    fn message<const N: usize>(&mut self) -> [u8; N] {
+        std::array::from_fn(|_| self.next() as u8)
+    }
+}
+
+/// Hashes up to nine messages of a length side by side, and compares each with the hash that it
+/// has alone. In every other round, all messages but one are the same.
+fn compare_sides<const N: usize>(numbers: &mut Numbers) {
+    for count in 0..10 {
+        for other in 0..count.max(1) {
+            let same: [u8; N] = numbers.message();
+            let mut messages: Vec<[u8; N]> = (0..count)
+                .map(|_| {
+                    if other % 2 == 0 {
+                        numbers.message()
+                    } else {
+                        same
+                    }
+                })
+                .collect();
+            if let (Some(message), true) = (messages.get_mut(other), N > 0) {
+                message[numbers.next() as usize % N] ^= 1 << (numbers.next() % 8);
+            }
+            // What is there already stays.
+            let mut hashes = vec![[7; 32]];
+            crate::wide_keccak::side_by_side(&messages, &mut hashes);
+            let mut again = vec![[7; 32]];
+            crate::keccak256_each(&messages, &mut again);
+            assert_eq!(again, hashes);
+            assert_eq!(hashes.len(), 1 + count);
+            assert_eq!(hashes[0], [7; 32]);
+            for (message, hash) in messages.iter().zip(&hashes[1..]) {
+                assert_eq!(*hash, keccak256(message), "{N} bytes, {count} messages");
+            }
+        }
+    }
+}
+
+#[test]
+fn keccak_side_by_side_is_the_same_as_alone() {
+    macro_rules! lengths {
+        ($($length:literal)*) => {
+            let mut numbers = Numbers(1);
+            $(compare_sides::<$length>(&mut numbers);)*
+        };
+    }
+    // All ends of a word, a block's last bytes, and the lengths that signatures have.
+    lengths!(0 1 2 3 4 5 6 7 8 9 15 16 17 62 63 64 65 82 124 127 128 129 130 131 132 133 134 135);
+    lengths!(136 137 138 143 144 145 271 272 273 407 408 409 1000 1360 1642);
 }
