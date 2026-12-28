@@ -8,12 +8,12 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# e7dd71e2136540e715ea1b37559606daa510704f66399eec9e27bb07b1874310
+# c41d44b675e2dfca6ef175afce93815431c8073226fc912f18b0d9b985c43138
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # 0ca20375927de0416e3373bbdf64de09de638a3ff6b8c93a0f5a6d8c91684dbe
 # 1c15cade61c58311b5c9d154400c02bc4983c4b3646a91d6bfdd450cf74a34bb
-# 1d5205e98d6b1d3e29122d6582409ca6f3854448fb0f60821ae3091b673759f3
+# 662a87cce3ed0d1e488f13d7f64dac6970f0f1f87adc54c958ec8f39c049b203
 # 208c6ba0da200d88c9cdebee6c674b56a0bb92b38b58418c050f3714e44d9957
 ```
 
@@ -2272,7 +2272,9 @@ The tests do the rest, with a made-up builder and execution client over HTTP:
   asked it, but not with a wrong address or with the node's own payload. Through the Beacon API,
   a block of Gloas goes to the builder that the header names, but not before Gloas, not if the
   node had it, and not with two such headers. The validator client names the builder again when
-  it publishes a block with a bid.
+  it publishes a block with a bid. If a node's block takes a bid that pays somebody else, the
+  validator client doesn't sign it, asks again without builders, and publishes the block with the
+  node's own payload in the same slot. The same holds before Gloas for a wrong blinded block.
 
 On December 22, 2026, [`bids.yaml`](../devnet/bids.yaml) ran as
 [NETWORKS.md](NETWORKS.md#with-a-builder) says, once as it is and once with Gloas from the genesis,

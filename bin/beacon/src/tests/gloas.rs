@@ -882,7 +882,13 @@ fn validators_go_into_gloas() {
         .api(|api| api.payload_data(FIRST + 1))
         .unwrap()
         .unwrap();
-    assert!(data.payload_present && data.blob_data_available);
+    // It counts only if it came in the first half of the slot, by the real clock.
+    let start = chain.node.store.genesis_time_ms + (FIRST + 1) * SLOT_MS;
+    let late = milliseconds() - start;
+    assert!(
+        data.payload_present && data.blob_data_available,
+        "{late} of {SLOT_MS} ms"
+    );
     let count = chain.judge(FIRST + 1);
     assert!(count > 1);
     assert_eq!(chain.letters(Topic::PayloadVote).len(), count);
