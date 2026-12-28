@@ -35,7 +35,7 @@ use crate::votes::{Vote, Waiting};
 use crate::writer::Writer;
 use bls::{Hashes, Signature};
 use follow::{Block, Place};
-use fork_choice::{Execution, RESTING, Store, Verdict as PayloadVerdict};
+use fork_choice::{Execution, FastConfirmation, RESTING, Store, Verdict as PayloadVerdict};
 use gossip::{Gate, Refusal, Seen, Topic, which_are_signed};
 use gossipsub::{MessageId, Verdict};
 use json::to_hex;
@@ -139,6 +139,8 @@ pub struct Chain<'a> {
     front: Option<Front>,
     /// Tells the clients of the API of events.
     teller: Arc<Teller>,
+    /// The fast confirmation rule, and the slot in which it last ran.
+    confirming: Option<(u64, FastConfirmation)>,
     /// What the clients of the API were last told of.
     told: Told,
     pool: Pool,
@@ -324,6 +326,7 @@ impl<'a> Chain<'a> {
             node,
             front,
             teller,
+            confirming: None,
             told: Told::default(),
             pool,
             seen: Seen::new(),
@@ -2058,7 +2061,37 @@ impl<'a> Chain<'a> {
             // The votes can change the head, and the execution client hears of it again.
             self.node.settle()?;
         }
+        self.confirm(slot);
         Ok(())
+    }
+
+    /// Runs the fast confirmation rule if a client wants to hear of it, once the votes of the last
+    /// slot are counted. It looks back at the slot before, so after a gap it starts again from what
+    /// is final.
+    fn confirm(&mut self, slot: u64) {
+        let last = self.confirming.take();
+        if !self.follows || !self.teller.is_wanted(beacon_api::Topic::FastConfirmation) {
+            return;
+        }
+        let mut rule = match last {
+            Some((before, rule)) if before.checked_add(1) == Some(slot) => rule,
+            _ => FastConfirmation::new(&self.node.store),
+        };
+        let outcome = rule.on_slot(&mut self.node.store);
+        self.note_lacking(Need::Vote);
+        if let Err(invalid) = outcome {
+            log(&format!("No block is confirmed: {}", invalid.0));
+            return;
+        }
+        let store = &self.node.store;
+        if let Some(entry) = store
+            .find(&rule.confirmed_root)
+            .and_then(|place| store.entries.get(place))
+        {
+            self.teller
+                .fast_confirmation(entry.slot, &rule.confirmed_root, slot);
+        }
+        self.confirming = Some((slot, rule));
     }
 
     /// Adds the blocks and the payloads that have all they need.

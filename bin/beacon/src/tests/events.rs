@@ -22,7 +22,7 @@ use transition::constants::{
     DOMAIN_SYNC_COMMITTEE, DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF, DOMAIN_VOLUNTARY_EXIT,
 };
 use transition::edit::Edit;
-use transition::{Step, signing};
+use transition::{Shared, Step, signing};
 use types::network::{
     PayloadAttestationMessage, SignedAggregateAndProof, SignedContributionAndProof,
     SignedProposerPreferences, SingleAttestation, SyncAggregatorSelectionData,
@@ -645,6 +645,73 @@ fn a_payload_that_waited_is_an_event_once() {
         let signed = SignedExecutionPayloadEnvelope::read(&s, &made.payload).unwrap();
         assert_eq!(heard.of("execution_payload_gossip"), [about(&signed)]);
         assert_eq!(heard.of("block_gossip").len(), 1);
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The slot whose committee has most of the balance in the test below, so that its votes confirm a
+/// block.
+const HEAVY: u64 = 14;
+
+/// A genesis for that, with a few seconds more until the first block.
+fn heavy_stage() -> Stage {
+    Stage {
+        spec: rules(),
+        change: |state: &mut BeaconState| {
+            state.genesis_time += 6;
+            let s = rules();
+            let mut copy = state.clone();
+            let mut shared = Shared::new();
+            let mut step = Step::new(&s, &mut copy, &mut shared);
+            for index in step.slot_committee(HEAVY).unwrap() {
+                let validator = state.validators.edit(index as usize).unwrap();
+                validator.withdrawal_credentials[0] = 2;
+                validator.effective_balance = 2_048_000_000_000;
+                *state.balances.edit(index as usize).unwrap() = 2_048_000_000_000;
+            }
+        },
+        ready: know_builders,
+    }
+}
+
+/// The fast confirmation rule runs once in each slot as long as somebody listens, once the votes of
+/// the slot before count, and each time is an event.
+#[test]
+fn the_fast_confirmation_rule_is_heard_of_in_each_slot() {
+    let (folder, _) = run_on("confirmed", Mood::Well, true, &heavy_stage(), |feed| {
+        feed.join();
+        let heard = Heard::new(feed.port, "fast_confirmation");
+        let mut blocks = vec![(0, feed.maker.node.head)];
+        for slot in feed.next_slot()..=HEAVY {
+            let made = feed.make(slot);
+            feed.send(Topic::Block, &made.block);
+            feed.send(Topic::Payload, &made.payload);
+            feed.send_columns(&made);
+            assert!(feed.wait_for("block", &made.root, 2000).is_some());
+            for (subnet, vote) in feed.votes(slot) {
+                feed.send(Topic::Vote(subnet), &vote);
+            }
+            blocks.push((slot, made.root));
+        }
+        let start = feed.maker.node.store.genesis_time_ms + (HEAVY + 1) * SLOT_MS;
+        while milliseconds() < start + SLOT_MS / 4 {
+            pause(5);
+        }
+        let events = heard.of("fast_confirmation");
+        assert!(events.len() >= 2, "{events:?}");
+        for (i, event) in events.iter().enumerate() {
+            let now = HEAVY + 2 + i as u64 - events.len() as u64;
+            // The last block is confirmed by the votes that came one by one in its slot.
+            let (slot, root) = if now > HEAVY {
+                *blocks.last().unwrap()
+            } else {
+                blocks[0]
+            };
+            let root = to_hex(&root);
+            let expected =
+                format!(r#"{{"block":"{root}","slot":"{slot}","current_slot":"{now}"}}"#);
+            assert_eq!(*event, expected);
+        }
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }

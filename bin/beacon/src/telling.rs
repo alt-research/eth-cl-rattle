@@ -128,6 +128,14 @@ impl Teller {
         });
     }
 
+    /// The fast confirmation rule has run in the slot `now`, and this is the last block that it
+    /// confirms.
+    pub fn fast_confirmation(&self, slot: u64, block: &Root, now: u64) {
+        self.tell(Topic::FastConfirmation, || {
+            Event::fast_confirmation(slot, block, now)
+        });
+    }
+
     // The next ones are told once a message has passed the checks of its gossip topic, whether it
     // came by gossip or a client of the API handed it in. The gate lets each message pass once.
     // `s` can have the rules of any fork.
