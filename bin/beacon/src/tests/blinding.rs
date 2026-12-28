@@ -6,7 +6,7 @@ use crate::blinding::Blinding;
 use crate::network::Order;
 use crate::node::Node;
 use crate::queue::Queue;
-use crate::serve::{Library, Piece};
+use crate::serve::{Library, MOST_BYTES, Piece};
 use json::to_hex;
 use reqresp::{Request, SlotRange};
 use std::sync::atomic::Ordering::SeqCst;
@@ -130,6 +130,7 @@ fn pieces(node: &Node, request: &Request) -> Vec<Piece> {
         node,
         columns: &[],
         earliest: 0,
+        most: MOST_BYTES,
     };
     library.answer(request).unwrap()
 }
@@ -185,9 +186,19 @@ fn answer(
     orders: &Queue<Order>,
     request: &Request,
 ) -> Vec<Vec<u8>> {
+    answer_with(node, blinding, orders, request, MOST_BYTES)
+}
+
+fn answer_with(
+    node: &mut Node,
+    blinding: &mut Blinding,
+    orders: &Queue<Order>,
+    request: &Request,
+    most: usize,
+) -> Vec<Vec<u8>> {
     let network = orders.other_end();
     let pieces = pieces(node, request);
-    Blinding::answer(Some(&*blinding), orders, 1, 2, pieces);
+    Blinding::answer(Some(&*blinding), orders, 1, 2, pieces, most);
     let mut answer = None;
     run_until(node, blinding, orders, |_, _| {
         for order in network.take() {
@@ -250,6 +261,12 @@ fn old_payloads_are_kept_blinded_and_given_out_as_they_came() {
         );
         assert_eq!(answer(node, &mut blinding, &orders, &range), before.0);
         assert_eq!(answer(node, &mut blinding, &orders, &by_root), before.1);
+        // One that may have fewer bytes ends after the first chunk that has them.
+        let two = before.1[0].len() + 1;
+        for (most, count) in [(1, 1), (two, 2)] {
+            let some = answer_with(node, &mut blinding, &orders, &by_root, most);
+            assert_eq!(some, before.1[..count]);
+        }
         // And so does the Beacon API, once the thread has the envelope.
         let piece = |node: &Node, i: usize| Piece::Blinded {
             slot: FIRST + i as u64,

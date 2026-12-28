@@ -52,4 +52,7 @@ types = { path = "../../crates/types" }
 yaml = { path = "../../crates/yaml" }
 
 [dev-dependencies]
+p2p_connection = { workspace = true }
+p2p_wire = { workspace = true }
 validator_core = { path = "../../crates/validator_core" }
+yamux = { workspace = true }

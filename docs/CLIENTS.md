@@ -87,6 +87,12 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Waiting longer before dialing a node again whose goodbye said that it was full | Lighthouse, Lodestar |
 | Asking for a status at once, and answering first and judging afterwards | All clients |
 | At most two open requests of a kind for each node | The consensus specs |
+| A time limit for a node that takes hardly anything of an answer, after which its stream ends | Lighthouse, Teku and Lodestar, with ten seconds for each chunk; here it is [half a minute](../crates/link/README.md#how-much-may-wait-and-for-how-long) |
+| Counting a request until its answer is gone, and not only until it is written | Lighthouse |
+| A limit for what waits for one node and for what waits for all | go-libp2p, for all memory; Teku, for open streams |
+| Each node may have a part of the memory that is still free, so that some is always left for others | The shared memory of network switches: "Dynamic queue length thresholds" by A. Choudhury and E. Hahne |
+| At most eight connections from one address, and 32 whose handshake isn't over | go-libp2p |
+| The address with the most connections makes room for a new one | Bitcoin Core, by groups of addresses |
 | Blocks in ranges of 32 slots, the final part of the chain first, and unknown parents by their roots | Lighthouse, Lodestar |
 | Taking an empty answer as a hint and not as a proof that slots are empty | Lighthouse, Teku |
 | After an answer that ends too early, asking for the slots after its last block, as long as that brings more | Teku |

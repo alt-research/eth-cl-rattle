@@ -11,6 +11,7 @@ pub mod mapping;
 mod messages;
 pub mod place;
 pub mod prune;
+pub mod room;
 pub mod rules;
 pub mod subnets;
 pub mod udp;
@@ -25,7 +26,7 @@ use crate::pipe::Door;
 use crate::queue::{Bell, Queue};
 use crate::threads::both;
 use beacon_api::Peer;
-use call::{Call, Purpose};
+use call::{Call, Purpose, ip_bytes};
 use discover::{Finder, LATER, SOME_TIME, SOON, contact};
 use discv5_secp256k1::expand;
 use enr::{Record, node_id};
@@ -550,6 +551,7 @@ impl Network {
         let mut next_second = start;
         let mut next_count = start;
         let mut next_prune = start.saturating_add(PRUNE_TIME);
+        let mut next_look = start;
         loop {
             now = now.max(milliseconds());
             let Some(count) = self.take_orders(now) else {
@@ -592,9 +594,13 @@ impl Network {
             }
             if now >= next_second {
                 // At the start, every other node helps.
-                let is_alone = self.calls.len() < FEW;
+                let is_alone = self.here() < FEW;
                 next_second = now.saturating_add(if is_alone { HASTE } else { SECOND });
                 self.look_for_nodes(now);
+                if now >= next_look {
+                    next_look = now.saturating_add(SECOND);
+                    self.look_at_waiting(now);
+                }
                 self.take_outside();
                 self.check_ip6(now);
                 if now >= next_prune {
@@ -620,6 +626,7 @@ impl Network {
                 self.look_after(place, status_time, now);
             }
             self.pass_gossip(now);
+            self.check_unfinished(now);
             for call in self.calls.iter_mut() {
                 if call.write() || call.has_input() {
                     is_idle = false;
@@ -704,6 +711,7 @@ impl Network {
                     if let Some(place) = self.place(peer)
                         && let Some(call) = self.calls.get_mut(place)
                     {
+                        call.preparing.retain(|answer| answer.stream != stream);
                         for chunk in &chunks {
                             call.link.send(stream, chunk);
                         }
@@ -738,9 +746,14 @@ impl Network {
     }
 
     fn add(&mut self, socket: TcpStream, side: Side, now: u64) -> Result<(), String> {
-        // Those that want too much are told so once they have said who they are, but there
-        // is an end to that.
-        if self.calls.len() >= self.most_calls() {
+        let has_room = match side {
+            Side::Dialed(_) => self.proved() < self.most_calls(),
+            Side::Accepted => match socket.peer_addr() {
+                Ok(from) => self.make_room(&ip_bytes(listen::canonical(from).ip())),
+                Err(_) => false,
+            },
+        };
+        if !has_room {
             return Ok(());
         }
         let entropy = self.random.entropy()?;
@@ -813,7 +826,7 @@ impl Network {
     /// Dials nodes if some are missing, and sees to it that more are found.
     fn look_for_nodes(&mut self, now: u64) {
         let lacking = self.lacking();
-        let all = self.calls.len().saturating_add(self.dialing);
+        let all = self.here().saturating_add(self.dialing);
         let most = if all < self.target {
             self.target
         } else if self.dialing == 0 {
@@ -839,7 +852,7 @@ impl Network {
                 describe(missing)
             ));
         }
-        self.lookup_time = if self.calls.len() < self.target {
+        self.lookup_time = if self.here() < self.target {
             SOON
         } else if !lacking.is_empty() {
             SOME_TIME
@@ -866,7 +879,7 @@ impl Network {
     /// Dials nodes that suit until there are `most`.
     fn dial(&mut self, now: u64, most: usize, suits: &impl Fn(&Contact) -> bool) {
         let is_ready = self.status.is_some() && !self.queues.contacts.is_empty();
-        let all = self.calls.len().saturating_add(self.dialing);
+        let all = self.here().saturating_add(self.dialing);
         let free = self.queues.contacts.len().saturating_mul(2);
         let count = most
             .saturating_sub(all)
@@ -1062,18 +1075,22 @@ impl Network {
         };
         let has_some = !arrived.is_empty();
         let mut handshakes = self.quic_handshakes();
+        let has_room = self.proved() < self.most_calls();
         // Only answers have some of it in them. So the next datagram gets the same as long as
         // there was none, and the system is asked for more only after one.
         let mut random = self.chance;
         for (datagram, from) in arrived {
             let datagram = datagram.as_slice();
             let micros = microseconds();
-            let accepts = self.calls.len() < self.most_calls() && !self.is_turned_away(from, now);
+            let accepts = has_room && !self.is_turned_away(from, now);
             let Some(quic) = &self.quic else {
                 break;
             };
             let address = address_bytes(from);
-            let retries = handshakes >= MOST_HANDSHAKES;
+            // Only packets with a long header can begin a connection.
+            let may_begin = datagram.first().is_some_and(|first| first & 0x80 != 0);
+            let retries = handshakes >= MOST_HANDSHAKES
+                || (may_begin && self.is_crowded(&ip_bytes(from.ip())));
             match quic
                 .endpoint
                 .route(datagram, &address, micros, &random, accepts, retries)
@@ -1118,6 +1135,9 @@ impl Network {
         datagram: &[u8],
         now: u64,
     ) -> Result<(), String> {
+        if !self.make_room(&ip_bytes(from.ip())) {
+            return Ok(());
+        }
         let local = udp::new_cid(&mut self.random)?;
         let entropy = udp::entropy(&mut self.random)?;
         let micros = microseconds();
@@ -1839,21 +1859,6 @@ impl Network {
                 unasked.push(purpose);
             }
         }
-        let peer = call.number;
-        let asked = std::mem::take(&mut call.asked);
-        let mut due = Vec::new();
-        for (at, stream, request) in asked {
-            if at > now {
-                call.asked.push((at, stream, request));
-            } else {
-                call.to_us.close(request.protocol());
-                due.push(Event::Asked {
-                    peer,
-                    stream,
-                    request,
-                });
-            }
-        }
         let needs_status =
             now.saturating_sub(call.asked_status) > status_time && !call.is_asking(Purpose::Status);
         let needs_ping =
@@ -1867,9 +1872,7 @@ impl Network {
                 until,
             );
         }
-        for event in due {
-            self.tell(event);
-        }
+        self.hand_on(place, now);
         for purpose in unasked {
             self.finish(place, purpose, false, now);
         }

@@ -38,12 +38,14 @@ mod queue;
 mod reception;
 mod restart;
 mod resting;
+mod room;
 mod secure;
 mod serve;
 mod slashing;
 mod state_diff;
 mod trusted;
 mod version;
+mod waiting;
 
 use std::net::{TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicU16, Ordering};

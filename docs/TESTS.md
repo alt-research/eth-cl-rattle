@@ -3821,6 +3821,47 @@ blocks. quic-rattle has three tests for this. With the old code, one of them sto
 answers. `a_connection_over_quic_carries_answers_without_end` in [link](../crates/link/src/tests.rs)
 does the same with this node's own requests.
 
+## Slow and silent nodes
+
+What other nodes don't take, or don't finish, is in this node's memory. Until December 28, 2026, only
+each stream had a limit for that. Now [there are more](NETWORKS.md#addresses-and-peers). A test
+measured the node's memory before and after that change. The network of `beacon` ran in a process of
+its own, with a made-up chain that gave answers of up to 16 MiB. The other nodes were in a second process.
+The memory is the most that the node's process had, of which it had 7 MiB at the start.
+
+| Other nodes | Before | After |
+|---|---|---|
+| One over QUIC that asks and takes nothing | 2,103 MiB, for as long as it stayed | 98 MiB, and 128 MiB after the next answers |
+| One over TCP that does the same | 2,077 MiB | 116 and 132 MiB |
+| 40 of them over QUIC | Not run | 778 MiB, with 529 MiB of answers |
+| 70 that send 12.2 MB of gossip each, but for the end | 864 MiB, and all stayed | 189 MiB, and 11 stayed |
+| Four in the topic of blocks that stop reading, with 25 blocks of 1 MiB | About 120 MiB, until they left after 35 s | The same |
+
+The last row shows no difference, since a node that reads nothing doesn't answer pings either, and
+had to leave for that before. One that answers and leaves only its gossip has to leave now, too.
+
+**Nodes that take all** get it as fast as before. One node fetched answers from the old and the new
+network in turns. These are the medians of six rounds, and of 14 for the small answers:
+
+| | Before | After |
+|---|---|---|
+| 1 GiB over TCP, 16 MiB at a time | 8.22 s, with 8.66 s of CPU | 8.24 s, with 8.66 s |
+| 384 MiB over QUIC, 16 MiB at a time | 5.60 s, with 6.82 s | 4.90 s, with 6.26 s |
+| 3,000 answers of 128 KiB over TCP, two at a time | 6.24 s, with 3.10 s | 6.24 s, with 3.34 s |
+| 1,500 answers of 128 KiB over QUIC, two at a time | 3.29 s, with 3.37 s | 3.32 s, with 3.46 s |
+
+The differences are smaller than those between rounds: the CPU time for the small answers over TCP was
+between 2.9 and 3.9 s before, and between 3.0 and 4.0 s after. In a profile, no function of the new limits shows up.
+
+The first version of the change made the last row more than four times slower, which only this comparison showed.
+A node that has read an answer asks for the next one before it has confirmed the last bytes, and those
+still counted as an open answer. `requests_of_fast_nodes_do_not_wait` tests that now.
+
+[`waiting.rs`](../bin/beacon/src/tests/waiting.rs) has these tests, with nodes that the tests drive over
+real sockets, and [`room.rs`](../bin/beacon/src/tests/room.rs) those of how memory and places are shared out.
+Of the first ones, eight fail with the old code. Of 29 mistakes made on purpose, one at a time, the
+tests notice all.
+
 ## Behind a home router
 
 `cargo test --release -p beacon -- mapping` runs a made-up router on 127.0.0.1 that answers

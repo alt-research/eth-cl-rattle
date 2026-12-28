@@ -5,8 +5,10 @@
 // nodes that take too long.
 
 mod link;
+mod progress;
 
-pub use link::{LONGEST_RPC, Link, MOST_WAITING, News, Reason, Side};
+pub use link::{LONGEST_RPC, Link, MOST_WAITING, News, RPC_PATIENCE, Reason, Side};
+pub use progress::{LEAST, PATIENCE, Progress};
 
 #[cfg(test)]
 mod tests;

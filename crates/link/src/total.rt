@@ -6,5 +6,9 @@
 #![targets("x86_64-linux")]
 
 mod link;
+mod progress;
 
-pub use link::{Link, LONGEST_RPC, MOST_WAITING, News, Reason, Side};
+pub use link::{
+    Link, LONGEST_RPC, MOST_WAITING, News, Reason, RPC_PATIENCE, Side,
+};
+pub use progress::{LEAST, PATIENCE, Progress};
