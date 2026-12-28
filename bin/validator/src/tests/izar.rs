@@ -23,7 +23,7 @@ use types::{
 use validator_core::bodies;
 use validator_core::leaves::Leaves;
 use validator_core::per_key::Defaults;
-use validator_core::post_quantum::{message, registration_root};
+use validator_core::post_quantum::{deposit, message, registration_root};
 use validator_core::signing::Chain;
 
 /// The first epoch of Izar is the one after that in which the program starts.
@@ -726,6 +726,38 @@ fn a_registration_takes_a_leaf() {
     let keeper = open_soon(&data);
     assert!(request("new", 5).is_err());
     drop(keeper);
+    fs::remove_dir_all(&base).unwrap();
+}
+
+/// A deposit names the key and the root of its tree of secrets, and takes no leaf.
+#[test]
+fn a_deposit_starts_a_validator() {
+    let base = folder("deposited");
+    let (keys, passwords) = (format!("{base}/keys"), format!("{base}/passwords"));
+    let (key, tree) = write_keys(&keys, &passwords, "new", 9);
+    let call = |name: &str, amount: u64| {
+        registering::call(&registering::Stake {
+            keystores: &keys,
+            passwords: &passwords,
+            name,
+            address: [7; 20],
+            amount,
+            sweep_threshold: 0x1234,
+        })
+    };
+    assert!(call("other", 32).unwrap_err().contains("isn't there"));
+    assert!(call("new", u64::MAX).unwrap_err().contains("too large"));
+    let made = call("new", 32).unwrap();
+    let s = Spec::mainnet(Fork::Izar);
+    assert_eq!(
+        made,
+        deposit(&s, &key, &tree.root(), &[7; 20], 0x1234, 32_000_000_000)
+    );
+    assert_eq!(made[172..212], key);
+    assert_eq!(made[260..263], [2, 0x34, 0x12]);
+    assert_eq!(made[272..292], [7; 20]);
+    assert_eq!(made[324..364], tree.root());
+    assert_ne!(call("new", 33).unwrap(), made);
     fs::remove_dir_all(&base).unwrap();
 }
 
