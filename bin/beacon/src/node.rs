@@ -27,7 +27,7 @@ use payload_hash::block_hash;
 use std::io::{Write, stderr};
 use std::sync::Arc;
 use store::{Keep, Pointers, Record};
-use transition::{Invalid, Outcome, Shared, Step, Totals};
+use transition::{Invalid, Outcome, Rooted, Shared, Step, Totals};
 use types::network::PowBlock;
 use types::{
     BeaconBlock, BeaconState, Checkpoint, ExecutionRequests, FAR_FUTURE, Fork, NewPayloadRequest,
@@ -870,10 +870,11 @@ impl Node<'_> {
         }
         check_payload_hash(&s, signed)?;
         self.payloads.lacks_answer = false;
-        let mut added = self.add_to_store(signed);
+        let rooted = Rooted::new(&s, signed);
+        let mut added = self.add_to_store(&rooted);
         if added == Err(RESTING) && !self.revives_later {
             self.revive()?;
-            added = self.add_to_store(signed);
+            added = self.add_to_store(&rooted);
         }
         if let Err(invalid) = added {
             if self.payloads.lacks_answer || invalid == RESTING {
@@ -885,9 +886,9 @@ impl Node<'_> {
             .store
             .take_votes(&signed.message, self.for_slasher.is_some());
         if let Some(signed_ones) = &mut self.for_slasher {
-            crate::slashing::note_block(&self.store, signed, votes, signed_ones);
+            crate::slashing::note_block(&self.store, &rooted, votes, signed_ones);
         }
-        let root = signed.message.root(&s);
+        let root = rooted.root();
         if let Some(light) = &mut self.light
             && let Some(place) = self.store.find(&root)
             && let Some(entry) = self.store.entries.get(place)
@@ -902,7 +903,8 @@ impl Node<'_> {
 
     /// Adds a block to the fork choice, and checks its signatures and its state's root at the
     /// same time, on threads of their own.
-    fn add_to_store(&mut self, signed: &SignedBeaconBlock) -> Outcome {
+    fn add_to_store(&mut self, rooted: &Rooted) -> Outcome {
+        let signed = rooted.signed();
         let threads = self.settings.threads.min(MOST_CHECKERS);
         if threads >= 2
             && let Some(ahead) = self.store.epoch_before(&signed.message)
@@ -911,7 +913,7 @@ impl Node<'_> {
             let has_later_slot = self.starts_epoch_before(&ahead, signed.message.slot);
             self.start_epoch(ahead, has_later_slot)?;
         }
-        let Some(mut begun) = self.store.begin_block(signed, true)? else {
+        let Some(mut begun) = self.store.begin_rooted(rooted, true)? else {
             return Ok(());
         };
         cores::check_block(

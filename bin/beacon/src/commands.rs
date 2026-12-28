@@ -20,7 +20,7 @@ use std::io::{Write, stderr, stdout};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::process::ExitCode;
 use std::thread::available_parallelism;
-use transition::{KeyBatch, Outcome, Shared, Step};
+use transition::{KeyBatch, Outcome, Rooted, Shared, Step};
 use types::{
     BeaconState, Checkpoint, Fork, NewPayloadRequest, Pubkey, Root, SignedBeaconBlock, Spec, Ssz,
     encode,
@@ -792,8 +792,8 @@ pub(crate) fn archive_layers(options: &Options) -> Result<Option<Layers>, String
 }
 
 /// Applies a block, and checks its signatures and its state's root on up to `threads` threads.
-fn apply(step: &mut Step, block: &SignedBeaconBlock, threads: usize) -> Outcome {
-    let mut unchecked = step.apply_unchecked(block)?;
+fn apply(step: &mut Step, block: &Rooted, threads: usize) -> Outcome {
+    let mut unchecked = step.apply_rooted(block)?;
     cores::check_block(&step.s, step.state, step.shared, &mut unchecked, threads)
 }
 
@@ -819,14 +819,15 @@ fn blocks(options: &Options) -> Result<bool, String> {
             Some(block) => block,
             None => read_block(&options.spec, path)?,
         };
-        let block_root = signed.message.root(&at);
+        let rooted = Rooted::new(&at, &signed);
+        let block_root = rooted.root();
         let root = to_hex(&block_root);
         let slot = signed.message.slot;
         // Without a clock, nothing else stops a slot that is far ahead.
         if slot > step.state.slot.saturating_add(MOST_SLOTS) {
             return Err(format!("{path}: slot {slot} is too far ahead"));
         }
-        let mut outcome = match apply(&mut step, &signed, options.threads) {
+        let mut outcome = match apply(&mut step, &rooted, options.threads) {
             Ok(()) => check_payload_hash(&at, &signed).map_err(|reason| reason.to_string()),
             Err(invalid) => Err(invalid.0.to_string()),
         };

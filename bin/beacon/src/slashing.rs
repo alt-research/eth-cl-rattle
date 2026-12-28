@@ -14,9 +14,8 @@ use fork_choice::Store;
 use gossip::{Gate, Refusal, Seen, Signed, Topic};
 use pools::parts_of;
 use slasher::{Config, Counts, Finding, MOST_CHUNKS, Slasher, Way};
-use types::{
-    AttesterSlashing, IndexedAttestation, SignedBeaconBlock, SignedBeaconBlockHeader, Ssz, encode,
-};
+use transition::Rooted;
+use types::{AttesterSlashing, IndexedAttestation, SignedBeaconBlockHeader, Ssz, encode};
 
 /// How many messages may wait for the slasher. Later ones are left out: most votes come
 /// again in aggregates and blocks.
@@ -291,15 +290,13 @@ impl Worker {
 /// Notes the header and the votes of a block that was added, for the slasher.
 pub fn note_block(
     store: &Store,
-    signed: &SignedBeaconBlock,
+    rooted: &Rooted,
     votes: Vec<IndexedAttestation>,
     noted: &mut Vec<Signed>,
 ) {
     // The state after the block has its header, but for the root of the state.
-    let s = store
-        .s
-        .at(store.s.fork_at(store.epoch_of(signed.message.slot)));
-    if let Some(place) = store.find(&signed.message.root(&s))
+    let signed = rooted.signed();
+    if let Some(place) = store.find(&rooted.root())
         && let Some(state) = store.entries.get(place).and_then(|entry| entry.state())
     {
         let mut message = state.latest_block_header;

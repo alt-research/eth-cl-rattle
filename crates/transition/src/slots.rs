@@ -2,6 +2,7 @@
 
 use crate::edit::Edit;
 use crate::math::{Outcome, ensure, remainder};
+use crate::rooted::Rooted;
 use crate::step::{Step, Unchecked};
 use types::{FORKS, Root, SignedBeaconBlock, Ssz};
 
@@ -94,14 +95,34 @@ impl<'a> Step<'a> {
     /// half of the time and don't depend on each other. The block counts for nothing until
     /// both were done, on whatever threads.
     pub fn apply_unchecked(&mut self, signed: &SignedBeaconBlock) -> Outcome<Unchecked> {
-        let block = &signed.message;
-        if self.state.slot < block.slot {
-            self.process_slots(block.slot)?;
+        self.go_to(signed)?;
+        self.apply_here(&Rooted::new(&self.s, signed))
+    }
+
+    /// The same for a block whose root is known already.
+    pub fn apply_rooted(&mut self, block: &Rooted) -> Outcome<Unchecked> {
+        self.go_to(block.signed())?;
+        if block.fork() != self.s.fork {
+            // Its root is another one here.
+            return self.apply_here(&Rooted::new(&self.s, block.signed()));
         }
-        self.expect_block_signature(signed)?;
+        self.apply_here(block)
+    }
+
+    /// Goes on to a block's slot.
+    fn go_to(&mut self, signed: &SignedBeaconBlock) -> Outcome {
+        if self.state.slot < signed.message.slot {
+            self.process_slots(signed.message.slot)?;
+        }
+        Ok(())
+    }
+
+    fn apply_here(&mut self, rooted: &Rooted) -> Outcome<Unchecked> {
+        self.expect_block_signature(rooted)?;
         self.leaves_votes = true;
         self.voters.clear();
-        self.process_block(block)?;
+        let block = &rooted.signed().message;
+        self.process_block_with(block, &rooted.header().body_root)?;
         self.leaves_votes = false;
         let mut unchecked = Unchecked::new(
             self.take_signatures(),

@@ -5,8 +5,8 @@ use crate::confirmation::View;
 use crate::resting::stays_long;
 use crate::store::{CheckpointState, PayloadVote};
 use crate::tree::{add_score, pending};
-use crate::{RESTING, Store, Wanted};
-use transition::{Invalid, Shared, Step, Totals};
+use crate::{Begun, RESTING, Store, Wanted};
+use transition::{Invalid, Outcome, Rooted, Shared, Step, Totals};
 use types::{
     Aside, Attestation, AttestationData, AttesterSlashing, AttestingSet, BeaconBlock, BeaconState,
     Bits, Checkpoint, Extra, FAR_FUTURE, Fork, Memo, PqSignature, Root, Seq, SignedBeaconBlock,
@@ -1018,4 +1018,23 @@ fn many_epochs_are_left_to_others() {
     store.rests = false;
     assert!(store.checkpoint_state(&checkpoint(7)).is_ok());
     assert_eq!(store.take_wanted(), []);
+}
+
+/// The root of a block depends on the rules of its fork. One by those of another fork would give
+/// the block another name.
+#[test]
+fn a_root_is_by_the_rules_of_the_slot() {
+    let s = spec(1);
+    let mut store = store(&s, |_| {});
+    let slots = s.slots_per_epoch;
+    go_to(&mut store, slots);
+    let mut signed = SignedBeaconBlock::zero(&s.at(Fork::Izar));
+    signed.message.slot = slots;
+    let refused = |outcome: Outcome<Option<Begun>>| {
+        outcome.is_err_and(|invalid| invalid.0 == "a block has the root of another fork")
+    };
+    let other = Rooted::new(&s.at(Fork::Heze), &signed);
+    assert!(refused(store.begin_rooted(&other, true)));
+    let own = Rooted::new(&s.at(Fork::Izar), &signed);
+    assert!(!refused(store.begin_rooted(&own, true)));
 }

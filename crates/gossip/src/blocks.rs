@@ -278,6 +278,16 @@ impl<'a> Gate<'a> {
 
     /// `beacon_block`
     pub fn block(&mut self, signed: &SignedBeaconBlock) -> Verdict {
+        self.block_with_root(signed, &mut None)
+    }
+
+    /// The same. The block's root takes a while to work out, so it is left in `root` if it was
+    /// needed.
+    pub fn block_with_root(
+        &mut self,
+        signed: &SignedBeaconBlock,
+        root: &mut Option<Root>,
+    ) -> Verdict {
         let block = &signed.message;
         let key = (block.slot, block.proposer_index);
         if self.seen.blocks.contains(&key) {
@@ -338,6 +348,7 @@ impl<'a> Gate<'a> {
             }
         }
         let header = self.header_of(signed);
+        *root = Some(header.message.root(&self.store.s));
         self.check_header(&header)?;
         if fork >= Fork::Bellatrix && fork < Fork::Gloas {
             let head = Some(self.head()?.place);
