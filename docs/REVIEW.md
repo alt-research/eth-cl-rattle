@@ -159,7 +159,7 @@ payloads and requests can take so much memory.
 - Medium: Nodes that call could take all places, and then this node dialed nobody but for subnets that lacked nodes. One
   party with many addresses could so be all that it hears of. Now it still dials a few until a fifth of the nodes that
   it wants are ones that it chose, and those stay.
-- Medium: Many tiny messages over TCP or QUIC cost much work while long answers waited for the same node, as what waited
-  was moved each time. Now a message costs what it brings.
+- Medium: Many tiny messages over TCP, QUIC or TLS cost much work, as what waited beside them was moved each time. Now a
+  message costs what it brings, and nobody can change TLS keys again and again without sending anything.
 - Medium, only for who can reach the Beacon API: A request for the duties of very many validators went through the whole
   sync committee for each of them, also for one that was named again and again. Now each is looked up, and only once.
