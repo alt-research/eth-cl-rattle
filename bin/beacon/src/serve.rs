@@ -2,13 +2,14 @@
 // and those of light clients. Old payloads that are kept blinded are filled again by
 // `blinding.rs` before the answer goes.
 
+use crate::backfill::Backfiller;
 use crate::files::{parse_block, parse_envelope};
 use crate::node::Node;
-use reqresp::{Answer, Code, Request, write_answer, write_error};
+use reqresp::{Answer, BlocksByHead, Code, Request, write_answer, write_error};
 use store::{Place, blinded_parts};
 use types::network::{BlobSidecar, DataColumnSidecar};
 use types::shape::Columns;
-use types::{Fork, Root, Seq, SignedExecutionPayloadEnvelope, Ssz};
+use types::{Fork, Root, Seq, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Ssz};
 
 /// `MAX_REQUEST_BLOCKS_DENEB` and `MAX_REQUEST_PAYLOADS` of the consensus specs.
 const MOST_BLOCKS: u64 = 128;
@@ -89,6 +90,7 @@ impl Library<'_, '_> {
                     self.put_block(root, &mut chunks)?;
                 }
             }
+            Request::BlocksByHead(head) => self.put_ancestors(head, &mut chunks)?,
             Request::BlobsByRange(range) => {
                 if range.start_slot < self.first_slot() {
                     return Ok(vec![Piece::Ready(unavailable())]);
@@ -198,15 +200,45 @@ impl Library<'_, '_> {
         if chunks.is_full() {
             return Ok(());
         }
+        if let Some(signed) = self.block(root)? {
+            chunks.push(self.write(&Answer::Block(signed)));
+        }
+        Ok(())
+    }
+
+    fn block(&self, root: &Root) -> Result<Option<SignedBeaconBlock>, String> {
         if let Some(ssz) = self.node.database.block(root)?
             && let Ok((_, signed)) = parse_block(self.node.settings.spec, &ssz, "")
         {
-            chunks.push(self.write(&Answer::Block(signed)));
-        } else if let Some(first) = &self.node.first_block
+            return Ok(Some(signed));
+        }
+        if let Some(first) = &self.node.first_block
             && first.root == *root
         {
             // The genesis block isn't on the disk, but others need it to end at the genesis.
-            chunks.push(self.write(&Answer::Block(first.signed.clone())));
+            return Ok(Some(first.signed.clone()));
+        }
+        Ok(None)
+    }
+
+    /// A block and those before it, the newest first, whichever chain they are in. It ends at
+    /// the first one that is missing, or that is older than those which the specs want kept.
+    fn put_ancestors(&self, wanted: &BlocksByHead, chunks: &mut Chunks) -> Result<(), String> {
+        let first = Backfiller::target(self.node);
+        let mut root = wanted.beacon_root;
+        for i in 0..wanted.count.min(MOST_BLOCKS) {
+            if chunks.is_full() {
+                return Ok(());
+            }
+            let found = self.block(&root)?;
+            let Some(signed) = found.filter(|signed| signed.message.slot >= first) else {
+                if i == 0 {
+                    chunks.push(unavailable());
+                }
+                return Ok(());
+            };
+            root = signed.message.parent_root;
+            chunks.push(self.write(&Answer::Block(signed)));
         }
         Ok(())
     }
