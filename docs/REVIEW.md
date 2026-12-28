@@ -134,6 +134,17 @@ payloads and requests can take so much memory.
   behind. The next `validator run` took that for the record of what was signed, so keys could sign again what
   another client had signed before. Now the whole file is read before anything is written. The validator also says
   at its start how many of its keys have nothing in the record.
+
+## What was fixed since v0.5.2
+
+- High: A node could ask for answers and never read them. Only each stream had a limit for what waits, so one
+  connection could make this node keep 2 GiB. Now answers have a limit for each node and one for all of them, and
+  who takes hardly anything of an answer for half a minute loses it. The same node now makes this one keep at most 132 MiB.
+- Medium: Connections on which nobody said who they were took the places of others, and kept this node from
+  dialing. Now 32 of them may be here, an address of the internet may have eight connections, and neither stops
+  this node from dialing.
+- Medium: Each connection could begin an RPC of gossip of up to 12.2 MB and never end it. Now all of those together
+  have 128 MB, the oldest one makes room, and none may take longer than a minute.
 - Medium: Discovery looked at every packet that came, and a wrong handshake left the question open that it
   answered. One takes up to three multiplications on the curve, so 2,500 in a second from one address kept the
   network's thread busy all the time. Now an address has a limit and all of them have one together, both lower for
