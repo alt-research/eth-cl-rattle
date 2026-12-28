@@ -47,8 +47,8 @@ use store::{Kind, Missing, Name};
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::{DataColumnSidecar, SignedProposerPreferences};
 use types::{
-    AttesterSlashing, BeaconBlock, ExecutionRequests, Fork, ProposerSlashing, Pubkey,
-    Root, SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadBid,
+    AttesterSlashing, BeaconBlock, ExecutionRequests, Fork, ProposerSlashing, Pubkey, Root,
+    SignedBeaconBlock, SignedBlsToExecutionChange, SignedExecutionPayloadBid,
     SignedExecutionPayloadEnvelope, SignedVoluntaryExit, Spec, Ssz, encode,
 };
 

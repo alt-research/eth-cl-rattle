@@ -1001,7 +1001,8 @@ impl Validating for Api<'_, '_> {
                 self.publish(Topic::Aggregate, epoch, encode(&s, &signed));
                 let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
                 self.desk.keep_aggregate(&mut gate, aggregate, None);
-                self.votes.add(signed.message.aggregate, &mut self.node.store);
+                self.votes
+                    .add(signed.message.aggregate, &mut self.node.store);
             }
             Handed::SyncMessage(message) => {
                 let subnets = self.sync_subnets(message.slot, message.validator_index)?;

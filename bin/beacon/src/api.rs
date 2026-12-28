@@ -22,9 +22,7 @@ use kzg::Setup;
 use p2p_address::PeerId;
 use peers::Pool;
 use transition::Shared;
-use types::{
-    Checkpoint, Fork, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec,
-};
+use types::{Checkpoint, Fork, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec};
 
 /// What `--version` and the Beacon API say.
 pub const VERSION: &str = "eth-cl-rattle/v0.5.2/x86_64-linux";
