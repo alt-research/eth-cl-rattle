@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# dc8ee23c7ae54db3a370cb234df81cdc474301f89cca64e395acde7afea342be
+# 5cb5972e14a69968930c24bbe1293a7abda3424276a977cf8bb71e2af34f0aef
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 0e5f6d1f9c0fff60e87b12ff87c4d8d70011beedc714f64ea3332dcdeec90d82
-# e249c9a80c130dd0797d652015dcf20c916890060b0df66215315ba6f4e3967c
-# 4ba58e695b48d9e9a91fe3cf9dd1ee16f2158c5176d7c24e7b480f0bbc7d9a87
-# 23c9d30de378570c7efc383ba4d0d4c359da8a314cf6887c864184b20e50b3c4
+# f1390552fe50dedb4c141946b3d44c68cb60663ce1bec92c9daacd1abe639260
+# 085fa1dc1af927edcf10ac08d09894e6de81c57b5608ffd34193df09e6929340
+# 659291a8b63505478bb1119a4ed37a812a36a1bef6a9b6d1b779d390fa8ea2c0
+# c5e8c3014760fb7d7728adbc7e170df93fe59d4c6408eb8478908d38fa2b5bfb
 ```
 
 ## The vectors
@@ -426,6 +426,35 @@ sums, as for public keys. With one thread on an AMD EPYC 7B12, in ms, each the b
 - **To repeat it:** `cargo test --release -p kzg --test speed -- --ignored --nocapture`.
 - **Tests:** wrong points are refused alone and among others, also those of order 3 whose sum is right again, and
   each of the 128 random bits of a point has a sum of its own.
+
+### Squares
+
+A number of BLS12-381's base field has six limbs, and a square was a product of the number with itself. Now it has steps
+of its own, as in blst and other libraries: products of two different limbs are worked out once and doubled. That takes 63
+products of limbs, with those that reduce the result, and not 78. Square roots are mostly squares, and decoding a key, a signature or a proof
+needs one or more. With one thread on an AMD EPYC 7B12, the best of three rounds that took turns with the version before:
+
+| | Before | Now | |
+|---|---|---|---|
+| Decode a public key, checked | 89.2 µs | 84.8 µs | −5 % |
+| Decode 16,384 keys at once, for each | 36.8 µs | 34.9 µs | −5 % |
+| Decode a signature | 132.8 µs | 126.0 µs | −5 % |
+| Hash a message to a point | 301.7 µs | 288.2 µs | −4 % |
+| Check one signature | 1,829 µs | 1,747 µs | −4 % |
+| Check 64 signatures of 64 messages | 46.0 ms | 44.4 ms | −3 % |
+| Check 64 signatures of one message | 7.97 ms | 7.77 ms | −2 % |
+| Check 320 cells of columns | 46.0 ms | 44.7 ms | −3 % |
+| Check all 128 columns of a block with 6 blobs | 84.7 ms | 82.2 ms | −3 % |
+| Sign | 911 µs | 867 µs | −5 % |
+
+- **What it means for a node:** little. BLS is only a part of its work, and we didn't measure a whole node with it. By these numbers it
+  would be one or two percent of its CPU.
+- **The same steps for every number,** as before, so the time still says nothing about a secret key.
+- **Tests:** for 4,069 numbers up to twice the modulus, the square has the same limbs as the product, also before the last step.
+  The part before the result is reduced is compared with a long multiplication for any six limbs: 100,000 at random, and all 117,649 ways to take
+  each from seven values such as 0, 1 and 2^64 − 1. Those make carries go through many limbs, and three of 17 mistakes made on purpose
+  are only noticed there. The tests notice all 17.
+- **To repeat it:** `cargo test --release -p bls --test speed -- --ignored --nocapture`, and the same for `kzg`.
 
 ## The states of many blocks
 

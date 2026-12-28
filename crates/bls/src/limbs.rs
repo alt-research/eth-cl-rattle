@@ -34,6 +34,83 @@ pub fn add_row6(t: &[u64; 6], a: &[u64; 6], w: u64) -> (u64, [u64; 6]) {
     (s0, [s1, s2, s3, s4, s5, p6.wrapping_add(c as u64)])
 }
 
+/// `a * a`: the low six limbs, and the high six.
+///
+/// The products of two different limbs are there twice, so they are worked out once and
+/// doubled. Those that don't overlap are one number already, which takes one chain of
+/// carries to add. The limbs that a product goes to follow from the places of its factors.
+#[inline(always)]
+pub fn square6(a: &[u64; 6]) -> ([u64; 6], [u64; 6]) {
+    let (t1, t2) = wide(a[0], a[1]);
+    let (t3, t4) = wide(a[0], a[3]);
+    let (t5, t6) = wide(a[0], a[5]);
+    let (t7, t8) = wide(a[2], a[5]);
+    let (t9, t10) = wide(a[4], a[5]);
+
+    let (p2, p3) = wide(a[0], a[2]);
+    let (p4, p5) = wide(a[0], a[4]);
+    let (p6, p7) = wide(a[1], a[5]);
+    let (p8, p9) = wide(a[3], a[5]);
+    let (t2, c) = t2.carrying_add(p2, false);
+    let (t3, c) = t3.carrying_add(p3, c);
+    let (t4, c) = t4.carrying_add(p4, c);
+    let (t5, c) = t5.carrying_add(p5, c);
+    let (t6, c) = t6.carrying_add(p6, c);
+    let (t7, c) = t7.carrying_add(p7, c);
+    let (t8, c) = t8.carrying_add(p8, c);
+    let (t9, c) = t9.carrying_add(p9, c);
+    let t10 = t10.wrapping_add(c as u64);
+
+    let (p3, p4) = wide(a[1], a[2]);
+    let (p5, p6) = wide(a[1], a[4]);
+    let (p7, p8) = wide(a[3], a[4]);
+    let (t3, c) = t3.carrying_add(p3, false);
+    let (t4, c) = t4.carrying_add(p4, c);
+    let (t5, c) = t5.carrying_add(p5, c);
+    let (t6, c) = t6.carrying_add(p6, c);
+    let (t7, c) = t7.carrying_add(p7, c);
+    let (t8, c) = t8.carrying_add(p8, c);
+    let (t9, c) = t9.carrying_add(0, c);
+    let t10 = t10.wrapping_add(c as u64);
+
+    let (p4, p5) = wide(a[1], a[3]);
+    let (p6, p7) = wide(a[2], a[4]);
+    let (t4, c) = t4.carrying_add(p4, false);
+    let (t5, c) = t5.carrying_add(p5, c);
+    let (t6, c) = t6.carrying_add(p6, c);
+    let (t7, c) = t7.carrying_add(p7, c);
+    let (t8, c) = t8.carrying_add(0, c);
+    let (t9, c) = t9.carrying_add(0, c);
+    let t10 = t10.wrapping_add(c as u64);
+
+    let (p5, p6) = wide(a[2], a[3]);
+    let (t5, c) = t5.carrying_add(p5, false);
+    let (t6, c) = t6.carrying_add(p6, c);
+    let (t7, c) = t7.carrying_add(0, c);
+    let (t8, c) = t8.carrying_add(0, c);
+    let (t9, c) = t9.carrying_add(0, c);
+    let t10 = t10.wrapping_add(c as u64);
+
+    let (s0, q1) = wide(a[0], a[0]);
+    let (q2, q3) = wide(a[1], a[1]);
+    let (q4, q5) = wide(a[2], a[2]);
+    let (q6, q7) = wide(a[3], a[3]);
+    let (q8, q9) = wide(a[4], a[4]);
+    let (q10, q11) = wide(a[5], a[5]);
+    let (s1, c) = (t1 << 1).carrying_add(q1, false);
+    let (s2, c) = (t2 << 1 | t1 >> 63).carrying_add(q2, c);
+    let (s3, c) = (t3 << 1 | t2 >> 63).carrying_add(q3, c);
+    let (s4, c) = (t4 << 1 | t3 >> 63).carrying_add(q4, c);
+    let (s5, c) = (t5 << 1 | t4 >> 63).carrying_add(q5, c);
+    let (s6, c) = (t6 << 1 | t5 >> 63).carrying_add(q6, c);
+    let (s7, c) = (t7 << 1 | t6 >> 63).carrying_add(q7, c);
+    let (s8, c) = (t8 << 1 | t7 >> 63).carrying_add(q8, c);
+    let (s9, c) = (t9 << 1 | t8 >> 63).carrying_add(q9, c);
+    let (s10, c) = (t10 << 1 | t9 >> 63).carrying_add(q10, c);
+    let (s11, _) = (t10 >> 63).carrying_add(q11, c);
+    ([s0, s1, s2, s3, s4, s5], [s6, s7, s8, s9, s10, s11])
+}
+
 /// `t + a * w`: the lowest limb, and the four above it.
 #[inline(always)]
 pub fn add_row4(t: &[u64; 4], a: &[u64; 4], w: u64) -> (u64, [u64; 4]) {

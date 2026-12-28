@@ -2,7 +2,7 @@ use crate::constants::{P, P_MINUS_TWO, P_RADIX, P_RADIX_SQUARED, P_ROOT};
 use crate::field::{Field, Ring};
 use crate::fp::*;
 use crate::invert::invert;
-use crate::limbs::{is_at_least, write_limb};
+use crate::limbs::{add_row6, is_at_least, read_limb, square6, write_limb};
 use crate::tests::random::Random;
 
 #[test]
@@ -50,6 +50,73 @@ fn the_largest_values_do_not_overflow() {
     assert_eq!(Fp::sum_of_products([&top; 8], [&top; 8]), sum);
     assert_eq!(Fp::sum_of_products([&loose; 2], [&loose; 2]), sum);
     assert_eq!(Fp::sum_of_products([&loose; 4], [&top; 4]), sum);
+}
+
+/// Squares have to be the same limbs as products, also before the last reduction, for every
+/// value below `2 P`. Limbs of ones make the most carries.
+#[test]
+fn squares_are_products() {
+    let mut random = Random::new(3);
+    let below = raw_sub(&P, &[1, 0, 0, 0, 0, 0]).0;
+    let top = Fp(below).loose_add(&Fp(below));
+    let mut values = vec![Fp::ZERO, Fp::ONE, Fp(P), Fp(below), top];
+    for ones in 0..64u32 {
+        let limb = |i: u32| if ones >> i & 1 == 1 { u64::MAX } else { 0 };
+        let last = limb(5) >> 3;
+        values.push(Fp([limb(0), limb(1), limb(2), limb(3), limb(4), last]));
+    }
+    for _ in 0..2_000 {
+        let a = random.fp();
+        values.push(a);
+        values.push(a.loose_add(&Fp(P)));
+    }
+    for a in values {
+        assert!(is_at_least(&top.0, &a.0));
+        assert_eq!(a.loose_square(), a.loose_mul(&a));
+        assert!(is_at_least(&top.0, &a.loose_square().0));
+        assert_eq!(a.square(), a.mul(&a));
+    }
+}
+
+/// `a * a`, as rows of a long multiplication.
+fn slow_square(a: &[u64; 6]) -> ([u64; 6], [u64; 6]) {
+    let (mut low, mut high) = ([0; 6], [0; 6]);
+    for i in 0..6 {
+        (low[i], high) = add_row6(&high, a, a[i]);
+    }
+    (low, high)
+}
+
+/// Also for limbs that no element has. Those at either end of their range make carries that
+/// go through many limbs, which other numbers hardly ever do.
+#[test]
+fn squares_of_any_limbs() {
+    let edges = [0, 1, 2, 1 << 32, 1 << 63, u64::MAX - 1, u64::MAX];
+    let count = edges.len();
+    for i in 0..count.pow(6) {
+        let mut a = [0; 6];
+        let mut rest = i;
+        for limb in &mut a {
+            *limb = edges[rest % count];
+            rest /= count;
+        }
+        assert_eq!(square6(&a), slow_square(&a));
+    }
+    let mut random = Random::new(4);
+    for i in 0..100_000 {
+        let mut a = [0; 6];
+        let bytes = [random.bytes(), random.bytes()].concat();
+        for (at, limb) in a.iter_mut().enumerate() {
+            // Some limbs are at the ends here, too.
+            let any = read_limb(&bytes, at);
+            *limb = if i >> at & 1 == 0 {
+                any
+            } else {
+                edges[(any % count as u64) as usize]
+            };
+        }
+        assert_eq!(square6(&a), slow_square(&a));
+    }
 }
 
 /// A power by multiplying, one bit at a time, with each product reduced.
