@@ -708,6 +708,34 @@ fn count_a_vote(izar: u64, slot: u64, ahead: Option<bool>, made: usize) {
     }
 }
 
+/// A vote of one validator counts for just that one, from the slot after it on. That needs no
+/// state, as whoever checked the signature has looked the validator up.
+#[test]
+fn a_checked_vote_of_one_validator_counts() {
+    for izar in [FAR_FUTURE, 1] {
+        let s = spec(izar);
+        let slot = s.slots_per_epoch + 1;
+        let mut store = store(&s, |_| {});
+        go_to(&mut store, slot);
+        let data = vote(&store, slot);
+        let early = store.on_checked_vote(&data, 5);
+        let refused = "an attestation can't count before the next slot";
+        assert_eq!(early, Err(Invalid(refused)));
+        assert!(store.last_message(5).is_none());
+        go_to(&mut store, slot + 1);
+        store.on_checked_vote(&data, 5).unwrap();
+        for validator in 0..COUNT as usize {
+            let message = store.last_message(validator);
+            assert_eq!(message.is_some(), validator == 5, "{validator}");
+        }
+        let message = store.last_message(5).unwrap();
+        assert_eq!((message.place(), message.slot), (Some(0), slot));
+        let mut unknown = data;
+        unknown.beacon_block_root = [9; 32];
+        assert!(store.on_checked_vote(&unknown, 6).is_err());
+    }
+}
+
 /// Validators who didn't see an epoch's first block name the one before it as the epoch's start.
 /// To count their votes, the state of that start isn't made, unless nothing else will do.
 #[test]

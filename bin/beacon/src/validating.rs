@@ -989,6 +989,7 @@ impl Validating for Api<'_, '_> {
                 self.publish(Topic::Vote(subnet), epoch, encode(&s, &vote));
                 let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
                 self.desk.keep_vote(&mut gate, &vote, None);
+                self.votes.add_single(&vote);
             }
             Handed::Aggregate(signed) => {
                 if !is_new(self.gate().aggregate(&signed))? {
@@ -1000,7 +1001,7 @@ impl Validating for Api<'_, '_> {
                 self.publish(Topic::Aggregate, epoch, encode(&s, &signed));
                 let mut gate = Gate::new(&mut self.node.store, self.seen, milliseconds());
                 self.desk.keep_aggregate(&mut gate, aggregate, None);
-                self.votes.push(signed.message.aggregate);
+                self.votes.add(signed.message.aggregate);
             }
             Handed::SyncMessage(message) => {
                 let subnets = self.sync_subnets(message.slot, message.validator_index)?;

@@ -2,12 +2,68 @@
 // signatures of the sync committee.
 
 use crate::chain::read;
+use fork_choice::Store;
 use gossip::{Gate, Refusal, Topic, Unsettled};
 use types::network::{
     PayloadAttestationMessage, SignedAggregateAndProof, SignedContributionAndProof,
     SingleAttestation, SyncCommitteeMessage,
 };
-use types::{Attestation, Fork, Spec};
+use types::{Attestation, AttestationData, Fork, Spec};
+
+/// How many votes wait for the next slot, at most. With a million validators, about as many as
+/// the second number vote in a slot, but only a node in all subnets hears each by itself.
+const MOST_AGGREGATES: usize = 4096;
+const MOST_SINGLE: usize = 1 << 15;
+
+/// Checked votes, which count in fork choice from the slot after theirs on.
+pub struct Waiting {
+    aggregates: Vec<Attestation>,
+    /// Of one validator each. From Izar on, votes aren't put together on their way, so the
+    /// newest ones only come like this.
+    single: Vec<(AttestationData, u64)>,
+}
+
+impl Waiting {
+    pub fn new() -> Waiting {
+        Waiting {
+            aggregates: Vec::new(),
+            single: Vec::new(),
+        }
+    }
+
+    pub fn add(&mut self, aggregate: Attestation) {
+        if self.aggregates.len() < MOST_AGGREGATES {
+            self.aggregates.push(aggregate);
+        }
+    }
+
+    pub fn add_single(&mut self, vote: &SingleAttestation) {
+        if self.single.len() < MOST_SINGLE {
+            self.single.push((vote.data, vote.attester_index));
+        }
+    }
+
+    /// Counts the votes of all slots before this one.
+    pub fn count(&mut self, store: &mut Store, slot: u64) {
+        let aggregates = std::mem::take(&mut self.aggregates);
+        for vote in aggregates {
+            if vote.data.slot >= slot {
+                self.aggregates.push(vote);
+            } else {
+                // Its block or its target can be gone by now.
+                let _ = store.on_checked_attestation(&vote);
+            }
+        }
+        let single = std::mem::take(&mut self.single);
+        for (data, attester) in single {
+            if data.slot >= slot {
+                self.single.push((data, attester));
+            } else {
+                let _ = store.on_checked_vote(&data, attester);
+            }
+        }
+    }
+}
 
 pub enum Vote {
     /// Of one validator, as until Deneb, in the form that aggregates have.
