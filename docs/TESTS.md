@@ -3038,6 +3038,41 @@ The last hour was measured like those above, over 278 blocks:
 - **What this doesn't show:** the other clients weren't there, and some of them also fetch older data for hours. It is one run on one
   machine.
 
+### Seven clients, all settled
+
+On December 28, 2026, v0.5.1 of this client and six others followed Hoodi on the same machine again, this time for eight and
+a half hours, so that nearly all had their older data before the hour that counts. Ours was the released program, built
+with proofs. Six started together at 08:40 UTC. Nimbus joined at 14:49, since its
+older data would have needed more room than there was. The hour began at 16:13, and the times are over the same
+281 blocks, in seconds after the start of the slot, as the median and as the time that nine of ten had:
+
+| Node | Block | Payload | CPU, % of a core | Memory, MB | Received, KB/s | Sent, KB/s | Folder, MB | Peers |
+|---|---|---|---|---|---|---|---|---|
+| This node | **0.98 / 1.67** | 1.69 / 3.20 | **26.5** | **1,464** | 394 | 422 | 16,558 | 64 |
+| Lodestar | 1.03 / 1.74 | **1.67 / 3.19** | 93.7 | 4,251 | 719 | 688 | **866** | 196 |
+| ethlambda | 1.14 / 1.84 | 1.74 / 3.22 | 131.0 | 2,018 | 386 | 380 | 1,135 | 60 |
+| Grandine | 1.15 / 1.84 | 1.77 / 3.20 | 87.1 | 5,009 | 566 | 610 | 1,439 | 197 |
+| Lighthouse | 1.38 / 2.08 | 1.87 / 3.22 | 168.8 | 6,195 | 1,230 | 544 | 11,110 | 172 |
+| Nimbus, still with older data | 1.87 / 2.71 | 2.77 / 3.81 | 99.9 | 3,988 | 20,988 | 278 | 9,088 | 23 |
+| Teku | 2.66 / 7.24 | – | 32.1 | 9,934 | **39** | **10** | 2,158 | 52 |
+
+- **Blocks:** this node was the first of the seven with 282 of 294, and Lodestar with the other 12. Slot by slot, the others
+  had a block later by these medians: Lodestar 52 ms, Grandine 154, ethlambda 159, Lighthouse 322, Nimbus 740 and Teku 1,362.
+- **Payloads are a tie at the top.** Lodestar's median is 13 ms better over all, and ours is 8 ms better slot by slot. This node
+  was the first with 118 of 289, Grandine with 85, Lodestar with 50, ethlambda with 22 and Lighthouse with 14.
+- **CPU:** this node took the least, also beside Teku, which gets little by gossip in this setup. Over all eight and a half
+  hours, with the older data, it was different: Teku took 33 % of a core, this node 37, Grandine 84,
+  Lodestar 88, ethlambda 129 and Lighthouse 162.
+- **The folder** of ours is the largest, and that is its weakest point here. It has the older blocks and the columns of its custody
+  groups for the time that the specs ask for. The clients keep and fetch different amounts, and we didn't compare
+  what each could serve at the end. Lighthouse was still fetching: its folder grew by 2.5 GB in the last two hours.
+- **What fills the folder:** another settled node of ours, v0.5.2 on the same day, had 16.0 GB. Of that, 8.2 were the columns of 4 custody
+  groups for 18 days, 3.4 packs with older blocks, 2.6 blocks and 1.2 payloads with files of their own, and 0.7 the rest. Without
+  an execution client, payloads stay whole, and then blocks since Gloas don't go into packs. Neither do blocks of more than 64 KiB. By
+  a sample of 60 groups each, compressed packs of both would save about 1.7 GB. The columns don't get smaller.
+- **What this doesn't show:** it is one run on one machine in one place. No client had an execution client that runs payloads,
+  and none had validators. Prysm isn't there.
+
 ### Validators on a public devnet
 
 Since December 23, 2026, validators of our own vote and propose on the public `hegota-devnet-0`: 4219 and 4220 at
