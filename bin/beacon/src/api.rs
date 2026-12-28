@@ -10,6 +10,7 @@ use crate::node::{NO_ROOT, Node};
 use crate::queue::Queue;
 use crate::serve::Piece;
 use crate::slashing::Report;
+use crate::votes::Waiting;
 use beacon_api::{
     About, BlockPlace, ClientVersion, Event, Genesis, HeadChange, Id, Identity, Length, Peer,
     Refusal, Reorg, Request, Response, Stored, Syncing, Taken,
@@ -21,9 +22,7 @@ use kzg::Setup;
 use p2p_address::PeerId;
 use peers::Pool;
 use transition::Shared;
-use types::{
-    Attestation, Checkpoint, Fork, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec,
-};
+use types::{Checkpoint, Fork, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec};
 
 /// What `--version` and the Beacon API say.
 pub const VERSION: &str = "eth-cl-rattle/v0.5.2/x86_64-linux";
@@ -34,7 +33,7 @@ pub struct Api<'n, 'a> {
     pub seen: &'n mut Seen,
     pub desk: &'n mut Desk,
     /// Votes for the fork choice.
-    pub votes: &'n mut Vec<Attestation>,
+    pub votes: &'n mut Waiting,
     pub orders: &'n Queue<Order>,
     /// The blocks that came and wait for their columns or parents.
     pub held: &'n Pool,

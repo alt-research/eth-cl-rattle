@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# efac073df35bc6dba8374b18f67991a3880193c365563b3a9f399686dce2f4ce
+# b5e1681bf5b6ac0af0b81ca6aef6e245085f9e25cd09a29487b4aaa80bf97e3f
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # f1390552fe50dedb4c141946b3d44c68cb60663ce1bec92c9daacd1abe639260
-# b8574f0d208318253e0e8a9534b44de0d4c75643ef961ff6e9bef276a62b46cf
+# a15a9f34bcea28e25b2b6359124d3e5e0245422f9ea32322869732625cc43df0
 # b44347296e8b788242873a48935c0fea232bf9c4dc634cd2d85863742bd81795
 # c5e8c3014760fb7d7728adbc7e170df93fe59d4c6408eb8478908d38fa2b5bfb
 ```
@@ -3600,7 +3600,7 @@ that were on the disk, and in the end the two caches were, byte for byte, those 
 stopped. [The README](../crates/xmss/README.md#how-fast) of `xmss` has the times: a whole
 key would take one core of an M1 Pro about 82 hours.
 
-Not tried: a whole key of 2^32 signatures, and any other consensus client, since none has Izar yet.
+Not tried: a whole key of 2^32 signatures, and validators in a network with other consensus clients.
 
 ### A network with Izar
 
@@ -3623,6 +3623,61 @@ places of its file, which are right only as long as signatures have 96 bytes. Th
 use the store, so none had shown it. Now it reads where the block starts, and
 `blocks_of_all_forks_are_known_by_their_bytes` in
 [serve.rs](../bin/beacon/src/tests/serve.rs) saves and reads a block of each fork.
+
+### A public network with Izar
+
+Since December 28, 2026, ethPandaOps has run `orb-devnet-1`, a public devnet that has Izar's rules
+from its first slot on. It is there to measure what post-quantum signatures cost. Lighthouse, Prysm,
+Teku, Lodestar, Nimbus, Grandine, ethlambda and Silver make its blocks, with 45,216 validators, all
+over Geth. On that day, v0.5.2 [followed it](NETWORKS.md#a-devnet-with-izar) without validators and
+without an execution client:
+
+- **The first state** has the root that the network names.
+- **All 600 blocks of slots 1 to 640 are valid** by our rules, with the right roots. They are 350 MB in
+  all, 1.6 MB the largest. `beacon blocks` took 21 s for them on one thread of an
+  AMD EPYC 7B12, 35 ms each. More threads made it no faster, since it checks these signatures one after
+  another.
+- **From slot 0 to the head**, 630 slots, it took about a minute over the network, with 48 peers. At
+  the head, it needed up to 265 MB of memory.
+- **The same head.** For 70 moments in slots 635 to 689, we asked a public node for the block in the slot
+  of our head. It was the same 62 times. The other 8 times, at 7 slots, that node had none yet. Later
+  it had the same one for 6 of these slots. The block of the seventh, slot 674, was left out of the chain,
+  which both nodes said later.
+
+**It found a fault.** In these slots, our head went back to an earlier block three times. A node put only
+aggregates into its fork choice, and single votes just into the pool for its own blocks. That hardly
+shows until Heze, as aggregates bring nearly all votes in time. From Izar on there are none, so the
+newest votes counted only once the next block had brought them. Now each checked vote counts
+from the slot after its own on, wherever it came from, as the specs say and as Lighthouse and Lodestar do.
+The official tests hand their votes to the fork choice itself, so none had shown it.
+`single_votes_count_in_the_next_slot` in [arrival.rs](../bin/beacon/src/tests/arrival.rs) goes the whole
+way from the gossip to the weights.
+
+This is what the newest block weighed 0.35 s after the next slot had begun, in ETH, by the
+`/eth/v1/debug/fork_choice` of both nodes:
+
+| | Block of slot | Ours | The public node |
+|---|---|---|---|
+| Before | 735 | 0 | 31,213 |
+| | 736 | 0 | 33,168 |
+| | 737 | 0 | 23,045 |
+| | 748 | 0 | 414,524 |
+| After | 770 | 266,538 | 284,142 |
+| | 771 | 309,651 | 323,271 |
+| | 772 | 412,799 | 412,799 |
+| | 773 | 148,049 | 148,049 |
+
+The public address has several nodes behind it, and not each had counted all votes by then. For
+older blocks, ours still weighed up to a third less until the next blocks brought the votes: some say
+that a payload was there, and those only count once an execution client has found it valid.
+
+**With an execution client**, we followed it again from slot 0 on the same day, with this change and
+[eth-rattle](https://github.com/alt-research/eth-rattle) (its main branch with
+[one more fix](https://github.com/alt-research/eth-rattle/pull/65)). It found all payloads up to block 794
+valid, most in 4 to 20 ms, and both nodes had the same block in slot 859. The block before the newest one
+then weighed 95 to 100% of what the public node said.
+
+Not tested there yet: validators of ours.
 
 ### What Izar costs before it
 

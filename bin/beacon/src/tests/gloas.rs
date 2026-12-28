@@ -8,6 +8,7 @@ use crate::desk::Desk;
 use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
+use crate::votes::Waiting;
 use beacon_api::{
     Connection, Handed, Identity, Level, MetaData, Refusal, SignedContents, SignedEnvelope,
     Validating,
@@ -275,7 +276,7 @@ impl Chain<'_> {
             node: &mut self.node,
             seen: &mut self.seen,
             desk: &mut self.desk,
-            votes: &mut Vec::new(),
+            votes: &mut Waiting::new(),
             orders: &self.orders,
             held: &self.held,
             setup: &self.setup,

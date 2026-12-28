@@ -4,7 +4,7 @@
 
 use super::execution::{Client, Mood};
 use super::free_port;
-use super::gloas::{Building, Chain as Maker, FIRST, SLOT_MS, genesis, serve};
+use super::gloas::{Building, Chain as Maker, FIRST, SLOT_MS, genesis, key, serve};
 use crate::chain::{Chain, may_be_whole};
 use crate::clock::{milliseconds, pause};
 use crate::desk::Desk;
@@ -30,7 +30,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use store::Record;
-use types::network::DataColumnSidecar;
+use transition::constants::DOMAIN_BEACON_ATTESTER;
+use transition::{Shared, Step, signing};
+use types::network::{DataColumnSidecar, SingleAttestation};
 use types::{BeaconState, FAR_FUTURE, FORKS, Fork, Root, Seq, Spec, Ssz, encode};
 
 /// The columns that the node checks, and the one of them that it keeps.
@@ -227,6 +229,89 @@ impl Feed<'_, '_> {
         }
         answer.starts_with(b"HTTP/1.1 200")
     }
+
+    /// The weight of a block in the node's fork choice, as its Beacon API gives it.
+    fn weight(&self, root: &Root) -> u64 {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        let request = "GET /eth/v1/debug/fork_choice HTTP/1.1\r\nHost: localhost\r\n\
+                       Connection: close\r\n\r\n";
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).unwrap();
+        let start = answer.windows(4).position(|end| end == b"\r\n\r\n");
+        let answer = json::parse(&answer[start.unwrap() + 4..]).unwrap();
+        let Some(Json::List(nodes)) = answer.get("fork_choice_nodes") else {
+            panic!("no nodes");
+        };
+        let hash = json::to_hex(root);
+        let node = nodes
+            .iter()
+            .find(|node| node.get("block_root").unwrap().text() == Some(&hash));
+        let weight = node.expect("the block isn't there").get("weight").unwrap();
+        weight.text().unwrap().parse().unwrap()
+    }
+
+    /// The votes of all validators of a slot for the maker's head, each by itself, with their
+    /// subnets.
+    fn votes(&mut self, slot: u64) -> Vec<(u64, Vec<u8>)> {
+        let data = self.maker.api(|api| api.vote_data(slot, 0)).unwrap();
+        let store = &mut self.maker.node.store;
+        let place = store.find(&data.beacon_block_root).unwrap();
+        let s = store.s.at(Fork::Gloas);
+        let mut state = store.state(place).unwrap().clone();
+        let mut shared = Shared::new();
+        let mut step = Step::new(&s, &mut state, &mut shared);
+        let version = s.version_of(Fork::Gloas);
+        let validators_root = step.state.genesis_validators_root;
+        let domain = signing::domain(&s, DOMAIN_BEACON_ATTESTER, version, validators_root);
+        let signed = signing::signing_root(&s, &data, &domain);
+        let committees = step.committees(data.target.epoch).unwrap();
+        let mut votes = Vec::new();
+        for index in 0..committees.per_slot {
+            let subnet = committees.per_slot * (slot % s.slots_per_epoch) + index;
+            for member in committees.get(&s, slot, index) {
+                let mut vote = SingleAttestation::zero(&s);
+                vote.committee_index = index;
+                vote.attester_index = u64::from(*member);
+                vote.data = data;
+                vote.signature = key(vote.attester_index).sign(&signed).to_bytes();
+                votes.push((subnet, encode(&s, &vote)));
+            }
+        }
+        votes
+    }
+}
+
+/// Votes that came one by one, without an aggregate and without a block that has them, count
+/// from the next slot on, and later ones at once. From Izar on, a node hears of the newest votes
+/// in no other way.
+#[test]
+fn single_votes_count_in_the_next_slot() {
+    let (folder, _) = run("votes", Mood::Well, |feed| {
+        feed.join();
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        feed.send(Topic::Block, &made.block);
+        assert!(feed.wait_for("block", &made.root, 2000).is_some());
+        let votes = feed.votes(slot);
+        let (late, early) = votes.split_first().unwrap();
+        assert!(!early.is_empty());
+        for (subnet, vote) in early {
+            feed.send(Topic::Vote(*subnet), vote);
+        }
+        let start = feed.maker.node.store.genesis_time_ms + (slot + 1) * SLOT_MS;
+        while milliseconds() < start + SLOT_MS / 8 {
+            pause(5);
+        }
+        // The block has no boost any more, so this is just what the votes weigh.
+        let each = 32_000_000_000;
+        assert_eq!(feed.weight(&made.root), early.len() as u64 * each);
+        feed.send(Topic::Vote(late.0), &late.1);
+        pause(SLOT_MS / 4);
+        assert_eq!(feed.weight(&made.root), votes.len() as u64 * each);
+        assert!(milliseconds() < start + SLOT_MS, "too slow to tell");
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// Listens to the node's events until it stops.

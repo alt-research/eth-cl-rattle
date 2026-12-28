@@ -87,6 +87,14 @@ impl Store {
         Ok(())
     }
 
+    /// The same for the vote of one validator, who was found in the committee that it names
+    /// when the signature was checked.
+    pub fn on_checked_vote(&mut self, data: &AttestationData, attester: u64) -> Outcome {
+        let place = self.check_vote(data, false)?;
+        self.count_votes(data, place, &[attester]);
+        Ok(())
+    }
+
     /// Who voted for the block at a place. The state at the vote's checkpoint has the committees.
     /// If that isn't there, making it can be as much work as an epoch's end, and the state after
     /// the block has the same ones: they are fixed an epoch before, by the chain of both.

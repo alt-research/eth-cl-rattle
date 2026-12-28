@@ -75,6 +75,27 @@ tools/check_network.py replay $B https://beacon.hegota-devnet-0.ethpandaops.io F
 `genesis.json` and `enodes.txt`. `tools/side_by_side.py` compares it there
 [with other clients](TESTS.md#beside-five-clients-on-a-public-devnet).
 
+### A devnet with Izar
+
+`orb-devnet-1` has Izar's rules from its first slot on, and needs no patch.
+[TESTS.md](TESTS.md#a-public-network-with-izar) has what came out there. To follow it from its first
+block on, without an execution client:
+
+```sh
+C=https://config.orb-devnet-1.ethpandaops.io/cl
+mkdir orb && (cd orb && curl -O $C/config.yaml -O $C/genesis.ssz -O $C/bootstrap_nodes.txt)
+N=$(curl -s https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/node/identity | grep -oE 'enr:[^"]+')
+beacon node --network orb --start genesis --data-dir orb-data \
+    --trusted-setup trusted_setup_4096.json \
+    --bootnodes "$(grep -h enr orb/bootstrap_nodes.txt | paste -sd, -),$N"
+```
+
+The first nodes alone, in `bootstrap_nodes.txt`, named no others within a minute when we tried, so
+this adds a node behind the public Beacon API.
+
+An execution client takes the network's `genesis.json`, from the folder `el` beside `cl`. eth-rattle found no
+peers there, but starting from slot 0 hands it all blocks in order.
+
 ## Private networks
 
 [`ethereum-package`](https://github.com/ethpandaops/ethereum-package) starts a network of
@@ -919,11 +940,12 @@ results.
 
 ### Izar
 
-Izar begins only on a network whose `config.yaml` has `IZAR_FORK_EPOCH`. No public network has it,
-so on those, such as `hegota-devnet-0`, a node never uses Izar's rules.
+Izar begins only on a network whose `config.yaml` has `IZAR_FORK_EPOCH`. Of the public networks, only
+[`orb-devnet-1`](#a-devnet-with-izar) has it. On all others, such as `hegota-devnet-0`, a node never
+uses Izar's rules.
 
 [`devnet/izar.yaml`](../devnet/izar.yaml) goes on from Heze to Izar at epoch 10. No other consensus
-client has Izar's rules yet, so all four nodes are ours, over eth-rattle, ethrex and Nethermind,
+client had Izar's rules when it was made, so all four nodes are ours, over eth-rattle, ethrex and Nethermind,
 which have nothing new to do there. ethereum-package doesn't know Izar either, so the image of
 [`devnet/izar`](../devnet/izar) adds the fork to the network's settings. It also makes a small
 post-quantum key for each validator but the last two before their client starts, and prints
