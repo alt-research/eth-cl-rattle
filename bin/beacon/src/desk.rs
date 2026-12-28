@@ -471,13 +471,15 @@ impl Desk {
         found
     }
 
-    /// Notes that a block's payload has come, whatever is in it, if that is new.
-    pub fn see_payload(&mut self, slot: u64, root: &Root, time_ms: u64) {
+    /// Notes that a block's payload has come, whatever is in it. Gives whether that is new.
+    pub fn see_payload(&mut self, slot: u64, root: &Root, time_ms: u64) -> bool {
         let mut arrival = self.arrival(slot, root);
-        if arrival.payload_ms.is_none() {
+        let is_new = arrival.payload_ms.is_none();
+        if is_new {
             arrival.payload_ms = Some(time_ms);
             self.arrivals.insert(*root, arrival);
         }
+        is_new
     }
 
     /// Notes that all columns of a block's payload are here that this node keeps.

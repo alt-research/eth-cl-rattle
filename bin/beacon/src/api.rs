@@ -10,10 +10,11 @@ use crate::node::{NO_ROOT, Node};
 use crate::queue::Queue;
 use crate::serve::Piece;
 use crate::slashing::Report;
+use crate::telling::Teller;
 use crate::votes::Waiting;
 use beacon_api::{
     About, BlockPlace, ClientVersion, Event, Genesis, HeadChange, Id, Identity, Length, Peer,
-    Refusal, Reorg, Request, Response, Stored, Syncing, Taken,
+    Refusal, Reorg, Request, Response, Stored, Syncing, Taken, Topic as Subject,
 };
 use fork_choice::{Entry, Verdict};
 use gossip::{Seen, Topic};
@@ -35,6 +36,8 @@ pub struct Api<'n, 'a> {
     /// Votes for the fork choice.
     pub votes: &'n mut Waiting,
     pub orders: &'n Queue<Order>,
+    /// Tells clients of what others hand in.
+    pub teller: &'n Teller,
     /// The blocks that came and wait for their columns or parents.
     pub held: &'n Pool,
     pub setup: &'n Setup,
@@ -604,15 +607,14 @@ pub struct Told {
 }
 
 impl Told {
-    /// What has changed since the last call.
-    pub fn news(&mut self, node: &Node) -> Vec<Event> {
-        let mut events = Vec::new();
+    /// Tells clients what has changed since the last call.
+    pub fn tell(&mut self, node: &Node, teller: &Teller) {
         let store = &node.store;
         let Some(place) = store.find(&node.head) else {
-            return events;
+            return;
         };
         let Some(entry) = store.entries.get(place) else {
-            return events;
+            return;
         };
         let is_optimistic = store.is_optimistic(place);
         // Whoever hears of a head can ask for its block, so it has to be here. The database and
@@ -628,16 +630,18 @@ impl Told {
             let old_epoch = self.slot.checked_div(per_epoch).unwrap_or(0);
             if self.head != NO_ROOT && !node.is_in_chain(&self.head) {
                 let depth = self.slot.saturating_sub(self.common_slot(node));
-                events.push(Event::chain_reorg(&Reorg {
-                    slot: entry.slot,
-                    depth,
-                    old_block: self.head,
-                    new_block: entry.root,
-                    old_state: self.state,
-                    new_state: state,
-                    epoch,
-                    is_optimistic,
-                }));
+                teller.tell(Subject::ChainReorg, || {
+                    Event::chain_reorg(&Reorg {
+                        slot: entry.slot,
+                        depth,
+                        old_block: self.head,
+                        new_block: entry.root,
+                        old_state: self.state,
+                        new_state: state,
+                        epoch,
+                        is_optimistic,
+                    })
+                });
             }
             let head = HeadChange {
                 slot: entry.slot,
@@ -649,8 +653,8 @@ impl Told {
                 is_optimistic,
                 is_full: true,
             };
-            events.push(Event::head(&head));
-            events.push(Event::head_v2(entry.fork, &head));
+            teller.tell(Subject::Head, || Event::head(&head));
+            teller.tell(Subject::HeadV2, || Event::head_v2(entry.fork, &head));
             self.head = entry.root;
             self.slot = entry.slot;
             self.state = state;
@@ -658,13 +662,10 @@ impl Told {
         if store.finalized.epoch > self.epoch {
             self.epoch = store.finalized.epoch;
             let state = node.state_root_of(&store.finalized.root).unwrap_or(NO_ROOT);
-            events.push(Event::finalized_checkpoint(
-                &store.finalized,
-                &state,
-                is_optimistic,
-            ));
+            teller.tell(Subject::FinalizedCheckpoint, || {
+                Event::finalized_checkpoint(&store.finalized, &state, is_optimistic)
+            });
         }
-        events
     }
 
     /// The slot of the last block that the old head's chain and the new one share.

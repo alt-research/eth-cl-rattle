@@ -7,6 +7,7 @@ use crate::desk::Desk;
 use crate::network::Order;
 use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
+use crate::telling::Teller;
 use crate::votes::Waiting;
 use beacon_api::{
     About, AttestationReward, BlockPlace, Exploring, Id, Identity, MetaData, Operation, Refusal,
@@ -135,6 +136,7 @@ pub(super) struct Rest {
     desk: Desk,
     votes: Waiting,
     orders: Queue<Order>,
+    pub(super) teller: Teller,
     held: peers::Pool,
     identity: Identity,
     config: Json,
@@ -147,6 +149,7 @@ impl Rest {
             desk: Desk::new(),
             votes: Waiting::new(),
             orders: Queue::new(),
+            teller: Teller::alone(),
             held: peers::Pool::new(0),
             config: Json::Null,
             identity: Identity {
@@ -171,6 +174,7 @@ impl Rest {
             desk: &mut self.desk,
             votes: &mut self.votes,
             orders: &self.orders,
+            teller: &self.teller,
             held: &self.held,
             setup: &SETUP,
             columns: &[],

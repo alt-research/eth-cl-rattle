@@ -4,7 +4,9 @@
 use super::explorer::{Rest, extend, genesis, spec};
 use crate::light::Light;
 use crate::node::{Node, Origin, Settings, open};
-use beacon_api::{Exploring, Refusal};
+use crate::queue::Bell;
+use crate::telling::Teller;
+use beacon_api::{Exploring, Refusal, Topic as Subject, Topics};
 use bls::SecretKey;
 use follow::Genesis;
 use gossip::Topic;
@@ -172,8 +174,15 @@ fn light_clients_start_follow_and_come_again() {
 
             // Others hear of them once, on the API and on gossip.
             let light = node.light.as_mut().unwrap();
-            assert_eq!(light.events().len(), 2);
-            assert!(light.events().is_empty());
+            let (teller, audience) = Teller::new(&Bell::new());
+            let mut wanted = Topics::default();
+            wanted.add(Subject::LightClientFinalityUpdate);
+            wanted.add(Subject::LightClientOptimisticUpdate);
+            audience.want(wanted);
+            light.tell(&teller);
+            assert_eq!(audience.take().0.len(), 2);
+            light.tell(&teller);
+            assert!(audience.take().0.is_empty());
             let messages = light.messages(u64::MAX, slots, |_| 0);
             let topics: Vec<Topic> = messages.iter().map(|message| message.topic).collect();
             assert_eq!(topics, [Topic::LightFinality, Topic::LightOptimistic]);
