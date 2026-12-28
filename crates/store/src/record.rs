@@ -119,6 +119,22 @@ impl Record {
         Record::plain(Name::of_block(Kind::Blinded, slot, block), content)
     }
 
+    /// An old block without the transactions and withdrawals of its payload, with the root of the
+    /// block. `blinded_block_parts` says what it has. Only packs have such records. `None` if it's
+    /// too short to be a block.
+    pub fn blinded_block(block: Root, whole: &[u8], blinded: &[u8]) -> Option<Record> {
+        let (slot, parent) = block_place(blinded)?;
+        let mut content = Vec::with_capacity(blinded.len().saturating_add(40));
+        content.extend_from_slice(&sha256(whole));
+        content.extend_from_slice(&(whole.len() as u64).to_le_bytes());
+        content.extend_from_slice(blinded);
+        Some(Record {
+            name: Name::of_block(Kind::BlindedBlock, slot, block),
+            parent,
+            content,
+        })
+    }
+
     /// A data column in SSZ, with the slot and the root of its block, as older versions saved
     /// it. `Record::columns` has all of a block.
     pub fn column(slot: u64, block: Root, column: u64, ssz: Vec<u8>) -> Record {
@@ -242,6 +258,28 @@ impl Record {
 pub fn blinded_parts(content: &[u8]) -> Option<(Root, &[u8])> {
     let (sum, blinded) = content.split_first_chunk::<32>()?;
     Some((*sum, blinded))
+}
+
+/// What `Record::blinded_block` has.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BlindedBlock<'a> {
+    /// The SHA-256 of the whole block's SSZ, by which it is known again byte for byte.
+    pub sum: Root,
+    /// How many bytes that has.
+    pub size: u64,
+    /// The block in SSZ, whose lists of transactions and withdrawals are empty.
+    pub ssz: &'a [u8],
+}
+
+/// `None` if the content is too short.
+pub fn blinded_block_parts(content: &[u8]) -> Option<BlindedBlock<'_>> {
+    let (sum, rest) = content.split_first_chunk::<32>()?;
+    let (size, ssz) = rest.split_first_chunk::<8>()?;
+    Some(BlindedBlock {
+        sum: *sum,
+        size: u64::from_le_bytes(*size),
+        ssz,
+    })
 }
 
 /// The part of a record's content that the checksum in its head is of.

@@ -5,7 +5,7 @@ use std::fs::File;
 use std::sync::Arc;
 use store::{
     Found, History, Index, Keep, KeyPair, Kind, Name, Part, Place, Pointers, Record, Recovery,
-    Root, removals, writes,
+    Root, blinded_block_parts, removals, writes,
 };
 
 /// With more files of keys than this, they become one.
@@ -133,12 +133,31 @@ impl Database {
         Ok(self.folder.record(&name)?.map(|record| record.content))
     }
 
-    /// A signed block in SSZ, by the block's root.
+    /// A signed block in SSZ, by the block's root, if it is there whole.
     pub fn block(&self, root: &Root) -> Result<Option<Vec<u8>>, String> {
         if let Some(record) = self.coming(Kind::Block, root) {
             return Ok(Some(record.content.clone()));
         }
         self.content(self.index.block(root))
+    }
+
+    /// The same for a blinded one: what `Record::blinded_block` has, and `blinded_block_parts`
+    /// reads. Another thread may blind an old block at any time, so if `block` has nothing, ask
+    /// this.
+    pub fn blinded_block(&self, root: &Root) -> Result<Option<Vec<u8>>, String> {
+        self.content(self.index.blinded_block(root))
+    }
+
+    /// A signed block in SSZ, for those who don't need its transactions and withdrawals. In an
+    /// old one these lists may be empty.
+    pub fn block_or_blinded(&self, root: &Root) -> Result<Option<Vec<u8>>, String> {
+        if let Some(ssz) = self.block(root)? {
+            return Ok(Some(ssz));
+        }
+        let Some(content) = self.blinded_block(root)? else {
+            return Ok(None);
+        };
+        Ok(blinded_block_parts(&content).map(|parts| parts.ssz.to_vec()))
     }
 
     /// The signed payload envelope of a block, in SSZ, if it is there whole.
@@ -204,11 +223,10 @@ impl Database {
 
     /// The slot of a block, if it can be read. The next two are for its payload and columns.
     pub fn slot_of_block(&self, root: &Root) -> Option<u64> {
-        let name = match self.coming(Kind::Block, root) {
-            Some(record) => Some(record.name),
-            None => self.index.block(root),
-        };
-        Some(name?.slot)
+        match self.coming(Kind::Block, root) {
+            Some(record) => Some(record.name.slot),
+            None => self.index.slot_of_block(root),
+        }
     }
 
     /// The slot of a block's envelope, whole or blinded.
@@ -303,8 +321,8 @@ impl Database {
         self.index.remove_all(names);
     }
 
-    /// Notes that another thread put records into a pack, with `Files`, and which files of
-    /// columns it removed after that.
+    /// Notes that another thread put records into a pack, with `Files`, or blinded some in it, and
+    /// which files of columns it removed after that.
     pub fn learn_packed(&mut self, pack: &Name, names: &[Name], gone: &[Name]) {
         if !names.is_empty() {
             self.index.add_packed(pack, names);

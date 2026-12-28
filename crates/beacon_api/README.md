@@ -55,7 +55,7 @@ socket:
 | `/v1/beacon/headers`, with `?slot=` and `?parent_root=` | JSON |
 | `/v1/beacon/headers/{block_id}` | JSON |
 | `/v1/beacon/blocks/{block_id}/root` | JSON |
-| `/v2/beacon/blocks/{block_id}` | JSON or SSZ |
+| `/v2/beacon/blocks/{block_id}` | JSON or SSZ. An old one waits for the execution client, which keeps its transactions, and is 503 if that has them no more |
 | `/v1/beacon/blinded_blocks/{block_id}` | JSON or SSZ, up to Fulu |
 | `/v1/beacon/execution_payload_envelopes/{block_id}` | JSON or SSZ |
 | `/v2/debug/beacon/states/{state_id}` | JSON or SSZ |

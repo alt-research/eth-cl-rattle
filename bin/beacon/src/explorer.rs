@@ -84,7 +84,7 @@ impl Api<'_, '_> {
 
     /// The versioned hashes of a block's blobs.
     fn blob_hashes(&self, block: &BlockPlace) -> Result<Vec<Root>, Refusal> {
-        let kept = self.node.database.block(&block.root);
+        let kept = self.node.database.block_or_blinded(&block.root);
         let Some(ssz) = kept.map_err(Refusal::Failed)? else {
             // The genesis isn't in the database, and has none.
             return Ok(Vec::new());

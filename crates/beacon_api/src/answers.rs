@@ -7,7 +7,7 @@ use crate::events::Topics;
 use crate::explorer;
 use crate::exploring::Exploring;
 use crate::ids::{Id, number, root};
-use crate::node::{BlockPlace, ClientVersion, Identity, Node, Peer, StatePlace, Stored};
+use crate::node::{Absence, BlockPlace, ClientVersion, Identity, Node, Peer, StatePlace, Stored};
 use crate::posts::{is_post, post};
 use crate::registry::{Wanted, Who, put_one, put_validators};
 use crate::request::Request;
@@ -544,6 +544,19 @@ fn bad_block_id(id: &str) -> Response {
     Response::error(400, &format!("Invalid block ID: {id}"))
 }
 
+/// The answer for a block that `find_block` finds, but `block` doesn't give. It isn't that there is
+/// none, since a client would take the slot for an empty one.
+pub(crate) fn missing_block<N: Node>(node: &N, root: &types::Root) -> Response {
+    match node.why_no_block(root) {
+        Absence::Unknown => no_block(),
+        Absence::Coming => Response::later(),
+        Absence::Unavailable => Response::error(
+            503,
+            "The execution client doesn't give the transactions of this block",
+        ),
+    }
+}
+
 fn block_root<N: Node>(node: &N, id: &str) -> Response {
     let Some(id) = Id::of_block(id) else {
         return bad_block_id(id);
@@ -568,7 +581,7 @@ fn block<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
         return no_block();
     };
     let Some(block) = node.block(&place.root) else {
-        return no_block();
+        return missing_block(node, &place.root);
     };
     let s = spec_at(node, place.slot);
     versioned(&s, block, place.is_optimistic, place.is_finalized, kind)
@@ -587,7 +600,7 @@ fn blinded_block<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
         return Response::error(400, "Blocks since Gloas have no blinded form");
     }
     let blinded = match node.block(&place.root) {
-        None => return no_block(),
+        None => return missing_block(node, &place.root),
         Some(Stored::Value(signed)) => blind_signed(&s, signed),
         Some(Stored::Made(signed)) => blind_signed(&s, &signed),
         Some(Stored::Encoded(bytes)) => match SignedBeaconBlock::read(&s, &bytes) {
@@ -677,7 +690,7 @@ fn header<N: Node>(node: &N, id: &str) -> Response {
     let mut body = Vec::new();
     let object = open_data(&mut body, None, place.is_optimistic, place.is_finalized);
     if put_header(node, &place, &mut body).is_none() {
-        return no_block();
+        return missing_block(node, &place.root);
     }
     object.close(&mut body);
     Response::json(body)
@@ -723,7 +736,7 @@ fn headers<N: Node>(node: &N, target: &Target) -> Response {
         }
         is_first = false;
         if put_header(node, place, &mut body).is_none() {
-            return no_block();
+            return missing_block(node, &place.root);
         }
     }
     body.push(b']');

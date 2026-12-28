@@ -335,8 +335,21 @@ payloads that were looked at, but the access lists only of those that it had exe
 for those up to slot 64,000, and all from slot 64,800 on. A client that leaves the access list to the execution client can't give out such a
 payload again.
 
-Before Gloas, Lighthouse, Prysm and Grandine kept blocks without their payloads in the same way,
-with the first version of that method. Teku, Lodestar and Nimbus keep the blocks of those forks whole.
+**Blocks from before Gloas** have their payload in them. The same sources, looked at on December 28, 2026:
+
+| Client | What stays of a final one | Compressed | Given out whole | How long |
+|---|---|---|---|---|
+| Lighthouse | The block with only the payload's header. The payload is a record of its own until it is final, or always with `--prune-payloads false` | No. Its LevelDB only does so if it is told to | The bodies of 32 at a time with `engine_getPayloadBodiesByHashV1`, and the header worked out from the payload has to be the one that is kept (`beacon_block_streamer.rs`) | Not removed. Older ones are fetched for as long as the specs want |
+| Prysm | The same, in a new folder. All of it with `--save-full-execution-payloads` | Snappy | The same method for all blinded blocks of a range at once (`payload_body.go`). The header is filled in, and not worked out again | Not removed, unless `--beacon-db-pruning` is given |
+| Grandine | The same. The payload stays apart until a checkpoint, or always with `--store-payloads` | zstd | The same, 32 at a time (`queries.rs`). It isn't compared with the header | As the specs want |
+| Teku | The whole block | LZ4 in RocksDB, Snappy in LevelDB | As it is | As the specs want in a new folder (`MINIMAL`) |
+| Lodestar | The whole block | By LevelDB, whose default is Snappy | As it is | As the specs want (`pruneHistory`) |
+| Nimbus | The whole block | Snappy's frames, as a peer gets them | As it is | As the specs want (`--history=prune`) |
+
+Here, an old block goes into a [pack](../crates/store/README.md#the-files). With an execution client, its
+transactions and withdrawals go, once that client has shown that it gives them back, and later the
+SHA-256 of the whole block has to be the one that is kept. Without one, the block is compressed whole, as Teku,
+Lodestar and Nimbus do. [TESTS.md](TESTS.md#large-old-blocks) says what each takes for blocks of mainnet and Hoodi.
 
 What the consensus specs want, as of v1.7.3: envelopes, like blocks, for
 `compute_min_epochs_for_block_requests()` epochs, which is 14,299 on mainnet from Gloas on (EIP-8061),

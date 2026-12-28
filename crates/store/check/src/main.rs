@@ -8,7 +8,7 @@
 // the rest comes after them. So this can be killed at any time and started again, which
 // `kill.py` does.
 
-use database::Database;
+use database::{Blind, Database, Whole};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -187,10 +187,25 @@ fn envelope_of(database: &Database, root: &Root, whole: &[u8]) -> Result<Option<
     }))
 }
 
+/// The same for a block.
+fn block_of(database: &Database, root: &Root, whole: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    if let Some(there) = database.block(root)? {
+        return Ok(Some(there));
+    }
+    let wanted = blind_block(*root, whole).map(|record| record.content);
+    Ok(database
+        .blinded_block(root)?
+        .map(|there| match Some(&there) == wanted.as_ref() {
+            true => whole.to_vec(),
+            false => there,
+        }))
+}
+
 /// Compares a block and all that belongs to it with what the database has.
 fn compare_block(database: &Database, block: &Block) -> Result<usize, String> {
     let Place { slot, root } = block.place;
-    compare("block", slot, database.block(&root)?, &block.ssz)?;
+    let there = block_of(database, &root, &block.ssz)?;
+    compare("block", slot, there, &block.ssz)?;
     let mut count = 1;
     if let Some(envelope) = &block.envelope {
         let there = envelope_of(database, &root, envelope)?;
@@ -211,8 +226,27 @@ fn blind(slot: u64, root: Root, whole: &[u8]) -> Record {
     Record::blinded(slot, root, whole, &whole[..size])
 }
 
+/// The same for a block. Its first bytes have its slot and its parent.
+fn blind_block(root: Root, whole: &[u8]) -> Option<Record> {
+    let size = whole.len().min(4096);
+    Record::blinded_block(root, whole, &whole[..size])
+}
+
+/// Blinds all blocks so.
+struct Short;
+
+impl Blind for Short {
+    fn blind(&mut self, blocks: &[Record]) -> Vec<Option<Record>> {
+        let mut blinded = Vec::new();
+        for block in blocks {
+            blinded.push(blind_block(block.name.root, &block.content));
+        }
+        blinded
+    }
+}
+
 /// Blinds the old envelopes, and puts old records into packs, as the threads of a node do it.
-/// Gives how many packs were written.
+/// Blocks that are in packs are blinded there the next time. Gives how many packs were written.
 fn tidy(database: &mut Database) -> Result<usize, String> {
     let files = database.files();
     let wholes = database.index().blindable(None, usize::MAX);
@@ -226,8 +260,13 @@ fn tidy(database: &mut Database) -> Result<usize, String> {
     database.forget(&wholes);
     files.remove(&wholes)?;
     let mut packs = 0;
-    for (pack, names) in database.index().packable(usize::MAX) {
-        let names = files.pack(&pack, &names)?;
+    for pack in database.index().packs_with_wholes(u64::MAX) {
+        let names = files.pack(&pack, &[], &mut Short)?;
+        database.learn_packed(&pack, &names, &[]);
+        packs += 1;
+    }
+    for (pack, names) in database.index().packable(0, usize::MAX) {
+        let names = files.pack(&pack, &names, &mut Whole)?;
         database.learn_packed(&pack, &names, &[]);
         packs += 1;
     }
@@ -279,7 +318,7 @@ fn run(chain: &str, folder: &str) -> Result<(), String> {
                 if restart.blocks.contains(&block.place) && slot <= found.pointers.head.slot {
                     count += compare_block(&database, block)?;
                 } else if slot < found.pointers.anchor.slot {
-                    if database.index().block(&root).is_none() && is_lost(&blocks, block) {
+                    if database.slot_of_block(&root).is_none() && is_lost(&blocks, block) {
                         continue;
                     }
                     let mut old = block.clone();

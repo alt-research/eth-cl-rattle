@@ -41,7 +41,7 @@ pub enum EngineError {
 }
 
 /// At most 200 bytes of the execution client's words, without line ends, for the log.
-fn short(text: &str) -> String {
+pub fn short_line(text: &str) -> String {
     let mut kept = String::new();
     for letter in text.chars() {
         if kept.len() >= 200 {
@@ -75,11 +75,11 @@ pub(crate) fn result(text: &[u8]) -> Result<Json, EngineError> {
         && !error.is_null()
     {
         let code = match error.get("code") {
-            Some(Json::Number(digits)) => short(digits),
+            Some(Json::Number(digits)) => short_line(digits),
             _ => String::new(),
         };
         let message = match error.get("message").and_then(|value| value.text()) {
-            Some(message) => short(message),
+            Some(message) => short_line(message),
             None => String::new(),
         };
         return Err(EngineError::Call(code, message));
@@ -111,7 +111,7 @@ fn payload_status(value: &Json) -> Result<PayloadStatus, EngineError> {
     let error = value
         .get("validationError")
         .and_then(|value| value.text())
-        .map(short);
+        .map(short_line);
     Ok(PayloadStatus {
         status,
         latest_valid_hash,

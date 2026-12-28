@@ -14,8 +14,9 @@ if its payload envelope is here, since the next block can leave the payload out,
 envelope that is here has to be the same, if the other client serves envelopes. Each payload
 that the next block builds on has to be here. Columns may be in files of their own, as older
 versions saved them, or several in one file, and old blocks and columns may be in packs. A
-payload that is here without its transactions counts as here. With --blocks-only, as for
-`beacon follow`, no blobs or columns are wanted. It prints what it compared, and ends with 1 if anything differs.
+payload that is here without its transactions counts as here. An old block without them has the
+SHA-256 of the whole one, which is compared instead. With --blocks-only, as for `beacon follow`,
+no blobs or columns are wanted. It prints what it compared, and ends with 1 if anything differs.
 """
 
 import hashlib
@@ -30,7 +31,9 @@ import urllib.request
 HEAD = 136
 # The numbers of kinds of records, as a pack has them.
 BLOCK = 2
+ENVELOPE = 3
 BLINDED = 13
+BLINDED_BLOCK = 20
 NAME = re.compile(r"(\d{12})-(?:0x)?([0-9a-f]{64})(?:-(\d{3}))?\.(\w+)$")
 SET = re.compile(r"(\d{12})-(?:0x)?([0-9a-f]{64})-(?:0x)?([0-9a-f]{32})\.columns$")
 
@@ -234,14 +237,15 @@ def main(arguments):
         url = f"http://{url}"
     # As in the store, a file of its own counts before a pack.
     blocks = {**packed(data, BLOCK), **files(data, "blocks")}
+    blinded_blocks = packed(data, BLINDED_BLOCK)
     blinded = {**packed(data, BLINDED), **files(data, "blinded_envelopes")}
     blobs = files(data, "blobs")
-    envelopes = files(data, "envelopes")
+    envelopes = {**packed(data, ENVELOPE), **files(data, "envelopes")}
     if len(arguments) == 4:
         first, last = int(arguments[2]), int(arguments[3])
     else:
         anchor = anchor_slot(data)
-        older = [slot for slot, _, _ in blocks if anchor is None or slot < anchor]
+        older = [slot for slot, _, _ in [*blocks, *blinded_blocks] if anchor is None or slot < anchor]
         if not older:
             print("no blocks from before the first state")
             return 1
@@ -252,7 +256,7 @@ def main(arguments):
     wrong = 0
     counts = {"blocks": 0, "blobs": 0, "columns": 0, "envelopes": 0, "empty slots": 0}
     unserved = 0
-    ours = {slot: root for slot, root, _ in blocks if first <= slot <= last}
+    ours = {slot: root for slot, root, _ in [*blocks, *blinded_blocks] if first <= slot <= last}
     # From Gloas on, the slot, the hash that the bid promises, the one that it builds on, and
     # whether the envelope is here.
     bids = []
@@ -272,8 +276,13 @@ def main(arguments):
             print(f"slot {slot}: the other client's block {theirs} isn't here")
             wrong += 1
             continue
-        mine = content(blocks[(slot, theirs, None)])
-        if get(url, f"/eth/v2/beacon/blocks/0x{theirs}") != mine:
+        whole = get(url, f"/eth/v2/beacon/blocks/0x{theirs}")
+        if (slot, theirs, None) in blocks:
+            is_same = whole == content(blocks[(slot, theirs, None)])
+        else:
+            mine = blinded_blocks[(slot, theirs, None)][:40]
+            is_same = whole is not None and mine == hashlib.sha256(whole).digest() + struct.pack("<Q", len(whole))
+        if not is_same:
             print(f"slot {slot}: the block differs")
             wrong += 1
         counts["blocks"] += 1

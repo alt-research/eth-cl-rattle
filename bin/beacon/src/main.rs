@@ -6,6 +6,7 @@ mod archive;
 mod backfill;
 mod beside;
 mod blinding;
+mod bodies;
 mod builders;
 mod chain;
 mod commands;

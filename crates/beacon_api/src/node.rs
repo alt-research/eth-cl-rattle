@@ -20,6 +20,18 @@ pub enum Stored<'a, T> {
     Encoded(Vec<u8>),
 }
 
+/// Why `Node::block` doesn't give a block.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Absence {
+    /// The node doesn't have it.
+    Unknown,
+    /// It is being put together, and the answer waits for it.
+    Coming,
+    /// The node has it without the transactions of its payload, and its execution client doesn't
+    /// give them.
+    Unavailable,
+}
+
 /// Where a block is, as fork choice sees it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct BlockPlace {
@@ -214,5 +226,10 @@ pub trait Node {
     /// keeps old payloads without their bodies gets those from its execution client.
     fn is_envelope_coming(&self, _root: &Root) -> bool {
         false
+    }
+
+    /// The same for a block that `block` doesn't give.
+    fn why_no_block(&self, _root: &Root) -> Absence {
+        Absence::Unknown
     }
 }

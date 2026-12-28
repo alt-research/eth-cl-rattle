@@ -1,12 +1,12 @@
 // Answers other nodes' requests for blocks, payloads, blobs and columns from the database,
-// and those of light clients. Old payloads that are kept blinded are filled again by
+// and those of light clients. Old blocks and payloads that are kept blinded are filled again by
 // `blinding.rs` before the answer goes.
 
 use crate::backfill::Backfiller;
 use crate::files::{parse_block, parse_envelope};
 use crate::node::Node;
 use reqresp::{Answer, BlocksByHead, Code, Request, write_answer, write_error};
-use store::{Place, blinded_parts};
+use store::{Place, blinded_block_parts, blinded_parts, block_place};
 use types::network::{BlobSidecar, DataColumnSidecar};
 use types::shape::Columns;
 use types::{Fork, Root, Seq, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Ssz};
@@ -26,7 +26,7 @@ pub struct Library<'n, 'a> {
     pub most: usize,
 }
 
-/// A chunk of an answer, or a blinded envelope that has to be filled first.
+/// A chunk of an answer, or a blinded envelope or block that has to be filled first.
 pub enum Piece {
     Ready(Vec<u8>),
     /// The content of the blinded envelope's record, and its slot.
@@ -34,6 +34,31 @@ pub enum Piece {
         slot: u64,
         content: Vec<u8>,
     },
+    /// The same for a blinded block, and whether the answer is for blocks that follow on each other.
+    /// Then no other one may come after one that can't be had.
+    BlindedBlock {
+        slot: u64,
+        content: Vec<u8>,
+        is_in_range: bool,
+    },
+}
+
+impl Piece {
+    /// The slot of what has to be filled.
+    pub fn slot(&self) -> u64 {
+        match self {
+            Piece::Ready(_) => 0,
+            Piece::Blinded { slot, .. } => *slot,
+            Piece::BlindedBlock { slot, .. } => *slot,
+        }
+    }
+
+    pub fn is_in_range(&self) -> bool {
+        match self {
+            Piece::BlindedBlock { is_in_range, .. } => *is_in_range,
+            _ => false,
+        }
+    }
 }
 
 /// The chunks of an answer.
@@ -59,6 +84,26 @@ impl Chunks {
         self.length = self.length.saturating_add(content.len());
         self.all.push(Piece::Blinded { slot, content });
     }
+
+    /// A block. A blinded one says how large the whole one is.
+    fn push_block(&mut self, piece: Piece) {
+        let size = match &piece {
+            Piece::Ready(chunk) => chunk.len(),
+            Piece::Blinded { content, .. } => content.len(),
+            Piece::BlindedBlock { content, .. } => {
+                blinded_block_parts(content).map_or(0, |parts| parts.size as usize)
+            }
+        };
+        self.length = self.length.saturating_add(size);
+        self.all.push(piece);
+    }
+}
+
+/// A block for an answer, whole or blinded.
+struct Found {
+    slot: u64,
+    parent: Root,
+    piece: Piece,
 }
 
 /// An envelope as it is kept: whole, or blinded with the content of its record.
@@ -88,12 +133,12 @@ impl Library<'_, '_> {
                     range.count.min(1)
                 };
                 for place in self.places(range.start_slot, count) {
-                    self.put_block(&place.root, &mut chunks)?;
+                    self.put_block(&place.root, true, &mut chunks)?;
                 }
             }
             Request::BlocksByRoot(roots) => {
                 for root in roots.iter().take(MOST_BLOCKS as usize) {
-                    self.put_block(root, &mut chunks)?;
+                    self.put_block(root, false, &mut chunks)?;
                 }
             }
             Request::BlocksByHead(head) => self.put_ancestors(head, &mut chunks)?,
@@ -202,29 +247,54 @@ impl Library<'_, '_> {
         places
     }
 
-    fn put_block(&self, root: &Root, chunks: &mut Chunks) -> Result<(), String> {
+    fn put_block(&self, root: &Root, is_in_range: bool, chunks: &mut Chunks) -> Result<(), String> {
         if chunks.is_full() {
             return Ok(());
         }
-        if let Some(signed) = self.block(root)? {
-            chunks.push(self.write(&Answer::Block(signed)));
+        if let Some(found) = self.block(root, is_in_range)? {
+            chunks.push_block(found.piece);
         }
         Ok(())
     }
 
-    fn block(&self, root: &Root) -> Result<Option<SignedBeaconBlock>, String> {
-        if let Some(ssz) = self.node.database.block(root)?
+    /// A block as it is kept. `is_in_range` is for the piece.
+    fn block(&self, root: &Root, is_in_range: bool) -> Result<Option<Found>, String> {
+        let database = &self.node.database;
+        if let Some(ssz) = database.block(root)?
             && let Ok((_, signed)) = parse_block(self.node.settings.spec, &ssz, "")
         {
-            return Ok(Some(signed));
+            return Ok(Some(self.found(signed)));
+        }
+        if let Some(content) = database.blinded_block(root)?
+            && let Some(parts) = blinded_block_parts(&content)
+            && let Some((slot, parent)) = block_place(parts.ssz)
+        {
+            let piece = Piece::BlindedBlock {
+                slot,
+                content,
+                is_in_range,
+            };
+            return Ok(Some(Found {
+                slot,
+                parent,
+                piece,
+            }));
         }
         if let Some(first) = &self.node.first_block
             && first.root == *root
         {
             // The genesis block isn't on the disk, but others need it to end at the genesis.
-            return Ok(Some(first.signed.clone()));
+            return Ok(Some(self.found(first.signed.clone())));
         }
         Ok(None)
+    }
+
+    fn found(&self, signed: SignedBeaconBlock) -> Found {
+        Found {
+            slot: signed.message.slot,
+            parent: signed.message.parent_root,
+            piece: Piece::Ready(self.write(&Answer::Block(signed))),
+        }
     }
 
     /// A block and those before it, the newest first, whichever chain they are in. It ends at
@@ -236,15 +306,15 @@ impl Library<'_, '_> {
             if chunks.is_full() {
                 return Ok(());
             }
-            let found = self.block(&root)?;
-            let Some(signed) = found.filter(|signed| signed.message.slot >= first) else {
+            let found = self.block(&root, true)?;
+            let Some(found) = found.filter(|found| found.slot >= first) else {
                 if i == 0 {
                     chunks.push(unavailable());
                 }
                 return Ok(());
             };
-            root = signed.message.parent_root;
-            chunks.push(self.write(&Answer::Block(signed)));
+            root = found.parent;
+            chunks.push_block(found.piece);
         }
         Ok(())
     }
@@ -414,6 +484,7 @@ pub fn kept_envelope(node: &Node, root: &Root) -> Result<Option<Kept>, String> {
     }))
 }
 
-fn unavailable() -> Vec<u8> {
+/// The answer if what is asked for isn't kept, or can't be had.
+pub fn unavailable() -> Vec<u8> {
     write_error(Code::ResourceUnavailable, b"not kept here")
 }

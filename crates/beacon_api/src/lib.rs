@@ -46,7 +46,8 @@ pub use exploring::{
 };
 pub use ids::Id;
 pub use node::{
-    BlockPlace, ClientVersion, Genesis, Identity, MetaData, Node, Peer, StatePlace, Stored, Syncing,
+    Absence, BlockPlace, ClientVersion, Genesis, Identity, MetaData, Node, Peer, StatePlace,
+    Stored, Syncing,
 };
 pub use reading::{FromJson, Misread};
 pub use request::{Parsed, Request, parse_request};

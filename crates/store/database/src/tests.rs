@@ -434,12 +434,12 @@ fn with_old_blocks(path: &str) -> Database {
 /// Makes the packs that can be made, as the node's thread does, and gives their numbers.
 fn pack(database: &mut Database) -> Vec<u64> {
     let mut numbers = Vec::new();
-    for (pack, names) in database.index().packable(100) {
-        let names = database.files().pack(&pack, &names).unwrap();
+    for (pack, names) in database.index().packable(0, 100) {
+        let names = database.files().pack(&pack, &names, &mut Whole).unwrap();
         database.learn_packed(&pack, &names, &[]);
         numbers.push(pack.number);
     }
-    assert!(database.index().packable(100).is_empty());
+    assert!(database.index().packable(0, 100).is_empty());
     numbers
 }
 
@@ -518,7 +518,7 @@ fn old_blocks_move_into_packs() {
 }
 
 #[test]
-fn large_and_broken_records_stay_alone() {
+fn large_records_are_packed_and_broken_ones_stay_alone() {
     let scratch = Scratch::new("alone");
     let mut database = with_old_blocks(&scratch.0);
     let mut ssz = block(9);
@@ -530,7 +530,7 @@ fn large_and_broken_records_stay_alone() {
     fs::write(&broken, b"broken").unwrap();
     assert_eq!(pack(&mut database), [0, 1]);
     assert_eq!(database.block(&[251; 32]).unwrap(), Some(ssz));
-    assert_eq!(count(&scratch.0, "blocks"), 74);
+    assert_eq!(count(&scratch.0, "blocks"), 73);
     assert_eq!(fs::read(&broken).unwrap(), b"broken");
     assert_eq!(database.blinded(&[20; 32]).unwrap(), None);
     check_all(&database, 21..=200);
@@ -603,13 +603,228 @@ fn a_damaged_pack_gives_nothing_wrong() {
     assert_eq!(count(&scratch.0, "packs"), 0);
 }
 
+/// What stands for a block without its transactions here.
+fn blinded_block(slot: u8) -> Record {
+    let whole = block(slot);
+    Record::blinded_block([slot; 32], &whole, &whole[..150]).unwrap()
+}
+
+/// Blinds the blocks of some slots, and notes how many it got at once.
+struct Given<F: Fn(u64) -> bool> {
+    is_given: F,
+    batches: Vec<usize>,
+}
+
+fn some<F: Fn(u64) -> bool>(is_given: F) -> Given<F> {
+    Given {
+        is_given,
+        batches: Vec::new(),
+    }
+}
+
+impl<F: Fn(u64) -> bool> Blind for Given<F> {
+    fn blind(&mut self, blocks: &[Record]) -> Vec<Option<Record>> {
+        self.batches.push(blocks.len());
+        let blinded = |block: &Record| {
+            let ssz = &block.content[..150];
+            let is_given = (self.is_given)(block.name.slot);
+            is_given.then(|| Record::blinded_block(block.name.root, &block.content, ssz).unwrap())
+        };
+        blocks.iter().map(blinded).collect()
+    }
+}
+
+#[test]
+fn old_blocks_are_blinded_in_their_packs() {
+    let scratch = Scratch::new("blinded-blocks");
+    let mut database = with_old_blocks(&scratch.0);
+    let single = scratch.0.clone() + "/" + &Name::of_block(Kind::Block, 70, [70; 32]).path();
+    let bytes = fs::read(&single).unwrap();
+    // The last ones of the first pack have no transactions that can be had again.
+    let mut half = some(|slot| slot % 2 == 0 && slot < 100);
+    for (pack, names) in database.index().packable(0, 100) {
+        let names = database.files().pack(&pack, &names, &mut half).unwrap();
+        // Until the database knows it, it finds nothing by the name of the whole block, but it
+        // does by the other one.
+        let slot = pack.number as u8 * 64 + 10;
+        assert_eq!(database.block(&[slot; 32]).unwrap(), None);
+        let there = database.blinded_block(&[slot; 32]).unwrap();
+        assert_eq!(there, Some(blinded_block(slot).content));
+        database.learn_packed(&pack, &names, &[]);
+    }
+    assert_eq!(half.batches, [32, 31, 32, 32]);
+    let check = |database: &Database, is_blinded: &dyn Fn(u8) -> bool| {
+        let places = database.blocks_between(0, 300);
+        assert_eq!(places.len(), 200);
+        for slot in 1..=200 {
+            let root = [slot; 32];
+            let whole = (!is_blinded(slot)).then(|| block(slot));
+            let blinded = is_blinded(slot).then(|| blinded_block(slot).content);
+            assert_eq!(database.block(&root).unwrap(), whole, "{slot}");
+            assert_eq!(database.blinded_block(&root).unwrap(), blinded, "{slot}");
+            let either = database.block_or_blinded(&root).unwrap().unwrap();
+            assert_eq!(either, whole.unwrap_or_else(|| block(slot)[..150].to_vec()));
+            assert_eq!(database.slot_of_block(&root), Some(slot as u64));
+            assert_eq!(places[slot as usize - 1].root, root);
+        }
+        assert_eq!(database.block_or_blinded(&[222; 32]).unwrap(), None);
+    };
+    check(&database, &|slot| slot % 2 == 0 && slot < 100);
+    drop(database);
+
+    // After a crash, the whole one may be there again. It goes, and the pack stays.
+    fs::write(&single, &bytes).unwrap();
+    let mut database = Database::open(&scratch.0, NETWORK).unwrap().database;
+    let path = scratch.0.clone() + "/" + &Name::numbered(Kind::Pack, 1).path();
+    let before = fs::read(&path).unwrap();
+    assert_eq!(pack(&mut database), [1]);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!Path::new(&single).exists());
+    check(&database, &|slot| slot % 2 == 0 && slot < 100);
+
+    // Nothing is written if none can be blinded, and else the rest is.
+    let packs = database.index().packs_with_wholes(u64::MAX);
+    assert_eq!(
+        packs,
+        [1, 0].map(|number| Name::numbered(Kind::Pack, number))
+    );
+    let mut none = some(|_| false);
+    let files = database.files();
+    let names = files.pack(&packs[0], &[], &mut none).unwrap();
+    assert_eq!((names.len(), &none.batches[..]), (128, &[32, 14][..]));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    for pack in &packs {
+        let names = files.pack(pack, &[], &mut some(|slot| slot != 99)).unwrap();
+        database.learn_packed(pack, &names, &[]);
+    }
+    assert_eq!(database.index().packs_with_wholes(u64::MAX), packs[..1]);
+    check(&database, &|slot| slot != 99 && slot < 128);
+    drop(database);
+    let database = Database::open(&scratch.0, NETWORK).unwrap().database;
+    check(&database, &|slot| slot != 99 && slot < 128);
+}
+
+/// Whatever it says that a block's blinded one is, only the right one takes its place.
+#[test]
+fn a_wrong_answer_leaves_blocks_whole() {
+    struct Wrong(usize);
+    impl Blind for Wrong {
+        fn blind(&mut self, blocks: &[Record]) -> Vec<Option<Record>> {
+            let mut all = some(|_| true).blind(blocks);
+            match self.0 {
+                0 => all.rotate_left(1),
+                1 => all.truncate(3),
+                2 => all.extend(all.clone()),
+                3 => {
+                    for blinded in all.iter_mut().flatten() {
+                        // The SHA-256 of the whole block comes first.
+                        blinded.content[0] ^= 1;
+                    }
+                }
+                _ => {
+                    for (blinded, block) in all.iter_mut().zip(blocks) {
+                        *blinded = Some(block.clone());
+                    }
+                }
+            }
+            all
+        }
+    }
+    for wrong in 0..5 {
+        let scratch = Scratch::new(&format!("wrong-{wrong}"));
+        let mut database = with_old_blocks(&scratch.0);
+        for (pack, names) in database.index().packable(0, 100) {
+            let names = database
+                .files()
+                .pack(&pack, &names, &mut Wrong(wrong))
+                .unwrap();
+            assert_eq!(names.len(), if pack.number == 0 { 126 } else { 128 });
+            database.learn_packed(&pack, &names, &[]);
+        }
+        let mut blinded = 0;
+        for slot in 1..=200 {
+            let whole = match database.block(&[slot; 32]).unwrap() {
+                Some(whole) => whole,
+                None => {
+                    let there = database.blinded_block(&[slot; 32]).unwrap();
+                    assert_eq!(there, Some(blinded_block(slot).content));
+                    blinded += 1;
+                    block(slot)
+                }
+            };
+            assert_eq!(whole, block(slot));
+        }
+        assert_eq!(blinded, [0, 12, 127, 0, 0][wrong], "{wrong}");
+    }
+}
+
+/// Whole payloads without an execution client, and what happens if one comes later.
+#[test]
+fn whole_payloads_move_into_packs() {
+    let scratch = Scratch::new("whole-payloads");
+    let mut database = with_old_blocks(&scratch.0);
+    let wholes: Vec<Record> = (1..=140u8)
+        .map(|slot| Record::envelope(slot as u64, [slot; 32], vec![slot; 70]))
+        .collect();
+    let names: Vec<Name> = wholes.iter().map(|record| record.name).collect();
+    let blinded: Vec<Name> = (1..150).map(|slot| self::blinded(slot).name).collect();
+    database.save(&wholes).unwrap();
+    // As if there had never been one.
+    database.files().remove(&blinded).unwrap();
+    database.forget(&blinded);
+    assert_eq!(pack(&mut database), []);
+    for (pack, names) in database.index().packable(u64::MAX, 100) {
+        let names = database.files().pack(&pack, &names, &mut Whole).unwrap();
+        database.learn_packed(&pack, &names, &[]);
+    }
+    assert!(database.index().packable(u64::MAX, 100).is_empty());
+    assert_eq!(count(&scratch.0, "envelopes"), 13);
+    let check = |database: &Database, whole: std::ops::RangeInclusive<u8>| {
+        for slot in 1..=140 {
+            let root = [slot; 32];
+            let is_whole = whole.contains(&slot);
+            let there = database.envelope(&root).unwrap();
+            assert_eq!(there, is_whole.then(|| vec![slot; 70]), "{slot}");
+            let there = database.blinded(&root).unwrap();
+            assert_eq!(there, (!is_whole).then(|| self::blinded(slot).content));
+            assert_eq!(database.slot_of_envelope(&root), Some(slot as u64));
+            assert_eq!(database.block(&root).unwrap(), Some(block(slot)));
+        }
+    };
+    check(&database, 1..=140);
+    drop(database);
+    let mut database = Database::open(&scratch.0, NETWORK).unwrap().database;
+    check(&database, 1..=140);
+
+    // The thread that blinds them writes files of their own, which then go into the packs.
+    let before = count(&scratch.0, "packs");
+    let some: Vec<Record> = (1..=80).map(self::blinded).collect();
+    database.files().write(&some).unwrap();
+    database.learn_records(&some);
+    database.forget(&names[..80]);
+    database.files().remove(&names[..80]).unwrap();
+    check(&database, 81..=140);
+    let jobs = database.index().packable(u64::MAX, 100);
+    assert_eq!(jobs.len(), 2);
+    for (pack, names) in jobs {
+        let names = database.files().pack(&pack, &names, &mut Whole).unwrap();
+        database.learn_packed(&pack, &names, &[]);
+    }
+    assert_eq!(count(&scratch.0, "blinded_envelopes"), 0);
+    assert_eq!(count(&scratch.0, "packs"), before);
+    check(&database, 81..=140);
+    drop(database);
+    let database = Database::open(&scratch.0, NETWORK).unwrap().database;
+    check(&database, 81..=140);
+}
+
 /// Threads read while another one packs, and always find what they look for.
 #[test]
 fn readers_find_everything_while_it_moves() {
     let scratch = Scratch::new("moving");
     let database = with_old_blocks(&scratch.0);
     let files = database.files();
-    let jobs = database.index().packable(100);
+    let jobs = database.index().packable(0, 100);
     let is_over = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
         for start in 0..4 {
@@ -621,6 +836,15 @@ fn readers_find_everything_while_it_moves() {
                         let slot = (i * 7 + start * 31) % 149 + 1;
                         let record = files.read(&blinded(slot as u8).name).unwrap();
                         assert_eq!(record, Some(blinded(slot as u8)), "slot {slot}");
+                        // A block may be blinded at any time, but not come back.
+                        let name = |kind| Name::of_block(kind, slot, [slot as u8; 32]);
+                        match files.read(&name(Kind::Block)).unwrap() {
+                            Some(whole) => assert_eq!(whole.content, block(slot as u8)),
+                            None => {
+                                let there = files.read(&name(Kind::BlindedBlock)).unwrap();
+                                assert_eq!(there, Some(blinded_block(slot as u8)));
+                            }
+                        }
                     }
                     rounds += 1;
                 }
@@ -628,8 +852,10 @@ fn readers_find_everything_while_it_moves() {
         }
         // Again and again, with records that come one after the other.
         for (pack, names) in &jobs {
-            for some in 1..=names.len() {
-                files.pack(pack, &names[..some]).unwrap();
+            for count in 1..=names.len() {
+                let given = count as u64;
+                let mut blind = some(move |slot| slot * 3 % 67 < given);
+                files.pack(pack, &names[..count], &mut blind).unwrap();
             }
         }
         is_over.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -745,12 +971,12 @@ fn records_wait_for_their_pack() {
     let counts = || folders.map(|folder| count(&scratch.0, folder));
     let before = counts();
     let files = database.files();
-    let blocks = database.index().packable(100);
+    let blocks = database.index().packable(0, 100);
     let columns = database.index().columns_packable(0, 100);
     let try_all = || {
         let mut done = Vec::new();
         for (pack, names) in &blocks {
-            done.push(files.pack(pack, names).is_ok());
+            done.push(files.pack(pack, names, &mut Whole).is_ok());
         }
         for (pack, names) in &columns {
             done.push(files.pack_columns(pack, names).is_ok());

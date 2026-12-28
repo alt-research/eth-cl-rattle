@@ -36,7 +36,10 @@ pub enum Kind {
     /// A final payload without its transactions and withdrawals, which the execution client
     /// has. `Record::blinded` says what else is in it.
     Blinded,
-    /// Final blocks and blinded payloads of 64 slots, by which 64 they are.
+    /// An old block without the transactions and withdrawals of its payload. It has no file of its
+    /// own, but is always in a pack.
+    BlindedBlock,
+    /// Final blocks and payloads of 64 slots, by which 64 they are.
     Pack,
     /// The old columns of 64 slots, by which 64 they are.
     ColumnPack,
@@ -116,6 +119,7 @@ impl Kind {
             Kind::Columns => "column_sets",
             Kind::Diff => "diffs",
             Kind::Blinded => "blinded_envelopes",
+            Kind::BlindedBlock => "blinded_blocks",
             Kind::Pack => "packs",
             Kind::ColumnPack => "column_packs",
             Kind::Cells => "cells",
@@ -140,6 +144,7 @@ impl Kind {
             Kind::Columns => "columns",
             Kind::Diff => "diff",
             Kind::Blinded => "blinded",
+            Kind::BlindedBlock => "blindedblock",
             Kind::Pack => "pack",
             Kind::ColumnPack => "columnpack",
             Kind::Cells => "cells",
@@ -171,6 +176,7 @@ impl Kind {
             Kind::Votes => 17,
             Kind::Proposals => 18,
             Kind::Progress => 19,
+            Kind::BlindedBlock => 20,
         }
     }
 }
@@ -247,7 +253,9 @@ impl Name {
     /// The pack that a record may be in instead of a file of its own.
     pub fn pack(&self) -> Option<Name> {
         match self.kind {
-            Kind::Block | Kind::Blinded => Some(Name::numbered(Kind::Pack, window_of(self.slot))),
+            Kind::Block | Kind::Envelope | Kind::Blinded | Kind::BlindedBlock => {
+                Some(Name::numbered(Kind::Pack, window_of(self.slot)))
+            }
             Kind::Column | Kind::Columns => {
                 Some(Name::numbered(Kind::ColumnPack, window_of(self.slot)))
             }
@@ -286,7 +294,8 @@ impl Name {
             | Kind::Envelope
             | Kind::Light
             | Kind::Diff
-            | Kind::Blinded => {
+            | Kind::Blinded
+            | Kind::BlindedBlock => {
                 format!("{:012}-{}.{ending}", self.slot, to_hex(&self.root))
             }
             Kind::Column | Kind::Blob => format!(
@@ -345,7 +354,8 @@ impl Name {
             | Kind::Envelope
             | Kind::Light
             | Kind::Diff
-            | Kind::Blinded => Name::of_block(kind, first, from_hex(parts.next()?)?),
+            | Kind::Blinded
+            | Kind::BlindedBlock => Name::of_block(kind, first, from_hex(parts.next()?)?),
             Kind::Column | Kind::Blob => {
                 let root = from_hex(parts.next()?)?;
                 let mut name = Name::of_column(first, root, number(parts.next()?)?);

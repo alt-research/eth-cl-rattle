@@ -5,6 +5,7 @@ use crate::text::put_wide_number;
 use crate::uri::Target;
 use crate::*;
 use json::Json;
+use std::cell::Cell;
 use types::builder::SignedBlindedBeaconBlock;
 use types::{BeaconState, FORKS, Fork, Root, SignedBeaconBlock, Spec, Ssz};
 use types::{SignedExecutionPayloadEnvelope, encode};
@@ -37,6 +38,9 @@ struct Small {
     answers: Vec<(u64, Response)>,
     /// What clients get events of.
     listeners: Vec<Topics>,
+    /// How often it says why its block isn't there before it gives it, and what it says.
+    missing: Cell<u32>,
+    absence: Absence,
 }
 
 const BLOCK: Root = [1; 32];
@@ -90,6 +94,8 @@ fn small(fork: Fork) -> Small {
         taken: Vec::new(),
         answers: Vec::new(),
         listeners: Vec::new(),
+        missing: Cell::new(0),
+        absence: Absence::Unknown,
     }
 }
 
@@ -168,11 +174,20 @@ impl Node for Small {
     }
 
     fn block(&self, _root: &Root) -> Option<Stored<'_, SignedBeaconBlock>> {
+        if self.missing.get() > 0 {
+            return None;
+        }
         if self.has_bad_data {
             return Some(Stored::Encoded(vec![1, 2, 3]));
         }
         // As from a database.
         Some(Stored::Encoded(encode(&self.spec, &self.block)))
+    }
+
+    fn why_no_block(&self, root: &Root) -> Absence {
+        assert_eq!(*root, BLOCK);
+        self.missing.set(self.missing.get() - 1);
+        self.absence
     }
 
     fn envelope(&self, _root: &Root) -> Option<(Stored<'_, SignedExecutionPayloadEnvelope>, bool)> {
@@ -839,4 +854,41 @@ fn part_of_an_event_is_sent() {
         connection.sent(1);
     }
     assert_eq!(found, wanted);
+}
+
+#[test]
+fn a_block_that_lacks_its_transactions_is_waited_for() {
+    let paths = [
+        "/eth/v2/beacon/blocks/8",
+        "/eth/v1/beacon/blinded_blocks/8",
+        "/eth/v1/beacon/headers/8",
+        "/eth/v1/beacon/headers?slot=8",
+        "/eth/v2/beacon/blocks/8/attestations",
+    ];
+    for path in paths {
+        let mut node = small(Fork::Electra);
+        let whole = get(&mut node, path);
+        assert_eq!(whole.0, 200, "{path}");
+        // It is put together meanwhile.
+        node.absence = Absence::Coming;
+        node.missing.set(3);
+        let mut connection = Connection::new();
+        connection.receive(format!("GET {path} HTTP/1.1\r\nHost: a\r\n\r\n").as_bytes());
+        for _ in 0..3 {
+            connection.serve(&mut node);
+            assert!(connection.is_waiting() && connection.to_send().is_empty());
+        }
+        connection.serve(&mut node);
+        let (status, _, body) = split(connection.to_send());
+        assert_eq!((status, String::from_utf8(body).unwrap()), whole);
+        // It can't be. A client would take 404 for an empty slot.
+        node.absence = Absence::Unavailable;
+        node.missing.set(1);
+        let (status, body) = get(&mut node, path);
+        assert_eq!(status, 503, "{path}");
+        assert!(body.contains("transactions"), "{body}");
+        node.absence = Absence::Unknown;
+        node.missing.set(1);
+        assert_eq!(get(&mut node, path).0, 404, "{path}");
+    }
 }
