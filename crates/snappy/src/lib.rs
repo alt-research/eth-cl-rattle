@@ -99,4 +99,27 @@ mod tests {
         assert_eq!(decompress(&[9, 0, 1, 2, 0, 0], 9), Err(BadOffset));
         assert_eq!(decompress(&[9, 252, 255, 255, 255, 255], 9), Err(Truncated));
     }
+
+    /// A long message goes through the entries for the places before many times.
+    #[test]
+    fn a_longer_repeat_is_found_behind_a_newer_one() {
+        let mut state = 1u64;
+        for newer in [65_535, 65_536, 65_537, 196_606, 196_607, 196_608, 300_000] {
+            let mut input = Vec::new();
+            while input.len() < newer {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                input.push((state >> 56) as u8);
+            }
+            let older = newer - 5_000;
+            input.extend_from_within(older..older + 8);
+            input.extend_from_within(..50);
+            let at = input.len();
+            input.extend_from_within(older..older + 100);
+            let mut places = search::Places::new();
+            for place in 0..at {
+                places.add(&input, place);
+            }
+            assert_eq!(places.longest(&input, at), (older, 100), "{newer}");
+        }
+    }
 }
