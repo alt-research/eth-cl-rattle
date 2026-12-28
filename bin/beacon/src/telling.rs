@@ -107,7 +107,7 @@ impl Teller {
         });
     }
 
-    /// A column came with a block that is in fork choice.
+    /// A column has passed all checks, and wasn't here before.
     pub fn column(&self, slot: u64, block: &Root, index: u64) {
         self.tell(Topic::DataColumnSidecar, || {
             Event::data_column_sidecar(slot, block, index)

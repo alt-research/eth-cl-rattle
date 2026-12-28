@@ -366,6 +366,12 @@ impl<'a> Chain<'a> {
         }
     }
 
+    /// Has somebody else hear what clients are told.
+    #[cfg(test)]
+    pub fn set_teller(&mut self, teller: Teller) {
+        self.teller = Arc::new(teller);
+    }
+
     pub fn set_builders(
         &mut self,
         builders: Option<crate::builders::Builders>,
@@ -548,13 +554,13 @@ impl<'a> Chain<'a> {
     fn serve_validators(&mut self) {
         for own in std::mem::take(&mut self.desk.blocks) {
             let Own { block, columns } = own;
-            let root = block.place.root;
-            let s = self.node.spec_at(block.place.slot);
+            let Place { slot, root } = block.place;
+            let s = self.node.spec_at(slot);
             let needs = self.needs(&s, &block.signed);
             self.pool.take_block(None, 0, block, needs, milliseconds());
             self.expect(&root);
             for (column, ssz) in columns {
-                self.pool.take_column(&root, column, ssz);
+                self.take_column(slot, &root, column, ssz);
             }
         }
         for own in std::mem::take(&mut self.desk.payloads) {
@@ -567,7 +573,7 @@ impl<'a> Chain<'a> {
             self.expect(&root);
             if self.pool.expects_payload(&root) {
                 for (column, ssz) in columns {
-                    self.pool.take_column(&root, column, ssz);
+                    self.take_column(slot, &root, column, ssz);
                 }
                 self.pool
                     .take_payload(&root, slot, 0, ssz, true, milliseconds());
@@ -691,13 +697,34 @@ impl<'a> Chain<'a> {
             return;
         };
         for Columns { root, kept } in splitting.take() {
-            for (column, ssz) in kept {
-                if self.pool.needs_column(&root, column) {
-                    self.pool.take_column(&root, column, ssz);
-                }
-            }
-            self.announce(&root);
+            self.fill(&root, kept);
         }
+    }
+
+    /// Hands the pool a column that was checked. If it is new, the Beacon API's clients hear of
+    /// it.
+    fn take_column(&mut self, slot: u64, root: &Root, index: u64, ssz: Vec<u8>) {
+        if self.pool.take_column(root, index, ssz) {
+            self.teller.column(slot, root, index);
+        }
+    }
+
+    /// Hands a block or a payload that waits here the columns that it still lacks, as they can
+    /// have come from someone else meanwhile.
+    fn fill(&mut self, root: &Root, columns: Vec<(u64, Vec<u8>)>) {
+        let store = &self.node.store;
+        let entry = store.find(root).and_then(|place| store.entries.get(place));
+        let slot = match (entry, self.pool.block(root)) {
+            (Some(entry), _) => entry.slot,
+            (None, Some(block)) => block.slot,
+            (None, None) => return,
+        };
+        for (index, ssz) in columns {
+            if self.pool.needs_column(root, index) {
+                self.take_column(slot, root, index, ssz);
+            }
+        }
+        self.announce(root);
     }
 
     /// When the loop next has something to do at a time, if no news come before, in
@@ -1119,7 +1146,8 @@ impl<'a> Chain<'a> {
                 self.node.store.find(&root).is_none()
             };
             if is_of_use {
-                self.pool.take_column(&root, sidecar.index, message.data);
+                let (slot, _) = self.block_of(sidecar);
+                self.take_column(slot, &root, sidecar.index, message.data);
             }
             self.orders
                 .put(Order::Verdict(message.id, verdict(&result)));
@@ -1220,8 +1248,7 @@ impl<'a> Chain<'a> {
         let proved = which_are_proved(&self.setup, &sidecars, &commitments, threads);
         for (sidecar, is_proved) in sidecars.iter().zip(proved) {
             if is_proved && self.pool.needs_column(root, sidecar.index) {
-                self.pool
-                    .take_column(root, sidecar.index, encode(&s, sidecar));
+                self.take_column(slot, root, sidecar.index, encode(&s, sidecar));
             }
         }
         self.announce(root);
@@ -1776,8 +1803,7 @@ impl<'a> Chain<'a> {
             for sidecar in sidecars {
                 let ssz = encode(&s, &sidecar);
                 if self.pool.needs_column(&place.root, sidecar.index) {
-                    self.pool
-                        .take_column(&place.root, sidecar.index, ssz.clone());
+                    self.take_column(place.slot, &place.root, sidecar.index, ssz.clone());
                 }
                 made.push(Made {
                     root: place.root,
@@ -2007,13 +2033,7 @@ impl<'a> Chain<'a> {
             self.orders.put(Order::Blame(proved.from, Fault::Wrong));
         }
         for block in proved.blocks {
-            for (index, ssz) in block.columns {
-                // They can have come from someone else meanwhile.
-                if self.pool.needs_column(&block.root, index) {
-                    self.pool.take_column(&block.root, index, ssz);
-                }
-            }
-            self.announce(&block.root);
+            self.fill(&block.root, block.columns);
         }
     }
 
@@ -2176,7 +2196,6 @@ impl<'a> Chain<'a> {
     /// that the node keeps.
     fn save_block(&mut self, block: Block, mut columns: Vec<(u64, Vec<u8>)>) -> Result<(), String> {
         let place = block.place;
-        let numbers: Vec<u64> = columns.iter().map(|(column, _)| *column).collect();
         self.columns
             .drop_unkept(&self.node.spec_at(place.slot), &mut columns);
         match &mut self.saving {
@@ -2192,18 +2211,15 @@ impl<'a> Chain<'a> {
             }
             None => self.node.save(block, columns)?,
         }
-        self.publish_block(place, &numbers);
+        self.publish_block(place);
         Ok(())
     }
 
-    /// Tells the Beacon API's clients of a block and the columns that came with it, at once.
-    fn publish_block(&mut self, place: Place, columns: &[u64]) {
+    /// Tells the Beacon API's clients of a block that is in fork choice, at once.
+    fn publish_block(&mut self, place: Place) {
         let Place { slot, root } = place;
         let found = self.node.store.find(&root);
         let is_optimistic = found.is_some_and(|found| self.node.store.is_optimistic(found));
-        for column in columns {
-            self.teller.column(slot, &root, *column);
-        }
         self.teller.block(slot, &root, is_optimistic);
     }
 
