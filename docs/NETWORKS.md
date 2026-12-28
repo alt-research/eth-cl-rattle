@@ -330,6 +330,20 @@ whose subnets have the most others, the newest first, as in Lighthouse and Lodes
 the target stay of those that it dialed itself, and a peer stays for its first minute, until its
 subnets are known.
 
+**Slow and silent peers.** What a peer doesn't take stays in this node's memory, so it has limits. For
+one peer, up to four answers of the longest kind may be prepared or wait, 64 MiB, and for all peers
+together 512 MiB. Each may have a quarter of what is left of that, but at least 1 MiB, so there
+is always something for those that come later. Of each kind of request, a peer gets two answers at a
+time, and the next ones wait. If it takes less than 64 KiB in half a minute, its answer is cut off, and
+if that is gossip, it has to go. RPCs of gossip that have begun may have 128 MiB together, and the
+one that began first makes room. [`crates/link`](../crates/link/README.md) gives the reasons for these numbers.
+
+From one address of the internet, at most eight connections may come in, or from one /64 of IPv6.
+Private addresses have no such limit, since all containers of a machine can have the same one. At
+most 32 connections may be here on which nobody has said yet who they are. With more, the oldest one
+of the address that has the most of them makes room. Over QUIC, the new one first has to prove its address.
+None of these keep the node from dialing others.
+
 ### Older blocks
 
 A node that starts from a final state fetches the blocks before it from other nodes, with
