@@ -3624,6 +3624,55 @@ use the store, so none had shown it. Now it reads where the block starts, and
 `blocks_of_all_forks_are_known_by_their_bytes` in
 [serve.rs](../bin/beacon/src/tests/serve.rs) saves and reads a block of each fork.
 
+### A public network with Izar
+
+Since December 28, 2026, ethPandaOps has run `orb-devnet-1`, a public devnet that has Izar's rules
+from its first slot on. It is there to measure what post-quantum signatures cost. Lighthouse, Prysm,
+Teku, Lodestar, Nimbus, Grandine, ethlambda and Silver make its blocks, with 45,216 validators, all
+over Geth. On that day, v0.5.2 [followed it](NETWORKS.md#a-devnet-with-izar) without validators and
+without an execution client:
+
+- **The first state** has the root that the network names.
+- **All 600 blocks of slots 1 to 640 are valid** by our rules, with the right roots. They are 350 MB in
+  all, 1.6 MB the largest. `beacon blocks` took 21 s for them on one thread of an
+  AMD EPYC 7B12, 35 ms each. More threads made it no faster, since it checks these signatures one after
+  another.
+- **From slot 0 to the head**, 630 slots, it took about a minute over the network, with 48 peers. At
+  the head, it needed up to 265 MB of memory.
+- **The same head.** For 70 moments in slots 635 to 689, we asked a public node for the block in the slot
+  of our head. It was the same 62 times. The other 8 times, at 7 slots, that node had none yet. Later
+  it had the same one for 6 of these slots. The block of the seventh, slot 674, was left out of the chain,
+  which both nodes said later.
+
+**It found a fault.** In these slots, our head went back to an earlier block three times. A node put only
+aggregates into its fork choice, and single votes just into the pool for its own blocks. That hardly
+shows until Heze, as aggregates bring nearly all votes in time. From Izar on there are none, so the
+newest votes counted only once the next block had brought them. Now each checked vote counts
+from the slot after its own on, wherever it came from, as the specs say and as Lighthouse and Lodestar do.
+The official tests hand their votes to the fork choice itself, so none had shown it.
+`single_votes_count_in_the_next_slot` in [arrival.rs](../bin/beacon/src/tests/arrival.rs) goes the whole
+way from the gossip to the weights.
+
+This is what the newest block weighed 0.35 s after the next slot had begun, in ETH, by the
+`/eth/v1/debug/fork_choice` of both nodes:
+
+| | Block of slot | Ours | The public node |
+|---|---|---|---|
+| Before | 735 | 0 | 31,213 |
+| | 736 | 0 | 33,168 |
+| | 737 | 0 | 23,045 |
+| | 748 | 0 | 414,524 |
+| After | 770 | 266,538 | 284,142 |
+| | 771 | 309,651 | 323,271 |
+| | 772 | 412,799 | 412,799 |
+| | 773 | 148,049 | 148,049 |
+
+The public address has several nodes behind it, and not each had counted all votes by then. For
+older blocks, ours still weighed up to a third less until the next blocks brought the votes: some say that a
+payload was there, and those only count once an execution client has found it valid.
+
+Not tested there: validators, and a node with an execution client.
+
 ### What Izar costs before it
 
 Izar gives validators other keys and more fields, which networks before it shouldn't pay for. So

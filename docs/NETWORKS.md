@@ -75,6 +75,24 @@ tools/check_network.py replay $B https://beacon.hegota-devnet-0.ethpandaops.io F
 `genesis.json` and `enodes.txt`. `tools/side_by_side.py` compares it there
 [with other clients](TESTS.md#beside-five-clients-on-a-public-devnet).
 
+### A devnet with Izar
+
+`orb-devnet-1` has Izar's rules from its first slot on, and needs no patch.
+[TESTS.md](TESTS.md#a-public-network-with-izar) has what came out there. To follow it from its first
+block on, without an execution client:
+
+```sh
+C=https://config.orb-devnet-1.ethpandaops.io/cl
+mkdir orb && (cd orb && curl -O $C/config.yaml -O $C/genesis.ssz -O $C/bootstrap_nodes.txt)
+N=$(curl -s https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/node/identity | grep -oE 'enr:[^"]+')
+beacon node --network orb --start genesis --data-dir orb-data \
+    --trusted-setup trusted_setup_4096.json \
+    --bootnodes "$(grep -h enr orb/bootstrap_nodes.txt | paste -sd, -),$N"
+```
+
+The first nodes alone, in `bootstrap_nodes.txt`, named no others within a minute when we tried, so
+this adds a node behind the public Beacon API.
+
 ## Private networks
 
 [`ethereum-package`](https://github.com/ethpandaops/ethereum-package) starts a network of
