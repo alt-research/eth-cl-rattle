@@ -634,12 +634,16 @@ FAULTS = [
     ("xmss", "hash.rs", "a loop without an end", [("        at += 1;\n", "")]),
     ("xmss", "verify.rs", "an index past the end", [
         ("    while i < CHAINS {\n        // Two bits", "    while i <= CHAINS {\n        // Two bits")]),
-    ("xmss", "verify.rs", "a loop without an end", [("        height += 1;\n", "")]),
+    ("xmss", "verify.rs", "a loop without an end", [("        i += 1;\n", "")]),
     ("xmss", "verify.rs", "an overflow", [("at.saturating_add(NODE)", "at + NODE")]),
     ("hashes", "keccak.rs", "an index past the end", [
         ("while w < RATE / 8 && !rest.is_empty() {", "while w <= 25 && !rest.is_empty() {")]),
     ("hashes", "keccak.rs", "a loop without an end", [
         ("        squeeze(&lanes, now);\n        rest = later;\n", "        squeeze(&lanes, now);\n")]),
+    ("hashes", "wide_keccak.rs", "an underflow", [("64u64.wrapping_sub(by)", "(64 - by)")]),
+    ("hashes", "wide_keccak.rs", "an index past the end", [("        if w == WORDS {", "        if w > WORDS {")]),
+    ("hashes", "wide_keccak.rs", "a loop without an end", [("        rest = after;\n", "")]),
+    ("ssz", "merkle.rs", "trees of no leaves", [("        if width % 2 == 1 {\n", "        {\n")]),
     # the validator client from Izar on
     ("xmss", "sign.rs", "an index past the end", [("    while k < 2 {\n", "    while k <= 2 {\n")]),
     ("xmss", "sign.rs", "a loop without an end", [("        tries += 1;\n", "")]),

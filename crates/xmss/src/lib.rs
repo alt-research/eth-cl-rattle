@@ -11,7 +11,7 @@ mod verify;
 
 pub use keys::{Key, PART, part, parts};
 pub use sign::TRIES;
-pub use verify::{leaf_of, verify};
+pub use verify::{Signed, leaf_of, verify, which_are_right};
 
 /// The bytes of a hash.
 pub const NODE: usize = 20;

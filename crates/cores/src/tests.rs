@@ -1,6 +1,7 @@
 // Trees made on several threads have to be the trees of one thread: the same root, and the
 // same roots after later changes, which only hash the paths to them.
 
+use crate::checks::are_pq_signed;
 use crate::trees::{best_count, count_hashes, make_trees, refresh_with};
 use crate::{
     FEWEST_KEYS, HASHES_TO_START, are_signed, check_block, find_places, refresh_state, start_epoch,
@@ -612,6 +613,37 @@ fn a_wrong_post_quantum_signature_is_found_on_any_number_of_threads() {
             let mut shared = Shared::new();
             let outcome = check_block(&s, &mut plain.clone(), &mut shared, &mut unchecked, threads);
             assert_eq!(outcome.is_ok(), wrong == 5, "{threads} threads, {wrong}");
+        }
+    }
+}
+
+#[test]
+fn one_wrong_among_many_post_quantum_signatures_is_found_at_every_place() {
+    let mut key = xmss::Key::generate(&[7; xmss::SEED], 6).unwrap();
+    let public = key.public_key();
+    let mut right = Vec::new();
+    for leaf in 0..45u32 {
+        let mut message = [0; 40];
+        message[..32].copy_from_slice(&root_of(leaf as u64));
+        let signature = PqSignature::new(key.sign(leaf, &message).unwrap());
+        right.push(PqCheck::new(&public, &root_of(leaf as u64), &signature));
+    }
+    let wrong = PqCheck::new(&public, &root_of(99), &PqSignature::new(vec![0; 2264]));
+    for count in [0, 1, 7, 15, 16, 17, 23, 32, 45] {
+        for threads in [0, 1, 2, 3, 4, 7, 16] {
+            let mut checks = right[..count].to_vec();
+            assert!(
+                are_pq_signed(&checks, threads),
+                "{count}, {threads} threads"
+            );
+            for place in 0..count {
+                checks[place] = wrong.clone();
+                assert!(
+                    !are_pq_signed(&checks, threads),
+                    "{place} of {count}, {threads}"
+                );
+                checks[place] = right[place].clone();
+            }
         }
     }
 }

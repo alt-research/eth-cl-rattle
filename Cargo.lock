@@ -49,6 +49,7 @@ dependencies = [
  "transition",
  "types",
  "validator_core",
+ "xmss",
  "yaml",
  "yamux",
 ]
@@ -277,6 +278,7 @@ dependencies = [
  "table",
  "transition",
  "types",
+ "xmss",
 ]
 
 [[package]]

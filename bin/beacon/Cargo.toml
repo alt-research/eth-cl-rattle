@@ -55,4 +55,5 @@ yaml = { path = "../../crates/yaml" }
 p2p_connection = { workspace = true }
 p2p_wire = { workspace = true }
 validator_core = { path = "../../crates/validator_core" }
+xmss = { path = "../../crates/xmss" }
 yamux = { workspace = true }

@@ -258,6 +258,17 @@ and [apart.rs](../bin/beacon/src/apart.rs). Lighthouse was read again for it on 
 | The server of the API has a thread of its own, and answers questions about the node and its head from a copy that the chain's thread leaves for it ([reception.rs](../bin/beacon/src/reception.rs)) | Lighthouse (`canonical_head`), Grandine (a snapshot of its store), ethlambda |
 | An API on this machine only answers clients that call it by an address, `localhost` or a name that an option allows | Geth (`--http.vhosts`), Teku (`--rest-api-host-allowlist`) |
 
+For the time that a block takes from Izar on, with a signature of two kilobytes for each vote. On
+December 28, 2026, the branches of all clients for the devnet `orb-devnet-1` were read for it, and
+[leanVM](https://github.com/leanEthereum/leanVM) (d3cf25b), with which most of them check signatures.
+
+| Idea | Where it is known from |
+|---|---|
+| Keccak-256 of four messages at once ([wide_keccak.rs](../crates/hashes/src/wide_keccak.rs)): a round reads one state and writes another, and the sums of the columns are taken along the way | [XKCP](https://github.com/XKCP/XKCP) (`KeccakP-1600-times4`), leanVM (`lanes.rs`), which goes row by row because of the few registers |
+| A step at once for all chains of a signature that take it ([verify.rs](../crates/xmss/src/verify.rs)) | leanVM. The others check one signature after the other with it; here four go side by side, also on their paths up |
+| The signatures of a block shared out over threads | Lighthouse, Grandine (rayon), Lodestar (`verifyBatch`, at least four for each thread) |
+| A block's root worked out once ([rooted.rs](../crates/transition/src/rooted.rs)), from its header | Lighthouse (`get_block_header_root`), Grandine (a value that keeps its root, `Hc`) |
+
 The parts of a node have such tables of their own:
 [the database](../crates/store/README.md), [the Beacon API](../crates/beacon_api/README.md),
 [requests between nodes](../crates/reqresp/README.md) and

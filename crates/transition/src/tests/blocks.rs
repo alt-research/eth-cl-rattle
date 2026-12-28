@@ -1,8 +1,11 @@
 // What a block may have, where the official tests don't reach.
 
 use super::rewards::{spec, state};
-use crate::{Shared, Step};
-use types::{Attestation, BeaconBlockBody, Bits, Fork, PendingAttestation, Ssz, Tracked};
+use crate::{Rooted, Shared, Step};
+use types::{
+    Attestation, BeaconBlockBody, BeaconBlockHeader, Bits, FORKS, Fork, PendingAttestation,
+    PqSignature, Root, SignedBeaconBlock, Ssz, Tracked,
+};
 
 /// Before Electra, a vote for fewer deposits than the state has seen makes the count of those
 /// that a block has to have negative. Then no block is valid.
@@ -60,4 +63,70 @@ fn a_full_list_of_attestations_takes_no_more() {
             assert!(length <= most);
         }
     }
+}
+
+#[test]
+fn a_block_has_the_root_of_its_header() {
+    for fork in FORKS {
+        let s = spec(fork);
+        let mut signed = SignedBeaconBlock::zero(&s);
+        let block = &mut signed.message;
+        block.slot = 1;
+        block.proposer_index = 2;
+        block.parent_root = [3; 32];
+        block.state_root = [4; 32];
+        block.body.graffiti = [5; 32];
+        let mut attestation = Attestation::zero(&s);
+        for i in 0..20u8 {
+            let signature = PqSignature::new(vec![i; 2264]);
+            attestation.pq_signatures.push(signature);
+        }
+        block.body.attestations.push(attestation);
+        let rooted = Rooted::new(&s, &signed);
+        assert_eq!(rooted.root(), signed.message.root(&s), "{fork:?}");
+        assert_eq!(rooted.root(), rooted.header().root(&s));
+        assert_eq!(rooted.header().body_root, signed.message.body.root(&s));
+        assert_eq!(rooted.fork(), fork);
+        assert!(*rooted.signed() == signed);
+    }
+}
+
+/// Whoever has the root of a block hands it in. One by another fork's rules is no use.
+#[test]
+fn a_known_root_changes_nothing() {
+    let mut s = spec(Fork::Phase0);
+    s.checks_signatures = false;
+    let mut start = state(&s);
+    start.latest_block_header = BeaconBlockHeader::zero(&s);
+    let mut signed = SignedBeaconBlock::zero(&s);
+    let slot = start.slot + 1;
+    {
+        let mut state = start.clone();
+        let mut shared = Shared::new();
+        let mut step = Step::new(&s, &mut state, &mut shared);
+        step.process_slots(slot).unwrap();
+        signed.message.slot = slot;
+        signed.message.proposer_index = step.proposer().unwrap();
+        signed.message.parent_root = step.state.latest_block_header.root(&s);
+        signed.message.body.randao_reveal = [1; 96];
+    }
+    let apply = |known: Option<&Rooted>| -> Root {
+        let mut state = start.clone();
+        let mut shared = Shared::new();
+        let mut step = Step::new(&s, &mut state, &mut shared);
+        let outcome = match known {
+            Some(rooted) => step.apply_rooted(rooted),
+            None => step.apply_unchecked(&signed),
+        };
+        assert!(outcome.is_ok());
+        let body_root = signed.message.body.root(&s);
+        assert_eq!(step.state.latest_block_header.body_root, body_root);
+        step.state_root()
+    };
+    let expected = apply(None);
+    let rooted = Rooted::new(&s, &signed);
+    assert_eq!(apply(Some(&rooted)), expected);
+    let other = Rooted::new(&spec(Fork::Altair), &signed);
+    assert_ne!(other.root(), rooted.root());
+    assert_eq!(apply(Some(&other)), expected);
 }

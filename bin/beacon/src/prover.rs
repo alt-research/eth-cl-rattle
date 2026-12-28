@@ -30,15 +30,21 @@ pub enum Signed {
 }
 
 /// Which signatures are right. If all are, as usual, one check of all shows it, which takes less
-/// time than one for each.
+/// time than one for each. Those from Izar on are checked side by side.
 fn which_are_right(all: &[&Signed]) -> Vec<bool> {
     let mut out = Vec::with_capacity(all.len());
     let mut sets = Vec::with_capacity(all.len());
     let mut places = Vec::with_capacity(all.len());
+    let mut checks = Vec::new();
+    let mut check_places = Vec::new();
     for (place, signed) in all.iter().enumerate() {
         out.push(match signed {
             Signed::Unchecked => true,
-            Signed::PostQuantum(check) => check.is_right(),
+            Signed::PostQuantum(check) => {
+                checks.push(check);
+                check_places.push(place);
+                false
+            }
             Signed::Bls {
                 key,
                 message,
@@ -52,6 +58,11 @@ fn which_are_right(all: &[&Signed]) -> Vec<bool> {
                 None => false,
             },
         });
+    }
+    for (found, place) in PqCheck::which_are_right(&checks).iter().zip(&check_places) {
+        if let Some(is_right) = out.get_mut(*place) {
+            *is_right = *found;
+        }
     }
     if verify_batch(&sets) {
         return out;
