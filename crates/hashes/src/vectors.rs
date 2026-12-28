@@ -1,8 +1,11 @@
-// Eight numbers side by side, for the builds with proofs. `lanes.rs` stands in for it in
-// builds by Cargo.
+// Numbers side by side, for the builds with proofs. `lanes.rs` stands in for it in builds by
+// Cargo.
 
-pub use std::simd::u32x8 as Lanes;
 use std::simd::{ToBytes, simd_swizzle, u8x32};
+pub use std::simd::{u32x8 as Lanes, u64x4 as LongLanes};
+
+/// Whether four messages side by side take Keccak less time than one after the other.
+pub const FOUR_ARE_FASTER: bool = true;
 
 /// The bytes of each word in the opposite order.
 fn swap(bytes: u8x32) -> u8x32 {

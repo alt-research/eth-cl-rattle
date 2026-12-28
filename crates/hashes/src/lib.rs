@@ -10,10 +10,12 @@ pub mod sha256;
 #[cfg(feature = "simd")]
 mod vectors;
 pub mod wide;
+pub mod wide_keccak;
 
 pub use keccak::{keccak256, shake256, shake256_into};
 pub use sha256::{Hasher, hmac_sha256, low_word, sha256, sha256_pair};
 pub use wide::{sha256_blocks, sha256_level, sha256_pairs};
+pub use wide_keccak::keccak256_each;
 
 #[cfg(test)]
 mod tests;
