@@ -327,8 +327,8 @@ five minutes. It keeps at least three peers in each subnet that it needs: those 
 that it keeps, of its validators' duties, its two long-lived subnets of votes, and the sync
 committee's. First go those with a bad score, then those in none of these subnets, and then those
 whose subnets have the most others, the newest first, as in Lighthouse and Lodestar. A fifth of
-the target stay of those that it dialed itself, and a peer stays for its first minute, until its
-subnets are known.
+the target stay of those that it dialed itself, and it dials more until there are so many, also if
+others have taken all places. A peer stays for its first minute, until its subnets are known.
 
 **Slow and silent peers.** What a peer doesn't take stays in this node's memory, so it has limits. For
 one peer, up to four answers of the longest kind may be prepared or wait, 64 MiB, and for all peers

@@ -119,6 +119,7 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Looking for nodes with this node's columns while it catches up, too | Lighthouse |
 | Beyond the target, every 30 seconds, goodbyes first to nodes with a bad score, then to those in no needed subnet, then from the most crowded subnets, but not to the last ones of a subnet, and no dialing them again for five minutes | Lighthouse and Lodestar for the order and the time; Prysm and Lodestar for the five minutes |
 | A fifth of the target kept of the nodes that this one dialed | Lighthouse, which keeps 30 %, and Lodestar, 10 % |
+| Dialing on until a fifth are dialed ones, even if others have taken all places | Lighthouse, and Prysm with its own share |
 | One socket for both families on `::`, and IPv4 alone where that can't be | Nimbus, and Teku with `::` |
 | `ip6`, `tcp6`, `udp6` and `quic6` in the record, with the same ports as IPv4 | EIP-778; Lighthouse and Lodestar for the same ports |
 | The address of IPv6 from the user, or this machine's public one, but not a private one | Lighthouse and Lodestar, which turn IPv6 on only with a global address |
