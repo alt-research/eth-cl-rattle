@@ -31,14 +31,21 @@ impl Waiting {
         }
     }
 
-    pub fn add(&mut self, aggregate: Attestation) {
-        if self.aggregates.len() < MOST_AGGREGATES {
+    /// Counts the votes of a slot that is over at once, and keeps others until then.
+    pub fn add(&mut self, aggregate: Attestation, store: &mut Store) {
+        if aggregate.data.slot < store.current_slot() {
+            // Its block or its target can be gone by now.
+            let _ = store.on_checked_attestation(&aggregate);
+        } else if self.aggregates.len() < MOST_AGGREGATES {
             self.aggregates.push(aggregate);
         }
     }
 
-    pub fn add_single(&mut self, vote: &SingleAttestation) {
-        if self.single.len() < MOST_SINGLE {
+    /// The same for the vote of one validator.
+    pub fn add_single(&mut self, vote: &SingleAttestation, store: &mut Store) {
+        if vote.data.slot < store.current_slot() {
+            let _ = store.on_checked_vote(&vote.data, vote.attester_index);
+        } else if self.single.len() < MOST_SINGLE {
             self.single.push((vote.data, vote.attester_index));
         }
     }

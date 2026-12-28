@@ -3600,7 +3600,7 @@ that were on the disk, and in the end the two caches were, byte for byte, those 
 stopped. [The README](../crates/xmss/README.md#how-fast) of `xmss` has the times: a whole
 key would take one core of an M1 Pro about 82 hours.
 
-Not tried: a whole key of 2^32 signatures, and any other consensus client, since none has Izar yet.
+Not tried: a whole key of 2^32 signatures, and validators in a network with other consensus clients.
 
 ### A network with Izar
 

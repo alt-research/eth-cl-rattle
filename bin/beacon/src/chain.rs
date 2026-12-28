@@ -1600,12 +1600,12 @@ impl<'a> Chain<'a> {
             Vote::Early(vote, _) => self.desk.keep_aggregate(&mut gate, &vote, known),
             Vote::One(vote, _) => {
                 self.desk.keep_vote(&mut gate, &vote, known);
-                self.votes.add_single(&vote);
+                self.votes.add_single(&vote, &mut self.node.store);
             }
             Vote::Aggregate(signed) => {
                 let aggregate = signed.message.aggregate;
                 self.desk.keep_aggregate(&mut gate, &aggregate, known);
-                self.votes.add(aggregate);
+                self.votes.add(aggregate, &mut self.node.store);
             }
             Vote::Sync(message, subnet) => self.desk.keep_sync(&mut gate, &message, subnet, known),
             Vote::Contribution(signed) => {

@@ -251,8 +251,9 @@ impl Feed<'_, '_> {
         weight.text().unwrap().parse().unwrap()
     }
 
-    /// All validators of a slot vote for the maker's head, each by itself. Gives how many.
-    fn vote(&mut self, slot: u64) -> u64 {
+    /// The votes of all validators of a slot for the maker's head, each by itself, with their
+    /// subnets.
+    fn votes(&mut self, slot: u64) -> Vec<(u64, Vec<u8>)> {
         let data = self.maker.api(|api| api.vote_data(slot, 0)).unwrap();
         let store = &mut self.maker.node.store;
         let place = store.find(&data.beacon_block_root).unwrap();
@@ -277,15 +278,13 @@ impl Feed<'_, '_> {
                 votes.push((subnet, encode(&s, &vote)));
             }
         }
-        for (subnet, vote) in &votes {
-            self.send(Topic::Vote(*subnet), vote);
-        }
-        votes.len() as u64
+        votes
     }
 }
 
 /// Votes that came one by one, without an aggregate and without a block that has them, count
-/// from the next slot on. From Izar on, a node hears of the newest votes in no other way.
+/// from the next slot on, and later ones at once. From Izar on, a node hears of the newest votes
+/// in no other way.
 #[test]
 fn single_votes_count_in_the_next_slot() {
     let (folder, _) = run("votes", Mood::Well, |feed| {
@@ -294,14 +293,23 @@ fn single_votes_count_in_the_next_slot() {
         let made = feed.make(slot);
         feed.send(Topic::Block, &made.block);
         assert!(feed.wait_for("block", &made.root, 2000).is_some());
-        let count = feed.vote(slot);
-        assert!(count > 1);
+        let votes = feed.votes(slot);
+        let (late, early) = votes.split_first().unwrap();
+        assert!(!early.is_empty());
+        for (subnet, vote) in early {
+            feed.send(Topic::Vote(*subnet), vote);
+        }
         let start = feed.maker.node.store.genesis_time_ms + (slot + 1) * SLOT_MS;
-        while milliseconds() < start + SLOT_MS / 4 {
+        while milliseconds() < start + SLOT_MS / 8 {
             pause(5);
         }
         // The block has no boost any more, so this is just what the votes weigh.
-        assert_eq!(feed.weight(&made.root), count * 32_000_000_000);
+        let each = 32_000_000_000;
+        assert_eq!(feed.weight(&made.root), early.len() as u64 * each);
+        feed.send(Topic::Vote(late.0), &late.1);
+        pause(SLOT_MS / 4);
+        assert_eq!(feed.weight(&made.root), votes.len() as u64 * each);
+        assert!(milliseconds() < start + SLOT_MS, "too slow to tell");
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }
