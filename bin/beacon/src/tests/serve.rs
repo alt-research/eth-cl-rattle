@@ -1,10 +1,14 @@
 // What other nodes get from the database.
 
+use crate::backfill::kept_epochs;
 use crate::files::parse_block;
 use crate::node::Node;
-use crate::serve::{Library, Piece};
+use crate::serve::{Library, MOST_BYTES, Piece};
 use crate::tests::desk::with_gloas;
-use reqresp::{Answer, BlocksByRange, ColumnsByRange, Request, SlotRange, write_answer};
+use reqresp::{
+    Answer, BlocksByHead, BlocksByRange, Code, ColumnsByRange, Request, SlotRange, write_answer,
+    write_error,
+};
 use store::{Kind, Name, Record};
 use types::network::DataColumnSidecar;
 use types::{
@@ -25,6 +29,7 @@ fn save_chain(node: &mut Node, slots: u64, empty: &[u64]) -> Vec<Root> {
     for slot in FIRST..FIRST + slots {
         let mut signed = SignedBeaconBlock::zero(&s);
         signed.message.slot = slot;
+        signed.message.parent_root = roots.last().copied().unwrap_or([7; 32]);
         let bid = &mut signed.message.body.signed_execution_payload_bid.message;
         bid.parent_block_hash = last_hash;
         bid.block_hash = [slot as u8; 32];
@@ -57,10 +62,15 @@ fn envelope(node: &Node, slot: u64, root: Root) -> SignedExecutionPayloadEnvelop
 }
 
 fn ask(node: &Node, request: Request) -> Vec<Vec<u8>> {
+    ask_for(node, request, MOST_BYTES)
+}
+
+fn ask_for(node: &Node, request: Request, most: usize) -> Vec<Vec<u8>> {
     let library = Library {
         node,
         columns: &[3],
         earliest: 0,
+        most,
     };
     let mut chunks = Vec::new();
     for piece in library.answer(&request).unwrap() {
@@ -131,6 +141,26 @@ fn blocks_and_columns_of_gloas_are_sent() {
     });
 }
 
+/// While other nodes have taken much of the memory, an answer has less. It is never empty then,
+/// so that the other node gets on.
+#[test]
+fn an_answer_ends_with_the_bytes_that_it_may_have() {
+    with_gloas("budget", None, 1, |node| {
+        save_chain(node, 4, &[]);
+        let request = Request::BlocksByRange(BlocksByRange {
+            start_slot: FIRST,
+            count: 4,
+            step: 1,
+        });
+        let all = ask(node, request.clone());
+        assert_eq!(all.len(), 4);
+        let two = all[0].len() + all[1].len();
+        for (most, count) in [(1, 1), (two, 2), (two + 1, 3), (MOST_BYTES, 4)] {
+            assert_eq!(ask_for(node, request.clone(), most), all[..count]);
+        }
+    });
+}
+
 /// A request with another step than 1 is charged as one block, as the specs let it have no more,
 /// so it gets no more.
 #[test]
@@ -146,6 +176,43 @@ fn a_range_with_another_step_gets_one_block() {
             let chunks = ask(node, request.clone());
             assert_eq!(chunks.len(), 1);
             assert_eq!(chunks.len() as u64, request.most_chunks(node.settings.spec));
+        }
+    });
+}
+
+/// From a block back to its ancestors, as far as the node has them and the specs want them kept.
+#[test]
+fn a_block_is_sent_with_its_ancestors() {
+    with_gloas("ancestors", None, 1, |node| {
+        let roots = save_chain(node, 12, &[]);
+        let by_root = |node: &Node, places: &[usize]| {
+            let wanted = places.iter().map(|place| roots[*place]).collect();
+            ask(node, Request::BlocksByRoot(Seq::new(wanted)))
+        };
+        let by_head = |node: &Node, beacon_root, count| {
+            let wanted = BlocksByHead { beacon_root, count };
+            ask(node, Request::BlocksByHead(wanted))
+        };
+        let refusal = vec![write_error(Code::ResourceUnavailable, b"not kept here")];
+        assert_eq!(by_head(node, roots[4], 3), by_root(node, &[4, 3, 2]));
+        assert_eq!(by_head(node, roots[4], 1), by_root(node, &[4]));
+        assert_eq!(by_head(node, roots[2], 128), by_root(node, &[2, 1, 0]));
+        assert_eq!(by_head(node, roots[11], u64::MAX).len(), 12);
+        assert!(by_head(node, roots[4], 0).is_empty());
+        assert_eq!(by_head(node, [9; 32], 3), refusal);
+        // The genesis has no block before it.
+        let genesis = node.first_block.as_ref().unwrap().root;
+        assert_eq!(by_head(node, genesis, 5).len(), 1);
+
+        // Much later, only the blocks from slot 16 on have to be kept.
+        let spec = node.settings.spec;
+        let epoch = kept_epochs(spec, 1000) + 2;
+        let slot = epoch * spec.slots_per_epoch;
+        node.store.time_ms = node.store.genesis_time_ms + slot * spec.slot_duration_ms;
+        assert_eq!(by_head(node, roots[10], 128), by_root(node, &[10, 9, 8]));
+        assert_eq!(by_head(node, roots[8], 128), by_root(node, &[8]));
+        for root in [roots[7], genesis] {
+            assert_eq!(by_head(node, root, 128), refusal);
         }
     });
 }

@@ -162,8 +162,8 @@ impl Keeper {
                 format!("the file can't be read, so nothing was imported: {error:?}")
             })?;
         }
-        // The folder may be new itself, and then its name is in the one above.
-        sync_folder(&format!("{path}/.."))?;
+        // The folder and those above it may be new themselves.
+        database::sync_above(path)?;
         let bytes = journal::start(&network, &protection);
         let keeper = Keeper {
             path: path.to_string(),

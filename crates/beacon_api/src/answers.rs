@@ -2,21 +2,23 @@
 
 use crate::about::taken;
 use crate::accept::choose;
-use crate::duties::{self, either};
+use crate::duties::{self, Answered, either};
 use crate::events::Topics;
 use crate::explorer;
 use crate::exploring::Exploring;
 use crate::ids::{Id, number, root};
 use crate::node::{Absence, BlockPlace, ClientVersion, Identity, Node, Peer, StatePlace, Stored};
+use crate::parts::{Parts, Shown};
 use crate::posts::{is_post, post};
-use crate::registry::{Wanted, Who, put_one, put_validators};
+use crate::registry::{Entry, Wanted, Who, places, put_validator, status};
 use crate::request::Request;
 use crate::response::{Kind, Response};
 use crate::settings::put_settings;
+use crate::state_parts::of_validators;
 use crate::text::{Object, put_text};
 use crate::uri::Target;
 use crate::validating::Validating;
-use crate::values::ToJson;
+use crate::values::{InSteps, ToJson};
 use types::builder::blind_signed;
 use types::{BeaconState, Fork, SignedBeaconBlock, Spec, Ssz};
 
@@ -75,8 +77,10 @@ pub(crate) fn answer<N: Node + Validating + Exploring>(node: &mut N, request: &R
     }
     if let ["eth", "v1", "events"] = parts.as_slice() {
         let answer = events(request, &target);
-        if answer.topics.is_some() && request.method != "HEAD" {
-            node.has_listener();
+        if let Some(topics) = answer.topics
+            && request.method != "HEAD"
+        {
+            node.has_listener(topics);
         }
         return answer;
     }
@@ -105,7 +109,7 @@ pub(crate) fn answer<N: Node + Validating + Exploring>(node: &mut N, request: &R
         ["eth", "v1", "beacon", "states", id, "validators"] => {
             let (ids, statuses) = (target.values("id"), target.values("status"));
             match Wanted::new(&ids, &statuses) {
-                Ok(wanted) => validators(node, id, &wanted),
+                Ok(wanted) => either(validators(node, id, wanted)),
                 Err(reason) => Response::error(400, &reason),
             }
         }
@@ -256,6 +260,7 @@ fn events(request: &Request, target: &Target) -> Answer {
                 version: None,
                 fields: Vec::new(),
                 body: Vec::new(),
+                parts: None,
             },
             topics: Some(topics),
         },
@@ -531,6 +536,7 @@ pub(crate) fn versioned<T: Ssz + ToJson>(
         version: Some(s.fork),
         fields: Vec::new(),
         body,
+        parts: None,
     }
 }
 
@@ -766,11 +772,31 @@ fn state<N: Node>(node: &N, id: &str, kind: Kind) -> Response {
     let Some(place) = node.find_state(&id) else {
         return missing_state(node, &id);
     };
-    let Some(state) = node.state(&place) else {
+    let Some(stored) = node.state(&place) else {
         return no_state();
     };
     let s = spec_at(node, place.slot);
-    versioned(&s, state, place.is_optimistic, place.is_finalized, kind)
+    let (is_optimistic, is_finalized) = (place.is_optimistic, place.is_finalized);
+    let state = match stored {
+        Stored::Value(state) => state.clone(),
+        Stored::Made(state) => *state,
+        Stored::Encoded(_) => return versioned(&s, stored, is_optimistic, is_finalized, kind),
+    };
+    let fork = s.fork;
+    let (mut open, mut close) = (Vec::new(), Vec::new());
+    let shown = if kind == Kind::Ssz {
+        Shown::Ssz
+    } else {
+        let object = open_data(&mut open, Some(fork), is_optimistic, is_finalized);
+        close.push(b'}');
+        object.close(&mut close);
+        Shown::Json(state.steps(&s))
+    };
+    let parts = Parts::of_state(s, state, &place, shown, None, open, close);
+    Response {
+        version: Some(fork),
+        ..Response::in_parts(kind, parts)
+    }
 }
 
 /// An answer with something from a state. `put` adds it, or says why not.
@@ -806,6 +832,23 @@ pub(crate) fn find_block<N: Node>(node: &N, id: &str) -> Result<BlockPlace, Resp
         return Err(bad_block_id(id));
     };
     node.find_block(&id).ok_or_else(no_block)
+}
+
+/// A copy of a state that shares its pages, with the settings of its fork.
+pub(crate) fn take_state<N: Node>(
+    node: &N,
+    place: &StatePlace,
+) -> Result<(Spec, BeaconState), Response> {
+    let s = spec_at(node, place.slot);
+    let state = match node.state(place).ok_or_else(no_state)? {
+        Stored::Value(state) => state.clone(),
+        Stored::Made(state) => *state,
+        Stored::Encoded(bytes) => match BeaconState::read(&s, &bytes) {
+            Ok(state) => state,
+            Err(_) => return Err(Response::error(500, "the stored data can't be read")),
+        },
+    };
+    Ok((s, state))
 }
 
 /// Looks at a state, whichever way the node has it.
@@ -852,11 +895,10 @@ fn fork<N: Node>(node: &N, id: &str) -> Response {
     })
 }
 
-pub(crate) fn validators<N: Node>(node: &N, id: &str, wanted: &Wanted) -> Response {
-    of_state(node, id, |s, state, out| {
-        put_validators(s, state, wanted, out);
-        Ok(())
-    })
+pub(crate) fn validators<N: Node>(node: &N, id: &str, wanted: Wanted) -> Answered {
+    let place = find_state(node, id)?;
+    let who = wanted.who.clone();
+    of_validators(node, &place, &who, Kind::Json, Shown::Validators(wanted))
 }
 
 fn validator<N: Node>(node: &N, id: &str, who: &str) -> Response {
@@ -864,10 +906,20 @@ fn validator<N: Node>(node: &N, id: &str, who: &str) -> Response {
         return Response::error(400, &format!("Invalid validator ID: {who}"));
     };
     of_state(node, id, |s, state, out| {
-        if put_one(s, state, who, out) {
-            Ok(())
-        } else {
-            Err(Response::error(404, "Validator not found"))
-        }
+        let found = places(s, state, &[who]);
+        let index = found.first().copied().unwrap_or(usize::MAX);
+        let Some(validator) = state.validators.get(index) else {
+            return Err(Response::error(404, "Validator not found"));
+        };
+        let balance = state.balances.get(index).copied().unwrap_or(0);
+        let epoch = state.slot.checked_div(s.slots_per_epoch).unwrap_or(0);
+        let entry = Entry {
+            index: index as u64,
+            validator,
+            balance,
+            status: status(validator, balance, epoch),
+        };
+        put_validator(s, &entry, true, out);
+        Ok(())
     })
 }

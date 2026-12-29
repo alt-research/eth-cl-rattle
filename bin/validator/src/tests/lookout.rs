@@ -168,6 +168,7 @@ fn start(node: u16, base: &str, port: u16) -> JoinHandle<Result<String, String>>
                 address: "127.0.0.1",
                 port,
                 token_path: Some(&token),
+                hosts: None,
             }),
             builders: None,
             spec: None,

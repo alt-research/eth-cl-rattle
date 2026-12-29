@@ -6,6 +6,7 @@ rattle_library(
     visibility = ["//visibility:public"],
     deps = [
         "//crates/follow",
+        "//crates/portmap",
         "//crates/reqresp",
         "//crates/types",
         "@libp2p_rattle//crates/p2p_address",

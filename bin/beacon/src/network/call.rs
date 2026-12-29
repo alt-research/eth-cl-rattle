@@ -1,10 +1,11 @@
 // A connection with another node: its socket, and what was said on it.
 
 use crate::network::listen;
+use crate::network::room::{MOST_FOR_ONE, Prepared};
 use crate::network::subnets::Joined;
 use crate::pipe::Pipe;
 use crate::queue::Bell;
-use link::{Link, News, Side};
+use link::{Link, News, Progress, Side};
 use noise::Entropy;
 use p2p_address::{Multiaddr, Part, PeerId, SecretKey};
 use peers::{Ask, Contact};
@@ -14,13 +15,10 @@ use std::net::{IpAddr, SocketAddr, TcpStream};
 use types::{Root, Spec};
 
 /// What this node calls itself.
-pub const AGENT: &str = "eth-cl-rattle/0.5.2";
+pub const AGENT: &str = "eth-cl-rattle/0.5.3";
 
 /// How many times the buffer is filled before others have their turn.
 const READS: usize = 8;
-
-/// A node that lets so many bytes wait is too slow.
-const MOST_WAITING: usize = 32 * 1024 * 1024;
 
 /// How many bytes wait at most for the thread that writes to a socket, about as many as
 /// Linux keeps for a socket by itself. The others wait here.
@@ -36,6 +34,10 @@ enum Wire {
         socket: Pipe,
         output: Vec<u8>,
         sent: usize,
+        /// How many bytes there were for the socket since the first one, and how the other node
+        /// takes them.
+        given: u64,
+        progress: Progress,
     },
     /// Over the UDP socket of QUIC, to this address.
     Quic(SocketAddr),
@@ -92,8 +94,13 @@ pub struct Call {
     pub protocols: Vec<(u64, Protocol)>,
     /// Requests of the other node that have to wait.
     pub asked: Vec<(u64, u32, Request)>,
+    /// Those that the chain has now.
+    pub preparing: Vec<Prepared>,
     pub to_them: Limiter,
     pub to_us: Limiter,
+    /// Whether it counts for how often others may call from there. Over QUIC the address may
+    /// have to be proved first.
+    pub is_counted: bool,
     /// When to hang up, after a goodbye.
     pub closes_at: Option<u64>,
     /// For how long not to dial it again.
@@ -155,6 +162,8 @@ impl Call {
             socket: Pipe::open(socket, bell, MOST_GOING)?,
             output: Vec::new(),
             sent: 0,
+            given: 0,
+            progress: Progress::NONE,
         };
         Some(Call::with(s, number, link, address, other, side, wire, now))
     }
@@ -208,8 +217,10 @@ impl Call {
             waiting: Vec::new(),
             protocols: Vec::new(),
             asked: Vec::new(),
+            preparing: Vec::new(),
             to_them: Limiter::new(),
             to_us: Limiter::new(),
+            is_counted: true,
             closes_at: None,
             rest: 0,
             error: None,
@@ -342,11 +353,14 @@ impl Call {
             socket,
             output,
             sent,
+            given,
+            ..
         } = &mut self.wire
         else {
             return false;
         };
         output.extend_from_slice(&more);
+        *given = given.saturating_add(more.len() as u64);
         let mut has_written = false;
         let mut failure = None;
         while let Some(rest) = output.get(*sent..)
@@ -374,17 +388,52 @@ impl Call {
         if left == 0 {
             output.clear();
             *sent = 0;
-        } else if *sent > MOST_WAITING / 8 {
+        } else if *sent > MOST_FOR_ONE / 8 {
             *output = output.get(*sent..).unwrap_or(&[]).to_vec();
             *sent = 0;
         }
-        if left > MOST_WAITING {
+        if left > MOST_FOR_ONE {
             failure = Some("it is too slow".to_string());
         }
         if let Some(reason) = failure {
             self.fail(&reason);
         }
         has_written
+    }
+
+    /// How many bytes are on their way to the socket: here, or in the thread that writes.
+    pub fn on_the_way(&self) -> usize {
+        match &self.wire {
+            Wire::Tcp {
+                socket,
+                output,
+                sent,
+                ..
+            } => output
+                .len()
+                .saturating_sub(*sent)
+                .saturating_add(socket.waiting()),
+            Wire::Quic(_) => 0,
+        }
+    }
+
+    /// Looks about once a second how far the other node is with what waits for it. Gives how many
+    /// answers were cut off because it takes hardly anything of them.
+    pub fn look(&mut self, now: u64) -> usize {
+        let late = self.link.look(now);
+        self.note_error();
+        let waiting = self.on_the_way();
+        let mut is_stuck = false;
+        if let Wire::Tcp {
+            given, progress, ..
+        } = &mut self.wire
+        {
+            is_stuck = progress.is_stuck(*given, waiting, now);
+        }
+        if is_stuck {
+            self.fail("it is too slow");
+        }
+        late
     }
 
     /// Makes a request. The best version comes first.

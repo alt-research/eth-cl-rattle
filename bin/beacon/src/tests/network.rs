@@ -3,14 +3,15 @@
 use super::free_port;
 use crate::clock::{microseconds, milliseconds, pause};
 use crate::join::{first_whole_slot, groups_to_keep};
-use crate::network::discover::contact;
+use crate::network::discover::{Finder, contact};
+use crate::network::listen::Families;
 use crate::network::place::Place;
-use crate::network::rules::{Beacon, pack, rating, topics, unpack};
+use crate::network::rules::{Beacon, pack, rating, topics};
 use crate::network::subnets::{Joined, Subnets, long_lived};
 use crate::network::{
     Clock, Event, Order, Queues, Random, Settings, Share, custody_columns, run, udp,
 };
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
 use crate::threads::both;
 use beacon_api::MetaData;
 use enr::Builder;
@@ -19,12 +20,12 @@ use gossipsub::{Gossipsub, Rules, Verdict};
 use link::Link;
 use p2p_address::{PeerId, SecretKey};
 use p2p_quic::Connection;
-use peers::Contact;
+use peers::{CallLimits, Contact};
 use reqresp::StatusV2;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, UdpSocket};
 use std::time::Duration;
 use tls::Identity;
-use types::{Fork, Root, Spec};
+use types::{FORKS, Fork, Root, Spec};
 
 /// From hexadecimal digits.
 fn bytes(text: &str) -> Vec<u8> {
@@ -205,13 +206,13 @@ fn others_subnets_are_kept_for_each_digest() {
 fn own_messages_have_the_ids_that_others_give_them() {
     let name = Topic::Vote(7).name([0x6a, 0x95, 0xa1, 0x09]);
     assert_eq!(name, b"/eth2/6a95a109/beacon_attestation_7/ssz_snappy");
+    let rules = Beacon::new(&clock(), 0);
     let (packed, id) = pack(&name, b"a vote");
-    assert_eq!(unpack(&packed), Some(b"a vote".to_vec()));
+    assert_eq!(rules.unpack(&name, &packed), Some(b"a vote".to_vec()));
     assert_eq!(
         id.to_vec(),
         bytes("101807a744cface7826c7d920653776aab6a478a")
     );
-    let rules = Beacon::new(&clock(), 0);
     assert_eq!(rules.message_id(&name, &packed), id);
     // What can't be unpacked has an id of another kind.
     let id = rules.message_id(&name, &[0xff, 0xff]);
@@ -241,7 +242,8 @@ fn bad_votes_cost_as_much_as_bad_blocks() {
     }
 }
 
-/// Slow peers are swapped where the node waits for messages, and only there.
+/// Slow peers are swapped where the node waits for messages, and only there. Other messages
+/// leave room for these.
 #[test]
 fn what_a_block_consists_of_is_timed() {
     let s = Spec::mainnet(Fork::Gloas);
@@ -255,6 +257,7 @@ fn what_a_block_consists_of_is_timed() {
         (Topic::Exit, false),
     ] {
         assert_eq!(rating(&s, topic, &clock).is_timed, is_timed);
+        assert_eq!(rating(&s, topic, &clock).is_vital, is_timed);
     }
 }
 
@@ -295,6 +298,69 @@ fn topics_from_izar_on() {
     for name in [[0; 32], [7; 32], [0xff; 32]] {
         assert_eq!(long_lived(&izar, &name, 54321), votes(&[0]));
     }
+}
+
+/// While a message waits, there are the bytes that came and those of what is in them, which
+/// can't be more than any message may have.
+#[test]
+fn what_a_message_takes_while_it_waits() {
+    let rules = Beacon::new(&clock(), 0);
+    let name = Topic::Block.name(clock().digest(0));
+    let (packed, _) = pack(&name, &[7; 100_000]);
+    assert!(packed.len() < 10_000);
+    assert_eq!(rules.size(&name, &packed), 100_000 + packed.len());
+    // One that says it has 4 GiB, which nobody unpacks, and one that says nothing.
+    let long = [0xff, 0xff, 0xff, 0xff, 0x0f, 0];
+    assert_eq!(rules.size(&name, &long), 6);
+    assert_eq!(rules.size(&name, &[0xff; 3]), 3);
+}
+
+/// Before and after each fork, a message can have as many bytes as its type allows, and one more
+/// keeps it from being unpacked.
+#[test]
+fn no_message_is_longer_than_its_type_allows() {
+    let mut clock = clock();
+    for (index, epoch) in clock.spec.epochs.iter_mut().enumerate() {
+        *epoch = 10 * index as u64;
+    }
+    // Twelve blobs from the start of Fulu on.
+    clock.spec.blob_schedule = vec![(60, 12)];
+    let subnets = Subnets {
+        votes: 0b10,
+        sync: 0b10,
+        columns: 0,
+    };
+    let mut limits = Vec::new();
+    for fork in FORKS {
+        let start = clock.spec.start_of(fork);
+        let mut s = clock.spec.at(fork);
+        s.max_blob_commitments_per_block = 12;
+        // A node of the fork before knows the topics already, and one of the next still does.
+        for epoch in [start.saturating_sub(1), start, start + 10] {
+            let rules = Beacon::new(&clock, epoch);
+            for topic in topics(fork, &[3], 128, subnets) {
+                let name = topic.name(clock.digest(start));
+                let most = topic.most_bytes(&s).unwrap_or(usize::MAX).min(10 << 20);
+                if most > 1 << 20 && epoch != start {
+                    continue;
+                }
+                let largest = vec![7; most];
+                let (packed, id) = pack(&name, &largest);
+                assert!(rules.unpack(&name, &packed) == Some(largest), "{topic:?}");
+                assert_eq!(rules.message_id(&name, &packed), id);
+                assert_eq!(rules.size(&name, &packed), most + packed.len());
+                let (packed, id) = pack(&name, &vec![7; most + 1]);
+                assert!(rules.unpack(&name, &packed).is_none(), "{topic:?}");
+                assert_ne!(rules.message_id(&name, &packed), id);
+                assert_eq!(rules.size(&name, &packed), packed.len());
+                limits.push((fork, topic, most));
+            }
+        }
+    }
+    assert!(limits.contains(&(Fork::Deneb, Topic::Vote(1), 485)));
+    assert!(limits.contains(&(Fork::Electra, Topic::Vote(1), 240)));
+    assert!(limits.contains(&(Fork::Izar, Topic::Block, 10 << 20)));
+    assert!(limits.contains(&(Fork::Fulu, Topic::Column(3), 12 * 2144 + 356)));
 }
 
 /// The part of an RPC that says that a node has joined a topic.
@@ -390,7 +456,7 @@ fn metadata_has_a_new_number_after_each_change() {
 }
 
 /// A chain whose rules have been those of Fulu from the start.
-fn clock() -> Clock {
+pub(super) fn clock() -> Clock {
     let mut spec = Spec::mainnet(Fork::Fulu);
     for (index, epoch) in spec.epochs.iter_mut().enumerate() {
         *epoch = if index <= Fork::Fulu.index() {
@@ -472,15 +538,15 @@ fn records_name_the_subnets() {
 }
 
 /// The ends that the chain's thread has.
-struct Ends {
-    orders: Queue<Order>,
-    events: Queue<Event>,
-    dialed: Queue<(Contact, Option<TcpStream>)>,
+pub(super) struct Ends {
+    pub(super) orders: Queue<Order>,
+    pub(super) events: Queue<Event>,
+    pub(super) dialed: Queue<(Contact, Option<TcpStream>)>,
 }
 
 impl Ends {
     /// Waits for an event, and drops all others.
-    fn wait<T>(&self, what: &str, choose: impl Fn(Event) -> Option<T>) -> T {
+    pub(super) fn wait<T>(&self, what: &str, choose: impl Fn(Event) -> Option<T>) -> T {
         for _ in 0..1000 {
             for event in self.events.take() {
                 if let Event::Failed(reason) = &event {
@@ -496,7 +562,7 @@ impl Ends {
     }
 }
 
-fn node(secret: u8, port: u16) -> (Settings, Queues, Ends) {
+pub(super) fn node(secret: u8, port: u16) -> (Settings, Queues, Ends) {
     let settings = Settings {
         clock: clock(),
         secret: [secret; 32],
@@ -508,6 +574,7 @@ fn node(secret: u8, port: u16) -> (Settings, Queues, Ends) {
         ip: None,
         ip6: None,
         bootnodes: Vec::new(),
+        limits: CallLimits::USUAL,
         target: 10,
         groups: 4,
         outside: None,
@@ -531,7 +598,7 @@ fn peer_name(secret: u8) -> PeerId {
     key.public().peer_id()
 }
 
-fn metadata(event: Event) -> Option<MetaData> {
+pub(super) fn metadata(event: Event) -> Option<MetaData> {
     match event {
         Event::MetaData(metadata) => Some(metadata),
         _ => None,
@@ -570,6 +637,7 @@ fn talk(ours: &Ends, theirs: &Ends, port: u16) {
 
     let contact = Contact {
         name: peer_name(2),
+        sequence: 0,
         ip: vec![127, 0, 0, 1],
         port,
         quic: 0,
@@ -654,9 +722,51 @@ fn messages_that_wait_have_a_limit_in_bytes() {
     );
 }
 
-/// Sends long blocks to another node that judges none of them, and counts the bytes of those
-/// that wait.
-fn flood(ours: &Ends, theirs: &Ends, port: u16) {
+/// Blocks come through, however many other messages wait for a verdict.
+#[test]
+fn messages_leave_room_for_blocks() {
+    let port = free_port();
+    let (settings, queues, ours) = node(1, free_port());
+    let (other_settings, other_queues, theirs) = node(2, port);
+    let work = move || {
+        befriend(&ours, &theirs, port);
+        for i in 0..2500u32 {
+            ours.orders.put(Order::Publish {
+                topic: Topic::Exit,
+                epoch: 2,
+                data: i.to_le_bytes().to_vec(),
+            });
+            if i % 50 == 49 {
+                pause(5);
+            }
+        }
+        pause(500);
+        let mut waiting = 0;
+        for event in theirs.events.take() {
+            waiting += matches!(event, Event::Message { .. }) as usize;
+        }
+        assert_eq!(waiting, 1536);
+        ours.orders.put(Order::Publish {
+            topic: Topic::Block,
+            epoch: 2,
+            data: vec![1; 100_000],
+        });
+        theirs.wait("block", |event| match event {
+            Event::Message { topic, .. } => {
+                assert_eq!(topic, Topic::Block);
+                Some(())
+            }
+            _ => None,
+        });
+    };
+    both(
+        move || run(settings, queues),
+        move || both(move || run(other_settings, other_queues), work),
+    );
+}
+
+/// Has the first node dial the second, and waits until they talk.
+fn befriend(ours: &Ends, theirs: &Ends, port: u16) {
     for ends in [ours, theirs] {
         // Once it has started.
         ends.wait("metadata", metadata);
@@ -665,6 +775,7 @@ fn flood(ours: &Ends, theirs: &Ends, port: u16) {
     }
     let contact = Contact {
         name: peer_name(2),
+        sequence: 0,
         ip: vec![127, 0, 0, 1],
         port,
         quic: 0,
@@ -679,6 +790,12 @@ fn flood(ours: &Ends, theirs: &Ends, port: u16) {
     ours.wait("status", status);
     theirs.wait("status", status);
     pause(500);
+}
+
+/// Sends long blocks to another node that judges none of them, and counts the bytes of those
+/// that wait.
+fn flood(ours: &Ends, theirs: &Ends, port: u16) {
+    befriend(ours, theirs, port);
     let mut waiting = 0usize;
     for i in 0..40 {
         // Each takes some 400 kB on the network.
@@ -702,6 +819,61 @@ fn flood(ours: &Ends, theirs: &Ends, port: u16) {
         }
     }
     assert!(waiting > 64 << 20 && waiting <= 256 << 20, "{waiting}");
+}
+
+/// Whatever one address sends to discovery's socket while the network's thread is busy, those
+/// of others are still there once it has time.
+#[test]
+fn one_address_can_not_keep_others_from_discovery() {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let here = socket.local_addr().unwrap();
+    let place = place();
+    let mut card = place.card(&clock(), 2);
+    card.ip = Some(Ipv4Addr::LOCALHOST);
+    card.udp = here.port();
+    let (secret, seed) = ([1; 32], [2; 32]);
+    let (v4, bell) = (Families::V4, Bell::new());
+    let nobody = Vec::new();
+    let mut finder = Finder::new(
+        &secret, &seed, 1, &card, nobody, socket, v4, v4, false, &bell,
+    )
+    .unwrap();
+    let reader = finder.reader(&[3; 32]);
+    // Packets of nodes that the finder doesn't know. It has to ask who they are.
+    let to = enr::Record::from_text(&finder.text()).unwrap();
+    let packet = |secret: u8| {
+        let own = Builder::new(1).sign(&[secret; 32], &seed).unwrap();
+        let settings = discv5::Settings {
+            family: discv5::Family::V4,
+            bootnodes: Vec::new(),
+            protocols: Vec::new(),
+            may_move: false,
+        };
+        let mut other = discv5::Discovery::new(&[secret; 32], &own, &seed, settings);
+        other.talk(0, &to, b"any", b"thing").unwrap();
+        other.take_packets().pop().unwrap().1
+    };
+    let work = move || {
+        let one = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let flood = packet(4);
+        for i in 0..3000 {
+            one.send_to(&flood, here).unwrap();
+            // The socket itself holds only some hundred.
+            if i % 100 == 99 {
+                pause(5);
+            }
+        }
+        let another = UdpSocket::bind("127.0.0.2:0").unwrap();
+        another
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        another.send_to(&packet(5), here).unwrap();
+        pause(200);
+        finder.run(milliseconds(), 1 << 40, 0);
+        let (size, from) = another.recv_from(&mut [0; 2000]).unwrap();
+        assert!(size >= 63 && from == here);
+    };
+    both(move || reader.run(), work);
 }
 
 #[test]
@@ -891,7 +1063,7 @@ fn more_custody_groups_are_told() {
 }
 
 /// The record of the node with this secret, at 127.0.0.1.
-fn record_of(secret: u8, tcp: u16, quic: Option<u16>) -> enr::Record {
+pub(super) fn record_of(secret: u8, tcp: u16, quic: Option<u16>) -> enr::Record {
     let place = Place {
         ip: Some(Ipv4Addr::LOCALHOST),
         tcp,
@@ -906,7 +1078,7 @@ fn record_of(secret: u8, tcp: u16, quic: Option<u16>) -> enr::Record {
     builder.sign(&[secret; 32], &[6; 32]).unwrap()
 }
 
-fn genesis_status() -> Order {
+pub(super) fn genesis_status() -> Order {
     Order::Status(StatusV2 {
         fork_digest: [0; 4],
         finalized_root: [0; 32],
@@ -941,7 +1113,7 @@ fn meet(ends: &Ends) -> beacon_api::Peer {
 
 /// A node that dials the other one from its record alone. It is handed the contacts that
 /// it wants to dial over TCP.
-fn dialing_node(
+pub(super) fn dialing_node(
     secret: u8,
     quic: Option<u16>,
     other: enr::Record,

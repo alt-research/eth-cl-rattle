@@ -5,16 +5,19 @@
 // and the execution client has answered. A builder can also keep a payload back, so other nodes
 // are only asked for one that a block builds on, or that is late.
 
+use crate::shares::{Room, Waiting, without};
 use types::Root;
 
 /// More payloads than this never wait.
 const MOST_KEPT: usize = 1024;
 
-/// So many payloads may wait whose blocks nobody has seen, and so many of one node.
-const MOST_STRANGE: usize = 32;
+/// So many payloads of one node may wait whose blocks nobody has seen, and so many of all, with
+/// their bytes. One has at most 10 MiB. With more, whoever has the most gives way.
 const MOST_STRANGE_OF_ONE: usize = 2;
-/// How many bytes such payloads may have together. One has at most 10 MiB.
-const MOST_STRANGE_BYTES: usize = 64 << 20;
+const STRANGE: Room = Room {
+    places: 32,
+    bytes: 64 << 20,
+};
 
 /// How long columns have to come by gossip after their payload.
 const GRACE: u64 = 1500;
@@ -88,6 +91,8 @@ struct Parcel {
     /// Of the block.
     root: Root,
     slot: u64,
+    /// Those that came later have a higher number.
+    order: u64,
     /// Whether the block was seen, so that `missing` is known.
     is_expected: bool,
     /// Who sent the payload, and its envelope.
@@ -114,6 +119,7 @@ impl Parcel {
         Parcel {
             root,
             slot,
+            order: 0,
             is_expected: false,
             payload: None,
             is_checked: false,
@@ -137,12 +143,15 @@ impl Parcel {
 
 pub struct Shelf {
     parcels: Vec<Parcel>,
+    /// How many parcels there were.
+    count: u64,
 }
 
 impl Shelf {
     pub fn new() -> Shelf {
         Shelf {
             parcels: Vec::new(),
+            count: 0,
         }
     }
 
@@ -198,7 +207,9 @@ impl Shelf {
     }
 
     /// Keeps the parcels in the order of their slots, so that the oldest are asked for first.
-    fn put(&mut self, parcel: Parcel) {
+    fn put(&mut self, mut parcel: Parcel) {
+        self.count = self.count.saturating_add(1);
+        parcel.order = self.count;
         let slot = parcel.slot;
         let mut waiting = vec![parcel];
         let all = std::mem::take(&mut self.parcels);
@@ -233,6 +244,35 @@ impl Shelf {
         }
     }
 
+    /// Makes room for a payload whose block nobody has seen, if there is some for it.
+    fn make_room(&mut self, from: u64, size: usize) -> bool {
+        let mut strange = Vec::new();
+        let mut of_one = 0usize;
+        for (place, parcel) in self.parcels.iter().enumerate() {
+            if !parcel.is_expected
+                && let Some((peer, held)) = &parcel.payload
+            {
+                if *peer == from {
+                    of_one = of_one.saturating_add(1);
+                }
+                strange.push(Waiting {
+                    place,
+                    owner: *peer,
+                    bytes: held.len(),
+                    order: parcel.order,
+                });
+            }
+        }
+        if of_one >= MOST_STRANGE_OF_ONE {
+            return false;
+        }
+        let Some(gone) = STRANGE.make(&strange, from, size) else {
+            return false;
+        };
+        self.parcels = without(std::mem::take(&mut self.parcels), &gone);
+        true
+    }
+
     /// Takes a payload. One that was checked takes the place of one that wasn't. Gives
     /// whether it is of use.
     pub fn take_payload(
@@ -245,24 +285,7 @@ impl Shelf {
         now: u64,
     ) -> bool {
         if self.get(root).is_none() {
-            let (mut strange, mut of_one) = (0usize, 0usize);
-            let mut bytes = ssz.len();
-            for parcel in &self.parcels {
-                if !parcel.is_expected {
-                    strange = strange.saturating_add(1);
-                    if let Some((peer, held)) = &parcel.payload {
-                        bytes = bytes.saturating_add(held.len());
-                        if *peer == from {
-                            of_one = of_one.saturating_add(1);
-                        }
-                    }
-                }
-            }
-            if strange >= MOST_STRANGE
-                || of_one >= MOST_STRANGE_OF_ONE
-                || bytes > MOST_STRANGE_BYTES
-                || self.parcels.len() >= MOST_KEPT
-            {
+            if self.parcels.len() >= MOST_KEPT || !self.make_room(from, ssz.len()) {
                 return false;
             }
             self.put(Parcel::new(*root, slot));

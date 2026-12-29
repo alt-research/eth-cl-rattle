@@ -549,7 +549,7 @@ pub type Validators = Tracked<Validator, shape::Registry>;
 pub type Ptc = Seq<u64, shape::PtcSize>;
 
 container! {
-    BeaconState progressive from Gloas {
+    BeaconState progressive from Gloas in parts {
         genesis_time: u64;
         genesis_validators_root: Root;
         slot: u64;

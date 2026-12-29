@@ -6,9 +6,12 @@ use crate::clock::milliseconds;
 use crate::pipe::{Door, Pipe};
 use crate::queue::Bell;
 use crate::secure::entropy;
-use beacon_api::{Connection, Event, Exploring, Node, Validating};
+use crate::states::States;
+use crate::turns::Turns;
+use beacon_api::{Connection, Event, Exploring, Node, Topics, Validating, refuses};
 use std::io::ErrorKind;
 use std::net::TcpListener;
+use std::thread::available_parallelism;
 use tls::{ServerConfig, Session};
 
 /// More clients than this have to wait until others are done.
@@ -30,10 +33,10 @@ const MOST_SECONDS: u64 = 30;
 const MOST_READS: usize = 64;
 /// How many requests of a client are answered in a row before the others have their turn.
 const MOST_ANSWERS: usize = 8;
-/// How many bytes of answers may wait to be sent, about two lists of all of a million
-/// validators. A client that reads slowly keeps its answer, and clients that ask for many
-/// such lists could fill the memory. Past it, larger answers than `LARGE` are refused until
-/// enough is sent.
+/// How many bytes the answers that aren't sent yet may take, with the states that some of them
+/// are made from. A client that reads slowly keeps its answer, and clients that ask for many
+/// different states could fill the memory. Past it, answers are refused until enough is sent if
+/// they need one more state or are larger than `LARGE`.
 const MOST_UNSENT: usize = 1 << 30;
 /// Answers up to this size are always given, such as a block with all its blobs, or the
 /// duties or validators of 65536 validators.
@@ -50,9 +53,13 @@ const IDLE_SECONDS: u64 = 2;
 const WAIT_SECONDS: u64 = 600;
 /// Clients that get events get at least a comment after so many seconds.
 const COMMENT_SECONDS: u64 = 15;
+/// How many threads make parts of large answers at the same time at most. That is a quarter of
+/// the cores if there are fewer than 16.
+const MOST_TURNS: usize = 4;
 /// The longest request for the metrics.
 const MOST_REQUEST: usize = 16 * 1024;
-/// With TLS, how much of an answer is sealed before it is sent: a state can be large.
+/// With TLS, how much of an answer that isn't in parts is sealed before it is sent, and for each client
+/// in a round, before the others have their turn. That takes about two milliseconds.
 const MOST_SEALED: usize = 1 << 18;
 /// How many clients that came may wait to be let in. The others wait in Linux.
 const MOST_ARRIVING: usize = 64;
@@ -63,13 +70,22 @@ const MOST_GOING: usize = 1 << 20;
 /// What is said to a client.
 enum Talk {
     Api(Connection),
-    /// What came, the answer, and how much of it was sent.
-    Metrics(Vec<u8>, Vec<u8>, usize),
+    /// A client of the metrics.
+    Metrics {
+        input: Vec<u8>,
+        /// The answer, and how much of it was sent.
+        output: Vec<u8>,
+        sent: usize,
+        /// As `Server::metrics_hosts` has them.
+        hosts: Option<Vec<String>>,
+    },
 }
 
 /// The TLS of a client: what it sealed for the socket, and how much of that was sent.
 struct Secure {
-    session: Session,
+    /// `None` while the thread that writes to the socket has it, for an answer in parts. Then nothing
+    /// else can be sent or read.
+    session: Option<Box<Session>>,
     sealed: Vec<u8>,
     sent: usize,
     /// Whether the socket was shut for writing, after close_notify.
@@ -77,9 +93,20 @@ struct Secure {
 }
 
 impl Secure {
+    /// Whether the handshake is over. It is once the session is with that thread.
+    fn is_ready(&self) -> bool {
+        match &self.session {
+            Some(session) => session.is_ready(),
+            None => true,
+        }
+    }
+
     /// Takes what the session has for the socket.
     fn take(&mut self) {
-        let output = self.session.take_output();
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let output = session.take_output();
         if self.sent >= self.sealed.len() {
             self.sealed = output;
             self.sent = 0;
@@ -101,9 +128,12 @@ struct Client {
     /// When something was last written, or the client came. What the client sends
     /// doesn't count, or it could stay for ever with a byte now and then.
     written: u64,
+    /// How many bytes of an answer in parts weren't sent yet when `written` was last set for it.
+    left: usize,
     /// Whether the client was told that nothing more comes.
     is_shut: bool,
-    /// Whether it may have sent more requests already than were answered in its last round.
+    /// Whether there is more to do for it at once: it may have sent more requests already than
+    /// were answered in its last round, or waits for the rest of an answer.
     is_behind: bool,
     is_gone: bool,
 }
@@ -114,18 +144,23 @@ pub struct Server {
     /// What clients ring when they come or something comes from them.
     bell: Bell,
     /// For the API with TLS.
-    tls: Option<ServerConfig>,
+    pub(crate) tls: Option<ServerConfig>,
     /// If not every name of this machine will do for the API, those that do besides its
     /// addresses.
     pub hosts: Option<Vec<String>>,
+    /// The same for the metrics, which have no TLS.
+    pub metrics_hosts: Option<Vec<String>>,
     clients: Vec<Client>,
     /// The client with which the next round begins.
     first: usize,
     /// When the last round was, in seconds.
     now: u64,
     buffer: Vec<u8>,
-    /// `MOST_CLIENTS`, `MOST_WAITING`, `MOST_LISTENERS`, `ROUND_MS`, `MOST_UNSENT` and `LARGE`,
-    /// which tests make smaller.
+    /// The states that answers are made from while they are sent.
+    states: States,
+    /// For the threads that make them. With `MOST_CLIENTS`, `MOST_WAITING`, `MOST_LISTENERS`,
+    /// `ROUND_MS`, `MOST_UNSENT` and `LARGE`, it is one of those that tests make smaller.
+    pub(crate) turns: Turns,
     pub(crate) most_clients: usize,
     pub(crate) most_waiting: usize,
     pub(crate) most_listeners: usize,
@@ -142,6 +177,8 @@ struct Budget {
     unsent: usize,
     most_unsent: usize,
     large: usize,
+    states: States,
+    turns: Turns,
 }
 
 impl Budget {
@@ -149,14 +186,23 @@ impl Budget {
         self.answers > 0 && milliseconds() >= self.until
     }
 
-    /// How long an answer may be while so many bytes wait.
-    fn room(&self, unsent: usize) -> usize {
-        if unsent >= self.most_unsent {
+    /// How long an answer may be while so many bytes wait, and those of the states.
+    fn room(&mut self, unsent: usize) -> usize {
+        if unsent.saturating_add(self.states.size()) >= self.most_unsent {
             self.large
         } else {
             usize::MAX
         }
     }
+}
+
+/// How many threads may make parts of answers at the same time.
+fn turns() -> Turns {
+    let cores = match available_parallelism() {
+        Ok(cores) => cores.get(),
+        Err(_) => 1,
+    };
+    Turns::new((cores / 4).clamp(1, MOST_TURNS))
 }
 
 fn listen(ip: &str, port: Option<u16>, bell: &Bell) -> Result<Option<Door>, String> {
@@ -191,10 +237,13 @@ impl Server {
             bell: bell.clone(),
             tls,
             hosts: None,
+            metrics_hosts: None,
             clients: Vec::new(),
             first: 0,
             now: 0,
             buffer: vec![0; 1 << 16],
+            states: States::default(),
+            turns: turns(),
             most_clients: MOST_CLIENTS,
             most_waiting: MOST_WAITING,
             most_listeners: MOST_LISTENERS,
@@ -208,6 +257,15 @@ impl Server {
         for client in &mut self.clients {
             if let Talk::Api(connection) = &mut client.talk {
                 connection.publish(event);
+            }
+        }
+    }
+
+    /// Ends the streams of clients that wanted events of these topics, some of which are lost.
+    pub fn miss(&mut self, lost: Topics) {
+        for client in &mut self.clients {
+            if let Talk::Api(connection) = &mut client.talk {
+                connection.miss(lost);
             }
         }
     }
@@ -237,6 +295,19 @@ impl Server {
     fn has_arrivals(&self) -> bool {
         let has_more = |door: &Option<Door>| door.as_ref().is_some_and(Door::has_more);
         has_more(&self.api) || has_more(&self.metrics)
+    }
+
+    /// How many clients there are, and how many bytes the states take that their answers are
+    /// made from.
+    #[cfg(test)]
+    pub fn held(&mut self) -> (usize, usize) {
+        (self.clients.len(), self.states.size())
+    }
+
+    /// Whether some client's round ended before all was done for it.
+    #[cfg(test)]
+    pub fn is_behind(&self) -> bool {
+        self.clients.iter().any(|client| client.is_behind)
     }
 
     /// Ends the client that has been silent for longest, if there is no room for one that waits
@@ -293,6 +364,7 @@ impl Server {
             secure,
             talk,
             written: now,
+            left: 0,
             is_shut: false,
             is_behind: false,
             is_gone: false,
@@ -306,9 +378,15 @@ impl Server {
             .any(|client| client.talk.awaits_metrics())
     }
 
-    /// Whether a client gets events.
-    pub fn has_listeners(&self) -> bool {
-        self.clients.iter().any(|client| client.talk.has_events())
+    /// What clients get events of.
+    pub fn topics(&self) -> Topics {
+        let mut topics = Topics::default();
+        for client in &self.clients {
+            if let Talk::Api(connection) = &client.talk {
+                topics.join(connection.topics());
+            }
+        }
+        topics
     }
 
     /// Does what can be done without waiting. `metrics` gives the text of the metrics, or nothing
@@ -328,7 +406,7 @@ impl Server {
                     // Without chance, the client is turned away.
                     Some(config) => entropy().ok().map(|entropy| {
                         Some(Box::new(Secure {
-                            session: Session::server(config, &entropy, now),
+                            session: Some(Box::new(Session::server(config, &entropy, now))),
                             sealed: Vec::new(),
                             sent: 0,
                             is_down: false,
@@ -344,7 +422,12 @@ impl Server {
                 }
             }
             if let Some(stream) = accept(self.metrics.as_ref(), &self.bell) {
-                let talk = Talk::Metrics(Vec::new(), Vec::new(), 0);
+                let talk = Talk::Metrics {
+                    input: Vec::new(),
+                    output: Vec::new(),
+                    sent: 0,
+                    hosts: self.metrics_hosts.clone(),
+                };
                 self.add(stream, None, talk, now);
             }
         }
@@ -358,6 +441,8 @@ impl Server {
             unsent,
             most_unsent: self.most_unsent,
             large: self.large,
+            states: std::mem::take(&mut self.states),
+            turns: self.turns.clone(),
         };
         let mut listeners = self.listeners();
         let count = self.clients.len();
@@ -392,6 +477,7 @@ impl Server {
                 waiting = waiting.saturating_sub(1);
             }
         }
+        self.states = budget.states;
         if let Some(last) = last {
             self.first = last.saturating_add(1);
         }
@@ -409,13 +495,19 @@ impl Server {
 }
 
 /// The answer to a request on the port of the metrics, once all of it and the text are there.
-fn answer(input: &[u8], metrics: impl FnOnce() -> Option<String>) -> Option<Vec<u8>> {
+fn answer(
+    input: &[u8],
+    hosts: Option<&[String]>,
+    metrics: impl FnOnce() -> Option<String>,
+) -> Option<Vec<u8>> {
     let has_end = input.windows(4).any(|end| end == b"\r\n\r\n");
     let (status, body) = if !has_end {
         if input.len() < MOST_REQUEST {
             return None;
         }
         ("431 Request Header Fields Too Large", String::new())
+    } else if let Some(reason) = hosts.and_then(|names| refuses(input, names)) {
+        ("403 Forbidden", format!("{reason}\n"))
     } else if input.starts_with(b"GET /metrics ") || input.starts_with(b"GET /metrics?") {
         ("200 OK", metrics()?)
     } else {
@@ -433,14 +525,14 @@ impl Talk {
     fn wants_input(&self) -> bool {
         match self {
             Talk::Api(connection) => connection.wants_input(),
-            Talk::Metrics(_, output, _) => output.is_empty(),
+            Talk::Metrics { output, .. } => output.is_empty(),
         }
     }
 
     fn receive(&mut self, bytes: &[u8]) {
         match self {
             Talk::Api(connection) => connection.receive(bytes),
-            Talk::Metrics(input, output, _) => {
+            Talk::Metrics { input, output, .. } => {
                 if output.is_empty() {
                     input.extend_from_slice(bytes);
                 }
@@ -455,9 +547,14 @@ impl Talk {
     ) {
         match self {
             Talk::Api(connection) => connection.serve(node),
-            Talk::Metrics(input, output, _) => {
+            Talk::Metrics {
+                input,
+                output,
+                hosts,
+                ..
+            } => {
                 if output.is_empty()
-                    && let Some(answer) = answer(input, || metrics(node))
+                    && let Some(answer) = answer(input, hosts.as_deref(), || metrics(node))
                 {
                     *output = answer;
                 }
@@ -468,49 +565,49 @@ impl Talk {
     fn awaits_metrics(&self) -> bool {
         match self {
             Talk::Api(_) => false,
-            Talk::Metrics(input, output, _) => output.is_empty() && !input.is_empty(),
+            Talk::Metrics { input, output, .. } => output.is_empty() && !input.is_empty(),
         }
     }
 
     fn to_send(&self) -> &[u8] {
         match self {
             Talk::Api(connection) => connection.to_send(),
-            Talk::Metrics(_, output, sent) => output.get(*sent..).unwrap_or(&[]),
+            Talk::Metrics { output, sent, .. } => output.get(*sent..).unwrap_or(&[]),
         }
     }
 
     fn unsent(&self) -> usize {
         match self {
             Talk::Api(connection) => connection.unsent(),
-            Talk::Metrics(..) => self.to_send().len(),
+            Talk::Metrics { .. } => self.to_send().len(),
         }
     }
 
     fn sent(&mut self, count: usize) {
         match self {
             Talk::Api(connection) => connection.sent(count),
-            Talk::Metrics(_, _, sent) => *sent = sent.saturating_add(count),
+            Talk::Metrics { sent, .. } => *sent = sent.saturating_add(count),
         }
     }
 
     fn is_over(&self) -> bool {
         match self {
             Talk::Api(connection) => connection.is_over(),
-            Talk::Metrics(_, output, sent) => !output.is_empty() && *sent >= output.len(),
+            Talk::Metrics { output, sent, .. } => !output.is_empty() && *sent >= output.len(),
         }
     }
 
     fn has_events(&self) -> bool {
         match self {
             Talk::Api(connection) => connection.has_events(),
-            Talk::Metrics(..) => false,
+            Talk::Metrics { .. } => false,
         }
     }
 
     fn is_waiting(&self) -> bool {
         match self {
             Talk::Api(connection) => connection.is_waiting(),
-            Talk::Metrics(..) => false,
+            Talk::Metrics { .. } => false,
         }
     }
 
@@ -518,7 +615,7 @@ impl Talk {
     fn number(&self) -> Option<u64> {
         match self {
             Talk::Api(connection) => connection.number(),
-            Talk::Metrics(..) => None,
+            Talk::Metrics { .. } => None,
         }
     }
 
@@ -540,11 +637,37 @@ impl Talk {
         }
     }
 
+    /// Refuses an answer in parts that was just made if there is no room for it. `unsent` is how
+    /// many bytes wait besides.
+    fn limit_parts(&mut self, budget: &mut Budget, unsent: usize) {
+        if let Talk::Api(connection) = self
+            && let Some(parts) = connection.new_parts()
+        {
+            let most = budget.most_unsent.saturating_sub(unsent);
+            let has_room = parts.own_size() <= budget.room(unsent)
+                && match parts.source() {
+                    Some((root, state, size)) => budget.states.take(root, state, size, most),
+                    None => true,
+                };
+            if !has_room {
+                connection.refuse_parts();
+            }
+        }
+    }
+
+    /// Whether the socket's thread makes and sends the rest of an answer.
+    fn is_sent_elsewhere(&self) -> bool {
+        match self {
+            Talk::Api(connection) => connection.is_sent_elsewhere(),
+            Talk::Metrics { .. } => false,
+        }
+    }
+
     /// Whether the node works on an answer, which it gives in time.
     fn is_parked(&self) -> bool {
         match self {
             Talk::Api(connection) => connection.is_parked(),
-            Talk::Metrics(..) => false,
+            Talk::Metrics { .. } => false,
         }
     }
 }
@@ -554,7 +677,7 @@ impl Client {
     /// last answer, and while the talk wants more.
     fn reads(&self) -> bool {
         let is_ready = match &self.secure {
-            Some(secure) => secure.session.is_ready(),
+            Some(secure) => secure.is_ready(),
             None => true,
         };
         !is_ready || self.is_shut || self.talk.wants_input()
@@ -570,6 +693,10 @@ impl Client {
     ) {
         if self.secure.is_some() {
             self.secure_round(node, metrics, now, buffer, budget);
+            return;
+        }
+        self.follow_parts(now);
+        if self.is_gone {
             return;
         }
         for _ in 0..MOST_READS {
@@ -614,11 +741,24 @@ impl Client {
         buffer: &mut [u8],
         budget: &mut Budget,
     ) {
+        self.follow_parts(now);
+        if self.is_gone {
+            return;
+        }
+        if self.talk.is_sent_elsewhere() {
+            self.is_behind = false;
+            self.wait(now);
+            return;
+        }
         let Some(secure) = self.secure.as_mut() else {
             return;
         };
+        let Some(session) = secure.session.as_mut() else {
+            self.is_gone = true;
+            return;
+        };
         for _ in 0..MOST_READS {
-            let is_ready = secure.session.is_ready();
+            let is_ready = session.is_ready();
             if is_ready && !self.is_shut && !self.talk.wants_input() {
                 break;
             }
@@ -628,11 +768,7 @@ impl Client {
                     return;
                 }
                 Ok(count) => {
-                    if secure
-                        .session
-                        .receive(buffer.get(..count).unwrap_or(&[]))
-                        .is_err()
-                    {
+                    if session.receive(buffer.get(..count).unwrap_or(&[])).is_err() {
                         // The alert goes if it can at once.
                         secure.take();
                         let _ = self.stream.write(secure.waiting());
@@ -650,7 +786,7 @@ impl Client {
             }
         }
         // After the last answer, the talk drops what still comes.
-        let plain = secure.session.read();
+        let plain = session.read();
         if !plain.is_empty() {
             self.talk.receive(&plain);
         }
@@ -664,7 +800,9 @@ impl Client {
         if self.talk.is_over() && !self.is_shut && self.talk.to_send().is_empty() {
             // close_notify goes after the answer. Closing at once could throw away what
             // the client hasn't read yet.
-            secure.session.close();
+            if let Some(session) = &mut secure.session {
+                session.close();
+            }
             self.is_shut = true;
             self.written = now;
         }
@@ -704,16 +842,84 @@ impl Client {
             let unsent = others.saturating_add(self.talk.unsent());
             self.talk.limit_answers(budget.room(unsent));
             self.talk.serve(node, metrics);
+            self.talk.limit_parts(budget, others);
             let has_answer = !self.talk.to_send().is_empty();
             if has_answer && !had_answer {
                 budget.answers = budget.answers.saturating_add(1);
             }
+            self.hand_over(&budget.turns, now);
             self.send(now);
             if !has_answer || self.is_gone || !self.talk.to_send().is_empty() {
                 return;
             }
         }
         self.is_behind = true;
+    }
+
+    /// Leaves an answer in parts to the thread that writes to the socket, from its head on. With TLS,
+    /// that thread seals the parts, too, and has the session until all are sent. What this thread
+    /// sealed before goes first.
+    fn hand_over(&mut self, turns: &Turns, now: u64) {
+        if let Talk::Api(connection) = &mut self.talk
+            && let Some(parts) = connection.take_parts()
+        {
+            let head = connection.to_send().to_vec();
+            connection.sent(head.len());
+            let (first, session) = match &mut self.secure {
+                None => (head, None),
+                Some(secure) => {
+                    let is_sealed = match &mut secure.session {
+                        Some(session) => session.write(&head).is_ok(),
+                        None => false,
+                    };
+                    if !is_sealed {
+                        self.is_gone = true;
+                        return;
+                    }
+                    secure.take();
+                    let first = secure.waiting().to_vec();
+                    secure.sealed = Vec::new();
+                    secure.sent = 0;
+                    (first, secure.session.take())
+                }
+            };
+            self.left = parts.length();
+            self.written = now;
+            self.is_gone |= self
+                .stream
+                .write_parts(first, parts, turns, session)
+                .is_err();
+        }
+    }
+
+    /// Looks how far that thread has come. Only a whole part counts as written, so that nobody
+    /// keeps a state by reading a byte now and then.
+    fn follow_parts(&mut self, now: u64) {
+        if !self.talk.is_sent_elsewhere() {
+            return;
+        }
+        match self.stream.left() {
+            Ok(Some(left)) => {
+                if left < self.left {
+                    self.left = left;
+                    self.written = now;
+                }
+            }
+            Ok(None) => {
+                if let Some(secure) = &mut self.secure {
+                    secure.session = self.stream.take_session();
+                    if secure.session.is_none() {
+                        self.is_gone = true;
+                        return;
+                    }
+                }
+                self.written = now;
+                if let Talk::Api(connection) = &mut self.talk {
+                    connection.parts_are_sent();
+                }
+            }
+            Err(_) => self.is_gone = true,
+        }
     }
 
     /// Writes to the socket what waits, as far as it takes it now. That can take several
@@ -745,14 +951,13 @@ impl Client {
             return Some(0);
         };
         let waiting = self.talk.to_send();
-        if !waiting.is_empty() && secure.session.is_ready() && secure.waiting().len() < MOST_SEALED
+        if !waiting.is_empty()
+            && secure.waiting().len() < MOST_SEALED
+            && let Some(session) = &mut secure.session
+            && session.is_ready()
         {
             let count = waiting.len().min(MOST_SEALED);
-            if secure
-                .session
-                .write(waiting.get(..count).unwrap_or(&[]))
-                .is_err()
-            {
+            if session.write(waiting.get(..count).unwrap_or(&[])).is_err() {
                 self.is_gone = true;
                 return None;
             }
@@ -780,12 +985,14 @@ impl Client {
         }
     }
 
-    /// Sends what waits, as far as the socket takes it now, and nothing else.
+    /// Sends what waits, as far as the socket takes it now, and nothing else. With TLS, a large
+    /// answer goes on in the next round, or the others would wait for all of it.
     fn send(&mut self, now: u64) {
         if self.secure.is_none() {
             self.write(now);
             return;
         }
+        let mut sealed = 0usize;
         while let Some(count) = self.seal() {
             self.write_sealed(now);
             let is_full = match &self.secure {
@@ -793,6 +1000,11 @@ impl Client {
                 None => true,
             };
             if count == 0 || is_full || self.is_gone {
+                return;
+            }
+            sealed = sealed.saturating_add(count);
+            if sealed >= MOST_SEALED {
+                self.is_behind |= !self.talk.to_send().is_empty();
                 return;
             }
         }

@@ -205,7 +205,7 @@ fn post_json<N: Node + Validating>(node: &mut N, parts: &[&str], body: &Json) ->
     match parts {
         ["eth", "v1", "beacon", "states", id, "validators"] => {
             let wanted = Wanted::from_json(body).map_err(|reason| bad(&reason))?;
-            Ok(validators(node, id, &wanted))
+            validators(node, id, wanted)
         }
         ["eth", "v1", "validator", "duties", "attester", text] => {
             duties::votes(node, epoch(text)?, &indices(body)?)
@@ -277,8 +277,24 @@ fn read_all<T>(body: &Json, read: impl Fn(&Json) -> Option<T>) -> Result<Vec<T>,
     Ok(found)
 }
 
+/// The validators that a request names, as they come, but each only once: else the answer to a
+/// short request could be very long.
 fn indices(body: &Json) -> Result<Vec<u64>, Response> {
-    read_all(body, number)
+    let mut named = Vec::new();
+    for (place, index) in read_all(body, number)?.into_iter().enumerate() {
+        named.push((index, place));
+    }
+    named.sort_unstable();
+    let mut once: Vec<(usize, u64)> = Vec::with_capacity(named.len());
+    let mut last = None;
+    for (index, place) in named {
+        if last != Some(index) {
+            once.push((place, index));
+        }
+        last = Some(index);
+    }
+    once.sort_unstable();
+    Ok(once.into_iter().map(|(_, index)| index).collect())
 }
 
 fn committee_wish(entry: &Json) -> Option<CommitteeWish> {

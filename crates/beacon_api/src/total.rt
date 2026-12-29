@@ -24,6 +24,7 @@ mod hosts;
 mod ids;
 mod light;
 mod node;
+mod parts;
 mod pools;
 mod posts;
 mod reading;
@@ -41,16 +42,18 @@ pub use about::{About, Length, Taken};
 pub use answers::{header_of, respond};
 pub use connection::{Connection, Passed};
 pub use contents::new_block_in_ssz;
-pub use events::{Event, HeadChange, Reorg, Topic, Topics};
+pub use events::{Event, HeadChange, NextPayload, Reorg, Topic, Topics};
 pub use exploring::{
     AttestationReward, AttestationRewards, BlockRewards, ChoiceNode, Committee, Exploring,
     ForkChoice, IdealReward, Leaf, LightUpdate, Operation, PayloadState, Validity,
 };
+pub use hosts::{host_names, refuses};
 pub use ids::Id;
 pub use node::{
     Absence, BlockPlace, ClientVersion, Genesis, Identity, MetaData, Node, Peer, StatePlace, Stored,
     Syncing,
 };
+pub use parts::Parts;
 pub use reading::{FromJson, Misread};
 pub use request::{Parsed, Request, parse_request};
 pub use response::{Kind, Response};

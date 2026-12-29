@@ -11,5 +11,6 @@ workspace = true
 [dependencies]
 follow = { path = "../follow" }
 p2p_address = { workspace = true }
+portmap = { path = "../portmap" }
 reqresp = { path = "../reqresp" }
 types = { path = "../types" }

@@ -20,7 +20,7 @@ use crate::clock::{now, pause};
 use crate::files::{folder_of, make_folder, random, remove, save};
 use crate::keys::{FILE, Place, Remote, Sealed, Unsealed, unseal_all};
 use crate::secure::{Files, Stream};
-use beacon_api::{Parsed, parse_request};
+use beacon_api::{Parsed, parse_request, refuses};
 use bls::PublicKey;
 use http::Address;
 use json::to_hex;
@@ -55,6 +55,8 @@ pub struct Manager<'a> {
     pub board: &'a Board,
     pub listener: TcpListener,
     pub token: String,
+    /// If not every name of this machine will do, those that do besides its own.
+    pub hosts: Option<Vec<String>>,
     /// The data folder.
     pub folder: String,
     /// The signer of remote keys that are added without one.
@@ -255,6 +257,11 @@ impl Manager<'_> {
     }
 
     fn handle(&self, bytes: &[u8], request: &beacon_api::Request) -> (u16, Vec<u8>) {
+        if let Some(names) = &self.hosts
+            && let Some(reason) = refuses(bytes, names)
+        {
+            return (403, error(reason));
+        }
         let head_end = bytes.len().saturating_sub(request.body.len());
         let head = bytes.get(..head_end).unwrap_or(&[]);
         if let Err(refusal) = check_token(field(head, "authorization").as_deref(), &self.token) {

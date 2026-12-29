@@ -8,14 +8,16 @@ use crate::network::{Event, Order, Share};
 use crate::news::{GATHER, MOST_SIGNATURES, News};
 use crate::node::{Origin, Settings, open};
 use crate::prover::Prover;
-use crate::queue::Queue;
+use crate::queue::{Bell, Queue};
+use crate::telling::Teller;
+use beacon_api::{Topic as Subject, Topics};
 use follow::Genesis;
 use gossip::Topic;
 use gossipsub::Verdict;
 use json::to_hex;
 use kzg::{CellProver, Setup};
 use produce::column_sidecars;
-use reqresp::StatusV2;
+use reqresp::{Request, StatusV2};
 use std::sync::{Arc, Mutex};
 use transition::constants::{DOMAIN_BEACON_PROPOSER, DOMAIN_SYNC_COMMITTEE};
 use transition::signing;
@@ -173,6 +175,16 @@ pub fn orders_of(
     messages: impl FnOnce(&Spec, &BeaconState, Root, &Setup) -> Vec<Event>,
     watch: impl FnOnce(&Queue<Event>, &mut Seen) + Send + 'static,
 ) -> Vec<Order> {
+    told_and_ordered(name, client, messages, watch).0
+}
+
+/// The same, with what a client of the Beacon API hears that wants to know of columns.
+fn told_and_ordered(
+    name: &str,
+    client: Option<&Client>,
+    messages: impl FnOnce(&Spec, &BeaconState, Root, &Setup) -> Vec<Event>,
+    watch: impl FnOnce(&Queue<Event>, &mut Seen) + Send + 'static,
+) -> (Vec<Order>, Vec<String>) {
     let mut spec = Spec::minimal(Fork::Fulu);
     for fork in FORKS {
         spec.epochs[fork.index()] = if fork <= Fork::Fulu { 0 } else { FAR_FUTURE };
@@ -221,6 +233,11 @@ pub fn orders_of(
         events.other_end(),
         orders.other_end(),
     );
+    let (teller, audience) = Teller::new(&Bell::new());
+    let mut wanted = Topics::default();
+    wanted.add(Subject::DataColumnSidecar);
+    audience.want(wanted);
+    chain.set_teller(teller);
     let mut threads = Vec::new();
     if let Some((fetcher, fetching)) = fetcher {
         chain.set_fetching(Some(fetching));
@@ -242,7 +259,11 @@ pub fn orders_of(
     std::fs::remove_dir_all(&folder).unwrap();
     let mut all = std::mem::take(&mut *kept.lock().unwrap());
     all.extend(orders.take());
-    all
+    let mut told = Vec::new();
+    for event in audience.take().0 {
+        told.push(String::from_utf8(event.as_bytes().to_vec()).unwrap());
+    }
+    (all, told)
 }
 
 /// A node joins the gossip once others are where it is, and leaves it when most of them are far
@@ -468,7 +489,8 @@ fn columns_come_from_the_execution_client() {
     *client.blobs.lock().unwrap() = Some(String::new());
     let columns = Arc::new(Mutex::new(Vec::new()));
     let (made, late) = (Arc::clone(&columns), Arc::clone(&columns));
-    let orders = orders_of(
+    let mut place = (0, [0; 32]);
+    let (orders, told) = told_and_ordered(
         "blobs",
         Some(&client),
         |spec, state, genesis, setup| {
@@ -477,6 +499,7 @@ fn columns_come_from_the_execution_client() {
             for sidecar in &sidecars {
                 made.lock().unwrap().push(encode(spec, sidecar));
             }
+            place = (signed.message.slot, signed.message.root(spec));
             // One has come before the block.
             vec![
                 message(5, Topic::Column(5), encode(spec, &sidecars[5])),
@@ -512,6 +535,20 @@ fn columns_come_from_the_execution_client() {
     }
     let count = published.len();
     assert!((16..63).contains(&count), "{count} were sent");
+    // Each column that is right is an event, once, whoever it is from.
+    let (slot, root) = (place.0, to_hex(&place.1));
+    let mut heard = Vec::new();
+    for event in &told {
+        if let Some(data) = event.strip_prefix("event: data_column_sidecar\ndata: ") {
+            heard.push(data.trim_end().to_string());
+        }
+    }
+    heard.sort();
+    let mut wanted: Vec<String> = (0..65)
+        .map(|index| format!(r#"{{"block_root":"{root}","index":"{index}","slot":"{slot}"}}"#))
+        .collect();
+    wanted.sort();
+    assert_eq!(heard, wanted);
     let verdicts = verdicts_in(&orders);
     assert!(verdicts.contains(&(200, Verdict::Accept)));
     assert!(verdicts.contains(&(5, Verdict::Accept)));
@@ -564,4 +601,38 @@ fn a_client_without_blobs_is_no_harm() {
         assert!(verdicts.contains(&(200, Verdict::Accept)), "{verdicts:?}");
         assert!(verdicts.contains(&(7, Verdict::Accept)), "{verdicts:?}");
     }
+}
+
+/// Nodes that ask for something take turns, also with all else that isn't urgent, and what a node
+/// has asked for goes with it.
+#[test]
+fn nodes_that_ask_take_turns() {
+    let mut news = News::new();
+    let ask = |peer, stream| Event::Asked {
+        peer,
+        stream,
+        request: Request::LightFinality,
+        most: 1,
+    };
+    let id = |event: Event| match event {
+        Event::Asked { peer, stream, .. } => (peer, stream),
+        Event::Gone(number) => (number, 1000),
+        _ => panic!("another event"),
+    };
+    let mut events: Vec<Event> = (0..8).map(|stream| ask(1, stream)).collect();
+    events.push(ask(2, 0));
+    events.push(Event::Gone(50));
+    events.push(Event::Gone(51));
+    news.add(events, 0);
+    let mut order = Vec::new();
+    for _ in 0..6 {
+        order.push(id(news.next_other().unwrap()));
+    }
+    let expected = [(1, 0), (50, 1000), (2, 0), (51, 1000), (1, 1), (1, 2)];
+    assert_eq!(order, expected);
+    assert!(!news.has_only_urgent(0) && !news.is_empty());
+    news.add(vec![ask(3, 0), Event::Gone(1)], 0);
+    let rest: Vec<_> = std::iter::from_fn(|| news.next_other()).map(id).collect();
+    assert_eq!(rest.len(), 2);
+    assert!(rest.contains(&(3, 0)) && rest.contains(&(1, 1000)) && news.is_empty());
 }

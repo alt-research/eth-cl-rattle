@@ -565,7 +565,7 @@ standard library, discv5-rattle, libp2p-rattle, quic-rattle and tls-rattle.
 | [`crates/follow`](crates/follow) | Which block to ask another node for next, and what makes a checkpoint to start from |
 | [`crates/beacon_api`](crates/beacon_api) | The server side of the Beacon API, in JSON and SSZ |
 | [`crates/reqresp`](crates/reqresp) | Requests to other nodes and their answers, as bytes, and how long they have to wait |
-| [`crates/link`](crates/link) | A connection with another node: the streams on it, and what they are for |
+| [`crates/link`](crates/link) | A connection with another node: the streams on it, what they are for, and how much may wait on them |
 | [`crates/peers`](crates/peers) | The other nodes: their scores, whom to dial, and whom to ask for which block or column |
 | [`crates/portmap`](crates/portmap) | What a home router is asked and answers, over UPnP and NAT-PMP, to pass the node's ports on |
 | [`crates/store`](crates/store) | The database: its files, the order of writing, recovery after a crash, pruning, and era files |

@@ -3,10 +3,11 @@
 // validators are dishonest. That takes about a slot, and finality takes two
 // epochs.
 
-use crate::checkpoints::{balance_per_slot, percent_of, sum_of, voting_balances};
-use crate::store::Store;
+use crate::checkpoints::percent_of;
+use crate::store::{Balances, Store};
 use crate::tree::{Node, Scores, pending, score_of};
-use transition::{Invalid, Outcome, Step};
+use std::sync::Arc;
+use transition::{Invalid, Outcome, Step, is_active};
 use types::{Checkpoint, Fork, Root};
 
 /// The assumed part of dishonest validators, in percent.
@@ -21,17 +22,33 @@ pub struct FastConfirmation {
     pub previous_greatest_unrealized: Checkpoint,
     pub previous_slot_head: Root,
     pub current_slot_head: Root,
+    /// The balances at the observed checkpoints. They stay the same for an epoch or two, and to
+    /// find them takes a look at each validator.
+    pub(crate) balances: Vec<Arc<Balances>>,
 }
 
-/// The validators of a state, by what they count.
-pub(crate) struct Source {
-    /// Effective balances of active validators. From Izar on, only the core counts as active
-    /// here.
-    active: Vec<u64>,
-    /// The same without slashed ones.
-    voting: Vec<u64>,
-    total_active: u64,
-    per_slot: u64,
+/// What some validators count together.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Weight {
+    pub all: u64,
+    /// Those of them who are known to be dishonest.
+    pub known: u64,
+}
+
+/// The slots up to one of them, and what those count who attest in the last slot, in the last
+/// two, and so on. So each slot is only added up once, however many blocks are looked at.
+pub(crate) struct Span {
+    end: u64,
+    is_member: Vec<bool>,
+    weights: Vec<Weight>,
+}
+
+/// What blocks are judged by.
+struct Source {
+    balances: Arc<Balances>,
+    scores: Scores,
+    /// All slots before the current one.
+    span: Span,
 }
 
 /// All that a decision needs, so that it's only computed once. Nothing in the
@@ -43,22 +60,28 @@ pub(crate) struct View<'a> {
     current_epoch: u64,
     /// The committees of slots, as the head's state has them.
     committees: Vec<(u64, Vec<u64>)>,
+    /// What `target_support` has found.
+    target_support: Option<(u64, u64)>,
 }
 
-impl Source {
-    /// What a validator counts if it is active.
-    fn active_balance(&self, validator: usize) -> u64 {
-        self.active.get(validator).copied().unwrap_or(0)
-    }
+const NOTHING: Weight = Weight { all: 0, known: 0 };
 
-    fn new(step: &mut Step) -> Source {
-        let active = voting_balances(step, true);
-        let voting = voting_balances(step, false);
-        Source {
-            per_slot: balance_per_slot(step, &voting),
-            total_active: sum_of(step, &active),
-            active,
-            voting,
+impl Weight {
+    /// The balance that dishonest validators could have here, without those who are already
+    /// known to be.
+    fn dishonest(&self) -> u64 {
+        (self.all / 100)
+            .saturating_mul(DISHONEST)
+            .saturating_sub(self.known)
+    }
+}
+
+impl Span {
+    pub(crate) fn new(balances: &Balances, end: u64) -> Span {
+        Span {
+            end,
+            is_member: vec![false; balances.each.len()],
+            weights: Vec::new(),
         }
     }
 }
@@ -77,6 +100,7 @@ impl FastConfirmation {
             previous_greatest_unrealized: finalized,
             previous_slot_head: finalized.root,
             current_slot_head: finalized.root,
+            balances: Vec::new(),
         }
     }
 
@@ -100,6 +124,36 @@ impl FastConfirmation {
         Ok(())
     }
 
+    /// What blocks are judged by, with the balances at one of the observed checkpoints.
+    fn source(&mut self, view: &mut View, checkpoint: &Checkpoint) -> Outcome<Source> {
+        let checkpoint = view.store.counted(checkpoint);
+        let mut found = None;
+        for balances in &self.balances {
+            if balances.checkpoint == checkpoint {
+                found = Some(Arc::clone(balances));
+            }
+        }
+        let balances = match found {
+            Some(balances) => balances,
+            None => {
+                let balances = view.store.balances_at(&checkpoint)?;
+                // Of those from before, only the newest can still be needed.
+                let before = self.balances.pop();
+                self.balances.clear();
+                if let Some(before) = before {
+                    self.balances.push(before);
+                }
+                self.balances.push(Arc::clone(&balances));
+                balances
+            }
+        };
+        Ok(Source {
+            scores: view.store.scores_with(&balances)?,
+            span: Span::new(&balances, view.current_slot.saturating_sub(1)),
+            balances,
+        })
+    }
+
     /// The hash of the last payload that the confirmed block makes safe.
     pub fn safe_block_hash(&self, store: &Store) -> Option<Root> {
         let entry = store.entries.get(store.find(&self.confirmed_root)?)?;
@@ -110,7 +164,7 @@ impl FastConfirmation {
         })
     }
 
-    fn latest_confirmed(&self, view: &mut View) -> Outcome<usize> {
+    fn latest_confirmed(&mut self, view: &mut View) -> Outcome<usize> {
         let is_epoch_start = view.store.is_epoch_start(view.current_slot);
         let finalized = view.find(&view.store.finalized.root)?;
         // Blocks can be pruned that once were confirmed.
@@ -144,7 +198,7 @@ impl FastConfirmation {
 
     /// Whether the confirmed chain would be confirmed again with what was
     /// justified an epoch ago.
-    fn is_chain_safe(&self, view: &mut View, confirmed: usize) -> Outcome<bool> {
+    fn is_chain_safe(&mut self, view: &mut View, confirmed: usize) -> Outcome<bool> {
         let observed = self.current_observed;
         if !view.store.has_checkpoint(confirmed, &observed) {
             return Ok(false);
@@ -164,10 +218,10 @@ impl FastConfirmation {
                 Some(ancestor)
             }
         };
-        let source = view.source(&self.previous_observed)?;
-        let scores = view.store.attestation_scores(&source.voting);
+        let previous = self.previous_observed;
+        let mut source = self.source(view, &previous)?;
         for place in view.chain(confirmed, start) {
-            if !view.is_confirmed(&source, &scores, place)? {
+            if !view.is_confirmed(&mut source, place)? {
                 return Ok(false);
             }
         }
@@ -176,15 +230,14 @@ impl FastConfirmation {
 
     /// Moves on from a confirmed block towards the head, as far as blocks are
     /// confirmed.
-    fn advance(&self, view: &mut View, confirmed: usize) -> Outcome<usize> {
+    fn advance(&mut self, view: &mut View, confirmed: usize) -> Outcome<usize> {
         let mut confirmed = confirmed;
         let head = view.head;
         let epoch = view.current_epoch;
         let is_epoch_start = view.store.is_epoch_start(view.current_slot);
-        let source = view.source(&self.current_observed)?;
-        let scores = view.store.attestation_scores(&source.voting);
+        let observed = self.current_observed;
+        let mut source = self.source(view, &observed)?;
         let previous_head = view.find(&self.previous_slot_head)?;
-        let mut no_conflict: Option<bool> = None;
 
         // First, blocks of the previous epoch.
         if view.epoch(confirmed)?.checked_add(1) == Some(epoch)
@@ -192,14 +245,14 @@ impl FastConfirmation {
             && (is_epoch_start
                 || (view.is_recent(view.unrealized(previous_head)?)
                     || view.is_recent(view.unrealized(head)?))
-                    && view.has_no_conflict(&mut no_conflict)?)
+                    && view.has_no_conflict()?)
         {
             for place in view.chain(head, Some(confirmed)) {
                 if view.epoch(place)? == epoch
                     || !view
                         .store
                         .is_ancestor(pending(previous_head), pending(place))
-                    || !view.is_confirmed(&source, &scores, place)?
+                    || !view.is_confirmed(&mut source, place)?
                 {
                     break;
                 }
@@ -217,14 +270,14 @@ impl FastConfirmation {
                 {
                     break;
                 }
-                if !view.is_confirmed(&source, &scores, place)? {
+                if !view.is_confirmed(&mut source, place)? {
                     break;
                 }
                 tentative = place;
             }
             if view.epoch(tentative)? == epoch
                 || view.has_recent_source(tentative)
-                    && (is_epoch_start || view.has_no_conflict(&mut no_conflict)?)
+                    && (is_epoch_start || view.has_no_conflict()?)
             {
                 confirmed = tentative;
             }
@@ -264,6 +317,7 @@ impl<'a> View<'a> {
             head,
             store,
             committees: Vec::new(),
+            target_support: None,
         }
     }
 
@@ -295,11 +349,6 @@ impl<'a> View<'a> {
     /// The epoch that would be justified if a block's epoch ended with it.
     fn unrealized(&self, place: usize) -> Outcome<u64> {
         Ok(self.store.entry(place)?.unrealized_justified.epoch)
-    }
-
-    pub(crate) fn source(&mut self, checkpoint: &Checkpoint) -> Outcome<Source> {
-        let checkpoint = self.store.counted(checkpoint);
-        self.store.at_checkpoint(&checkpoint, Source::new)
     }
 
     /// The blocks after `start` up to `end`. None if `start` isn't in the
@@ -391,48 +440,62 @@ impl<'a> View<'a> {
             .at_block(node.place, |step| step.slot_committee(slot))?
     }
 
-    /// The balance of all who attest from one slot to another.
-    pub(crate) fn committee_weight(
+    /// What all count together who attest in a span's slots from one on.
+    pub(crate) fn weigh(
         &mut self,
-        source: &Source,
+        balances: &Balances,
+        span: &mut Span,
         start: u64,
-        end: u64,
-    ) -> Outcome<u64> {
-        if start > end {
-            return Ok(0);
+    ) -> Outcome<Weight> {
+        let Some(before_end) = span.end.checked_sub(start) else {
+            return Ok(NOTHING);
+        };
+        for back in span.weights.len() as u64..before_end.saturating_add(1) {
+            let place = self.committee_place(span.end.saturating_sub(back))?;
+            let mut weight = span.weights.last().copied().unwrap_or(NOTHING);
+            if let Some((_, committee)) = self.committees.get(place) {
+                for member in committee {
+                    let member = *member as usize;
+                    // Who isn't in the balances doesn't count, and nobody counts twice.
+                    let Some(is_member) = span.is_member.get_mut(member) else {
+                        continue;
+                    };
+                    if *is_member {
+                        continue;
+                    }
+                    *is_member = true;
+                    let balance = balances.with_slashed(member);
+                    weight.all = weight.all.saturating_add(balance);
+                    if self.store.is_equivocating(member) {
+                        weight.known = weight.known.saturating_add(balance);
+                    }
+                }
+            }
+            span.weights.push(weight);
         }
+        let weight = span.weights.get(before_end as usize);
+        let mut weight = weight.copied().unwrap_or(NOTHING);
         // A whole epoch has everyone, until there is an orbit as well.
         let slots = self.store.s.slots_per_epoch;
         let last = start.saturating_add(slots).saturating_sub(1);
-        if !self.store.counts_core()
-            && self.store.epoch_of(last) < self.store.epoch_of(end.saturating_add(1))
-        {
-            return Ok(source.total_active);
-        }
-        let mut weight: u64 = 0;
-        for member in self.members(start, end)? {
-            weight = weight.saturating_add(source.active_balance(member));
-        }
-        Ok(weight.max(self.store.s.effective_balance_increment))
-    }
-
-    /// The balance that dishonest validators could have in some slots, without
-    /// those who are already known to be.
-    fn dishonest_weight(&mut self, source: &Source, start: u64, end: u64) -> Outcome<u64> {
-        let most = self.committee_weight(source, start, end)? / 100;
-        let most = most.saturating_mul(DISHONEST);
-        let mut known: u64 = 0;
-        for member in self.members(start, end)? {
-            if self.store.is_equivocating(member) {
-                known = known.saturating_add(source.active_balance(member));
-            }
-        }
-        Ok(most.saturating_sub(known))
+        let is_whole = !self.store.counts_core()
+            && self.store.epoch_of(last) < self.store.epoch_of(span.end.saturating_add(1));
+        weight.all = if is_whole {
+            balances.total
+        } else {
+            weight.all.max(self.store.s.effective_balance_increment)
+        };
+        Ok(weight)
     }
 
     /// The votes for a block's parent from slots that had no block. They don't
     /// speak against the block.
-    fn empty_slot_discount(&mut self, source: &Source, place: usize, parent: Node) -> Outcome<u64> {
+    fn empty_slot_discount(
+        &mut self,
+        balances: &Balances,
+        place: usize,
+        parent: Node,
+    ) -> Outcome<u64> {
         let start = self.slot(parent.place)?.saturating_add(1);
         let end = self.slot(place)?;
         if start == end {
@@ -441,7 +504,7 @@ impl<'a> View<'a> {
         let last = end.saturating_sub(1);
         let mut support: u64 = 0;
         for member in self.members(start, last)? {
-            if let Some(balance) = source.voting.get(member)
+            if let Some(balance) = balances.each.get(member)
                 && !self.store.is_equivocating(member)
                 && let Some(node) = self.store.supported_node(member)
                 && (node == parent || node == pending(parent.place))
@@ -449,27 +512,31 @@ impl<'a> View<'a> {
                 support = support.saturating_add(*balance);
             }
         }
-        let dishonest = self.dishonest_weight(source, start, last)?;
-        Ok(support.saturating_sub(dishonest))
+        let weight = self.weigh(balances, &mut Span::new(balances, last), start)?;
+        Ok(support.saturating_sub(weight.dishonest()))
     }
 
     /// Whether a block has so many votes that no other can win against it.
-    fn is_confirmed(&mut self, source: &Source, scores: &Scores, place: usize) -> Outcome<bool> {
+    fn is_confirmed(&mut self, source: &mut Source, place: usize) -> Outcome<bool> {
+        let Source {
+            balances,
+            scores,
+            span,
+        } = source;
         let Some(parent) = self.store.parent_node(place) else {
             return Err(unknown_block());
         };
-        let last = self.current_slot.saturating_sub(1);
-        let boost = percent_of(source.per_slot, self.store.s.proposer_score_boost);
+        let boost = percent_of(balances.per_slot, self.store.s.proposer_score_boost);
         let after_parent = self.slot(parent.place)?.saturating_add(1);
-        let most = self.committee_weight(source, after_parent, last)?;
-        let discount = self.empty_slot_discount(source, place, parent)?;
+        let most = self.weigh(balances, span, after_parent)?.all;
+        let discount = self.empty_slot_discount(balances, place, parent)?;
         let epoch = self.epoch(place)?;
         let start = if epoch > self.epoch(parent.place)? {
             epoch.saturating_mul(self.store.s.slots_per_epoch)
         } else {
             self.slot(place)?
         };
-        let dishonest = self.dishonest_weight(source, start, last)?;
+        let dishonest = self.weigh(balances, span, start)?.dishonest();
         let Some(against) = most.checked_sub(discount) else {
             return Err(Invalid("more votes than validators"));
         };
@@ -480,72 +547,132 @@ impl<'a> View<'a> {
         Ok(score_of(scores, place) > threshold)
     }
 
-    /// The balances of the head's state in the current epoch.
-    fn head_source(&mut self) -> Outcome<Source> {
-        let checkpoint = Checkpoint {
-            epoch: self.current_epoch,
-            root: self.store.entry(self.head)?.root,
-        };
-        self.source(&checkpoint)
-    }
-
     fn target(&self) -> Option<usize> {
         self.store.checkpoint_block(self.head, self.current_epoch)
     }
 
-    /// At least how much of the honest balance is going to vote for the current
-    /// epoch's target.
-    fn honest_target_support(&mut self, source: &Source) -> Outcome<u64> {
-        let target = self.target();
-        let mut support: u64 = 0;
-        let mut validator = 0;
-        while validator < source.voting.len() {
-            if !self.store.is_equivocating(validator)
-                && let Some(message) = self.store.last_message(validator)
+    /// Who has voted for the current epoch's target in this epoch.
+    fn target_voters(&self) -> Outcome<Vec<usize>> {
+        let has_target = match self.target() {
+            Some(target) => self.store.all_with_checkpoint(&Checkpoint {
+                epoch: self.current_epoch,
+                root: self.store.entry(target)?.root,
+            }),
+            // The store begins in this epoch, so all its blocks have the same target.
+            None => vec![true; self.store.entries.len()],
+        };
+        let slots = self.store.s.slots_per_epoch;
+        let start = self.current_epoch.saturating_mul(slots);
+        let end = start.saturating_add(slots);
+        let mut voters = Vec::new();
+        for (validator, message) in self.store.messages.iter().enumerate() {
+            if let Some(message) = message
+                && message.slot >= start
+                && message.slot < end
                 && let Some(place) = message.place()
-                && self.store.epoch_of(message.slot) == self.current_epoch
-                && self.store.checkpoint_block(place, self.current_epoch) == target
+                && has_target.get(place) == Some(&true)
+                && !self.store.is_equivocating(validator)
             {
-                support = support.saturating_add(source.voting[validator]);
+                voters.push(validator);
             }
-            validator += 1;
         }
-        let start = self
-            .current_epoch
-            .saturating_mul(self.store.s.slots_per_epoch);
+        Ok(voters)
+    }
+
+    /// At least how much of the honest balance is going to vote for the current
+    /// epoch's target, and how much there is. The balances are those of the
+    /// head's state in the current epoch.
+    fn target_support(&mut self) -> Outcome<(u64, u64)> {
+        if let Some(known) = self.target_support {
+            return Ok(known);
+        }
+        let voters = self.target_voters()?;
+        let slots = self.store.s.slots_per_epoch;
+        let start = self.current_epoch.saturating_mul(slots);
         let last = self.current_slot.saturating_sub(1);
-        let so_far = self.committee_weight(source, start, last)?;
-        let left = source.total_active.saturating_sub(so_far) / 100;
+        let members = self.members(start, last)?;
+        let mut dishonest = Vec::new();
+        for member in &members {
+            if self.store.is_equivocating(*member) {
+                dishonest.push(*member);
+            }
+        }
+        let head = self.store.entry(self.head)?;
+        let known_epoch = self.store.epoch_of(head.state_slot());
+        let checkpoint = Checkpoint {
+            epoch: self.current_epoch,
+            root: head.root,
+        };
+        let look = |step: &mut Step| {
+            let core = if step.s.has(Fork::Izar) {
+                Some(Balances::new(step, checkpoint))
+            } else {
+                None
+            };
+            let support = sum_in(step, &core, &voters, false);
+            let weight = Weight {
+                all: sum_in(step, &core, &members, true),
+                known: sum_in(step, &core, &dishonest, true),
+            };
+            let total = match core {
+                Some(core) => core.total,
+                None => step.total_active_balance(),
+            };
+            (support, weight, total)
+        };
+        let (support, mut weight, total) = if known_epoch < self.current_epoch {
+            self.store.at_checkpoint(&checkpoint, look)?
+        } else {
+            self.store.at_block(self.head, look)?
+        };
+        if start <= last {
+            weight.all = weight.all.max(self.store.s.effective_balance_increment);
+        }
+        let left = total.saturating_sub(weight.all) / 100;
         let left = left.saturating_mul(100 - DISHONEST);
-        let dishonest = self.dishonest_weight(source, start, last)?;
-        Ok(support.saturating_sub(dishonest).saturating_add(left))
+        let honest = support.saturating_sub(weight.dishonest());
+        let known = (honest.saturating_add(left), total);
+        self.target_support = Some(known);
+        Ok(known)
     }
 
     fn will_target_be_justified(&mut self) -> Outcome<bool> {
-        let source = self.head_source()?;
-        let support = self.honest_target_support(&source)?;
-        Ok(support.saturating_mul(3) >= source.total_active.saturating_mul(2))
+        let (support, total) = self.target_support()?;
+        Ok(support.saturating_mul(3) >= total.saturating_mul(2))
     }
 
     /// Whether no other target can be justified in the current epoch.
-    fn has_no_conflict(&mut self, known: &mut Option<bool>) -> Outcome<bool> {
-        if let Some(known) = known {
-            return Ok(*known);
-        }
+    fn has_no_conflict(&mut self) -> Outcome<bool> {
         let justified = self.store.unrealized_justified;
-        let is_target = match self.target() {
-            Some(place) => {
-                justified.epoch == self.current_epoch
-                    && self.store.root_of(place) == Some(justified.root)
-            }
-            None => false,
-        };
-        let outcome = is_target || {
-            let source = self.head_source()?;
-            let support = self.honest_target_support(&source)?;
-            support.saturating_mul(3) > source.total_active
-        };
-        *known = Some(outcome);
-        Ok(outcome)
+        if justified.epoch == self.current_epoch
+            && let Some(target) = self.target()
+            && self.store.root_of(target) == Some(justified.root)
+        {
+            return Ok(true);
+        }
+        let (support, total) = self.target_support()?;
+        Ok(support.saturating_mul(3) > total)
     }
+}
+
+/// What some validators of a state count together, with the slashed ones or without them. No
+/// others are looked at. From Izar on, only the core counts, whose balances are given then.
+fn sum_in(step: &Step, core: &Option<Balances>, some: &[usize], with_slashed: bool) -> u64 {
+    let epoch = step.current_epoch();
+    let mut sum: u64 = 0;
+    for index in some {
+        let Some(validator) = step.state.validators.get(*index) else {
+            continue;
+        };
+        if !with_slashed && validator.slashed() {
+            continue;
+        }
+        let balance = match core {
+            Some(core) => core.with_slashed(*index),
+            None if is_active(validator, epoch) => validator.effective_balance,
+            None => 0,
+        };
+        sum = sum.saturating_add(balance);
+    }
+    sum
 }

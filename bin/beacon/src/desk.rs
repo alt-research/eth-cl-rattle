@@ -14,7 +14,8 @@ use crate::clock::{milliseconds, pause};
 use crate::direct::Direct;
 use crate::node::{Node, log};
 use crate::splitter::Splitting;
-use beacon_api::{NewBlock, Refusal, SyncWish, Wishes};
+use crate::telling::Teller;
+use beacon_api::{NewBlock, NextPayload, Refusal, SyncWish, Wishes};
 use bls::Signature;
 use builder::{
     BID_MS, Breaker, BuilderUrl, Choice, Expected, Wei, beats_local, bid_total, check_bid, choose,
@@ -127,6 +128,8 @@ pub struct Ready {
     proposer: u64,
     /// `None` if nobody has said who gets the fees.
     pub errand: Option<Errand>,
+    /// Whether the Beacon API's clients have heard of that.
+    is_told: bool,
     built: Option<BuiltPayload>,
     parent_gas_limit: u64,
 }
@@ -437,12 +440,16 @@ impl Desk {
         }
     }
 
-    /// Notes that a proposer works through this node, as its preferences were handed in here.
+    /// Notes that a proposer works through this node, as its preferences were handed in here. From
+    /// Gloas on, a validator client may send nothing else, so they keep it known. They are for
+    /// one slot: who gets the fees of the others stays as it was told.
     pub fn note_own_preferences(&mut self, signed: &SignedProposerPreferences, epoch: u64) {
         let wanted = &signed.message;
-        if !self.is_own(wanted.validator_index) {
-            self.pay(wanted.validator_index, wanted.fee_recipient, epoch);
-        }
+        let known = self.recipients.get(&wanted.validator_index);
+        let recipient = known
+            .map(|(address, _)| *address)
+            .unwrap_or(wanted.fee_recipient);
+        self.pay(wanted.validator_index, recipient, epoch);
     }
 
     /// Whether a validator proposes through this node.
@@ -467,13 +474,15 @@ impl Desk {
         found
     }
 
-    /// Notes that a block's payload has come, whatever is in it, if that is new.
-    pub fn see_payload(&mut self, slot: u64, root: &Root, time_ms: u64) {
+    /// Notes that a block's payload has come, whatever is in it. Gives whether that is new.
+    pub fn see_payload(&mut self, slot: u64, root: &Root, time_ms: u64) -> bool {
         let mut arrival = self.arrival(slot, root);
-        if arrival.payload_ms.is_none() {
+        let is_new = arrival.payload_ms.is_none();
+        if is_new {
             arrival.payload_ms = Some(time_ms);
             self.arrivals.insert(*root, arrival);
         }
+        is_new
     }
 
     /// Notes that all columns of a block's payload are here that this node keeps.
@@ -580,6 +589,35 @@ impl Desk {
                 ready.order(node);
             }
         }
+    }
+
+    /// Tells the Beacon API's clients what the next payload is built from, if that is new.
+    pub fn tell(&mut self, node: &Node, teller: &Teller) {
+        let Some(ready) = &mut self.ready else {
+            return;
+        };
+        let Some(errand) = &ready.errand else {
+            return;
+        };
+        if ready.is_told {
+            return;
+        }
+        ready.is_told = true;
+        let attributes = &errand.attributes;
+        teller.payload_attributes(&ready.s, || NextPayload {
+            slot: ready.slot,
+            proposer: ready.proposer,
+            parent_root: ready.parent,
+            parent_number: ready.state.latest_execution_payload_header.block_number,
+            parent_hash: errand.parent_hash,
+            safe_hash: node.payload_of(&node.store.justified.root),
+            finalized_hash: node.payload_of(&node.store.finalized.root),
+            timestamp: attributes.timestamp,
+            prev_randao: attributes.prev_randao,
+            fee_recipient: attributes.suggested_fee_recipient,
+            withdrawals: &attributes.withdrawals,
+            target_gas_limit: attributes.target_gas_limit,
+        });
     }
 
     /// Tells the node whether the next slot's proposer is one of ours. From Fulu on, the
@@ -743,6 +781,7 @@ impl Desk {
             parent_requests,
             proposer,
             errand,
+            is_told: false,
             built: None,
             parent_gas_limit,
         });
@@ -766,6 +805,13 @@ impl Desk {
         {
             return Err(Refusal::Bad(format!(
                 "a blinded block of slot {slot} is signed, and a second block would be slashable"
+            )));
+        }
+        // From the last third of a slot on, the payload for the next one is on its way. The slot's
+        // own can't come in time any more, so a late request doesn't take its place.
+        if self.ready.as_ref().is_some_and(|ready| ready.slot > slot) {
+            return Err(Refusal::Bad(format!(
+                "it is too late for a block of slot {slot}"
             )));
         }
         // A block without a reveal only shows what it would be, and nobody can sign it. It
@@ -911,7 +957,7 @@ impl Desk {
         };
         if !ready.s.has(Fork::Fulu) && !built.blobs.blobs.is_empty() {
             // Said before anything is signed, so that the client can ask another node.
-            return Err(Refusal::Failed(
+            return Err(Refusal::Bad(
                 "blobs from before Fulu aren't published here".to_string(),
             ));
         }

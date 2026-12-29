@@ -12,6 +12,7 @@ use crate::threads::both;
 use crate::{
     distributed, listening, payload_committee, planning, proposing, sync_committee, voting,
 };
+use beacon_api::host_names;
 use http::{Address, get};
 use std::fs;
 use std::io::ErrorKind;
@@ -46,11 +47,13 @@ pub struct Signer<'a> {
     pub timeout_ms: u64,
 }
 
-/// Where the key manager listens, and the file of its token.
+/// Where the key manager listens, the file of its token, and the names that clients may call this
+/// machine besides its own, with commas between them.
 pub struct Manager<'a> {
     pub address: &'a str,
     pub port: u16,
     pub token_path: Option<&'a str>,
+    pub hosts: Option<&'a str>,
 }
 
 pub struct Settings<'a> {
@@ -139,6 +142,14 @@ fn find_network(nodes: &[Address], spec: Option<&Spec>) -> (Genesis, Spec) {
     }
 }
 
+/// Whether only this machine can reach a listener.
+fn is_only_here(listener: &TcpListener) -> bool {
+    match listener.local_addr() {
+        Ok(address) => address.ip().is_loopback(),
+        Err(_) => false,
+    }
+}
+
 /// The key manager's thread, if there is one.
 fn manage(board: &Board, manager: Option<(TcpListener, String)>, settings: &Settings) {
     let Some((listener, token)) = manager else {
@@ -155,7 +166,11 @@ fn manage(board: &Board, manager: Option<(TcpListener, String)>, settings: &Sett
         },
         None => None,
     };
+    // With TLS, the certificate has the name.
+    let is_private = tls.is_none() && is_only_here(&listener);
+    let given = settings.manager.as_ref().and_then(|manager| manager.hosts);
     let manager = keymanager::Manager {
+        hosts: host_names(given, is_private),
         board,
         tls,
         listener,

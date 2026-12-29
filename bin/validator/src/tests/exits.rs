@@ -571,6 +571,7 @@ fn the_key_manager_signs_exits() {
                     address: "127.0.0.1",
                     port,
                     token_path: Some(&token_path),
+                    hosts: None,
                 }),
                 builders: None,
                 spec: None,

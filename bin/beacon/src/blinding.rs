@@ -20,13 +20,14 @@ use crate::bodies::{Old, empty, spec_at};
 use crate::clock::milliseconds;
 use crate::execution::{Engine, Trouble};
 use crate::network::Order;
-use crate::node::{Node, log};
+use crate::node::{Journal, Node, log};
 use crate::queue::{Bell, Queue};
-use crate::serve::{MOST_BYTES, Piece, unavailable};
+use crate::serve::{Piece, unavailable};
 use database::Files;
 use engine::{GET_BODIES, MOST_BODIES};
 use hashes::sha256;
 use json::to_hex;
+use peers::About;
 use reqresp::write_answer;
 use store::{Name, Record};
 use types::{Root, SignedExecutionPayloadEnvelope, Spec, Ssz, encode};
@@ -76,6 +77,8 @@ enum Job {
         peer: u64,
         stream: u32,
         pieces: Vec<Piece>,
+        /// With so many bytes it ends.
+        most: usize,
     },
     /// A blinded envelope or block for the Beacon API.
     One { root: Root, piece: Piece },
@@ -106,18 +109,28 @@ enum Done {
 }
 
 /// The chunks of an answer, as far as it goes.
-#[derive(Default)]
 struct Chunks {
     all: Vec<Vec<u8>>,
     length: usize,
+    /// With so many bytes it ends.
+    most: usize,
     /// Whether nothing more comes.
     is_over: bool,
 }
 
 impl Chunks {
+    fn new(most: usize) -> Chunks {
+        Chunks {
+            all: Vec::new(),
+            length: 0,
+            most,
+            is_over: false,
+        }
+    }
+
     fn push(&mut self, chunk: Vec<u8>) {
         self.length = self.length.saturating_add(chunk.len());
-        self.is_over = self.length >= MOST_BYTES;
+        self.is_over = self.length >= self.most;
         self.all.push(chunk);
     }
 
@@ -317,6 +330,7 @@ impl Blinding {
         peer: u64,
         stream: u32,
         pieces: Vec<Piece>,
+        most: usize,
     ) {
         let is_ready = pieces.iter().all(|piece| matches!(piece, Piece::Ready(_)));
         match blinding {
@@ -324,9 +338,10 @@ impl Blinding {
                 peer,
                 stream,
                 pieces,
+                most,
             }),
             _ => {
-                let mut chunks = Chunks::default();
+                let mut chunks = Chunks::new(most);
                 for piece in pieces {
                     if chunks.is_over {
                         break;
@@ -375,6 +390,7 @@ pub struct Blinder {
     validators_root: Root,
     jobs: Queue<Job>,
     done: Queue<Done>,
+    journal: Journal,
 }
 
 impl Blinder {
@@ -406,6 +422,7 @@ impl Blinder {
             validators_root,
             jobs: blinding.jobs.other_end(),
             done: blinding.done.other_end(),
+            journal: Journal::new(),
         };
         (blinder, blinding)
     }
@@ -414,6 +431,7 @@ impl Blinder {
     /// them.
     pub fn run(mut self) {
         while !self.jobs.is_alone() {
+            self.journal.renew(milliseconds());
             let mut later = Vec::new();
             for job in self.jobs.take() {
                 match job {
@@ -421,8 +439,9 @@ impl Blinder {
                         peer,
                         stream,
                         pieces,
+                        most,
                     } => {
-                        let chunks = self.fill_answer(pieces);
+                        let chunks = self.fill_answer(pieces, most);
                         self.done.put(Done::Answer {
                             peer,
                             stream,
@@ -546,7 +565,7 @@ impl Blinder {
 
     /// The chunks of an answer, with what is blinded filled again. Envelopes that can't be are
     /// left out, and so is what comes after the most bytes of an answer.
-    fn fill_answer(&mut self, pieces: Vec<Piece>) -> Vec<Vec<u8>> {
+    fn fill_answer(&mut self, pieces: Vec<Piece>, most: usize) -> Vec<Vec<u8>> {
         let mut blinded = Vec::new();
         for piece in &pieces {
             if !matches!(piece, Piece::Ready(_)) {
@@ -554,7 +573,7 @@ impl Blinder {
             }
         }
         let mut filled = self.fill(&blinded).into_iter();
-        let mut chunks = Chunks::default();
+        let mut chunks = Chunks::new(most);
         for piece in pieces {
             if chunks.is_over {
                 break;
@@ -611,10 +630,8 @@ impl Blinder {
                         most /= 2;
                         continue;
                     }
-                    log(&format!(
-                        "Old payloads can't be filled: {}",
-                        trouble.reason()
-                    ));
+                    let line = format!("Old payloads can't be filled: {}", trouble.reason());
+                    self.journal.say(About::Blocks, &line);
                     if is_away {
                         break;
                     }
@@ -668,14 +685,15 @@ impl Blinder {
                     body.fill(old.payload());
                     let is_same = sha256(&old.ssz(&s)) == sum;
                     if !is_same {
-                        log(&format!("The body of the old payload {hash} isn't its own"));
+                        let line = format!("The body of the old payload {hash} isn't its own");
+                        self.journal.say(About::Blocks, &line);
                     }
                     is_same.then_some(old)
                 }
                 None => {
-                    log(&format!(
-                        "The execution client has no body of the old payload {hash}"
-                    ));
+                    let line =
+                        format!("The execution client has no body of the old payload {hash}");
+                    self.journal.say(About::Blocks, &line);
                     None
                 }
             });

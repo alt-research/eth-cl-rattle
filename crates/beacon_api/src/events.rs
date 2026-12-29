@@ -1,15 +1,15 @@
 // Server-sent events.
 
 use crate::text::{Object, put};
-use crate::values::{ToJson, to_json};
+use crate::values::{ToJson, put_list, to_json};
 use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
 use types::network::{
     PayloadAttestationMessage, SignedContributionAndProof, SignedProposerPreferences,
     SingleAttestation,
 };
 use types::{
-    Attestation, AttesterSlashing, Checkpoint, Fork, ProposerSlashing, Root,
-    SignedBlsToExecutionChange, SignedExecutionPayloadBid, SignedVoluntaryExit, Spec,
+    Address, Attestation, AttesterSlashing, Checkpoint, Fork, ProposerSlashing, Root,
+    SignedBlsToExecutionChange, SignedExecutionPayloadBid, SignedVoluntaryExit, Spec, Withdrawal,
 };
 
 /// Declares the topics with their names.
@@ -65,39 +65,56 @@ topics! {
     ProposerPreferences "proposer_preferences",
 }
 
-/// The topics that a client asked for.
-#[derive(Clone, PartialEq, Eq, Debug)]
+impl Topic {
+    /// Its bit in `Topics`.
+    fn bit(&self) -> u32 {
+        1u32.checked_shl(*self as u32).unwrap_or(0)
+    }
+}
+
+/// Some of the topics, such as those that a client asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Topics {
-    list: Vec<Topic>,
+    bits: u32,
 }
 
 impl Topics {
     /// Reads their names. The error is the first that isn't one, and it is empty
     /// if there are no names.
     pub(crate) fn parse(names: &[&str]) -> Result<Topics, String> {
-        let mut list = Vec::new();
+        let mut topics = Topics::default();
         for name in names {
             let Some(topic) = Topic::from_name(name) else {
                 return Err(name.to_string());
             };
-            // So the list can't be longer than there are topics.
-            if !list.contains(&topic) {
-                list.push(topic);
-            }
+            topics.add(topic);
         }
-        if list.is_empty() {
+        if topics == Topics::default() {
             return Err(String::new());
         }
-        Ok(Topics { list })
+        Ok(topics)
     }
 
     pub fn has(&self, topic: Topic) -> bool {
-        self.list.contains(&topic)
+        self.bits & topic.bit() != 0
+    }
+
+    pub fn add(&mut self, topic: Topic) {
+        self.bits |= topic.bit();
+    }
+
+    pub fn join(&mut self, others: Topics) {
+        self.bits |= others.bits;
+    }
+
+    /// Whether some topic is in both.
+    pub fn meets(&self, others: Topics) -> bool {
+        self.bits & others.bits != 0
     }
 }
 
 /// A new head of the chain.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct HeadChange {
     pub slot: u64,
     pub block: Root,
@@ -127,6 +144,29 @@ pub struct Reorg {
     pub is_optimistic: bool,
 }
 
+/// What the payload for a slot is built from. Most of it is what the execution client is told.
+#[derive(Clone, Copy)]
+pub struct NextPayload<'a> {
+    pub slot: u64,
+    pub proposer: u64,
+    /// The block that this one builds on.
+    pub parent_root: Root,
+    /// The number of the payload before, up to Fulu.
+    pub parent_number: u64,
+    pub parent_hash: Root,
+    /// The payloads that are safe and final, from Gloas on.
+    pub safe_hash: Root,
+    pub finalized_hash: Root,
+    /// When the slot starts, in seconds.
+    pub timestamp: u64,
+    pub prev_randao: Root,
+    pub fee_recipient: Address,
+    /// From Capella on.
+    pub withdrawals: &'a [Withdrawal],
+    /// From Gloas on.
+    pub target_gas_limit: u64,
+}
+
 /// An event in the form in which all who asked for its topic get it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Event {
@@ -135,8 +175,7 @@ pub struct Event {
 }
 
 impl Event {
-    /// An event with its data as JSON on one line. The functions below make most
-    /// events. This one is for `PayloadAttributes`, which the Engine API has.
+    /// An event with its data as JSON on one line. The functions below make them.
     pub fn new(topic: Topic, json: &[u8]) -> Event {
         let mut bytes = Vec::new();
         put(&mut bytes, "event: ");
@@ -261,6 +300,46 @@ impl Event {
         object.bool(&mut out, "execution_optimistic", reorg.is_optimistic);
         object.close(&mut out);
         Event::new(Topic::ChainReorg, &out)
+    }
+
+    /// The attributes of a payload that is to be built. `s` has the rules of its slot.
+    pub fn payload_attributes(s: &Spec, next: &NextPayload) -> Event {
+        let mut out = Vec::new();
+        let mut outer = Object::open(&mut out);
+        outer.text(&mut out, "version", s.fork.name());
+        outer.name(&mut out, "data");
+        let mut object = Object::open(&mut out);
+        object.number(&mut out, "proposer_index", next.proposer);
+        object.number(&mut out, "proposal_slot", next.slot);
+        object.hex(&mut out, "parent_block_root", &next.parent_root);
+        if !s.has(Fork::Gloas) {
+            object.number(&mut out, "parent_block_number", next.parent_number);
+        }
+        object.hex(&mut out, "parent_block_hash", &next.parent_hash);
+        if s.has(Fork::Gloas) {
+            object.hex(&mut out, "safe_block_hash", &next.safe_hash);
+            object.hex(&mut out, "finalized_block_hash", &next.finalized_hash);
+        }
+        object.name(&mut out, "payload_attributes");
+        let mut inner = Object::open(&mut out);
+        inner.number(&mut out, "timestamp", next.timestamp);
+        inner.hex(&mut out, "prev_randao", &next.prev_randao);
+        inner.hex(&mut out, "suggested_fee_recipient", &next.fee_recipient);
+        if s.has(Fork::Capella) {
+            inner.name(&mut out, "withdrawals");
+            put_list(next.withdrawals, s, &mut out);
+        }
+        if s.has(Fork::Deneb) {
+            inner.hex(&mut out, "parent_beacon_block_root", &next.parent_root);
+        }
+        if s.has(Fork::Gloas) {
+            inner.number(&mut out, "slot_number", next.slot);
+            inner.number(&mut out, "target_gas_limit", next.target_gas_limit);
+        }
+        inner.close(&mut out);
+        object.close(&mut out);
+        outer.close(&mut out);
+        Event::new(Topic::PayloadAttributes, &out)
     }
 
     pub fn data_column_sidecar(slot: u64, block: &Root, index: u64) -> Event {

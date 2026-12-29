@@ -32,7 +32,6 @@ pub enum Length {
 }
 
 /// What a node does with a question that it takes over.
-#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Taken {
     /// It has the answer already.
     Answer(Response),

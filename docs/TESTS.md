@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# c41d44b675e2dfca6ef175afce93815431c8073226fc912f18b0d9b985c43138
+# 5f5124baf4ef8460b9f4e700329c12fb9df6517e2ac4cd0ea8d7d7c43ffd584d
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 0ca20375927de0416e3373bbdf64de09de638a3ff6b8c93a0f5a6d8c91684dbe
-# 1c15cade61c58311b5c9d154400c02bc4983c4b3646a91d6bfdd450cf74a34bb
-# 662a87cce3ed0d1e488f13d7f64dac6970f0f1f87adc54c958ec8f39c049b203
-# 208c6ba0da200d88c9cdebee6c674b56a0bb92b38b58418c050f3714e44d9957
+# 4c657a449f659ad0b906b695ba0ec2676a49b0ad1bcb71bfba7604ebe877836f
+# e5d17d51e9b5cce0d3b8b482e1571ac67d7edfdb091072a92ece6ad7f9632ecc
+# 40fc6ebd09bf8fadfb2f0f617867d2f1d524b031698878b130470a09eb2af381
+# 359ab66739dc4fd26869463c4c45f0430550e555a6cf6f087cd9294b0d9db527
 ```
 
 ## The vectors
@@ -1765,13 +1765,152 @@ The large answers themselves, as the median in ms:
 | Nimbus | 15,941 | 1,029 | 757 |
 
 - **What it changes:** a small answer no longer waits while the chain's thread applies a block.
-- **Still behind:** Grandine's small answers came sooner while all validators were asked for, and Teku's while the
-  state was. ethlambda gives all validators and committees faster, and Lodestar and Grandine the state.
+- **Still behind then:** Grandine's small answers came sooner while all validators were asked for, and Teku's while the
+  state was. ethlambda gave all validators and committees faster, and Lodestar and Grandine the state. Since then, this has
+  changed, as [the next part](#large-answers-in-parts) says.
 - **Before v0.5.0,** the chain's thread made all answers. While all validators were asked for, 99 of 100 small answers
   took up to 3,106 ms then, in a run of the same kind on the same day.
 - **Only 90 seconds for each,** once, with at most eight new blocks in them. So a few ms more or less say little.
 
 Tests of these threads are in `tests/reception.rs`, `tests/beside.rs` and `tests/answers.rs`.
+
+#### Large answers in parts
+
+On December 29, 2026, the same was measured once more, in the same way and with the same versions of the others, after large
+answers were changed. One thread used to make each as a whole, and copied it to the thread that has the clients. Now an
+answer is planned first, which gives its exact length. Then the thread that writes to the client's socket makes
+it part by part, half a megabyte at most at a time. It takes them from a copy of the state, which shares its memory
+with the node's own state and stays as it was when the node moves on.
+
+The small answers, in ms, as the median and as what 99 of 100 stayed within:
+
+| Node | Alone | While all validators are asked for | While the state is asked for | While committees are asked for |
+|---|---|---|---|---|
+| This node before | 1 / 4 | 1 / 28 | 1 / 25 | 1 / 4 |
+| **This node now** | **1 / 3** | **1 / 5** | **1 / 5** | **1 / 4** |
+| ethlambda 2.0.1 | 2 / 5 | 2 / 22 | 2 / 27 | 2 / 8 |
+| Grandine | 1 / 4 | 1 / 7 | 1 / 65 | 2 / 232 |
+| Lighthouse | 2 / 10 | 2 / 31 | 2 / 39 | 2 / 20 |
+| Teku | 2 / 6 | 2 / 40 | 2 / 6 | 2 / 5 |
+| Lodestar | 2 / 9 | 2 answers in 90 s | 116 / 1,098 | 205 / 523 |
+| Nimbus | 3 / 603 | 16,222 / 16,850 | 1,011 / 5,345 | 810 / 3,206 |
+
+The large ones, as the median in ms:
+
+| Node | All validators | The state | Committees |
+|---|---|---|---|
+| This node before | 5,075 | 768 | 78 |
+| **This node now** | **748** | **156** | **30** |
+| ethlambda 2.0.1 | 2,433 | 810 | 33 |
+| Grandine | 5,521 | 717 | 269 |
+| Lighthouse | 5,712 | 1,158 | 124 |
+| Teku | 12,082 | 3,921 | 125 |
+| Lodestar | Refused, status 500 | 193 | 380 |
+| Nimbus | 16,399 | 1,040 | 821 |
+
+By itself, without other nodes on the machine, each build answered 1, 2 and 8 clients that asked again and again. The times
+are in ms, as the mean of the medians of two runs. The memory is the most that the node took of its own, in MB:
+
+| Clients | Validators, before | Now | The state, before | Now | Memory, before | Now |
+|---|---|---|---|---|---|---|
+| 1 | 3,023 | 634 | 565 | 138 | 1,640 | 836 |
+| 2 | 4,744 | 653 | 769 | 142 | 1,812 | 837 |
+| 8 | 17,720 | 971 | 3,102 | 257 | 1,809 | 845 |
+
+- **Where the time went:** most of it into numbers, hex and SSZ that were written byte by byte. The rest went into
+  zeroing new memory for hundreds of megabytes, into copying them, and into waiting, as one thread made everybody's answers.
+- **Small answers** were also asked for by a process of its own, while 8 others asked one node for its state. 99 of 100 came
+  within 1.8 ms, and within 34 ms before.
+- **More cores at once:** 8 clients keep 7 cores busy, and 1.5 before. A quarter of the cores and at most four
+  make parts at the same time. The others send what is made.
+- **The same answers:** 34 kinds of requests about a state of Hoodi, such as all validators, some by index, key or status, and
+  the state as SSZ and JSON, gave the same bytes and heads before and now. So did 2,640 requests about 120 states of the
+  official tests, twelve for each fork from Phase 0 to Izar.
+- **One state in each:** three large answers about the head were read so slowly that two slots went by meanwhile. Each
+  was the same as what the node then gave at once for the root of that state, and not the same as the new head's.
+- **Clients that don't read** hold no text any more, only the state, and all who ask for one state hold the same copy.
+  A client that takes less than one part in half a minute is ended. Past a gigabyte of
+  states and answers that wait, others get status 503.
+- **Over TLS,** the thread that writes also seals each part, in the same turn. The table is below.
+- **Mistakes on purpose:** the tests notice all 29. Two of them they notice only since there are tests for them:
+  a list that ends exactly where a step does, and a request that is there already when a large answer ends.
+- **What didn't help:** larger buffers in the socket, and parts of a megabyte. With parts of an eighth
+  of a megabyte, it was slower.
+- **Not measured:** machines with few cores, and clients on other machines.
+
+Over TLS, the thread that has the clients made and sealed the parts at first, a quarter of a megabyte for each client before
+the others had their turn. Now the thread that writes to a client does both, with the TLS session, which it has until all is
+sent. Both builds ran beside each other on a node with a state of Hoodi (248 MB and 1.7 million validators, which are 832 MB
+of JSON) and were asked by turns. The small answers each had a TLS connection of their own. Their times are in ms, as the
+median and as what 99 of 100 stayed within, and those of the large ones are medians in seconds:
+
+| Clients that ask for large answers | Small ones, before | Now | Large ones, before | Now |
+|---|---|---|---|---|
+| None | 4.3 / 5.7 | 4.3 / 5.5 | | |
+| 1, for the state | 7.4 / 8.5 | 4.6 / 5.7 | 1.7 | 1.7 |
+| 2 | 12.7 / 16.0 | 4.8 / 6.3 | 3.4 | 1.7 |
+| 4 | 20.8 / 29.0 | 4.7 / 6.3 | 7.1 | 1.7 |
+| 8 | 33.7 / 48.5 | 4.7 / 6.3 | 13.4 | 3.6 |
+| 1, for all validators | 11.7 / 15.5 | 4.6 / 6.0 | 6.1 | 5.8 |
+| 2 | 18.1 / 28.9 | 4.3 / 5.6 | 12.4 | 5.9 |
+| 4 | 31.4 / 50.9 | 4.7 / 6.3 | 22.9 | 6.1 |
+| 8 | 76.0 / 164.6 | 5.5 / 8.9 | 48.1 | 13.9 |
+
+The machine has 32 cores, and other work gave it a load of 3 to 9 meanwhile. Two more rounds with more other work gave larger
+times and about the same ratios. A single large answer takes as long as before, since one core seals about
+150 MB in a second. The node took 0.8 GB of its own, and 0.9 before.
+
+A client that reads slowly was ended as soon over TLS as without, and that was so before, too: 20 to 50 seconds after
+it had slowed down to 0.5 to 8 KB in a second, also if it had read 32 KB in each second for five minutes. Of 12 mistakes put
+into this on purpose, the tests notice all.
+
+The tests are in `tests/parts.rs` of `beacon_api`, and in `tests/answers.rs`, `tests/states.rs`, `tests/turns.rs` and
+`tests/secure.rs` of `beacon`.
+
+### What a client of the events costs
+
+`beacon node` makes an event only if a client [listens to its topic](../crates/beacon_api/README.md#events), and
+only then runs the fast confirmation rule. On December 28, 2026, two nodes at a time followed Hoodi from one
+machine, without validators and without an execution client. In each run, a client of one or both began to listen
+at the head. CPU is in % of a core and memory in MB. A slot's start is what the chain's thread does at once
+when a slot begins, outside the first slot of an epoch, as the median and what nine of ten stayed within, in ms.
+Blocks came at the median of so many seconds into their slot.
+
+| Run | Slots | A client listens to | Chain's thread | All | Memory | A slot's start | Blocks |
+|---|---|---|---|---|---|---|---|
+| 1 | 48 | Nothing | 21.1 | 69.7 | 1,523 | 19 / 24 | 0.93 |
+| 1 | 48 | `fast_confirmation`, before | 21.1 | 59.6 | 1,550 | 110 / 135 | 0.94 |
+| 2 | 74 | Nothing | 20.1 | 50.0 | 1,535 | 21 / 29 | 0.93 |
+| 2 | 74 | All 23 other topics | 20.9 | 57.0 | 1,502 | 22 / 30 | 0.94 |
+| 3 | 91 | `fast_confirmation`, before | 17.1 | 39.0 | 1,541 | 108 / 316 | 1.00 |
+| 3 | 91 | **`fast_confirmation`, now** | **15.4** | **35.1** | **1,531** | **22 / 47** | **0.99** |
+
+- **Events of messages cost little.** 110,000 of them went to the client of run 2 in 15 minutes, most of them votes.
+  Equal nodes differ by about 3 points of CPU, so less than that says nothing here.
+- **The rule kept the chain's thread too long**, though no block came later for it. It looked at each of 1.7
+  million validators twice in each slot, and at the start of an epoch added up the same committees again for each
+  of about 30 blocks.
+- **Now it keeps what stays the same**, as [CLIENTS.md](CLIENTS.md#when-they-run-the-fast-confirmation-rule) says,
+  and adds up each slot once.
+
+What the rule alone took in run 3, in ms:
+
+| Slot | Before | Now |
+|---|---|---|
+| First of an epoch, three times | 801, 1,025, 1,053 | 31, 60, 54 |
+| Second | 349, 199, 184 | 13, 14, 14 |
+| Third | 270, 291, 196 | 18, 25, 18 |
+| 82 others: median, nine of ten, worst | 88, 299, 376 | 2.7, 32, 63 |
+
+The long ones among the others follow the third slot, for as long as no block of the new epoch is confirmed. Until
+then, the rule also asks how many of the epoch's voters are for its first block. In the worst one, the thread only
+worked for 8 ms, and otherwise waited for a core. In both nodes the rule confirmed the same block in each of 105
+slots, and all 1,686 official tests of it pass as before.
+
+The rule also made a state for each new head for as long as it asked that. The node before had up to ten of them,
+and the one now five at most, as those that votes are counted by are among them. They stayed for about 40 slots
+after the client had left, until newer epochs were final. Now the rule only makes one if the head is from an
+earlier epoch. What it keeps for itself goes with the next slot after the client has left.
 
 ## Validators
 
@@ -3944,6 +4083,108 @@ With the fix, the same node blamed no peer in twelve minutes there, and had 19 o
 blocks. quic-rattle has three tests for this. With the old code, one of them stopped after 1,048 small
 answers. `a_connection_over_quic_carries_answers_without_end` in [link](../crates/link/src/tests.rs)
 does the same with this node's own requests.
+
+## Slow and silent nodes
+
+What other nodes don't take, or don't finish, is in this node's memory. Until December 28, 2026, only
+each stream had a limit for that. Now [there are more](NETWORKS.md#addresses-and-peers). A test
+measured the node's memory before and after that change. The network of `beacon` ran in a process of
+its own, with a made-up chain that gave answers of up to 16 MiB. The other nodes were in a second process.
+The memory is the most that the node's process had, of which it had 7 MiB at the start.
+
+| Other nodes | Before | After |
+|---|---|---|
+| One over QUIC that asks and takes nothing | 2,103 MiB, for as long as it stayed | 98 MiB, and 128 MiB after the next answers |
+| One over TCP that does the same | 2,077 MiB | 116 and 132 MiB |
+| 40 of them over QUIC | Not run | 778 MiB, with 529 MiB of answers |
+| 70 that send 12.2 MB of gossip each, but for the end | 864 MiB, and all stayed | 189 MiB, and 11 stayed |
+| Four in the topic of blocks that stop reading, with 25 blocks of 1 MiB | About 120 MiB, until they left after 35 s | The same |
+
+The last row shows no difference, since a node that reads nothing doesn't answer pings either, and
+had to leave for that before. One that answers and leaves only its gossip has to leave now, too.
+
+**Nodes that take all** get it as fast as before. One node fetched answers from the old and the new
+network in turns. These are the medians of six rounds, and of 14 for the small answers:
+
+| | Before | After |
+|---|---|---|
+| 1 GiB over TCP, 16 MiB at a time | 8.22 s, with 8.66 s of CPU | 8.24 s, with 8.66 s |
+| 384 MiB over QUIC, 16 MiB at a time | 5.60 s, with 6.82 s | 4.90 s, with 6.26 s |
+| 3,000 answers of 128 KiB over TCP, two at a time | 6.24 s, with 3.10 s | 6.24 s, with 3.34 s |
+| 1,500 answers of 128 KiB over QUIC, two at a time | 3.29 s, with 3.37 s | 3.32 s, with 3.46 s |
+
+For the small answers, the differences are smaller than those between rounds: the CPU time over TCP was
+between 2.9 and 3.9 s before, and between 3.0 and 4.0 s after. Nobody has looked into why QUIC got faster
+with the longest answers.
+
+The first version of the change made the last row more than four times slower, which only this comparison showed.
+A node that has read an answer asks for the next one before it has confirmed the last bytes, and those
+still counted as an open answer. `requests_of_fast_nodes_do_not_wait` tests that now.
+
+[`waiting.rs`](../bin/beacon/src/tests/waiting.rs) has these tests, with nodes that the tests drive over
+real sockets, and [`room.rs`](../bin/beacon/src/tests/room.rs) those of how memory and places are shared out.
+Of the first ones, eight fail with the old code. Of 29 mistakes made on purpose, one at a time, the
+tests notice all.
+
+## Nodes that want too much
+
+A few nodes could take what all others need: handshakes, places in the book of known nodes, and places for
+what waits. Since December 29, 2026, [each of these has a limit](../crates/peers/README.md#what-others-can-take)
+for a node or an address, for a network and for all.
+
+**Calls.** The network of `beacon` ran in one program, and those that called it in a second one, both on
+127.0.0.1 in a container without a network. The first program treated its machine's addresses like those of the
+internet. The callers made as many connections as they could within 20 to 32 seconds. Meanwhile 20 others came,
+one each second, from addresses and networks of their own:
+
+| Who calls | Handshakes before | After | CPU time of the node before | After | Others that got in, before and after |
+|---|---|---|---|---|---|
+| One address, 2,000 times over QUIC | 1,984 | 19 | 12.8 s | 0.6 s | 20 and 20 |
+| One address, 2,000 times over TCP | 2,000 | 19 | 11.5 s | 0.8 s | 20 and 20 |
+| 40 addresses of as many networks, 4,000 times over QUIC | 3,999 | 800 | 24.2 s | 5.7 s | 20 and 20 |
+| 40 addresses of one network, 4,000 times over QUIC | 3,999 | 124 | 26.3 s | 1.5 s | 20 and 20 |
+
+Other jobs ran on the same machine of 32 cores, whose load was between 50 and 85, so the times are
+rough. To see it again, run `a_node_for_crowds` and `crowds_call_a_node` in
+[`calls.rs`](../bin/beacon/src/tests/calls.rs), each in a program of its own. For an honest node, all this costs
+0.1 µs for each connection that begins.
+
+**Memory of QUIC.** Here, each connection left out the first byte of four streams and sent the rest, as far as the
+windows let it. With 200 connections and a target of 200, the node's memory was 834 MiB at most before, and 307 MiB
+after. With 100 connections and the usual target of 64, it was 323 and 326 MiB, as the windows stay the same there.
+
+**Places.** Each of these tests fails with the old code:
+
+| What a few nodes did | Before | After |
+|---|---|---|
+| Named 12,288 made-up nodes to a node that knew 200 honest ones | None of the 200 was left, and none of the next 400 that it dialed was honest | All 200 are left, and are among the 400 |
+| Eight nodes sent 16 blocks each without a parent | A ninth had no place, and neither had this node's own block | Both have |
+| 128 nodes sent blocks for as many slots, all signed by one validator | Blocks of others had no place | They have |
+| 16 nodes sent two made-up payloads each | A real one that came before its block had no place | It has |
+| Five nodes sent 200 made-up columns each | The real ones that came before their block were lost | They are used |
+| Blocks on 12 old states that are far away | One on a state that is near had to wait | It goes first |
+| One node asked for eight answers at once | Another one's request came after all of them | It is the second one |
+| 18 others filled all places of a node with a target of 1 | It couldn't dial anybody over TCP | It can |
+
+**Messages of gossip.** Each topic now has the largest size of its type under the rules of each fork, and as many
+blobs as the schedule ever allows. A message of zeros packs very well. This is what one costs until its id is known,
+and what others cost:
+
+| Message | Before | After |
+|---|---|---|
+| 10 MiB of zeros as a vote, 492 kB packed | 64 ms | 2.0 ms |
+| 8 MiB of zeros as a column, 393 kB packed | 51 ms | 1.6 ms |
+| A vote | 1.5 µs | 1.6 µs |
+| A block of 100 kB | 0.40 ms | 0.41 ms |
+
+A test makes the largest message of each topic for each fork and both presets, and checks that its size is just
+the limit. 35 nodes that connect from one private address, as if this node were in a container, are all heard now.
+Before, many at one address lost so much score that gossip took nothing from them.
+
+**Folders.** A new data folder can be in folders that are new themselves. The names of all of them are on the disk
+now before the node or the validator client goes on, and not only the last two.
+
+Of 50 mistakes made on purpose, one at a time, the tests notice all.
 
 ## Behind a home router
 

@@ -1,6 +1,17 @@
 // The topics of the beacon chain, such as `/eth2/6a95a1a9/beacon_block/ssz_snappy`. The
 // eight digits name the fork, so that each has its own.
 
+use types::light::{LightClientFinalityUpdate, LightClientOptimisticUpdate};
+use types::network::{
+    DataColumnSidecar, PayloadAttestationMessage, SignedAggregateAndProof,
+    SignedContributionAndProof, SignedProposerPreferences, SingleAttestation, SyncCommitteeMessage,
+};
+use types::{
+    Attestation, AttesterSlashing, Fork, ProposerSlashing, SignedBeaconBlock,
+    SignedBlsToExecutionChange, SignedExecutionPayloadBid, SignedExecutionPayloadEnvelope,
+    SignedVoluntaryExit, Spec, Ssz,
+};
+
 /// What a topic is about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Topic {
@@ -95,6 +106,35 @@ impl Topic {
         }
         out.extend_from_slice(b"/ssz_snappy");
         out
+    }
+
+    /// The most bytes of SSZ that a message can have under these rules, if its type has a limit.
+    /// A longer one can't be read.
+    pub fn most_bytes(self, s: &Spec) -> Option<usize> {
+        match self {
+            Topic::Block => SignedBeaconBlock::most_bytes(s),
+            Topic::Aggregate => SignedAggregateAndProof::most_bytes(s),
+            Topic::Exit => SignedVoluntaryExit::most_bytes(s),
+            Topic::ProposerSlashing => ProposerSlashing::most_bytes(s),
+            Topic::AttesterSlashing => AttesterSlashing::most_bytes(s),
+            Topic::CredentialsChange => SignedBlsToExecutionChange::most_bytes(s),
+            Topic::Contribution => SignedContributionAndProof::most_bytes(s),
+            Topic::Payload => SignedExecutionPayloadEnvelope::most_bytes(s),
+            Topic::PayloadVote => PayloadAttestationMessage::most_bytes(s),
+            Topic::Bid => SignedExecutionPayloadBid::most_bytes(s),
+            Topic::Preferences => SignedProposerPreferences::most_bytes(s),
+            Topic::LightFinality => LightClientFinalityUpdate::most_bytes(s),
+            Topic::LightOptimistic => LightClientOptimisticUpdate::most_bytes(s),
+            Topic::Column(_) => DataColumnSidecar::most_bytes(s),
+            Topic::Vote(_) => {
+                if s.has(Fork::Electra) {
+                    SingleAttestation::most_bytes(s)
+                } else {
+                    Attestation::most_bytes(s)
+                }
+            }
+            Topic::SyncMessage(_) => SyncCommitteeMessage::most_bytes(s),
+        }
     }
 
     /// The digest and the topic of a name.

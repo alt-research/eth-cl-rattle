@@ -1,10 +1,11 @@
 // The validators in a state.
 
 use crate::ids::number;
-use crate::text::Object;
+use crate::response::Kind;
+use crate::text::Out;
 use crate::values::ToJson;
 use json::Json;
-use types::{BeaconState, FAR_FUTURE, PqPubkey, Pubkey, Spec, Validator, as_pubkey};
+use types::{BeaconState, FAR_FUTURE, Fork, PqPubkey, Pubkey, Spec, Validator, as_pubkey};
 
 /// How a request names a validator.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,7 +33,7 @@ impl Who {
 
 /// What a request wants to know of. Empty lists leave nothing out.
 pub(crate) struct Wanted {
-    who: Vec<Who>,
+    pub who: Vec<Who>,
     /// None is there twice.
     statuses: Vec<String>,
 }
@@ -150,11 +151,14 @@ impl Wanted {
     }
 
     pub fn takes(&self, status: &str) -> bool {
+        if self.statuses.is_empty() {
+            return true;
+        }
         let group = match status.split_once('_') {
             Some((group, _)) => group,
             None => status,
         };
-        self.statuses.is_empty() || self.has_status(status) || self.has_status(group)
+        self.has_status(status) || self.has_status(group)
     }
 }
 
@@ -194,7 +198,7 @@ fn short(text: &str) -> &str {
 }
 
 /// How a validator is doing in the epoch of a state.
-fn status(validator: &Validator, balance: u64, epoch: u64) -> &'static str {
+pub(crate) fn status(validator: &Validator, balance: u64, epoch: u64) -> &'static str {
     if validator.activation_epoch > epoch {
         if validator.activation_eligibility_epoch == FAR_FUTURE {
             "pending_initialized"
@@ -295,61 +299,105 @@ pub(crate) fn places(s: &Spec, state: &BeaconState, who: &[Who]) -> Vec<usize> {
     once
 }
 
-/// Adds a validator, if the state has it and its status is wanted. Says whether it did.
-fn put_validator(
-    s: &Spec,
-    state: &BeaconState,
-    place: usize,
-    wanted: &Wanted,
-    is_first: bool,
-    out: &mut Vec<u8>,
-) -> bool {
-    let Some(validator) = state.validators.get(place) else {
-        return false;
-    };
-    let balance = state.balances.get(place).copied().unwrap_or(0);
-    let epoch = state.slot.checked_div(s.slots_per_epoch).unwrap_or(0);
-    let status = status(validator, balance, epoch);
-    if !wanted.takes(status) {
-        return false;
-    }
-    if !is_first {
-        out.push(b',');
-    }
-    let mut object = Object::open(out);
-    object.number(out, "index", place as u64);
-    object.number(out, "balance", balance);
-    object.text(out, "status", status);
-    object.name(out, "validator");
-    validator.put_json(s, out);
-    object.close(out);
-    true
+/// What an answer says of a validator.
+pub(crate) struct Entry<'a> {
+    pub index: u64,
+    pub validator: &'a Validator,
+    pub balance: u64,
+    pub status: &'static str,
 }
 
-/// Adds the list of the validators that are wanted.
-pub(crate) fn put_validators(s: &Spec, state: &BeaconState, wanted: &Wanted, out: &mut Vec<u8>) {
-    out.push(b'[');
-    let mut is_first = true;
-    if wanted.who.is_empty() {
-        for place in 0..state.validators.len() {
-            is_first &= !put_validator(s, state, place, wanted, is_first, out);
-        }
+/// Adds a validator, with a comma before it unless it is the first. There are more than a
+/// million of them, so this writes what doesn't change in long pieces.
+pub(crate) fn put_validator<O: Out>(s: &Spec, entry: &Entry, is_first: bool, out: &mut O) {
+    let validator = entry.validator;
+    put_index(entry.index, is_first, out);
+    out.put("\",\"balance\":\"");
+    out.digits(entry.balance);
+    out.put("\",\"status\":\"");
+    out.put(entry.status);
+    if s.has(Fork::Izar) {
+        out.put("\",\"validator\":");
+        out.with(|out| validator.put_json(s, out));
+        out.put("}");
+        return;
+    }
+    out.put("\",\"validator\":{\"pubkey\":\"0x");
+    out.hex(&validator.pubkey);
+    out.put("\",\"withdrawal_credentials\":\"0x");
+    out.hex(&validator.withdrawal_credentials);
+    out.put("\",\"effective_balance\":\"");
+    out.digits(validator.effective_balance);
+    out.put(if validator.slashed() {
+        "\",\"slashed\":true,\"activation_eligibility_epoch\":\""
     } else {
-        for place in places(s, state, &wanted.who) {
-            is_first &= !put_validator(s, state, place, wanted, is_first, out);
-        }
-    }
-    out.push(b']');
+        "\",\"slashed\":false,\"activation_eligibility_epoch\":\""
+    });
+    out.digits(validator.activation_eligibility_epoch);
+    out.put("\",\"activation_epoch\":\"");
+    out.digits(validator.activation_epoch);
+    out.put("\",\"exit_epoch\":\"");
+    out.digits(validator.exit_epoch);
+    out.put("\",\"withdrawable_epoch\":\"");
+    out.digits(validator.withdrawable_epoch);
+    out.put("\"}}");
 }
 
-/// Adds one validator, and says whether the state has it.
-pub(crate) fn put_one(s: &Spec, state: &BeaconState, who: Who, out: &mut Vec<u8>) -> bool {
-    let all = Wanted {
-        who: Vec::new(),
-        statuses: Vec::new(),
-    };
-    match places(s, state, &[who]).first() {
-        Some(place) => put_validator(s, state, *place, &all, true, out),
-        None => false,
+/// Starts the object of a validator, which has its index first.
+fn put_index<O: Out>(index: u64, is_first: bool, out: &mut O) {
+    out.put(if is_first {
+        "{\"index\":\""
+    } else {
+        ",{\"index\":\""
+    });
+    out.digits(index);
+}
+
+/// Adds the balance of a validator, in the same way.
+pub(crate) fn put_balance<O: Out>(
+    index: u64,
+    balance: u64,
+    kind: Kind,
+    is_first: bool,
+    out: &mut O,
+) {
+    if kind == Kind::Ssz {
+        out.bytes(&index.to_le_bytes());
+        out.bytes(&balance.to_le_bytes());
+        return;
     }
+    put_index(index, is_first, out);
+    out.put("\",\"balance\":\"");
+    out.digits(balance);
+    out.put("\"}");
+}
+
+/// Adds the key of a validator, and when it starts.
+pub(crate) fn put_identity<O: Out>(
+    s: &Spec,
+    index: u64,
+    validator: &Validator,
+    kind: Kind,
+    is_first: bool,
+    out: &mut O,
+) {
+    let new_key;
+    let key: &[u8] = if s.has(Fork::Izar) {
+        new_key = validator.pq_pubkey();
+        &new_key
+    } else {
+        &validator.pubkey
+    };
+    if kind == Kind::Ssz {
+        out.bytes(&index.to_le_bytes());
+        out.bytes(key);
+        out.bytes(&validator.activation_epoch.to_le_bytes());
+        return;
+    }
+    put_index(index, is_first, out);
+    out.put("\",\"pubkey\":\"0x");
+    out.hex(key);
+    out.put("\",\"activation_epoch\":\"");
+    out.digits(validator.activation_epoch);
+    out.put("\"}");
 }

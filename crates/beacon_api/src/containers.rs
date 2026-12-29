@@ -3,7 +3,7 @@
 use crate::contents::{BlockContents, EnvelopeContents, LateBlockContents, SignedBlockContents};
 use crate::reading::{FromJson, Misread};
 use crate::text::Object;
-use crate::values::ToJson;
+use crate::values::{InSteps, Step, ToJson, add_steps, begin_step};
 use json::Json;
 use types::beacon::*;
 use types::light::*;
@@ -391,7 +391,7 @@ members! {
         pq_data;
         slot;
     }
-    BeaconState {
+    BeaconState in steps {
         genesis_time;
         genesis_validators_root;
         slot;

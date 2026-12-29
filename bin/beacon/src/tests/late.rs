@@ -5,15 +5,17 @@ use super::explorer::{genesis, save, spec, with_client};
 use crate::desk::{Desk, recent_slots};
 use crate::node::Node;
 use crate::reviving::{Need, Reviver};
+use beacon_api::{Refusal, Wishes};
 use builder::Slot;
 use fork_choice::PayloadStatus;
 use payload_hash::block_hash;
 use std::sync::atomic::Ordering::SeqCst;
+use transition::constants::INFINITY_SIGNATURE;
 use transition::{Shared, Step};
 use types::network::{ProposerPreferences, SignedProposerPreferences};
 use types::{
-    Attestation, AttestationData, BeaconBlock, BeaconState, Bits, Checkpoint, Fork, Root, Seq,
-    SignedBeaconBlock, Spec, Ssz,
+    Attestation, AttestationData, BeaconBlock, BeaconState, Bits, Checkpoint, Fork, Reveal, Root,
+    Seq, SignedBeaconBlock, Spec, Ssz,
 };
 
 /// The proposer of every slot, since the lookahead of the genesis is empty.
@@ -286,12 +288,37 @@ fn two_blocks_of_a_proposer_are_not_held_back_for_long() {
 
 #[test]
 fn who_hands_in_preferences_works_here() {
-    with_late_block("handed", false, |node, desk, _, _, _| {
-        desk.note_own_preferences(&preferences(4, PROPOSER), 0);
-        desk.prepare(node);
-        assert_eq!(node.own_slots, [4]);
-        assert!(desk.ready.as_ref().unwrap().errand.is_some());
-    });
+    for was_told in [false, true] {
+        with_late_block("handed", false, |node, desk, _, _, _| {
+            // In their slot, they count more than what was told for all.
+            if was_told {
+                desk.pay(PROPOSER, [7; 20], 0);
+            }
+            desk.note_own_preferences(&preferences(4, PROPOSER), 0);
+            desk.prepare(node);
+            assert_eq!(node.own_slots, [4]);
+            let errand = desk.ready.as_ref().unwrap().errand.as_ref().unwrap();
+            assert_eq!(errand.attributes.suggested_fee_recipient, [8; 20]);
+        });
+    }
+}
+
+/// From Gloas on, a validator client may only hand in preferences, and no longer tell who gets the
+/// fees in each epoch.
+#[test]
+fn preferences_keep_a_proposer_known() {
+    let mut desk = Desk::new();
+    desk.pay(PROPOSER, [7; 20], 0);
+    for epoch in 1..10 {
+        desk.note_own_preferences(&preferences(8 * epoch, PROPOSER), epoch);
+        desk.forget_recipients(epoch + 1);
+        assert!(desk.is_own(PROPOSER), "epoch {epoch}");
+    }
+    // Who hands in none any more is forgotten.
+    desk.forget_recipients(12);
+    assert!(desk.is_own(PROPOSER));
+    desk.forget_recipients(13);
+    assert!(!desk.is_own(PROPOSER));
 }
 
 /// The last slot of an epoch: only a proposer of ours has the next one's start made early, and
@@ -390,4 +417,24 @@ fn a_proposer_after_empty_epochs_gets_its_state() {
             assert!(ready.errand.is_some());
         });
     }
+}
+
+/// A validator client can ask for a block until its slot is over. When the payload for the next
+/// slot is on its way, it is too late for that, and the next one stays.
+#[test]
+fn a_late_request_leaves_the_next_payload() {
+    with_late_block("late-request", true, |node, desk, _, _, _| {
+        // A mark, which one that is made anew wouldn't have.
+        desk.ready.as_mut().unwrap().parent = [9; 32];
+        for _ in 0..2 {
+            let sample = Reveal::Signature(INFINITY_SIGNATURE);
+            let answer = desk.new_block(node, 3, sample, &[0; 32], &Wishes::none());
+            let Err(Refusal::Bad(reason)) = answer else {
+                panic!("a block of a slot that is nearly over");
+            };
+            assert_eq!(reason, "it is too late for a block of slot 3");
+        }
+        let ready = desk.ready.as_ref().unwrap();
+        assert_eq!((ready.slot, ready.parent), (4, [9; 32]));
+    });
 }

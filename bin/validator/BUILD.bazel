@@ -14,6 +14,7 @@ rattle_binary(
         "//crates/json",
         "//crates/keystore",
         "//crates/slashing_protection",
+        "//crates/store/database",
         "//crates/table",
         "//crates/types",
         "//crates/validator_core",

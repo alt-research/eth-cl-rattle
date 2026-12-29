@@ -31,6 +31,7 @@ use follow::Genesis;
 use json::{Json, to_hex};
 use kzg::Setup;
 use p2p_address::SecretKey;
+use peers::CallLimits;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
@@ -86,6 +87,8 @@ pub struct Shows {
     /// If clients can't call this machine by just any name, those that they can, besides its
     /// addresses and `localhost`.
     pub hosts: Option<Vec<String>>,
+    /// The same for the metrics.
+    pub metrics_hosts: Option<Vec<String>>,
     /// The network's configuration file.
     pub config: Json,
 }
@@ -407,6 +410,7 @@ fn join_with(
             let own_bell = Bell::new();
             let mut server = Server::new(&shows.ip, shows.api, shows.metrics, tls, &own_bell)?;
             server.hosts = shows.hosts;
+            server.metrics_hosts = shows.metrics_hosts;
             let identity = identity(
                 &peer.text(),
                 (place.ip, place.ip6),
@@ -445,6 +449,7 @@ fn join_with(
         ip: place.ip,
         ip6: place.ip6,
         bootnodes: place.bootnodes,
+        limits: CallLimits::USUAL,
         target: place.target,
         groups,
         outside,

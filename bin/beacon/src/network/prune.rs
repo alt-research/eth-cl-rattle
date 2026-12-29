@@ -47,6 +47,46 @@ fn goes_before(a: &Rank, b: &Rank) -> bool {
     a.since > b.since
 }
 
+/// How many of the nodes that this one dialed stay, of so many that it wants.
+pub fn to_keep(target: usize) -> usize {
+    target / 5
+}
+
+/// Up to how many nodes others are dialed: first those in a subnet that lacks some, and then any.
+/// `all` are here or being dialed, and this node dialed `dialed` of them. `most` is how many fit
+/// in if all places are taken. If others have called until no place was left, this node still
+/// dials a few, since it may be one party that has called so often. Lighthouse and Prysm do the
+/// same.
+pub fn to_dial(
+    all: usize,
+    is_dialing: bool,
+    dialed: usize,
+    target: usize,
+    most: usize,
+) -> (usize, usize) {
+    if all < target {
+        return (target, target);
+    }
+    if is_dialing {
+        return (0, 0);
+    }
+    // A few come at a time, since only then it shows what is still lacking.
+    let few = most.min(all.saturating_add(FEW));
+    (
+        few,
+        if has_few_dialed(dialed, target) {
+            few
+        } else {
+            0
+        },
+    )
+}
+
+/// Whether more nodes should be here that this one has dialed.
+pub fn has_few_dialed(dialed: usize, target: usize) -> bool {
+    dialed < to_keep(target)
+}
+
 /// The places in `peers` of those to say goodbye to, so that `target` stay. Fewer go if
 /// the others are among the last of a subnet in `wanted`.
 pub fn to_prune(peers: &[Peer], wanted: Subnets, target: usize) -> Vec<usize> {
@@ -63,7 +103,7 @@ pub fn to_prune(peers: &[Peer], wanted: Subnets, target: usize) -> Vec<usize> {
             dialed = dialed.saturating_add(1);
         }
     }
-    let keep_dialed = target / 5;
+    let keep_dialed = to_keep(target);
     let mut subnets = Vec::new();
     for topic in wanted.topics() {
         let one = Subnets::of(topic);

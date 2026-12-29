@@ -93,6 +93,7 @@ fn one<T: Ssz + ToJson>(s: &Spec, fork: Fork, value: &T, kind: Kind) -> Response
         version: Some(fork),
         fields: Vec::new(),
         body,
+        parts: None,
     }
 }
 
@@ -120,5 +121,6 @@ fn many(s: &Spec, updates: &[LightUpdate], kind: Kind) -> Response {
         version: None,
         fields: Vec::new(),
         body,
+        parts: None,
     }
 }

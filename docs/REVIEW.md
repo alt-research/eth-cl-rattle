@@ -99,7 +99,8 @@ payloads and requests can take so much memory.
 - Low: On one connection, parts of up to 128 requests that never end could wait, with 17 MB. Now
   two of each kind can, as many as the specs let a node send at once.
 - Low: A web page in a browser on the node's machine could use the Beacon API under a name of its own that
-  leads to 127.0.0.1. There, the API only answers to names that it knows now.
+  leads to 127.0.0.1. There, the API only answers to names that it knows now, and so do the metrics and the key
+  manager. They also refuse what a browser sends for pages of other servers.
 - Low: A request for a block without a reveal, or with somebody else's, could take the bids that builders
   sent for the proposer's own request. Now it asks no builder, and a wrong reveal is refused before
   anything is waited for.
@@ -134,3 +135,55 @@ payloads and requests can take so much memory.
   behind. The next `validator run` took that for the record of what was signed, so keys could sign again what
   another client had signed before. Now the whole file is read before anything is written. The validator also says
   at its start how many of its keys have nothing in the record.
+
+## What was fixed since v0.5.2
+
+- High: A node could ask for answers and never read them. Only each stream had a limit for what waits, so one
+  connection could make this node keep 2 GiB. Now answers have a limit for each node and one for all of them, and
+  who takes hardly anything of an answer for half a minute loses it. The same node now makes this one keep at most 132 MiB.
+- Medium: Connections on which nobody said who they were took the places of others, and kept this node from
+  dialing. Now 32 of them may be here, an address of the internet may have eight connections, and neither stops
+  this node from dialing.
+- Medium: Each connection could begin an RPC of gossip of up to 12.2 MB and never end it. Now all of those together
+  have 128 MB, the oldest one makes room, and none may take longer than a minute.
+- Medium: Discovery looked at every packet that came, and a wrong handshake left the question open that it
+  answered. One takes up to three multiplications on the curve, so 2,500 in a second from one address kept the
+  network's thread busy all the time. Now an address has a limit and all of them have one together, both lower for
+  handshakes, and each question has one answer. The same packets take half a hundredth of the thread. Answers to
+  what this node asked come through all the same.
+- Medium: One node could send so many votes that nothing else had room to wait for a verdict. Blocks and columns
+  were dropped then, and counted as seen. Now a node can take a quarter of the room, or an equal part if fewer
+  than four are connected, and what isn't a block, a payload or a column leaves a quarter of the places and half
+  of the bytes. What has no room can come again.
+- Low: Whoever was asked for a message of a topic that this node left right after it lost score, though the answer
+  had come. It happened when subnets changed.
+- Medium: Nodes that call could take all places, and then this node dialed nobody but for subnets that lacked nodes. One
+  party with many addresses could so be all that it hears of. Now it still dials a few until a fifth of the nodes that
+  it wants are ones that it chose, and those stay.
+- Medium: Many tiny messages over TCP, QUIC or TLS cost much work, as what waited beside them was moved each time. Now a
+  message costs what it brings, and nobody can change TLS keys again and again without sending anything.
+- Medium, only for who can reach the Beacon API: A request for the duties of very many validators went through the whole
+  sync committee for each of them, also for one that was named again and again. Now each is looked up, and only once.
+- Medium: Nothing limited how often others may connect, and each connection takes 2 ms of the network's thread. Now an
+  address, a network and all together have [limits in time](../crates/peers/README.md#what-others-can-take), over TCP
+  and QUIC together, before any key is used.
+- Medium: When the book of known nodes was full, it forgot the oldest ones, and those that were never tried were dialed
+  first. So made-up records could push out all others. Now those that have answered stay, one address or network has few
+  places, and every second node that is dialed is one that is surely there.
+- Medium: Places for blocks, payloads and columns whose parent or block isn't here had limits for each node and for all,
+  so a few nodes could take all of them, and so could the blocks of one validator. Now whoever has the most gives way,
+  and the node's own blocks always have room.
+- Medium, only for nodes behind a private address, as in a container: Of 26 nodes or more whose connections came from one
+  such address, gossip took no message, since many at one address lose score. Now each of them counts for itself.
+- Low: From one network others could open all connections. Now a fourth of the target is the limit.
+- Low: What nodes asked for was answered in the order in which it came, so whoever asked for much came first. Now the
+  nodes take turns.
+- Low: All QUIC connections together had no limit for what is on its way. With 200 of them that was 834 MiB, and
+  it is 307 MiB now.
+- Low: A message of any topic was unpacked if it had up to 10 MiB, which takes 64 ms, also where its type allows some
+  hundred bytes. Now the type says how long it can be.
+- Low: Others could make the log grow without end. Now there are at most 48 lines about them in 12 seconds.
+- Low: The name of a new data folder was on the disk, but not those of new folders above it.
+- Medium: Late in a slot, a request for its block took the place of the payload that was on its way for the next slot.
+  With slots of 2 s, the node's next block was lost. With 12 s, its payload would come later. Now such a request is
+  refused, since it is too late for that block.

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "beacon"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "beacon_api",
  "bls",
@@ -29,7 +29,9 @@ dependencies = [
  "link",
  "noise",
  "p2p_address",
+ "p2p_connection",
  "p2p_quic",
+ "p2p_wire",
  "payload_hash",
  "peers",
  "pools",
@@ -49,11 +51,12 @@ dependencies = [
  "validator_core",
  "xmss",
  "yaml",
+ "yamux",
 ]
 
 [[package]]
 name = "beacon_api"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "config",
  "json",
@@ -64,14 +67,14 @@ dependencies = [
 
 [[package]]
 name = "bls"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "hashes",
 ]
 
 [[package]]
 name = "builder"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "beacon_api",
  "bls",
@@ -84,11 +87,11 @@ dependencies = [
 [[package]]
 name = "chacha20_poly1305"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"
 
 [[package]]
 name = "config"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "json",
  "types",
@@ -97,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "conflicts"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bls",
  "config",
@@ -109,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "conformance"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bls",
  "config",
@@ -133,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "cores"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bls",
  "ssz",
@@ -144,14 +147,14 @@ dependencies = [
 
 [[package]]
 name = "database"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "store",
 ]
 
 [[package]]
 name = "deposits"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "hashes",
  "ssz",
@@ -160,7 +163,7 @@ dependencies = [
 [[package]]
 name = "discv5"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=31d4dbeeb59ad666eac34dc6fce4be732373af31#31d4dbeeb59ad666eac34dc6fce4be732373af31"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=8ae699206c2d5eacbb0e41a26211fa1fb255e345#8ae699206c2d5eacbb0e41a26211fa1fb255e345"
 dependencies = [
  "discv5_sessions",
  "discv5_table",
@@ -171,22 +174,22 @@ dependencies = [
 [[package]]
 name = "discv5_aes"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=31d4dbeeb59ad666eac34dc6fce4be732373af31#31d4dbeeb59ad666eac34dc6fce4be732373af31"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=8ae699206c2d5eacbb0e41a26211fa1fb255e345#8ae699206c2d5eacbb0e41a26211fa1fb255e345"
 
 [[package]]
 name = "discv5_hashes"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=31d4dbeeb59ad666eac34dc6fce4be732373af31#31d4dbeeb59ad666eac34dc6fce4be732373af31"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=8ae699206c2d5eacbb0e41a26211fa1fb255e345#8ae699206c2d5eacbb0e41a26211fa1fb255e345"
 
 [[package]]
 name = "discv5_rlp"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=31d4dbeeb59ad666eac34dc6fce4be732373af31#31d4dbeeb59ad666eac34dc6fce4be732373af31"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=8ae699206c2d5eacbb0e41a26211fa1fb255e345#8ae699206c2d5eacbb0e41a26211fa1fb255e345"
 
 [[package]]
 name = "discv5_secp256k1"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=31d4dbeeb59ad666eac34dc6fce4be732373af31#31d4dbeeb59ad666eac34dc6fce4be732373af31"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=8ae699206c2d5eacbb0e41a26211fa1fb255e345#8ae699206c2d5eacbb0e41a26211fa1fb255e345"
 dependencies = [
  "discv5_hashes",
 ]
@@ -194,7 +197,7 @@ dependencies = [
 [[package]]
 name = "discv5_sessions"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=31d4dbeeb59ad666eac34dc6fce4be732373af31#31d4dbeeb59ad666eac34dc6fce4be732373af31"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=8ae699206c2d5eacbb0e41a26211fa1fb255e345#8ae699206c2d5eacbb0e41a26211fa1fb255e345"
 dependencies = [
  "discv5_hashes",
  "discv5_secp256k1",
@@ -205,7 +208,7 @@ dependencies = [
 [[package]]
 name = "discv5_table"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=31d4dbeeb59ad666eac34dc6fce4be732373af31#31d4dbeeb59ad666eac34dc6fce4be732373af31"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=8ae699206c2d5eacbb0e41a26211fa1fb255e345#8ae699206c2d5eacbb0e41a26211fa1fb255e345"
 dependencies = [
  "enr",
 ]
@@ -213,7 +216,7 @@ dependencies = [
 [[package]]
 name = "discv5_wire"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=31d4dbeeb59ad666eac34dc6fce4be732373af31#31d4dbeeb59ad666eac34dc6fce4be732373af31"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=8ae699206c2d5eacbb0e41a26211fa1fb255e345#8ae699206c2d5eacbb0e41a26211fa1fb255e345"
 dependencies = [
  "discv5_aes",
  "discv5_hashes",
@@ -224,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "hashes",
  "json",
@@ -236,7 +239,7 @@ dependencies = [
 [[package]]
 name = "enr"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=31d4dbeeb59ad666eac34dc6fce4be732373af31#31d4dbeeb59ad666eac34dc6fce4be732373af31"
+source = "git+https://github.com/jiayaoqijia/discv5-rattle?rev=8ae699206c2d5eacbb0e41a26211fa1fb255e345#8ae699206c2d5eacbb0e41a26211fa1fb255e345"
 dependencies = [
  "discv5_hashes",
  "discv5_rlp",
@@ -245,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "follow"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "json",
  "transition",
@@ -254,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "fork_choice"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "hashes",
  "table",
@@ -264,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "gossip"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bls",
  "fork_choice",
@@ -281,7 +284,7 @@ dependencies = [
 [[package]]
 name = "gossipsub"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"
 dependencies = [
  "p2p_address",
  "p2p_sha256",
@@ -291,16 +294,16 @@ dependencies = [
 
 [[package]]
 name = "hashes"
-version = "0.5.2"
+version = "0.5.3"
 
 [[package]]
 name = "http"
-version = "0.5.2"
+version = "0.5.3"
 
 [[package]]
 name = "identify"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"
 dependencies = [
  "p2p_address",
  "p2p_wire",
@@ -308,11 +311,11 @@ dependencies = [
 
 [[package]]
 name = "json"
-version = "0.5.2"
+version = "0.5.3"
 
 [[package]]
 name = "keystore"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bls",
  "config",
@@ -324,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "kzg"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bls",
  "hashes",
@@ -332,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "light"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bls",
  "ssz",
@@ -342,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "link"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "gossipsub",
  "identify",
@@ -361,7 +364,7 @@ dependencies = [
 [[package]]
 name = "mplex"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"
 dependencies = [
  "p2p_wire",
 ]
@@ -369,7 +372,7 @@ dependencies = [
 [[package]]
 name = "multistream"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"
 dependencies = [
  "p2p_wire",
 ]
@@ -377,7 +380,7 @@ dependencies = [
 [[package]]
 name = "noise"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"
 dependencies = [
  "chacha20_poly1305",
  "p2p_address",
@@ -388,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "others_chain"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "beacon_api",
  "bls",
@@ -411,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "others_keys"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "beacon_api",
  "bls",
@@ -432,7 +435,7 @@ dependencies = [
 [[package]]
 name = "p2p_address"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"
 dependencies = [
  "p2p_secp256k1",
  "p2p_sha256",
@@ -442,7 +445,7 @@ dependencies = [
 [[package]]
 name = "p2p_connection"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"
 dependencies = [
  "mplex",
  "multistream",
@@ -454,7 +457,7 @@ dependencies = [
 [[package]]
 name = "p2p_quic"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=041a90189604169f18b437a7c24d33411d73bba7#041a90189604169f18b437a7c24d33411d73bba7"
+source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=6443b22a1df59d387736113bee4fdfa91285836a#6443b22a1df59d387736113bee4fdfa91285836a"
 dependencies = [
  "multistream",
  "p2p_address",
@@ -467,26 +470,26 @@ dependencies = [
 [[package]]
 name = "p2p_secp256k1"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"
 
 [[package]]
 name = "p2p_sha256"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"
 
 [[package]]
 name = "p2p_table"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"
 
 [[package]]
 name = "p2p_wire"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"
 
 [[package]]
 name = "payload_hash"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "hashes",
  "transition",
@@ -495,17 +498,18 @@ dependencies = [
 
 [[package]]
 name = "peers"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "follow",
  "p2p_address",
+ "portmap",
  "reqresp",
  "types",
 ]
 
 [[package]]
 name = "pools"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bls",
  "hashes",
@@ -516,11 +520,11 @@ dependencies = [
 
 [[package]]
 name = "portmap"
-version = "0.5.2"
+version = "0.5.3"
 
 [[package]]
 name = "produce"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bls",
  "engine",
@@ -535,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "produce_check"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bls",
  "config",
@@ -556,7 +560,7 @@ dependencies = [
 [[package]]
 name = "quic"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=041a90189604169f18b437a7c24d33411d73bba7#041a90189604169f18b437a7c24d33411d73bba7"
+source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=6443b22a1df59d387736113bee4fdfa91285836a#6443b22a1df59d387736113bee4fdfa91285836a"
 dependencies = [
  "quic_crypto",
  "quic_wire",
@@ -565,7 +569,7 @@ dependencies = [
 [[package]]
 name = "quic_crypto"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=041a90189604169f18b437a7c24d33411d73bba7#041a90189604169f18b437a7c24d33411d73bba7"
+source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=6443b22a1df59d387736113bee4fdfa91285836a#6443b22a1df59d387736113bee4fdfa91285836a"
 dependencies = [
  "tls_aes_core",
  "tls_aes_gcm",
@@ -578,11 +582,11 @@ dependencies = [
 [[package]]
 name = "quic_wire"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=041a90189604169f18b437a7c24d33411d73bba7#041a90189604169f18b437a7c24d33411d73bba7"
+source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=6443b22a1df59d387736113bee4fdfa91285836a#6443b22a1df59d387736113bee4fdfa91285836a"
 
 [[package]]
 name = "reqresp"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "snappy",
  "transition",
@@ -591,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "sidecars"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "hashes",
  "kzg",
@@ -602,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "slasher"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "hashes",
  "store",
@@ -613,7 +617,7 @@ dependencies = [
 
 [[package]]
 name = "slashing_protection"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "json",
  "table",
@@ -621,11 +625,11 @@ dependencies = [
 
 [[package]]
 name = "snappy"
-version = "0.5.2"
+version = "0.5.3"
 
 [[package]]
 name = "speed"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bls",
  "config",
@@ -639,7 +643,7 @@ dependencies = [
 
 [[package]]
 name = "ssz"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "hashes",
  "ssz_read",
@@ -647,11 +651,11 @@ dependencies = [
 
 [[package]]
 name = "ssz_read"
-version = "0.5.2"
+version = "0.5.3"
 
 [[package]]
 name = "store"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "hashes",
  "snappy",
@@ -660,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "store_check"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "config",
  "database",
@@ -671,12 +675,12 @@ dependencies = [
 
 [[package]]
 name = "table"
-version = "0.5.2"
+version = "0.5.3"
 
 [[package]]
 name = "tls"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=b6923593f9ebb2a2402500255f08e79764d8267c#b6923593f9ebb2a2402500255f08e79764d8267c"
+source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=2a4b54215bdae9cc227d66b250c2accefc1441f9#2a4b54215bdae9cc227d66b250c2accefc1441f9"
 dependencies = [
  "tls_crypto",
  "tls_signatures",
@@ -687,12 +691,12 @@ dependencies = [
 [[package]]
 name = "tls_aes_core"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=b6923593f9ebb2a2402500255f08e79764d8267c#b6923593f9ebb2a2402500255f08e79764d8267c"
+source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=2a4b54215bdae9cc227d66b250c2accefc1441f9#2a4b54215bdae9cc227d66b250c2accefc1441f9"
 
 [[package]]
 name = "tls_aes_gcm"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=b6923593f9ebb2a2402500255f08e79764d8267c#b6923593f9ebb2a2402500255f08e79764d8267c"
+source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=2a4b54215bdae9cc227d66b250c2accefc1441f9#2a4b54215bdae9cc227d66b250c2accefc1441f9"
 dependencies = [
  "tls_aes_core",
 ]
@@ -700,17 +704,17 @@ dependencies = [
 [[package]]
 name = "tls_chacha"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=b6923593f9ebb2a2402500255f08e79764d8267c#b6923593f9ebb2a2402500255f08e79764d8267c"
+source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=2a4b54215bdae9cc227d66b250c2accefc1441f9#2a4b54215bdae9cc227d66b250c2accefc1441f9"
 
 [[package]]
 name = "tls_chacha20_poly1305"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=b6923593f9ebb2a2402500255f08e79764d8267c#b6923593f9ebb2a2402500255f08e79764d8267c"
+source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=2a4b54215bdae9cc227d66b250c2accefc1441f9#2a4b54215bdae9cc227d66b250c2accefc1441f9"
 
 [[package]]
 name = "tls_crypto"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=b6923593f9ebb2a2402500255f08e79764d8267c#b6923593f9ebb2a2402500255f08e79764d8267c"
+source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=2a4b54215bdae9cc227d66b250c2accefc1441f9#2a4b54215bdae9cc227d66b250c2accefc1441f9"
 dependencies = [
  "tls_aes_core",
  "tls_aes_gcm",
@@ -725,7 +729,7 @@ dependencies = [
 [[package]]
 name = "tls_hkdf"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=b6923593f9ebb2a2402500255f08e79764d8267c#b6923593f9ebb2a2402500255f08e79764d8267c"
+source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=2a4b54215bdae9cc227d66b250c2accefc1441f9#2a4b54215bdae9cc227d66b250c2accefc1441f9"
 dependencies = [
  "tls_hmac",
 ]
@@ -733,7 +737,7 @@ dependencies = [
 [[package]]
 name = "tls_hmac"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=b6923593f9ebb2a2402500255f08e79764d8267c#b6923593f9ebb2a2402500255f08e79764d8267c"
+source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=2a4b54215bdae9cc227d66b250c2accefc1441f9#2a4b54215bdae9cc227d66b250c2accefc1441f9"
 dependencies = [
  "tls_sha256",
  "tls_sha512",
@@ -742,17 +746,17 @@ dependencies = [
 [[package]]
 name = "tls_sha256"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=b6923593f9ebb2a2402500255f08e79764d8267c#b6923593f9ebb2a2402500255f08e79764d8267c"
+source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=2a4b54215bdae9cc227d66b250c2accefc1441f9#2a4b54215bdae9cc227d66b250c2accefc1441f9"
 
 [[package]]
 name = "tls_sha512"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=b6923593f9ebb2a2402500255f08e79764d8267c#b6923593f9ebb2a2402500255f08e79764d8267c"
+source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=2a4b54215bdae9cc227d66b250c2accefc1441f9#2a4b54215bdae9cc227d66b250c2accefc1441f9"
 
 [[package]]
 name = "tls_signatures"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=b6923593f9ebb2a2402500255f08e79764d8267c#b6923593f9ebb2a2402500255f08e79764d8267c"
+source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=2a4b54215bdae9cc227d66b250c2accefc1441f9#2a4b54215bdae9cc227d66b250c2accefc1441f9"
 dependencies = [
  "tls_sha256",
  "tls_sha512",
@@ -761,19 +765,19 @@ dependencies = [
 [[package]]
 name = "tls_x25519"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=b6923593f9ebb2a2402500255f08e79764d8267c#b6923593f9ebb2a2402500255f08e79764d8267c"
+source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=2a4b54215bdae9cc227d66b250c2accefc1441f9#2a4b54215bdae9cc227d66b250c2accefc1441f9"
 
 [[package]]
 name = "tls_x509"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=b6923593f9ebb2a2402500255f08e79764d8267c#b6923593f9ebb2a2402500255f08e79764d8267c"
+source = "git+https://github.com/jiayaoqijia/tls-rattle?rev=2a4b54215bdae9cc227d66b250c2accefc1441f9#2a4b54215bdae9cc227d66b250c2accefc1441f9"
 dependencies = [
  "tls_signatures",
 ]
 
 [[package]]
 name = "transition"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bls",
  "hashes",
@@ -785,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "types"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "hashes",
  "ssz",
@@ -794,11 +798,12 @@ dependencies = [
 
 [[package]]
 name = "validator"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "beacon_api",
  "bls",
  "config",
+ "database",
  "hashes",
  "http",
  "json",
@@ -815,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "validator_core"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "beacon_api",
  "bls",
@@ -835,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "vrf"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "hashes",
 ]
@@ -843,18 +848,18 @@ dependencies = [
 [[package]]
 name = "x25519"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"
 
 [[package]]
 name = "xmss"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "hashes",
 ]
 
 [[package]]
 name = "yaml"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "json",
 ]
@@ -862,4 +867,4 @@ dependencies = [
 [[package]]
 name = "yamux"
 version = "0.1.0"
-source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=37ef82755605fa37f662aaa5ecb35b0a1402c4c0#37ef82755605fa37f662aaa5ecb35b0a1402c4c0"
+source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=3eee2c5c2807aa71b0dbd2e90396d33e681a5f68#3eee2c5c2807aa71b0dbd2e90396d33e681a5f68"

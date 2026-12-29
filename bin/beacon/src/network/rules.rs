@@ -5,16 +5,11 @@ use crate::network::subnets::Subnets;
 use gossip::Topic;
 use gossipsub::{Clock, MessageId, Rules, TopicConfig};
 use hashes::sha256;
-use snappy::{compress, decompress};
+use snappy::{compress, decompress, decompressed_length};
 use types::{Fork, Spec};
 
-/// `MAX_PAYLOAD_SIZE` of the consensus specs.
+/// `MAX_PAYLOAD_SIZE` of the consensus specs. The types of most messages have a much lower limit.
 const MOST: usize = 10 * 1024 * 1024;
-
-/// The SSZ of a message.
-pub fn unpack(data: &[u8]) -> Option<Vec<u8>> {
-    decompress(data, MOST).ok()
-}
 
 /// A message of this node: its bytes on the network, and its id.
 pub fn pack(topic: &[u8], data: &[u8]) -> (Vec<u8>, MessageId) {
@@ -37,31 +32,64 @@ fn name_of(topic: &[u8], domain: u8, text: &[u8]) -> MessageId {
 /// The router has room for 1024 topics, and only forgets those that nobody follows. So names
 /// that a hostile node makes up must not count. There are some 200 topics for each digest.
 pub struct Beacon {
-    /// Those before the last change of the rules, of now, and after the next change.
-    digests: Vec<[u8; 4]>,
+    /// Those before the last change of the rules, of now, and after the next change, and the rules
+    /// themselves, with room for no more blobs than there ever are.
+    digests: Vec<([u8; 4], Spec)>,
     /// How many subnets for columns there are.
     columns: u64,
 }
 
 impl Beacon {
     pub fn new(clock: &Chain, epoch: u64) -> Beacon {
-        let mut digests = vec![clock.digest(epoch)];
+        let mut epochs = vec![epoch];
         if let Some(before) = clock.last_change(epoch) {
-            digests.push(clock.digest(before));
+            epochs.push(before);
         }
         if let Some(next) = clock.next_change(epoch) {
-            digests.push(clock.digest(next));
+            epochs.push(next);
+        }
+        // No block ever has more blobs than this, though the types have room for thousands.
+        let mut blobs = clock
+            .spec
+            .max_blobs_per_block
+            .max(clock.spec.max_blobs_per_block_electra);
+        for (_, most) in &clock.spec.blob_schedule {
+            blobs = blobs.max(*most);
+        }
+        let mut digests = Vec::new();
+        for epoch in epochs {
+            let mut s = clock.spec.at(clock.spec.fork_at(epoch));
+            s.max_blob_commitments_per_block = s.max_blob_commitments_per_block.min(blobs);
+            digests.push((clock.digest(epoch), s));
         }
         Beacon {
             digests,
             columns: clock.spec.data_column_sidecar_subnet_count,
         }
     }
+
+    /// The most bytes of SSZ that a message can have. What is longer than its type allows can't be
+    /// read, and breaks the rules.
+    fn most_bytes(&self, name: &[u8]) -> usize {
+        if let Some((digest, topic)) = Topic::read(name) {
+            for (own, s) in &self.digests {
+                if *own == digest {
+                    return topic.most_bytes(s).unwrap_or(MOST).min(MOST);
+                }
+            }
+        }
+        MOST
+    }
+
+    /// The SSZ of a message, unless it says that it has more bytes than it can have.
+    pub fn unpack(&self, topic: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+        decompress(data, self.most_bytes(topic)).ok()
+    }
 }
 
 impl Rules for Beacon {
     fn message_id(&self, topic: &[u8], data: &[u8]) -> MessageId {
-        match unpack(data) {
+        match self.unpack(topic, data) {
             Some(text) => name_of(topic, 1, &text),
             None => name_of(topic, 0, data),
         }
@@ -78,7 +106,19 @@ impl Rules for Beacon {
             _ => true,
         };
         // Numbers can be written with zeros in front, too.
-        is_there && self.digests.contains(&digest) && found.name(digest) == topic
+        is_there
+            && self.digests.iter().any(|(own, _)| *own == digest)
+            && found.name(digest) == topic
+    }
+
+    /// The router keeps the message as it came, and the chain gets it unpacked. One that is too long
+    /// isn't unpacked at all.
+    fn size(&self, topic: &[u8], data: &[u8]) -> usize {
+        let mut unpacked = decompressed_length(data).unwrap_or(0);
+        if unpacked > self.most_bytes(topic) {
+            unpacked = 0;
+        }
+        unpacked.saturating_add(data.len())
     }
 }
 
@@ -142,9 +182,12 @@ pub fn rating(s: &Spec, topic: Topic, clock: &Clock) -> TopicConfig {
         }
         // A quarter of the sync committee, in every slot. Prysm gives all four 0.4.
         Topic::SyncMessage(_) => TopicConfig::ethereum(clock, 0.1, 128.0, 1.0),
-        // A block isn't complete before these have come, so slow peers are swapped, as for
-        // blocks. They have little influence on scores, as the rest has.
-        Topic::Payload | Topic::Column(_) => TopicConfig::ethereum(clock, 0.05, 1.0, 20.0).timed(),
+        // A block isn't complete before these have come, so slow peers are swapped and other
+        // messages leave room for them, as for blocks. They have little influence on scores,
+        // as the rest has.
+        Topic::Payload | Topic::Column(_) => TopicConfig::ethereum(clock, 0.05, 1.0, 20.0)
+            .timed()
+            .vital(),
         // These have little influence but for messages that break the rules.
         _ => TopicConfig::ethereum(clock, 0.05, 1.0, 20.0),
     }

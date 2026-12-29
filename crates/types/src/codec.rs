@@ -25,7 +25,39 @@ pub trait Ssz: Sized {
     /// The size of every value, if they all have the same.
     fn fixed_size(s: &Spec) -> Option<usize>;
 
+    /// The most bytes that a value can have, if there is a limit.
+    fn most_bytes(s: &Spec) -> Option<usize> {
+        Self::fixed_size(s)
+    }
+
     fn write(&self, s: &Spec, out: &mut Vec<u8>);
+
+    /// Writes some values of the same size, one after the other.
+    fn write_all(items: &[Self], s: &Spec, out: &mut Vec<u8>) {
+        for item in items {
+            item.write(s, out);
+        }
+    }
+
+    /// How many bytes `write` adds.
+    fn length(&self, s: &Spec) -> usize {
+        match Self::fixed_size(s) {
+            Some(size) => size,
+            None => {
+                let mut whole = Vec::new();
+                self.write(s, &mut whole);
+                whole.len()
+            }
+        }
+    }
+
+    /// Adds `count` of the bytes that `write` adds, from `start` on. For long lists this takes
+    /// no longer than for short ones.
+    fn write_part(&self, s: &Spec, start: usize, count: usize, out: &mut Vec<u8>) {
+        let mut whole = Vec::new();
+        self.write(s, &mut whole);
+        add_part(&whole, start, count, out);
+    }
 
     /// Reads a value that takes up all of `bytes`.
     fn read(s: &Spec, bytes: &[u8]) -> Result<Self, Fault>;
@@ -68,6 +100,12 @@ pub fn encode<T: Ssz>(s: &Spec, value: &T) -> Vec<u8> {
     out
 }
 
+/// Adds `count` of some bytes, from `start` on, as far as they are there.
+pub(crate) fn add_part(bytes: &[u8], start: usize, count: usize, out: &mut Vec<u8>) {
+    let rest = bytes.get(start..).unwrap_or(&[]);
+    out.extend_from_slice(rest.get(..count).unwrap_or(rest));
+}
+
 macro_rules! whole_number {
     ($kind:ty, $size:expr) => {
         impl Ssz for $kind {
@@ -82,11 +120,22 @@ macro_rules! whole_number {
             }
 
             fn write(&self, _s: &Spec, out: &mut Vec<u8>) {
-                let bytes = self.to_le_bytes();
-                let mut i = 0;
-                while i < $size {
-                    out.push(bytes[i]);
-                    i += 1;
+                out.extend_from_slice(&self.to_le_bytes());
+            }
+
+            fn write_all(items: &[$kind], s: &Spec, out: &mut Vec<u8>) {
+                // Many at once, so that there are fewer looks at whether they have room.
+                let (many, rest) = items.as_chunks::<32>();
+                for numbers in many {
+                    let mut bytes = [0u8; 32 * $size];
+                    let places = bytes.as_chunks_mut::<{ $size }>().0;
+                    for (place, number) in places.iter_mut().zip(numbers) {
+                        *place = number.to_le_bytes();
+                    }
+                    out.extend_from_slice(&bytes);
+                }
+                for number in rest {
+                    number.write(s, out);
                 }
             }
 
@@ -266,6 +315,11 @@ impl Sizes {
         }
     }
 
+    /// The size of the container's heads.
+    pub fn heads(&self) -> usize {
+        self.total
+    }
+
     pub fn fixed(&self) -> Option<usize> {
         if self.is_fixed {
             Some(self.total)
@@ -279,6 +333,14 @@ impl Default for Sizes {
     fn default() -> Sizes {
         Sizes::new()
     }
+}
+
+/// Adds the most bytes that a field has besides its head to those of a container.
+pub fn add_most<T: Ssz>(s: &Spec, presence: Presence, most: Option<usize>) -> Option<usize> {
+    if presence != Presence::Here || T::fixed_size(s).is_some() {
+        return most;
+    }
+    Some(most?.saturating_add(T::most_bytes(s)?))
 }
 
 /// Writes a container: first each field's head, which is an offset for fields
@@ -317,6 +379,67 @@ impl Writer {
                 self.next += 1;
             }
             value.write(s, out);
+        }
+    }
+}
+
+/// Writes a part of what `Writer` does, without what comes before it.
+pub struct Cut {
+    /// Where the next field's head or body begins.
+    at: usize,
+    start: usize,
+    end: usize,
+    /// Where the next body begins that a head points to.
+    offset: usize,
+}
+
+impl Cut {
+    /// For the `count` bytes from `start` on, of a container whose heads have this size.
+    pub fn new(heads: usize, start: usize, count: usize) -> Cut {
+        Cut {
+            at: 0,
+            start,
+            end: start.saturating_add(count),
+            offset: heads,
+        }
+    }
+
+    /// How long the whole container is, once all heads were passed.
+    pub fn length(&self) -> usize {
+        self.offset
+    }
+
+    /// Goes past the next `length` bytes. Gives where the wanted ones among them begin, and how
+    /// many these are.
+    fn pass(&mut self, length: usize) -> (usize, usize) {
+        let first = self.start.saturating_sub(self.at).min(length);
+        let last = self.end.saturating_sub(self.at).min(length);
+        self.at = self.at.saturating_add(length);
+        (first, last.saturating_sub(first))
+    }
+
+    pub fn head<T: Ssz>(&mut self, s: &Spec, presence: Presence, value: &T, out: &mut Vec<u8>) {
+        if presence != Presence::Here {
+            return;
+        }
+        if let Some(size) = T::fixed_size(s) {
+            let (first, count) = self.pass(size);
+            if count > 0 {
+                value.write_part(s, first, count, out);
+            }
+            return;
+        }
+        let (first, count) = self.pass(OFFSET);
+        add_part(&(self.offset as u32).to_le_bytes(), first, count, out);
+        self.offset = self.offset.saturating_add(value.length(s));
+    }
+
+    pub fn body<T: Ssz>(&mut self, s: &Spec, presence: Presence, value: &T, out: &mut Vec<u8>) {
+        if presence == Presence::Here && T::fixed_size(s).is_none() {
+            let (first, count) = self.pass(value.length(s));
+            if count > 0 {
+                value.write_part(s, first, count, out);
+            }
         }
     }
 }
@@ -552,13 +675,45 @@ macro_rules! is_progressive {
     };
 }
 
+/// Gives a container that is declared `in parts` two more methods, with which its SSZ can be
+/// written part by part. Each field has the forks that have it, after a comma.
+#[macro_export]
+macro_rules! in_parts {
+    ([] $($rest:tt)*) => {};
+    ([parts] $name:ident { $($field:ident [$($when:tt)*];)* }) => {
+        impl $name {
+            /// How many bytes its SSZ has.
+            pub fn encoded_length(&self, s: &$crate::spec::Spec) -> usize {
+                let mut cut = $crate::codec::Cut::new($name::sizes(s).heads(), 0, 0);
+                let mut none = Vec::new();
+                $(cut.head(s, $crate::presence!(s $($when)*), &self.$field, &mut none);)*
+                cut.length()
+            }
+
+            /// Adds `count` bytes of its SSZ, from `start` on.
+            pub fn encode_part(
+                &self,
+                s: &$crate::spec::Spec,
+                start: usize,
+                count: usize,
+                out: &mut Vec<u8>,
+            ) {
+                let heads = $name::sizes(s).heads();
+                let mut cut = $crate::codec::Cut::new(heads, start, count);
+                $(cut.head(s, $crate::presence!(s $($when)*), &self.$field, out);)*
+                $(cut.body(s, $crate::presence!(s $($when)*), &self.$field, out);)*
+            }
+        }
+    };
+}
+
 /// Declares a container with all the fields that it has had in any fork, and
-/// for each field the forks that have it.
+/// for each field the forks that have it. A very long one is declared `in parts`.
 #[macro_export]
 macro_rules! container {
     (
         $(#[$about:meta])*
-        $name:ident $(progressive from $since:ident)? {
+        $name:ident $(progressive from $since:ident)? $(in $parts:ident)? {
             $($(#[$note:meta])* $field:ident: $kind:ty $([$($when:tt)*])?;)*
         }
     ) => {
@@ -584,6 +739,10 @@ macro_rules! container {
             }
         }
 
+        $crate::in_parts!([$($parts)?] $name {
+            $($field [$(, $($when)*)?];)*
+        });
+
         impl $crate::codec::Ssz for $name {
             fn zero(s: &$crate::spec::Spec) -> $name {
                 $name {
@@ -593,6 +752,16 @@ macro_rules! container {
 
             fn fixed_size(s: &$crate::spec::Spec) -> Option<usize> {
                 $name::sizes(s).fixed()
+            }
+
+            fn most_bytes(s: &$crate::spec::Spec) -> Option<usize> {
+                let mut most = Some($name::sizes(s).heads());
+                $(most = $crate::codec::add_most::<$kind>(
+                    s,
+                    $crate::presence!(s $(, $($when)*)?),
+                    most,
+                );)*
+                most
             }
 
             fn write(&self, s: &$crate::spec::Spec, out: &mut Vec<u8>) {

@@ -39,11 +39,13 @@ pub enum Event {
     },
     /// The end of an answer, and whether it went well.
     End(u64, bool),
-    /// A node wants blocks or columns. The stream is where the answer goes.
+    /// A node wants blocks or columns. The stream is where the answer goes. It ends with the chunk
+    /// with which it has `most` bytes, since that is what there is room for.
     Asked {
         peer: u64,
         stream: u32,
         request: Request,
+        most: usize,
     },
     /// How many nodes here are in each subnet of votes, of the sync committee and of
     /// columns.

@@ -9,7 +9,7 @@ use crate::chain::{Chain, may_be_whole};
 use crate::clock::{milliseconds, pause};
 use crate::desk::Desk;
 use crate::network::{Event, Order, Share};
-use crate::node::{Origin, Settings, Start, open};
+use crate::node::{Node, Origin, Settings, Start, open};
 use crate::proving::cells_of;
 use crate::queue::{Bell, Queue};
 use crate::reception::Reception;
@@ -44,11 +44,11 @@ const TOPICS: &str = "block,execution_payload_available,execution_payload";
 
 /// A block as the gossip brings it, with its payload and the columns of that which the node
 /// keeps.
-struct Made {
-    root: Root,
-    block: Vec<u8>,
-    payload: Vec<u8>,
-    columns: Vec<(u64, Vec<u8>)>,
+pub(super) struct Made {
+    pub(super) root: Root,
+    pub(super) block: Vec<u8>,
+    pub(super) payload: Vec<u8>,
+    pub(super) columns: Vec<(u64, Vec<u8>)>,
 }
 
 /// An event that the node told the clients of its Beacon API, with when it came.
@@ -60,13 +60,13 @@ struct Heard {
 }
 
 /// What the node under test does, as the maker hands it messages.
-struct Feed<'a, 'b> {
-    maker: &'a mut Maker<'b>,
+pub(super) struct Feed<'a, 'b> {
+    pub(super) maker: &'a mut Maker<'b>,
     events: &'a Queue<Event>,
     heard: &'a Mutex<Vec<Heard>>,
     client: &'a Client,
     /// Of the node's Beacon API.
-    port: u16,
+    pub(super) port: u16,
     /// Where the node's data is.
     folder: &'a Path,
     /// Whether the disk takes what the node saves.
@@ -79,7 +79,7 @@ struct Feed<'a, 'b> {
 
 impl Feed<'_, '_> {
     /// The next slot for which there is time to make a block.
-    fn next_slot(&mut self) -> u64 {
+    pub(super) fn next_slot(&mut self) -> u64 {
         self.maker.node.tick();
         let now = self.maker.node.store.current_slot();
         let start = self.maker.node.store.genesis_time_ms + (now + 1) * SLOT_MS;
@@ -102,7 +102,7 @@ impl Feed<'_, '_> {
     }
 
     /// Has the maker's validators make a block in a slot, with its payload.
-    fn make(&mut self, slot: u64) -> Made {
+    pub(super) fn make(&mut self, slot: u64) -> Made {
         self.wait_until(slot);
         let (root, signed, envelope) = self.maker.propose(slot);
         let s = self.maker.node.spec_at(slot);
@@ -136,7 +136,7 @@ impl Feed<'_, '_> {
     }
 
     /// Hands the node a message, as the gossip would. Gives when.
-    fn send(&mut self, topic: Topic, data: &[u8]) -> u64 {
+    pub(super) fn send(&mut self, topic: Topic, data: &[u8]) -> u64 {
         self.count += 1;
         self.events.put(Event::Message {
             id: [self.count; 20],
@@ -148,7 +148,7 @@ impl Feed<'_, '_> {
         milliseconds()
     }
 
-    fn send_columns(&mut self, made: &Made) -> u64 {
+    pub(super) fn send_columns(&mut self, made: &Made) -> u64 {
         let mut last = 0;
         for (subnet, data) in &made.columns {
             last = self.send(Topic::Column(*subnet), data);
@@ -157,7 +157,7 @@ impl Feed<'_, '_> {
     }
 
     /// When the node said something of a block, waiting up to so long for it.
-    fn wait_for(&self, topic: &str, root: &Root, most: u64) -> Option<u64> {
+    pub(super) fn wait_for(&self, topic: &str, root: &Root, most: u64) -> Option<u64> {
         let end = milliseconds() + most;
         loop {
             let found = self.when(topic, root);
@@ -177,7 +177,7 @@ impl Feed<'_, '_> {
     }
 
     /// Another node comes that is where this one is, so this one joins the gossip.
-    fn join(&self) {
+    pub(super) fn join(&self) {
         let status = StatusV2 {
             fork_digest: [0; 4],
             finalized_root: [0; 32],
@@ -253,7 +253,7 @@ impl Feed<'_, '_> {
 
     /// The votes of all validators of a slot for the maker's head, each by itself, with their
     /// subnets.
-    fn votes(&mut self, slot: u64) -> Vec<(u64, Vec<u8>)> {
+    pub(super) fn votes(&mut self, slot: u64) -> Vec<(u64, Vec<u8>)> {
         let data = self.maker.api(|api| api.vote_data(slot, 0)).unwrap();
         let store = &mut self.maker.node.store;
         let place = store.find(&data.beacon_block_root).unwrap();
@@ -355,7 +355,7 @@ fn listen(port: u16, heard: &Mutex<Vec<Heard>>) {
 }
 
 /// The rules of both nodes: Gloas begins in the second epoch.
-fn rules() -> Spec {
+pub(super) fn rules() -> Spec {
     let mut spec = Spec::minimal(Fork::Fulu);
     spec.slot_duration_ms = SLOT_MS;
     for fork in FORKS {
@@ -368,9 +368,34 @@ fn rules() -> Spec {
     spec
 }
 
+/// What both nodes start from.
+pub(super) struct Stage {
+    pub(super) spec: Spec,
+    /// Changes the genesis before they read it.
+    pub(super) change: fn(&mut BeaconState),
+    /// Changes each before it begins.
+    pub(super) ready: fn(&mut Node),
+}
+
+impl Stage {
+    fn plain() -> Stage {
+        Stage {
+            spec: rules(),
+            change: |_| {},
+            ready: |_| {},
+        }
+    }
+}
+
 /// The maker, a node with validators and an execution client that builds payloads with a
 /// blob each. It is ready once Gloas has begun.
-fn with_maker(spec: &Spec, folder: &Path, times: Genesis, act: impl FnOnce(&mut Maker)) {
+fn with_maker(
+    spec: &Spec,
+    folder: &Path,
+    times: Genesis,
+    ready: fn(&mut Node),
+    act: impl FnOnce(&mut Maker),
+) {
     let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
     let setup = Setup::from_json_text(text, true).unwrap();
     let blob = vec![0; 131_072];
@@ -407,7 +432,8 @@ fn with_maker(spec: &Spec, folder: &Path, times: Genesis, act: impl FnOnce(&mut 
         ignores_age: true,
         trusted: None,
     };
-    let node = open(&settings, times, Origin::File(&file)).unwrap();
+    let mut node = open(&settings, times, Origin::File(&file)).unwrap();
+    ready(&mut node);
     let orders = Queue::new();
     let mut maker = Maker {
         node,
@@ -429,7 +455,7 @@ fn with_maker(spec: &Spec, folder: &Path, times: Genesis, act: impl FnOnce(&mut 
 /// messages. It stops once `feed` is over. Gives the folder with its data, and the network's
 /// genesis.
 fn run(name: &str, mood: Mood, feed: impl FnOnce(&mut Feed) + Send) -> (PathBuf, Genesis) {
-    run_with(name, mood, true, feed)
+    run_on(name, mood, true, &Stage::plain(), feed)
 }
 
 /// Lets the disk take what the node saves once this goes.
@@ -448,12 +474,24 @@ fn run_with(
     has_disk: bool,
     feed: impl FnOnce(&mut Feed) + Send,
 ) -> (PathBuf, Genesis) {
-    let spec = rules();
+    run_on(name, mood, has_disk, &Stage::plain(), feed)
+}
+
+/// The same, from another start.
+pub(super) fn run_on(
+    name: &str,
+    mood: Mood,
+    has_disk: bool,
+    stage: &Stage,
+    feed: impl FnOnce(&mut Feed) + Send,
+) -> (PathBuf, Genesis) {
+    let spec = &stage.spec;
     let folder = std::env::temp_dir().join(format!("arrival-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    let state = genesis(&spec);
-    std::fs::write(folder.join("genesis.ssz"), encode(&spec, &state)).unwrap();
+    let mut state = genesis(spec);
+    (stage.change)(&mut state);
+    std::fs::write(folder.join("genesis.ssz"), encode(spec, &state)).unwrap();
     let times = Genesis {
         time: state.genesis_time,
         validators_root: state.genesis_validators_root,
@@ -463,7 +501,7 @@ fn run_with(
     let path = |name: &str| folder.join(name).to_str().unwrap().to_string();
     let (data, file) = (path("data"), path("genesis.ssz"));
     let settings = Settings {
-        spec: &spec,
+        spec,
         folder: &data,
         start: "",
         engine: Some((&client.url, &client.secret)),
@@ -473,6 +511,7 @@ fn run_with(
         trusted: None,
     };
     let mut node = open(&settings, times, Origin::File(&file)).unwrap();
+    (stage.ready)(&mut node);
     let port = free_port();
     let bell = Bell::new();
     let server = Server::new("127.0.0.1", Some(port), None, None, &bell).unwrap();
@@ -488,7 +527,7 @@ fn run_with(
             custody_group_count: 4,
         },
     };
-    let (reception, front) = Reception::new(server, &bell, &spec, Json::Null, identity);
+    let (reception, front) = Reception::new(server, &bell, spec, Json::Null, identity);
     let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
     let setup = Arc::new(Setup::from_json_text(text, true).unwrap());
     let watcher = node.watcher();
@@ -540,7 +579,7 @@ fn run_with(
         scope.spawn(move || {
             // Also if `feed` fails, so that the test ends.
             let _end = Freed(disk);
-            with_maker(&rules(), folder, times, |maker| {
+            with_maker(spec, folder, times, stage.ready, |maker| {
                 let mut fed = Feed {
                     maker,
                     events: &events,
@@ -579,7 +618,7 @@ fn copy_all(from: &Path, to: &Path) {
 }
 
 /// The node's data, as it would find it after a restart without its execution client.
-fn reopen(folder: &Path, times: Genesis, act: impl FnOnce(&mut crate::node::Node)) {
+fn reopen(folder: &Path, times: Genesis, act: impl FnOnce(&mut Node)) {
     let spec = rules();
     let data = folder.join("data");
     let settings = Settings {
@@ -754,6 +793,39 @@ fn a_payload_comes_before_its_block() {
     });
     reopen(&folder, times, |node| {
         assert!(node.database.envelope(&node.head).unwrap().is_some());
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Columns that came before their block find a place, however many a few nodes have made up.
+#[test]
+fn columns_come_after_many_made_up_ones() {
+    let (folder, _) = run("strange", Mood::Well, |feed| {
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        let s = feed.maker.node.spec_at(slot);
+        for from in 2..=6 {
+            for number in 0..200 {
+                let (subnet, data) = &made.columns[number % 2];
+                let mut sidecar = DataColumnSidecar::read(&s, data).unwrap();
+                sidecar.beacon_block_root = [from as u8; 32];
+                sidecar.beacon_block_root[0] = number as u8;
+                feed.events.put(Event::Message {
+                    id: [255; 20],
+                    topic: Topic::Column(*subnet),
+                    fork: Fork::Gloas,
+                    from,
+                    data: encode(&s, &sidecar),
+                });
+            }
+        }
+        pause(200);
+        feed.send_columns(&made);
+        pause(200);
+        feed.send(Topic::Block, &made.block);
+        feed.send(Topic::Payload, &made.payload);
+        let available = feed.wait_for("execution_payload_available", &made.root, 2000);
+        assert!(available.is_some());
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }

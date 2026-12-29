@@ -10,7 +10,7 @@ use crate::connection::Reach;
 use crate::desk::Desk;
 use crate::direct::Direct;
 use crate::network::Order;
-use crate::node::{Origin, Settings, open};
+use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
 use beacon_api::{NewBlock, Refusal, Validating, Wishes, to_json};
 use builder::{BID_MS, gas_limit_towards};
@@ -146,11 +146,16 @@ fn trusted_setup() -> Setup {
 /// the first epoch, whose checkpoint is the genesis since no block follows it there. The
 /// state's header keeps its root, so that blocks still build on the genesis.
 fn add_builders(chain: &mut Chain) {
-    let genesis = chain.node.head;
-    let place = chain.node.store.find(&genesis).unwrap();
-    chain
-        .node
-        .store
+    know_builders(&mut chain.node);
+    chain.desk.ready = None;
+    chain.desk.looked = None;
+}
+
+/// The same for a node that hasn't begun yet.
+pub(super) fn know_builders(node: &mut Node) {
+    let genesis = node.head;
+    let place = node.store.find(&genesis).unwrap();
+    node.store
         .at_block(place, |step| {
             let s = step.s.clone();
             let root = step.state.root(&s);
@@ -177,8 +182,6 @@ fn add_builders(chain: &mut Chain) {
             step.state.finalized_checkpoint = checkpoint;
         })
         .unwrap();
-    chain.desk.ready = None;
-    chain.desk.looked = None;
 }
 
 /// What a bid has to say for the block that is ready.

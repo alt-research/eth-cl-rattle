@@ -205,9 +205,11 @@ impl Exploring for Api<'_, '_> {
 
     /// The checks are those for what comes from the network.
     fn take_operation(&mut self, operation: Operation) -> Result<(), Refusal> {
+        let s = self.node.settings.spec;
         match operation {
             Operation::AttesterSlashing(slashing) => {
                 if self.check(|gate| gate.attester_slashing(&slashing))? {
+                    self.teller.attester_slashing(s, &slashing);
                     // What can't count here is still good for others.
                     let _ = self.node.store.on_attester_slashing(&slashing);
                     self.desk.pools.operations.add_attester_slashing(&slashing);
@@ -216,12 +218,14 @@ impl Exploring for Api<'_, '_> {
             }
             Operation::ProposerSlashing(slashing) => {
                 if self.check(|gate| gate.proposer_slashing(&slashing))? {
+                    self.teller.proposer_slashing(s, &slashing);
                     self.desk.pools.operations.add_proposer_slashing(&slashing);
                     self.spread(Topic::ProposerSlashing, &slashing);
                 }
             }
             Operation::CredentialsChange(change) => {
                 if self.check(|gate| gate.credentials_change(&change))? {
+                    self.teller.credentials_change(s, &change);
                     self.desk.pools.operations.add_credentials_change(&change);
                     self.spread(Topic::CredentialsChange, &change);
                 }

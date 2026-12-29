@@ -327,8 +327,34 @@ five minutes. It keeps at least three peers in each subnet that it needs: those 
 that it keeps, of its validators' duties, its two long-lived subnets of votes, and the sync
 committee's. First go those with a bad score, then those in none of these subnets, and then those
 whose subnets have the most others, the newest first, as in Lighthouse and Lodestar. A fifth of
-the target stay of those that it dialed itself, and a peer stays for its first minute, until its
-subnets are known.
+the target stay of those that it dialed itself, and it dials more until there are so many, also if
+others have taken all places. A peer stays for its first minute, until its subnets are known.
+
+**Slow and silent peers.** What a peer doesn't take stays in this node's memory, so it has limits. For
+one peer, up to four answers of the longest kind may be prepared or wait, 64 MiB, and for all peers
+together 512 MiB. Each may have a quarter of what is left of that, but at least 1 MiB, so there
+is always something for those that come later. Of each kind of request, a peer gets two answers at a
+time, and the next ones wait. If it takes less than 64 KiB in half a minute, its answer is cut off, and
+if that is gossip, it has to go. RPCs of gossip that have begun may have 128 MiB together, and the
+one that began first makes room. [`crates/link`](../crates/link/README.md) gives the reasons for these numbers.
+
+From one address of the internet, at most eight connections may come in, or from one /64 of IPv6.
+Private addresses have no such limit, since all containers of a machine can have the same one. At
+most 32 connections may be here on which nobody has said yet who they are. With more, the oldest one
+of the address that has the most of them makes room. Over QUIC, the new one first has to prove its address.
+At most a fourth of the target, but at least 16, may be connections that others opened from one /24, or
+from one /48 of IPv6. When so many others are here that there is no place left, a fifth of the target,
+but at least eight, still are for nodes that this one dials.
+
+**Peers that want too much.** How often others may connect is limited in time, for each address, each
+network and all, before any handshake. The book of known nodes has room for few of each address, and
+keeps those that have answered. Where things wait that others have sent, such as blocks without a parent,
+whoever has the most gives way. What peers ask for is answered in turns, one request of each. All
+connections over QUIC may have 640 MiB together on their way. With the usual target that is 4 MiB for each,
+and with 200 peers it is 1.4 MiB. In 12 seconds, the log has at most 16 lines about blocks that are wrong,
+and 32 about nodes that come and go, and then says how many it left out. A message of gossip is only
+unpacked if it isn't longer than its type allows, so a vote has at most 240 bytes from Electra to Heze.
+[`crates/peers`](../crates/peers/README.md#what-others-can-take) has these numbers and the reasons for them.
 
 ### Older blocks
 
@@ -969,15 +995,20 @@ has the results.
 
 `--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`
 and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both listen on
-127.0.0.1, unless `--http-address` says otherwise, and have no password. On 127.0.0.1, the API only
-answers clients that call this machine `localhost` or by an address, since a web page in a browser
-there could use it under a name of its own otherwise. Behind a proxy that passes another name on,
-`--http-host-allowlist` adds that name.
+127.0.0.1, unless `--http-address` says otherwise, and have no password. On 127.0.0.1, the API without
+TLS and the metrics only answer clients that call this machine `localhost` or by an address, since a web
+page in a browser there could use them under a name of its own otherwise. Requests that such a browser
+sends for pages of other servers are refused, too, as it says in `Sec-Fetch-Site` or `Origin`. The status
+is 403 for both. Behind a proxy that passes another name on, `--http-host-allowlist` adds that name. With
+`--http-host-allowlist='*'`, any name and any page will do. This is what a proxy needs that lets pages from
+elsewhere read the answers, with `Access-Control-Allow-Origin`: the node itself never allows that. On
+other addresses, such as in a container, there are no such limits unless this option is given.
 
 Answers about states are made on two threads beside the chain, one for those that can take long, such
 as all validators or a whole state, and one for the others. What the API can't do:
 
-- No blocks with blobs from before Fulu, also from builders.
+- No blocks with blobs from before Fulu, also from builders. While the execution client puts some into its
+  payloads, the node makes no block of its own there.
 - Only states since the last final one are there, and those of empty slots only by their
   number. If nothing becomes final for long, older ones among them [aren't, either](CLIENTS.md#how-many-states-fit-in-memory).
 - While the execution client is away, the node answers and says so, but adds no blocks.

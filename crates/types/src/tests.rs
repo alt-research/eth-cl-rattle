@@ -3,8 +3,8 @@
 
 use crate::compare::{Difference, MOST, compare_items};
 use crate::{
-    Capacity, Checkpoint, ConsolidationRequest, Fork, PqSignature, Root, Seq, Spec, Ssz, Tracked,
-    Validator, encode, shape,
+    BeaconState, Capacity, Checkpoint, ConsolidationRequest, FORKS, Fork, PqSignature, Root, Seq,
+    Spec, Ssz, Tracked, Validator, encode, shape,
 };
 
 fn places(found: &[Difference]) -> Vec<String> {
@@ -274,4 +274,109 @@ fn slashings_of_attesters_have_a_pause() {
     // A network that names no epoch has no pause, whatever its fork.
     let s = Spec::minimal(Fork::Gloas);
     assert!(s.slashes_attesters(0) && s.slashes_attesters(1 << 40));
+}
+
+/// Many values at once, as one after the other.
+#[test]
+fn many_values_are_written_as_each_is() {
+    fn check<T: Ssz>(s: &Spec, items: &[T], bytes: impl Fn(&T) -> Vec<u8>) {
+        for count in (0..=items.len()).step_by(if items.len() > 100 { 1 } else { 3 }) {
+            let mut out = b"ab".to_vec();
+            T::write_all(&items[..count], s, &mut out);
+            let mut expected = b"ab".to_vec();
+            for item in &items[..count] {
+                expected.extend(bytes(item));
+            }
+            assert!(out == expected, "{count} of {}", std::any::type_name::<T>());
+        }
+    }
+    let number = |i: u64| i.wrapping_mul(0x0123_4567_89ab_cdef);
+    let s = Spec::minimal(Fork::Electra);
+    let eights: Vec<u64> = (0..130).map(number).collect();
+    check(&s, &eights, |number| number.to_le_bytes().to_vec());
+    let twos: Vec<u16> = (0..130).map(|i| number(i) as u16).collect();
+    check(&s, &twos, |number| number.to_le_bytes().to_vec());
+    let ones: Vec<u8> = (0..130).map(|i| number(i) as u8).collect();
+    check(&s, &ones, |number| vec![*number]);
+
+    let mut validators = Vec::new();
+    for i in 0..40u64 {
+        let mut validator = Validator::zero(&s);
+        validator.pubkey = [i as u8 + 1; 48];
+        validator.withdrawal_credentials = [i as u8 + 50; 32];
+        validator.effective_balance = number(i + 1);
+        validator.activation_eligibility_epoch = number(i + 2);
+        validator.activation_epoch = number(i + 3);
+        validator.exit_epoch = number(i + 4);
+        validator.withdrawable_epoch = number(i + 5);
+        if i % 3 == 0 {
+            validator.set_slashed();
+        }
+        validators.push(validator);
+    }
+    // The order of the fields is that of `EarlyValidator`, whose code comes from its declaration.
+    check(&s, &validators, |validator| encode(&s, &validator.early()));
+    let s = Spec::minimal(*FORKS.last().unwrap());
+    check(&s, &validators, |validator| {
+        encode(&s, &validator.post_quantum())
+    });
+}
+
+/// Any part of a state's bytes is the same as in all of them.
+#[test]
+fn parts_of_a_state() {
+    for fork in FORKS {
+        let s = Spec::minimal(fork);
+        for count in [0u64, 1, 31, 32, 33, 1100] {
+            let mut state = BeaconState::zero(&s);
+            for i in 0..count {
+                let mut validator = Validator::zero(&s);
+                validator.pubkey[..8].copy_from_slice(&i.to_le_bytes());
+                validator.exit_epoch = i * i;
+                state.validators.push(validator);
+                state.balances.push(i.wrapping_mul(0x0123_4567_89ab_cdef));
+                state.previous_epoch_participation.push(i as u8);
+                state.current_epoch_participation.push(!i as u8);
+                state.inactivity_scores.push(!i);
+            }
+            let whole = encode(&s, &state);
+            let length = whole.len();
+            assert_eq!(state.encoded_length(&s), length);
+            let check = |start: usize, count: usize| {
+                let mut out = b"ab".to_vec();
+                state.encode_part(&s, start, count, &mut out);
+                let end = start.saturating_add(count).min(length);
+                let expected = whole.get(start..end).unwrap_or(&[]);
+                assert!(
+                    out[..2] == *b"ab" && out[2..] == *expected,
+                    "{count} from {start} of {length}, {}, {} validators",
+                    fork.name(),
+                    state.validators.len()
+                );
+            };
+            for (start, count) in [(0, 0), (0, length), (0, usize::MAX), (length, 9)] {
+                check(start, count);
+            }
+            check(length - 1, 1);
+            check(length + 7, 9);
+            check(usize::MAX, usize::MAX);
+            let mut random = 11u64;
+            for size in [1, 7, 8, 121, 200, 5000, 100_000] {
+                for _ in 0..60 {
+                    random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    check(
+                        (random >> 30) as usize % length,
+                        (random >> 20) as usize % size + 1,
+                    );
+                }
+            }
+            for size in [997, 4096] {
+                let mut all = Vec::new();
+                for i in 0..length.div_ceil(size) {
+                    state.encode_part(&s, i * size, size, &mut all);
+                }
+                assert!(all == whole);
+            }
+        }
+    }
 }

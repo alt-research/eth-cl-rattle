@@ -1,6 +1,7 @@
 // What the API needs to know from the node.
 
 use crate::about::{About, Length, Taken};
+use crate::events::Topics;
 use crate::ids::Id;
 use crate::request::Request;
 use crate::response::Response;
@@ -186,8 +187,8 @@ pub trait Node {
         false
     }
 
-    /// A client gets events from now on.
-    fn has_listener(&mut self) {}
+    /// A client gets events of these topics from now on.
+    fn has_listener(&mut self, _topics: Topics) {}
 
     /// Takes over a question that needs a state, or doesn't: `None` has it answered here, with
     /// `find_state` and the others. A node that takes one over can hand the state to another

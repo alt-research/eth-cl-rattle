@@ -1,5 +1,6 @@
 // One connection, from its first byte on.
 
+use crate::progress::Progress;
 use gossipsub::{PROTOCOLS, Version};
 use identify::{IDENTIFY, Info, LARGEST_INFO};
 use noise::Entropy;
@@ -20,8 +21,13 @@ const CONFIG: Config = Config {
 /// for the rest.
 pub const LONGEST_RPC: usize = 12_234_442;
 
-/// A node that lets so many bytes wait is too slow.
+/// A node that lets so many bytes of one stream wait is too slow. An answer has half as many, so
+/// this is for gossip.
 pub const MOST_WAITING: usize = 32 * 1024 * 1024;
+
+/// How long an RPC of gossip may take from its first byte to its last, in milliseconds. The
+/// longest one takes so long over a line of 1.6 Mbit/s, and a block is of no use after a slot.
+pub const RPC_PATIENCE: u64 = 60_000;
 
 /// How many bytes of RPCs are held until this side's stream for gossip is agreed on.
 /// Others send their subscriptions first, which take a few kilobytes.
@@ -30,6 +36,10 @@ pub const MOST_HELD: usize = 1024 * 1024;
 /// How many requests of one kind may be on their way in at once, as `MAX_CONCURRENT_REQUESTS` in
 /// the specs. What has come of them is in memory, and only whole ones count for the quotas.
 pub const MOST_COMING: usize = 2;
+
+/// With so many streams on which something was sent, those are left out that are over. Of others
+/// there are no more than the connection's 128 streams.
+pub(crate) const MOST_OUTGOING: usize = 256;
 
 /// Who has opened the connection.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,6 +101,19 @@ enum Role {
 struct Stream {
     id: u32,
     role: Role,
+}
+
+/// What was sent on a stream, until the other node has taken all of it. A stream that was finished
+/// or cut off can still have bytes that wait.
+pub(crate) struct Outgoing {
+    id: u32,
+    /// What it answers, or nothing for gossip.
+    protocol: Option<Protocol>,
+    /// How many bytes were sent since the first one, and how many waited when they were counted.
+    given: u64,
+    waiting: usize,
+    progress: Progress,
+    is_cut: bool,
 }
 
 /// The connection under the streams: yamux over Noise on TCP, or QUIC with TLS.
@@ -179,6 +202,12 @@ pub struct Link {
     /// yet, and how many bytes they have.
     held: Vec<Vec<u8>>,
     held_bytes: usize,
+    /// How many bytes are here of an RPC that isn't whole, and since when, as far as somebody asked.
+    unfinished: usize,
+    since: Option<u64>,
+    /// What the other node hasn't taken yet, and how many bytes those are at most.
+    pub(crate) outgoing: Vec<Outgoing>,
+    waits: usize,
     /// How many requests there were.
     asked: u64,
     error: Option<&'static str>,
@@ -297,6 +326,10 @@ impl Link {
             gossip: None,
             held: Vec::new(),
             held_bytes: 0,
+            unfinished: 0,
+            since: None,
+            outgoing: Vec::new(),
+            waits: 0,
             asked: 0,
             error: None,
         };
@@ -517,6 +550,7 @@ impl Link {
             Some(Role::GossipOut) => {
                 self.gossip = Some(id);
                 self.add(id, Role::GossipOut);
+                self.begin(id, None);
                 if let Some(version) = version(name) {
                     news.push(News::Gossips(version));
                 }
@@ -571,6 +605,8 @@ impl Link {
                 self.take(old);
                 self.connection.reset(old);
             }
+            self.unfinished = 0;
+            self.since = None;
             self.add(id, Role::GossipIn(Vec::new()));
         } else if let Some(protocol) = protocol(name)
             && protocol.is_served(s.fork)
@@ -661,12 +697,17 @@ impl Link {
                 }
             }
         }
+        if used > 0 {
+            // What is left belongs to another one, which has only begun.
+            self.since = None;
+        }
         // A long RPC comes in many parts, so it isn't moved each time.
         let input = if used == 0 {
             input
         } else {
             input.get(used..).unwrap_or(&[]).to_vec()
         };
+        self.unfinished = input.len();
         self.add(id, Role::GossipIn(input));
     }
 
@@ -696,7 +737,7 @@ impl Link {
         }
         match reader.finish(s) {
             Ok(request) => {
-                self.add(id, Role::Answering);
+                self.begin_answer(id, protocol);
                 news.push(News::Asked(id, request));
             }
             Err(_) => self.refuse(id, protocol, news),
@@ -715,7 +756,7 @@ impl Link {
         match self.take(id) {
             Some(Role::Asked(protocol, reader)) => match reader.finish(s) {
                 Ok(request) => {
-                    self.add(id, Role::Answering);
+                    self.begin_answer(id, protocol);
                     news.push(News::Asked(id, request));
                 }
                 Err(_) => self.refuse(id, protocol, news),
@@ -733,7 +774,10 @@ impl Link {
             Some(Role::GossipOut) => self.add(id, Role::GossipOut),
             Some(Role::Answering) => self.add(id, Role::Answering),
             Some(Role::Asking(number, _)) => news.push(News::Failed(number, Reason::Cut)),
-            Some(Role::GossipIn(_)) => self.connection.finish(id),
+            Some(Role::GossipIn(_)) => {
+                self.unfinished = 0;
+                self.connection.finish(id);
+            }
             Some(Role::Identify(_)) | None => {}
         }
     }
@@ -745,6 +789,7 @@ impl Link {
                 news.push(News::Failed(number, reason));
             }
             Some(Role::GossipOut) => self.fail("it doesn't take gossip"),
+            Some(Role::GossipIn(_)) => self.unfinished = 0,
             _ => {}
         }
     }
@@ -783,6 +828,39 @@ impl Link {
         }
     }
 
+    /// Lets a request be answered on its stream.
+    fn begin_answer(&mut self, id: u32, protocol: Protocol) {
+        self.add(id, Role::Answering);
+        self.begin(id, Some(protocol));
+    }
+
+    /// Counts what is sent on a stream from now on.
+    fn begin(&mut self, id: u32, protocol: Option<Protocol>) {
+        // Those that are over are only left out when they are counted, and a node can ask for many
+        // small things between two looks.
+        if self.outgoing.len() >= MOST_OUTGOING {
+            self.count();
+        }
+        self.outgoing.push(Outgoing {
+            id,
+            protocol,
+            given: 0,
+            waiting: 0,
+            progress: Progress::NONE,
+            is_cut: false,
+        });
+    }
+
+    fn note_sent(&mut self, id: u32, size: usize) {
+        for out in self.outgoing.iter_mut() {
+            if out.id == id {
+                out.given = out.given.saturating_add(size as u64);
+                out.waiting = out.waiting.saturating_add(size);
+            }
+        }
+        self.waits = self.waits.saturating_add(size);
+    }
+
     /// Whether an answer can still be sent on a stream.
     pub fn is_answering(&self, id: u32) -> bool {
         for stream in &self.streams {
@@ -793,10 +871,16 @@ impl Link {
         false
     }
 
+    /// Whether the other node still waits for an answer on a stream. Over QUIC, one that gives up
+    /// only says that it reads no more, so the stream is asked whether it takes anything.
+    pub fn is_awaited(&mut self, id: u32) -> bool {
+        self.is_answering(id) && self.connection.send(id, &[])
+    }
+
     /// Sends a chunk of an answer.
     pub fn send(&mut self, id: u32, chunk: &[u8]) {
-        if self.is_answering(id) {
-            self.connection.send(id, chunk);
+        if self.is_answering(id) && self.connection.send(id, chunk) {
+            self.note_sent(id, chunk.len());
             self.check_waiting(id);
         }
     }
@@ -804,6 +888,99 @@ impl Link {
     /// How many bytes of an answer the other node hasn't taken yet.
     pub fn waiting(&mut self, id: u32) -> usize {
         self.connection.waiting(id)
+    }
+
+    /// Counts what the other node hasn't taken yet. This looks at each stream, so it isn't for each
+    /// time that something comes.
+    pub fn count(&mut self) {
+        let mut waits = 0usize;
+        for mut out in std::mem::take(&mut self.outgoing) {
+            out.waiting = self.connection.waiting(out.id);
+            waits = waits.saturating_add(out.waiting);
+            // Nothing more comes on a stream that was finished or cut off.
+            if out.waiting > 0 || self.streams.iter().any(|stream| stream.id == out.id) {
+                self.outgoing.push(out);
+            }
+        }
+        self.waits = waits;
+    }
+
+    /// How many bytes the other node hasn't taken yet, of answers and of gossip: as many as there
+    /// were at the last `count`, and all that came since.
+    pub fn waits(&self) -> usize {
+        self.waits
+    }
+
+    /// How many of these bytes are of answers.
+    pub fn answers_wait(&self) -> usize {
+        let mut waits = 0usize;
+        for out in &self.outgoing {
+            if out.protocol.is_some() {
+                waits = waits.saturating_add(out.waiting);
+            }
+        }
+        waits
+    }
+
+    /// How many answers to such requests have more than `little` bytes that the other node hasn't
+    /// taken yet. Over QUIC, it may have the rest already and ask for more, before it has confirmed that.
+    pub fn answers(&self, protocol: Protocol, little: usize) -> usize {
+        let mut count = 0usize;
+        for out in &self.outgoing {
+            if out.protocol == Some(protocol) && out.waiting > little {
+                count = count.saturating_add(1);
+            }
+        }
+        count
+    }
+
+    /// Looks at `now`, in milliseconds, how far the other node is with what was sent to it and
+    /// with what it sends. Do this about once a second. Answers of which it takes hardly
+    /// anything are cut off, and this gives how many. The connection fails if the bytes of
+    /// such an answer stay, or if anything else doesn't go on.
+    pub fn look(&mut self, now: u64) -> usize {
+        self.count();
+        let mut late = Vec::new();
+        let mut is_stuck = false;
+        for out in self.outgoing.iter_mut() {
+            if !out.progress.is_stuck(out.given, out.waiting, now) {
+                continue;
+            }
+            // QUIC keeps the bytes of a stream that was cut off until the other side has
+            // confirmed that, so a node could hold them by saying nothing.
+            if out.protocol.is_none() || out.is_cut {
+                is_stuck = true;
+            } else {
+                out.is_cut = true;
+                out.progress = Progress::NONE;
+                late.push(out.id);
+            }
+        }
+        for id in &late {
+            self.take(*id);
+            self.connection.reset(*id);
+        }
+        if is_stuck {
+            self.fail("it is too slow");
+        }
+        if let Some((since, _)) = self.unfinished(now)
+            && now.saturating_sub(since) > RPC_PATIENCE
+        {
+            self.fail("an RPC takes too long");
+        }
+        late.len()
+    }
+
+    /// Since when an RPC of gossip is on its way to this node that isn't whole yet, and how many
+    /// bytes of it are here. It counts from the first time that this was asked.
+    pub fn unfinished(&mut self, now: u64) -> Option<(u64, usize)> {
+        if self.unfinished == 0 {
+            self.since = None;
+            return None;
+        }
+        let since = self.since.unwrap_or(now);
+        self.since = Some(since);
+        Some((since, self.unfinished))
     }
 
     fn check_waiting(&mut self, id: u32) {
@@ -825,8 +1002,10 @@ impl Link {
         if let Some(id) = self.gossip {
             let mut out = Vec::new();
             put_framed(&mut out, rpc);
-            self.connection.send(id, &out);
-            self.check_waiting(id);
+            if self.connection.send(id, &out) {
+                self.note_sent(id, out.len());
+                self.check_waiting(id);
+            }
         }
     }
 

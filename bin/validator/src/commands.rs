@@ -19,7 +19,7 @@ use validator_core::builders::{DEFINITIONS, Definitions};
 use validator_core::per_key::Defaults;
 
 /// What `--version` says.
-pub const VERSION: &str = "eth-cl-rattle/v0.5.2/x86_64-linux";
+pub const VERSION: &str = "eth-cl-rattle/v0.5.3/x86_64-linux";
 
 const USAGE: &str =
     "usage: validator run --beacon-nodes URL[,URL...] [--beacon-nodes-tls-certs FILE[,FILE...]]
@@ -35,6 +35,7 @@ const USAGE: &str =
                      [--validators-external-signer-tls-cert-file FILE
                       --validators-external-signer-tls-key-file FILE]
                      [--http] [--http-address IP] [--http-port PORT] [--http-token-path FILE]
+                     [--http-host-allowlist NAME,...]
                      [--http-tls-cert FILE --http-tls-key FILE]
                      [--builder-proposals [--builder-boost-factor N] [--builder-min-bid GWEI]]
                      [--distributed]
@@ -44,6 +45,8 @@ const USAGE: &str =
                      [--threads N] [--height N] NAME
        validator make-registration --data-dir FOLDER --validators-dir FOLDER
                      --secrets-dir FOLDER --chain-id N [--sweep-threshold ETH] NAME VALIDATOR
+       validator make-deposit --validators-dir FOLDER --secrets-dir FOLDER
+                     [--amount ETH] [--sweep-threshold ETH] NAME ADDRESS
        validator export-leaves --data-dir FOLDER FILE
        validator exit --help
        validator --version
@@ -90,7 +93,10 @@ has --validators-external-signer-timeout milliseconds for each signature (5000).
 --http starts the key manager API on --http-address (127.0.0.1) and --http-port
 (5062). Each request needs the token in --http-token-path, which is made if it isn't
 there (FOLDER/api-token.txt in --data-dir). With --http-tls-cert and --http-tls-key,
-PEM files of a certificate and its key (P-256 or Ed25519), it has TLS 1.3.
+PEM files of a certificate and its key (P-256 or Ed25519), it has TLS 1.3. While it is on
+127.0.0.1 without TLS, clients have to call this machine localhost or by an address, and
+what a browser sends for a web page from elsewhere is refused. --http-host-allowlist adds
+names, and sets both limits if it is elsewhere or has TLS. * allows any name and any page.
 
 An address can be https://, with TLS 1.3. The server's certificate is always checked:
 against the roots in --beacon-nodes-tls-certs for the nodes and in
@@ -118,6 +124,11 @@ key VALIDATOR: its withdrawal address has to send that to the contract of EIP-84
 Izar, early enough to be final then. --chain-id is the one of the execution layer. The key
 signs it, so `run` has to be stopped for a moment here, too. From Izar on, a balance above
 --sweep-threshold is paid out, if one is given.
+
+`make-deposit` prints what starts a new validator with the key NAME: a call of the deposit
+contract, to be sent with --amount (32 ETH unless given) by anyone. Send it only once Izar is
+there: before that, the stake is lost. All that is paid out goes to ADDRESS, which can't be
+changed later. Another call for the same key adds to its stake.
 
 Such a key may sign only once with each of its 2^32 leaves. Which ones are used is in
 --data-dir too, on the disk before a signature leaves, and `run` doesn't start if this is
@@ -152,6 +163,8 @@ struct Options {
     http: bool,
     http_address: Option<String>,
     http_port: u16,
+    /// The names that clients may call this machine, with commas between them.
+    http_hosts: Option<String>,
     token_path: Option<String>,
     wants_builders: bool,
     boost_factor: Option<String>,
@@ -160,6 +173,7 @@ struct Options {
     height: Option<u32>,
     chain_id: Option<u64>,
     sweep_threshold: u16,
+    amount: u64,
     paths: Vec<String>,
 }
 
@@ -231,6 +245,7 @@ fn options() -> Result<Options, String> {
         http: false,
         http_address: None,
         http_port: HTTP_PORT,
+        http_hosts: None,
         token_path: None,
         wants_builders: false,
         boost_factor: None,
@@ -239,6 +254,7 @@ fn options() -> Result<Options, String> {
         height: None,
         chain_id: None,
         sweep_threshold: 0,
+        amount: 32,
         paths: Vec::new(),
     };
     let mut arguments = arguments()?.into_iter();
@@ -270,6 +286,7 @@ fn options() -> Result<Options, String> {
             "--http-tls-cert" => &mut options.api_cert,
             "--http-tls-key" => &mut options.api_key,
             "--http-address" => &mut options.http_address,
+            "--http-host-allowlist" => &mut options.http_hosts,
             "--http-token-path" => &mut options.token_path,
             "--http" => {
                 options.http = true;
@@ -319,6 +336,10 @@ fn options() -> Result<Options, String> {
             }
             "--chain-id" => {
                 options.chain_id = Some(positive(joined.or_else(|| arguments.next()), &argument)?);
+                continue;
+            }
+            "--amount" => {
+                options.amount = positive(joined.or_else(|| arguments.next()), &argument)?;
                 continue;
             }
             "--sweep-threshold" => {
@@ -492,6 +513,7 @@ fn run(options: &Options) -> Result<(), String> {
             address: options.http_address.as_deref().unwrap_or("127.0.0.1"),
             port: options.http_port,
             token_path: options.token_path.as_deref(),
+            hosts: options.http_hosts.as_deref(),
         })
     } else {
         None
@@ -616,6 +638,25 @@ fn make_registration(options: &Options) -> Result<(), String> {
     })
 }
 
+fn make_deposit(options: &Options) -> Result<(), String> {
+    let [name, address] = options.paths.as_slice() else {
+        return Err(format!(
+            "make-deposit needs the name of a key and an address\n\n{USAGE}"
+        ));
+    };
+    let Some(address) = fixed(address) else {
+        return Err(format!("{address} isn't an address"));
+    };
+    registering::deposit(&registering::Stake {
+        keystores: needed(&options.keystores, "--validators-dir")?,
+        passwords: needed(&options.passwords, "--secrets-dir")?,
+        name,
+        address,
+        amount: options.amount,
+        sweep_threshold: options.sweep_threshold,
+    })
+}
+
 /// Does what the arguments say.
 pub fn main() -> ExitCode {
     let is_exit = matches!(arguments().as_deref(), Ok([first, ..]) if first == "exit");
@@ -648,6 +689,7 @@ fn others() -> Result<(), String> {
             "export" => export(&options),
             "make-key" => make_key(&options),
             "make-registration" => make_registration(&options),
+            "make-deposit" => make_deposit(&options),
             "export-leaves" => export_leaves(&options),
             "" => Err(USAGE.to_string()),
             other => Err(format!("there is no command {other}\n\n{USAGE}")),

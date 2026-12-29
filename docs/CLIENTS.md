@@ -87,6 +87,19 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Waiting longer before dialing a node again whose goodbye said that it was full | Lighthouse, Lodestar |
 | Asking for a status at once, and answering first and judging afterwards | All clients |
 | At most two open requests of a kind for each node | The consensus specs |
+| A time limit for a node that takes hardly anything of an answer, after which its stream ends | Lighthouse, Teku and Lodestar, with ten seconds for each chunk; here it is [half a minute](../crates/link/README.md#how-much-may-wait-and-for-how-long) |
+| Counting a request until its answer is gone, and not only until it is written | Lighthouse |
+| A limit for what waits for one node and for what waits for all | go-libp2p, for all memory; Teku, for open streams |
+| Each node may have a part of the memory that is still free, so that some is always left for others | The shared memory of network switches: "Dynamic queue length thresholds" by A. Choudhury and E. Hahne |
+| At most eight connections from one address, and 32 whose handshake isn't over | go-libp2p |
+| The address with the most connections makes room for a new one | Bitcoin Core, by groups of addresses |
+| Limits in time for new connections, for one address, one network and all, before any handshake, and proving the address over QUIC when many come | go-libp2p |
+| At most a part of the connections that others open from one network | go-libp2p for a /48; Bitcoin Core, which groups addresses by network |
+| Keeping apart the nodes that somebody only named and those that have answered, and dialing both in turns | Bitcoin Core, with its two tables |
+| A limit for the known nodes of one address and one network | The tables of discv5, and Bitcoin Core |
+| Where there are more things than places, whoever has the most loses the last one | "Stochastic fairness queueing" by P. McKenney, for the packets of routers |
+| Answering what nodes ask for in turns, one request of each | RFC 970 by J. Nagle, for the packets of routers |
+| A message of gossip is only unpacked if it isn't longer than its type allows | Lodestar, for all topics. Lighthouse has a limit for bids. |
 | Blocks in ranges of 32 slots, the final part of the chain first, and unknown parents by their roots | Lighthouse, Lodestar |
 | Taking an empty answer as a hint and not as a proof that slots are empty | Lighthouse, Teku |
 | After an answer that ends too early, asking for the slots after its last block, as long as that brings more | Teku |
@@ -113,6 +126,7 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Looking for nodes with this node's columns while it catches up, too | Lighthouse |
 | Beyond the target, every 30 seconds, goodbyes first to nodes with a bad score, then to those in no needed subnet, then from the most crowded subnets, but not to the last ones of a subnet, and no dialing them again for five minutes | Lighthouse and Lodestar for the order and the time; Prysm and Lodestar for the five minutes |
 | A fifth of the target kept of the nodes that this one dialed | Lighthouse, which keeps 30 %, and Lodestar, 10 % |
+| Dialing on until a fifth are dialed ones, even if others have taken all places | Lighthouse, and Prysm with its own share |
 | One socket for both families on `::`, and IPv4 alone where that can't be | Nimbus, and Teku with `::` |
 | `ip6`, `tcp6`, `udp6` and `quic6` in the record, with the same ports as IPv4 | EIP-778; Lighthouse and Lodestar for the same ports |
 | The address of IPv6 from the user, or this machine's public one, but not a private one | Lighthouse and Lodestar, which turn IPv6 on only with a global address |
@@ -249,7 +263,21 @@ and [apart.rs](../bin/beacon/src/apart.rs). Lighthouse was read again for it on 
 | Answers about states are made beside the chain, on threads of their own, from a copy of the state that shares its memory | Lighthouse |
 | Questions that take long have a queue of their own, so that short ones don't wait for them | Lighthouse (two priorities for the API's requests) |
 | The server of the API has a thread of its own, and answers questions about the node and its head from a copy that the chain's thread leaves for it ([reception.rs](../bin/beacon/src/reception.rs)) | Lighthouse (`canonical_head`), Grandine (a snapshot of its store), ethlambda |
-| An API on this machine only answers clients that call it by an address, `localhost` or a name that an option allows | Geth (`--http.vhosts`), Teku (`--rest-api-host-allowlist`) |
+| An API on this machine, its metrics and the key manager only answer clients that call it by an address, `localhost` or a name that an option allows | Geth (`--http.vhosts`), Teku (`--rest-api-host-allowlist`, and one like it for its metrics and its validator client) |
+| They also refuse what a browser sends for pages of other servers, by `Sec-Fetch-Site`, or else by `Origin` | Go's library (`http.CrossOriginProtection`). Here it goes for all methods |
+
+For its large answers, such as all validators of a state, in
+[parts.rs](../crates/beacon_api/src/parts.rs), [text.rs](../crates/beacon_api/src/text.rs) and
+[turns.rs](../bin/beacon/src/turns.rs). On December 28, 2026, how ethlambda, Grandine, Lighthouse, Lodestar, Nimbus
+and Teku make and send them was read. All but Teku make the whole answer in memory before they send any of it.
+
+| Idea | Where it is known from |
+|---|---|
+| An answer is sent while it is made, so that it is never in memory as a whole | Teku, which writes it to the client's stream. Here each part of half a megabyte is made from a copy of the state, and only once the client has taken the one before |
+| Validators are written as text straight from the state, with several digits at once | ethlambda |
+| How long an answer is gets known before any of it is written, so that its memory never has to grow | Lodestar, for a state's SSZ. Here all is counted first, by the same code that writes it, as the answer starts with its length |
+| Only so many large answers are made at once | ethlambda (two at a time). Here it is so many parts, and nobody has a turn while a client reads |
+| Who asks for the same state at the same time gets the same copy | ethlambda, where several who ask for one state wait until it is read once |
 
 For the time that a block takes from Izar on, with a signature of two kilobytes for each vote. On
 December 28, 2026, the branches of all clients for the devnet `orb-devnet-1` were read for it, and
@@ -371,6 +399,28 @@ so that a restart never needs a body; and what comes back is checked against a S
 bytes of the envelope, so that it is the envelope as it came. Without an execution client, or with one
 that doesn't answer, payloads stay whole, as in Lighthouse. [TESTS.md](TESTS.md#old-payloads-without-their-bodies)
 has the sizes of the folders before and after, beside those of the other clients.
+
+## When they run the fast confirmation rule
+
+[That rule](https://github.com/ethereum/consensus-specs/blob/master/specs/phase0/fast-confirmation.md) finds
+blocks that stay in the chain long before they are final. It runs at the start of each slot, and what it needs
+changes seldom, but there is much of it: the balance of each validator at two checkpoints, and who attests in
+which slot. On December 28, 2026, the sources of the six clients were looked at for how they do that:
+
+| Client | Runs | Where | Kept from slot to slot |
+|---|---|---|---|
+| Lighthouse | With `--enable-fast-confirmation` | On a thread of its own, each time the head is looked for | The balances at both checkpoints and in the head's state, and the committees of three epochs |
+| Teku | With `--Xfast-confirmation-enabled` | On a thread of its own, for half a slot at most | |
+| Prysm | With `--enable-fast-confirmation` | Beside the rest, once the votes of the last slot count | The committees of three epochs, and what each slot's have |
+| Lodestar | With `chain.fastConfirmation` | On the main thread | The balances at both checkpoints |
+| Grandine | With `--fast-confirmation` | As a task of its own, on a copy of the store | |
+| Nimbus | Always | On the main thread, each time the head is looked for | The balances, and who attests when |
+
+Here it runs on the chain's thread, but only while a client of the Beacon API
+[listens to it](../crates/beacon_api/README.md#events). It learns from Lighthouse and Lodestar to keep the
+balances. Like Grandine, it takes the votes as fork choice has counted them already, if both go by the same
+checkpoint. So there is little left to move to a thread or to turn off.
+[TESTS.md](TESTS.md#what-a-client-of-the-events-costs) has what it takes.
 
 ## The EIPs and tests that they use
 

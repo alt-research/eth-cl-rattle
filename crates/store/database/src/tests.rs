@@ -1046,3 +1046,44 @@ fn a_damaged_pack_of_columns_gives_nothing_wrong() {
     assert_eq!(fs::read(&path).unwrap(), bytes);
     check_columns(&database, 100..=100);
 }
+
+thread_local! {
+    static SYNCED: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes which file or folder has been synced.
+pub fn note(file: &fs::File) {
+    use std::os::fd::AsRawFd;
+    if let Ok(path) = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())) {
+        SYNCED.with_borrow_mut(|synced| synced.push(path));
+    }
+}
+
+/// A new folder is still there after a power failure, however many of those above it are new.
+#[test]
+fn new_folders_above_are_synced_too() {
+    let top = std::env::temp_dir().join(format!("database-above-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&top);
+    fs::create_dir_all(&top).unwrap();
+    let real = fs::canonicalize(&top).unwrap();
+    let path = format!("{}/./a//b/c", top.display());
+    SYNCED.with_borrow_mut(Vec::clear);
+    let database = Folder::open(&path).unwrap();
+    let synced = SYNCED.with_borrow_mut(std::mem::take);
+    for folder in [
+        real.join("a/b/c"),
+        real.join("a/b"),
+        real.join("a"),
+        real.clone(),
+    ] {
+        assert!(
+            synced.contains(&folder),
+            "{folder:?} isn't among {synced:?}"
+        );
+    }
+    assert!(synced.contains(&"/".into()));
+    drop(database);
+    // The names that a path needs have to be there.
+    assert!(sync_above(&format!("{path}/none/none")).is_err());
+    fs::remove_dir_all(&top).unwrap();
+}

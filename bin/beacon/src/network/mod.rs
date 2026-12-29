@@ -11,6 +11,7 @@ pub mod mapping;
 mod messages;
 pub mod place;
 pub mod prune;
+pub mod room;
 pub mod rules;
 pub mod subnets;
 pub mod udp;
@@ -20,29 +21,31 @@ pub use dialers::{Dialer, run_with};
 pub use messages::{Event, Order};
 
 use crate::clock::{microseconds, milliseconds, pause};
-use crate::node::log;
+use crate::node::{Journal, log};
 use crate::pipe::Door;
 use crate::queue::{Bell, Queue};
 use crate::threads::both;
 use beacon_api::Peer;
-use call::{Call, Purpose};
+use call::{Call, Purpose, ip_bytes};
 use discover::{Finder, LATER, SOME_TIME, SOON, contact};
 use discv5_secp256k1::expand;
 use enr::{Record, node_id};
 use gossip::Topic;
-use gossipsub::{Gossipsub, MessageId, TopicConfig, Verdict};
+use gossipsub::{Gossipsub, TopicConfig, Verdict};
 use link::{Link, News, Reason, Side};
 use listen::Families;
 use mapping::Outside;
 use noise::Entropy;
 use p2p_address::{PeerId, SecretKey};
-use peers::{Ask, Book, Contact, Elsewhere, Fault, Search, judge};
+use peers::{
+    About, Ask, Book, CallLimits, Calls, Contact, Elsewhere, Fault, Search, is_of_internet, judge,
+};
 use place::Place;
 use quic::{Accepted, Route};
 use reqresp::{
     Answer, Chunk, Code, Protocol, Request, StatusV1, StatusV2, goodbye, write_answer, write_error,
 };
-use rules::{Beacon, pack, rating, topics, unpack};
+use rules::{Beacon, pack, rating, topics};
 use sidecars::{columns_of_group, custody_groups};
 use std::fs::File;
 use std::io::Read;
@@ -127,8 +130,9 @@ const GRACE: u64 = MINUTE;
 const PRUNED_REST: u64 = 5 * MINUTE;
 
 /// How many messages may wait for a verdict, and how many bytes they may have together.
-/// Others are dropped then. Each can have 10 MiB, though it takes less than half a megabyte on
-/// the network.
+/// Others are dropped then, and can come again. Each can have 10 MiB, though it takes less
+/// than half a megabyte on the network. Neither one node nor the messages that aren't of
+/// blocks can take all of this.
 const MOST_PENDING: usize = 2048;
 const MOST_PENDING_BYTES: usize = 256 << 20;
 
@@ -157,6 +161,8 @@ pub struct Settings {
     pub ip: Option<Ipv4Addr>,
     pub ip6: Option<Ipv6Addr>,
     pub bootnodes: Vec<Record>,
+    /// How often others may call. Tests have limits of their own, as they are all on this machine.
+    pub limits: CallLimits,
     /// How many nodes to be connected with.
     pub target: usize,
     /// How many custody groups this node keeps, as it tells others.
@@ -343,7 +349,10 @@ struct Network {
     warned: Option<u64>,
     target: usize,
     finder: Finder,
+    journal: Journal,
     book: Book,
+    /// Who has called lately, over TCP and QUIC.
+    visitors: Calls,
     gossip: Gossipsub,
     calls: Vec<Call>,
     /// How many connections there were.
@@ -360,10 +369,6 @@ struct Network {
     status: Option<StatusV2>,
     follows: bool,
     columns: Share,
-    /// The messages that wait for a verdict, with their lengths, and how long they are
-    /// together.
-    pending: Vec<(MessageId, usize)>,
-    pending_bytes: usize,
     /// The last record that the chain was told.
     record: String,
     /// The UDP socket of QUIC, unless QUIC is off.
@@ -466,7 +471,8 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     let mut book = Book::new();
     for record in &bootnodes {
         if let Some(contact) = contact(&s, record, card.fork.digest) {
-            book.meet(contact, now);
+            // The user has named these, so they count as much as those that have answered.
+            book.meet(contact, true, now);
         }
     }
     let finder = Finder::new(
@@ -491,6 +497,8 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     let mut config = gossipsub::Config::ethereum(&times);
     // A block that comes late loses its votes, so this node's own messages take no detour.
     config.flood_publish = true;
+    config.most_pending = MOST_PENDING;
+    config.most_pending_bytes = MOST_PENDING_BYTES;
     let gossip = Gossipsub::new(config, &random.take()?, now);
     let mut network = Network {
         rules: Beacon::new(&clock, epoch),
@@ -506,7 +514,9 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         warned: None,
         target: settings.target,
         finder,
+        journal: Journal::new(),
         book,
+        visitors: Calls::new(settings.limits),
         gossip,
         calls: Vec::new(),
         count: 0,
@@ -519,8 +529,6 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         status: None,
         follows: false,
         columns,
-        pending: Vec::new(),
-        pending_bytes: 0,
         record: String::new(),
         quic,
         without_quic: Vec::new(),
@@ -536,7 +544,7 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     };
     network.tell(Event::MetaData(network.place.metadata()));
     // Discovery's packets and QUIC's datagrams are read on threads of their own.
-    let finding = network.finder.reader();
+    let finding = network.finder.reader(&network.random.take()?);
     let reading = network.quic.as_ref().map(Quic::reader);
     let run = move || both(move || finding.run(), move || network.run(now)).1;
     match reading {
@@ -553,6 +561,7 @@ impl Network {
         let mut next_second = start;
         let mut next_count = start;
         let mut next_prune = start.saturating_add(PRUNE_TIME);
+        let mut next_look = start;
         loop {
             now = now.max(milliseconds());
             let Some(count) = self.take_orders(now) else {
@@ -567,11 +576,11 @@ impl Network {
             if self.take_datagrams(now)? {
                 is_idle = false;
             }
-            for record in self.finder.run(now, self.lookup_time, self.searches) {
+            for (record, has_answered) in self.finder.run(now, self.lookup_time, self.searches) {
                 if let Some(contact) = contact(&self.s, &record, self.clock.digest(self.epoch))
                     && contact.name != self.key.public().peer_id()
                 {
-                    self.book.meet(contact, now);
+                    self.book.meet(contact, has_answered, now);
                 }
             }
             let micros = microseconds();
@@ -595,9 +604,14 @@ impl Network {
             }
             if now >= next_second {
                 // At the start, every other node helps.
-                let is_alone = self.calls.len() < FEW;
+                let is_alone = self.here() < FEW;
                 next_second = now.saturating_add(if is_alone { HASTE } else { SECOND });
                 self.look_for_nodes(now);
+                if now >= next_look {
+                    next_look = now.saturating_add(SECOND);
+                    self.look_at_waiting(now);
+                }
+                self.journal.renew(now);
                 self.take_outside();
                 self.check_ip6(now);
                 if now >= next_prune {
@@ -623,6 +637,7 @@ impl Network {
                 self.look_after(place, status_time, now);
             }
             self.pass_gossip(now);
+            self.check_unfinished(now);
             for call in self.calls.iter_mut() {
                 if call.write() || call.has_input() {
                     is_idle = false;
@@ -693,16 +708,7 @@ impl Network {
                     }
                 }
                 Order::Custody(groups) => self.keep_groups(groups, now),
-                Order::Verdict(id, verdict) => {
-                    let place = self.pending.iter().position(|(other, _)| *other == id);
-                    if let Some(place) = place
-                        && place < self.pending.len()
-                    {
-                        let (_, length) = self.pending.swap_remove(place);
-                        self.pending_bytes = self.pending_bytes.saturating_sub(length);
-                    }
-                    self.gossip.report(&id, verdict, now);
-                }
+                Order::Verdict(id, verdict) => self.gossip.report(&id, verdict, now),
                 Order::Blame(number, fault) => {
                     if let Some(place) = self.place(number) {
                         self.blame(place, fault, now);
@@ -716,6 +722,7 @@ impl Network {
                     if let Some(place) = self.place(peer)
                         && let Some(call) = self.calls.get_mut(place)
                     {
+                        call.preparing.retain(|answer| answer.stream != stream);
                         for chunk in &chunks {
                             call.link.send(stream, chunk);
                         }
@@ -750,9 +757,14 @@ impl Network {
     }
 
     fn add(&mut self, socket: TcpStream, side: Side, now: u64) -> Result<(), String> {
-        // Those that want too much are told so once they have said who they are, but there
-        // is an end to that.
-        if self.calls.len() >= self.most_calls() {
+        let has_room = match side {
+            Side::Dialed(_) => self.proved() < self.most_with_dialed(),
+            Side::Accepted => match socket.peer_addr() {
+                Ok(from) => self.lets_in(&ip_bytes(listen::canonical(from).ip()), now),
+                Err(_) => false,
+            },
+        };
+        if !has_room {
             return Ok(());
         }
         let entropy = self.random.entropy()?;
@@ -764,6 +776,12 @@ impl Network {
             self.calls.push(call);
         }
         Ok(())
+    }
+
+    /// Whether a connection may come from `ip`, which is proved, and room for it. This is asked
+    /// before any key is used.
+    fn lets_in(&mut self, ip: &[u8], now: u64) -> bool {
+        self.visitors.allows(ip, now) && self.make_room(ip) && self.visitors.takes(ip, now)
     }
 
     /// The subnets of each node that is on the same chain.
@@ -825,23 +843,20 @@ impl Network {
     /// Dials nodes if some are missing, and sees to it that more are found.
     fn look_for_nodes(&mut self, now: u64) {
         let lacking = self.lacking();
-        let all = self.calls.len().saturating_add(self.dialing);
-        let most = if all < self.target {
-            self.target
-        } else if self.dialing == 0 {
-            // For these there is room if all other places are taken. A few come at a time,
-            // since only then it shows what is still lacking.
-            let most = self.most().saturating_add(EXTRA);
-            most.min(all.saturating_add(FEW))
-        } else {
-            0
-        };
+        let all = self.here().saturating_add(self.dialing);
+        let dialed = self
+            .calls
+            .iter()
+            .filter(|call| call.dialed.is_some())
+            .count();
+        let room = self.most().saturating_add(EXTRA);
+        let (most, any) = prune::to_dial(all, self.dialing > 0, dialed, self.target, room);
         // Before dialing, as those that are dialed can't be dialed again for a while.
         let missing = self.missing(lacking, now);
         if !lacking.is_empty() {
             self.dial(now, most, &|contact| lacking.shares(subnets_of(contact)));
         }
-        self.dial(now, self.target, &|_| true);
+        self.dial(now, any, &|_| true);
         let bits = (missing.votes, missing.sync, missing.columns);
         let was_on = self.search.is_on(now);
         self.searches = self.search.lookups(now, bits);
@@ -851,9 +866,9 @@ impl Network {
                 describe(missing)
             ));
         }
-        self.lookup_time = if self.calls.len() < self.target {
+        self.lookup_time = if self.here() < self.target {
             SOON
-        } else if !lacking.is_empty() {
+        } else if !lacking.is_empty() || prune::has_few_dialed(dialed, self.target) {
             SOME_TIME
         } else {
             LATER
@@ -878,7 +893,7 @@ impl Network {
     /// Dials nodes that suit until there are `most`.
     fn dial(&mut self, now: u64, most: usize, suits: &impl Fn(&Contact) -> bool) {
         let is_ready = self.status.is_some() && !self.queues.contacts.is_empty();
-        let all = self.calls.len().saturating_add(self.dialing);
+        let all = self.here().saturating_add(self.dialing);
         let free = self.queues.contacts.len().saturating_mul(2);
         let count = most
             .saturating_sub(all)
@@ -956,6 +971,7 @@ impl Network {
             return Err(contact);
         }
         let to = SocketAddr::new(ip, contact.quic);
+        let most = self.most_with_dialed();
         let made = match (
             udp::new_cid(&mut self.random),
             udp::new_cid(&mut self.random),
@@ -972,7 +988,7 @@ impl Network {
             Some(contact.name),
             &entropy,
             Link::protocols(&self.s),
-            udp::CONFIG,
+            udp::config_for(most),
             local,
             remote,
             microseconds(),
@@ -1074,18 +1090,31 @@ impl Network {
         };
         let has_some = !arrived.is_empty();
         let mut handshakes = self.quic_handshakes();
+        let has_room = self.proved() < self.most_calls();
         // Only answers have some of it in them. So the next datagram gets the same as long as
         // there was none, and the system is asked for more only after one.
         let mut random = self.chance;
         for (datagram, from) in arrived {
             let datagram = datagram.as_slice();
             let micros = microseconds();
-            let accepts = self.calls.len() < self.most_calls() && !self.is_turned_away(from, now);
             let Some(quic) = &self.quic else {
                 break;
             };
             let address = address_bytes(from);
-            let retries = handshakes >= MOST_HANDSHAKES;
+            // Only packets with a long header can begin a connection.
+            let may_begin = datagram.first().is_some_and(|first| first & 0x80 != 0);
+            let ip = if may_begin {
+                ip_bytes(from.ip())
+            } else {
+                Vec::new()
+            };
+            let accepts = has_room
+                && !self.is_turned_away(from, now)
+                && (!may_begin || self.visitors.allows(&ip, now));
+            // Whoever calls often has to prove its address, so that nobody can use up what
+            // another one may do.
+            let retries = handshakes >= MOST_HANDSHAKES
+                || (may_begin && (self.is_crowded(&ip) || !self.visitors.trusts(&ip, now)));
             match quic
                 .endpoint
                 .route(datagram, &address, micros, &random, accepts, retries)
@@ -1130,6 +1159,19 @@ impl Network {
         datagram: &[u8],
         now: u64,
     ) -> Result<(), String> {
+        let ip = ip_bytes(from.ip());
+        let has_room = if accepted.validated {
+            self.lets_in(&ip, now)
+        } else {
+            self.make_room(&ip)
+        };
+        if !has_room {
+            return Ok(());
+        }
+        if !accepted.validated {
+            self.visitors.trust(&ip, now);
+        }
+        let most = self.most_with_dialed();
         let local = udp::new_cid(&mut self.random)?;
         let entropy = udp::entropy(&mut self.random)?;
         let micros = microseconds();
@@ -1141,7 +1183,7 @@ impl Network {
             &quic.identity,
             &entropy,
             Link::protocols(&self.s),
-            udp::CONFIG,
+            udp::config_for(most),
             accepted,
             local,
             token,
@@ -1166,6 +1208,7 @@ impl Network {
             now,
         );
         let root = self.clock.genesis_validators_root;
+        call.is_counted = accepted.validated;
         let news = call.take_datagram(&self.s, root, datagram, micros);
         self.calls.push(call);
         let place = self.calls.len().saturating_sub(1);
@@ -1189,6 +1232,13 @@ impl Network {
     /// How many connections there may be, with those that are told to go.
     fn most_calls(&self) -> usize {
         self.target.saturating_mul(2).saturating_add(16)
+    }
+
+    /// The same with those that this node dials. For them, a fifth of the target is kept, so that
+    /// others can't keep it from finding honest nodes by itself.
+    fn most_with_dialed(&self) -> usize {
+        self.most_calls()
+            .saturating_add(prune::to_keep(self.target).max(EXTRA))
     }
 
     /// Sends what the connections over QUIC have for the other nodes. Gives whether there
@@ -1436,7 +1486,8 @@ impl Network {
             return;
         }
         if let (Some(name), Some(meaning)) = (&call.name, meaning(code)) {
-            log(&format!("Leaves {}: {meaning}", name.text()));
+            let line = format!("Leaves {}: {meaning}", name.text());
+            self.journal.say(About::Nodes, &line);
         }
         call.rest = rest;
         call.closes_at = Some(now.saturating_add(FAREWELL));
@@ -1495,6 +1546,11 @@ impl Network {
         match news {
             News::Secured(name) => {
                 call.name = Some(name);
+                if !call.is_counted {
+                    // The handshake has proved the address.
+                    call.is_counted = true;
+                    self.visitors.count(&call.ip, now);
+                }
                 call.has_arrived =
                     name != self.key.public().peer_id() && self.book.arrive(&name, now);
                 if !call.has_arrived {
@@ -1505,7 +1561,8 @@ impl Network {
                         self.turn_away(from, name, now);
                     }
                 } else if let Some(suite) = call.link.suite() {
-                    log(&format!("{} is here over QUIC, with {suite}", name.text()));
+                    let line = format!("{} is here over QUIC, with {suite}", name.text());
+                    self.journal.say(About::Nodes, &line);
                 }
             }
             News::Ready => {
@@ -1521,8 +1578,15 @@ impl Network {
             News::Identified(_) => {}
             News::Gossips(version) => {
                 if let Some(name) = call.name {
-                    let (dialed, ip) = (call.dialed.is_some(), call.ip.clone());
-                    self.gossip.connect(&name, version, dialed, &ip, now);
+                    let dialed = call.dialed.is_some();
+                    // Nodes at one address share limits and lose score. Behind a private one there
+                    // can be everybody, so there each node counts for itself.
+                    let ip: &[u8] = if is_of_internet(&call.ip) {
+                        &call.ip
+                    } else {
+                        &[]
+                    };
+                    self.gossip.connect(&name, version, dialed, ip, now);
                 }
             }
             News::Rpc(rpc) => {
@@ -1639,7 +1703,7 @@ impl Network {
         if is_new {
             call.asked_status = now;
             if let Some(name) = &call.name {
-                self.book.stay(name);
+                self.book.stay(name, call.dialed.is_some());
             }
             self.ask_metadata(place, now);
             self.introduce(place);
@@ -1710,7 +1774,8 @@ impl Network {
             Request::Goodbye(code) => {
                 if let Some(call) = self.calls.get_mut(place) {
                     if let (Some(name), Some(meaning)) = (&call.name, meaning(*code)) {
-                        log(&format!("{} has left: {meaning}", name.text()));
+                        let line = format!("{} has left: {meaning}", name.text());
+                        self.journal.say(About::Nodes, &line);
                     }
                     call.rest = rest_after(*code);
                     call.closes_at = Some(now);
@@ -1851,21 +1916,6 @@ impl Network {
                 unasked.push(purpose);
             }
         }
-        let peer = call.number;
-        let asked = std::mem::take(&mut call.asked);
-        let mut due = Vec::new();
-        for (at, stream, request) in asked {
-            if at > now {
-                call.asked.push((at, stream, request));
-            } else {
-                call.to_us.close(request.protocol());
-                due.push(Event::Asked {
-                    peer,
-                    stream,
-                    request,
-                });
-            }
-        }
         let needs_status =
             now.saturating_sub(call.asked_status) > status_time && !call.is_asking(Purpose::Status);
         let needs_ping =
@@ -1879,9 +1929,7 @@ impl Network {
                 until,
             );
         }
-        for event in due {
-            self.tell(event);
-        }
+        self.hand_on(place, now);
         for purpose in unasked {
             self.finish(place, purpose, false, now);
         }
@@ -1923,7 +1971,7 @@ impl Network {
     /// Passes messages on, to the chain and to other nodes.
     fn pass_gossip(&mut self, now: u64) {
         for event in self.gossip.take_events() {
-            let (id, topic, data, from) = match event {
+            let (id, name, data, from) = match event {
                 gossipsub::Event::Message {
                     id,
                     topic,
@@ -1939,23 +1987,16 @@ impl Network {
                     continue;
                 }
             };
-            let known = Topic::read(&topic)
+            let known = Topic::read(&name)
                 .and_then(|(digest, topic)| Some((self.clock.fork_of(digest)?, topic)));
             let Some((fork, topic)) = known else {
                 self.gossip.report(&id, Verdict::Ignore, now);
                 continue;
             };
-            let Some(data) = unpack(&data) else {
+            let Some(data) = self.rules.unpack(&name, &data) else {
                 self.gossip.report(&id, Verdict::Reject, now);
                 continue;
             };
-            let bytes = self.pending_bytes.saturating_add(data.len());
-            if self.pending.len() >= MOST_PENDING || bytes > MOST_PENDING_BYTES {
-                self.gossip.report(&id, Verdict::Ignore, now);
-                continue;
-            }
-            self.pending.push((id, data.len()));
-            self.pending_bytes = bytes;
             let mut number = 0;
             for call in &self.calls {
                 if call.name == Some(from) {
@@ -2023,7 +2064,8 @@ impl Network {
                 if stayed < SHORT_STAY
                     && let Some(reason) = &call.error
                 {
-                    log(&format!("{} left after {stayed} ms: {reason}", name.text()));
+                    let line = format!("{} left after {stayed} ms: {reason}", name.text());
+                    self.journal.say(About::Nodes, &line);
                 }
                 if call.dialed.is_none()
                     && let Some(from) = call.quic_address()

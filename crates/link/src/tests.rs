@@ -729,3 +729,290 @@ fn both_say_who_they_are_and_gossip_over_quic() {
     carry_quic(&mut first, &mut second, &s, &mut now);
     assert!(second.error().is_some());
 }
+
+const MIB: usize = 1 << 20;
+
+#[test]
+fn slow_is_not_stuck() {
+    // Nothing waits.
+    let mut progress = Progress::NONE;
+    assert!(!progress.is_stuck(0, 0, 0) && !progress.is_stuck(5, 0, 10 * PATIENCE));
+    // Just enough is taken, and just too little.
+    let given = 10 * LEAST;
+    for (taken, is_stuck) in [(LEAST, false), (LEAST - 1, true)] {
+        let mut progress = Progress::NONE;
+        let waiting = |taken: u64| (given - taken) as usize;
+        assert!(!progress.is_stuck(given, waiting(0), 1000));
+        assert!(!progress.is_stuck(given, waiting(taken), 999 + PATIENCE));
+        let mut now = 1000 + PATIENCE;
+        assert_eq!(progress.is_stuck(given, waiting(taken), now), is_stuck);
+        // The next bytes have as much time again.
+        if !is_stuck {
+            now += PATIENCE - 2;
+            assert!(!progress.is_stuck(given, waiting(taken), now));
+            assert!(progress.is_stuck(given, waiting(taken), now + 1));
+        }
+    }
+    // Even a few bytes have to be taken, but not more than there were.
+    let mut progress = Progress::NONE;
+    assert!(!progress.is_stuck(100, 100, 0));
+    assert!(progress.is_stuck(100, 1, PATIENCE));
+    let mut progress = Progress::NONE;
+    for second in 0..1000u64 {
+        // Something always waits, and all that waited is taken a second later.
+        assert!(!progress.is_stuck(100 * second + 100, 100, 1000 * second));
+    }
+}
+
+/// A node that a test drives, over TCP: it takes nothing unless the test does.
+fn raw(s: &Spec) -> (Connection, Link) {
+    let config = yamux::Config {
+        window: MIB as u32,
+        most_streams: 100,
+    };
+    let gossip = vec![b"/meshsub/1.1.0".to_vec()];
+    let mut bad = Connection::dial(&key(1), None, &entropy(10), gossip, config).unwrap();
+    let mut link = Link::new(s, Side::Accepted, &key(2), &entropy(20), address(), "two").unwrap();
+    carry_raw(&mut bad, &mut link, s);
+    assert!(bad.is_ready() && link.is_ready());
+    (bad, link)
+}
+
+/// A request of a node that a test drives, and the stream on which it is to be answered.
+fn raw_request(bad: &mut Connection, link: &mut Link, s: &Spec, request: Request) -> (u32, u32) {
+    let name = request.protocol().id().as_bytes().to_vec();
+    let stream = bad.open(vec![name]).unwrap();
+    assert!(bad.send(stream, &reqresp::write_request(s, &request)));
+    bad.finish(stream);
+    let (news, _) = carry_raw(bad, link, s);
+    (stream, asked(&news).0)
+}
+
+fn blocks() -> Request {
+    Request::BlocksByRange(BlocksByRange {
+        start_slot: 0,
+        count: 1,
+        step: 1,
+    })
+}
+
+fn columns() -> Request {
+    Request::ColumnsByRange(ColumnsByRange {
+        start_slot: 0,
+        count: 1,
+        columns: Seq::new(vec![3]),
+    })
+}
+
+/// What a node doesn't take is counted, also once its stream is finished, and an answer of which
+/// it takes nothing for a while is cut off. One that it takes slowly goes on.
+#[test]
+fn answers_that_are_not_taken_are_cut_off() {
+    let s = spec(Fork::Fulu);
+    let (mut bad, mut link) = raw(&s);
+    let (slow, first) = raw_request(&mut bad, &mut link, &s, blocks());
+    let (stuck, second) = raw_request(&mut bad, &mut link, &s, blocks());
+    let (_, third) = raw_request(&mut bad, &mut link, &s, columns());
+    link.count();
+    assert_eq!(
+        (link.waits(), link.answers(Protocol::BlocksByRange, 0)),
+        (0, 0)
+    );
+    for stream in [first, second] {
+        link.send(stream, &vec![7; 3 * MIB]);
+        link.send(stream, &vec![7; MIB]);
+        link.finish(stream);
+    }
+    // As many as there can be, until they are counted again.
+    assert_eq!((link.waits(), link.answers_wait()), (8 * MIB, 8 * MIB));
+    carry_raw(&mut bad, &mut link, &s);
+    link.count();
+    // Of each, a window is on its way.
+    // Agreeing on the protocol took a few bytes of it.
+    let names = link.waits() - 6 * MIB;
+    assert!(names < 200);
+    assert_eq!(link.answers_wait(), link.waits());
+    assert_eq!(link.answers(Protocol::BlocksByRange, 0), 2);
+    assert_eq!(link.answers(Protocol::ColumnsByRange, 0), 0);
+    // The third one has no answer yet, which isn't the other node's fault.
+    assert_eq!(link.look(1000), 0);
+    bad.consumed(slow, MIB / 2);
+    carry_raw(&mut bad, &mut link, &s);
+    assert_eq!(link.look(999 + PATIENCE), 0);
+    // The window opens again for all that was used, so also for the name of the protocol.
+    assert_eq!(link.waits(), 5 * MIB + MIB / 2 + names / 2);
+    assert_eq!(link.look(1000 + PATIENCE), 1);
+    let (_, events) = carry_raw(&mut bad, &mut link, &s);
+    let cut = |event: &&Event| matches!(event, Event::Reset(_));
+    assert_eq!(events.iter().filter(cut).count(), 1);
+    assert!(events.contains(&Event::Reset(stuck)));
+    link.count();
+    assert_eq!(link.waits(), 2 * MIB + MIB / 2);
+    assert_eq!(link.answers(Protocol::BlocksByRange, 0), 1);
+    assert!(link.is_answering(third));
+    // What is left comes, and nothing is counted then.
+    for _ in 0..8 {
+        bad.consumed(slow, MIB / 2);
+        carry_raw(&mut bad, &mut link, &s);
+    }
+    link.count();
+    assert_eq!(
+        (link.waits(), link.answers(Protocol::BlocksByRange, 0)),
+        (0, 0)
+    );
+    assert_eq!(link.look(10 * PATIENCE), 0);
+    assert!(link.error().is_none());
+}
+
+/// Over QUIC, the bytes of a stream that was cut off stay until the other node confirms that. One
+/// that doesn't has to go.
+#[test]
+fn a_node_over_quic_cannot_keep_what_was_cut_off() {
+    let s = spec(Fork::Fulu);
+    for confirms in [true, false] {
+        let (mut first, mut second) = both_over_quic(&s);
+        let mut now = START;
+        carry_quic(&mut first, &mut second, &s, &mut now);
+        first.ask(vec![blocks()]).unwrap();
+        let (_, at_second) = carry_quic(&mut first, &mut second, &s, &mut now);
+        let (stream, _) = asked(&at_second);
+        second.send(stream, &vec![7; 4 * MIB]);
+        second.finish(stream);
+        assert_eq!(second.look(0), 0);
+        assert_eq!(second.look(PATIENCE), 1);
+        second.count();
+        assert_eq!(second.waits(), 4 * MIB);
+        if confirms {
+            carry_quic(&mut first, &mut second, &s, &mut now);
+        }
+        assert_eq!(second.look(PATIENCE + 1000), 0);
+        assert_eq!(second.waits(), if confirms { 0 } else { 4 * MIB });
+        assert_eq!(second.look(2 * PATIENCE + 999), 0);
+        assert!(second.error().is_none());
+        assert_eq!(second.look(2 * PATIENCE + 1000), 0);
+        assert_eq!(second.error().is_none(), confirms);
+    }
+}
+
+/// The stream for gossip can't be cut off, so a node that takes nothing of it has to go.
+#[test]
+fn gossip_that_is_not_taken_ends_the_connection() {
+    let s = spec(Fork::Fulu);
+    for takes in [true, false] {
+        let (mut bad, mut link) = raw(&s);
+        // It is agreed on already, and has a window of 1 MiB.
+        link.gossip(&vec![7; 2 * MIB]);
+        let (_, events) = carry_raw(&mut bad, &mut link, &s);
+        let gossip = events.iter().find_map(|event| match event {
+            Event::Data(stream, _) => Some(*stream),
+            _ => None,
+        });
+        assert_eq!(link.look(0), 0);
+        assert!(link.waits() > MIB && link.answers_wait() == 0);
+        if takes {
+            bad.consumed(gossip.unwrap(), MIB / 2);
+            carry_raw(&mut bad, &mut link, &s);
+        }
+        assert_eq!(link.look(PATIENCE - 1), 0);
+        assert!(link.error().is_none());
+        link.look(PATIENCE);
+        assert_eq!(link.error().is_none(), takes);
+    }
+}
+
+/// An RPC that has begun has to end, and the next one has its own time.
+#[test]
+fn rpcs_that_do_not_end_are_counted() {
+    let s = spec(Fork::Fulu);
+    let (mut bad, mut link) = raw(&s);
+    let mut framed = Vec::new();
+    p2p_wire::put_framed(&mut framed, &vec![5; 100_000]);
+    let (start, end) = framed.split_at(60_000);
+    assert_eq!(link.unfinished(1), None);
+    let gossip = || vec![b"/meshsub/1.1.0".to_vec()];
+    let stream = bad.open(gossip()).unwrap();
+    bad.send(stream, start);
+    carry_raw(&mut bad, &mut link, &s);
+    assert_eq!(link.unfinished(5), Some((5, 60_000)));
+    assert_eq!(link.unfinished(9), Some((5, 60_000)));
+    // It ends, and the next one begins in the same bytes.
+    bad.send(stream, end);
+    bad.send(stream, &start[..100]);
+    let (news, _) = carry_raw(&mut bad, &mut link, &s);
+    assert!(news.iter().any(|item| matches!(item, News::Rpc(_))));
+    assert_eq!(link.unfinished(20), Some((20, 100)));
+    // A new stream takes the place of the old one.
+    let other = bad.open(gossip()).unwrap();
+    carry_raw(&mut bad, &mut link, &s);
+    assert_eq!(link.unfinished(30), None);
+    bad.send(other, start);
+    carry_raw(&mut bad, &mut link, &s);
+    assert_eq!(link.unfinished(40), Some((40, 60_000)));
+    bad.reset(other);
+    carry_raw(&mut bad, &mut link, &s);
+    assert_eq!(link.unfinished(50), None);
+    let last = bad.open(gossip()).unwrap();
+    bad.send(last, start);
+    carry_raw(&mut bad, &mut link, &s);
+    link.look(60);
+    link.look(60 + RPC_PATIENCE);
+    assert!(link.error().is_none());
+    link.look(61 + RPC_PATIENCE);
+    assert_eq!(link.error(), Some("an RPC takes too long"));
+}
+
+/// Many small answers between two looks take no more memory, or time to find one of them.
+#[test]
+fn answers_that_were_taken_are_forgotten() {
+    let s = spec(Fork::Fulu);
+    let (mut first, mut second) = both_over_quic(&s);
+    let mut now = START;
+    carry_quic(&mut first, &mut second, &s, &mut now);
+    let mut most = 0;
+    for number in 0..1000 {
+        first.ask(vec![Request::Ping(number)]).unwrap();
+        let (_, at_second) = carry_quic(&mut first, &mut second, &s, &mut now);
+        let (stream, _) = asked(&at_second);
+        assert!(second.is_awaited(stream));
+        second.send(stream, &write_answer(&s, ROOT, &Answer::Ping(number)));
+        second.finish(stream);
+        carry_quic(&mut first, &mut second, &s, &mut now);
+        most = most.max(second.outgoing.len());
+    }
+    assert!(most <= crate::link::MOST_OUTGOING, "{most}");
+    second.count();
+    // What is left is the stream for gossip.
+    assert_eq!((second.outgoing.len(), second.waits()), (1, 0));
+    // Over QUIC, a node that gives up only says that it reads no more.
+    let number = first.ask(vec![blocks()]).unwrap();
+    let (_, at_second) = carry_quic(&mut first, &mut second, &s, &mut now);
+    let (stream, _) = asked(&at_second);
+    assert!(second.is_awaited(stream));
+    first.cancel(number);
+    carry_quic(&mut first, &mut second, &s, &mut now);
+    assert!(second.is_answering(stream) && !second.is_awaited(stream));
+    second.send(stream, &vec![7; MIB]);
+    assert_eq!(second.waits(), 0);
+    second.finish(stream);
+    second.count();
+    assert_eq!(second.outgoing.len(), 1);
+}
+
+/// A node that has read an answer may ask for the next one before it has confirmed the last bytes.
+/// So the end of an answer isn't one that is still open.
+#[test]
+fn the_end_of_an_answer_is_not_an_open_one() {
+    let s = spec(Fork::Fulu);
+    let (mut first, mut second) = both_over_quic(&s);
+    let mut now = START;
+    carry_quic(&mut first, &mut second, &s, &mut now);
+    first.ask(vec![blocks()]).unwrap();
+    let (_, at_second) = carry_quic(&mut first, &mut second, &s, &mut now);
+    let (stream, _) = asked(&at_second);
+    second.send(stream, &vec![7; 1000]);
+    second.count();
+    assert_eq!(second.waits(), 1000);
+    for (little, count) in [(0, 1), (999, 1), (1000, 0)] {
+        assert_eq!(second.answers(Protocol::BlocksByRange, little), count);
+    }
+}

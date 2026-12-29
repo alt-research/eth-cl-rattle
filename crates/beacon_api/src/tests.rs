@@ -14,8 +14,10 @@ mod about;
 mod exploring;
 mod hosts;
 mod light;
+mod parts;
 mod payloads;
 mod serving;
+mod stream;
 
 /// A node with one block and one state, both empty, in slot 8.
 struct Small {
@@ -35,6 +37,8 @@ struct Small {
     is_busy: bool,
     taken: Vec<(Request, About, Length)>,
     answers: Vec<(u64, Response)>,
+    /// What clients get events of.
+    listeners: Vec<Topics>,
     /// How often it says why its block isn't there before it gives it, and what it says.
     missing: Cell<u32>,
     absence: Absence,
@@ -90,6 +94,7 @@ fn small(fork: Fork) -> Small {
         is_busy: false,
         taken: Vec::new(),
         answers: Vec::new(),
+        listeners: Vec::new(),
         missing: Cell::new(0),
         absence: Absence::Unknown,
     }
@@ -189,6 +194,10 @@ impl Node for Small {
     fn envelope(&self, _root: &Root) -> Option<(Stored<'_, SignedExecutionPayloadEnvelope>, bool)> {
         let has_one = self.spec.has(Fork::Gloas);
         has_one.then_some((Stored::Value(&self.envelope), true))
+    }
+
+    fn has_listener(&mut self, topics: Topics) {
+        self.listeners.push(topics);
     }
 
     fn take_over(&mut self, request: &Request, about: &About, length: Length) -> Option<Taken> {

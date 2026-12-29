@@ -5,11 +5,13 @@
 // keep 7 MiB of them, since its default holds only about 90. Discovery's socket has such a
 // thread too.
 
-use crate::clock::pause;
+use crate::clock::{milliseconds, pause};
 use crate::network::Random;
 use crate::network::listen::{self, Families};
 use crate::node::log;
 use crate::queue::{Bell, Queue};
+use discv5::Limits;
+use enr::Address;
 use p2p_address::SecretKey;
 use quic::{CID_LENGTH, Config, ConnectionId, Endpoint};
 use std::io::{self, ErrorKind};
@@ -23,16 +25,37 @@ use tls::{Entropy, Identity};
 const IDLE: u64 = 10_000_000;
 const KEEP_ALIVE: u64 = 5_000_000;
 
-/// The connections' limits. The windows bound what each stream and each connection may
-/// have on its way to this node, as yamux's window does over TCP.
+/// The connections' limits. The windows bound what each stream and each connection may have on its
+/// way to this node, as yamux's window does over TCP. Each connection may use the whole of its own
+/// at once, if parts are missing, so with many connections each has less.
 pub const CONFIG: Config = Config {
     idle_timeout: IDLE,
     keep_alive: KEEP_ALIVE,
     stream_window: 1024 * 1024,
-    connection_window: 4 * 1024 * 1024,
+    connection_window: CONNECTION_WINDOW,
     most_streams: 128,
     datagram_size: 1350,
 };
+
+const CONNECTION_WINDOW: u64 = 4 * 1024 * 1024;
+
+/// All connections together may have so many bytes on their way. It is enough for the whole window
+/// of 160 connections, more than the usual target of 64 allows. With a target of 200 each still
+/// has 1.4 MiB, which is more than one stream may have.
+const ALL_WINDOWS: u64 = 640 * 1024 * 1024;
+
+/// The limits of each connection if there may be so many.
+pub fn config_for(most: usize) -> Config {
+    let share = ALL_WINDOWS
+        .checked_div(most as u64)
+        .unwrap_or(CONNECTION_WINDOW);
+    // A stream can always use its own window.
+    let enough = share.max(CONFIG.stream_window);
+    Config {
+        connection_window: enough.min(CONNECTION_WINDOW),
+        ..CONFIG
+    }
+}
 
 /// The most datagrams that wait for the network's thread, about 11 MB. More are lost, as
 /// they would be in the socket.
@@ -154,6 +177,8 @@ pub struct Reader {
     arrived: Queue<(Vec<u8>, SocketAddr)>,
     /// How many datagrams may wait. More are lost, as they would be in the socket.
     most: usize,
+    /// How many may come from each address, if there is a limit.
+    limits: Option<Limits>,
 }
 
 impl Reader {
@@ -168,17 +193,39 @@ impl Reader {
             socket: Arc::clone(socket),
             arrived: arrived.other_end(),
             most,
+            limits: None,
         }
     }
 
-    pub fn run(self) {
+    /// Drops the datagrams of an address that sends too many. They neither take the places
+    /// of others nor wake the owner.
+    pub fn limited(mut self, limits: Limits) -> Reader {
+        self.limits = Some(limits);
+        self
+    }
+
+    /// Counts a datagram, and says whether there is room for it.
+    fn takes(&mut self, from: SocketAddr) -> bool {
+        let address = match from.ip() {
+            IpAddr::V4(ip) => Address::V4(ip.octets()),
+            IpAddr::V6(ip) => Address::V6(ip.octets()),
+        };
+        match &mut self.limits {
+            Some(limits) => limits.takes(milliseconds(), &address),
+            None => true,
+        }
+    }
+
+    pub fn run(mut self) {
         let mut buffer = vec![0; 1 << 16];
         while !self.arrived.is_alone() {
             match self.socket.recv_from(&mut buffer) {
                 Ok((size, from)) => {
-                    let datagram = buffer.get(..size).unwrap_or(&[]).to_vec();
-                    self.arrived
-                        .offer((datagram, listen::canonical(from)), self.most);
+                    let from = listen::canonical(from);
+                    if self.takes(from) {
+                        let datagram = buffer.get(..size).unwrap_or(&[]).to_vec();
+                        self.arrived.offer((datagram, from), self.most);
+                    }
                 }
                 // Nothing came in time, or a datagram that couldn't get there came back as an
                 // error.

@@ -11,9 +11,9 @@ use crate::network::Order;
 use crate::node::Node;
 use crate::packing::{Packer, Packing};
 use crate::queue::{Bell, Queue};
-use crate::serve::{Piece, unavailable};
+use crate::serve::{MOST_BYTES, Piece, unavailable};
 use beacon_api::{Absence, Id, Node as _, Stored};
-use reqresp::{BlocksByRange, Request};
+use reqresp::{BlocksByHead, BlocksByRange, Request};
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::{Duration, Instant};
 use store::{Kind, Record};
@@ -100,6 +100,11 @@ fn range(start_slot: u64, count: u64) -> Request {
         count,
         step: 1,
     })
+}
+
+/// A block and those before it.
+fn ancestors(beacon_root: Root, count: u64) -> Request {
+    Request::BlocksByHead(BlocksByHead { beacon_root, count })
 }
 
 /// A node's threads that pack and that fill, and all time that they are given.
@@ -201,12 +206,13 @@ fn old_blocks_are_blinded_and_given_out_as_they_came() {
             range(65, 64),
             range(129, 64),
             Request::BlocksByRoot(Seq::new(vec![blocks[3].0, [9; 32], blocks[130].0])),
+            ancestors(blocks[110].0, 64),
         ];
         let mut before = Vec::new();
         for request in &requests {
             before.push(ready(pieces(node, request)));
         }
-        assert_eq!(before.iter().map(Vec::len).sum::<usize>(), 133 + 2);
+        assert_eq!(before.iter().map(Vec::len).sum::<usize>(), 133 + 2 + 64);
         let (_, whole_bytes) = files_in(node, "blocks");
 
         with_both(node, |node, both| {
@@ -456,6 +462,11 @@ fn an_answer_ends_before_a_block_that_cant_be_had() {
             assert_eq!(both.answer(node, &range(8, 20)), before[..5]);
             // From there on there is no answer, which isn't an empty one.
             assert_eq!(both.answer(node, &range(13, 5)), [unavailable()]);
+            // The same goes for a block and those before it.
+            let some = [before[7].clone(), before[6].clone()];
+            assert_eq!(both.answer(node, &ancestors(blocks[7].0, 5)), some);
+            let none = both.answer(node, &ancestors(blocks[5].0, 5));
+            assert_eq!(none, [unavailable()]);
             // Whoever asks for some by their roots gets those that are here.
             let roots = vec![blocks[4].0, blocks[5].0, blocks[6].0];
             let request = Request::BlocksByRoot(Seq::new(roots));
@@ -468,7 +479,7 @@ fn an_answer_ends_before_a_block_that_cant_be_had() {
             let mut answered = Vec::new();
             for request in [range(10, 5), range(8, 5), request] {
                 let pieces = pieces(node, &request);
-                Blinding::answer(None, &both.orders, 1, 2, pieces);
+                Blinding::answer(None, &both.orders, 1, 2, pieces, MOST_BYTES);
                 for order in network.take() {
                     if let Order::Answer { chunks, .. } = order {
                         answered.push(chunks);
