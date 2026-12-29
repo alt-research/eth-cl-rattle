@@ -414,3 +414,5 @@ fn votes_are_forgotten_without_finality() {
     );
     assert_eq!((seen.blocks.len(), seen.columns.len()), (10, 10));
 }
+
+mod sizes;

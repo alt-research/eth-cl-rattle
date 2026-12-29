@@ -141,6 +141,16 @@ fn items_size<T: Ssz, C: Capacity>(s: &Spec) -> Option<usize> {
     Some(T::fixed_size(s)?.saturating_mul(length as usize))
 }
 
+/// The most bytes that a list or a vector can have, if there is a limit.
+fn most_of_items<T: Ssz, C: Capacity>(s: &Spec) -> Option<usize> {
+    let count = C::shape(s).limit()? as usize;
+    let each = match T::fixed_size(s) {
+        Some(size) => size,
+        None => T::most_bytes(s)?.saturating_add(OFFSET),
+    };
+    Some(count.saturating_mul(each))
+}
+
 /// Writes a list that comes in parts.
 fn write_items<T: Ssz>(s: &Spec, parts: &[&[T]], out: &mut Vec<u8>) {
     if T::fixed_size(s).is_some() {
@@ -404,6 +414,10 @@ impl<T: Ssz, C: Capacity> Ssz for Seq<T, C> {
 
     fn fixed_size(s: &Spec) -> Option<usize> {
         items_size::<T, C>(s)
+    }
+
+    fn most_bytes(s: &Spec) -> Option<usize> {
+        most_of_items::<T, C>(s)
     }
 
     fn write(&self, s: &Spec, out: &mut Vec<u8>) {
@@ -774,6 +788,10 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Ssz for Tracked<T, C> {
         items_size::<T, C>(s)
     }
 
+    fn most_bytes(s: &Spec) -> Option<usize> {
+        most_of_items::<T, C>(s)
+    }
+
     fn write(&self, s: &Spec, out: &mut Vec<u8>) {
         write_items(s, &self.parts(), out);
     }
@@ -924,6 +942,10 @@ impl<T: Ssz> Ssz for Memo<T> {
         T::fixed_size(s)
     }
 
+    fn most_bytes(s: &Spec) -> Option<usize> {
+        T::most_bytes(s)
+    }
+
     fn write(&self, s: &Spec, out: &mut Vec<u8>) {
         self.value.write(s, out);
     }
@@ -1036,6 +1058,14 @@ impl<C: Capacity> Ssz for Bits<C> {
         match C::shape(s) {
             Shape::Vector(length) => Some(length.div_ceil(8) as usize),
             _ => None,
+        }
+    }
+
+    fn most_bytes(s: &Spec) -> Option<usize> {
+        match C::shape(s) {
+            Shape::Vector(length) => Some(length.div_ceil(8) as usize),
+            // One more bit says where the list ends.
+            shape => Some((shape.limit()? / 8).saturating_add(1) as usize),
         }
     }
 

@@ -45,7 +45,7 @@ use quic::{Accepted, Route};
 use reqresp::{
     Answer, Chunk, Code, Protocol, Request, StatusV1, StatusV2, goodbye, write_answer, write_error,
 };
-use rules::{Beacon, pack, rating, topics, unpack};
+use rules::{Beacon, pack, rating, topics};
 use sidecars::{columns_of_group, custody_groups};
 use std::fs::File;
 use std::io::Read;
@@ -1971,7 +1971,7 @@ impl Network {
     /// Passes messages on, to the chain and to other nodes.
     fn pass_gossip(&mut self, now: u64) {
         for event in self.gossip.take_events() {
-            let (id, topic, data, from) = match event {
+            let (id, name, data, from) = match event {
                 gossipsub::Event::Message {
                     id,
                     topic,
@@ -1987,13 +1987,13 @@ impl Network {
                     continue;
                 }
             };
-            let known = Topic::read(&topic)
+            let known = Topic::read(&name)
                 .and_then(|(digest, topic)| Some((self.clock.fork_of(digest)?, topic)));
             let Some((fork, topic)) = known else {
                 self.gossip.report(&id, Verdict::Ignore, now);
                 continue;
             };
-            let Some(data) = unpack(&data) else {
+            let Some(data) = self.rules.unpack(&name, &data) else {
                 self.gossip.report(&id, Verdict::Reject, now);
                 continue;
             };

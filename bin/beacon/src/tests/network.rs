@@ -6,7 +6,7 @@ use crate::join::{first_whole_slot, groups_to_keep};
 use crate::network::discover::{Finder, contact};
 use crate::network::listen::Families;
 use crate::network::place::Place;
-use crate::network::rules::{Beacon, pack, rating, topics, unpack};
+use crate::network::rules::{Beacon, pack, rating, topics};
 use crate::network::subnets::{Joined, Subnets, long_lived};
 use crate::network::{
     Clock, Event, Order, Queues, Random, Settings, Share, custody_columns, run, udp,
@@ -25,7 +25,7 @@ use reqresp::StatusV2;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, UdpSocket};
 use std::time::Duration;
 use tls::Identity;
-use types::{Fork, Root, Spec};
+use types::{FORKS, Fork, Root, Spec};
 
 /// From hexadecimal digits.
 fn bytes(text: &str) -> Vec<u8> {
@@ -208,7 +208,7 @@ fn own_messages_have_the_ids_that_others_give_them() {
     assert_eq!(name, b"/eth2/6a95a109/beacon_attestation_7/ssz_snappy");
     let rules = Beacon::new(&clock(), 0);
     let (packed, id) = pack(&name, b"a vote");
-    assert_eq!(unpack(&packed), Some(b"a vote".to_vec()));
+    assert_eq!(rules.unpack(&name, &packed), Some(b"a vote".to_vec()));
     assert_eq!(
         id.to_vec(),
         bytes("101807a744cface7826c7d920653776aab6a478a")
@@ -309,10 +309,58 @@ fn what_a_message_takes_while_it_waits() {
     let (packed, _) = pack(&name, &[7; 100_000]);
     assert!(packed.len() < 10_000);
     assert_eq!(rules.size(&name, &packed), 100_000 + packed.len());
-    // One that says it has 4 GiB, and one that says nothing.
+    // One that says it has 4 GiB, which nobody unpacks, and one that says nothing.
     let long = [0xff, 0xff, 0xff, 0xff, 0x0f, 0];
-    assert_eq!(rules.size(&name, &long), (10 << 20) + 6);
+    assert_eq!(rules.size(&name, &long), 6);
     assert_eq!(rules.size(&name, &[0xff; 3]), 3);
+}
+
+/// Before and after each fork, a message can have as many bytes as its type allows, and one more
+/// keeps it from being unpacked.
+#[test]
+fn no_message_is_longer_than_its_type_allows() {
+    let mut clock = clock();
+    for (index, epoch) in clock.spec.epochs.iter_mut().enumerate() {
+        *epoch = 10 * index as u64;
+    }
+    // Twelve blobs from the start of Fulu on.
+    clock.spec.blob_schedule = vec![(60, 12)];
+    let subnets = Subnets {
+        votes: 0b10,
+        sync: 0b10,
+        columns: 0,
+    };
+    let mut limits = Vec::new();
+    for fork in FORKS {
+        let start = clock.spec.start_of(fork);
+        let mut s = clock.spec.at(fork);
+        s.max_blob_commitments_per_block = 12;
+        // A node of the fork before knows the topics already, and one of the next still does.
+        for epoch in [start.saturating_sub(1), start, start + 10] {
+            let rules = Beacon::new(&clock, epoch);
+            for topic in topics(fork, &[3], 128, subnets) {
+                let name = topic.name(clock.digest(start));
+                let most = topic.most_bytes(&s).unwrap_or(usize::MAX).min(10 << 20);
+                if most > 1 << 20 && epoch != start {
+                    continue;
+                }
+                let largest = vec![7; most];
+                let (packed, id) = pack(&name, &largest);
+                assert!(rules.unpack(&name, &packed) == Some(largest), "{topic:?}");
+                assert_eq!(rules.message_id(&name, &packed), id);
+                assert_eq!(rules.size(&name, &packed), most + packed.len());
+                let (packed, id) = pack(&name, &vec![7; most + 1]);
+                assert!(rules.unpack(&name, &packed).is_none(), "{topic:?}");
+                assert_ne!(rules.message_id(&name, &packed), id);
+                assert_eq!(rules.size(&name, &packed), packed.len());
+                limits.push((fork, topic, most));
+            }
+        }
+    }
+    assert!(limits.contains(&(Fork::Deneb, Topic::Vote(1), 485)));
+    assert!(limits.contains(&(Fork::Electra, Topic::Vote(1), 240)));
+    assert!(limits.contains(&(Fork::Izar, Topic::Block, 10 << 20)));
+    assert!(limits.contains(&(Fork::Fulu, Topic::Column(3), 12 * 2144 + 356)));
 }
 
 /// The part of an RPC that says that a node has joined a topic.

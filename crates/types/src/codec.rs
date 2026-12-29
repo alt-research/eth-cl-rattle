@@ -25,6 +25,11 @@ pub trait Ssz: Sized {
     /// The size of every value, if they all have the same.
     fn fixed_size(s: &Spec) -> Option<usize>;
 
+    /// The most bytes that a value can have, if there is a limit.
+    fn most_bytes(s: &Spec) -> Option<usize> {
+        Self::fixed_size(s)
+    }
+
     fn write(&self, s: &Spec, out: &mut Vec<u8>);
 
     /// Writes some values of the same size, one after the other.
@@ -328,6 +333,14 @@ impl Default for Sizes {
     fn default() -> Sizes {
         Sizes::new()
     }
+}
+
+/// Adds the most bytes that a field has besides its head to those of a container.
+pub fn add_most<T: Ssz>(s: &Spec, presence: Presence, most: Option<usize>) -> Option<usize> {
+    if presence != Presence::Here || T::fixed_size(s).is_some() {
+        return most;
+    }
+    Some(most?.saturating_add(T::most_bytes(s)?))
 }
 
 /// Writes a container: first each field's head, which is an offset for fields
@@ -739,6 +752,16 @@ macro_rules! container {
 
             fn fixed_size(s: &$crate::spec::Spec) -> Option<usize> {
                 $name::sizes(s).fixed()
+            }
+
+            fn most_bytes(s: &$crate::spec::Spec) -> Option<usize> {
+                let mut most = Some($name::sizes(s).heads());
+                $(most = $crate::codec::add_most::<$kind>(
+                    s,
+                    $crate::presence!(s $(, $($when)*)?),
+                    most,
+                );)*
+                most
             }
 
             fn write(&self, s: &$crate::spec::Spec, out: &mut Vec<u8>) {
