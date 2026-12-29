@@ -234,6 +234,7 @@ For what others may cost a node, from [the review of December 2026](REVIEW.md):
 | Idea | Where it is known from |
 |---|---|
 | Only the newest stream of gossip of a connection is read | go-libp2p, rust-libp2p |
+| The rest that a peer asks for when it leaves a topic counts though it is out of the mesh by then, and this side waits a heartbeat longer | rust-libp2p |
 | A request for blocks with another step than one gets one block | Teku, Lodestar |
 | Blocks that nobody asked for have places of their own | Lodestar |
 | A fee recipient that isn't told again for three epochs is forgotten | Teku |

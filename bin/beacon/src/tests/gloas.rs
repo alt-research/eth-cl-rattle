@@ -205,8 +205,6 @@ pub(super) fn serve(mut stream: TcpStream, building: Arc<Mutex<Building>>) {
 /// A genesis in Fulu, whose first epoch had no blocks. Gloas begins now.
 pub(super) fn genesis(s: &Spec) -> BeaconState {
     let mut state = BeaconState::zero(s);
-    // The next full second is the start of the first slot of Gloas.
-    state.genesis_time = milliseconds() / 1000 + 1 - FIRST * SLOT_MS / 1000;
     state.fork.current_version = s.version_of(Fork::Fulu);
     state.fork.previous_version = state.fork.current_version;
     state.latest_execution_payload_header.block_hash = HEADER_HASH;
@@ -235,6 +233,9 @@ pub(super) fn genesis(s: &Spec) -> BeaconState {
     let committee = step.next_sync_committee().unwrap();
     step.state.current_sync_committee = Memo::new(committee.clone());
     step.state.next_sync_committee = Memo::new(committee);
+    // The next full second is the start of the first slot of Gloas. All of the above takes a while
+    // on a busy machine, so the time comes last.
+    state.genesis_time = milliseconds() / 1000 + 1 - FIRST * SLOT_MS / 1000;
     state
 }
 
