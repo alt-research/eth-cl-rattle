@@ -1,5 +1,6 @@
 // Answers of HTTP/1.1.
 
+use crate::parts::Parts;
 use crate::text::{Object, put_digits};
 use types::Fork;
 
@@ -29,7 +30,9 @@ const BESIDE: u16 = 1;
 /// The same for one that comes as soon as the node has its turn.
 const SOON: u16 = 2;
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// An answer's body up to this size is made at once.
+const SHORT: usize = 1 << 16;
+
 pub struct Response {
     pub status: u16,
     /// `None` if there is no body.
@@ -39,6 +42,8 @@ pub struct Response {
     /// More headers. Nothing in them comes from the client.
     pub fields: Vec<(&'static str, String)>,
     pub body: Vec<u8>,
+    /// A long body, which is made while it is sent. Then `body` is empty.
+    pub parts: Option<Box<Parts>>,
 }
 
 impl Response {
@@ -49,7 +54,22 @@ impl Response {
             version: None,
             fields: Vec::new(),
             body,
+            parts: None,
         }
+    }
+
+    /// An answer that is made while it is sent, unless it is short.
+    pub(crate) fn in_parts(kind: Kind, parts: Parts) -> Response {
+        let mut response = Response {
+            kind: Some(kind),
+            ..Response::json(Vec::new())
+        };
+        if parts.length() <= SHORT {
+            response.body = parts.whole();
+        } else {
+            response.parts = Some(Box::new(parts));
+        }
+        response
     }
 
     /// No answer yet: the request is answered again later, as it is still being worked on.
@@ -122,6 +142,7 @@ impl Response {
             version: None,
             fields: Vec::new(),
             body: Vec::new(),
+            parts: None,
         }
     }
 
@@ -151,6 +172,14 @@ impl Response {
         self.status < 200 || self.status == 204 || self.status == 304
     }
 
+    /// How many bytes the body has.
+    pub fn length(&self) -> usize {
+        match &self.parts {
+            Some(parts) => parts.length(),
+            None => self.body.len(),
+        }
+    }
+
     /// The lines before the body.
     pub(crate) fn head(&self, keeps_alive: bool) -> Vec<u8> {
         let mut head = format!("HTTP/1.1 {} {}\r\n", self.status, reason(self.status));
@@ -167,7 +196,7 @@ impl Response {
             // Proxies shall neither keep nor hold back events.
             head.push_str("Cache-Control: no-store\r\nX-Accel-Buffering: no\r\n");
         } else if !self.has_no_length() {
-            head.push_str(&format!("Content-Length: {}\r\n", self.body.len()));
+            head.push_str(&format!("Content-Length: {}\r\n", self.length()));
         }
         if !keeps_alive {
             head.push_str("Connection: close\r\n");

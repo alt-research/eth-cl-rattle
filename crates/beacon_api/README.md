@@ -21,6 +21,12 @@ request makes it panic or run forever.
 - `Connection` is one client. `receive` takes its bytes, `serve` answers from a `Node`,
   and `to_send` and `sent` hand out the answer. One client can send several requests, one
   after the other.
+- A long answer is never in memory as a whole. It holds a copy of its state, which shares its
+  memory with the node's own, and `sent` makes the next part of at most half a megabyte once the
+  last one is sent. The node may move on meanwhile, as the copy stays as it was. `take_parts`
+  leaves the parts to another thread, which can make and send them while the connection waits.
+  `Parts::source` tells the caller about how much memory the state takes, and lets several
+  answers share one copy.
 - `Event` is something that happened. `publish` gives it to a connection, which passes it
   on if its client asked for that topic.
 - `to_json` writes any container of `types` as JSON, with the members that its fork has.
@@ -204,7 +210,8 @@ The code is written anew. These ideas come from the other clients:
 | From | Idea |
 |---|---|
 | Nimbus | JSON is written straight from the value into the answer, without a tree between them. Answers with events tell proxies not to hold them back. |
-| Teku | The most specific range in `Accept` decides, as RFC 9110 says. What waits for a client is limited. |
+| Teku | The most specific range in `Accept` decides, as RFC 9110 says. What waits for a client is limited. A long answer is made while it is sent. |
+| ethlambda | The validators of a state are written as text straight from the state, with several digits at once. |
 | Prysm | A client that reads events too slowly is cut off, so others don't wait for it. Comments keep a quiet connection open, and the first comes at once. One bad item doesn't stop the rest of a list, and a fault of the node's own gives 500 with the same list. |
 | Lighthouse | How names such as `head` and `finalized` lead to a block, and when an answer is `execution_optimistic` or `finalized`. Names such as `active` stand for several statuses of a validator. Events of messages are the same whether these came by gossip or were handed in, and no more than so many events wait. |
 | Lodestar | Weights in `Accept`, and `topics` both repeated and with commas. |
@@ -258,5 +265,4 @@ unusual requests, such as 404 instead of 400 for the ID `0x12`.
 - Rewards of single blocks in Phase 0, where a proposer gets them at the end of an epoch.
 - `Access-Control-Allow-Origin`, so web pages can't use the API.
 - Any check of `Host`, which matters if a browser runs on the same machine.
-- Compressed answers. A state of mainnet has several hundred megabytes, and the whole
-  answer is in memory while it is sent.
+- Compressed answers. A state of mainnet has several hundred megabytes.

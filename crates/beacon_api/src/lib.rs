@@ -22,6 +22,7 @@ mod hosts;
 mod ids;
 mod light;
 mod node;
+mod parts;
 mod pools;
 mod posts;
 mod reading;
@@ -49,6 +50,7 @@ pub use node::{
     Absence, BlockPlace, ClientVersion, Genesis, Identity, MetaData, Node, Peer, StatePlace,
     Stored, Syncing,
 };
+pub use parts::Parts;
 pub use reading::{FromJson, Misread};
 pub use request::{Parsed, Request, parse_request};
 pub use response::{Kind, Response};

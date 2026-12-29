@@ -205,7 +205,7 @@ fn post_json<N: Node + Validating>(node: &mut N, parts: &[&str], body: &Json) ->
     match parts {
         ["eth", "v1", "beacon", "states", id, "validators"] => {
             let wanted = Wanted::from_json(body).map_err(|reason| bad(&reason))?;
-            Ok(validators(node, id, &wanted))
+            validators(node, id, wanted)
         }
         ["eth", "v1", "validator", "duties", "attester", text] => {
             duties::votes(node, epoch(text)?, &indices(body)?)

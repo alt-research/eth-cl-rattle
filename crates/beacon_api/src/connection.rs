@@ -6,6 +6,7 @@ use crate::events::{Event, Topics};
 use crate::exploring::Exploring;
 use crate::hosts::is_known;
 use crate::node::Node;
+use crate::parts::Parts;
 use crate::request::{Head, Request, find_head, parse_head};
 use crate::response::Response;
 use crate::validating::Validating;
@@ -48,6 +49,12 @@ pub struct Connection {
     body: Vec<u8>,
     /// How much of the head is sent, and after it of the body.
     sent: usize,
+    /// The parts of a large answer whose bodies follow, one after the other, and the number of
+    /// the next one.
+    parts: Option<(Parts, usize)>,
+    /// Whether somebody else sends the parts of an answer now, and how many bytes of memory they
+    /// take.
+    sent_elsewhere: Option<usize>,
     /// What the client wants events of, if it asked for them.
     topics: Option<Topics>,
     is_closing: bool,
@@ -72,6 +79,8 @@ impl Connection {
             head: Vec::new(),
             body: Vec::new(),
             sent: 0,
+            parts: None,
+            sent_elsewhere: None,
             topics: None,
             is_closing: false,
             waiting: None,
@@ -112,7 +121,7 @@ impl Connection {
     /// answer first.
     pub fn wants_input(&self) -> bool {
         !self.is_closing
-            && self.to_send().is_empty()
+            && !self.is_answering()
             && !self.is_parked()
             && (self.waiting.is_none() || self.input.len() < MOST_EARLY)
     }
@@ -141,7 +150,7 @@ impl Connection {
 
     /// Answers the next request, if all of it is there and the one before is done.
     pub fn serve<N: Node + Validating + Exploring>(&mut self, node: &mut N) {
-        if self.is_closing || !self.to_send().is_empty() || self.topics.is_some() {
+        if self.is_closing || self.is_answering() || self.topics.is_some() {
             return;
         }
         let request = match self.waiting.take() {
@@ -278,16 +287,57 @@ impl Connection {
     fn reply(&mut self, response: Response, keeps_alive: bool, is_only_head: bool) {
         self.head = response.head(keeps_alive);
         self.sent = 0;
-        self.body = if is_only_head {
-            Vec::new()
+        (self.body, self.parts) = if is_only_head {
+            (Vec::new(), None)
         } else {
-            response.body
+            (response.body, response.parts.map(|parts| (*parts, 0)))
         };
         if self.body.len() <= MOST_TOGETHER {
             self.head.extend_from_slice(&self.body);
             self.body = Vec::new();
         }
         self.is_closing = !keeps_alive;
+    }
+
+    /// Whether an answer isn't sent yet, or not all of it.
+    fn is_answering(&self) -> bool {
+        !self.to_send().is_empty() || self.sent_elsewhere.is_some()
+    }
+
+    /// The answer in parts that comes next, if nothing of it was sent yet. So it can still be
+    /// refused.
+    pub fn new_parts(&mut self) -> Option<&mut Parts> {
+        match &mut self.parts {
+            Some((parts, 0)) if self.sent == 0 => Some(parts),
+            _ => None,
+        }
+    }
+
+    /// Tells the client to ask again later, instead of this answer. It can stay if it wants to.
+    pub fn refuse_parts(&mut self) {
+        if self.new_parts().is_some() {
+            let keeps_alive = !self.is_closing;
+            self.reply(Response::error(503, TOO_LARGE_NOW), keeps_alive, false);
+        }
+    }
+
+    /// Gives the parts of an answer to somebody who makes and sends them, after what `to_send`
+    /// has now. Until `parts_are_sent`, the client is neither read from nor answered.
+    pub fn take_parts(&mut self) -> Option<Parts> {
+        self.new_parts()?;
+        let (parts, _) = self.parts.take()?;
+        self.sent_elsewhere = Some(parts.own_size());
+        Some(parts)
+    }
+
+    /// Whether somebody else sends the parts of an answer now.
+    pub fn is_sent_elsewhere(&self) -> bool {
+        self.sent_elsewhere.is_some()
+    }
+
+    /// Says that all parts are sent that `take_parts` gave.
+    pub fn parts_are_sent(&mut self) {
+        self.sent_elsewhere = None;
     }
 
     /// The bytes to send next. More may follow after them.
@@ -298,10 +348,15 @@ impl Connection {
         }
     }
 
-    /// How many bytes of the answer aren't sent yet, of its head and its body.
+    /// How many bytes of memory the answer still takes: what isn't sent yet of its head and its
+    /// body, or what its parts are made from. The state isn't counted: `Parts::source` gives it.
     pub fn unsent(&self) -> usize {
         let length = self.head.len().saturating_add(self.body.len());
-        length.saturating_sub(self.sent)
+        let own = match &self.parts {
+            Some((parts, _)) => parts.own_size(),
+            None => self.sent_elsewhere.unwrap_or(0),
+        };
+        length.saturating_sub(self.sent).saturating_add(own)
     }
 
     /// Says how many of these bytes were sent.
@@ -309,14 +364,31 @@ impl Connection {
         self.sent = self.sent.saturating_add(count);
         if self.to_send().is_empty() {
             self.head = Vec::new();
-            self.body = Vec::new();
             self.sent = 0;
+            self.make_part();
         }
+    }
+
+    /// Makes the next part of a large answer the body, or frees the body after the last one.
+    fn make_part(&mut self) {
+        if let Some((parts, number)) = &mut self.parts {
+            self.body.clear();
+            let made = parts.put(*number, &mut self.body);
+            *number = number.saturating_add(1);
+            match made {
+                Some(true) => return,
+                // Another length than the client was told, who sees that the answer has no end.
+                Some(false) => self.is_closing = true,
+                None => {}
+            }
+        }
+        self.parts = None;
+        self.body = Vec::new();
     }
 
     /// Whether to close the connection now.
     pub fn is_over(&self) -> bool {
-        self.is_closing && self.to_send().is_empty()
+        self.is_closing && !self.is_answering()
     }
 
     /// Whether this client gets events. It may then stay silent for as long as it

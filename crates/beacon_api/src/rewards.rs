@@ -2,11 +2,12 @@
 
 use crate::answers::{find_block, find_state, look_at, open_data};
 use crate::duties::{Answered, bad, epoch, put_list, refused};
-use crate::exploring::Exploring;
+use crate::exploring::{AttestationReward, Exploring};
 use crate::node::Node;
+use crate::parts::Parts;
 use crate::registry::{has_index, places, who_list};
-use crate::response::Response;
-use crate::text::Object;
+use crate::response::{Kind, Response};
+use crate::text::{Object, Out};
 use json::Json;
 
 pub(crate) fn of_block<N: Node + Exploring>(node: &mut N, id: &str) -> Answered {
@@ -97,19 +98,42 @@ pub(crate) fn of_attestations<N: Node + Exploring>(
         object.close(out);
     });
     inner.name(&mut body, "total_rewards");
-    put_list(&mut body, &rewards.each, |reward, out| {
-        let mut object = Object::open(out);
-        object.number(out, "validator_index", reward.validator_index);
-        object.signed(out, "head", reward.head);
-        object.signed(out, "target", reward.target);
-        object.signed(out, "source", reward.source);
-        if let Some(reward) = reward.inclusion_delay {
-            object.number(out, "inclusion_delay", reward);
-        }
-        object.signed(out, "inactivity", reward.inactivity);
-        object.close(out);
+    // The rest is made while it is sent, as it can be long.
+    body.push(b'[');
+    let mut close = b"]".to_vec();
+    inner.close(&mut close);
+    outer.close(&mut close);
+    let parts = Parts::of_rewards(rewards.each, body, close);
+    Ok(Response::in_parts(Kind::Json, parts))
+}
+
+/// Adds what a validator got, with a comma before it unless it is the first.
+pub(crate) fn put_reward<O: Out>(reward: &AttestationReward, is_first: bool, out: &mut O) {
+    out.put(if is_first {
+        "{\"validator_index\":\""
+    } else {
+        ",{\"validator_index\":\""
     });
-    inner.close(&mut body);
-    outer.close(&mut body);
-    Ok(Response::json(body))
+    out.digits(reward.validator_index);
+    out.put("\",\"head\":\"");
+    put_signed(reward.head, out);
+    out.put("\",\"target\":\"");
+    put_signed(reward.target, out);
+    out.put("\",\"source\":\"");
+    put_signed(reward.source, out);
+    if let Some(reward) = reward.inclusion_delay {
+        out.put("\",\"inclusion_delay\":\"");
+        out.digits(reward);
+    }
+    out.put("\",\"inactivity\":\"");
+    put_signed(reward.inactivity, out);
+    out.put("\"}");
+}
+
+/// The digits of a number that can be negative.
+fn put_signed<O: Out>(value: i64, out: &mut O) {
+    if value < 0 {
+        out.put("-");
+    }
+    out.digits(value.unsigned_abs());
 }

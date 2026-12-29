@@ -14,6 +14,7 @@ mod about;
 mod exploring;
 mod hosts;
 mod light;
+mod parts;
 mod payloads;
 mod serving;
 mod stream;
