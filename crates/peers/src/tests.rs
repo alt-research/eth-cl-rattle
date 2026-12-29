@@ -668,6 +668,12 @@ fn gifts_have_a_limit_in_bytes() {
     }
     assert!(!pool.take_block(None, 5, large(500, 1), Vec::new(), 0));
     assert_eq!(pool.len(), 8);
+    // Then the last one of whoever has the most gives way to a block of another proposer.
+    let mut other = large(500, 1);
+    other.signed.message.proposer_index = 5;
+    assert!(pool.take_block(None, 5, other, Vec::new(), 0));
+    assert!(pool.block(&root(401, 0)).is_none());
+    assert_eq!(pool.len(), 8);
     // They don't count for a block that was asked for.
     let s = Spec::mainnet(Fork::Fulu);
     let known = |other: &Root| *other == root(10, 0);
@@ -887,28 +893,34 @@ fn payloads_that_come_before_their_blocks() {
     assert!(ready.ssz == payload(3) && ready.from == 2);
     pool.forget_payload(&root(11, 0));
     // Nodes can't fill the pool with made-up ones, which go after a slot.
-    let mut count = 0;
     for peer in 1..100 {
         for fork in 0..3 {
             let root = root(peer * 1000 + fork, 9);
-            count += pool.take_payload(&root, 11, peer, payload(1), false, 0) as u64;
+            pool.take_payload(&root, 11, peer, payload(1), false, 0);
         }
     }
-    assert_eq!(count, 32);
-    // Large ones have less room still.
+    assert_eq!(pool.payload_count(), 32);
+    // Large ones have less room still: six of 10 MiB. Then whoever has the most gives way, but
+    // not to somebody who would then have as much.
     let mut other = Pool::new(10);
-    for (peer, size, is_taken) in [
-        (1, 40 << 20, true),
-        (2, (24 << 20) + 1, false),
-        (2, 24 << 20, true),
-        (3, 1, false),
+    for (peer, fork, is_taken) in [
+        (1, 0, true),
+        (1, 1, true),
+        (1, 2, false),
+        (2, 0, true),
+        (2, 1, true),
+        (3, 0, true),
+        (3, 1, true),
+        (4, 0, true),
+        (4, 1, false),
     ] {
-        let root = root(peer * 1000, 9);
+        let root = root(peer * 1000 + fork, 9);
         assert_eq!(
-            other.take_payload(&root, 11, peer, vec![0; size], false, 0),
+            other.take_payload(&root, 11, peer, vec![0; 10 << 20], false, 0),
             is_taken
         );
     }
+    assert_eq!(other.payload_count(), 6);
     // The payload of a block that was seen has its place.
     other.expect_payload(root(11, 0), 11, Vec::new());
     assert!(other.take_payload(&root(11, 0), 11, 4, vec![0; 10 << 20], false, 0));

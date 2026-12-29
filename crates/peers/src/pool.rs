@@ -10,6 +10,7 @@
 // fork, only makes more requests necessary.
 
 use crate::pace::{Kind, Pace};
+use crate::shares::{OWN, Room, Waiting, without};
 use crate::shelf::{ReadyPayload, Shelf, WholePayload};
 use follow::{Block, Place};
 use reqresp::{BlocksByRange, ColumnIds, Request, StatusV2};
@@ -36,16 +37,18 @@ const FALLEN: u64 = 128;
 /// More blocks than this never wait.
 const MOST_HELD: usize = 512;
 
-/// So many blocks of one node may wait that it has sent without being asked, and so many of
-/// all nodes together. One key of any validator can sign such blocks, so they never fill the
-/// pool, as Lodestar keeps them apart from those that it asked for.
+/// So many blocks of one node may wait that it has sent without being asked, and so many bytes of
+/// them. One key of any validator can sign such blocks for all slots. A block has at most 10 MiB,
+/// but hardly any has one.
 const MOST_GIFTS: usize = 16;
-const MOST_GIFTS_OF_ALL: usize = MOST_HELD / 4;
-
-/// How many bytes these blocks may have together, of one node and of all. A block has at most
-/// 10 MiB, but hardly any has one.
 const MOST_GIFT_BYTES: usize = 16 << 20;
-const MOST_GIFT_BYTES_OF_ALL: usize = 64 << 20;
+
+/// The same for all nodes together, so that these blocks never fill the pool, as Lodestar keeps
+/// them apart from those that it asked for. With more, whoever has the most gives way.
+const GIFTS: Room = Room {
+    places: MOST_HELD / 4,
+    bytes: 64 << 20,
+};
 
 /// How many blobs are asked for at once, of `MAX_REQUEST_BLOB_SIDECARS`.
 const MOST_BLOBS: usize = 128;
@@ -175,6 +178,8 @@ enum Choice {
 
 struct Held {
     block: Block,
+    /// Those that came later have a higher number.
+    order: u64,
     from: u64,
     is_gift: bool,
     missing: Vec<u64>,
@@ -222,8 +227,20 @@ pub struct Pool {
     lost: Vec<(Root, u64)>,
     /// Who has sent bad copies of a block.
     doubts: Vec<(Root, u64)>,
+    /// How many blocks have come.
+    count: u64,
     bad: Vec<Root>,
     blames: Vec<(u64, Blame)>,
+}
+
+/// Whose block it is, for sharing out places: that of its proposer, or this node's own.
+fn signer_of(from: u64, block: &Block) -> u64 {
+    if from == OWN {
+        OWN
+    } else {
+        // No proposer has the number of this node's own things.
+        block.signed.message.proposer_index.saturating_add(1)
+    }
 }
 
 impl Pool {
@@ -241,6 +258,7 @@ impl Pool {
             number: 0,
             lost: Vec::new(),
             doubts: Vec::new(),
+            count: 0,
             bad: Vec::new(),
             blames: Vec::new(),
         }
@@ -461,15 +479,18 @@ impl Pool {
             self.blames.push((from, Blame::BadBlock));
             return false;
         }
+        let is_own = is_gift && from == OWN;
         if self.is_held(&root)
-            || self.held.len() >= MOST_HELD
-            || is_gift && !self.has_room_for_gift(from, block.ssz.len())
+            || self.held.len() >= MOST_HELD && !is_own
+            || is_gift && !self.make_room_for_gift(from, &block)
         {
             return false;
         }
         self.unwant(&root);
+        self.count = self.count.saturating_add(1);
         let mut held = Held {
             block,
+            order: self.count,
             from,
             is_gift,
             missing: needs,
@@ -512,24 +533,59 @@ impl Pool {
         self.held.append(&mut waiting);
     }
 
-    /// Whether a block with so many bytes may wait that a node has sent without being asked.
-    fn has_room_for_gift(&self, from: u64, size: usize) -> bool {
-        let (mut count, mut count_of_one) = (0usize, 0usize);
-        let (mut bytes, mut bytes_of_one) = (size, size);
-        for held in &self.held {
-            if held.is_gift {
-                count = count.saturating_add(1);
-                bytes = bytes.saturating_add(held.block.ssz.len());
-                if held.from == from {
-                    count_of_one = count_of_one.saturating_add(1);
-                    bytes_of_one = bytes_of_one.saturating_add(held.block.ssz.len());
+    /// Makes room for a block that a node has sent without being asked, if there is some for it.
+    /// Whose key has signed the most gives way first, as honest validators sign one block in a slot
+    /// that is theirs. If all have signed about as much, it is the node that has sent the most, but
+    /// only for a block of somebody of whom none waits here.
+    fn make_room_for_gift(&mut self, from: u64, block: &Block) -> bool {
+        let size = block.ssz.len();
+        let mut of_one = 0usize;
+        let mut bytes_of_one = size;
+        let signer = signer_of(from, block);
+        let mut has_signed = false;
+        let mut by_node = Vec::new();
+        let mut by_proposer = Vec::new();
+        for (place, held) in self.held.iter().enumerate() {
+            if !held.is_gift {
+                continue;
+            }
+            let bytes = held.block.ssz.len();
+            if held.from == from {
+                of_one = of_one.saturating_add(1);
+                bytes_of_one = bytes_of_one.saturating_add(bytes);
+            }
+            let mut waiting = Waiting {
+                place,
+                owner: held.from,
+                bytes,
+                order: held.order,
+            };
+            by_node.push(waiting);
+            waiting.owner = signer_of(held.from, &held.block);
+            has_signed = has_signed || waiting.owner == signer;
+            by_proposer.push(waiting);
+        }
+        if from != OWN && (of_one >= MOST_GIFTS || bytes_of_one > MOST_GIFT_BYTES) {
+            return false;
+        }
+        let gone = match GIFTS.make(&by_proposer, signer, size) {
+            Some(gone) => gone,
+            None => {
+                // No other node has a say in what this one makes.
+                if from == OWN {
+                    return true;
+                }
+                if has_signed {
+                    return false;
+                }
+                match GIFTS.make(&by_node, from, size) {
+                    Some(gone) => gone,
+                    None => return false,
                 }
             }
-        }
-        count < MOST_GIFTS_OF_ALL
-            && count_of_one < MOST_GIFTS
-            && bytes <= MOST_GIFT_BYTES_OF_ALL
-            && bytes_of_one <= MOST_GIFT_BYTES
+        };
+        self.held = without(std::mem::take(&mut self.held), &gone);
+        true
     }
 
     /// Whether the payload of a block is waited for.
@@ -820,8 +876,10 @@ impl Pool {
     /// Keeps a block that was ready, since it can't be added yet for a reason that has nothing
     /// to do with it. It is ready again at a time.
     pub fn put_back(&mut self, ready: Ready, ready_at: u64) {
+        self.count = self.count.saturating_add(1);
         self.keep(Held {
             block: ready.block,
+            order: self.count,
             from: ready.from,
             is_gift: ready.is_gift,
             missing: Vec::new(),

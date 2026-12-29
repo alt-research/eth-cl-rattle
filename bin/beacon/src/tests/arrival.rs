@@ -797,6 +797,39 @@ fn a_payload_comes_before_its_block() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Columns that came before their block find a place, however many a few nodes have made up.
+#[test]
+fn columns_come_after_many_made_up_ones() {
+    let (folder, _) = run("strange", Mood::Well, |feed| {
+        let slot = feed.next_slot();
+        let made = feed.make(slot);
+        let s = feed.maker.node.spec_at(slot);
+        for from in 2..=6 {
+            for number in 0..200 {
+                let (subnet, data) = &made.columns[number % 2];
+                let mut sidecar = DataColumnSidecar::read(&s, data).unwrap();
+                sidecar.beacon_block_root = [from as u8; 32];
+                sidecar.beacon_block_root[0] = number as u8;
+                feed.events.put(Event::Message {
+                    id: [255; 20],
+                    topic: Topic::Column(*subnet),
+                    fork: Fork::Gloas,
+                    from,
+                    data: encode(&s, &sidecar),
+                });
+            }
+        }
+        pause(200);
+        feed.send_columns(&made);
+        pause(200);
+        feed.send(Topic::Block, &made.block);
+        feed.send(Topic::Payload, &made.payload);
+        let available = feed.wait_for("execution_payload_available", &made.root, 2000);
+        assert!(available.is_some());
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// The validators hear of a payload that the execution client then finds invalid. It isn't
 /// added, its envelope is removed, and a block that builds on it isn't added either.
 #[test]

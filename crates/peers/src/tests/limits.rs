@@ -1,5 +1,6 @@
 // What others can take of this node, and what is left for those who do no harm.
 
+use super::{block, root};
 use crate::*;
 
 const SECOND: u64 = 1000;
@@ -281,6 +282,96 @@ fn lines_in_the_log() {
     );
     assert!(lines.takes(About::Blocks) && lines.takes(About::Nodes));
     assert!(lines.renew(24_000).is_empty());
+}
+
+/// A block that nobody asked for, whose parent nobody has.
+fn gift(slot: u64, proposer: u64) -> follow::Block {
+    let mut block = block(slot, 0, root(slot, 9));
+    block.signed.message.proposer_index = proposer;
+    block
+}
+
+#[test]
+fn few_nodes_do_not_fill_the_places_for_gifts() {
+    let mut pool = Pool::new(10);
+    let mut slot = 100;
+    let mut send = |pool: &mut Pool, peer: u64, proposer: u64| {
+        slot += 1;
+        let is_taken = pool.take_block(None, peer, gift(slot, proposer), Vec::new(), 0);
+        (is_taken, root(slot, 0))
+    };
+    for peer in 1..=8 {
+        for i in 0..16 {
+            assert!(send(&mut pool, peer, peer * 100 + i).0);
+        }
+    }
+    assert_eq!(pool.len(), 128);
+    let mut roots = Vec::new();
+    for i in 0..8 {
+        let (is_taken, root) = send(&mut pool, 9, 5000 + i);
+        assert!(is_taken);
+        roots.push(root);
+    }
+    // They can't push it out again, but others find room, and so does this node.
+    for peer in 1..=8 {
+        for i in 0..16 {
+            send(&mut pool, peer, peer * 100 + 50 + i);
+        }
+    }
+    let (is_taken, own) = send(&mut pool, OWN, 1);
+    assert!(is_taken);
+    roots.push(own);
+    assert_eq!(pool.len(), 128);
+    assert!(roots.iter().all(|root| pool.block(root).is_some()));
+}
+
+/// One key can sign blocks for all slots, and many nodes can send them.
+#[test]
+fn one_proposer_does_not_fill_the_places_for_gifts() {
+    let mut pool = Pool::new(10);
+    for peer in 1..=128 {
+        assert!(pool.take_block(None, peer, gift(100 + peer, 7), Vec::new(), 0));
+    }
+    // A node that sends the blocks of many slots has more than each of them.
+    for i in 0..10 {
+        assert!(pool.take_block(None, 500, gift(500 + i, 8 + i), Vec::new(), 0));
+    }
+    assert!(!pool.take_block(None, 501, gift(600, 7), Vec::new(), 0));
+    assert_eq!(pool.len(), 128);
+    for i in 0..10 {
+        assert!(pool.block(&root(500 + i, 0)).is_some());
+    }
+}
+
+/// Whatever others have sent, there is room for what this node has made.
+#[test]
+fn own_blocks_find_room_in_a_full_pool() {
+    let mut pool = Pool::new(10);
+    for i in 0..200 {
+        assert!(pool.take_block(None, OWN, gift(100 + i, i), Vec::new(), 0));
+    }
+    assert_eq!(pool.len(), 200);
+    assert!(!pool.take_block(None, 1, gift(400, 1), Vec::new(), 0));
+}
+
+#[test]
+fn few_nodes_do_not_fill_the_places_for_early_payloads() {
+    let mut pool = Pool::new(10);
+    let known = |_: &types::Root| true;
+    for peer in 1..=16 {
+        for fork in 0..2 {
+            let root = root(peer * 1000 + fork, 9);
+            assert!(pool.take_payload(&root, 11, peer, vec![1], false, 0));
+        }
+    }
+    let real = root(11, 0);
+    assert!(pool.take_payload(&real, 11, 99, vec![2], false, 0));
+    // The others can't push it out again.
+    for peer in 100..200 {
+        pool.take_payload(&root(peer * 1000, 9), 11, peer, vec![1], false, 0);
+    }
+    pool.expect_payload(real, 11, Vec::new());
+    assert_eq!(pool.unchecked_payloads(&known), [(real, 11, vec![2])]);
 }
 
 #[test]

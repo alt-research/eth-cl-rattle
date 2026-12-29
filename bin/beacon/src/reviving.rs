@@ -13,6 +13,7 @@ use crate::node::log;
 use crate::queue::{Bell, Queue};
 use fork_choice::{CheckpointState, Store, Wanted};
 use json::to_hex;
+use peers::without;
 use store::{Kind, Name};
 use transition::{Shared, Step, Totals};
 use types::{BeaconState, Checkpoint, Fork, Root, Spec, Ssz};
@@ -30,7 +31,8 @@ const MOST_EPOCHS: u64 = 8;
 /// An epoch's start takes about as long as so many blocks.
 const EPOCH_COST: u64 = 4;
 
-/// So many states can be waited for at once.
+/// So many states can be waited for at once. With more, the one that matters least and is the
+/// farthest away gives way, as those that are near are here soon.
 const MOST_WAITING: usize = 8;
 
 /// What waits for a state. The later ones here go first.
@@ -229,17 +231,36 @@ impl Reviving {
             if is_known {
                 continue;
             }
-            if self.waiting.len() >= MOST_WAITING {
-                // One that matters less makes room. It is asked for again.
-                match self.waiting.iter().position(|(_, known)| *known < need) {
-                    Some(less) if less < self.waiting.len() => {
-                        self.waiting.remove(less);
-                    }
-                    _ => continue,
-                }
+            if self.waiting.len() >= MOST_WAITING && !self.make_room(store, &wanted, need) {
+                continue;
             }
             self.waiting.push((wanted, need));
         }
+    }
+
+    /// Lets one that waits go for this one, if there is one that matters less or is farther away.
+    /// It is asked for again.
+    fn make_room(&mut self, store: &Store, wanted: &Wanted, need: Need) -> bool {
+        let far = |wanted: &Wanted| distance(store, wanted).unwrap_or(u64::MAX);
+        let mut last: Option<(usize, Need, u64)> = None;
+        for (place, (other, known)) in self.waiting.iter().enumerate() {
+            let way = far(other);
+            let is_later = match &last {
+                Some((_, less, longest)) => *known < *less || known == less && way > *longest,
+                None => true,
+            };
+            if is_later {
+                last = Some((place, *known, way));
+            }
+        }
+        let Some((place, known, way)) = last else {
+            return false;
+        };
+        let gives_way = known < need || known == need && far(wanted) < way;
+        if gives_way {
+            self.waiting = without(std::mem::take(&mut self.waiting), &[place]);
+        }
+        gives_way
     }
 
     /// Takes the states that were made, and orders the next piece. Gives whether one is here

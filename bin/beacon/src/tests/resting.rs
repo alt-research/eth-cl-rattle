@@ -8,7 +8,7 @@ use crate::chain::Chain;
 use crate::network::{Event, Share};
 use crate::node::{Node, Origin, Settings, open};
 use crate::queue::Queue;
-use crate::reviving::{Need, Reviver};
+use crate::reviving::{Need, Reviver, distance};
 use crate::saver::Saver;
 use follow::Genesis;
 use fork_choice::Wanted;
@@ -480,5 +480,50 @@ fn gossip_waits_for_an_old_state() {
             assert_eq!(node.has_state(&root), Ok(true));
             grown.check(&node, &root);
         }
+    });
+}
+
+/// Blocks on many old ones that are far away can't keep out one on a state that is near.
+#[test]
+fn a_near_state_finds_room_among_far_ones() {
+    with_chain("room", 400, 4, |mut node, grown, chain, _, _| {
+        let (reviver, mut reviving) = Reviver::new(&grown.s, node.database.files());
+        node.revives_later = true;
+        let mut asleep = Vec::new();
+        for root in chain {
+            let place = node.store.find(root).unwrap();
+            if !node.store.has_or_wants(place) {
+                let wanted = node.store.take_wanted();
+                asleep.push((distance(&node.store, &wanted[0]).unwrap(), *root));
+            }
+        }
+        asleep.sort();
+        let near = asleep[0];
+        let far = &asleep[asleep.len() - 12..];
+        assert!(near.0 < 4 && far[0].0 > 30, "{near:?} {far:?}");
+        for (_, root) in far.iter().chain([&near]) {
+            let place = node.store.find(root).unwrap();
+            assert!(!node.store.has_or_wants(place));
+            reviving.note(&mut node.store, Need::Block);
+        }
+        reviving.run(&mut node.store);
+        reviver.work();
+        reviving.run(&mut node.store);
+        assert!(has_state(&node, &near.1));
+        assert!(!far.iter().any(|(_, root)| has_state(&node, root)));
+        // What the node itself needs comes before it all, however far it is.
+        let place = node.store.find(&far[11].1).unwrap();
+        for (_, root) in &asleep[1..9] {
+            let place = node.store.find(root).unwrap();
+            node.store.has_or_wants(place);
+            reviving.note(&mut node.store, Need::Block);
+        }
+        node.store.has_or_wants(place);
+        reviving.note(&mut node.store, Need::Own);
+        for _ in 0..4 {
+            reviving.run(&mut node.store);
+            reviver.work();
+        }
+        assert!(has_state(&node, &far[11].1));
     });
 }

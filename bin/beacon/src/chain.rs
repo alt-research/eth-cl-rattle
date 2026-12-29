@@ -19,7 +19,7 @@ use crate::join::save_groups;
 use crate::memory::release_kept;
 use crate::network::{Event, Order, Share};
 use crate::news::News;
-use crate::node::{NO_ROOT, Node, log, payload_records};
+use crate::node::{Journal, NO_ROOT, Node, log, payload_records};
 use crate::packing::Packing;
 use crate::prover::{Ended, Job, Proved, Proving};
 use crate::proving::{BlockColumns, which_are_proved};
@@ -40,7 +40,7 @@ use gossip::{Gate, Refusal, Seen, Topic, which_are_signed};
 use gossipsub::{MessageId, Verdict};
 use json::to_hex;
 use kzg::Setup;
-use peers::{Blame, Fault, Flaw, Pool, Ready, ReadyPayload};
+use peers::{About, Blame, Fault, Flaw, Pool, Ready, ReadyPayload, Room, Waiting as Kept, without};
 use reqresp::{Answer, StatusV2};
 use sidecars::{Custody, is_blob_included, is_blob_proved, is_column_included, is_column_whole};
 use std::sync::Arc;
@@ -96,9 +96,15 @@ const FIRST_MADE: u64 = 250;
 const NEXT_MADE: u64 = 50;
 const MADE_AT_ONCE: usize = 16;
 
-/// How many columns wait whose blocks nobody has seen, and how many of one node.
-const MOST_STRANGE: usize = 512;
+/// How many columns of one node wait whose blocks nobody has seen, as many as a block has, and how
+/// many of all, with their bytes. With more, whoever has the most gives way.
 const MOST_STRANGE_OF_ONE: usize = 128;
+const STRANGE: Room = Room {
+    places: 512,
+    bytes: 64 << 20,
+};
+/// The bytes of a cell with its proof.
+const CELL_BYTES: usize = 2048 + 48;
 
 /// Columns of one block that came by gossip. They are proved together, too.
 struct Gossiped {
@@ -178,6 +184,7 @@ pub struct Chain<'a> {
     proving: Option<Proving>,
     /// Columns that came before their blocks, and who sent them.
     strange: Vec<(u64, DataColumnSidecar)>,
+    journal: Journal,
     /// Votes count from the slot after theirs on.
     votes: Waiting,
     /// The slot when the last votes were counted.
@@ -230,6 +237,7 @@ pub(crate) fn release_due(slot: u64, per_epoch: u64, last: Option<u64>) -> Optio
 /// there is no answer, the payload is handed over again later. Gives whether it can still be
 /// valid.
 fn take_verdict(
+    journal: &mut Journal,
     node: &mut Node,
     pool: &mut Pool,
     judged: &mut Vec<Judged>,
@@ -243,7 +251,8 @@ fn take_verdict(
     };
     if let PayloadVerdict::Invalid(_) = verdict {
         if let Err(reason) = node.add_judged_payload(&root, requests, verdict) {
-            log(&format!("{} has no valid payload: {reason}", to_hex(&root)));
+            let line = format!("{} has no valid payload: {reason}", to_hex(&root));
+            journal.say(About::Blocks, &line);
         }
         // It is what the block promised, so there can't be another one.
         pool.forget_payload(&root);
@@ -349,6 +358,7 @@ impl<'a> Chain<'a> {
             unproved: Vec::new(),
             proving: None,
             strange: Vec::new(),
+            journal: Journal::new(),
             votes: Waiting::new(),
             slot: 0,
             follows: false,
@@ -1206,17 +1216,28 @@ impl<'a> Chain<'a> {
     /// Keeps a column until its block is here. Anybody can make one up, so few are kept, and
     /// none that couldn't be whole.
     fn keep_strange(&mut self, slot: u64, from: u64, sidecar: DataColumnSidecar) {
+        if !self.is_about_now(slot) || !may_be_whole(self.node.settings.spec, slot, &sidecar) {
+            return;
+        }
+        let size_of = |sidecar: &DataColumnSidecar| sidecar.column.len().saturating_mul(CELL_BYTES);
         let mut of_one = 0usize;
-        for (other, _) in &self.strange {
+        let mut all = Vec::with_capacity(self.strange.len());
+        for (place, (other, sidecar)) in self.strange.iter().enumerate() {
             if *other == from {
                 of_one = of_one.saturating_add(1);
             }
+            all.push(Kept {
+                place,
+                owner: *other,
+                bytes: size_of(sidecar),
+                order: place as u64,
+            });
         }
-        if self.is_about_now(slot)
-            && self.strange.len() < MOST_STRANGE
-            && of_one < MOST_STRANGE_OF_ONE
-            && may_be_whole(self.node.settings.spec, slot, &sidecar)
-        {
+        if of_one >= MOST_STRANGE_OF_ONE {
+            return;
+        }
+        if let Some(gone) = STRANGE.make(&all, from, size_of(&sidecar)) {
+            self.strange = without(std::mem::take(&mut self.strange), &gone);
             self.strange.push((from, sidecar));
         }
     }
@@ -1468,10 +1489,11 @@ impl<'a> Chain<'a> {
                     self.announce(&root);
                 }
                 Err(reason) => {
-                    log(&format!(
+                    let line = format!(
                         "{slot} {} came with a wrong payload: {reason}",
                         to_hex(&root)
-                    ));
+                    );
+                    self.journal.say(About::Blocks, &line);
                     self.pool.refuse_unchecked(&root, milliseconds());
                 }
             }
@@ -1505,6 +1527,7 @@ impl<'a> Chain<'a> {
                 };
                 let verdict = self.node.payloads.judge(done.answer);
                 let is_valid = take_verdict(
+                    &mut self.journal,
                     &mut self.node,
                     &mut self.pool,
                     &mut self.judged,
@@ -1550,7 +1573,8 @@ impl<'a> Chain<'a> {
             let (s, request) = match self.node.payload_request(&root, &ssz) {
                 Ok(asked) => asked,
                 Err(reason) => {
-                    log(&format!("{} has a wrong payload: {reason}", to_hex(&root)));
+                    let line = format!("{} has a wrong payload: {reason}", to_hex(&root));
+                    self.journal.say(About::Blocks, &line);
                     self.pool.refuse_unchecked(&root, milliseconds());
                     continue;
                 }
@@ -1562,6 +1586,7 @@ impl<'a> Chain<'a> {
                     let requests = request.execution_requests.clone();
                     let verdict = self.node.payloads.new_payload(&s, &request);
                     let is_valid = take_verdict(
+                        &mut self.journal,
                         &mut self.node,
                         &mut self.pool,
                         &mut self.judged,
@@ -2061,6 +2086,7 @@ impl<'a> Chain<'a> {
             return Ok(());
         }
         self.slot = slot;
+        self.journal.renew(milliseconds());
         let strange = std::mem::take(&mut self.strange);
         for (from, sidecar) in strange {
             if self.is_about_now(sidecar.slot) {
@@ -2196,7 +2222,8 @@ impl<'a> Chain<'a> {
         } else {
             Flaw::Signature
         };
-        log(&format!("{slot} {} isn't valid: {reason}", to_hex(&root)));
+        let line = format!("{slot} {} isn't valid: {reason}", to_hex(&root));
+        self.journal.say(About::Blocks, &line);
         if flaw != Flaw::Signature {
             self.seen.on_failed_block(root, slot, flaw == Flaw::Payload);
         }
@@ -2262,10 +2289,8 @@ impl<'a> Chain<'a> {
         } = self.judged.swap_remove(at);
         self.pool.forget_payload(&root);
         if let Err(reason) = self.node.add_judged_payload(&root, requests, verdict) {
-            log(&format!(
-                "{slot} {} has no payload: {reason}",
-                to_hex(&root)
-            ));
+            let line = format!("{slot} {} has no payload: {reason}", to_hex(&root));
+            self.journal.say(About::Blocks, &line);
             return Ok(());
         }
         self.publish_imported(slot, &root);

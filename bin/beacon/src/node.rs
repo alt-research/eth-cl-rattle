@@ -26,6 +26,7 @@ use fork_choice::{CheckpointState, Execution, PayloadStatus, RESTING, Store, Ver
 use json::to_hex;
 use kzg::Setup;
 use payload_hash::block_hash;
+use peers::{About, Lines};
 use std::io::{Write, stderr};
 use std::sync::Arc;
 use store::{Keep, Pointers, Record};
@@ -90,6 +91,36 @@ pub struct Settings<'a> {
 pub fn log(text: &str) {
     // If this fails, there is nobody to tell.
     let _ = stderr().write_all(format!("{text}\n").as_bytes());
+}
+
+/// What the log says of others, which they can cause again and again.
+pub struct Journal {
+    lines: Lines,
+}
+
+impl Journal {
+    pub fn new() -> Journal {
+        Journal {
+            lines: Lines::new(),
+        }
+    }
+
+    /// Says how many lines were left out, if it's time for that.
+    pub fn renew(&mut self, now: u64) {
+        for line in self.lines.renew(now) {
+            log(&line);
+        }
+    }
+
+    /// Writes a line, unless there were many of that kind lately. Says whether it did.
+    pub fn say(&mut self, about: About, text: &str) -> bool {
+        self.renew(milliseconds());
+        let is_new = self.lines.takes(about);
+        if is_new {
+            log(text);
+        }
+        is_new
+    }
 }
 
 /// Waits longer after each failure in a row, and says why, but only once for the same
