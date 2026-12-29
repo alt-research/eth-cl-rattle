@@ -332,6 +332,12 @@ impl Index {
         Some(self.blocks.get(root)?.slot)
     }
 
+    /// The parent of a block, if the block was read or written since the start. That is so for
+    /// all from the oldest anchor on.
+    pub fn parent_of_block(&self, root: &Root) -> Option<Root> {
+        self.blocks.get(root)?.parent
+    }
+
     /// The whole envelope of a block.
     pub fn envelope(&self, block: &Root) -> Option<Name> {
         let slot = *self.envelopes.get(block)?;

@@ -238,9 +238,14 @@ impl Library<'_, '_> {
         }
         let last = first.saturating_add(count - 1);
         let store = &self.node.store;
+        let chain = self.node.final_chain(first, last);
         for place in self.node.database.blocks_between(first, last) {
-            // Those that the fork choice has forgotten are final.
-            if store.find(&place.root).is_none() || self.node.is_in_chain(&place.root) {
+            // Those that the fork choice has forgotten are final, or lost.
+            let is_in_chain = match store.find(&place.root) {
+                Some(_) => self.node.is_in_chain(&place.root),
+                None => chain.has(&place),
+            };
+            if is_in_chain {
                 places.push(place);
             }
         }

@@ -184,6 +184,7 @@ code here is written anew.
 | Telling other nodes the oldest slot as it moves, as `earliest_available_slot` | Lighthouse, Teku, Grandine; the consensus specs |
 | Blobs by range before Fulu within their window, checked against the block's commitments, their inclusion proof and KZG | Lighthouse, Prysm, Teku |
 | Columns by range from nodes that keep them, and only those that this node keeps | Prysm, Nimbus |
+| Of older blocks, a range has only those to which the last final one leads back | Lighthouse (goes along the roots of the final chain), Lodestar (keeps final blocks apart) |
 | No more is fetched while enough waits to be saved | Lighthouse (a few batches at most are fetched or being imported) |
 | From Gloas on, a payload only if the bid of the block after it builds on it, checked against the bid and its hash | The consensus specs, Lighthouse, Prysm, Teku |
 | A payload's signature only where the key is known: the proposer's own, or a builder that was in the registry before | The consensus specs, Prysm (`DepositEpoch`), Lighthouse checks only the proposer's own |

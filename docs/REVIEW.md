@@ -193,3 +193,11 @@ payloads and requests can take so much memory.
 - Low: A node that leaves a topic of votes asks its peers to keep it out for ten seconds. If it came back sooner, this
   node took it in again too early, and lost score there. Those that leave say so first, and then what they asked for
   wasn't noted. Now it counts, and this node waits a heartbeat longer than it was told.
+
+## What was fixed since v0.5.4
+
+- Medium: Blocks that the fork choice has forgotten were taken for final ones, but some of them had lost. Those stay on
+  the disk until a newer final state is saved, or until the next epoch is final. So an answer to a request for a range
+  of slots could have blocks of two branches, for which other nodes may leave this one, and the Beacon API called such
+  blocks canonical and final. Now only those count to which the last final block leads back. A node of another client
+  that left this one for such an answer showed it.

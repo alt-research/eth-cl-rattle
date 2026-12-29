@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# 938c1f5615000d38cb6616cc7d65de5a1e636e9182f5bf3a8ce176488631781e
+# 13e2b4e767d3b75c30bac33da34ee25b967f55ae3eb6a2291e71c190fdd16958
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
 # 4c657a449f659ad0b906b695ba0ec2676a49b0ad1bcb71bfba7604ebe877836f
-# c985e81966784f98f5d570c6d609289dda1cf1362e3d844961ae11ad1a5cdbcb
+# 7e96d224a6a15febe1a522a379a8c67f10785c48bd40f475e80d5d8f7e54ff02
 # 7f0c61014d9cbf47987229f9982f1b34ec158eded2094ccd7bd42eddd484fd9c
 # 359ab66739dc4fd26869463c4c45f0430550e555a6cf6f087cd9294b0d9db527
 ```

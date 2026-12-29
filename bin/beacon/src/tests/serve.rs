@@ -5,6 +5,8 @@ use crate::files::parse_block;
 use crate::node::Node;
 use crate::serve::{Library, MOST_BYTES, Piece};
 use crate::tests::desk::with_gloas;
+use crate::tests::explorer::Rest;
+use beacon_api::{Id, Node as _};
 use reqresp::{
     Answer, BlocksByHead, BlocksByRange, Code, ColumnsByRange, Request, SlotRange, write_answer,
     write_error,
@@ -158,6 +160,95 @@ fn an_answer_ends_with_the_bytes_that_it_may_have() {
         for (most, count) in [(1, 1), (two, 2), (two + 1, 3), (MOST_BYTES, 4)] {
             assert_eq!(ask_for(node, request.clone(), most), all[..count]);
         }
+    });
+}
+
+/// Saves a block that isn't in the chain of `save_chain`, with a column. Gives its root.
+fn save_other(node: &mut Node, slot: u64, parent_root: Root) -> Root {
+    let s = node.settings.spec.at(Fork::Gloas);
+    let mut signed = SignedBeaconBlock::zero(&s);
+    signed.message.slot = slot;
+    signed.message.proposer_index = 5;
+    signed.message.parent_root = parent_root;
+    let root = signed.message.root(&s);
+    let mut column = DataColumnSidecar::zero(&s);
+    column.slot = slot;
+    column.index = 3;
+    column.beacon_block_root = root;
+    let records = [
+        Record::block(root, encode(&s, &signed)).unwrap(),
+        Record::columns(slot, root, vec![(3, encode(&s, &column))]).unwrap(),
+    ];
+    node.database.save(&records).unwrap();
+    root
+}
+
+/// Blocks of a branch that lost can stay on the disk for a while, though the fork choice has
+/// forgotten them like the final ones.
+#[test]
+fn blocks_that_lost_are_not_given_for_the_final_chain() {
+    with_gloas("lost", None, 1, |node| {
+        // Slots 8 to 17, and nothing but the fork choice says which of them is final.
+        let roots = save_chain(node, 10, &[]);
+        node.store.finalized.root = roots[9];
+        let low = save_other(node, 10, roots[1]);
+        let high = save_other(node, 11, low);
+        // Its parent is final, but it isn't.
+        let late = save_other(node, 18, roots[9]);
+        // Nothing is known of the time before the oldest block, so this counts as final.
+        let old = save_other(node, 5, [6; 32]);
+
+        let blocks = |node: &Node, start_slot, count| {
+            let step = 1;
+            ask(
+                node,
+                Request::BlocksByRange(BlocksByRange {
+                    start_slot,
+                    count,
+                    step,
+                }),
+            )
+        };
+        let named = |node: &Node, roots: &[Root]| {
+            ask(node, Request::BlocksByRoot(Seq::new(roots.to_vec())))
+        };
+        assert_eq!(blocks(node, FIRST, 128), named(node, &roots));
+        assert_eq!(blocks(node, 10, 2), named(node, &roots[2..4]));
+        assert_eq!(blocks(node, 0, 9), named(node, &[old, roots[0]]));
+        assert!(blocks(node, 18, 5).is_empty());
+        let columns = |node: &Node, start_slot, count| {
+            ask(
+                node,
+                Request::ColumnsByRange(ColumnsByRange {
+                    start_slot,
+                    count,
+                    columns: Seq::new(vec![3]),
+                }),
+            )
+        };
+        assert_eq!(columns(node, FIRST, 128).len(), 10);
+        assert_eq!(columns(node, 10, 1).len(), 1);
+        // Whoever asks by the root gets them.
+        assert_eq!(named(node, &[low, high, late]).len(), 3);
+
+        // It goes back no further than it has to.
+        assert_eq!(node.final_chain(FIRST, 100).len(), 10);
+        assert_eq!(node.final_chain(14, 15).len(), 4);
+
+        let mut rest = Rest::new();
+        let api = &rest.api(node);
+        for (root, is_final) in [(roots[2], true), (old, true), (low, false), (late, false)] {
+            let place = api.find_block(&Id::Root(root)).unwrap();
+            assert_eq!(place.root, root);
+            assert_eq!(
+                (place.is_canonical, place.is_finalized),
+                (is_final, is_final)
+            );
+        }
+        assert_eq!(api.find_block(&Id::Slot(10)).unwrap().root, roots[2]);
+        assert_eq!(api.find_block(&Id::Slot(11)).unwrap().root, roots[3]);
+        assert!(api.find_block(&Id::Slot(18)).is_none());
+        assert_eq!(api.find_blocks(Some(10), None).len(), 2);
     });
 }
 
