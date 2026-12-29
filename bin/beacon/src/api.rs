@@ -26,7 +26,7 @@ use transition::Shared;
 use types::{Checkpoint, Fork, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec};
 
 /// What `--version` and the Beacon API say.
-pub const VERSION: &str = "eth-cl-rattle/v0.5.3/x86_64-linux";
+pub const VERSION: &str = "eth-cl-rattle/v0.5.4/x86_64-linux";
 
 /// The chain, for one round of requests.
 pub struct Api<'n, 'a> {

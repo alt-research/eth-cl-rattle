@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "beacon"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "beacon_api",
  "bls",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "beacon_api"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "config",
  "json",
@@ -67,14 +67,14 @@ dependencies = [
 
 [[package]]
 name = "bls"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "hashes",
 ]
 
 [[package]]
 name = "builder"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "beacon_api",
  "bls",
@@ -91,7 +91,7 @@ source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=c647401d01e52a170
 
 [[package]]
 name = "config"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "json",
  "types",
@@ -100,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "conflicts"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "bls",
  "config",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "conformance"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "bls",
  "config",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "cores"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "bls",
  "ssz",
@@ -147,14 +147,14 @@ dependencies = [
 
 [[package]]
 name = "database"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "store",
 ]
 
 [[package]]
 name = "deposits"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "hashes",
  "ssz",
@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "hashes",
  "json",
@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "follow"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "json",
  "transition",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "fork_choice"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "hashes",
  "table",
@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "gossip"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "bls",
  "fork_choice",
@@ -294,11 +294,11 @@ dependencies = [
 
 [[package]]
 name = "hashes"
-version = "0.5.3"
+version = "0.5.4"
 
 [[package]]
 name = "http"
-version = "0.5.3"
+version = "0.5.4"
 
 [[package]]
 name = "identify"
@@ -311,11 +311,11 @@ dependencies = [
 
 [[package]]
 name = "json"
-version = "0.5.3"
+version = "0.5.4"
 
 [[package]]
 name = "keystore"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "bls",
  "config",
@@ -327,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "kzg"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "bls",
  "hashes",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "light"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "bls",
  "ssz",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "link"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "gossipsub",
  "identify",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "others_chain"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "beacon_api",
  "bls",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "others_keys"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "beacon_api",
  "bls",
@@ -489,7 +489,7 @@ source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=c647401d01e52a170
 
 [[package]]
 name = "payload_hash"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "hashes",
  "transition",
@@ -498,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "peers"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "follow",
  "p2p_address",
@@ -509,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "pools"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "bls",
  "hashes",
@@ -520,11 +520,11 @@ dependencies = [
 
 [[package]]
 name = "portmap"
-version = "0.5.3"
+version = "0.5.4"
 
 [[package]]
 name = "produce"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "bls",
  "engine",
@@ -539,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "produce_check"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "bls",
  "config",
@@ -586,7 +586,7 @@ source = "git+https://github.com/jiayaoqijia/quic-rattle?rev=e102fe8d3f821a3e5a6
 
 [[package]]
 name = "reqresp"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "snappy",
  "transition",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "sidecars"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "hashes",
  "kzg",
@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "slasher"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "hashes",
  "store",
@@ -617,7 +617,7 @@ dependencies = [
 
 [[package]]
 name = "slashing_protection"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "json",
  "table",
@@ -625,11 +625,11 @@ dependencies = [
 
 [[package]]
 name = "snappy"
-version = "0.5.3"
+version = "0.5.4"
 
 [[package]]
 name = "speed"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "bls",
  "config",
@@ -643,7 +643,7 @@ dependencies = [
 
 [[package]]
 name = "ssz"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "hashes",
  "ssz_read",
@@ -651,11 +651,11 @@ dependencies = [
 
 [[package]]
 name = "ssz_read"
-version = "0.5.3"
+version = "0.5.4"
 
 [[package]]
 name = "store"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "hashes",
  "snappy",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "store_check"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "config",
  "database",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "table"
-version = "0.5.3"
+version = "0.5.4"
 
 [[package]]
 name = "tls"
@@ -777,7 +777,7 @@ dependencies = [
 
 [[package]]
 name = "transition"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "bls",
  "hashes",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "types"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "hashes",
  "ssz",
@@ -798,7 +798,7 @@ dependencies = [
 
 [[package]]
 name = "validator"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "beacon_api",
  "bls",
@@ -820,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "validator_core"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "beacon_api",
  "bls",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "vrf"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "hashes",
 ]
@@ -852,14 +852,14 @@ source = "git+https://github.com/jiayaoqijia/libp2p-rattle?rev=c647401d01e52a170
 
 [[package]]
 name = "xmss"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "hashes",
 ]
 
 [[package]]
 name = "yaml"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "json",
 ]
