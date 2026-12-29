@@ -18,13 +18,13 @@ use types::{Checkpoint, Fork};
 /// How long the server's thread sleeps if nothing rings, in milliseconds.
 const SLEEP: u64 = 20_000;
 /// How long a client waits for each piece of its answer, in seconds.
-const PATIENCE: u64 = 5;
+pub const PATIENCE: u64 = 5;
 
-const VERSION: &str = "GET /eth/v1/node/version HTTP/1.1\r\nHost: x\r\n\r\n";
-const LAST: &str = "GET /eth/v1/node/version HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+pub const VERSION: &str = "GET /eth/v1/node/version HTTP/1.1\r\nHost: x\r\n\r\n";
+pub const LAST: &str = "GET /eth/v1/node/version HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
 const EVENTS: &str = "GET /eth/v1/events?topics=head,finalized_checkpoint HTTP/1.1\r\n\
                       Host: x\r\n\r\n";
-const STATE: &str = "GET /eth/v2/debug/beacon/states/head HTTP/1.1\r\nHost: x\r\n\
+pub const STATE: &str = "GET /eth/v2/debug/beacon/states/head HTTP/1.1\r\nHost: x\r\n\
                      Accept: application/octet-stream\r\n\r\n";
 
 pub fn connect(port: u16) -> TcpStream {
@@ -35,7 +35,7 @@ pub fn connect(port: u16) -> TcpStream {
 }
 
 /// Reads one answer whose length its head says, and gives its status and body.
-pub fn answer(stream: &mut TcpStream) -> (String, Vec<u8>) {
+pub fn answer(stream: &mut impl Read) -> (String, Vec<u8>) {
     let mut head = Vec::new();
     let mut byte = [0];
     while !head.ends_with(b"\r\n\r\n") {
@@ -63,7 +63,7 @@ fn beside(name: &str, most_clients: usize, client: impl FnOnce(u16) + Send + 'st
 }
 
 /// The same with so many more validators, and a server that `set` sets up.
-fn beside_with(
+pub fn beside_with(
     name: &str,
     more: u32,
     set: impl FnOnce(&mut Server),
@@ -73,7 +73,7 @@ fn beside_with(
 }
 
 /// The same, and before each round `look` sees the server and gives the time in seconds.
-fn beside_rounds(
+pub fn beside_rounds(
     name: &str,
     more: u32,
     set: impl FnOnce(&mut Server),
@@ -369,11 +369,12 @@ fn a_round_that_has_taken_long_enough_leaves_the_others_for_the_next() {
     });
 }
 
-const VALIDATORS: &str = "GET /eth/v1/beacon/states/head/validators HTTP/1.1\r\nHost: x\r\n\r\n";
+pub const VALIDATORS: &str =
+    "GET /eth/v1/beacon/states/head/validators HTTP/1.1\r\nHost: x\r\n\r\n";
 
 /// The same for a state that isn't the head's: that of an empty slot.
 const OTHERS: &str = "GET /eth/v1/beacon/states/3/validators HTTP/1.1\r\nHost: x\r\n\r\n";
-const OK: &str = "HTTP/1.1 200 OK";
+pub const OK: &str = "HTTP/1.1 200 OK";
 
 #[test]
 fn large_answers_wait_while_others_are_sent() {
@@ -407,10 +408,10 @@ fn large_answers_wait_while_others_are_sent() {
 }
 
 /// What the server held when it was last looked at, and the most of it.
-type Held = Arc<Mutex<[(usize, usize); 2]>>;
+pub type Held = Arc<Mutex<[(usize, usize); 2]>>;
 
 /// Remembers what the server holds, and gives a time that goes by so many times faster.
-fn watch(held: &Held, faster: u64) -> impl FnMut(&mut Server) -> u64 + use<> {
+pub fn watch(held: &Held, faster: u64) -> impl FnMut(&mut Server) -> u64 + use<> {
     let held = held.clone();
     let start = Instant::now();
     move |server| {
@@ -422,7 +423,7 @@ fn watch(held: &Held, faster: u64) -> impl FnMut(&mut Server) -> u64 + use<> {
 }
 
 /// Waits until the server holds nothing any more.
-fn wait_for_nothing(held: &Held) {
+pub fn wait_for_nothing(held: &Held) {
     let start = Instant::now();
     while held.lock().unwrap()[0] != (0, 0) {
         assert!(start.elapsed() < Duration::from_secs(PATIENCE), "{held:?}");
@@ -431,7 +432,7 @@ fn wait_for_nothing(held: &Held) {
 }
 
 /// Reads so many bytes.
-fn read(stream: &mut TcpStream, count: usize) -> Vec<u8> {
+pub fn read(stream: &mut TcpStream, count: usize) -> Vec<u8> {
     let mut bytes = vec![0; count];
     stream.read_exact(&mut bytes).unwrap();
     bytes

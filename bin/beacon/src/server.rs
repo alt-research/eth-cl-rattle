@@ -58,8 +58,8 @@ const COMMENT_SECONDS: u64 = 15;
 const MOST_TURNS: usize = 4;
 /// The longest request for the metrics.
 const MOST_REQUEST: usize = 16 * 1024;
-/// With TLS, how much of an answer is sealed before it is sent, and for each client in a round,
-/// before the others have their turn. That takes about two milliseconds.
+/// With TLS, how much of an answer that isn't in parts is sealed before it is sent, and for each client
+/// in a round, before the others have their turn. That takes about two milliseconds.
 const MOST_SEALED: usize = 1 << 18;
 /// How many clients that came may wait to be let in. The others wait in Linux.
 const MOST_ARRIVING: usize = 64;
@@ -83,7 +83,9 @@ enum Talk {
 
 /// The TLS of a client: what it sealed for the socket, and how much of that was sent.
 struct Secure {
-    session: Session,
+    /// `None` while the thread that writes to the socket has it, for an answer in parts. Then nothing
+    /// else can be sent or read.
+    session: Option<Box<Session>>,
     sealed: Vec<u8>,
     sent: usize,
     /// Whether the socket was shut for writing, after close_notify.
@@ -91,9 +93,20 @@ struct Secure {
 }
 
 impl Secure {
+    /// Whether the handshake is over. It is once the session is with that thread.
+    fn is_ready(&self) -> bool {
+        match &self.session {
+            Some(session) => session.is_ready(),
+            None => true,
+        }
+    }
+
     /// Takes what the session has for the socket.
     fn take(&mut self) {
-        let output = self.session.take_output();
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let output = session.take_output();
         if self.sent >= self.sealed.len() {
             self.sealed = output;
             self.sent = 0;
@@ -131,7 +144,7 @@ pub struct Server {
     /// What clients ring when they come or something comes from them.
     bell: Bell,
     /// For the API with TLS.
-    tls: Option<ServerConfig>,
+    pub(crate) tls: Option<ServerConfig>,
     /// If not every name of this machine will do for the API, those that do besides its
     /// addresses.
     pub hosts: Option<Vec<String>>,
@@ -393,7 +406,7 @@ impl Server {
                     // Without chance, the client is turned away.
                     Some(config) => entropy().ok().map(|entropy| {
                         Some(Box::new(Secure {
-                            session: Session::server(config, &entropy, now),
+                            session: Some(Box::new(Session::server(config, &entropy, now))),
                             sealed: Vec::new(),
                             sent: 0,
                             is_down: false,
@@ -664,7 +677,7 @@ impl Client {
     /// last answer, and while the talk wants more.
     fn reads(&self) -> bool {
         let is_ready = match &self.secure {
-            Some(secure) => secure.session.is_ready(),
+            Some(secure) => secure.is_ready(),
             None => true,
         };
         !is_ready || self.is_shut || self.talk.wants_input()
@@ -728,11 +741,24 @@ impl Client {
         buffer: &mut [u8],
         budget: &mut Budget,
     ) {
+        self.follow_parts(now);
+        if self.is_gone {
+            return;
+        }
+        if self.talk.is_sent_elsewhere() {
+            self.is_behind = false;
+            self.wait(now);
+            return;
+        }
         let Some(secure) = self.secure.as_mut() else {
             return;
         };
+        let Some(session) = secure.session.as_mut() else {
+            self.is_gone = true;
+            return;
+        };
         for _ in 0..MOST_READS {
-            let is_ready = secure.session.is_ready();
+            let is_ready = session.is_ready();
             if is_ready && !self.is_shut && !self.talk.wants_input() {
                 break;
             }
@@ -742,11 +768,7 @@ impl Client {
                     return;
                 }
                 Ok(count) => {
-                    if secure
-                        .session
-                        .receive(buffer.get(..count).unwrap_or(&[]))
-                        .is_err()
-                    {
+                    if session.receive(buffer.get(..count).unwrap_or(&[])).is_err() {
                         // The alert goes if it can at once.
                         secure.take();
                         let _ = self.stream.write(secure.waiting());
@@ -764,7 +786,7 @@ impl Client {
             }
         }
         // After the last answer, the talk drops what still comes.
-        let plain = secure.session.read();
+        let plain = session.read();
         if !plain.is_empty() {
             self.talk.receive(&plain);
         }
@@ -778,7 +800,9 @@ impl Client {
         if self.talk.is_over() && !self.is_shut && self.talk.to_send().is_empty() {
             // close_notify goes after the answer. Closing at once could throw away what
             // the client hasn't read yet.
-            secure.session.close();
+            if let Some(session) = &mut secure.session {
+                session.close();
+            }
             self.is_shut = true;
             self.written = now;
         }
@@ -823,9 +847,7 @@ impl Client {
             if has_answer && !had_answer {
                 budget.answers = budget.answers.saturating_add(1);
             }
-            if self.secure.is_none() {
-                self.hand_over(&budget.turns, now);
-            }
+            self.hand_over(&budget.turns, now);
             self.send(now);
             if !has_answer || self.is_gone || !self.talk.to_send().is_empty() {
                 return;
@@ -834,17 +856,39 @@ impl Client {
         self.is_behind = true;
     }
 
-    /// Leaves an answer in parts to the thread that writes to the socket, from its head on. With
-    /// TLS, only this thread can seal the parts, so it makes them, too.
+    /// Leaves an answer in parts to the thread that writes to the socket, from its head on. With TLS,
+    /// that thread seals the parts, too, and has the session until all are sent. What this thread
+    /// sealed before goes first.
     fn hand_over(&mut self, turns: &Turns, now: u64) {
         if let Talk::Api(connection) = &mut self.talk
             && let Some(parts) = connection.take_parts()
         {
             let head = connection.to_send().to_vec();
             connection.sent(head.len());
+            let (first, session) = match &mut self.secure {
+                None => (head, None),
+                Some(secure) => {
+                    let is_sealed = match &mut secure.session {
+                        Some(session) => session.write(&head).is_ok(),
+                        None => false,
+                    };
+                    if !is_sealed {
+                        self.is_gone = true;
+                        return;
+                    }
+                    secure.take();
+                    let first = secure.waiting().to_vec();
+                    secure.sealed = Vec::new();
+                    secure.sent = 0;
+                    (first, secure.session.take())
+                }
+            };
             self.left = parts.length();
             self.written = now;
-            self.is_gone |= self.stream.write_parts(head, parts, turns).is_err();
+            self.is_gone |= self
+                .stream
+                .write_parts(first, parts, turns, session)
+                .is_err();
         }
     }
 
@@ -862,6 +906,13 @@ impl Client {
                 }
             }
             Ok(None) => {
+                if let Some(secure) = &mut self.secure {
+                    secure.session = self.stream.take_session();
+                    if secure.session.is_none() {
+                        self.is_gone = true;
+                        return;
+                    }
+                }
                 self.written = now;
                 if let Talk::Api(connection) = &mut self.talk {
                     connection.parts_are_sent();
@@ -900,14 +951,13 @@ impl Client {
             return Some(0);
         };
         let waiting = self.talk.to_send();
-        if !waiting.is_empty() && secure.session.is_ready() && secure.waiting().len() < MOST_SEALED
+        if !waiting.is_empty()
+            && secure.waiting().len() < MOST_SEALED
+            && let Some(session) = &mut secure.session
+            && session.is_ready()
         {
             let count = waiting.len().min(MOST_SEALED);
-            if secure
-                .session
-                .write(waiting.get(..count).unwrap_or(&[]))
-                .is_err()
-            {
+            if session.write(waiting.get(..count).unwrap_or(&[])).is_err() {
                 self.is_gone = true;
                 return None;
             }
