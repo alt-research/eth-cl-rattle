@@ -30,6 +30,7 @@ use peers::{About, Lines};
 use std::io::{Write, stderr};
 use std::sync::Arc;
 use store::{Keep, Pointers, Record};
+use table::Set;
 use transition::{Invalid, Outcome, Rooted, Shared, Step, Totals};
 use types::network::PowBlock;
 use types::{
@@ -335,6 +336,26 @@ pub enum Origin<'s> {
     Source(&'s mut Source),
     /// A file with the state of the genesis.
     File(&'s str),
+}
+
+/// The part of the final chain that `Node::final_chain` has looked at.
+pub struct FinalChain {
+    /// Its oldest block here. All older ones that are still on the disk count as final.
+    first: u64,
+    roots: Set<Root>,
+}
+
+impl FinalChain {
+    /// Whether a block that the fork choice has forgotten is final.
+    pub fn has(&self, place: &store::Place) -> bool {
+        place.slot < self.first || self.roots.contains(&place.root)
+    }
+
+    /// How many blocks were looked at.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.roots.len()
+    }
 }
 
 pub struct Node<'a> {
@@ -1300,6 +1321,48 @@ impl Node<'_> {
             newest = newest.max(entry.slot);
         }
         newest
+    }
+
+    /// Which blocks between two slots are in the final chain, of those that the fork choice has
+    /// forgotten. Others may still be on the disk: those that lost since the pointers there were
+    /// written, and those that older pointers lead to, which stay until a newer state is saved.
+    pub fn final_chain(&self, first: u64, last: u64) -> FinalChain {
+        let mut chain = FinalChain {
+            first: u64::MAX,
+            roots: Set::new(),
+        };
+        let database = &self.database;
+        let mut oldest = u64::MAX;
+        for (_, pointers) in database.index().pointers() {
+            let anchor = &pointers.anchor;
+            let slot = database.slot_of_block(&anchor.root).unwrap_or(anchor.slot);
+            oldest = oldest.min(slot).min(anchor.slot);
+        }
+        if oldest == u64::MAX {
+            oldest = 0;
+        }
+        if last < oldest {
+            // What lost there went when a newer state was saved.
+            return chain;
+        }
+        let oldest = oldest.max(first);
+        let mut next = Some(self.store.finalized.root);
+        while let Some(root) = next {
+            let Some(slot) = database.slot_of_block(&root) else {
+                break;
+            };
+            // A parent is always older.
+            if slot >= chain.first {
+                break;
+            }
+            chain.first = slot;
+            chain.roots.insert(root, ());
+            if slot <= oldest {
+                break;
+            }
+            next = database.parent_of_block(&root);
+        }
+        chain
     }
 
     /// Whether a block is in the chain of the head, as far as that isn't final.

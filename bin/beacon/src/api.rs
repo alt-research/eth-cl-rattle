@@ -107,13 +107,13 @@ impl Api<'_, '_> {
         })
     }
 
-    /// A block that the fork choice has forgotten, so it is final.
-    fn old_place(root: Root, slot: u64) -> BlockPlace {
+    /// A block that the fork choice has forgotten, so it is final, or has lost.
+    fn old_place(root: Root, slot: u64, is_final: bool) -> BlockPlace {
         BlockPlace {
             root,
             slot,
-            is_canonical: true,
-            is_finalized: true,
+            is_canonical: is_final,
+            is_finalized: is_final,
             is_optimistic: false,
         }
     }
@@ -125,10 +125,12 @@ impl Api<'_, '_> {
         if let Some(first) = &self.node.first_block
             && first.root == *root
         {
-            return Some(Self::old_place(*root, 0));
+            return Some(Self::old_place(*root, 0, true));
         }
         let slot = self.node.database.slot_of_block(root)?;
-        Some(Self::old_place(*root, slot))
+        let place = store::Place { slot, root: *root };
+        let is_final = self.node.final_chain(slot, slot).has(&place);
+        Some(Self::old_place(*root, slot, is_final))
     }
 
     fn all_at(&self, slot: u64) -> Vec<BlockPlace> {
@@ -141,16 +143,19 @@ impl Api<'_, '_> {
                 found.push(block);
             }
         }
-        for place in self.node.database.blocks_between(slot, slot) {
-            if store.find(&place.root).is_none() {
-                found.push(Self::old_place(place.root, slot));
+        let mut old = self.node.database.blocks_between(slot, slot);
+        old.retain(|place| store.find(&place.root).is_none());
+        if !old.is_empty() {
+            let chain = self.node.final_chain(slot, slot);
+            for place in &old {
+                found.push(Self::old_place(place.root, slot, chain.has(place)));
             }
         }
         if slot == 0
             && found.is_empty()
             && let Some(first) = &self.node.first_block
         {
-            found.push(Self::old_place(first.root, 0));
+            found.push(Self::old_place(first.root, 0, true));
         }
         found
     }

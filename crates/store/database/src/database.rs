@@ -229,6 +229,15 @@ impl Database {
         }
     }
 
+    /// The parent of a block, if the block was read or written since the start. That is so for
+    /// all from the oldest anchor on.
+    pub fn parent_of_block(&self, root: &Root) -> Option<Root> {
+        match self.coming(Kind::Block, root) {
+            Some(record) => Some(record.parent),
+            None => self.index.parent_of_block(root),
+        }
+    }
+
     /// The slot of a block's envelope, whole or blinded.
     pub fn slot_of_envelope(&self, block: &Root) -> Option<u64> {
         let name = match self.coming(Kind::Envelope, block) {
