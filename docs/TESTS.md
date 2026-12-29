@@ -1765,13 +1765,83 @@ The large answers themselves, as the median in ms:
 | Nimbus | 15,941 | 1,029 | 757 |
 
 - **What it changes:** a small answer no longer waits while the chain's thread applies a block.
-- **Still behind:** Grandine's small answers came sooner while all validators were asked for, and Teku's while the
-  state was. ethlambda gives all validators and committees faster, and Lodestar and Grandine the state.
+- **Still behind then:** Grandine's small answers came sooner while all validators were asked for, and Teku's while the
+  state was. ethlambda gave all validators and committees faster, and Lodestar and Grandine the state. Since then, this has
+  changed, as [the next part](#large-answers-in-parts) says.
 - **Before v0.5.0,** the chain's thread made all answers. While all validators were asked for, 99 of 100 small answers
   took up to 3,106 ms then, in a run of the same kind on the same day.
 - **Only 90 seconds for each,** once, with at most eight new blocks in them. So a few ms more or less say little.
 
 Tests of these threads are in `tests/reception.rs`, `tests/beside.rs` and `tests/answers.rs`.
+
+#### Large answers in parts
+
+On December 29, 2026, the same was measured once more, in the same way and with the same versions of the others, after large
+answers were changed. One thread used to make each as a whole, and copied it to the thread that has the clients. Now an
+answer is planned first, which gives its exact length. Then the thread that writes to the client's socket makes
+it part by part, half a megabyte at most at a time. It takes them from a copy of the state, which shares its memory
+with the node's own state and stays as it was when the node moves on.
+
+The small answers, in ms, as the median and as what 99 of 100 stayed within:
+
+| Node | Alone | While all validators are asked for | While the state is asked for | While committees are asked for |
+|---|---|---|---|---|
+| This node before | 1 / 4 | 1 / 28 | 1 / 25 | 1 / 4 |
+| **This node now** | **1 / 3** | **1 / 5** | **1 / 5** | **1 / 4** |
+| ethlambda 2.0.1 | 2 / 5 | 2 / 22 | 2 / 27 | 2 / 8 |
+| Grandine | 1 / 4 | 1 / 7 | 1 / 65 | 2 / 232 |
+| Lighthouse | 2 / 10 | 2 / 31 | 2 / 39 | 2 / 20 |
+| Teku | 2 / 6 | 2 / 40 | 2 / 6 | 2 / 5 |
+| Lodestar | 2 / 9 | 2 answers in 90 s | 116 / 1,098 | 205 / 523 |
+| Nimbus | 3 / 603 | 16,222 / 16,850 | 1,011 / 5,345 | 810 / 3,206 |
+
+The large ones, as the median in ms:
+
+| Node | All validators | The state | Committees |
+|---|---|---|---|
+| This node before | 5,075 | 768 | 78 |
+| **This node now** | **748** | **156** | **30** |
+| ethlambda 2.0.1 | 2,433 | 810 | 33 |
+| Grandine | 5,521 | 717 | 269 |
+| Lighthouse | 5,712 | 1,158 | 124 |
+| Teku | 12,082 | 3,921 | 125 |
+| Lodestar | Refused, status 500 | 193 | 380 |
+| Nimbus | 16,399 | 1,040 | 821 |
+
+By itself, without other nodes on the machine, each build answered 1, 2 and 8 clients that asked again and again. The times
+are in ms, as the mean of the medians of two runs. The memory is the most that the node took of its own, in MB:
+
+| Clients | Validators, before | Now | The state, before | Now | Memory, before | Now |
+|---|---|---|---|---|---|---|
+| 1 | 3,023 | 634 | 565 | 138 | 1,640 | 836 |
+| 2 | 4,744 | 653 | 769 | 142 | 1,812 | 837 |
+| 8 | 17,720 | 971 | 3,102 | 257 | 1,809 | 845 |
+
+- **Where the time went:** most of it into numbers, hex and SSZ that were written byte by byte. The rest went into
+  zeroing new memory for hundreds of megabytes, into copying them, and into waiting, as one thread made everybody's answers.
+- **Small answers** were also asked for by a process of its own, while 8 others asked one node for its state. 99 of 100 came
+  within 1.8 ms, and within 34 ms before.
+- **More cores at once:** 8 clients keep 7 cores busy, and 1.5 before. A quarter of the cores and at most four
+  make parts at the same time. The others send what is made.
+- **The same answers:** 34 kinds of requests about a state of Hoodi, such as all validators, some by index, key or status, and
+  the state as SSZ and JSON, gave the same bytes and heads before and now. So did 2,640 requests about 120 states of the
+  official tests, twelve for each fork from Phase 0 to Izar.
+- **One state in each:** three large answers about the head were read so slowly that two slots went by meanwhile. Each
+  was the same as what the node then gave at once for the root of that state, and not the same as the new head's.
+- **Clients that don't read** hold no text any more, only the state, and all who ask for one state hold the same copy.
+  A client that takes less than one part in half a minute is ended. Past a gigabyte of
+  states and answers that wait, others get status 503.
+- **Over TLS,** the thread that has the clients makes and seals the parts, a quarter of a megabyte for each
+  client before the others have their turn. One client got all validators in 6.2 s and the state in 1.8 s, and
+  in 9.2 and 2.1 s before. 99 of 100 small answers came within 14 and 8 ms meanwhile, each with a TLS connection of its own.
+- **Mistakes on purpose:** the tests notice all 29. Two of them they notice only since there are tests for them:
+  a list that ends exactly where a step does, and a request that is there already when a large answer ends.
+- **What didn't help:** larger buffers in the socket, and parts of a megabyte. With parts of an eighth
+  of a megabyte, it was slower.
+- **Not measured:** machines with few cores, and clients on other machines.
+
+The tests are in `tests/parts.rs` of `beacon_api`, and in `tests/answers.rs`, `tests/states.rs`, `tests/turns.rs` and
+`tests/secure.rs` of `beacon`.
 
 ### What a client of the events costs
 

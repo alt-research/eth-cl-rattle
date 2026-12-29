@@ -258,6 +258,19 @@ and [apart.rs](../bin/beacon/src/apart.rs). Lighthouse was read again for it on 
 | The server of the API has a thread of its own, and answers questions about the node and its head from a copy that the chain's thread leaves for it ([reception.rs](../bin/beacon/src/reception.rs)) | Lighthouse (`canonical_head`), Grandine (a snapshot of its store), ethlambda |
 | An API on this machine only answers clients that call it by an address, `localhost` or a name that an option allows | Geth (`--http.vhosts`), Teku (`--rest-api-host-allowlist`) |
 
+For its large answers, such as all validators of a state, in
+[parts.rs](../crates/beacon_api/src/parts.rs), [text.rs](../crates/beacon_api/src/text.rs) and
+[turns.rs](../bin/beacon/src/turns.rs). On December 28, 2026, how ethlambda, Grandine, Lighthouse, Lodestar, Nimbus
+and Teku make and send them was read. All but Teku make the whole answer in memory before they send any of it.
+
+| Idea | Where it is known from |
+|---|---|
+| An answer is sent while it is made, so that it is never in memory as a whole | Teku, which writes it to the client's stream. Here each part of half a megabyte is made from a copy of the state, and only once the client has taken the one before |
+| Validators are written as text straight from the state, with several digits at once | ethlambda |
+| How long an answer is gets known before any of it is written, so that its memory never has to grow | Lodestar, for a state's SSZ. Here all is counted first, by the same code that writes it, as the answer starts with its length |
+| Only so many large answers are made at once | ethlambda (two at a time). Here it is so many parts, and nobody has a turn while a client reads |
+| Who asks for the same state at the same time gets the same copy | ethlambda, where several who ask for one state wait until it is read once |
+
 For the time that a block takes from Izar on, with a signature of two kilobytes for each vote. On
 December 28, 2026, the branches of all clients for the devnet `orb-devnet-1` were read for it, and
 [leanVM](https://github.com/leanEthereum/leanVM) (d3cf25b), with which most of them check signatures.
