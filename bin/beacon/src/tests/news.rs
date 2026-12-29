@@ -17,7 +17,7 @@ use gossipsub::Verdict;
 use json::to_hex;
 use kzg::{CellProver, Setup};
 use produce::column_sidecars;
-use reqresp::StatusV2;
+use reqresp::{Request, StatusV2};
 use std::sync::{Arc, Mutex};
 use transition::constants::{DOMAIN_BEACON_PROPOSER, DOMAIN_SYNC_COMMITTEE};
 use transition::signing;
@@ -601,4 +601,38 @@ fn a_client_without_blobs_is_no_harm() {
         assert!(verdicts.contains(&(200, Verdict::Accept)), "{verdicts:?}");
         assert!(verdicts.contains(&(7, Verdict::Accept)), "{verdicts:?}");
     }
+}
+
+/// Nodes that ask for something take turns, also with all else that isn't urgent, and what a node
+/// has asked for goes with it.
+#[test]
+fn nodes_that_ask_take_turns() {
+    let mut news = News::new();
+    let ask = |peer, stream| Event::Asked {
+        peer,
+        stream,
+        request: Request::LightFinality,
+        most: 1,
+    };
+    let id = |event: Event| match event {
+        Event::Asked { peer, stream, .. } => (peer, stream),
+        Event::Gone(number) => (number, 1000),
+        _ => panic!("another event"),
+    };
+    let mut events: Vec<Event> = (0..8).map(|stream| ask(1, stream)).collect();
+    events.push(ask(2, 0));
+    events.push(Event::Gone(50));
+    events.push(Event::Gone(51));
+    news.add(events, 0);
+    let mut order = Vec::new();
+    for _ in 0..6 {
+        order.push(id(news.next_other().unwrap()));
+    }
+    let expected = [(1, 0), (50, 1000), (2, 0), (51, 1000), (1, 1), (1, 2)];
+    assert_eq!(order, expected);
+    assert!(!news.has_only_urgent(0) && !news.is_empty());
+    news.add(vec![ask(3, 0), Event::Gone(1)], 0);
+    let rest: Vec<_> = std::iter::from_fn(|| news.next_other()).map(id).collect();
+    assert_eq!(rest.len(), 2);
+    assert!(rest.contains(&(3, 0)) && rest.contains(&(1, 1000)) && news.is_empty());
 }

@@ -1,6 +1,7 @@
 // What has come from the network and waits for the chain. A payload counts only if it's here
 // early in its slot, so blocks and payloads go first, then columns, and then votes, of which
-// there are many, in turns with all else. Within each of the four, the oldest goes first.
+// there are many, in turns with all else. Within each of the four, the oldest goes first, but what
+// other nodes ask for is answered in turns, one request of each node.
 //
 // Votes wait for others for a moment, since many signatures take little longer to check than one.
 // This learns from Nimbus and Lodestar, which gather them as well.
@@ -8,6 +9,7 @@
 use crate::network::Event;
 use crate::votes::Vote;
 use gossip::Topic;
+use peers::Turns;
 
 /// How many signatures of votes are checked together at most, or two more. If the validators
 /// signed the same, each of them takes about a tenth of the time that it takes alone.
@@ -57,6 +59,10 @@ pub struct News {
     /// When the votes are checked, however few there are.
     votes_due: u64,
     rest: Line<Event>,
+    /// What other nodes ask for. They take turns.
+    asked: Turns<Event>,
+    /// Whether `asked` had the last turn of these two.
+    was_asked: bool,
 }
 
 /// How many signatures a vote has.
@@ -76,12 +82,22 @@ impl News {
             signatures: 0,
             votes_due: 0,
             rest: Line::new(),
+            asked: Turns::new(),
+            was_asked: false,
         }
     }
 
     /// Takes in what came by `now`, in milliseconds.
     pub fn add(&mut self, events: Vec<Event>, now: u64) {
         for event in events {
+            if let Event::Asked { peer, .. } = &event {
+                let peer = *peer;
+                self.asked.put(peer, event);
+                continue;
+            }
+            if let Event::Gone(peer) = &event {
+                self.asked.forget(*peer);
+            }
             let line = match &event {
                 Event::Message { topic, .. } => match topic {
                     Topic::Block | Topic::Payload => &mut self.urgent,
@@ -106,6 +122,7 @@ impl News {
             && self.columns.is_empty()
             && self.votes.is_empty()
             && self.rest.is_empty()
+            && self.asked.is_empty()
     }
 
     /// Whether there is nothing to do at `now` but to wait for more votes.
@@ -176,11 +193,24 @@ impl News {
 
     /// Whether no votes are due, and there is nothing else that isn't urgent.
     pub fn has_only_urgent(&self, now: u64) -> bool {
-        !self.are_votes_due(now) && self.rest.is_empty()
+        !self.are_votes_due(now) && self.rest.is_empty() && self.asked.is_empty()
     }
 
-    /// The next of all others.
+    /// The next of all others. What nodes ask for takes turns with the rest.
     pub fn next_other(&mut self) -> Option<Event> {
-        self.rest.next()
+        self.was_asked = !self.was_asked;
+        let first = if self.was_asked {
+            self.asked.take()
+        } else {
+            self.rest.next()
+        };
+        if first.is_some() {
+            return first;
+        }
+        if self.was_asked {
+            self.rest.next()
+        } else {
+            self.asked.take()
+        }
     }
 }
