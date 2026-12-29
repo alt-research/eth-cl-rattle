@@ -290,8 +290,15 @@ impl Engine {
         let id = self.id();
         let body = engine::get_payload(s, payload, id)
             .ok_or_else(|| Trouble::Call("the fork has no such call".to_string()))?;
+        let start = std::time::Instant::now();
         let answer = self.call_by(&body, FETCH_MS, until)?;
-        engine::read_built_payload(s, &answer).map_err(|error| Trouble::Call(format!("{error:?}")))
+        let rpc = start.elapsed();
+        let built = engine::read_built_payload(s, &answer).map_err(|error| Trouble::Call(format!("{error:?}")))?;
+        if s.has_8288() {
+            eprintln!("FETCH13 slot={} rpc_us={} decode_us={} bytes={}", built.payload.slot_number,
+                      rpc.as_micros(), (start.elapsed()-rpc).as_micros(), answer.len());
+        }
+        Ok(built)
     }
 }
 

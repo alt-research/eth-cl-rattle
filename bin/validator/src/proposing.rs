@@ -86,7 +86,7 @@ pub fn run(board: &Board) {
         // The genesis is the block of slot 0.
         if let Some(slot) = board.slot()
             && slot > 0
-            && done != Some(slot)
+            && done.is_none_or(|previous| slot > previous)
         {
             let (duty, is_free) = {
                 let facts = board.facts.lock();
@@ -157,7 +157,12 @@ fn make(
     let end = board.end_of(slot);
     let ours = reveal(board, duty, ahead)?;
     let graffiti = board.graffiti_of(&duty.pubkey);
+    let reply = std::sync::atomic::AtomicU64::new(0);
     let read = |response: &Response| {
+        reply.store(
+            now().saturating_sub(board.clock.start_of(slot)),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if let Some(blinded) = response.field(BLINDED)
             && !blinded.eq_ignore_ascii_case("false")
         {
@@ -211,6 +216,7 @@ fn make(
         }
         Ok((Made::Own, bytes))
     };
+    let request = now().saturating_sub(board.clock.start_of(slot));
     let (whose, bytes) = if s.has(Fork::Gloas) {
         let path = bodies::new_late_block(slot, &ours, &graffiti);
         let fields = [
@@ -250,15 +256,29 @@ fn make(
         Made::Own => {}
     }
     let contents = Contents::read(&s, &bytes)?;
-    let approved = approve(board, chain.block(&duty.pubkey, &contents.block))?;
+    let promise = chain.block(&duty.pubkey, &contents.block);
+    let checked_at = now();
+    let approved = approve(board, promise)?;
+    let approved_at = now();
     let message = Message::block(&s, &contents.block);
     let seal = board
         .keys
         .sign(chain, &Job::approved(&approved, &message), end)?;
+    let sealed_at = now();
     let body = contents.signed(&seal);
     let status = nodes.publish(bodies::BLOCKS, SSZ, s.fork.name(), &body, end)?;
     let late = now().saturating_sub(board.clock.start_of(slot));
     if let Some(envelope) = &contents.envelope {
+        if s.has_8288() {
+            let start = board.clock.start_of(slot);
+            log(&format!(
+                "PROPOSE13 slot={slot} made={made} checked={} approved={} signed={} block={late} request={request} reply={}",
+                checked_at.saturating_sub(start),
+                approved_at.saturating_sub(start),
+                sealed_at.saturating_sub(start),
+                reply.load(std::sync::atomic::Ordering::Relaxed)
+            ));
+        }
         let mut text = format!(
             "{} transactions and {} blobs, made after {made} ms and out after {late} ms",
             envelope.payload.transactions.len(),

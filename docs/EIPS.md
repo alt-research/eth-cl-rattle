@@ -76,6 +76,44 @@ order a build two thirds of a slot ahead, subject to parent availability.
 The time to fetch and the deadline to give up are unchanged. See the
 [interoperability test](TESTS.md#eip-8288-interoperability).
 
+### Optional P13 proposer hint
+
+[EIP-8288](https://eips.ethereum.org/EIPS/eip-8288) only needs the proof
+transport described above. The private `P13_FOCIL: true` experiment used
+a different signed bid. The node rejects that configuration to prevent
+signing under the wrong layout. Keep old chains on their original software.
+
+Complete public transactions propagate over execution peers.
+To share local scheduling information, set
+`RATTLE_P13_DIR` to a private directory shared by the two local processes.
+For slot 1 the directory's `region` file supplies the 32-byte EL genesis
+hash if the anchor has no execution payload.
+
+The beacon node publishes a local scheduling hint named `builder`
+by atomic rename for a known next proposer on a contiguous head. The
+53-byte record contains `BLD1`, the next slot and its start time in Unix
+milliseconds (two little-endian u64 values), the 32-byte parent execution
+hash and one local-proposer byte (0 or 1). On a genesis anchor without
+a payload the parent comes from `region`. Changing local fee registrations
+can update the hint. The hint has no effect on fork choice, signatures,
+inclusion checks or the validity of an Engine order.
+
+For local BLS keys, the validator now snapshots registration handles for a
+batch under the key table lock and signs under each registration's lock.
+Removing a registration waits for that key's current signature and
+disables old handles. Retaining the slashing journal's durable write
+before signing is independent of this scheduling change. `PROPOSE13`
+logs cumulative milliseconds from slot start for a local payload.
+
+For an isolated test on synchronized hosts, the Cargo beacon and validator
+binaries can opt into `RATTLE_P13_STEADY=1` alongside `RATTLE_P13_DIR`.
+Each process anchors to the wall clock at startup and advances from a
+monotonic clock. Corrections are limited to 1 ms per second and 5 ms
+per observation. This does not synchronize hosts or change the gossip
+clock tolerance. A persistent initial offset or a long suspend needs
+operator attention. The validator ignores already attempted slots even
+after a wall clock rollback.
+
 ## Izar
 
 The draft of the fork after Heze, as in v1.7.3 of the consensus specs.

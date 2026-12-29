@@ -109,6 +109,10 @@ pub fn configure(spec: &mut Spec, config: &Json) -> Result<(), String> {
             continue;
         }
         match lower.as_str() {
+            // Reject retired networks before they can sign bids with a different root.
+            "p13_focil" if !matches!(value, Json::Bool(false)) => {
+                return Err("Retired P13_FOCIL signing format. Start a fresh EIP8288 network".into());
+            }
             "eip8288" => {
                 let Json::Bool(enabled) = value else {
                     return Err("EIP8288 must be true or false".to_string());
@@ -182,4 +186,15 @@ pub fn wide_number(digits: &str) -> Result<[u8; 32], String> {
         }
     }
     Ok(number)
+}
+
+#[test]
+fn aggregation_does_not_enable_private_inclusion_lists() {
+    let mut s = Spec::minimal(Fork::Heze);
+    configure(&mut s, &json::parse(br#"{"EIP8288":true}"#).unwrap()).unwrap();
+    assert!(s.has_8288());
+    configure(&mut s, &json::parse(br#"{"P13_FOCIL":false}"#).unwrap()).unwrap();
+    for invalid in [r#"{"P13_FOCIL":true}"#, r#"{"P13_FOCIL":"true"}"#] {
+        assert!(configure(&mut s, &json::parse(invalid.as_bytes()).unwrap()).is_err());
+    }
 }

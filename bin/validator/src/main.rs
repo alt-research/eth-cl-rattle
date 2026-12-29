@@ -31,8 +31,11 @@ mod tests;
 
 /// The time. `never_panics.rt` has this with calls that Rust's library doesn't
 /// have.
+#[path = "../../p13_clock.rs"]
+mod p13_clock;
+
 mod clock {
-    use std::time::{Duration, UNIX_EPOCH};
+    use std::time::Duration;
 
     pub fn pause(ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
@@ -40,10 +43,7 @@ mod clock {
 
     /// Milliseconds since 1970, or zero if Linux doesn't say.
     pub fn now() -> u64 {
-        match UNIX_EPOCH.elapsed() {
-            Ok(time) => time.as_millis() as u64,
-            Err(_) => 0,
-        }
+        crate::p13_clock::elapsed().as_millis() as u64
     }
 }
 

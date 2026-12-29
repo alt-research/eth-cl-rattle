@@ -83,8 +83,10 @@ pub struct Remote {
     pub is_fixed: bool,
 }
 
-#[derive(Clone)]
 struct Entry {
+    // A signing job keeps this exact registration, even if the key is
+    // removed and re-added. Never acquire the table while holding this lock.
+    active: Mutex<bool>,
     place: Place,
     /// Each key that comes gets a new number, so that an answer for a key that has gone in the
     /// meantime, and perhaps come back, is never taken.
@@ -92,7 +94,7 @@ struct Entry {
 }
 
 struct Set {
-    keys: Table<Pubkey, Entry>,
+    keys: Table<Pubkey, Arc<Entry>>,
     next: u64,
 }
 
@@ -583,7 +585,7 @@ impl Keys {
     /// What a post-quantum key reveals in its block of a slot, which takes some 40 ms. `None`
     /// if the key isn't one, or its tree doesn't reach that far.
     pub fn reveal(&self, pubkey: &Pubkey, slot: u64) -> Option<Reveal> {
-        let key = match self.set.lock().keys.get(pubkey) {
+        let key = match self.set.lock().keys.get(pubkey).map(Arc::as_ref) {
             Some(Entry {
                 place: Place::PostQuantum(key),
                 ..
@@ -668,7 +670,11 @@ impl Keys {
                 removed.push(None);
                 continue;
             }
-            removed.push(set.keys.get(pubkey).map(|entry| entry.place.clone()));
+            removed.push(set.keys.get(pubkey).map(|entry| {
+                // Wait for an in-flight local signature and cancel queued ones.
+                *entry.active.lock() = false;
+                entry.place.clone()
+            }));
             set.keys.retain(|key, _| key != pubkey);
         }
         removed
@@ -683,6 +689,7 @@ impl Keys {
             failed: Vec::new(),
         };
         let mut waiting = Vec::new();
+        let mut local = Vec::new();
         {
             let set = self.set.lock();
             let mut next: usize = 0;
@@ -699,10 +706,7 @@ impl Keys {
                     continue;
                 }
                 match &entry.place {
-                    Place::Local { secret, .. } => {
-                        let signature = secret.sign(&job.signing_root).to_bytes();
-                        out.signed.push((place, Seal::new(signature)));
-                    }
+                    Place::Local { .. } => local.push((place, Arc::clone(entry), job.signing_root)),
                     Place::Remote(remote) => out.asked.push(Asked {
                         place,
                         remote: remote.clone(),
@@ -716,6 +720,16 @@ impl Keys {
                         number: entry.number,
                     }),
                 }
+            }
+        }
+        // Epoch duty batches must not block proposals or unrelated key
+        // lookups for the duration of all the local signatures.
+        for (place, entry, root) in local {
+            if let Some(seal) = entry.sign_local(&root) {
+                out.signed.push((place, seal));
+            } else {
+                out.failed
+                    .push((place, "the key has been removed".to_string()));
             }
         }
         if !waiting.is_empty() {
@@ -935,10 +949,60 @@ impl Keys {
     }
 }
 
+impl Entry {
+    fn sign_local(&self, root: &Root) -> Option<Seal> {
+        let Place::Local { secret, .. } = &self.place else {
+            return None;
+        };
+        let active = self.active.lock();
+        if !*active {
+            return None;
+        }
+        Some(Seal::new(secret.sign(root).to_bytes()))
+    }
+}
+
 impl Set {
     fn add(&mut self, pubkey: Pubkey, place: Place) {
         let number = self.next;
         self.next = self.next.saturating_add(1);
-        self.keys.insert(pubkey, Entry { place, number });
+        self.keys.insert(
+            pubkey,
+            Arc::new(Entry {
+                active: Mutex::new(true),
+                place,
+                number,
+            }),
+        );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn queued_signature_cannot_follow_a_key_across_removal() {
+    let mut set = Set {
+        keys: Table::new(),
+        next: 0,
+    };
+    let pubkey = [1; 48];
+    let local = || Place::Local {
+        secret: SecretKey::from_bytes(&[1; 32]).unwrap(),
+        keystore: None,
+        password: None,
+        derivation_path: String::new(),
+    };
+    set.add(pubkey, local());
+    let queued = set.keys.get(&pubkey).unwrap().clone();
+    assert!(queued.sign_local(&[2; 32]).is_some());
+    *queued.active.lock() = false;
+    set.keys.retain(|key, _| key != &pubkey);
+    set.add(pubkey, local());
+    assert!(queued.sign_local(&[2; 32]).is_none());
+    assert!(
+        set.keys
+            .get(&pubkey)
+            .unwrap()
+            .sign_local(&[2; 32])
+            .is_some()
+    );
 }

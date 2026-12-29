@@ -56,6 +56,7 @@ fn number<'a>(fields: &mut &'a [u8], limit: usize) -> Option<(&'a [u8], &'a [u8]
 fn frame(
     raw: &[u8],
     mut fields: &[u8],
+    sender: &[u8],
     signed: &mut Vec<u8>,
     claims: &mut Vec<[u8; 80]>,
 ) -> Option<()> {
@@ -63,9 +64,9 @@ fn frame(
     let (_, flags) = number(&mut fields, 1)?;
     let (target, to) = take(&mut fields, false)?;
     let (limits, mut gas) = take(&mut fields, true)?;
-    number(&mut gas, 8)?;
-    number(&mut gas, 8)?;
-    let (value, _) = number(&mut fields, 32)?;
+    let (_, execution) = number(&mut gas, 8)?;
+    let (_, state) = number(&mut gas, 8)?;
+    let (value, amount) = number(&mut fields, 32)?;
     let (_, data) = take(&mut fields, false)?;
     if !fields.is_empty() || !gas.is_empty() || (!to.is_empty() && to.len() != 20) {
         return None;
@@ -76,6 +77,9 @@ fn frame(
         }
         signed.extend_from_slice(raw);
         return Some(());
+    }
+    if !state.is_empty() || !amount.is_empty() || !(flags.is_empty() || flags == [0x40]) {
+        return None;
     }
     let [key, message, ..] = data else {
         return None;
@@ -90,7 +94,16 @@ fn frame(
     let claim = data.get(..size)?;
     let proof = data.get(size..)?;
     if flags == [0x40] {
-        if (*key, *message) != (40, 40) || proof != 6772u32.to_be_bytes() {
+        // Mirror the EL's can_leave_out before committing an omitted claim.
+        // A missing target resolves to the sender. Integer zero encodes as empty.
+        let verifier = if to.is_empty() { sender } else { to };
+        let limit = execution.iter().fold(0u64, |n, &b| (n << 8) | u64::from(b));
+        if verifier.get(..18)? != [0; 18]
+            || verifier.get(18..)? != [0x81, 0xa3]
+            || limit < 23_600
+            || (*key, *message) != (40, 40)
+            || proof != 6772u32.to_be_bytes()
+        {
             return None;
         }
         let mut pair = [0; 80];
@@ -100,12 +113,7 @@ fn frame(
         claims.push(pair);
         signed.extend_from_slice(raw);
     } else {
-        let flag = match flags {
-            [] => 0,
-            [n] if *n <= 7 => *n,
-            _ => return None,
-        };
-        let mut fields = vec![3, flag | 0x40];
+        let mut fields = vec![3, 0x40];
         fields.extend_from_slice(target);
         fields.extend_from_slice(limits);
         fields.extend_from_slice(value);
@@ -138,17 +146,22 @@ fn transaction(mut bytes: &[u8], all: &mut Vec<[u8; 80]>) -> Option<()> {
     let (_, mut frames) = take(&mut fields, true)?;
     let mut signed = Vec::new();
     let mut claims = Vec::new();
-    // Each iteration consumes at least one byte.
-    for _ in 0..frames.len() {
+    if frames.is_empty() {
+        return None;
+    }
+    for _ in 0..64 {
         if frames.is_empty() {
             break;
         }
         let (raw, parts) = take(&mut frames, true)?;
-        frame(raw, parts, &mut signed, &mut claims)?;
+        frame(raw, parts, address, &mut signed, &mut claims)?;
+    }
+    if !frames.is_empty() {
+        return None;
     }
     let (fees, mut prices) = take(&mut fields, true)?;
-    number(&mut prices, 32)?;
-    number(&mut prices, 32)?;
+    number(&mut prices, 16)?;
+    number(&mut prices, 16)?;
     let (blobs, mut hashes) = take(&mut fields, true)?;
     if !fields.is_empty() || !prices.is_empty() {
         return None;
@@ -190,5 +203,8 @@ pub fn block_deps_hash(payload: &ExecutionPayload) -> Option<Root> {
     }
     claims.sort_unstable();
     claims.dedup();
+    if claims.len() > 87_381 {
+        return None;
+    }
     Some(keccak256(&claims.concat()))
 }

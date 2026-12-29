@@ -834,6 +834,9 @@ fn eip8288_transport_and_fork_boundary() {
     );
     assert_eq!(bodies_method(&s), GET_BODIES);
     s.eip8288 = true;
+    let fcu = forkchoice_updated(&s, &[1; 32], &[0; 32], &[0; 32], 3);
+    assert_eq!(parameters_of(&fcu), "engine_forkchoiceUpdatedV4");
+    assert!(!exchange_capabilities(0).contains("engine_forkchoiceUpdatedV5"));
     assert_eq!(new_payload_version_for(&s.at(Fork::Gloas)), Some(5));
     assert_eq!(
         parameters_of(&get_payload(&s, &[0; 8], 1).unwrap()),

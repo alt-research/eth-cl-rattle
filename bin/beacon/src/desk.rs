@@ -47,6 +47,27 @@ use types::{
     ExecutionRequests, Fork, Reveal, Root, Seq, Spec, Ssz,
 };
 
+// Optional local scheduling advice. The EL validates the parent, slot
+// and expiration before skipping any speculative work.
+fn next_builder(slot: u64, start_ms: u64, mut parent: Root, local: bool) {
+    let Some(dir) = std::env::var_os("RATTLE_P13_DIR") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    if slot == 1 && parent == [0; 32] {
+        let Ok(bytes) = std::fs::read(dir.join("region")) else { return };
+        let Ok(genesis) = bytes.try_into() else { return };
+        parent = genesis;
+    }
+    let data = [
+        &b"BLD1"[..], &slot.to_le_bytes(), &start_ms.to_le_bytes(), &parent, &[u8::from(local)],
+    ].concat();
+    let tmp = dir.join("builder.cl.tmp");
+    if let Err(reason) = std::fs::write(&tmp, data)
+        .and_then(|()| std::fs::rename(tmp, dir.join("builder")))
+    {
+        eprintln!("P13 builder hint unavailable: {reason}");
+    }
+}
+
 /// For how many slots before a vote its subnet is joined, so that others know it by then.
 const EARLY_SLOTS: u64 = 2;
 
@@ -604,6 +625,18 @@ impl Desk {
             Ok(Some(Ok(proposer))) => {
                 let is_own = self.is_own(proposer);
                 self.is_foreign = !is_own;
+                if node.spec_at(slot).has_8288()
+                    && !self.recipients.is_empty()
+                    && let Some(entry) = node.store.entries.get(place)
+                    && entry.slot.checked_add(1) == Some(slot)
+                {
+                    next_builder(
+                        slot,
+                        start_of(node, slot),
+                        entry.block_hash,
+                        is_own,
+                    );
+                }
                 is_own
             }
             _ => false,
@@ -758,6 +791,8 @@ impl Desk {
         graffiti: &Root,
         wishes: &Wishes,
     ) -> Result<NewBlock, Refusal> {
+        let entered = std::time::Instant::now();
+        let begin = milliseconds().saturating_sub(start_of(node, slot));
         if self
             .builders
             .as_ref()
@@ -789,7 +824,9 @@ impl Desk {
         let Some(ready) = &mut self.ready else {
             return Err(Refusal::Failed("there is no state".to_string()));
         };
+        let prep = entered.elapsed();
         let local = ready.fetch(node);
+        let fetched = entered.elapsed();
         // The request is asked again until the builders have answered, or it is too late.
         if let (Some(ticket), Some(direct), Some(asking)) = (ticket, &mut self.direct, &self.asking)
         {
@@ -903,8 +940,10 @@ impl Desk {
                 "blobs from before Fulu aren't published here".to_string(),
             ));
         }
+        let assembled = entered.elapsed();
         let made = make_block(&ready.s, &ready.state, shared, &wish, contents, Some(built))
             .map_err(failed)?;
+        let built_at = entered.elapsed();
         let root = made.block.root(&ready.s);
         if !is_sample {
             self.made = Some(root);
@@ -940,6 +979,17 @@ impl Desk {
                     blobs: built.blobs.clone(),
                 });
             }
+        }
+        if ready.s.has_8288() && !is_sample {
+            eprintln!(
+                "CAND13 slot={slot} begin={begin} prep_us={} fetch_us={} select_us={} make_us={} finish_us={} total_us={}",
+                prep.as_micros(),
+                (fetched - prep).as_micros(),
+                (assembled - fetched).as_micros(),
+                (built_at - assembled).as_micros(),
+                (entered.elapsed() - built_at).as_micros(),
+                entered.elapsed().as_micros()
+            );
         }
         Ok(NewBlock {
             fork: ready.s.fork,

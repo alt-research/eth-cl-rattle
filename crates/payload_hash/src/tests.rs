@@ -19,8 +19,10 @@ fn mixed(inline: bool) -> Vec<u8> {
             0x40
         };
         let mut fields = vec![3, flag];
-        put_bytes(&[0; 20], &mut fields);
-        fields.extend_from_slice(&[0xc2, 1, 1, 0x80]);
+        let mut verifier = [0; 20];
+        verifier[18..].copy_from_slice(&[0x81, 0xa3]);
+        put_bytes(&verifier, &mut fields);
+        fields.extend_from_slice(&[0xc4, 0x82, 0x5c, 0x30, 0x80, 0x80]);
         put_bytes(&data, &mut fields);
         put_list(&fields, &mut frames);
     }
@@ -81,4 +83,42 @@ fn no_claims_do_not_excuse_a_truncated_frame_transaction() {
         [&[6, 0xd9, 1, 0xc0, 0x80, 0x94][..], &[1; 20], &[0xc0]].concat(),
     ));
     assert_eq!(block_deps_hash(&p), None);
+}
+
+#[test]
+fn reject_ineligible_elisions_before_hashing() {
+    let mut spec = Spec::minimal(Fork::Heze);
+    spec.eip8288 = true;
+    let bytes = mixed(false);
+    let field = [0x81, 0xa3, 0xc4, 0x82, 0x5c, 0x30, 0x80, 0x80];
+    let start = bytes.windows(field.len()).position(|p| p == field).unwrap();
+    for (pos, b) in [(1, 0xa1), (5, 0x2f), (6, 1), (7, 1)] {
+        let mut tx = bytes.clone();
+        tx[start + pos] = b;
+        let mut p = ExecutionPayload::zero(&spec);
+        p.transactions.push(Transaction::new(tx));
+        assert_eq!(block_deps_hash(&p), None);
+        assert_eq!(
+            checked_block_hash(&spec, &p, &[0; 32], &ExecutionRequests::zero(&spec)),
+            None
+        );
+    }
+}
+
+#[test]
+fn inline_proofs_obey_the_same_static_flags_and_state_rules() {
+    let mut spec = Spec::minimal(Fork::Heze);
+    spec.eip8288 = true;
+    let bytes = mixed(true);
+    let start = bytes
+        .windows(4)
+        .position(|p| p == [3, 0x80, 0x94, 0])
+        .unwrap();
+    for (offset, b) in [(1, 1), (28, 1), (29, 1)] {
+        let mut tx = bytes.clone();
+        tx[start + offset] = b;
+        let mut p = ExecutionPayload::zero(&spec);
+        p.transactions.push(Transaction::new(tx));
+        assert_eq!(block_deps_hash(&p), None);
+    }
 }
