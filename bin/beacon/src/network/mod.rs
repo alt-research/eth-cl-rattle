@@ -37,7 +37,9 @@ use listen::Families;
 use mapping::Outside;
 use noise::Entropy;
 use p2p_address::{PeerId, SecretKey};
-use peers::{About, Ask, Book, CallLimits, Calls, Contact, Elsewhere, Fault, Search, judge};
+use peers::{
+    About, Ask, Book, CallLimits, Calls, Contact, Elsewhere, Fault, Search, is_of_internet, judge,
+};
 use place::Place;
 use quic::{Accepted, Route};
 use reqresp::{
@@ -1576,8 +1578,15 @@ impl Network {
             News::Identified(_) => {}
             News::Gossips(version) => {
                 if let Some(name) = call.name {
-                    let (dialed, ip) = (call.dialed.is_some(), call.ip.clone());
-                    self.gossip.connect(&name, version, dialed, &ip, now);
+                    let dialed = call.dialed.is_some();
+                    // Nodes at one address share limits and lose score. Behind a private one there
+                    // can be everybody, so there each node counts for itself.
+                    let ip: &[u8] = if is_of_internet(&call.ip) {
+                        &call.ip
+                    } else {
+                        &[]
+                    };
+                    self.gossip.connect(&name, version, dialed, ip, now);
                 }
             }
             News::Rpc(rpc) => {

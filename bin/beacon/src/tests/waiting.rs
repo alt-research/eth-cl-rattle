@@ -5,8 +5,10 @@
 use super::free_port;
 use super::network::{Ends, clock, dialing_node, genesis_status, metadata, node, record_of};
 use crate::clock::{microseconds, milliseconds, pause};
+use crate::network::rules::pack;
 use crate::network::{Event, Order, Random, run, udp};
 use crate::threads::both;
+use gossip::Topic;
 use link::{LONGEST_RPC, Link};
 use noise::Entropy;
 use p2p_address::SecretKey;
@@ -656,6 +658,57 @@ fn long_rpcs_without_an_end_have_a_limit() {
             }
             assert!(is_over[0], "all of them stay");
             assert!(is_over[2..].iter().all(|is_over| !is_over), "{is_over:?}");
+        },
+    );
+}
+
+/// All connections of a container can come from one private address. So many nodes at one don't
+/// lose score, and what each of them says still counts.
+#[test]
+fn many_nodes_behind_a_private_address_are_heard() {
+    let port = free_port();
+    let (mut settings, queues, ends) = node(2, port);
+    settings.target = 40;
+    let digest = clock().digest(clock().epoch(milliseconds()));
+    let name = Topic::Exit.name(digest);
+    both(
+        move || run(settings, queues),
+        move || {
+            ends.orders.put(genesis_status());
+            ends.orders.put(Order::Follow(true));
+            ends.wait("metadata", metadata);
+            // It says that it has joined the topic, and then it sends an exit.
+            let mut joined = vec![8, 1, 0x12];
+            put_framed(&mut joined, &name);
+            let mut hello = vec![0x0a];
+            put_framed(&mut hello, &joined);
+            let mut rpc = Vec::new();
+            put_framed(&mut rpc, &hello);
+            let mut callers = Vec::new();
+            for secret in 10..45 {
+                let mut caller = Caller::met(secret, port, WINDOW);
+                let stream = caller.send("/meshsub/1.1.0", &rpc);
+                assert!(!caller.run(100, |caller| caller.is_over));
+                callers.push((caller, stream));
+            }
+            for (number, (caller, stream)) in callers.iter_mut().enumerate() {
+                let (packed, _) = pack(&name, &[number as u8; 112]);
+                let mut message = vec![0x12];
+                put_framed(&mut message, &packed);
+                message.push(0x22);
+                put_framed(&mut message, &name);
+                let mut hello = vec![0x12];
+                put_framed(&mut hello, &message);
+                let mut rpc = Vec::new();
+                put_framed(&mut rpc, &hello);
+                assert!(caller.connection.send(*stream, &rpc));
+                caller.run(20, |_| false);
+                let sent = ends.wait("exit", |event| match event {
+                    Event::Message { data, .. } => Some(data),
+                    _ => None,
+                });
+                assert_eq!(sent, [number as u8; 112]);
+            }
         },
     );
 }
