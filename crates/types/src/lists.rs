@@ -1,7 +1,7 @@
 // Lists, vectors and bit fields, whose length or limit depends on the network
 // and on the fork.
 
-use crate::codec::{Level, Ssz};
+use crate::codec::{Level, Ssz, add_part, encode};
 use crate::compare::{Difference, compare_bytes, compare_items, compare_lengths};
 use crate::spec::Spec;
 use hashes::{sha256_level, sha256_pair};
@@ -143,23 +143,24 @@ fn items_size<T: Ssz, C: Capacity>(s: &Spec) -> Option<usize> {
 
 /// Writes a list that comes in parts.
 fn write_items<T: Ssz>(s: &Spec, parts: &[&[T]], out: &mut Vec<u8>) {
-    let start = out.len();
-    let is_fixed = T::fixed_size(s).is_some();
-    if !is_fixed {
+    if T::fixed_size(s).is_some() {
         for part in parts {
-            for _ in part.iter() {
-                reserve_offset(out);
-            }
+            T::write_all(part, s, out);
+        }
+        return;
+    }
+    let start = out.len();
+    for part in parts {
+        for _ in part.iter() {
+            reserve_offset(out);
         }
     }
     let mut hole = start;
     for part in parts {
         for item in part.iter() {
-            if !is_fixed {
-                let offset = out.len().saturating_sub(start);
-                patch_offset(out, hole, offset);
-                hole = hole.saturating_add(OFFSET);
-            }
+            let offset = out.len().saturating_sub(start);
+            patch_offset(out, hole, offset);
+            hole = hole.saturating_add(OFFSET);
             item.write(s, out);
         }
     }
@@ -775,6 +776,51 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Ssz for Tracked<T, C> {
 
     fn write(&self, s: &Spec, out: &mut Vec<u8>) {
         write_items(s, &self.parts(), out);
+    }
+
+    fn length(&self, s: &Spec) -> usize {
+        match T::fixed_size(s) {
+            Some(size) => self.len().saturating_mul(size),
+            None => {
+                let mut whole = Vec::new();
+                self.write(s, &mut whole);
+                whole.len()
+            }
+        }
+    }
+
+    fn write_part(&self, s: &Spec, start: usize, count: usize, out: &mut Vec<u8>) {
+        let size = match T::fixed_size(s) {
+            Some(size) if size > 0 => size,
+            _ => {
+                let mut whole = Vec::new();
+                self.write(s, &mut whole);
+                add_part(&whole, start, count, out);
+                return;
+            }
+        };
+        let end = start.saturating_add(count).min(self.length(s));
+        let length = out.len().saturating_add(end.saturating_sub(start));
+        let skipped = start % size;
+        let mut place = start / size;
+        if skipped > 0 {
+            if let Some(item) = self.get(place) {
+                add_part(&encode(s, item), skipped, count, out);
+            }
+            place = place.saturating_add(1);
+        }
+        let last = end.div_ceil(size);
+        while place < last {
+            let run = self.items.run(place, last - place);
+            let next = place.saturating_add(run.len());
+            if next <= place {
+                break;
+            }
+            T::write_all(run, s, out);
+            place = next;
+        }
+        // Of the last item, not all may be wanted.
+        out.truncate(length);
     }
 
     fn read(s: &Spec, bytes: &[u8]) -> Result<Tracked<T, C>, Fault> {

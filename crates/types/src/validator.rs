@@ -103,7 +103,24 @@ container! {
     }
 }
 
+/// How many bytes a validator takes before Izar.
+const EARLY: usize = 121;
+
 impl Validator {
+    /// The same as `EarlyValidator` writes, all at once. Nothing else is in a state so often.
+    fn early_bytes(&self) -> [u8; EARLY] {
+        let mut bytes = [0; EARLY];
+        bytes[..48].copy_from_slice(&self.pubkey);
+        bytes[48..80].copy_from_slice(&self.withdrawal_credentials);
+        bytes[80..88].copy_from_slice(&self.effective_balance.to_le_bytes());
+        bytes[88] = self.slashed() as u8;
+        bytes[89..97].copy_from_slice(&self.activation_eligibility_epoch.to_le_bytes());
+        bytes[97..105].copy_from_slice(&self.activation_epoch.to_le_bytes());
+        bytes[105..113].copy_from_slice(&self.exit_epoch.to_le_bytes());
+        bytes[113..].copy_from_slice(&self.withdrawable_epoch.to_le_bytes());
+        bytes
+    }
+
     pub fn slashed(&self) -> bool {
         match &self.aside.part {
             Some(part) => part.slashed,
@@ -235,7 +252,7 @@ impl Ssz for Validator {
         if s.has(Fork::Izar) {
             self.post_quantum().write(s, out);
         } else {
-            self.early().write(s, out);
+            out.extend_from_slice(&self.early_bytes());
         }
     }
 
