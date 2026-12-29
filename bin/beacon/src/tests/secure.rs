@@ -293,10 +293,12 @@ fn api_with_tls() {
         });
         // As the chain's thread, this sleeps until the bell rings. Without that, an answer
         // that needs another round would come too late for the client.
+        let mut breaks = 0;
         let answers = loop {
             let mut api = rest.api(node);
             plain.round(&mut api, &|_| Some(String::new()), seconds());
             secure.round(&mut api, &|_| Some(String::new()), seconds());
+            breaks += secure.is_behind() as usize;
             if let Some(answers) = answered.take_one() {
                 break answers;
             }
@@ -308,6 +310,8 @@ fn api_with_tls() {
             }
         };
         client.join().unwrap();
+        // Others have their turn in the middle of both large answers.
+        assert!(breaks >= 2, "{breaks}");
         let (over_tcp, rest) = answers.split_at(paths.len());
         let (over_tls, wrong_name) = rest.split_at(paths.len());
         for (one, other) in over_tcp.iter().zip(over_tls) {

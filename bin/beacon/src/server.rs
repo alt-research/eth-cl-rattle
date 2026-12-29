@@ -58,7 +58,8 @@ const COMMENT_SECONDS: u64 = 15;
 const MOST_TURNS: usize = 4;
 /// The longest request for the metrics.
 const MOST_REQUEST: usize = 16 * 1024;
-/// With TLS, how much of an answer is sealed before it is sent: a state can be large.
+/// With TLS, how much of an answer is sealed before it is sent, and for each client in a round,
+/// before the others have their turn. That takes about two milliseconds.
 const MOST_SEALED: usize = 1 << 18;
 /// How many clients that came may wait to be let in. The others wait in Linux.
 const MOST_ARRIVING: usize = 64;
@@ -111,7 +112,8 @@ struct Client {
     left: usize,
     /// Whether the client was told that nothing more comes.
     is_shut: bool,
-    /// Whether it may have sent more requests already than were answered in its last round.
+    /// Whether there is more to do for it at once: it may have sent more requests already than
+    /// were answered in its last round, or waits for the rest of an answer.
     is_behind: bool,
     is_gone: bool,
 }
@@ -277,6 +279,12 @@ impl Server {
     #[cfg(test)]
     pub fn held(&mut self) -> (usize, usize) {
         (self.clients.len(), self.states.size())
+    }
+
+    /// Whether some client's round ended before all was done for it.
+    #[cfg(test)]
+    pub fn is_behind(&self) -> bool {
+        self.clients.iter().any(|client| client.is_behind)
     }
 
     /// Ends the client that has been silent for longest, if there is no room for one that waits
@@ -901,12 +909,14 @@ impl Client {
         }
     }
 
-    /// Sends what waits, as far as the socket takes it now, and nothing else.
+    /// Sends what waits, as far as the socket takes it now, and nothing else. With TLS, a large
+    /// answer goes on in the next round, or the others would wait for all of it.
     fn send(&mut self, now: u64) {
         if self.secure.is_none() {
             self.write(now);
             return;
         }
+        let mut sealed = 0usize;
         while let Some(count) = self.seal() {
             self.write_sealed(now);
             let is_full = match &self.secure {
@@ -914,6 +924,11 @@ impl Client {
                 None => true,
             };
             if count == 0 || is_full || self.is_gone {
+                return;
+            }
+            sealed = sealed.saturating_add(count);
+            if sealed >= MOST_SEALED {
+                self.is_behind |= !self.talk.to_send().is_empty();
                 return;
             }
         }
