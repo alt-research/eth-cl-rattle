@@ -37,3 +37,31 @@ pub fn write_whole(path: &str, bytes: &[u8]) -> Result<(), String> {
         .and_then(|folder| sync(&folder))
         .map_err(|error| format!("{folder}: {error}"))
 }
+
+/// Waits until the names of a folder and of those above it are on the disk, as far as its path
+/// names them. Any of them may be new, and a folder whose name is lost takes with it all that is
+/// in it.
+pub fn sync_above(path: &str) -> Result<(), String> {
+    let mut above = path.to_string();
+    let mut is_nearest = true;
+    for part in path.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        above.push_str("/..");
+        match File::open(&above).and_then(|folder| sync(&folder)) {
+            Ok(()) => {}
+            Err(error) => {
+                // Where this program may not even look, or what can't be synced, as in a folder
+                // of the kernel's, it has made nothing.
+                let is_foreign = error.kind() == ErrorKind::PermissionDenied
+                    || error.kind() == ErrorKind::InvalidInput;
+                if is_nearest || !is_foreign {
+                    return Err(format!("{above}: {error}"));
+                }
+            }
+        }
+        is_nearest = false;
+    }
+    Ok(())
+}

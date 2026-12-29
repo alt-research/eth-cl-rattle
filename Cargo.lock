@@ -802,6 +802,7 @@ dependencies = [
  "beacon_api",
  "bls",
  "config",
+ "database",
  "hashes",
  "http",
  "json",

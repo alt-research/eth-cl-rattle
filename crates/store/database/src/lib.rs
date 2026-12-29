@@ -7,7 +7,7 @@ mod whole;
 
 pub use database::{Database, Restart};
 pub use folder::{Blind, Files, Folder, Whole};
-pub use whole::write_whole;
+pub use whole::{sync_above, write_whole};
 
 /// Rust's library has this as a method of `File`, and Rattle's doesn't. So
 /// `never_panics.rt` has another one.
@@ -17,6 +17,8 @@ mod disk {
 
     /// Waits until all of a file, or the names in a folder, are on the disk.
     pub fn sync(file: &File) -> io::Result<()> {
+        #[cfg(test)]
+        crate::tests::note(file);
         file.sync_all()
     }
 }

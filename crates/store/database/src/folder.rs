@@ -2,6 +2,7 @@
 
 use crate::disk::sync;
 use crate::locks::Mutex;
+use crate::whole::sync_above;
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
@@ -84,12 +85,11 @@ impl Folder {
             }
             Err(TryLockError::Error(error)) => return Err(told(error)),
         }
-        // The folder may be new itself, and then its name is in the one above.
-        for folder in [path.to_string(), format!("{path}/..")] {
-            File::open(&folder)
-                .and_then(|file| sync(&file))
-                .map_err(|error| format!("{folder}: {error}"))?;
-        }
+        // The folder and those above it may be new themselves.
+        File::open(path)
+            .and_then(|file| sync(&file))
+            .map_err(told)?;
+        sync_above(path)?;
         // A program that was killed may have left names that aren't on the disk yet.
         for action in opening(folders) {
             perform(path, &action)?;
