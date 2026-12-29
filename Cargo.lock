@@ -502,6 +502,7 @@ version = "0.5.2"
 dependencies = [
  "follow",
  "p2p_address",
+ "portmap",
  "reqresp",
  "types",
 ]

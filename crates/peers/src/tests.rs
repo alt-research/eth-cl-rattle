@@ -8,6 +8,8 @@ use reqresp::{Request, StatusV2, goodbye};
 use std::collections::{HashMap, HashSet};
 use types::{BeaconBlock, Fork, Root, SignedBeaconBlock, Spec, Ssz};
 
+mod limits;
+
 const MINUTE: u64 = 60_000;
 
 fn name(seed: u8) -> PeerId {

@@ -1,0 +1,311 @@
+// What others can take of this node, and what is left for those who do no harm.
+
+use crate::*;
+
+const SECOND: u64 = 1000;
+const MINUTE: u64 = 60 * SECOND;
+
+/// An address of the internet: `of` picks the network, and `at` the machine in it.
+fn address(of: u16, at: u8) -> [u8; 4] {
+    let [high, low] = of.to_be_bytes();
+    [50 + high, low, 7, at]
+}
+
+/// How many of the calls that come from `ip` every `pause` for a time are taken.
+fn call_for(calls: &mut Calls, ip: &[u8], from: u64, time: u64, pause: u64) -> u64 {
+    let mut taken = 0;
+    for now in (from..from + time).step_by(pause as usize) {
+        taken += calls.takes(ip, now) as u64;
+    }
+    taken
+}
+
+#[test]
+fn addresses_and_networks() {
+    assert_eq!(Area::one(&[1, 2, 3, 4]), Area::one(&[1, 2, 3, 4]));
+    assert_ne!(Area::one(&[1, 2, 3, 4]), Area::one(&[1, 2, 3, 5]));
+    assert_eq!(Area::network(&[1, 2, 3, 4]), Area::network(&[1, 2, 3, 5]));
+    assert_ne!(Area::network(&[1, 2, 3, 4]), Area::network(&[1, 2, 4, 4]));
+    let mut ip = [0x20; 16];
+    let (one, network) = (Area::one(&ip), Area::network(&ip));
+    ip[8] = 1;
+    assert_eq!(Area::one(&ip), one);
+    ip[7] = 1;
+    assert_ne!(Area::one(&ip), one);
+    ip[6] = 1;
+    assert_eq!(Area::network(&ip), network);
+    ip[5] = 1;
+    assert_ne!(Area::network(&ip), network);
+    // The /24 of 0.0.0.0 isn't that address, and an IPv4 address isn't an IPv6 network.
+    assert_ne!(Area::one(&[0; 4]), Area::network(&[0; 4]));
+    assert_ne!(Area::one(&[0; 4]), Area::one(&[0; 16]));
+
+    let mut here = [0; 16];
+    here[15] = 1;
+    assert!(is_loopback(&here) && is_loopback(&[127, 9, 9, 9]));
+    here[3] = 1;
+    assert!(!is_loopback(&here) && !is_loopback(&[126, 0, 0, 1]) && !is_loopback(&[1]));
+    assert!(is_of_internet(&[1, 2, 3, 4]) && is_of_internet(&[0x2a; 16]));
+    for ip in [
+        [10, 1, 1, 1],
+        [172, 17, 0, 1],
+        [192, 168, 1, 1],
+        [127, 0, 0, 1],
+    ] {
+        assert!(!is_of_internet(&ip));
+    }
+    assert!(!is_of_internet(&[0xfd; 16]) && !is_of_internet(&[0xfe; 16]) && !is_of_internet(&[]));
+}
+
+#[test]
+fn one_address_calls_often() {
+    let mut calls = Calls::new(CallLimits::USUAL);
+    // 2000 calls in 20 seconds.
+    let taken = call_for(&mut calls, &[1, 2, 3, 4], 0, 20 * SECOND, 10);
+    assert_eq!(taken, 16 + 3);
+    // Others aren't hurt by it, not even one in the same network.
+    assert!(calls.takes(&[1, 2, 3, 5], 20 * SECOND));
+    assert!(calls.takes(&[9, 2, 3, 4], 20 * SECOND));
+    // After a while, all of its burst is there again, and nothing is remembered.
+    assert!(!calls.allows(&[1, 2, 3, 4], 20 * SECOND - 1));
+    assert_eq!(
+        call_for(&mut calls, &[1, 2, 3, 4], 5 * MINUTE, SECOND, 10),
+        16
+    );
+    calls.count(&[1, 1, 1, 1], 60 * MINUTE);
+    assert_eq!(calls.len(), 2);
+
+    // Whoever calls once in five seconds is always let in.
+    let mut calls = Calls::new(CallLimits::USUAL);
+    let taken = call_for(&mut calls, &[1, 2, 3, 4], 0, 60 * MINUTE, 5 * SECOND);
+    assert_eq!(taken, 720);
+
+    // With IPv6, one has a whole /64.
+    let mut calls = Calls::new(CallLimits::USUAL);
+    let mut taken = 0;
+    for i in 0..200 {
+        let mut ip = [0x20; 16];
+        ip[15] = i;
+        taken += calls.takes(&ip, 0) as u64;
+    }
+    assert_eq!(taken, 16);
+}
+
+#[test]
+fn one_network_calls_often() {
+    let mut calls = Calls::new(CallLimits::USUAL);
+    let mut taken = 0;
+    for i in 0..2000u64 {
+        taken += calls.takes(&address(1, i as u8), i * 10) as u64;
+    }
+    // 64 at once, and then two in a second.
+    assert_eq!(taken, 64 + 39);
+    assert!(calls.takes(&address(2, 1), 20 * SECOND));
+    // An address that is turned away because of its network has nothing counted against it.
+    assert!(calls.len() <= 256 + 2);
+}
+
+#[test]
+fn many_networks_call_often() {
+    // Each address calls again and again, and all of them together use up the limit for all.
+    let mut calls = Calls::new(CallLimits::USUAL);
+    let mut taken = 0;
+    let mut newcomers = 0;
+    for i in 0..20_000u64 {
+        taken += calls.takes(&address(i as u16 % 40, 1), i) as u64;
+        if i % 1000 == 999 {
+            newcomers += calls.takes(&address(300 + (i / 1000) as u16, 1), i) as u64;
+        }
+    }
+    assert!(taken <= 128 + 1000, "{taken}");
+    // Whoever hasn't called lately still gets in.
+    assert_eq!(newcomers, 20);
+}
+
+#[test]
+fn neighbors_and_programs_here_may_call_more() {
+    let mut calls = Calls::new(CallLimits::USUAL);
+    // Behind a container's gateway there can be everybody, so it has a network's limit.
+    assert_eq!(call_for(&mut calls, &[172, 17, 0, 1], 0, SECOND, 1), 64 + 1);
+    assert!(calls.takes(&[172, 17, 0, 2], SECOND));
+    // Programs on this machine only have the limit for all.
+    let mut calls = Calls::new(CallLimits::USUAL);
+    assert_eq!(
+        call_for(&mut calls, &[127, 0, 0, 1], 0, SECOND, 1),
+        128 + 49
+    );
+    assert!(calls.is_empty());
+    let strict = CallLimits {
+        trusts_loopback: false,
+        ..CallLimits::USUAL
+    };
+    let mut calls = Calls::new(strict);
+    assert_eq!(call_for(&mut calls, &[127, 0, 0, 1], 0, SECOND, 1), 16);
+}
+
+#[test]
+fn whoever_did_not_prove_an_address() {
+    let mut calls = Calls::new(CallLimits::USUAL);
+    let ip = address(1, 1);
+    // One is let in without a proof, and then not until it is known what came of it.
+    assert!(calls.trusts(&ip, 0));
+    calls.trust(&ip, 0);
+    assert!(!calls.trusts(&ip, 1) && calls.trusts(&ip, 5 * SECOND));
+    // It doesn't count against the address: all of its burst is still there.
+    assert_eq!(call_for(&mut calls, &ip, 1, 1000, 10), 16);
+    // Whoever has called lately has to prove its address.
+    assert!(!calls.trusts(&ip, 6 * SECOND));
+
+    // Such calls with addresses of others leave half of the burst, and then have to prove
+    // their address.
+    let mut calls = Calls::new(CallLimits::USUAL);
+    let mut taken = 0;
+    for i in 0..1000 {
+        if calls.trusts(&address(i, 1), 0) {
+            calls.trust(&address(i, 1), 0);
+            taken += 1;
+        }
+    }
+    assert_eq!(taken, 64);
+    for i in 0..32 {
+        assert!(calls.takes(&address(i, 2), 0));
+    }
+    // The call has come through, so it counts.
+    let mut calls = Calls::new(CallLimits::USUAL);
+    for _ in 0..16 {
+        calls.count(&ip, 0);
+    }
+    assert!(!calls.allows(&ip, 0));
+}
+
+fn waits(owner: u64, order: u64) -> Waiting {
+    Waiting {
+        place: order as usize,
+        owner,
+        bytes: 10,
+        order,
+    }
+}
+
+#[test]
+fn who_gives_way() {
+    let room = Room {
+        places: 8,
+        bytes: 800,
+    };
+    // One has filled all places. Others get some, until all have as much.
+    let mut all: Vec<Waiting> = (0..8).map(|i| waits(1, i)).collect();
+    let mut order = 8;
+    for owner in [2, 3, 2, 3, 2, 3, 2, 3] {
+        if let Some(gone) = room.make(&all, owner, 10) {
+            assert_eq!(gone.len(), 1);
+            // The last one of whoever has the most goes.
+            let last = *all.iter().find(|w| w.place == gone[0]).unwrap();
+            assert_eq!(last.owner, 1);
+            assert!(all.iter().all(|w| w.owner != 1 || w.order <= last.order));
+            all.retain(|w| w.place != gone[0]);
+            all.push(waits(owner, order));
+            order += 1;
+        }
+    }
+    let count = |owner| all.iter().filter(|w| w.owner == owner).count();
+    assert_eq!([1, 2, 3].map(count), [3, 3, 2]);
+    // Whoever has the most gets nothing more, and a newcomer finds room.
+    assert_eq!(room.make(&all, 1, 10), None);
+    assert!(room.make(&all, 4, 10).is_some());
+    // There is no place for what is larger than all, whoever it is from.
+    assert_eq!(room.make(&all, 4, 801), None);
+    assert_eq!(room.make(&[], OWN, 801), None);
+    assert_eq!(room.make(&[], 4, 800), Some(Vec::new()));
+}
+
+#[test]
+fn own_things_always_find_room() {
+    let room = Room {
+        places: 4,
+        bytes: 400,
+    };
+    let all: Vec<Waiting> = (0..4).map(|i| waits(i + 1, i)).collect();
+    // All others have one, so none of them gives way for one more, but for an own one it does.
+    assert_eq!(room.make(&all, 9, 10), None);
+    let gone = room.make(&all, OWN, 10).unwrap();
+    assert_eq!(gone.len(), 1);
+    // And own ones don't give way to others.
+    let own: Vec<Waiting> = (0..4).map(|i| waits(OWN, i)).collect();
+    assert_eq!(room.make(&own, 9, 10), None);
+}
+
+#[test]
+fn many_bytes_count_as_much_as_many_places() {
+    let room = Room {
+        places: 100,
+        bytes: 1000,
+    };
+    let large = |owner, order| Waiting {
+        place: order as usize,
+        owner,
+        bytes: 300,
+        order,
+    };
+    // One has three large things, and another has five small ones.
+    let mut all = vec![large(1, 0), large(1, 1), large(1, 2)];
+    for order in 3..8 {
+        all.push(waits(2, order));
+    }
+    assert_eq!(room.make(&all, 3, 50), Some(Vec::new()));
+    assert_eq!(room.make(&all, 3, 60), Some(vec![2]));
+    assert_eq!(room.make(&all, 3, 400), Some(vec![2, 1]));
+    assert_eq!(room.make(&all, 1, 60), None);
+}
+
+#[test]
+fn lines_in_the_log() {
+    let mut lines = Lines::new();
+    assert!(lines.renew(0).is_empty());
+    let mut taken = [0, 0];
+    for _ in 0..1000 {
+        taken[0] += lines.takes(About::Blocks) as u64;
+    }
+    // Another kind has lines of its own.
+    for _ in 0..33 {
+        taken[1] += lines.takes(About::Nodes) as u64;
+    }
+    assert_eq!(taken, [16, 32]);
+    assert!(lines.renew(11_999).is_empty() && !lines.takes(About::Blocks));
+    assert_eq!(
+        lines.renew(12_000),
+        [
+            "985 more lines about blocks are left out",
+            "1 more lines about nodes are left out"
+        ]
+    );
+    assert!(lines.takes(About::Blocks) && lines.takes(About::Nodes));
+    assert!(lines.renew(24_000).is_empty());
+}
+
+#[test]
+fn nodes_take_turns() {
+    let mut turns = Turns::new();
+    // One asks for much, and others for a little after that.
+    for i in 0..100 {
+        turns.put(1, (1, i));
+    }
+    turns.put(2, (2, 0));
+    turns.put(3, (3, 0));
+    turns.put(3, (3, 1));
+    let next = |turns: &mut Turns<(u64, u64)>| turns.take().unwrap();
+    let first: Vec<_> = (0..6).map(|_| next(&mut turns)).collect();
+    assert_eq!(first, [(1, 0), (2, 0), (3, 0), (1, 1), (3, 1), (1, 2)]);
+    // Whoever comes back waits for one thing of each other, and so does whoever stays: those that
+    // always come back don't keep it out.
+    for i in 1..50 {
+        turns.put(2, (2, i));
+        assert_eq!(next(&mut turns), (1, 2 + i));
+        assert_eq!(next(&mut turns), (2, i));
+    }
+    // Nothing is done for those that are gone.
+    turns.put(3, (3, 2));
+    turns.forget(1);
+    assert_eq!(next(&mut turns), (3, 2));
+    assert!(turns.is_empty() && turns.take().is_none());
+}
