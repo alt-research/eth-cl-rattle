@@ -35,6 +35,7 @@ const USAGE: &str =
                      [--validators-external-signer-tls-cert-file FILE
                       --validators-external-signer-tls-key-file FILE]
                      [--http] [--http-address IP] [--http-port PORT] [--http-token-path FILE]
+                     [--http-host-allowlist NAME,...]
                      [--http-tls-cert FILE --http-tls-key FILE]
                      [--builder-proposals [--builder-boost-factor N] [--builder-min-bid GWEI]]
                      [--distributed]
@@ -92,7 +93,10 @@ has --validators-external-signer-timeout milliseconds for each signature (5000).
 --http starts the key manager API on --http-address (127.0.0.1) and --http-port
 (5062). Each request needs the token in --http-token-path, which is made if it isn't
 there (FOLDER/api-token.txt in --data-dir). With --http-tls-cert and --http-tls-key,
-PEM files of a certificate and its key (P-256 or Ed25519), it has TLS 1.3.
+PEM files of a certificate and its key (P-256 or Ed25519), it has TLS 1.3. While it is on
+127.0.0.1 without TLS, clients have to call this machine localhost or by an address, and
+what a browser sends for a web page from elsewhere is refused. --http-host-allowlist adds
+names, and sets both limits if it is elsewhere or has TLS. * allows any name and any page.
 
 An address can be https://, with TLS 1.3. The server's certificate is always checked:
 against the roots in --beacon-nodes-tls-certs for the nodes and in
@@ -159,6 +163,8 @@ struct Options {
     http: bool,
     http_address: Option<String>,
     http_port: u16,
+    /// The names that clients may call this machine, with commas between them.
+    http_hosts: Option<String>,
     token_path: Option<String>,
     wants_builders: bool,
     boost_factor: Option<String>,
@@ -239,6 +245,7 @@ fn options() -> Result<Options, String> {
         http: false,
         http_address: None,
         http_port: HTTP_PORT,
+        http_hosts: None,
         token_path: None,
         wants_builders: false,
         boost_factor: None,
@@ -279,6 +286,7 @@ fn options() -> Result<Options, String> {
             "--http-tls-cert" => &mut options.api_cert,
             "--http-tls-key" => &mut options.api_key,
             "--http-address" => &mut options.http_address,
+            "--http-host-allowlist" => &mut options.http_hosts,
             "--http-token-path" => &mut options.token_path,
             "--http" => {
                 options.http = true;
@@ -505,6 +513,7 @@ fn run(options: &Options) -> Result<(), String> {
             address: options.http_address.as_deref().unwrap_or("127.0.0.1"),
             port: options.http_port,
             token_path: options.token_path.as_deref(),
+            hosts: options.http_hosts.as_deref(),
         })
     } else {
         None

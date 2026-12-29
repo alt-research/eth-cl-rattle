@@ -99,7 +99,8 @@ payloads and requests can take so much memory.
 - Low: On one connection, parts of up to 128 requests that never end could wait, with 17 MB. Now
   two of each kind can, as many as the specs let a node send at once.
 - Low: A web page in a browser on the node's machine could use the Beacon API under a name of its own that
-  leads to 127.0.0.1. There, the API only answers to names that it knows now.
+  leads to 127.0.0.1. There, the API only answers to names that it knows now, and so do the metrics and the key
+  manager. They also refuse what a browser sends for pages of other servers.
 - Low: A request for a block without a reveal, or with somebody else's, could take the bids that builders
   sent for the proposer's own request. Now it asks no builder, and a wrong reveal is refused before
   anything is waited for.

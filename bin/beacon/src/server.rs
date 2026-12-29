@@ -8,7 +8,7 @@ use crate::queue::Bell;
 use crate::secure::entropy;
 use crate::states::States;
 use crate::turns::Turns;
-use beacon_api::{Connection, Event, Exploring, Node, Topics, Validating};
+use beacon_api::{Connection, Event, Exploring, Node, Topics, Validating, refuses};
 use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::thread::available_parallelism;
@@ -70,8 +70,15 @@ const MOST_GOING: usize = 1 << 20;
 /// What is said to a client.
 enum Talk {
     Api(Connection),
-    /// What came, the answer, and how much of it was sent.
-    Metrics(Vec<u8>, Vec<u8>, usize),
+    /// A client of the metrics.
+    Metrics {
+        input: Vec<u8>,
+        /// The answer, and how much of it was sent.
+        output: Vec<u8>,
+        sent: usize,
+        /// As `Server::metrics_hosts` has them.
+        hosts: Option<Vec<String>>,
+    },
 }
 
 /// The TLS of a client: what it sealed for the socket, and how much of that was sent.
@@ -128,6 +135,8 @@ pub struct Server {
     /// If not every name of this machine will do for the API, those that do besides its
     /// addresses.
     pub hosts: Option<Vec<String>>,
+    /// The same for the metrics, which have no TLS.
+    pub metrics_hosts: Option<Vec<String>>,
     clients: Vec<Client>,
     /// The client with which the next round begins.
     first: usize,
@@ -215,6 +224,7 @@ impl Server {
             bell: bell.clone(),
             tls,
             hosts: None,
+            metrics_hosts: None,
             clients: Vec::new(),
             first: 0,
             now: 0,
@@ -399,7 +409,12 @@ impl Server {
                 }
             }
             if let Some(stream) = accept(self.metrics.as_ref(), &self.bell) {
-                let talk = Talk::Metrics(Vec::new(), Vec::new(), 0);
+                let talk = Talk::Metrics {
+                    input: Vec::new(),
+                    output: Vec::new(),
+                    sent: 0,
+                    hosts: self.metrics_hosts.clone(),
+                };
                 self.add(stream, None, talk, now);
             }
         }
@@ -467,13 +482,19 @@ impl Server {
 }
 
 /// The answer to a request on the port of the metrics, once all of it and the text are there.
-fn answer(input: &[u8], metrics: impl FnOnce() -> Option<String>) -> Option<Vec<u8>> {
+fn answer(
+    input: &[u8],
+    hosts: Option<&[String]>,
+    metrics: impl FnOnce() -> Option<String>,
+) -> Option<Vec<u8>> {
     let has_end = input.windows(4).any(|end| end == b"\r\n\r\n");
     let (status, body) = if !has_end {
         if input.len() < MOST_REQUEST {
             return None;
         }
         ("431 Request Header Fields Too Large", String::new())
+    } else if let Some(reason) = hosts.and_then(|names| refuses(input, names)) {
+        ("403 Forbidden", format!("{reason}\n"))
     } else if input.starts_with(b"GET /metrics ") || input.starts_with(b"GET /metrics?") {
         ("200 OK", metrics()?)
     } else {
@@ -491,14 +512,14 @@ impl Talk {
     fn wants_input(&self) -> bool {
         match self {
             Talk::Api(connection) => connection.wants_input(),
-            Talk::Metrics(_, output, _) => output.is_empty(),
+            Talk::Metrics { output, .. } => output.is_empty(),
         }
     }
 
     fn receive(&mut self, bytes: &[u8]) {
         match self {
             Talk::Api(connection) => connection.receive(bytes),
-            Talk::Metrics(input, output, _) => {
+            Talk::Metrics { input, output, .. } => {
                 if output.is_empty() {
                     input.extend_from_slice(bytes);
                 }
@@ -513,9 +534,14 @@ impl Talk {
     ) {
         match self {
             Talk::Api(connection) => connection.serve(node),
-            Talk::Metrics(input, output, _) => {
+            Talk::Metrics {
+                input,
+                output,
+                hosts,
+                ..
+            } => {
                 if output.is_empty()
-                    && let Some(answer) = answer(input, || metrics(node))
+                    && let Some(answer) = answer(input, hosts.as_deref(), || metrics(node))
                 {
                     *output = answer;
                 }
@@ -526,49 +552,49 @@ impl Talk {
     fn awaits_metrics(&self) -> bool {
         match self {
             Talk::Api(_) => false,
-            Talk::Metrics(input, output, _) => output.is_empty() && !input.is_empty(),
+            Talk::Metrics { input, output, .. } => output.is_empty() && !input.is_empty(),
         }
     }
 
     fn to_send(&self) -> &[u8] {
         match self {
             Talk::Api(connection) => connection.to_send(),
-            Talk::Metrics(_, output, sent) => output.get(*sent..).unwrap_or(&[]),
+            Talk::Metrics { output, sent, .. } => output.get(*sent..).unwrap_or(&[]),
         }
     }
 
     fn unsent(&self) -> usize {
         match self {
             Talk::Api(connection) => connection.unsent(),
-            Talk::Metrics(..) => self.to_send().len(),
+            Talk::Metrics { .. } => self.to_send().len(),
         }
     }
 
     fn sent(&mut self, count: usize) {
         match self {
             Talk::Api(connection) => connection.sent(count),
-            Talk::Metrics(_, _, sent) => *sent = sent.saturating_add(count),
+            Talk::Metrics { sent, .. } => *sent = sent.saturating_add(count),
         }
     }
 
     fn is_over(&self) -> bool {
         match self {
             Talk::Api(connection) => connection.is_over(),
-            Talk::Metrics(_, output, sent) => !output.is_empty() && *sent >= output.len(),
+            Talk::Metrics { output, sent, .. } => !output.is_empty() && *sent >= output.len(),
         }
     }
 
     fn has_events(&self) -> bool {
         match self {
             Talk::Api(connection) => connection.has_events(),
-            Talk::Metrics(..) => false,
+            Talk::Metrics { .. } => false,
         }
     }
 
     fn is_waiting(&self) -> bool {
         match self {
             Talk::Api(connection) => connection.is_waiting(),
-            Talk::Metrics(..) => false,
+            Talk::Metrics { .. } => false,
         }
     }
 
@@ -576,7 +602,7 @@ impl Talk {
     fn number(&self) -> Option<u64> {
         match self {
             Talk::Api(connection) => connection.number(),
-            Talk::Metrics(..) => None,
+            Talk::Metrics { .. } => None,
         }
     }
 
@@ -620,7 +646,7 @@ impl Talk {
     fn is_sent_elsewhere(&self) -> bool {
         match self {
             Talk::Api(connection) => connection.is_sent_elsewhere(),
-            Talk::Metrics(..) => false,
+            Talk::Metrics { .. } => false,
         }
     }
 
@@ -628,7 +654,7 @@ impl Talk {
     fn is_parked(&self) -> bool {
         match self {
             Talk::Api(connection) => connection.is_parked(),
-            Talk::Metrics(..) => false,
+            Talk::Metrics { .. } => false,
         }
     }
 }

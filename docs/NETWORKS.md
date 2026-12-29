@@ -983,10 +983,14 @@ has the results.
 
 `--network` takes the folder with the network's `config.yaml` and `genesis.ssz`. `--api-port`
 and `--metrics-port` turn the Beacon API and the metrics for Prometheus on. Both listen on
-127.0.0.1, unless `--http-address` says otherwise, and have no password. On 127.0.0.1, the API only
-answers clients that call this machine `localhost` or by an address, since a web page in a browser
-there could use it under a name of its own otherwise. Behind a proxy that passes another name on,
-`--http-host-allowlist` adds that name.
+127.0.0.1, unless `--http-address` says otherwise, and have no password. On 127.0.0.1, the API without
+TLS and the metrics only answer clients that call this machine `localhost` or by an address, since a web
+page in a browser there could use them under a name of its own otherwise. Requests that such a browser
+sends for pages of other servers are refused, too, as it says in `Sec-Fetch-Site` or `Origin`. The status
+is 403 for both. Behind a proxy that passes another name on, `--http-host-allowlist` adds that name. With
+`--http-host-allowlist='*'`, any name and any page will do. This is what a proxy needs that lets pages from
+elsewhere read the answers, with `Access-Control-Allow-Origin`: the node itself never allows that. On
+other addresses, such as in a container, there are no such limits unless this option is given.
 
 Answers about states are made on two threads beside the chain, one for those that can take long, such
 as all validators or a whole state, and one for the others. What the API can't do:

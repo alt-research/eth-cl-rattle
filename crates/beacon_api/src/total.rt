@@ -47,6 +47,7 @@ pub use exploring::{
     AttestationReward, AttestationRewards, BlockRewards, ChoiceNode, Committee, Exploring,
     ForkChoice, IdealReward, Leaf, LightUpdate, Operation, PayloadState, Validity,
 };
+pub use hosts::{host_names, refuses};
 pub use ids::Id;
 pub use node::{
     Absence, BlockPlace, ClientVersion, Genesis, Identity, MetaData, Node, Peer, StatePlace, Stored,

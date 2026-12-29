@@ -150,6 +150,17 @@ fn votes(sent: &Sent) -> Vec<(u64, u64)> {
 
 /// Starts the whole program on a thread of its own, with a key manager.
 fn start(node: u16, base: &str, port: u16, token_path: Option<String>) -> JoinHandle<()> {
+    start_at(node, base, ("127.0.0.1", port, None), token_path)
+}
+
+/// The same with the key manager at an address and a port, and the names that it is limited to.
+fn start_at(
+    node: u16,
+    base: &str,
+    place: (&'static str, u16, Option<&'static str>),
+    token_path: Option<String>,
+) -> JoinHandle<()> {
+    let (address, port, hosts) = place;
     let base = base.to_string();
     std::thread::spawn(move || {
         let nodes = format!("http://127.0.0.1:{node}");
@@ -176,9 +187,10 @@ fn start(node: u16, base: &str, port: u16, token_path: Option<String>) -> JoinHa
                 timeout_ms: 1000,
             },
             manager: Some(Manager {
-                address: "127.0.0.1",
+                address,
                 port,
                 token_path: token_path.as_deref(),
+                hosts,
             }),
             builders: Some(crate::board::Builders {
                 boost_factor: 100,
@@ -666,4 +678,75 @@ fn killed_while_keys_come_and_go() {
     assert!(rounds >= 20);
     assert!(answered[0] > 0 && answered[1] > 0);
     fs::remove_dir_all(&base).unwrap();
+}
+
+/// The status that a request to list the keys gets, with these headers.
+fn status_of(port: u16, fields: &str) -> Option<u16> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .ok()?;
+    let request = format!("GET /eth/v1/keystores HTTP/1.1\r\n{fields}\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).ok()?;
+    answer.split(' ').nth(1)?.parse().ok()
+}
+
+#[test]
+fn the_key_manager_refuses_other_hosts_and_pages() {
+    let genesis = now() / 1000 - 100;
+    let mut ports = Vec::new();
+    for (number, (address, hosts)) in [
+        ("127.0.0.1", None),
+        ("0.0.0.0", None),
+        ("127.0.0.1", Some("a.example, b.example")),
+        ("0.0.0.0", Some("a.example")),
+        ("127.0.0.1", Some("*")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let base = folder(&format!("hosts-{number}"));
+        fs::create_dir_all(&base).unwrap();
+        let path = format!("{base}/token");
+        fs::write(&path, "a-token").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let node = node(genesis, to_hex(&[0x11; 48]), 1, Sent::default());
+        let port = free_port();
+        start_at(node, &base, (address, port, hosts), Some(path));
+        ports.push(port);
+    }
+    let token = "Authorization: Bearer a-token\r\n";
+    let local = "Host: localhost:5062\r\n";
+    let page = "Origin: http://example.com\r\n";
+    for port in &ports {
+        wait_for("key manager", || status_of(*port, local).is_some());
+    }
+    for (fields, statuses) in [
+        (format!("{local}{token}"), [200, 200, 200, 200, 200]),
+        (format!("Host: 10.0.0.1\r\n{token}"), [200; 5]),
+        (
+            format!("Host: a.example\r\n{token}"),
+            [403, 200, 200, 200, 200],
+        ),
+        (
+            format!("Host: B.example:1\r\n{token}"),
+            [403, 200, 200, 403, 200],
+        ),
+        (
+            format!("Host: c.example\r\n{token}"),
+            [403, 200, 403, 403, 200],
+        ),
+        (format!("{local}{page}{token}"), [403, 200, 403, 403, 200]),
+        // Who may not ask isn't told what is wrong with the token.
+        (local.to_string(), [401; 5]),
+        (format!("{local}{page}"), [403, 401, 403, 403, 401]),
+    ] {
+        let found: Vec<u16> = ports
+            .iter()
+            .map(|port| status_of(*port, &fields).unwrap())
+            .collect();
+        assert_eq!(found, statuses, "{fields}");
+    }
 }

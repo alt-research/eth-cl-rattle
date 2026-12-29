@@ -659,3 +659,57 @@ fn a_server_refuses_other_hosts() {
         }
     });
 }
+
+/// The metrics keep to names of their own, and aren't made for others.
+#[test]
+fn metrics_refuse_other_hosts_and_pages() {
+    let s = spec(Fork::Altair);
+    with_client("metrics-hosts", &s, &genesis(&s, 2), None, |node| {
+        let mut rest = Rest::new();
+        let bell = Bell::new();
+        for (hosts, asked) in [
+            (Some(Vec::new()), [200, 403, 403, 200, 403]),
+            (
+                Some(vec!["a.example".to_string()]),
+                [200, 200, 403, 200, 403],
+            ),
+            (Some(vec!["*".to_string()]), [200, 200, 200, 200, 404]),
+            (None, [200, 200, 200, 200, 404]),
+        ] {
+            let port = free_port();
+            let mut server = Server::new("127.0.0.1", None, Some(port), None, &bell).unwrap();
+            server.metrics_hosts = hosts;
+            let thread = std::thread::spawn(move || {
+                [
+                    "GET /metrics HTTP/1.1\r\nHost: localhost:5054\r\n\r\n",
+                    "GET /metrics HTTP/1.1\r\nHost: a.example:5054\r\n\r\n",
+                    "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: cross-site\r\n\r\n",
+                    "GET /metrics HTTP/1.0\r\n\r\n",
+                    "GET /other HTTP/1.1\r\nHost: b.example\r\n\r\n",
+                ]
+                .map(|request| {
+                    let mut stream = connect(port);
+                    stream.write_all(request.as_bytes()).unwrap();
+                    let mut all = String::new();
+                    stream.read_to_string(&mut all).unwrap();
+                    let status: u16 = all[9..12].parse().unwrap();
+                    assert_eq!(all.ends_with("a number 1\n"), status == 200, "{all}");
+                    status
+                })
+            });
+            let made = std::cell::Cell::new(0);
+            while !thread.is_finished() {
+                let mut api = rest.api(node);
+                let metrics = |_: &mut _| {
+                    made.set(made.get() + 1);
+                    Some("a number 1\n".to_string())
+                };
+                server.round(&mut api, &metrics, 0);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(thread.join().unwrap(), asked);
+            let answered = asked.iter().filter(|status| **status == 200).count();
+            assert_eq!(made.get(), answered);
+        }
+    });
+}
