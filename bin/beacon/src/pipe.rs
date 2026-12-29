@@ -1,6 +1,7 @@
 // TCP sockets that threads of their own read and write, so that the thread that owns one
 // sleeps until something comes over it, as it does for its queues, instead of looking at it
-// from time to time. A `Pipe` stands for a connection and a `Door` for a listener, and both
+// from time to time. A large answer is handed over as a plan, and the writing thread makes one
+// part after the other. A `Pipe` stands for a connection and a `Door` for a listener, and both
 // ring their owner's bell when something comes. Rust's library can't wait for several
 // sockets at once, so the threads block in `read`, `write` and `accept`, and look whether
 // their owner is still there at least every `LOOK` milliseconds. To the owner, a pipe reads
@@ -10,6 +11,8 @@ use crate::clock::pause;
 use crate::locks::Mutex;
 use crate::queue::{Bell, Queue};
 use crate::threads::detach;
+use crate::turns::Turns;
+use beacon_api::Parts;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
@@ -41,6 +44,8 @@ enum Piece {
 /// What goes to the writing thread.
 enum Going {
     Bytes(Vec<u8>),
+    /// An answer in parts, each of which needs a turn to be made.
+    Parts(Parts, Turns),
     /// Shut the socket for writing, after what came before.
     Shut,
 }
@@ -49,6 +54,8 @@ enum Going {
 struct Sending {
     /// How many bytes the owner handed over that aren't written yet.
     waiting: usize,
+    /// How many bytes of an answer in parts aren't written yet. `None` once it is gone.
+    left: Option<usize>,
     /// Whether the owner found no room, and waits to be rung once there is.
     is_full: bool,
     trouble: Option<String>,
@@ -88,6 +95,7 @@ impl Pipe {
         let going = Queue::new();
         let sending = Arc::new(Mutex::new(Sending {
             waiting: 0,
+            left: None,
             is_full: false,
             trouble: None,
         }));
@@ -192,6 +200,31 @@ impl Pipe {
         Ok(count)
     }
 
+    /// Hands over an answer in parts, which the writing thread makes and sends one by one, after
+    /// `first`. It rings the bell once all is sent. Only one can be on its way.
+    pub fn write_parts(&mut self, first: Vec<u8>, parts: Parts, turns: &Turns) -> io::Result<()> {
+        {
+            let mut sending = self.sending.lock();
+            if let Some(reason) = &sending.trouble {
+                return Err(io::Error::other(reason.clone()));
+            }
+            sending.waiting = sending.waiting.saturating_add(first.len());
+            sending.left = Some(parts.length());
+        }
+        self.going.put(Going::Bytes(first));
+        self.going.put(Going::Parts(parts, turns.clone()));
+        Ok(())
+    }
+
+    /// How many bytes of an answer in parts aren't written yet, or `None` if there is none.
+    pub fn left(&self) -> io::Result<Option<usize>> {
+        let sending = self.sending.lock();
+        match &sending.trouble {
+            Some(reason) => Err(io::Error::other(reason.clone())),
+            None => Ok(sending.left),
+        }
+    }
+
     /// How many bytes that were handed over aren't written yet.
     pub fn waiting(&self) -> usize {
         self.sending.lock().waiting
@@ -272,18 +305,52 @@ impl Writer {
                     .shutdown(Shutdown::Write)
                     .map_err(|e| e.to_string()),
                 Going::Bytes(bytes) => self.write_all(&bytes),
+                Going::Parts(parts, turns) => self.write_parts(parts, &turns),
             };
             if let Err(reason) = result {
                 self.sending.lock().trouble = Some(reason);
-                // The reading thread ends too, which wakes the owner.
+                // The reading thread ends too, if it hasn't yet.
                 let _ = self.socket.shutdown(Shutdown::Both);
+                self.bell.ring();
                 return;
             }
         }
     }
 
+    /// Makes and writes an answer part by part. All parts use the same memory. Once the owner
+    /// is gone, it goes no further.
+    fn write_parts(&mut self, parts: Parts, turns: &Turns) -> Result<(), String> {
+        let mut part = Vec::with_capacity(parts.longest());
+        let mut number = 0usize;
+        loop {
+            if self.going.is_alone() {
+                return Err("nobody waits for the answer".to_string());
+            }
+            let Some(turn) = turns.wait(LOOK) else {
+                continue;
+            };
+            part.clear();
+            let made = parts.put(number, &mut part);
+            drop(turn);
+            match made {
+                Some(true) => {}
+                Some(false) => return Err("a part has another length than planned".to_string()),
+                None => break,
+            }
+            self.write_out(&part)?;
+            let mut sending = self.sending.lock();
+            sending.left = sending.left.map(|left| left.saturating_sub(part.len()));
+            number = number.saturating_add(1);
+        }
+        // What it was made from goes here, and not on the owner's thread.
+        drop(parts);
+        self.sending.lock().left = None;
+        self.bell.ring();
+        Ok(())
+    }
+
     /// Writes all of `bytes`, unless the owner is gone and the other side takes nothing.
-    fn write_all(&mut self, bytes: &[u8]) -> Result<(), String> {
+    fn write_out(&mut self, bytes: &[u8]) -> Result<(), String> {
         let mut written = 0usize;
         while let Some(rest) = bytes.get(written..)
             && !rest.is_empty()
@@ -299,6 +366,12 @@ impl Writer {
                 Err(error) => return Err(error.to_string()),
             }
         }
+        Ok(())
+    }
+
+    /// Writes bytes that waited, and rings the bell if the owner waits for room.
+    fn write_all(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.write_out(bytes)?;
         let has_room = {
             let mut sending = self.sending.lock();
             sending.waiting = sending.waiting.saturating_sub(bytes.len());

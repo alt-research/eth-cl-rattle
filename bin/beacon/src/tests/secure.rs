@@ -236,6 +236,8 @@ fn api_with_tls() {
             "/eth/v2/debug/beacon/states/head",
             "application/octet-stream",
         ),
+        // In parts, which this server's thread makes itself.
+        ("/eth/v1/beacon/states/head/validators", "application/json"),
         ("/eth/v1/beacon/headers/head", "application/json"),
     ];
     let s = spec(Fork::Altair);
@@ -316,6 +318,8 @@ fn api_with_tls() {
         // More than is sealed at once, in many records of at most 16 KiB.
         let state = &over_tls[2].as_ref().unwrap().1;
         assert!(state.len() > 1 << 20, "{}", state.len());
+        let validators = &over_tls[3].as_ref().unwrap().1;
+        assert!(validators.len() > 3 << 20, "{}", validators.len());
         for answer in wrong_name {
             assert!(
                 answer.as_ref().unwrap_err().contains("WrongName"),
