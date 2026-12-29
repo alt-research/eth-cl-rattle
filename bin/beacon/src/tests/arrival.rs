@@ -387,15 +387,14 @@ impl Stage {
     }
 }
 
-/// The maker, a node with validators and an execution client that builds payloads with a
-/// blob each. It is ready once Gloas has begun.
-fn with_maker(
-    spec: &Spec,
-    folder: &Path,
-    times: Genesis,
-    ready: fn(&mut Node),
-    act: impl FnOnce(&mut Maker),
-) {
+/// The maker's KZG setup, and its blob with the commitment and the proofs, as JSON has them. This
+/// takes a while on a busy machine, so it is made before the chain's time begins.
+struct Baked {
+    setup: Setup,
+    blob: (String, String, Vec<String>),
+}
+
+fn bake() -> Baked {
     let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
     let setup = Setup::from_json_text(text, true).unwrap();
     let blob = vec![0; 131_072];
@@ -403,12 +402,26 @@ fn with_maker(
     let prover = CellProver::new(&setup);
     let (_, proofs) = prover.compute_cells_and_kzg_proofs(&setup, &blob).unwrap();
     let proofs: Vec<String> = proofs.iter().map(|proof| json::to_hex(proof)).collect();
+    let blob = (json::to_hex(&blob), json::to_hex(&commitment), proofs);
+    Baked { setup, blob }
+}
+
+/// The maker, a node with validators and an execution client that builds payloads with a
+/// blob each. It is ready once Gloas has begun.
+fn with_maker(
+    spec: &Spec,
+    folder: &Path,
+    times: Genesis,
+    ready: fn(&mut Node),
+    baked: Baked,
+    act: impl FnOnce(&mut Maker),
+) {
     let building = Arc::new(Mutex::new(Building {
         spec: spec.clone(),
         order: None,
         asked: Vec::new(),
         reject_payload: false,
-        blob: (json::to_hex(&blob), json::to_hex(&commitment), proofs),
+        blob: baked.blob,
         gas_limit_at: None,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -439,7 +452,7 @@ fn with_maker(
         node,
         seen: Seen::new(),
         desk: Desk::new(),
-        setup,
+        setup: baked.setup,
         published: orders.other_end(),
         orders,
         held: Pool::new(0),
@@ -489,6 +502,10 @@ pub(super) fn run_on(
     let folder = std::env::temp_dir().join(format!("arrival-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
+    // Time runs from the genesis on, so what takes long comes before.
+    let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
+    let setup = Arc::new(Setup::from_json_text(text, true).unwrap());
+    let baked = bake();
     let mut state = genesis(spec);
     (stage.change)(&mut state);
     std::fs::write(folder.join("genesis.ssz"), encode(spec, &state)).unwrap();
@@ -528,8 +545,6 @@ pub(super) fn run_on(
         },
     };
     let (reception, front) = Reception::new(server, &bell, spec, Json::Null, identity);
-    let text = include_str!("../../../../crates/kzg/trusted_setup_4096.json");
-    let setup = Arc::new(Setup::from_json_text(text, true).unwrap());
     let watcher = node.watcher();
     let fetcher = node.fetcher(&setup);
     let executor = node.executor();
@@ -579,7 +594,7 @@ pub(super) fn run_on(
         scope.spawn(move || {
             // Also if `feed` fails, so that the test ends.
             let _end = Freed(disk);
-            with_maker(spec, folder, times, stage.ready, |maker| {
+            with_maker(spec, folder, times, stage.ready, baked, |maker| {
                 let mut fed = Feed {
                     maker,
                     events: &events,
