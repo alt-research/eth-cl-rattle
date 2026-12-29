@@ -356,7 +356,9 @@ impl Parts {
     /// Lets the plan say another length for a part.
     #[cfg(test)]
     pub(crate) fn damage(&mut self, number: usize) {
-        self.parts[number].length += 1;
+        if let Some(part) = self.parts.get_mut(number) {
+            part.length = part.length.saturating_add(1);
+        }
     }
 
     /// How many bytes of memory it takes, besides its state and the part that is being sent.

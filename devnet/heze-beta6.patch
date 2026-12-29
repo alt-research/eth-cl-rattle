@@ -23,7 +23,7 @@ index 25679c4..1578efe 100644
          pq_data;
 -        slot;
      }
-     BeaconState {
+     BeaconState in steps {
          genesis_time;
 diff --git a/crates/fork_choice/src/tests.rs b/crates/fork_choice/src/tests.rs
 index 866fbd0..2196447 100644
