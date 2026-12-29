@@ -309,6 +309,7 @@ fn key_manager_with_tls() {
                     address: "127.0.0.1",
                     port,
                     token_path: Some(&token_path),
+                    hosts: None,
                 }),
                 builders: None,
                 spec: None,
@@ -351,6 +352,13 @@ fn key_manager_with_tls() {
     };
     assert_eq!(listed.status, 200);
     assert!(String::from_utf8_lossy(&listed.body).contains("\"data\""));
+    // The certificate has the name, so the server doesn't limit it.
+    let address = Address::parse(&url, 5062).unwrap().with_roots(Some(&roots));
+    let asked = String::from_utf8(get(&address, "/eth/v1/keystores", "application/json")).unwrap();
+    let asked = asked.replace("Host: localhost", "Host: a.example");
+    assert!(asked.contains("a.example"));
+    let answer = Connection::new(address).ask(asked.as_bytes(), 1 << 20, now() + 5000);
+    assert_eq!(answer.unwrap().status, 401);
     // Another name, or plain HTTP, gets nothing.
     let address = Address::parse(&format!("https://127.0.0.1:{port}"), 5062)
         .unwrap()

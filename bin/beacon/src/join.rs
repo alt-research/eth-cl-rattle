@@ -87,6 +87,8 @@ pub struct Shows {
     /// If clients can't call this machine by just any name, those that they can, besides its
     /// addresses and `localhost`.
     pub hosts: Option<Vec<String>>,
+    /// The same for the metrics.
+    pub metrics_hosts: Option<Vec<String>>,
     /// The network's configuration file.
     pub config: Json,
 }
@@ -408,6 +410,7 @@ fn join_with(
             let own_bell = Bell::new();
             let mut server = Server::new(&shows.ip, shows.api, shows.metrics, tls, &own_bell)?;
             server.hosts = shows.hosts;
+            server.metrics_hosts = shows.metrics_hosts;
             let identity = identity(
                 &peer.text(),
                 (place.ip, place.ip6),

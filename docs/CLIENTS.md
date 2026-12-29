@@ -263,7 +263,8 @@ and [apart.rs](../bin/beacon/src/apart.rs). Lighthouse was read again for it on 
 | Answers about states are made beside the chain, on threads of their own, from a copy of the state that shares its memory | Lighthouse |
 | Questions that take long have a queue of their own, so that short ones don't wait for them | Lighthouse (two priorities for the API's requests) |
 | The server of the API has a thread of its own, and answers questions about the node and its head from a copy that the chain's thread leaves for it ([reception.rs](../bin/beacon/src/reception.rs)) | Lighthouse (`canonical_head`), Grandine (a snapshot of its store), ethlambda |
-| An API on this machine only answers clients that call it by an address, `localhost` or a name that an option allows | Geth (`--http.vhosts`), Teku (`--rest-api-host-allowlist`) |
+| An API on this machine, its metrics and the key manager only answer clients that call it by an address, `localhost` or a name that an option allows | Geth (`--http.vhosts`), Teku (`--rest-api-host-allowlist`, and one like it for its metrics and its validator client) |
+| They also refuse what a browser sends for pages of other servers, by `Sec-Fetch-Site`, or else by `Origin` | Go's library (`http.CrossOriginProtection`). Here it goes for all methods |
 
 For its large answers, such as all validators of a state, in
 [parts.rs](../crates/beacon_api/src/parts.rs), [text.rs](../crates/beacon_api/src/text.rs) and

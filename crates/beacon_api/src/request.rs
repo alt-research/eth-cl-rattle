@@ -1,6 +1,7 @@
 // Reading requests of HTTP/1.1.
 
 use crate::chunks::{Chunked, unchunk};
+use crate::hosts::Sender;
 
 /// The most bytes in the lines before a body.
 const MOST_HEAD: usize = 16 << 10;
@@ -52,8 +53,8 @@ pub(crate) struct Head {
     pub most: usize,
     /// Whether the client waits for a word before it sends the body.
     pub waits: bool,
-    /// What the client calls this machine. Only HTTP/1.0 can leave it out.
-    pub host: Option<String>,
+    /// Who sends it, as far as it says.
+    pub sender: Sender,
 }
 
 /// The status to answer with, and why. Nothing after it can be read.
@@ -226,7 +227,7 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
     } else {
         request.target.push_str(target);
     }
-    let mut host = None;
+    let mut sender = Sender::default();
     let mut length = None;
     let mut chunked = false;
     let mut waits = false;
@@ -243,10 +244,10 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
         }
         let value = value.trim();
         if name.eq_ignore_ascii_case("host") {
-            if host.is_some() {
+            if sender.host.is_some() {
                 return Err((400, "there are two hosts"));
             }
-            host = Some(value.to_string());
+            sender.take(name, value);
         } else if name.eq_ignore_ascii_case("content-length") {
             if length.is_some() {
                 return Err((400, "there are two lengths"));
@@ -316,9 +317,11 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
                 Some(before) => format!("{before},{value}"),
                 None => value.to_string(),
             });
+        } else {
+            sender.take(name, value);
         }
     }
-    if is_newer && host.is_none() {
+    if is_newer && sender.host.is_none() {
         return Err((400, "there is no host"));
     }
     // With both, a proxy and this could disagree about where the next request starts.
@@ -336,6 +339,6 @@ pub(crate) fn parse_head(bytes: &[u8], end: usize) -> Result<Head, Bad> {
         chunked,
         most,
         waits,
-        host,
+        sender,
     })
 }

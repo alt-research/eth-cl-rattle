@@ -1,20 +1,27 @@
 // https:// from the beacon node to a server of tls-rattle in a thread: for the node of
 // --checkpoint-sync-url, a builder and an execution client alike.
 
+use super::answers::{
+    Held, LAST, OK, PATIENCE, STATE, VALIDATORS, VERSION, answer, beside_rounds, connect, read,
+    wait_for_nothing, watch,
+};
 use super::explorer::{Rest, genesis, spec, with_client};
 use super::free_port;
 use crate::builders::Builders;
 use crate::connection::Connection;
 use crate::queue::{Bell, Queue};
-use crate::secure::server_config;
+use crate::secure::{Stream, server_config, trust};
 use crate::server::Server;
 use crate::source::Source;
-use http::{Address, get};
+use crate::turns::Turns;
+use http::{Address, Tls, get, post_to};
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tls::{Entropy, Identity, ServerConfig, Session, SigningKey, Suite, Verify};
 use tls_x509::{Params, self_signed};
 use types::Fork;
@@ -22,6 +29,8 @@ use types::Fork;
 /// How long the server's thread sleeps if nothing rings, in milliseconds. Its clients wait for
 /// less.
 const SLEEP: u64 = 20_000;
+/// The duties of votes, a large answer that the server makes at once.
+const DUTIES: &str = "/eth/v1/validator/duties/attester/0";
 
 fn seconds() -> u64 {
     SystemTime::now()
@@ -209,10 +218,8 @@ fn https() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The Beacon API with TLS gives the same answers as without, a state among them.
-#[test]
-fn api_with_tls() {
-    let dir = folder("api");
+/// The files of a server's certificate, its key and the root for its clients.
+fn files(dir: &str) -> (String, String, String) {
     let (pem_text, _) = made("localhost", 9);
     let (cert, key, roots) = (
         format!("{dir}/cert.pem"),
@@ -222,6 +229,14 @@ fn api_with_tls() {
     fs::write(&cert, &pem_text).unwrap();
     fs::write(&roots, &pem_text).unwrap();
     fs::write(&key, pem("PRIVATE KEY", &ed25519_pkcs8(&[9; 32]))).unwrap();
+    (cert, key, roots)
+}
+
+/// The Beacon API with TLS gives the same answers as without, a state among them.
+#[test]
+fn api_with_tls() {
+    let dir = folder("api");
+    let (cert, key, roots) = files(&dir);
     assert!(server_config(&cert, &format!("{dir}/none.pem")).is_err());
     let config = server_config(&cert, &key).unwrap();
     let (plain_port, secure_port) = (free_port(), free_port());
@@ -236,13 +251,13 @@ fn api_with_tls() {
             "/eth/v2/debug/beacon/states/head",
             "application/octet-stream",
         ),
-        // In parts, which this server's thread makes itself.
         ("/eth/v1/beacon/states/head/validators", "application/json"),
         ("/eth/v1/beacon/headers/head", "application/json"),
     ];
     let s = spec(Fork::Altair);
-    // Many validators, so that the state is larger than what is sealed at once.
+    // Many validators, so that the state is larger than what is sealed at once. They have duties now.
     let mut state = genesis(&s, 34);
+    state.genesis_time = seconds();
     let first = state.validators.get(0).unwrap().clone();
     for index in 0..8000u32 {
         let mut validator = first.clone();
@@ -288,6 +303,12 @@ fn api_with_tls() {
                 for (path, format) in paths {
                     answers.push(connection.ask(&get(&address, path, format), 10_000));
                 }
+                // Large, but not in parts, so that the server's thread seals it.
+                let all: Vec<String> = (0..8000).map(|index| format!("\"{index}\"")).collect();
+                let body = format!("[{}]", all.join(","));
+                let fields = [("Content-Type", "application/json")];
+                let request = post_to(&address, DUTIES, &fields, body.as_bytes());
+                answers.push(connection.ask(&request, 10_000));
             }
             answered_there.put(answers);
         });
@@ -310,13 +331,14 @@ fn api_with_tls() {
             }
         };
         client.join().unwrap();
-        // Others have their turn in the middle of both large answers.
+        // Others have their turn in the middle of the last one.
         assert!(breaks >= 2, "{breaks}");
-        let (over_tcp, rest) = answers.split_at(paths.len());
-        let (over_tls, wrong_name) = rest.split_at(paths.len());
+        let count = paths.len() + 1;
+        let (over_tcp, rest) = answers.split_at(count);
+        let (over_tls, wrong_name) = rest.split_at(count);
         for (one, other) in over_tcp.iter().zip(over_tls) {
             let (status, body) = one.as_ref().unwrap();
-            assert_eq!(*status, 200);
+            assert_eq!(*status, 200, "{}", String::from_utf8_lossy(body));
             assert_eq!(Ok((*status, body.clone())), *other);
         }
         // More than is sealed at once, in many records of at most 16 KiB.
@@ -324,12 +346,169 @@ fn api_with_tls() {
         assert!(state.len() > 1 << 20, "{}", state.len());
         let validators = &over_tls[3].as_ref().unwrap().1;
         assert!(validators.len() > 3 << 20, "{}", validators.len());
+        let duties = &over_tls[5].as_ref().unwrap().1;
+        assert!(duties.len() > 1 << 20, "{}", duties.len());
         for answer in wrong_name {
             assert!(
                 answer.as_ref().unwrap_err().contains("WrongName"),
                 "{answer:?}"
             );
         }
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A client of a server with TLS.
+struct Client(Stream);
+
+impl Read for Client {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Client {
+    fn new(port: u16, roots: &str) -> Client {
+        Client::over(connect(port), roots)
+    }
+
+    fn over(tcp: TcpStream, roots: &str) -> Client {
+        let tls = Tls {
+            name: "localhost".to_string(),
+            roots: Some(roots.to_string()),
+            identity: None,
+        };
+        let wait = Duration::from_secs(PATIENCE);
+        Client(Stream::secure(tcp, &trust(&tls).unwrap(), wait, None).unwrap())
+    }
+
+    fn say(&mut self, request: &str) {
+        self.0.write_all(request.as_bytes()).unwrap();
+    }
+
+    /// Whether the server says that nothing more comes, as TLS has it.
+    fn is_at_end(&mut self) -> bool {
+        matches!(self.read(&mut [0]), Ok(0))
+    }
+}
+
+/// The threads that write make large answers and seal them, when they have a turn. Nobody else
+/// waits for that. Then the connection goes on.
+#[test]
+fn others_are_answered_while_a_large_answer_is_sealed() {
+    let dir = folder("turns");
+    let (cert, key, roots) = files(&dir);
+    let config = server_config(&cert, &key).unwrap();
+    let turns = Turns::new(1);
+    let turn = turns.wait(0).unwrap();
+    let set = move |server: &mut Server| {
+        server.tls = Some(config);
+        server.turns = turns;
+    };
+    // Counts the rounds of the server's thread.
+    let rounds = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&rounds);
+    let look = move |_: &mut Server| {
+        counted.fetch_add(1, Ordering::Relaxed);
+        0
+    };
+    beside_rounds("tls-turns", 8000, set, look, move |port| {
+        let mut large = Client::new(port, &roots);
+        // The second one waits for the first.
+        large.say(VERSION);
+        large.say(VALIDATORS);
+        assert_eq!(answer(&mut large).0, OK);
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            large.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).unwrap();
+        assert!(head.starts_with(OK), "{head}");
+        // This sends requests meanwhile, which nobody reads yet.
+        large.say(STATE);
+        large.say(LAST);
+        for _ in 0..3 {
+            let mut small = Client::new(port, &roots);
+            small.say(LAST);
+            assert_eq!(answer(&mut small).0, OK);
+            assert!(small.is_at_end());
+        }
+        let wait = |ms| Some(Duration::from_millis(ms));
+        let before = rounds.load(Ordering::Relaxed);
+        large.0.set_read_timeout(wait(300)).unwrap();
+        assert!(large.read(&mut [0]).is_err());
+        // Nor does the server's thread keep busy for what it can't read yet.
+        let more = rounds.load(Ordering::Relaxed) - before;
+        assert!(more < 20, "{more}");
+        drop(turn);
+        large.0.set_read_timeout(wait(1000 * PATIENCE)).unwrap();
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Length: "));
+        let mut body = vec![0; length.unwrap().parse().unwrap()];
+        large.read_exact(&mut body).unwrap();
+        let body = json::parse(&body).unwrap();
+        assert_eq!(body.get("data").unwrap().items().len(), 8064);
+        for least in [1 << 20, 1] {
+            let (status, body) = answer(&mut large);
+            assert_eq!(status, OK);
+            assert!(body.len() > least);
+        }
+        assert!(large.is_at_end());
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// As without TLS, only a whole part counts for a client that reads slowly.
+#[test]
+fn a_client_with_tls_that_stops_reading_keeps_nothing() {
+    let dir = folder("stops");
+    let (cert, key, roots) = files(&dir);
+    let config = server_config(&cert, &key).unwrap();
+    let held = Held::default();
+    let look = watch(&held, 40);
+    let set = |server: &mut Server| server.tls = Some(config);
+    beside_rounds("tls-stops", 40_000, set, look, move |port| {
+        // Takes 100 seconds of the server's time.
+        let mut slow = Client::new(port, &roots);
+        slow.say(&VALIDATORS.replace("Host: x\r\n", "Host: x\r\nConnection: close\r\n"));
+        let (mut whole, mut buffer) = (Vec::new(), vec![0; 400_000]);
+        for _ in 0..25 {
+            slow.read_exact(&mut buffer).unwrap();
+            whole.extend_from_slice(&buffer);
+            thread::sleep(Duration::from_millis(100));
+        }
+        slow.read_to_end(&mut whole).unwrap();
+        assert!(whole.starts_with(OK.as_bytes()) && whole.ends_with(b"]}"));
+        wait_for_nothing(&held);
+        // One hangs up in the middle.
+        let mut client = Client::new(port, &roots);
+        client.say(VALIDATORS);
+        client.read_exact(&mut buffer).unwrap();
+        assert_eq!(held.lock().unwrap()[0].0, 1);
+        drop(client);
+        wait_for_nothing(&held);
+        // One reads nothing more, and one a little now and then.
+        let mut raw = Vec::new();
+        for _ in 0..2 {
+            let tcp = connect(port);
+            raw.push(tcp.try_clone().unwrap());
+            let mut client = Client::over(tcp, &roots);
+            client.say(VALIDATORS);
+            read(raw.last_mut().unwrap(), 1_000_000);
+        }
+        assert_eq!(held.lock().unwrap()[0].0, 2);
+        assert!(held.lock().unwrap()[0].1 > 4 << 20);
+        let start = Instant::now();
+        while held.lock().unwrap()[0] != (0, 0) {
+            assert!(start.elapsed() < Duration::from_secs(PATIENCE), "{held:?}");
+            read(&mut raw[1], 1000);
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Not before the half minute.
+        assert!(start.elapsed() > Duration::from_millis(500));
     });
     let _ = fs::remove_dir_all(&dir);
 }

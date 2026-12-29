@@ -4,7 +4,6 @@ use crate::answers::{answer, respond};
 use crate::chunks::{Chunked, Progress, unchunk_more};
 use crate::events::{Event, Topics};
 use crate::exploring::Exploring;
-use crate::hosts::is_known;
 use crate::node::Node;
 use crate::parts::Parts;
 use crate::request::{Head, Request, find_head, parse_head};
@@ -30,9 +29,6 @@ const GO_ON: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 const TOO_LARGE_NOW: &str = "Other large answers are being sent: ask again later";
 /// What a client is told that wants events when as many others get them as may.
 const TOO_MANY_LISTEN: &str = "Too many clients get events: ask again later";
-/// What a client is told that calls this machine by a name that others could have.
-const OTHER_HOST: &str =
-    "The host of a request has to be localhost, an address or a name that this node allows";
 
 /// The state of a connection. It answers one request after another, and reads
 /// the next one only after the answer is sent.
@@ -103,8 +99,9 @@ impl Connection {
     }
 
     /// From now on, only answers requests whose `Host` is an address, `localhost` or one of
-    /// these names. That keeps web pages out which have their own name lead here. The name `*`
-    /// is any.
+    /// these names, and none that a browser sends for a web page of another server. That keeps
+    /// pages out which have their own name lead here, and those that ask this machine itself.
+    /// With the name `*`, any host and any page will do.
     pub fn limit_hosts(&mut self, names: &[String]) {
         self.hosts = Some(names.to_vec());
     }
@@ -208,10 +205,10 @@ impl Connection {
                     return None;
                 }
             };
-            if let (Some(names), Some(host)) = (&self.hosts, &head.host)
-                && !is_known(host, names)
+            if let Some(names) = &self.hosts
+                && let Some(reason) = head.sender.refusal(names)
             {
-                self.refuse(403, OTHER_HOST);
+                self.refuse(403, reason);
                 return None;
             }
             // Only a little of the body can be here, so this copies little.

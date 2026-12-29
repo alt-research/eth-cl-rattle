@@ -1831,14 +1831,38 @@ are in ms, as the mean of the medians of two runs. The memory is the most that t
 - **Clients that don't read** hold no text any more, only the state, and all who ask for one state hold the same copy.
   A client that takes less than one part in half a minute is ended. Past a gigabyte of
   states and answers that wait, others get status 503.
-- **Over TLS,** the thread that has the clients makes and seals the parts, a quarter of a megabyte for each
-  client before the others have their turn. One client got all validators in 6.2 s and the state in 1.8 s, and
-  in 9.2 and 2.1 s before. 99 of 100 small answers came within 14 and 8 ms meanwhile, each with a TLS connection of its own.
+- **Over TLS,** the thread that writes also seals each part, in the same turn. The table is below.
 - **Mistakes on purpose:** the tests notice all 29. Two of them they notice only since there are tests for them:
   a list that ends exactly where a step does, and a request that is there already when a large answer ends.
 - **What didn't help:** larger buffers in the socket, and parts of a megabyte. With parts of an eighth
   of a megabyte, it was slower.
 - **Not measured:** machines with few cores, and clients on other machines.
+
+Over TLS, the thread that has the clients made and sealed the parts at first, a quarter of a megabyte for each client before
+the others had their turn. Now the thread that writes to a client does both, with the TLS session, which it has until all is
+sent. Both builds ran beside each other on a node with a state of Hoodi (248 MB and 1.7 million validators, which are 832 MB
+of JSON) and were asked by turns. The small answers each had a TLS connection of their own. Their times are in ms, as the
+median and as what 99 of 100 stayed within, and those of the large ones are medians in seconds:
+
+| Clients that ask for large answers | Small ones, before | Now | Large ones, before | Now |
+|---|---|---|---|---|
+| None | 4.3 / 5.7 | 4.3 / 5.5 | | |
+| 1, for the state | 7.4 / 8.5 | 4.6 / 5.7 | 1.7 | 1.7 |
+| 2 | 12.7 / 16.0 | 4.8 / 6.3 | 3.4 | 1.7 |
+| 4 | 20.8 / 29.0 | 4.7 / 6.3 | 7.1 | 1.7 |
+| 8 | 33.7 / 48.5 | 4.7 / 6.3 | 13.4 | 3.6 |
+| 1, for all validators | 11.7 / 15.5 | 4.6 / 6.0 | 6.1 | 5.8 |
+| 2 | 18.1 / 28.9 | 4.3 / 5.6 | 12.4 | 5.9 |
+| 4 | 31.4 / 50.9 | 4.7 / 6.3 | 22.9 | 6.1 |
+| 8 | 76.0 / 164.6 | 5.5 / 8.9 | 48.1 | 13.9 |
+
+The machine has 32 cores, and other work gave it a load of 3 to 9 meanwhile. Two more rounds with more other work gave larger
+times and about the same ratios. A single large answer takes as long as before, since one core seals about
+150 MB in a second. The node took 0.8 GB of its own, and 0.9 before.
+
+A client that reads slowly was ended as soon over TLS as without, and that was so before, too: 20 to 50 seconds after
+it had slowed down to 0.5 to 8 KB in a second, also if it had read 32 KB in each second for five minutes. Of 12 mistakes put
+into this on purpose, the tests notice all.
 
 The tests are in `tests/parts.rs` of `beacon_api`, and in `tests/answers.rs`, `tests/states.rs`, `tests/turns.rs` and
 `tests/secure.rs` of `beacon`.

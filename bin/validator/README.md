@@ -36,6 +36,7 @@ target/release/validator run \
 | `--validators-external-signer-tls-cert-file`, `--validators-external-signer-tls-key-file` | A certificate of our own for the signer, with its key, both PEM: for a signer that asks for one |
 | `--http` | Starts the [key manager](#the-key-manager) |
 | `--http-address`, `--http-port` | Where it listens: 127.0.0.1 and 5062 unless given |
+| `--http-host-allowlist` | More names that its clients may call this machine, with commas between them, or `*` for any. See [below](#the-key-manager). |
 | `--http-tls-cert`, `--http-tls-key` | A certificate and its key, both PEM, for the key manager to serve with TLS 1.3 |
 | `--http-token-path` | The file of its token: `api-token.txt` in the data folder unless given. If there is none, one is made. |
 | `--builder-proposals` | Registers the validators with the node's builder once an epoch, and lets the node give blocks a builder's payload. From the epoch before Gloas on, it tells the nodes what the validators want of builders' bids. Off by default. |
@@ -237,6 +238,10 @@ off.
 With `--http`, the program serves the [key manager API](https://github.com/ethereum/keymanager-APIs)
 while it runs: only on 127.0.0.1 unless told otherwise, and only to requests with the token
 (`Authorization: Bearer TOKEN`), which is compared in constant time.
+
+On 127.0.0.1 without TLS, clients also have to call this machine `localhost` or by an address, and a
+request that a browser sends for a web page from elsewhere is refused, with status 403. That is as for
+the [Beacon API](../../docs/NETWORKS.md#what-the-node-cant-do), and so is `--http-host-allowlist`.
 
 | Route | What it does |
 |---|---|

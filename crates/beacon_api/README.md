@@ -44,7 +44,8 @@ socket:
   2 to 4 GiB. A body in JSON can take some times its size once more while it is answered,
   but only one is at a time.
 - Call `limit_hosts` for a server on `127.0.0.1` without TLS, so that web pages in a browser
-  there can't use it under a name of their own.
+  there can't use it, neither under a name of their own nor from their own servers. For a server
+  without a `Connection`, `refuses` says the same of a request.
 - Listen on `127.0.0.1` unless the user asks for more. There is no password, and any
   client can ask for whole states.
 
@@ -263,6 +264,6 @@ unusual requests, such as 404 instead of 400 for the ID `0x12`.
 
 - Selections, which only middleware for distributed validators has to answer.
 - Rewards of single blocks in Phase 0, where a proposer gets them at the end of an epoch.
-- `Access-Control-Allow-Origin`, so web pages can't use the API.
-- Any check of `Host`, which matters if a browser runs on the same machine.
+- `Access-Control-Allow-Origin`, so web pages can't use the API. A proxy can add it, but needs a server without
+  `limit_hosts`, or with the name `*`.
 - Compressed answers. A state of mainnet has several hundred megabytes.

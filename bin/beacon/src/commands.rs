@@ -11,6 +11,7 @@ use crate::node::Settings;
 use crate::slashing;
 use crate::threads::both;
 use crate::trusted::read_checkpoint;
+use beacon_api::host_names;
 use engine::Status;
 use enr::Record;
 use json::{Json, to_hex};
@@ -103,9 +104,10 @@ one group for each 32 ETH that they have, and at least 8. Its key is in FOLDER, 
 with --metrics-port numbers for Prometheus, both on 127.0.0.1 unless --http-address
 says otherwise. Whoever can reach the API can ask for whole states.
 While the API is on 127.0.0.1 without TLS, clients have to call this machine localhost or
-by an address, so that no web page in a browser here can use the API under a name of
-its own. --http-host-allowlist adds names, such as one that a proxy passes on, and also
-limits the names if the API is elsewhere. * allows any.
+by an address, and what a browser sends for a web page from elsewhere is refused, so that
+no page in a browser here can use the API. The same goes for the metrics.
+--http-host-allowlist adds names, such as one that a proxy passes on, and sets both limits
+if they are elsewhere or have TLS. * allows any name and any page.
 With --http-tls-cert and --http-tls-key, PEM files of a certificate and its key (P-256
 or Ed25519, where P-256 works with more clients), the API has TLS 1.3, and the metrics
 don't.
@@ -153,20 +155,12 @@ An option's value can also come after an equals sign, as in --threads=4.
 States and blocks are SSZ files, as the Beacon API gives them. Files that end in
 .ssz_snappy are compressed. Without --config, they are of mainnet.";
 
-/// The names that clients of the API may call this machine besides its addresses. `None` if any
-/// will do. That is so if it has TLS, whose certificate has the name, or if others can reach
-/// it anyway.
+/// The names that clients of the API may call this machine besides its addresses, and those of
+/// the metrics if there is no TLS. `None` if any will do. That is so with TLS, whose certificate
+/// has the name, or if others can reach it anyway.
 pub(crate) fn hosts(options: &Options, has_tls: bool) -> Option<Vec<String>> {
-    match &options.hosts {
-        Some(names) => Some(
-            names
-                .split(',')
-                .map(|name| name.trim().to_string())
-                .collect(),
-        ),
-        None if options.http.starts_with("127.") && !has_tls => Some(Vec::new()),
-        None => None,
-    }
+    let is_only_here = options.http.starts_with("127.") && !has_tls;
+    host_names(options.hosts.as_deref(), is_only_here)
 }
 
 /// How many slots in a row can be without a block: about two weeks on mainnet.
@@ -735,6 +729,7 @@ fn join_network(mut options: Options) -> Result<bool, String> {
             api: options.api,
             metrics: options.metrics,
             hosts: hosts(&options, tls.is_some()),
+            metrics_hosts: hosts(&options, false),
             tls,
             config,
         })
