@@ -807,6 +807,13 @@ impl Desk {
                 "a blinded block of slot {slot} is signed, and a second block would be slashable"
             )));
         }
+        // From the last third of a slot on, the payload for the next one is on its way. The slot's
+        // own can't come in time any more, so a late request doesn't take its place.
+        if self.ready.as_ref().is_some_and(|ready| ready.slot > slot) {
+            return Err(Refusal::Bad(format!(
+                "it is too late for a block of slot {slot}"
+            )));
+        }
         // A block without a reveal only shows what it would be, and nobody can sign it. It
         // leaves nothing here, so that it takes the place of no block that will be signed.
         let is_sample =
@@ -950,7 +957,7 @@ impl Desk {
         };
         if !ready.s.has(Fork::Fulu) && !built.blobs.blobs.is_empty() {
             // Said before anything is signed, so that the client can ask another node.
-            return Err(Refusal::Failed(
+            return Err(Refusal::Bad(
                 "blobs from before Fulu aren't published here".to_string(),
             ));
         }

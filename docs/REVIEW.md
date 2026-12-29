@@ -184,3 +184,6 @@ payloads and requests can take so much memory.
   hundred bytes. Now the type says how long it can be.
 - Low: Others could make the log grow without end. Now there are at most 48 lines about them in 12 seconds.
 - Low: The name of a new data folder was on the disk, but not those of new folders above it.
+- Medium: Late in a slot, a request for its block took the place of the payload that was on its way for the next slot.
+  With slots of 2 s, the node's next block was lost. With 12 s, its payload would come later. Now such a request is
+  refused, since it is too late for that block.

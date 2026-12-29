@@ -1007,7 +1007,8 @@ other addresses, such as in a container, there are no such limits unless this op
 Answers about states are made on two threads beside the chain, one for those that can take long, such
 as all validators or a whole state, and one for the others. What the API can't do:
 
-- No blocks with blobs from before Fulu, also from builders.
+- No blocks with blobs from before Fulu, also from builders. While the execution client puts some into its
+  payloads, the node makes no block of its own there.
 - Only states since the last final one are there, and those of empty slots only by their
   number. If nothing becomes final for long, older ones among them [aren't, either](CLIENTS.md#how-many-states-fit-in-memory).
 - While the execution client is away, the node answers and says so, but adds no blocks.
