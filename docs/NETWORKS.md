@@ -342,7 +342,19 @@ From one address of the internet, at most eight connections may come in, or from
 Private addresses have no such limit, since all containers of a machine can have the same one. At
 most 32 connections may be here on which nobody has said yet who they are. With more, the oldest one
 of the address that has the most of them makes room. Over QUIC, the new one first has to prove its address.
-None of these keep the node from dialing others.
+At most a fourth of the target, but at least 16, may be connections that others opened from one /24, or
+from one /48 of IPv6. When so many others are here that there is no place left, a fifth of the target,
+but at least eight, still are for nodes that this one dials.
+
+**Peers that want too much.** How often others may connect is limited in time, for each address, each
+network and all, before any handshake. The book of known nodes has room for few of each address, and
+keeps those that have answered. Where things wait that others have sent, such as blocks without a parent,
+whoever has the most gives way. What peers ask for is answered in turns, one request of each. All
+connections over QUIC may have 640 MiB together on their way. With the usual target that is 4 MiB for each,
+and with 200 peers it is 1.4 MiB. In 12 seconds, the log has at most 16 lines about blocks that are wrong,
+and 32 about nodes that come and go, and then says how many it left out. A message of gossip is only
+unpacked if it isn't longer than its type allows, so a vote has at most 240 bytes from Electra to Heze.
+[`crates/peers`](../crates/peers/README.md#what-others-can-take) has these numbers and the reasons for them.
 
 ### Older blocks
 

@@ -163,3 +163,23 @@ payloads and requests can take so much memory.
   message costs what it brings, and nobody can change TLS keys again and again without sending anything.
 - Medium, only for who can reach the Beacon API: A request for the duties of very many validators went through the whole
   sync committee for each of them, also for one that was named again and again. Now each is looked up, and only once.
+- Medium: Nothing limited how often others may connect, and each connection takes 2 ms of the network's thread. Now an
+  address, a network and all together have [limits in time](../crates/peers/README.md#what-others-can-take), over TCP
+  and QUIC together, before any key is used.
+- Medium: When the book of known nodes was full, it forgot the oldest ones, and those that were never tried were dialed
+  first. So made-up records could push out all others. Now those that have answered stay, one address or network has few
+  places, and every second node that is dialed is one that is surely there.
+- Medium: Places for blocks, payloads and columns whose parent or block isn't here had limits for each node and for all,
+  so a few nodes could take all of them, and so could the blocks of one validator. Now whoever has the most gives way,
+  and the node's own blocks always have room.
+- Medium, only for nodes behind a private address, as in a container: Of 26 nodes or more whose connections came from one
+  such address, gossip took no message, since many at one address lose score. Now each of them counts for itself.
+- Low: From one network others could open all connections. Now a fourth of the target is the limit.
+- Low: What nodes asked for was answered in the order in which it came, so whoever asked for much came first. Now the
+  nodes take turns.
+- Low: All QUIC connections together had no limit for what is on its way. With 200 of them that was 834 MiB, and
+  it is 307 MiB now.
+- Low: A message of any topic was unpacked if it had up to 10 MiB, which takes 64 ms, also where its type allows some
+  hundred bytes. Now the type says how long it can be.
+- Low: Others could make the log grow without end. Now there are at most 48 lines about them in 12 seconds.
+- Low: The name of a new data folder was on the disk, but not those of new folders above it.

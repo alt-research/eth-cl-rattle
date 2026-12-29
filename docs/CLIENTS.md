@@ -93,6 +93,13 @@ For joining a network, in [peers](../crates/peers/src), [link](../crates/link/sr
 | Each node may have a part of the memory that is still free, so that some is always left for others | The shared memory of network switches: "Dynamic queue length thresholds" by A. Choudhury and E. Hahne |
 | At most eight connections from one address, and 32 whose handshake isn't over | go-libp2p |
 | The address with the most connections makes room for a new one | Bitcoin Core, by groups of addresses |
+| Limits in time for new connections, for one address, one network and all, before any handshake, and proving the address over QUIC when many come | go-libp2p |
+| At most a part of the connections that others open from one network | go-libp2p for a /48; Bitcoin Core, which groups addresses by network |
+| Keeping apart the nodes that somebody only named and those that have answered, and dialing both in turns | Bitcoin Core, with its two tables |
+| A limit for the known nodes of one address and one network | The tables of discv5, and Bitcoin Core |
+| Where there are more things than places, whoever has the most loses the last one | "Stochastic fairness queueing" by P. McKenney, for the packets of routers |
+| Answering what nodes ask for in turns, one request of each | RFC 970 by J. Nagle, for the packets of routers |
+| A message of gossip is only unpacked if it isn't longer than its type allows | Lodestar, for all topics. Lighthouse has a limit for bids. |
 | Blocks in ranges of 32 slots, the final part of the chain first, and unknown parents by their roots | Lighthouse, Lodestar |
 | Taking an empty answer as a hint and not as a proof that slots are empty | Lighthouse, Teku |
 | After an answer that ends too early, asking for the slots after its last block, as long as that brings more | Teku |

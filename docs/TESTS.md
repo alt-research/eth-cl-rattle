@@ -4102,6 +4102,66 @@ real sockets, and [`room.rs`](../bin/beacon/src/tests/room.rs) those of how memo
 Of the first ones, eight fail with the old code. Of 29 mistakes made on purpose, one at a time, the
 tests notice all.
 
+## Nodes that want too much
+
+A few nodes could take what all others need: handshakes, places in the book of known nodes, and places for
+what waits. Since December 29, 2026, [each of these has a limit](../crates/peers/README.md#what-others-can-take)
+for a node or an address, for a network and for all.
+
+**Calls.** The network of `beacon` ran in one program, and those that called it in a second one, both on
+127.0.0.1 in a container without a network. The first program treated its machine's addresses like those of the
+internet. The callers made as many connections as they could within 20 to 32 seconds. Meanwhile 20 others came,
+one each second, from addresses and networks of their own:
+
+| Who calls | Handshakes before | After | CPU time of the node before | After | Others that got in, before and after |
+|---|---|---|---|---|---|
+| One address, 2,000 times over QUIC | 1,984 | 19 | 12.8 s | 0.6 s | 20 and 20 |
+| One address, 2,000 times over TCP | 2,000 | 19 | 11.5 s | 0.8 s | 20 and 20 |
+| 40 addresses of as many networks, 4,000 times over QUIC | 3,999 | 800 | 24.2 s | 5.7 s | 20 and 20 |
+| 40 addresses of one network, 4,000 times over QUIC | 3,999 | 124 | 26.3 s | 1.5 s | 20 and 20 |
+
+Other jobs ran on the same machine of 32 cores, whose load was between 50 and 85, so the times are
+rough. To see it again, run `a_node_for_crowds` and `crowds_call_a_node` in
+[`calls.rs`](../bin/beacon/src/tests/calls.rs), each in a program of its own. For an honest node, all this costs
+0.1 µs for each connection that begins.
+
+**Memory of QUIC.** Here, each connection left out the first byte of four streams and sent the rest, as far as the
+windows let it. With 200 connections and a target of 200, the node's memory was 834 MiB at most before, and 307 MiB
+after. With 100 connections and the usual target of 64, it was 323 and 326 MiB, as the windows stay the same there.
+
+**Places.** Each of these tests fails with the old code:
+
+| What a few nodes did | Before | After |
+|---|---|---|
+| Named 12,288 made-up nodes to a node that knew 200 honest ones | None of the 200 was left, and none of the next 400 that it dialed was honest | All 200 are left, and are among the 400 |
+| Eight nodes sent 16 blocks each without a parent | A ninth had no place, and neither had this node's own block | Both have |
+| 128 nodes sent blocks for as many slots, all signed by one validator | Blocks of others had no place | They have |
+| 16 nodes sent two made-up payloads each | A real one that came before its block had no place | It has |
+| Five nodes sent 200 made-up columns each | The real ones that came before their block were lost | They are used |
+| Blocks on 12 old states that are far away | One on a state that is near had to wait | It goes first |
+| One node asked for eight answers at once | Another one's request came after all of them | It is the second one |
+| 18 others filled all places of a node with a target of 1 | It couldn't dial anybody over TCP | It can |
+
+**Messages of gossip.** Each topic now has the largest size of its type under the rules of each fork, and as many
+blobs as the schedule ever allows. A message of zeros packs very well. This is what one costs until its id is known,
+and what others cost:
+
+| Message | Before | After |
+|---|---|---|
+| 10 MiB of zeros as a vote, 492 kB packed | 64 ms | 2.0 ms |
+| 8 MiB of zeros as a column, 393 kB packed | 51 ms | 1.6 ms |
+| A vote | 1.5 µs | 1.6 µs |
+| A block of 100 kB | 0.40 ms | 0.41 ms |
+
+A test makes the largest message of each topic for each fork and both presets, and checks that its size is just
+the limit. 35 nodes that connect from one private address, as if this node were in a container, are all heard now.
+Before, many at one address lost so much score that gossip took nothing from them.
+
+**Folders.** A new data folder can be in folders that are new themselves. The names of all of them are on the disk
+now before the node or the validator client goes on, and not only the last two.
+
+Of 50 mistakes made on purpose, one at a time, the tests notice all.
+
 ## Behind a home router
 
 `cargo test --release -p beacon -- mapping` runs a made-up router on 127.0.0.1 that answers
