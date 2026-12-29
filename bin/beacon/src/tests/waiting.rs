@@ -26,7 +26,7 @@ const MIB: usize = 1 << 20;
 /// The windows that nodes like this one give.
 const WINDOW: u32 = 1 << 20;
 
-fn rules() -> Spec {
+pub(super) fn rules() -> Spec {
     clock().rules(milliseconds())
 }
 
@@ -43,7 +43,7 @@ fn status() -> StatusV2 {
     }
 }
 
-fn key(secret: u8) -> SecretKey {
+pub(super) fn key(secret: u8) -> SecretKey {
     SecretKey::new(&[secret; 32], &[9; 32]).unwrap()
 }
 
@@ -290,7 +290,7 @@ fn slow_nodes_get_whole_answers() {
 }
 
 /// A node over TCP and yamux that this test plays.
-struct Caller {
+pub(super) struct Caller {
     socket: TcpStream,
     connection: p2p_connection::Connection,
     out: Vec<u8>,
@@ -306,7 +306,7 @@ struct Caller {
 
 impl Caller {
     /// Connects with a node, and gives it so large a window for each stream.
-    fn new(secret: u8, port: u16, window: u32) -> Caller {
+    pub(super) fn new(secret: u8, port: u16, window: u32) -> Caller {
         let socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
         socket.set_nonblocking(true).unwrap();
         let mut random = Random::new().unwrap();
@@ -338,6 +338,10 @@ impl Caller {
         }
     }
 
+    pub(super) fn is_ready(&self) -> bool {
+        self.connection.is_ready()
+    }
+
     /// Connects, and says what it has.
     fn met(secret: u8, port: u16, window: u32) -> Caller {
         let mut caller = Caller::new(secret, port, window);
@@ -363,7 +367,7 @@ impl Caller {
     }
 
     /// Goes on for so many milliseconds, or until there is what is waited for.
-    fn run(&mut self, ms: u64, is_done: impl Fn(&Caller) -> bool) -> bool {
+    pub(super) fn run(&mut self, ms: u64, is_done: impl Fn(&Caller) -> bool) -> bool {
         let end = milliseconds() + ms;
         let mut buffer = vec![0; 1 << 16];
         while milliseconds() < end {
@@ -606,7 +610,7 @@ fn greet(port: u16) -> (UdpSocket, Connection, Vec<u8>) {
     (socket, connection, buffer[..size].to_vec())
 }
 
-fn send_all(socket: &UdpSocket, connection: &mut Connection) {
+pub(super) fn send_all(socket: &UdpSocket, connection: &mut Connection) {
     while let Some(datagram) = connection.transmit(microseconds()) {
         socket.send(&datagram).unwrap();
     }

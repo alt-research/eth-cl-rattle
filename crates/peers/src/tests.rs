@@ -20,6 +20,7 @@ fn name(seed: u8) -> PeerId {
 fn contact(seed: u8) -> Contact {
     Contact {
         name: name(seed),
+        sequence: 0,
         ip: vec![10, 0, 0, seed],
         port: 9000,
         quic: 0,
@@ -34,8 +35,8 @@ fn contact(seed: u8) -> Contact {
 fn whom_to_dial() {
     let mut book = Book::new();
     for seed in 1..=3 {
-        book.meet(contact(seed), 0);
-        book.meet(contact(seed), 0);
+        book.meet(contact(seed), false, 0);
+        book.meet(contact(seed), false, 0);
     }
     assert_eq!(book.len(), 3);
     assert_eq!(book.to_dial(0, 2, &|_| true).len(), 2);
@@ -68,7 +69,7 @@ fn whom_to_dial() {
         assert!(book.to_dial(now + wait, 5, &|_| true).contains(&contact(3)));
     }
     assert!(book.arrive(&name(3), 60 * MINUTE));
-    book.stay(&name(3));
+    book.stay(&name(3), false);
     book.leave(&name(3), 60 * MINUTE, 0);
     assert!(
         book.to_dial(60 * MINUTE + 10_000, 5, &|_| true)
@@ -88,11 +89,11 @@ fn whom_to_dial() {
 #[test]
 fn nodes_that_never_stay_are_dialed_less_often() {
     let mut book = Book::new();
-    book.meet(contact(1), 0);
+    book.meet(contact(1), false, 0);
     let mut now = 0;
     for wait in [10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000] {
         assert!(book.arrive(&name(1), now));
-        book.stay(&name(1));
+        book.stay(&name(1), false);
         now += 2_000;
         book.leave(&name(1), now, 0);
         assert!(book.to_dial(now + wait - 1, 1, &|_| true).is_empty());
@@ -101,7 +102,7 @@ fn nodes_that_never_stay_are_dialed_less_often() {
     }
     // Whoever hangs up before it says what it has is forgotten in the end.
     let mut other = Book::new();
-    other.meet(contact(1), 0);
+    other.meet(contact(1), false, 0);
     for time in 0..8 {
         assert_eq!(other.len(), 1);
         assert!(other.arrive(&name(1), time * 60 * MINUTE));
@@ -123,7 +124,7 @@ fn nodes_that_never_stay_are_dialed_less_often() {
 fn nodes_that_suit_are_dialed() {
     let mut book = Book::new();
     for seed in 1..=3 {
-        book.meet(contact(seed), 0);
+        book.meet(contact(seed), false, 0);
     }
     assert!(book.to_dial(0, 5, &|c| c.votes & 0b1100 != 0) == [contact(2), contact(3)]);
     assert!(book.to_dial(0, 5, &|_| true) == [contact(1)]);
@@ -133,7 +134,7 @@ fn nodes_that_suit_are_dialed() {
     }
     let mut changed = contact(1);
     changed.votes = 1 << 40;
-    book.meet(changed.clone(), 0);
+    book.meet(changed.clone(), false, 0);
     let late = 60 * MINUTE;
     assert!(book.to_dial(late, 5, &|c| c.votes == 1 << 40) == [changed]);
     book.miss(&name(1), late);
@@ -143,7 +144,7 @@ fn nodes_that_suit_are_dialed() {
 #[test]
 fn scores() {
     let mut book = Book::new();
-    book.meet(contact(1), 0);
+    book.meet(contact(1), false, 0);
     assert!(book.arrive(&name(1), 0));
     assert!(!book.blame(&name(1), Fault::Wrong, 0));
     assert!(!book.blame(&name(1), Fault::Useless, 0));
@@ -170,16 +171,18 @@ fn scores() {
 #[test]
 fn banned_nodes_are_not_forgotten() {
     let mut book = Book::new();
-    book.meet(contact(1), 0);
+    book.meet(contact(1), false, 0);
     book.blame(&name(1), Fault::Fatal, 0);
     for i in 0..2500u32 {
         let mut bytes = vec![0x12, 0x20];
         bytes.extend_from_slice(&[0; 28]);
         bytes.extend_from_slice(&i.to_be_bytes());
         let name = PeerId::from_bytes(&bytes).unwrap();
-        let ip = vec![1, 2, 3, 4];
+        let [_, _, high, low] = i.to_be_bytes();
+        let ip = vec![1, high, low, 4];
         let contact = Contact {
             name,
+            sequence: 0,
             ip,
             port: 1,
             quic: 0,
@@ -188,7 +191,7 @@ fn banned_nodes_are_not_forgotten() {
             sync: 0,
             columns: 0,
         };
-        book.meet(contact, 0);
+        book.meet(contact, false, 0);
     }
     assert_eq!(book.len(), 2000);
     assert!(!book.arrive(&name(1), 1));
@@ -964,7 +967,7 @@ fn a_fork_from_before_the_final_block() {
 fn nodes_of_a_subnet_that_can_be_dialed() {
     let mut book = Book::new();
     for seed in 1..=4 {
-        book.meet(contact(seed), 0);
+        book.meet(contact(seed), true, 0);
     }
     let in_subnet = |bit: u64| move |contact: &Contact| contact.votes & 1 << bit != 0;
     assert_eq!(book.free(0, 10, &|_| true), 4);

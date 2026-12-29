@@ -1,6 +1,7 @@
 // How memory and places are shared out among other nodes.
 
-use crate::network::room::{Caller, Entry, entry, for_answer, surplus};
+use crate::network::room::{Caller, Entry, entry, for_answer, most_near, surplus};
+use crate::network::udp;
 
 const MIB: usize = 1 << 20;
 
@@ -45,7 +46,7 @@ fn memory_for_answers_is_shared_out() {
 }
 
 /// Connections from these addresses, the oldest first, of which some have said who they are.
-fn callers(all: &[(&'static [u8], bool)]) -> Vec<Caller<'static>> {
+fn callers<'a>(all: &[(&'a [u8], bool)]) -> Vec<Caller<'a>> {
     let mut callers = Vec::new();
     for (place, (ip, is_proved)) in all.iter().enumerate() {
         callers.push(Caller {
@@ -62,14 +63,14 @@ fn an_address_has_eight_places() {
     let (home, other): (&[u8], &[u8]) = (&[8, 8, 8, 8], &[8, 8, 8, 9]);
     let mut all = vec![(home, true); 7];
     all.push((other, false));
-    assert_eq!(entry(home, &callers(&all)), Entry::Free);
+    assert_eq!(entry(home, &callers(&all), 60), Entry::Free);
     all.push((home, false));
     // One that hasn't said who it is makes room, but none of the others does.
-    assert_eq!(entry(home, &callers(&all)), Entry::Instead(108));
-    assert_eq!(entry(other, &callers(&all)), Entry::Free);
+    assert_eq!(entry(home, &callers(&all), 60), Entry::Instead(108));
+    assert_eq!(entry(other, &callers(&all), 60), Entry::Free);
     all[8] = (home, true);
-    assert_eq!(entry(home, &callers(&all)), Entry::Refused);
-    assert_eq!(entry(other, &callers(&all)), Entry::Free);
+    assert_eq!(entry(home, &callers(&all), 60), Entry::Refused);
+    assert_eq!(entry(other, &callers(&all), 60), Entry::Free);
     // Many nodes can be behind one private address, or on this machine.
     for ip in [
         &[127, 0, 0, 1][..],
@@ -79,15 +80,15 @@ fn an_address_has_eight_places() {
         &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
         &[0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
     ] {
-        assert_eq!(entry(ip, &callers(&[(ip, true); 60])), Entry::Free);
+        assert_eq!(entry(ip, &callers(&[(ip, true); 60]), 60), Entry::Free);
     }
     // One machine has at least a /64 of IPv6.
     let near: &[u8] = &[0x2a, 1, 4, 5, 6, 7, 8, 9, 1, 1, 1, 1, 1, 1, 1, 1];
     let same: &[u8] = &[0x2a, 1, 4, 5, 6, 7, 8, 9, 2, 2, 2, 2, 2, 2, 2, 2];
     let far: &[u8] = &[0x2a, 1, 4, 5, 6, 7, 8, 8, 1, 1, 1, 1, 1, 1, 1, 1];
     let all = callers(&[(near, true); 8]);
-    assert_eq!(entry(same, &all), Entry::Refused);
-    assert_eq!(entry(far, &all), Entry::Free);
+    assert_eq!(entry(same, &all, 60), Entry::Refused);
+    assert_eq!(entry(far, &all, 60), Entry::Free);
 }
 
 #[test]
@@ -96,16 +97,16 @@ fn the_address_with_the_most_makes_room() {
     let mut all = vec![(two, false); 3];
     all.push((one, true));
     all.extend(vec![(one, false); 28]);
-    assert_eq!(entry(new, &callers(&all)), Entry::Free);
+    assert_eq!(entry(new, &callers(&all), 60), Entry::Free);
     all.push((two, false));
     // The oldest one of the 28 that say nothing.
-    assert_eq!(entry(new, &callers(&all)), Entry::Instead(104));
-    assert_eq!(entry(two, &callers(&all)), Entry::Instead(104));
+    assert_eq!(entry(new, &callers(&all), 60), Entry::Instead(104));
+    assert_eq!(entry(two, &callers(&all), 60), Entry::Instead(104));
     // Among equals, the one that comes counts too.
     let mut all = vec![(one, false); 16];
     all.extend(vec![(two, false); 16]);
-    assert_eq!(entry(two, &callers(&all)), Entry::Instead(116));
-    assert_eq!(entry(new, &callers(&all)), Entry::Instead(100));
+    assert_eq!(entry(two, &callers(&all), 60), Entry::Instead(116));
+    assert_eq!(entry(new, &callers(&all), 60), Entry::Instead(100));
 }
 
 #[test]
@@ -121,4 +122,50 @@ fn only_as_many_go_as_have_to() {
     ] {
         assert_eq!(surplus(&kept, most), going);
     }
+}
+
+/// All connections over QUIC together have a limit, and the usual number of them has room for
+/// whole windows.
+#[test]
+fn windows_of_many_connections() {
+    const MIB: u64 = 1 << 20;
+    let window = |most| udp::config_for(most).connection_window;
+    assert_eq!(window(0), 4 * MIB);
+    // With a target of 64 there are 144, and 13 more that this node dials.
+    assert_eq!(window(2 * 64 + 16 + 13), 4 * MIB);
+    for most in 161..=640 {
+        assert!(window(most) < 4 * MIB && window(most) >= udp::CONFIG.stream_window);
+        assert!(window(most) * most as u64 <= 640 * MIB);
+    }
+    assert_eq!(window(5000), udp::CONFIG.stream_window);
+}
+
+/// One network of the internet has a part of the places, from however many addresses it calls.
+#[test]
+fn a_network_has_a_part_of_the_places() {
+    assert_eq!([4, 64, 200].map(most_near), [16, 16, 50]);
+    let ips: Vec<[u8; 4]> = (1..=20).map(|last| [8, 8, 8, last]).collect();
+    let mut all: Vec<(&[u8], bool)> = ips[..16].iter().map(|ip| (&ip[..], true)).collect();
+    let other: &[u8] = &[8, 8, 9, 1];
+    assert_eq!(entry(&ips[16], &callers(&all[..15]), 16), Entry::Free);
+    assert_eq!(entry(&ips[16], &callers(&all), 16), Entry::Refused);
+    assert_eq!(entry(other, &callers(&all), 16), Entry::Free);
+    // The oldest one there that hasn't said who it is makes room.
+    all[3].1 = false;
+    all[5].1 = false;
+    assert_eq!(entry(&ips[16], &callers(&all), 16), Entry::Instead(103));
+    // Private networks are the user's own.
+    let ips: Vec<[u8; 4]> = (1..=20).map(|last| [10, 8, 8, last]).collect();
+    let all: Vec<(&[u8], bool)> = ips.iter().map(|ip| (&ip[..], true)).collect();
+    assert_eq!(entry(&[10, 8, 8, 99], &callers(&all), 16), Entry::Free);
+    // Of IPv6, it is a /48.
+    let ips: Vec<[u8; 16]> = (0..16)
+        .map(|i| [0x2a, 1, 4, 5, 6, 7, 0, i, 0, 0, 0, 0, 0, 0, 0, 1])
+        .collect();
+    let all: Vec<(&[u8], bool)> = ips.iter().map(|ip| (&ip[..], true)).collect();
+    let (mut near, mut far) = (ips[0], ips[0]);
+    near[6] = 9;
+    far[5] = 9;
+    assert_eq!(entry(&near, &callers(&all), 16), Entry::Refused);
+    assert_eq!(entry(&far, &callers(&all), 16), Entry::Free);
 }

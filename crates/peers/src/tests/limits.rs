@@ -1,7 +1,8 @@
 // What others can take of this node, and what is left for those who do no harm.
 
-use super::{block, root};
+use super::{block, name, root};
 use crate::*;
+use p2p_address::PeerId;
 
 const SECOND: u64 = 1000;
 const MINUTE: u64 = 60 * SECOND;
@@ -10,6 +11,28 @@ const MINUTE: u64 = 60 * SECOND;
 fn address(of: u16, at: u8) -> [u8; 4] {
     let [high, low] = of.to_be_bytes();
     [50 + high, low, 7, at]
+}
+
+/// A name that nobody has a key for.
+fn made_up(number: u32) -> PeerId {
+    let mut bytes = vec![0x12, 0x20];
+    bytes.extend_from_slice(&[7; 28]);
+    bytes.extend_from_slice(&number.to_be_bytes());
+    PeerId::from_bytes(&bytes).unwrap()
+}
+
+fn at(name: PeerId, ip: &[u8]) -> Contact {
+    Contact {
+        name,
+        sequence: 1,
+        ip: ip.to_vec(),
+        port: 9000,
+        quic: 9001,
+        elsewhere: None,
+        votes: 0,
+        sync: 0,
+        columns: 0,
+    }
 }
 
 /// How many of the calls that come from `ip` every `pause` for a time are taken.
@@ -177,6 +200,155 @@ fn whoever_did_not_prove_an_address() {
         calls.count(&ip, 0);
     }
     assert!(!calls.allows(&ip, 0));
+}
+
+#[test]
+fn made_up_nodes_do_not_push_out_others() {
+    let mut book = Book::new();
+    let honest: Vec<PeerId> = (0..200).map(|i| made_up(1_000_000 + i)).collect();
+    for (i, name) in honest.iter().enumerate() {
+        // Half of them have been here, and half have only answered.
+        book.meet(at(*name, &address(i as u16, 1)), true, 0);
+        if i % 2 == 0 {
+            assert!(book.arrive(name, 0));
+            book.stay(name, true);
+            book.leave(name, 10 * MINUTE, 0);
+        }
+    }
+    let now = 20 * MINUTE;
+    // All from one address, then from one network, and then from everywhere.
+    for i in 0..12_288u32 {
+        let ip = match i % 3 {
+            0 => address(500, 1),
+            1 => address(501, i as u8),
+            _ => address((i / 3) as u16, 9),
+        };
+        book.meet(at(made_up(i), &ip), false, now);
+    }
+    assert!(book.len() <= 2000);
+    let mut dialed = Vec::new();
+    for _ in 0..40 {
+        for contact in book.to_dial(now, 10, &|_| true) {
+            dialed.push(contact.name);
+        }
+    }
+    // Every second one that is dialed is an honest one, and at last all of them are.
+    assert_eq!(dialed.len(), 400);
+    let count = |names: &[PeerId]| names.iter().filter(|name| honest.contains(name)).count();
+    assert!(count(&dialed[..10]) >= 5);
+    assert_eq!(count(&dialed), 200);
+}
+
+#[test]
+fn new_nodes_get_their_turn() {
+    let mut book = Book::new();
+    for i in 0..100 {
+        book.meet(at(made_up(i), &address(i as u16, 1)), true, 0);
+        book.meet(
+            at(made_up(1000 + i), &address(1000 + i as u16, 1)),
+            false,
+            0,
+        );
+    }
+    // However many are surely there, every second one that is dialed is one that isn't.
+    let chosen = book.to_dial(MINUTE, 20, &|_| true);
+    let new = |contact: &&Contact| contact.ip[0] == address(1000, 1)[0];
+    assert_eq!(chosen.len(), 20);
+    assert_eq!(chosen.iter().filter(new).count(), 10);
+}
+
+#[test]
+fn nodes_at_one_address() {
+    let mut book = Book::new();
+    for i in 0..100 {
+        book.meet(at(made_up(i), &address(1, 1)), true, 0);
+    }
+    assert_eq!(book.len(), 8);
+    for i in 0..200 {
+        book.meet(at(made_up(200 + i), &address(1, i as u8)), true, 0);
+    }
+    assert_eq!(book.len(), 64);
+    // A node that somebody only names doesn't take the place of one that has answered.
+    book.meet(at(made_up(999), &address(1, 99)), false, 0);
+    assert_eq!(book.to_dial(0, 99, &|c| c.name == made_up(999)).len(), 0);
+    // But one that answers does.
+    book.meet(at(made_up(999), &address(1, 99)), true, 0);
+    assert_eq!(book.to_dial(0, 99, &|c| c.name == made_up(999)).len(), 1);
+    // Its other address counts, too.
+    let mut both = at(made_up(1000), &address(2, 2));
+    both.elsewhere = Some(Elsewhere {
+        ip: address(1, 98).to_vec(),
+        port: 1,
+        quic: 0,
+    });
+    book.meet(both, false, 0);
+    assert_eq!(book.len(), 64);
+    // A node can't move to where there is no room, and stays where it was.
+    book.meet(at(made_up(1001), &address(3, 3)), false, 0);
+    book.meet(at(made_up(1001), &address(1, 97)), false, 0);
+    let dialed = book.to_dial(0, 9, &|c| c.name == made_up(1001));
+    assert_eq!(dialed[0].ip, address(3, 3));
+    // In a private network there can be more.
+    let mut book = Book::new();
+    for i in 0..100 {
+        book.meet(at(made_up(i), &[10, 0, 0, 1]), false, 0);
+    }
+    assert_eq!(book.len(), 100);
+}
+
+#[test]
+fn how_sure_it_is_that_a_node_is_there() {
+    let is_sure = |book: &Book| book.free(60 * MINUTE, 9, &|_| true) == 1;
+    let (here, there) = (address(1, 1), address(2, 2));
+    let mut book = Book::new();
+    book.meet(at(name(1), &here), false, 0);
+    assert!(!is_sure(&book));
+    book.meet(at(name(1), &here), true, 0);
+    assert!(is_sure(&book));
+    // That it is only named again doesn't change that, but a new address does.
+    book.meet(at(name(1), &here), false, 0);
+    assert!(is_sure(&book));
+    let mut moved = at(name(1), &there);
+    moved.sequence = 5;
+    book.meet(moved.clone(), false, 0);
+    assert!(!is_sure(&book));
+    // An old record doesn't bring the old address back.
+    book.meet(at(name(1), &here), true, 0);
+    assert!(book.to_dial(0, 1, &|_| true) == [moved]);
+    // It is there if this node has dialed it, not if it has called.
+    assert!(book.arrive(&name(1), 0));
+    book.stay(&name(1), false);
+    book.leave(&name(1), 0, 0);
+    assert!(!is_sure(&book));
+    assert!(book.arrive(&name(1), 0));
+    book.stay(&name(1), true);
+    book.leave(&name(1), 0, 0);
+    assert!(is_sure(&book));
+}
+
+#[test]
+fn callers_do_not_fill_the_book() {
+    let mut book = Book::new();
+    for i in 0..100 {
+        book.meet(at(made_up(i), &address(i as u16, 1)), false, 0);
+    }
+    for i in 1000..6000 {
+        assert!(book.arrive(&made_up(i), 0));
+        book.leave(&made_up(i), 0, 0);
+    }
+    assert_eq!(book.len(), 2000);
+    assert_eq!(book.to_dial(0, 200, &|_| true).len(), 100);
+    // Neither do those that are kept out.
+    for i in 10_000..13_000u64 {
+        assert!(book.arrive(&made_up(i as u32), i));
+        book.blame(&made_up(i as u32), Fault::Fatal, i);
+        book.leave(&made_up(i as u32), i, 0);
+    }
+    assert!(book.len() <= 2000);
+    assert!(!book.lets_in(&made_up(12_999), 13_000));
+    assert!(!book.lets_in(&made_up(12_500), 13_000));
+    assert!(book.lets_in(&made_up(12_499), 13_000));
+    assert_eq!(book.to_dial(MINUTE, 200, &|_| true).len(), 100);
 }
 
 fn waits(owner: u64, order: u64) -> Waiting {

@@ -48,7 +48,7 @@ fn goes_before(a: &Rank, b: &Rank) -> bool {
 }
 
 /// How many of the nodes that this one dialed stay, of so many that it wants.
-fn to_keep(target: usize) -> usize {
+pub fn to_keep(target: usize) -> usize {
     target / 5
 }
 

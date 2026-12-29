@@ -25,16 +25,37 @@ use tls::{Entropy, Identity};
 const IDLE: u64 = 10_000_000;
 const KEEP_ALIVE: u64 = 5_000_000;
 
-/// The connections' limits. The windows bound what each stream and each connection may
-/// have on its way to this node, as yamux's window does over TCP.
+/// The connections' limits. The windows bound what each stream and each connection may have on its
+/// way to this node, as yamux's window does over TCP. Each connection may use the whole of its own
+/// at once, if parts are missing, so with many connections each has less.
 pub const CONFIG: Config = Config {
     idle_timeout: IDLE,
     keep_alive: KEEP_ALIVE,
     stream_window: 1024 * 1024,
-    connection_window: 4 * 1024 * 1024,
+    connection_window: CONNECTION_WINDOW,
     most_streams: 128,
     datagram_size: 1350,
 };
+
+const CONNECTION_WINDOW: u64 = 4 * 1024 * 1024;
+
+/// All connections together may have so many bytes on their way. It is enough for the whole window
+/// of 160 connections, more than the usual target of 64 allows. With a target of 200 each still
+/// has 1.4 MiB, which is more than one stream may have.
+const ALL_WINDOWS: u64 = 640 * 1024 * 1024;
+
+/// The limits of each connection if there may be so many.
+pub fn config_for(most: usize) -> Config {
+    let share = ALL_WINDOWS
+        .checked_div(most as u64)
+        .unwrap_or(CONNECTION_WINDOW);
+    // A stream can always use its own window.
+    let enough = share.max(CONFIG.stream_window);
+    Config {
+        connection_window: enough.min(CONNECTION_WINDOW),
+        ..CONFIG
+    }
+}
 
 /// The most datagrams that wait for the network's thread, about 11 MB. More are lost, as
 /// they would be in the socket.

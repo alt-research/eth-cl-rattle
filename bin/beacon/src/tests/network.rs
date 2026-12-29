@@ -20,7 +20,7 @@ use gossipsub::{Gossipsub, Rules, Verdict};
 use link::Link;
 use p2p_address::{PeerId, SecretKey};
 use p2p_quic::Connection;
-use peers::Contact;
+use peers::{CallLimits, Contact};
 use reqresp::StatusV2;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, UdpSocket};
 use std::time::Duration;
@@ -206,13 +206,13 @@ fn others_subnets_are_kept_for_each_digest() {
 fn own_messages_have_the_ids_that_others_give_them() {
     let name = Topic::Vote(7).name([0x6a, 0x95, 0xa1, 0x09]);
     assert_eq!(name, b"/eth2/6a95a109/beacon_attestation_7/ssz_snappy");
+    let rules = Beacon::new(&clock(), 0);
     let (packed, id) = pack(&name, b"a vote");
     assert_eq!(unpack(&packed), Some(b"a vote".to_vec()));
     assert_eq!(
         id.to_vec(),
         bytes("101807a744cface7826c7d920653776aab6a478a")
     );
-    let rules = Beacon::new(&clock(), 0);
     assert_eq!(rules.message_id(&name, &packed), id);
     // What can't be unpacked has an id of another kind.
     let id = rules.message_id(&name, &[0xff, 0xff]);
@@ -493,7 +493,7 @@ fn records_name_the_subnets() {
 pub(super) struct Ends {
     pub(super) orders: Queue<Order>,
     pub(super) events: Queue<Event>,
-    dialed: Queue<(Contact, Option<TcpStream>)>,
+    pub(super) dialed: Queue<(Contact, Option<TcpStream>)>,
 }
 
 impl Ends {
@@ -526,6 +526,7 @@ pub(super) fn node(secret: u8, port: u16) -> (Settings, Queues, Ends) {
         ip: None,
         ip6: None,
         bootnodes: Vec::new(),
+        limits: CallLimits::USUAL,
         target: 10,
         groups: 4,
         outside: None,
@@ -588,6 +589,7 @@ fn talk(ours: &Ends, theirs: &Ends, port: u16) {
 
     let contact = Contact {
         name: peer_name(2),
+        sequence: 0,
         ip: vec![127, 0, 0, 1],
         port,
         quic: 0,
@@ -725,6 +727,7 @@ fn befriend(ours: &Ends, theirs: &Ends, port: u16) {
     }
     let contact = Contact {
         name: peer_name(2),
+        sequence: 0,
         ip: vec![127, 0, 0, 1],
         port,
         quic: 0,

@@ -5,8 +5,7 @@ use super::Network;
 use super::call::Call;
 use crate::network::Event;
 use crate::serve::MOST_BYTES;
-use peers::Fault;
-use portmap::is_public;
+use peers::{Area, Fault, is_of_internet};
 use reqresp::Protocol;
 
 const MIB: usize = 1024 * 1024;
@@ -46,6 +45,15 @@ pub const MOST_ANSWERS: usize = 2;
 /// gossipsub holds it against the nodes there.
 const FROM_ONE: usize = 8;
 
+/// How many of the connections that others open may come from one network of the internet, a /24 or
+/// a /48: a fourth of the target, but this many at least. Honest nodes that rent their machines
+/// share some, but hardly ever more than a few in one. go-libp2p has 64 for a /48.
+const LEAST_NEAR: usize = 16;
+
+pub fn most_near(target: usize) -> usize {
+    (target / 4).max(LEAST_NEAR)
+}
+
 /// How many connections may be here on which nobody has said yet who they are. go-libp2p lets as
 /// many come in at a time. Honest nodes need less than a second for it.
 const UNPROVED: usize = 32;
@@ -83,36 +91,23 @@ pub enum Entry {
     Refused,
 }
 
-/// What counts as one address: of IPv6, a network gets at least a /64, and all of that may be one
-/// machine.
-fn origin(ip: &[u8]) -> &[u8] {
-    if ip.len() == 16 {
-        ip.get(..8).unwrap_or(ip)
-    } else {
-        ip
-    }
-}
-
-/// Whether an address is one of the internet. Behind a private one there can be everybody, as when
-/// all connections of a container come from its host.
-fn is_of_internet(ip: &[u8]) -> bool {
-    match ip {
-        [a, b, c, d] => is_public([*a, *b, *c, *d]),
-        // Of IPv6, 2000::/3 is.
-        _ => ip.first().is_some_and(|first| first & 0xe0 == 0x20),
-    }
-}
-
 /// Decides about a connection that comes from `ip`, while there are these others, the oldest
-/// first. No address has more than its part, and none can fill the places of those that haven't
-/// said who they are, as the address with the most makes room.
-pub fn entry(ip: &[u8], callers: &[Caller]) -> Entry {
-    let from = origin(ip);
+/// first. No address has more than its part, no network of the internet has more than `near`, and
+/// none can fill the places of those that haven't said who they are, as the address with the most
+/// makes room.
+pub fn entry(ip: &[u8], callers: &[Caller], near: usize) -> Entry {
+    let (from, network) = (Area::one(ip), Area::network(ip));
     let mut same = 0usize;
     let mut oldest = None;
+    let mut neighbors = 0usize;
+    let mut oldest_near = None;
     let mut unproved = Vec::new();
     for caller in callers {
-        let is_same = origin(caller.ip) == from;
+        let is_same = Area::one(caller.ip) == from;
+        let is_near = Area::network(caller.ip) == network;
+        if is_near {
+            neighbors = neighbors.saturating_add(1);
+        }
         if is_same {
             same = same.saturating_add(1);
         }
@@ -121,10 +116,19 @@ pub fn entry(ip: &[u8], callers: &[Caller]) -> Entry {
             if is_same && oldest.is_none() {
                 oldest = Some(caller.place);
             }
+            if is_near && oldest_near.is_none() {
+                oldest_near = Some(caller.place);
+            }
         }
     }
     if is_of_internet(ip) && same >= FROM_ONE {
         return match oldest {
+            Some(place) => Entry::Instead(place),
+            None => Entry::Refused,
+        };
+    }
+    if is_of_internet(ip) && neighbors >= near {
+        return match oldest_near {
             Some(place) => Entry::Instead(place),
             None => Entry::Refused,
         };
@@ -135,11 +139,11 @@ pub fn entry(ip: &[u8], callers: &[Caller]) -> Entry {
     let mut chosen = Entry::Refused;
     let mut most = 0usize;
     for caller in &unproved {
-        let at = origin(caller.ip);
+        let at = Area::one(caller.ip);
         // The new one counts too.
         let mut count = if at == from { 1usize } else { 0 };
         for other in &unproved {
-            if origin(other.ip) == at {
+            if Area::one(other.ip) == at {
                 count = count.saturating_add(1);
             }
         }
@@ -257,7 +261,7 @@ impl Network {
                 });
             }
         }
-        entry(ip, &callers)
+        entry(ip, &callers, most_near(self.target))
     }
 
     /// Whether a connection that comes from `ip` would take the place of another. Over QUIC, it

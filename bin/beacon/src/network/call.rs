@@ -98,6 +98,9 @@ pub struct Call {
     pub preparing: Vec<Prepared>,
     pub to_them: Limiter,
     pub to_us: Limiter,
+    /// Whether it counts for how often others may call from there. Over QUIC the address may
+    /// have to be proved first.
+    pub is_counted: bool,
     /// When to hang up, after a goodbye.
     pub closes_at: Option<u64>,
     /// For how long not to dial it again.
@@ -217,6 +220,7 @@ impl Call {
             preparing: Vec::new(),
             to_them: Limiter::new(),
             to_us: Limiter::new(),
+            is_counted: true,
             closes_at: None,
             rest: 0,
             error: None,

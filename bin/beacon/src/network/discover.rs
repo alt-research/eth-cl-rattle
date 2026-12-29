@@ -135,6 +135,7 @@ pub fn contact(s: &Spec, record: &Record, digest: [u8; 4]) -> Option<Contact> {
     }
     Some(Contact {
         name: peer_id(record)?,
+        sequence: record.sequence(),
         ip: first.ip,
         port: first.port,
         quic: first.quic,
@@ -262,6 +263,15 @@ impl Finder {
             .limited(Limits::new(secret, FROM_ONE, FROM_ALL))
     }
 
+    /// Whether a node has answered from the address in this record. It may have a newer one that
+    /// only others have shown, with another address.
+    fn has_answered(&self, record: &Record) -> bool {
+        match self.discovery.table().get(record.id()) {
+            Some(node) => node.checks > 0 && record.has_endpoint(&node.endpoint),
+            None => false,
+        }
+    }
+
     /// When `run` has to look at the timers of discovery next, in milliseconds.
     pub fn next_tick(&self) -> u64 {
         self.next_tick
@@ -278,10 +288,10 @@ impl Finder {
         self.discovery.change_record(&builder);
     }
 
-    /// Goes on with everything that is to do, and gives the records that were found. There
-    /// is `wait` between two lookups, but while nodes of some subnets are searched for,
-    /// there are `searches` at once.
-    pub fn run(&mut self, now: u64, wait: u64, searches: usize) -> Vec<Record> {
+    /// Goes on with everything that is to do, and gives the records that were found, and whether
+    /// each of those nodes has answered from an address in its record. There is `wait` between two
+    /// lookups, but while nodes of some subnets are searched for, there are `searches` at once.
+    pub fn run(&mut self, now: u64, wait: u64, searches: usize) -> Vec<(Record, bool)> {
         for (packet, from) in self.arrived.take() {
             if let Some(from) = endpoint(from) {
                 self.discovery.receive(now, &from, &packet);
@@ -313,10 +323,15 @@ impl Finder {
         let mut records = Vec::new();
         for found in self.discovery.take_found() {
             match found {
-                Found::Node(record) | Found::Live(record) => records.push(record),
+                // Only another one says so.
+                Found::Node(record) => records.push((record, false)),
+                Found::Live(record) => {
+                    let has_answered = self.has_answered(&record);
+                    records.push((record, has_answered));
+                }
                 Found::Lookup { closest, .. } => {
                     for record in closest {
-                        records.push(record);
+                        records.push((record, true));
                     }
                 }
                 _ => {}

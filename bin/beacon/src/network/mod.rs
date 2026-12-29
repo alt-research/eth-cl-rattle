@@ -21,7 +21,7 @@ pub use dialers::{Dialer, run_with};
 pub use messages::{Event, Order};
 
 use crate::clock::{microseconds, milliseconds, pause};
-use crate::node::log;
+use crate::node::{Journal, log};
 use crate::pipe::Door;
 use crate::queue::{Bell, Queue};
 use crate::threads::both;
@@ -37,7 +37,7 @@ use listen::Families;
 use mapping::Outside;
 use noise::Entropy;
 use p2p_address::{PeerId, SecretKey};
-use peers::{Ask, Book, Contact, Elsewhere, Fault, Search, judge};
+use peers::{About, Ask, Book, CallLimits, Calls, Contact, Elsewhere, Fault, Search, judge};
 use place::Place;
 use quic::{Accepted, Route};
 use reqresp::{
@@ -159,6 +159,8 @@ pub struct Settings {
     pub ip: Option<Ipv4Addr>,
     pub ip6: Option<Ipv6Addr>,
     pub bootnodes: Vec<Record>,
+    /// How often others may call. Tests have limits of their own, as they are all on this machine.
+    pub limits: CallLimits,
     /// How many nodes to be connected with.
     pub target: usize,
     /// How many custody groups this node keeps, as it tells others.
@@ -345,7 +347,10 @@ struct Network {
     warned: Option<u64>,
     target: usize,
     finder: Finder,
+    journal: Journal,
     book: Book,
+    /// Who has called lately, over TCP and QUIC.
+    visitors: Calls,
     gossip: Gossipsub,
     calls: Vec<Call>,
     /// How many connections there were.
@@ -464,7 +469,8 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
     let mut book = Book::new();
     for record in &bootnodes {
         if let Some(contact) = contact(&s, record, card.fork.digest) {
-            book.meet(contact, now);
+            // The user has named these, so they count as much as those that have answered.
+            book.meet(contact, true, now);
         }
     }
     let finder = Finder::new(
@@ -506,7 +512,9 @@ fn start(settings: Settings, queues: Queues) -> Result<(), String> {
         warned: None,
         target: settings.target,
         finder,
+        journal: Journal::new(),
         book,
+        visitors: Calls::new(settings.limits),
         gossip,
         calls: Vec::new(),
         count: 0,
@@ -566,11 +574,11 @@ impl Network {
             if self.take_datagrams(now)? {
                 is_idle = false;
             }
-            for record in self.finder.run(now, self.lookup_time, self.searches) {
+            for (record, has_answered) in self.finder.run(now, self.lookup_time, self.searches) {
                 if let Some(contact) = contact(&self.s, &record, self.clock.digest(self.epoch))
                     && contact.name != self.key.public().peer_id()
                 {
-                    self.book.meet(contact, now);
+                    self.book.meet(contact, has_answered, now);
                 }
             }
             let micros = microseconds();
@@ -601,6 +609,7 @@ impl Network {
                     next_look = now.saturating_add(SECOND);
                     self.look_at_waiting(now);
                 }
+                self.journal.renew(now);
                 self.take_outside();
                 self.check_ip6(now);
                 if now >= next_prune {
@@ -747,9 +756,9 @@ impl Network {
 
     fn add(&mut self, socket: TcpStream, side: Side, now: u64) -> Result<(), String> {
         let has_room = match side {
-            Side::Dialed(_) => self.proved() < self.most_calls(),
+            Side::Dialed(_) => self.proved() < self.most_with_dialed(),
             Side::Accepted => match socket.peer_addr() {
-                Ok(from) => self.make_room(&ip_bytes(listen::canonical(from).ip())),
+                Ok(from) => self.lets_in(&ip_bytes(listen::canonical(from).ip()), now),
                 Err(_) => false,
             },
         };
@@ -765,6 +774,12 @@ impl Network {
             self.calls.push(call);
         }
         Ok(())
+    }
+
+    /// Whether a connection may come from `ip`, which is proved, and room for it. This is asked
+    /// before any key is used.
+    fn lets_in(&mut self, ip: &[u8], now: u64) -> bool {
+        self.visitors.allows(ip, now) && self.make_room(ip) && self.visitors.takes(ip, now)
     }
 
     /// The subnets of each node that is on the same chain.
@@ -954,6 +969,7 @@ impl Network {
             return Err(contact);
         }
         let to = SocketAddr::new(ip, contact.quic);
+        let most = self.most_with_dialed();
         let made = match (
             udp::new_cid(&mut self.random),
             udp::new_cid(&mut self.random),
@@ -970,7 +986,7 @@ impl Network {
             Some(contact.name),
             &entropy,
             Link::protocols(&self.s),
-            udp::CONFIG,
+            udp::config_for(most),
             local,
             remote,
             microseconds(),
@@ -1079,15 +1095,24 @@ impl Network {
         for (datagram, from) in arrived {
             let datagram = datagram.as_slice();
             let micros = microseconds();
-            let accepts = has_room && !self.is_turned_away(from, now);
             let Some(quic) = &self.quic else {
                 break;
             };
             let address = address_bytes(from);
             // Only packets with a long header can begin a connection.
             let may_begin = datagram.first().is_some_and(|first| first & 0x80 != 0);
+            let ip = if may_begin {
+                ip_bytes(from.ip())
+            } else {
+                Vec::new()
+            };
+            let accepts = has_room
+                && !self.is_turned_away(from, now)
+                && (!may_begin || self.visitors.allows(&ip, now));
+            // Whoever calls often has to prove its address, so that nobody can use up what
+            // another one may do.
             let retries = handshakes >= MOST_HANDSHAKES
-                || (may_begin && self.is_crowded(&ip_bytes(from.ip())));
+                || (may_begin && (self.is_crowded(&ip) || !self.visitors.trusts(&ip, now)));
             match quic
                 .endpoint
                 .route(datagram, &address, micros, &random, accepts, retries)
@@ -1132,9 +1157,19 @@ impl Network {
         datagram: &[u8],
         now: u64,
     ) -> Result<(), String> {
-        if !self.make_room(&ip_bytes(from.ip())) {
+        let ip = ip_bytes(from.ip());
+        let has_room = if accepted.validated {
+            self.lets_in(&ip, now)
+        } else {
+            self.make_room(&ip)
+        };
+        if !has_room {
             return Ok(());
         }
+        if !accepted.validated {
+            self.visitors.trust(&ip, now);
+        }
+        let most = self.most_with_dialed();
         let local = udp::new_cid(&mut self.random)?;
         let entropy = udp::entropy(&mut self.random)?;
         let micros = microseconds();
@@ -1146,7 +1181,7 @@ impl Network {
             &quic.identity,
             &entropy,
             Link::protocols(&self.s),
-            udp::CONFIG,
+            udp::config_for(most),
             accepted,
             local,
             token,
@@ -1171,6 +1206,7 @@ impl Network {
             now,
         );
         let root = self.clock.genesis_validators_root;
+        call.is_counted = accepted.validated;
         let news = call.take_datagram(&self.s, root, datagram, micros);
         self.calls.push(call);
         let place = self.calls.len().saturating_sub(1);
@@ -1194,6 +1230,13 @@ impl Network {
     /// How many connections there may be, with those that are told to go.
     fn most_calls(&self) -> usize {
         self.target.saturating_mul(2).saturating_add(16)
+    }
+
+    /// The same with those that this node dials. For them, a fifth of the target is kept, so that
+    /// others can't keep it from finding honest nodes by itself.
+    fn most_with_dialed(&self) -> usize {
+        self.most_calls()
+            .saturating_add(prune::to_keep(self.target).max(EXTRA))
     }
 
     /// Sends what the connections over QUIC have for the other nodes. Gives whether there
@@ -1441,7 +1484,8 @@ impl Network {
             return;
         }
         if let (Some(name), Some(meaning)) = (&call.name, meaning(code)) {
-            log(&format!("Leaves {}: {meaning}", name.text()));
+            let line = format!("Leaves {}: {meaning}", name.text());
+            self.journal.say(About::Nodes, &line);
         }
         call.rest = rest;
         call.closes_at = Some(now.saturating_add(FAREWELL));
@@ -1500,6 +1544,11 @@ impl Network {
         match news {
             News::Secured(name) => {
                 call.name = Some(name);
+                if !call.is_counted {
+                    // The handshake has proved the address.
+                    call.is_counted = true;
+                    self.visitors.count(&call.ip, now);
+                }
                 call.has_arrived =
                     name != self.key.public().peer_id() && self.book.arrive(&name, now);
                 if !call.has_arrived {
@@ -1510,7 +1559,8 @@ impl Network {
                         self.turn_away(from, name, now);
                     }
                 } else if let Some(suite) = call.link.suite() {
-                    log(&format!("{} is here over QUIC, with {suite}", name.text()));
+                    let line = format!("{} is here over QUIC, with {suite}", name.text());
+                    self.journal.say(About::Nodes, &line);
                 }
             }
             News::Ready => {
@@ -1644,7 +1694,7 @@ impl Network {
         if is_new {
             call.asked_status = now;
             if let Some(name) = &call.name {
-                self.book.stay(name);
+                self.book.stay(name, call.dialed.is_some());
             }
             self.ask_metadata(place, now);
             self.introduce(place);
@@ -1715,7 +1765,8 @@ impl Network {
             Request::Goodbye(code) => {
                 if let Some(call) = self.calls.get_mut(place) {
                     if let (Some(name), Some(meaning)) = (&call.name, meaning(*code)) {
-                        log(&format!("{} has left: {meaning}", name.text()));
+                        let line = format!("{} has left: {meaning}", name.text());
+                        self.journal.say(About::Nodes, &line);
                     }
                     call.rest = rest_after(*code);
                     call.closes_at = Some(now);
@@ -2004,7 +2055,8 @@ impl Network {
                 if stayed < SHORT_STAY
                     && let Some(reason) = &call.error
                 {
-                    log(&format!("{} left after {stayed} ms: {reason}", name.text()));
+                    let line = format!("{} left after {stayed} ms: {reason}", name.text());
+                    self.journal.say(About::Nodes, &line);
                 }
                 if call.dialed.is_none()
                     && let Some(from) = call.quic_address()

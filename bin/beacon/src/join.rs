@@ -31,6 +31,7 @@ use follow::Genesis;
 use json::{Json, to_hex};
 use kzg::Setup;
 use p2p_address::SecretKey;
+use peers::CallLimits;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
@@ -445,6 +446,7 @@ fn join_with(
         ip: place.ip,
         ip6: place.ip6,
         bootnodes: place.bootnodes,
+        limits: CallLimits::USUAL,
         target: place.target,
         groups,
         outside,
