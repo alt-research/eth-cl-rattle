@@ -187,3 +187,9 @@ payloads and requests can take so much memory.
 - Medium: Late in a slot, a request for its block took the place of the payload that was on its way for the next slot.
   With slots of 2 s, the node's next block was lost. With 12 s, its payload would come later. Now such a request is
   refused, since it is too late for that block.
+
+## What was fixed since v0.5.3
+
+- Low: A node that leaves a topic of votes asks its peers to keep it out for ten seconds. If it came back sooner, this
+  node took it in again too early, and lost score there. Those that leave say so first, and then what they asked for
+  wasn't noted. Now it counts, and this node waits a heartbeat longer than it was told.

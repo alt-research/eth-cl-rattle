@@ -31,13 +31,13 @@ git_override(
 bazel_dep(name = "quic_rattle")
 git_override(
     module_name = "quic_rattle",
-    commit = "6443b22a1df59d387736113bee4fdfa91285836a",
+    commit = "e102fe8d3f821a3e5a6f9bfa7937a8797225c057",
     remote = "https://github.com/jiayaoqijia/quic-rattle.git",
 )
 
 bazel_dep(name = "libp2p_rattle")
 git_override(
     module_name = "libp2p_rattle",
-    commit = "3eee2c5c2807aa71b0dbd2e90396d33e681a5f68",
+    commit = "c647401d01e52a1704e558058ee1db4d1085302a",
     remote = "https://github.com/jiayaoqijia/libp2p-rattle.git",
 )
