@@ -129,6 +129,58 @@ fn izar_draws_its_first_proposers_again() {
 }
 
 #[test]
+fn only_an_accepted_vote_makes_the_next_one_known() {
+    let mut store = store_before_izar();
+    let mut seen = Seen::new();
+    let s = store.s.at(Fork::Heze);
+    let root = store.entries[0].root;
+    at_slot(&mut store, &mut seen, 0, |gate| {
+        let mut vote = SingleAttestation::zero(&s);
+        vote.data.beacon_block_root = root;
+        vote.data.target.root = root;
+        vote.attester_index = gate
+            .at_duties(0, |step| {
+                Ok(step.committees(0).unwrap().members(&s, 0, 0)[0])
+            })
+            .unwrap();
+        // Committee members fit in 32 bits. A vote carries a full index.
+        let mut other_index = vote.clone();
+        other_index.attester_index += 1 << 32;
+        assert_eq!(
+            gate.single_attestation(&other_index, 0),
+            Err(Refusal::Reject("an attester isn't in the committee"))
+        );
+        let bad = gate.single_attestation_unsettled(&vote, 0).unwrap();
+        assert!(matches!(gate.settle(bad, false), Err(Refusal::Reject(_))));
+        // Two copies waiting for the same batch. Only the first one counts.
+        let first = gate.single_attestation_unsettled(&vote, 0).unwrap();
+        let other = gate.single_attestation_unsettled(&vote, 0).unwrap();
+        assert_eq!(gate.settle(first, true), Ok(()));
+        let known = Err(Refusal::Known("a validator has attested already"));
+        assert_eq!(gate.settle(other, true), known);
+        // The duplicate check comes before the subnet check.
+        assert_eq!(gate.single_attestation(&vote, 1), known);
+        let mut next = vote.clone();
+        next.data.target.epoch = 1;
+        assert_ne!(gate.single_attestation(&next, 0), known);
+
+        // The slasher still needs signed conflicts. A wrong subnet must not
+        // use up one of its checks.
+        gate.seen.watch();
+        assert!(matches!(
+            gate.single_attestation(&vote, 1),
+            Err(Refusal::Reject(_))
+        ));
+        assert_eq!(gate.seen.known_checks, 0);
+        vote.data.source.root = [1; 32];
+        let conflict = gate.single_attestation_unsettled(&vote, 0).unwrap();
+        assert_eq!(gate.settle(conflict, true), known);
+        assert_eq!(gate.seen.known_checks, 1);
+        assert_eq!(gate.seen.take_signed().len(), 1);
+    });
+}
+
+#[test]
 fn votes_end_with_the_last_epoch_before_izar() {
     let mut store = store_before_izar();
     let mut seen = Seen::default();
