@@ -133,14 +133,14 @@ fn a_start_again_keeps_the_archive() {
     };
     let window = Some(LAYERS.states);
     let origin = Origin::File(file.to_str().unwrap());
-    let mut node = open_with(&settings, genesis(), origin, window).unwrap();
+    let mut node = open_with(&settings, genesis(), origin, window, None).unwrap();
     node.tick();
     let (states, diffs) = run_archive(&mut node, |node, _, states| {
         (states.to_vec(), diffs_on_disk(node))
     });
     assert!(diffs >= 2, "{diffs}");
     drop(node);
-    let mut node = open_with(&settings, genesis(), Origin::Folder, window).unwrap();
+    let mut node = open_with(&settings, genesis(), Origin::Folder, window, None).unwrap();
     node.tick();
     assert_eq!(diffs_on_disk(&node), diffs);
     let final_slot = node.store.finalized.epoch * 8;
@@ -196,7 +196,7 @@ fn archive_after_an_empty_slot(next_fork: u64) {
     };
     let window = Some(LAYERS.states);
     let origin = Origin::File(file.to_str().unwrap());
-    let mut node = open_with(&settings, genesis(), origin, window).unwrap();
+    let mut node = open_with(&settings, genesis(), origin, window, None).unwrap();
     node.tick();
     let (mut archive, worker) = Archive::new(&mut node, LAYERS);
     let mut states = vec![encode(&node.spec_at(0), &state)];
@@ -213,7 +213,7 @@ fn archive_after_an_empty_slot(next_fork: u64) {
     let diffs = diffs_on_disk(&node);
     drop(node);
 
-    let mut node = open_with(&settings, genesis(), Origin::Folder, window).unwrap();
+    let mut node = open_with(&settings, genesis(), Origin::Folder, window, None).unwrap();
     node.tick();
     assert_eq!((node.head, node.anchor), (head, anchor));
     assert_eq!(diffs_on_disk(&node), diffs);

@@ -319,14 +319,7 @@ fn begin<'a>(
         genesis_validators_root: genesis.validators_root,
     };
     let archive = place.archive.as_ref().map(|layers| layers.states);
-    let mut node = open_with(settings, genesis, origin, archive)?;
-    // An existing database must still start without the original network file.
-    if beginning.is_some()
-        && let Some(path) = &place.genesis
-        && let Err(reason) = node.restore_genesis(path)
-    {
-        log(&format!("Couldn't restore the genesis block: {reason}"));
-    }
+    let node = open_with(settings, genesis, origin, archive, place.genesis.as_deref())?;
     Ok((clock, node))
 }
 

@@ -19,6 +19,7 @@ mod explorer;
 mod fetcher;
 mod files;
 mod follow;
+mod genesis;
 mod join;
 mod keys;
 mod light;

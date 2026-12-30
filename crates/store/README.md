@@ -43,7 +43,8 @@ database.save_history(&History { oldest, parent })?;   // older blocks, once the
   older than the finalized checkpoint. A state of Hoodi takes 235 MB, so writing one in
   each epoch would be 50 GB a day. The blocks after it are applied again.
 - Take the anchor's state right after its block, before any empty slot: `fork_choice`
-  begins only with that one. A chain that begins at genesis has no block to save there.
+  begins only with that one. At slot zero, the node can make the unsigned block from the
+  genesis state. It saves the block with the first replacement anchor.
 - `prune` is for when something new is final. It removes older pointers and states, blocks
   that lost to a fork, and whatever is older than `Keep` and the anchor both allow.
 - If `found.is_whole` is false, blocks between the anchor and the head are damaged. Then
@@ -54,6 +55,7 @@ database.save_history(&History { oldest, parent })?;   // older blocks, once the
 
 ```text
 beacon-db/lock
+beacon-db/genesis.pin
 beacon-db/states/000011841536-<block root>.state
 beacon-db/diffs/000011841792-<block root>.diff
 beacon-db/blocks/000011841537-<block root>.block
@@ -68,6 +70,16 @@ beacon-db/history/00000000000000000070.history
 beacon-db/packs/00000000000000184906.pack
 beacon-db/column_packs/00000000000000184906.columnpack
 ```
+
+Keep `genesis.pin` when copying a node's folder. [The beacon node](../../bin/beacon/src/genesis.rs)
+writes this small, checksummed copy of the verified genesis block before moving the anchor.
+It binds the copy to the genesis root until the first historical commitment is available,
+then to that commitment. This lets the node answer block queries for slot zero after the
+first pack and state are gone. The pin says nothing about which other slots are available.
+
+Older versions ignore the pin. For an older folder without one, the node checks the saved
+chain before using a block, an archived genesis state or the network's genesis file.
+If a gap prevents verification, the node can still restart without serving that block.
 
 A history says how far back the blocks go from before the first state: the oldest block such
 that all after it are there, with their data, and the root of its parent, which is the next

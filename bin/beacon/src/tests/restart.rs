@@ -3,7 +3,7 @@
 
 use super::explorer::{Rest, extend, genesis, spec};
 use super::light::with_real_keys;
-use crate::node::{Origin, Settings, Start, anchor_epochs, open};
+use crate::node::{Origin, Settings, Start, anchor_epochs, open, open_with};
 use beacon_api::{Id, Node as _, Stored};
 use follow::Genesis;
 use store::Record;
@@ -93,38 +93,93 @@ fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64, points_later: bo
 
     let root = follow::last_block(&s, &state);
     if empty == 1 {
-        // An older database lacks the genesis block and has already pruned
-        // the genesis state. The earliest stored child is at slot two.
+        // Simulate an old folder, with neither the new pin nor the genesis block.
         let name = store::Name::of_block(store::Kind::Block, 0, root);
-        std::fs::remove_file(data.join(name.path())).unwrap();
+        let block = data.join(name.path());
+        let pin = data.join("genesis.pin");
+        let _ = std::fs::remove_file(&pin);
+        std::fs::remove_file(&block).unwrap();
         let old = open(&settings, network(), Origin::Folder).unwrap();
         assert!(old.database.blocks_between(0, 0).is_empty());
         assert!(crate::backfill::genesis_root(&old).is_none());
-        let first = old.database.index().oldest_block().unwrap();
-        assert_eq!(first.slot, 2);
+        let first = old.database.blocks_between(2, 2)[0];
         let child = data.join(store::Name::of_block(store::Kind::Block, 2, first.root).path());
         drop(old);
 
-        // A gap in the history leaves no way to confirm the candidate.
+        // A gap gives no evidence. A later retry with the missing child must still work.
         let hidden = folder.join("child");
         std::fs::rename(&child, &hidden).unwrap();
-        let mut partial = open(&settings, network(), Origin::Folder).unwrap();
-        assert!(partial.restore_genesis(file.to_str().unwrap()).is_err());
-        assert!(partial.database.blocks_between(0, 0).is_empty());
+        let mut partial = open(&settings, network(), Origin::File(file.to_str().unwrap())).unwrap();
+        assert!(
+            Rest::new()
+                .api(&mut partial)
+                .find_block(&Id::Genesis)
+                .is_none()
+        );
+        assert!(!block.exists() && !pin.exists());
         drop(partial);
         std::fs::rename(hidden, child).unwrap();
 
-        let mut old = open(&settings, network(), Origin::Folder).unwrap();
+        // A loose block from another chain appears earlier than the real child.
         let wrong = folder.join("wrong.ssz");
         let mut other = state.clone();
         other.eth1_data.block_hash[0] ^= 1;
+        let foreign_root = follow::last_block(&s, &other);
         std::fs::write(&wrong, encode(&s, &other)).unwrap();
-        assert!(old.restore_genesis(wrong.to_str().unwrap()).is_err());
+        let alt = folder.join("other");
+        let other_settings = Settings {
+            folder: alt.to_str().unwrap(),
+            ..settings
+        };
+        let mut branch = open(
+            &other_settings,
+            network(),
+            Origin::File(wrong.to_str().unwrap()),
+        )
+        .unwrap();
+        branch.tick();
+        let orphan = extend(&mut branch, 1);
+        let name = store::Name::of_block(store::Kind::Block, 1, orphan);
+        std::fs::copy(alt.join(name.path()), data.join(name.path())).unwrap();
+        drop(branch);
+        let mut old = open(&settings, network(), Origin::File(wrong.to_str().unwrap())).unwrap();
+        assert!(Rest::new().api(&mut old).find_block(&Id::Genesis).is_none());
         assert!(old.database.blocks_between(0, 0).is_empty());
-        old.restore_genesis(file.to_str().unwrap()).unwrap();
-        old.restore_genesis("not-needed.ssz").unwrap();
-        assert!(old.first_block.is_none());
+        drop(old);
+
+        // No beginning.txt yet. The saved anchor rather than the file is the origin.
+        let mut old = open(&settings, network(), Origin::File(file.to_str().unwrap())).unwrap();
         assert_eq!(old.head, head);
+        assert_eq!(
+            Rest::new()
+                .api(&mut old)
+                .find_block(&Id::Genesis)
+                .unwrap()
+                .root,
+            root
+        );
+        let good = std::fs::read(&block).unwrap();
+        let right_pin = std::fs::read(&pin).unwrap();
+        drop(old);
+
+        // A file name is insufficient. Hide a conflicting record and repair the torn one.
+        std::fs::write(&block, &good[..good.len() / 2]).unwrap();
+        std::fs::write(&pin, &right_pin[..10]).unwrap();
+        let foreign = follow::genesis_block(&s, &other).unwrap();
+        let record = Record::block(foreign_root, encode(&s, &foreign)).unwrap();
+        std::fs::write(data.join(record.name.path()), record.to_bytes()).unwrap();
+        let mut bad = open(&settings, network(), Origin::Folder).unwrap();
+        assert!(Rest::new().api(&mut bad).find_block(&Id::Genesis).is_none());
+        drop(bad);
+        let mut fixed = open(&settings, network(), Origin::File(file.to_str().unwrap())).unwrap();
+        assert_eq!(std::fs::read(&block).unwrap(), good);
+        assert!(
+            Rest::new()
+                .api(&mut fixed)
+                .find_block(&Id::Root(foreign_root))
+                .is_none()
+        );
+        assert_eq!(fixed.head, head);
     }
     std::fs::remove_file(&file).unwrap();
     let mut node = open(&settings, network(), Origin::Folder).unwrap();
@@ -156,6 +211,112 @@ fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64, points_later: bo
     assert!(node.store.finalized.epoch >= before.epoch);
     drop(node);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Run with the clock past the minimal preset's 272-epoch block retention window.
+fn after_retention(archive: Option<u64>) {
+    let s = spec(Fork::Altair);
+    let folder = std::env::temp_dir().join(format!("retention-{archive:?}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let state = with_real_keys(&s, genesis(&s, 276 * 8 + 1));
+    let file = folder.join("genesis.ssz");
+    std::fs::write(&file, encode(&s, &state)).unwrap();
+    let data = folder.join("data");
+    let rules = s.at(Fork::Phase0);
+    let settings = Settings {
+        spec: &rules,
+        folder: data.to_str().unwrap(),
+        start: "",
+        engine: None,
+        threads: 1,
+        light: true,
+        ignores_age: true,
+        trusted: None,
+    };
+    let network = || Genesis {
+        time: state.genesis_time,
+        validators_root: state.genesis_validators_root,
+    };
+    let root = follow::last_block(&s, &state);
+    let zero = store::Place { slot: 0, root };
+    let block = data.join(store::Name::of_block(store::Kind::Block, 0, root).path());
+    let mut node = open_with(
+        &settings,
+        network(),
+        Origin::File(file.to_str().unwrap()),
+        archive,
+        None,
+    )
+    .unwrap();
+    node.tick();
+    for slot in 1..=280 {
+        extend(&mut node, slot);
+    }
+    let head = node.head;
+    assert_eq!(node.database.index().has_state(&zero), archive.is_some());
+    assert_eq!(
+        node.database.block(&root).unwrap().is_some(),
+        archive.is_some()
+    );
+    drop(node);
+    std::fs::remove_file(file).unwrap();
+    if archive.is_some() {
+        // An old archive retains the SSZ state but neither form of the block.
+        let _ = std::fs::remove_file(data.join("genesis.pin"));
+        std::fs::remove_file(block).unwrap();
+    } else {
+        // Check before replay has a chance to prune a mistakenly restored file.
+        let mut restart =
+            database::Database::open(settings.folder, state.genesis_validators_root).unwrap();
+        let saved = restart.found.unwrap();
+        let (_, anchor) = crate::files::parse_state(&rules, &saved.state, "anchor", 1).unwrap();
+        let first =
+            crate::genesis::restore(&settings, &mut restart.database, &anchor, None).unwrap();
+        assert_eq!(first.root, root);
+        assert!(!block.exists());
+        assert!(restart.database.block(&root).unwrap().is_none());
+    }
+    for _ in 0..2 {
+        let mut node = open_with(&settings, network(), Origin::Folder, archive, None).unwrap();
+        assert_eq!(node.head, head);
+        assert_eq!(node.database.index().has_state(&zero), archive.is_some());
+        assert_eq!(
+            node.database.block(&root).unwrap().is_some(),
+            archive.is_some()
+        );
+        let mut rest = Rest::new();
+        let api = rest.api(&mut node);
+        assert_eq!(api.find_block(&Id::Genesis).unwrap().root, root);
+        assert_eq!(api.find_blocks(Some(0), None).len(), 1);
+        assert!(api.block(&root).is_some());
+    }
+    if archive.is_none() {
+        // A complete, checksummed pin from a different history cannot stand
+        // in for the pruned chain, even with a well-formed genesis block.
+        let signed = follow::genesis_block(&s, &state).unwrap();
+        let other = Record::block([7; 32], encode(&s, &signed)).unwrap();
+        std::fs::write(data.join("genesis.pin"), other.to_bytes()).unwrap();
+        let mut node = open(&settings, network(), Origin::Folder).unwrap();
+        assert_eq!(node.head, head);
+        assert!(
+            Rest::new()
+                .api(&mut node)
+                .find_block(&Id::Genesis)
+                .is_none()
+        );
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn genesis_outlives_the_block_retention_window() {
+    after_retention(None);
+}
+
+#[test]
+fn genesis_is_rebuilt_from_an_old_archive_without_a_network_file() {
+    after_retention(Some(64));
 }
 
 #[test]

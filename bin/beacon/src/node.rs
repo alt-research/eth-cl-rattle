@@ -322,8 +322,11 @@ impl Execution for Payloads {
     }
 }
 
-/// The block that a chain begins with, if this run started at the genesis.
+/// The verified block that the chain begins with.
 pub struct FirstBlock {
+    /// Starting at the genesis and recovering its block are different for backfill.
+    pub original: bool,
+    pub pinned: Option<Root>,
     pub root: Root,
     pub signed: SignedBeaconBlock,
 }
@@ -379,7 +382,7 @@ pub struct Node<'a> {
     /// since 1970, since the next block may replace it.
     held_until: Option<u64>,
     final_epoch: u64,
-    /// The genesis block, if the chain started from it.
+    /// The genesis block, if it has been verified.
     pub first_block: Option<FirstBlock>,
     /// The roots of blocks and of the states after them, for all in the fork choice.
     state_roots: Vec<(Root, Root)>,
@@ -412,6 +415,7 @@ pub struct Start {
     // When leaving slot zero the old state can be pruned. Keep its block
     // with the first replacement state, before the pointers can move.
     genesis: Option<Record>,
+    pin: Option<crate::genesis::Pin>,
 }
 
 impl Start {
@@ -421,11 +425,15 @@ impl Start {
             s,
             state,
             genesis: None,
+            pin: None,
         }
     }
 
-    /// The state in bytes. A large one takes a while.
+    /// Persist the pin before the new anchor can replace the old one.
     pub fn records(&self) -> Result<Vec<Record>, String> {
+        if let Some(pin) = &self.pin {
+            pin.save()?;
+        }
         let state = Record::state(self.place.root, encode(&self.s, &self.state))
             .ok_or("a state is too short")?;
         let mut records = Vec::new();
@@ -442,7 +450,7 @@ pub fn open<'a>(
     genesis: Genesis,
     origin: Origin,
 ) -> Result<Node<'a>, String> {
-    open_with(settings, genesis, origin, None)
+    open_with(settings, genesis, origin, None, None)
 }
 
 /// The same for a node whose database keeps an archive with windows of so many slots. It
@@ -452,6 +460,7 @@ pub fn open_with<'a>(
     genesis: Genesis,
     origin: Origin,
     archive: Option<u64>,
+    file: Option<&str>,
 ) -> Result<Node<'a>, String> {
     let engine = settings
         .engine
@@ -485,6 +494,11 @@ pub fn open_with<'a>(
     }
     let mut again = Vec::new();
     let mut old_head = None;
+    let file = match &origin {
+        Origin::File(path) => Some(*path),
+        _ => file,
+    };
+    let saved = restart.found.is_some();
     let (state, block, anchor) = match (restart.found, origin) {
         (Some(found), _) => {
             let (s, state) = parse_state(
@@ -527,10 +541,18 @@ pub fn open_with<'a>(
                 .unwrap_or(0),
         )),
     );
-    let first_block = (slot == 0).then(|| FirstBlock {
-        root: anchor.root,
-        signed: block.clone(),
-    });
+    let first_block = if slot == 0 {
+        Some(FirstBlock {
+            root: anchor.root,
+            signed: block.clone(),
+            original: true,
+            pinned: None,
+        })
+    } else if saved {
+        crate::genesis::restore(settings, &mut database, &state, file)
+    } else {
+        None
+    };
     let mut store = Store::new(settings.spec, state, &block.message)
         .map_err(|invalid| format!("can't start: {}", invalid.0))?;
     // The database has the blocks to make them again from.
@@ -724,48 +746,6 @@ fn first_anchor(
 }
 
 impl Node<'_> {
-    /// Old folders only kept the genesis block in memory. Check the file
-    /// against this chain before adding the missing block. Knowing that block
-    /// alone does not mean a checkpoint node has filled the intervening slots.
-    pub fn restore_genesis(&mut self, path: &str) -> Result<(), String> {
-        let Some(first) = self.database.index().oldest_block() else {
-            return Ok(());
-        };
-        if first.slot == 0 || first.slot > self.anchor.slot {
-            return Ok(());
-        }
-        let (s, state) = crate::files::read_state(self.settings.spec, path, self.settings.threads)?;
-        check_network(self.settings.spec, &state)?;
-        if state.genesis_time != self.genesis.time
-            || state.genesis_validators_root != self.genesis.validators_root
-        {
-            return Err(format!("{path} is of another network"));
-        }
-        let block =
-            genesis_block(&s, &state).map_err(|invalid| format!("{path}: {}", invalid.0))?;
-        let root = block.message.root(&s);
-        let known = match crate::backfill::genesis_root(self) {
-            Some(root) => root,
-            None => {
-                // The state may have overwritten block_roots[0] already. The
-                // first non-empty slot after genesis still names its parent.
-                let Some(bytes) = self.database.block_or_blinded(&first.root)? else {
-                    return Ok(());
-                };
-                let Some((_, parent)) = store::block_place(&bytes) else {
-                    return Ok(());
-                };
-                parent
-            }
-        };
-        if root != known {
-            return Err(format!(
-                "can't confirm the genesis block of {path} from the saved chain"
-            ));
-        }
-        self.database.save(&[genesis_record(&s, root, &block)?])
-    }
-
     pub fn spec_at(&self, slot: u64) -> Spec {
         let spec = self.settings.spec;
         let epoch = slot.checked_div(spec.slots_per_epoch).unwrap_or(0);
@@ -1705,6 +1685,10 @@ impl Node<'_> {
             root: entry.root,
         };
         let mut start = Start::new(place, self.settings.spec.at(entry.fork), state);
+        let initial = self.spec_at(0);
+        if let Some(first) = &mut self.first_block {
+            start.pin = crate::genesis::pin(self.settings.folder, &initial, first, &start.state)?;
+        }
         if self.anchor.slot == 0
             && place.slot != 0
             && let Some(first) = &self.first_block

@@ -94,7 +94,12 @@ impl Older {
             rest_until: 0,
             trouble: String::new(),
         };
-        if anchor.slot == 0 || node.first_block.is_some() {
+        if anchor.slot == 0
+            || node
+                .first_block
+                .as_ref()
+                .is_some_and(|first| first.original)
+        {
             return older;
         }
         let (link, signed) = match node.database.index().history() {
