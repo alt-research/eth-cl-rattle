@@ -4,7 +4,7 @@ use super::rewards::{spec, state};
 use crate::constants::DOMAIN_SYNC_COMMITTEE;
 use crate::edit::Edit;
 use crate::{Shared, Step};
-use types::{BeaconState, FORKS, Fork, Spec};
+use types::{BeaconState, FAR_FUTURE, FORKS, Fork, Spec};
 
 /// All who are in the committees of an epoch, in their order.
 fn members(s: &Spec, step: &mut Step, epoch: u64) -> Vec<Vec<u64>> {
@@ -36,7 +36,7 @@ fn busy_state(s: &Spec) -> BeaconState {
     change(34, 0, Some(4));
     change(35, 0, Some(5));
     // One that is sent away for its balance, and one that may come in, as this epoch ends.
-    change(37, types::FAR_FUTURE, None);
+    change(37, FAR_FUTURE, None);
     state.validators.get_mut(36).unwrap().effective_balance = s.ejection_balance;
     for epoch in 0..3 {
         state
@@ -45,6 +45,60 @@ fn busy_state(s: &Spec) -> BeaconState {
             .unwrap();
     }
     state
+}
+
+/// The shared pass starts before finality and exits are known. Compare it with the
+/// individual steps, which look at the registry only when they run.
+#[test]
+fn registry_and_slashings_use_the_updated_epochs() {
+    for fork in FORKS {
+        let s = spec(fork);
+        let mut state = busy_state(&s);
+        if s.has(Fork::Altair) {
+            // Justification makes the validator at 37 eligible for activation.
+            state.current_justified_checkpoint.epoch = 1;
+            state.current_epoch_participation.replace(vec![7; 64]);
+            let validator = state.validators.get_mut(37).unwrap();
+            validator.activation_eligibility_epoch = 1;
+        }
+        let waiting = state.validators.get_mut(60).unwrap();
+        waiting.activation_epoch = FAR_FUTURE;
+        waiting.activation_eligibility_epoch = FAR_FUTURE;
+        let target = 2 + s.epochs_per_slashings_vector / 2;
+        for i in [61, 62] {
+            let validator = state.validators.get_mut(i).unwrap();
+            validator.set_slashed();
+            validator.withdrawable_epoch = target;
+        }
+        // An ejection moves 61 away from the penalty epoch. Only 62 pays.
+        state.validators.get_mut(61).unwrap().effective_balance = s.ejection_balance;
+        state.slashings.set(0, 2_000_000_000_000).unwrap();
+
+        let mut expected = state.clone();
+        let mut shared = Shared::new();
+        let mut step = Step::new(&s, &mut expected, &mut shared);
+        step.process_justification_and_finalization().unwrap();
+        if s.has(Fork::Altair) {
+            step.process_inactivity_updates().unwrap();
+        }
+        step.process_rewards_and_penalties().unwrap();
+        step.process_registry_updates().unwrap();
+        let before = step.state.balances.to_vec();
+        step.process_slashings().unwrap();
+        step.process_effective_balance_updates().unwrap();
+
+        let mut shared = Shared::new();
+        let mut step = Step::new(&s, &mut state, &mut shared);
+        step.settle_epoch().unwrap();
+        assert!(state.balances == expected.balances, "{fork:?}");
+        assert!(state.validators == expected.validators, "{fork:?}");
+        let activated = state.validators.get(37).unwrap();
+        let waiting = state.validators.get(60).unwrap();
+        assert_ne!(activated.activation_epoch, FAR_FUTURE);
+        assert_eq!(waiting.activation_eligibility_epoch, 3);
+        assert_eq!(*state.balances.get(61).unwrap(), before[61]);
+        assert!(*state.balances.get(62).unwrap() < before[62]);
+    }
 }
 
 /// From Electra on, all candidates are shuffled at once instead of one try after the other.

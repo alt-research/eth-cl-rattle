@@ -168,6 +168,25 @@ fn lists_remember_the_right_roots() {
     }
 }
 
+/// A dense replacement commits to rebuilding the tree, even if the list grows before
+/// its next refresh. The last, partial page must be included too.
+#[test]
+fn many_changed_balances_then_more_deposits() {
+    let s = Spec::mainnet(Fork::Gloas);
+    let mut list: Tracked<u64, shape::Registry> = Tracked::repeat(1, 8193);
+    list.refresh(&s);
+    let old = list.clone();
+    let mut balances = vec![2u64; 8193];
+    list.replace(balances.clone());
+    assert!(list.chunks_to_hash(&s) > 0);
+    balances.resize(150_000, 3);
+    list.replace(balances.clone());
+    list.refresh(&s);
+    let plain: Seq<u64, shape::Registry> = Seq::new(balances);
+    assert_eq!(list.root(&s), plain.root(&s));
+    assert_eq!(old.get(8192), Some(&1));
+}
+
 /// Items are hashed side by side, their public keys as well. Each has to get its own hashes.
 #[test]
 fn items_hashed_side_by_side_have_their_own_roots() {

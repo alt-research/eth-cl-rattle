@@ -7,6 +7,30 @@ use crate::step::Step;
 use crate::validators::{effective_balance, is_active};
 use types::{FAR_FUTURE, Fork, Validator};
 
+/// Collected in validator order, before justification can advance the final checkpoint.
+#[derive(Default)]
+pub(crate) struct Candidates {
+    pub updates: Vec<usize>,
+    pub slashed: Vec<usize>,
+}
+
+impl Candidates {
+    pub fn note(&mut self, i: usize, validator: &Validator, ejection_balance: u64) {
+        if may_change(validator, ejection_balance) {
+            self.updates.push(i);
+        }
+        if validator.slashed() {
+            self.slashed.push(i);
+        }
+    }
+}
+
+fn may_change(validator: &Validator, ejection_balance: u64) -> bool {
+    validator.activation_eligibility_epoch == FAR_FUTURE
+        || validator.activation_epoch == FAR_FUTURE
+        || validator.effective_balance <= ejection_balance && validator.exit_epoch == FAR_FUTURE
+}
+
 impl<'a> Step<'a> {
     /// The places of the validators that something holds for, in order.
     fn places_of(&self, holds: impl Fn(&Validator) -> bool) -> Vec<usize> {
@@ -24,17 +48,18 @@ impl<'a> Step<'a> {
     }
 
     pub fn process_registry_updates(&mut self) -> Outcome {
+        let places = self.places_of(|v| may_change(v, self.s.ejection_balance));
+        self.update_registry(places)
+    }
+
+    pub(crate) fn update_registry(&mut self, places: Vec<usize>) -> Outcome {
         let epoch = self.current_epoch();
         let is_electra = self.s.has(Fork::Electra);
         let finalized = self.state.finalized_checkpoint.epoch;
         let activation_epoch = self.effective_epoch(epoch)?;
         let ejection_balance = self.s.ejection_balance;
         let mut queue = Vec::new();
-        for i in self.places_of(|validator| {
-            validator.activation_eligibility_epoch == FAR_FUTURE
-                || validator.activation_epoch == FAR_FUTURE
-                || validator.effective_balance <= ejection_balance
-        }) {
+        for i in places {
             let validator = self.state.validators.at(i)?;
             let has_enough = if is_electra {
                 validator.effective_balance >= self.s.min_activation_balance
@@ -83,6 +108,11 @@ impl<'a> Step<'a> {
 
     /// Takes more from slashed validators the more there are.
     pub fn process_slashings(&mut self) -> Outcome {
+        let places = self.places_of(|v| v.slashed());
+        self.apply_slashings(places)
+    }
+
+    pub(crate) fn apply_slashings(&mut self, places: Vec<usize>) -> Outcome {
         let target = add(self.current_epoch(), self.s.epochs_per_slashings_vector / 2)?;
         let total = self.active().balance;
         let multiplier = if self.s.has(Fork::Bellatrix) {
@@ -101,8 +131,12 @@ impl<'a> Step<'a> {
         let slashed = multiply(sum, multiplier)?.min(total);
         let increment = self.s.effective_balance_increment;
         let per_increment = divide(slashed, divide(total, increment));
-        for i in self.places_of(|it| it.slashed() && it.withdrawable_epoch == target) {
+        for i in places {
             let validator = self.state.validators.at(i)?;
+            // An exit during registry updates can change this epoch.
+            if validator.withdrawable_epoch != target {
+                continue;
+            }
             let increments = divide(validator.effective_balance, increment);
             let penalty = if self.s.has(Fork::Electra) {
                 multiply(per_increment, increments)?

@@ -3,6 +3,7 @@
 use crate::constants::BUILDER_PAYMENT_THRESHOLD;
 use crate::edit::Edit;
 use crate::math::{Outcome, at, divide, remainder, rest, scale};
+use crate::registry::Candidates;
 use crate::step::Step;
 use hashes::sha256_pair;
 use std::mem::replace;
@@ -19,15 +20,16 @@ impl<'a> Step<'a> {
     pub(crate) fn settle_epoch(&mut self) -> Outcome {
         let s = self.s.clone();
         // None of these three steps changes a validator.
-        let brief = self.brief()?;
+        let mut candidates = Candidates::default();
+        let brief = self.summarize(Some(&mut candidates))?;
         self.justify(&brief)?;
         if s.has(Fork::Altair) {
             self.update_inactivity(&brief)?;
         }
         self.reward(&brief)?;
         drop(brief);
-        self.process_registry_updates()?;
-        self.process_slashings()?;
+        self.update_registry(candidates.updates)?;
+        self.apply_slashings(candidates.slashed)?;
         if !s.has(Fork::Heze) {
             self.process_eth1_data_reset();
         }
