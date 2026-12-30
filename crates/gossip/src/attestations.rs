@@ -106,23 +106,25 @@ impl<'a> Gate<'a> {
         Ok(())
     }
 
-    /// Checks the subnet of a vote. Gives the committee.
-    fn check_subnet(
+    /// Checks the subnet and reads the committee in place.
+    fn on_subnet<T>(
         &mut self,
+        s: &Spec,
         data: &AttestationData,
         index: u64,
         subnet: u64,
-    ) -> Verdict<Vec<u64>> {
-        let slots = self.store.s.slots_per_epoch;
-        let subnets = self.rules_at(data.slot).attestation_subnets();
+        check: impl FnOnce(&[u32]) -> Verdict<T>,
+    ) -> Verdict<T> {
         self.at_duties(data.target.epoch, |step| {
-            let (members, per_slot) = committee(step, data.slot, index)?;
-            let before = per_slot.saturating_mul(remainder(data.slot, slots));
+            let committees = should(step.committees(data.target.epoch))?;
+            let count = committees.per_slot;
+            or_reject(index < count, "there is no such committee")?;
+            let before = count.saturating_mul(remainder(data.slot, s.slots_per_epoch));
             or_reject(
-                remainder(before.saturating_add(index), subnets) == subnet,
+                remainder(before.saturating_add(index), s.attestation_subnets()) == subnet,
                 "an attestation is on the wrong subnet",
             )?;
-            Ok(members)
+            check(committees.get(s, data.slot, index))
         })
     }
 
@@ -133,11 +135,10 @@ impl<'a> Gate<'a> {
         attester: u64,
         signature: &Signature,
         pq_signature: &PqSignature,
+        first: Verdict,
     ) -> Verdict<Unsettled> {
-        let note = Note::Vote((data.target.epoch, attester));
-        // A second vote of a validator for a target is refused, but a slasher wants it if
-        // it is signed.
-        if let Err(refusal) = self.expect_new(&note)
+        // Only spend a slasher's checks on votes that passed the other checks.
+        if let Err(refusal) = first
             && !self.seen.may_check_known()
         {
             return Err(refusal);
@@ -160,7 +161,7 @@ impl<'a> Gate<'a> {
         }
         Ok(Unsettled {
             signatures,
-            note,
+            note: Note::Vote((epoch, attester)),
             vote,
         })
     }
@@ -180,19 +181,20 @@ impl<'a> Gate<'a> {
         let data = &attestation.data;
         let s = self.rules_at(data.slot);
         self.check_vote(&s, data)?;
-        let members = self.check_subnet(data, data.index, subnet)?;
-        let bits = &attestation.aggregation_bits;
-        or_reject(
-            bits.len() == members.len(),
-            "an attestation's bits don't fit its committee",
-        )?;
-        match chosen(&members, bits).as_slice() {
-            [attester] => {
-                let none = PqSignature::zero(&s);
-                self.vote_unsettled(data, *attester, &attestation.signature, &none)
+        let attester = self.on_subnet(&s, data, data.index, subnet, |members| {
+            let bits = &attestation.aggregation_bits;
+            or_reject(
+                bits.len() == members.len(),
+                "an attestation's bits don't fit its committee",
+            )?;
+            match chosen(members, bits).as_slice() {
+                [one] => Ok(*one as u64),
+                _ => Err(Refusal::Reject("an attestation isn't from one validator")),
             }
-            _ => Err(Refusal::Reject("an attestation isn't from one validator")),
-        }
+        })?;
+        let none = PqSignature::zero(&s);
+        let first = self.expect_new(&Note::Vote((data.target.epoch, attester)));
+        self.vote_unsettled(data, attester, &attestation.signature, &none, first)
     }
 
     /// `beacon_attestation_{subnet}` from Electra on
@@ -208,18 +210,27 @@ impl<'a> Gate<'a> {
         subnet: u64,
     ) -> Verdict<Unsettled> {
         let data = &attestation.data;
+        // From Electra on the vote names its validator. A slasher still needs
+        // to see a second signed vote for the same target epoch.
+        let attester = attestation.attester_index;
+        let first = self.expect_new(&Note::Vote((data.target.epoch, attester)));
+        if !self.seen.is_watched() {
+            first?;
+        }
         let s = self.rules_at(data.slot);
         self.check_vote(&s, data)?;
-        let members = self.check_subnet(data, attestation.committee_index, subnet)?;
-        or_reject(
-            members.contains(&attestation.attester_index),
-            "an attester isn't in the committee",
-        )?;
+        self.on_subnet(&s, data, attestation.committee_index, subnet, |members| {
+            or_reject(
+                attester <= u32::MAX as u64 && members.contains(&(attester as u32)),
+                "an attester isn't in the committee",
+            )
+        })?;
         self.vote_unsettled(
             data,
-            attestation.attester_index,
+            attester,
             &attestation.signature,
             &attestation.pq_signature,
+            first,
         )
     }
 
