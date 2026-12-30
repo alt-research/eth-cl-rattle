@@ -8,11 +8,11 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# c877d079e8a06b73ed4b820147815ff059c881a0b58a2c9998d7fff658227fa5
+# 30d2b926c044d9fed8914dc307a3d42511f1ee7e305e5d6658a3c14390e55a93
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# ce847b380011258c7f994d7954e7668748b6563ace685fbf01c08f0f4be0fd1c
-# 319a4bf8a0f242412454a6431cf731ddf1248c590a8121315c8d3f4a86ed14bf
+# b138554021ace570d396d84fc30db440383689a832abf1de7864a6b4fedc1c3b
+# dbd40bf0f421cfbc715de2d8f1b8c21a79a5a778ab11c8c17997df9a57731dc3
 # 27d9dd12186b7cc71519616cf7a6896b3793c39816228455d50ae9583d1b2275
 # b4886ca838aeb80a13e89f99675246ee3e9cf76cdb49337c252f446561f9e441
 ```
@@ -3825,6 +3825,43 @@ builds. The times are by the median, and those after Lodestar's are of the same 
 signatures. Of nine mistakes made on purpose in the signatures, the
 tests notice eight. The ninth doesn't wake the thread for new blocks, so that they only wait longer. They notice all six
 made in the votes.
+
+### A vote that comes again
+
+From Electra on, a single vote names its validator. Once a vote has passed all checks,
+the node can ignore another from that validator for the same target epoch before looking
+up the block or committee. Two votes in one batch still have to be compared when their
+signatures are known. A node with a slasher keeps checking possible conflicts as before.
+When the committee is needed, the node now reads it without making a copy.
+
+On December 30, 2026, we timed the mainnet preset's `gossip_beacon_attestation__valid`
+case of each fork below, with Cargo release builds of 783aaee and this change. One thread
+called `single_attestation_unsettled` 200 times to warm up and 200 more to time the checks
+before signature verification. Then it accepted the vote once. After 1,024 repeats it timed
+50,000 calls of `single_attestation` on the same vote. Each had to say it was known. The
+slasher was off.
+
+Medians per call on one core of each shared machine. The two builds took turns going first,
+in six pairs on the Xeon and 24 on the EPYC.
+
+| CPU and fork | Known before, ns | Known now, ns | Fresh before, µs | Fresh now, µs |
+|---|---:|---:|---:|---:|
+| Xeon, Electra | 3,152 | 76 | 475.10 | 506.02 |
+| Xeon, Gloas | 3,195 | 71 | 488.53 | 490.80 |
+| Xeon, Izar | 3,505 | 75 | 35.16 | 33.80 |
+| EPYC, Electra | 1,885 | 53 | 280.81 | 297.73 |
+| EPYC, Gloas | 1,919 | 53 | 293.28 | 295.50 |
+| EPYC, Izar | 1,906 | 52 | 21.29 | 21.15 |
+
+Recognizing the duplicate was about 35 to 47 times faster. The first checks on a fresh
+Electra vote took about 6% longer on both machines. After the workspace tests ended, we ran
+another 16 rounds per fork on the EPYC, twice per build in each round, reversing the order
+each time. The duplicate was faster in all 48 rounds. The medians for fresh votes went from
+181.02 to 180.66 µs on Electra, 179.02 to 180.06 µs on Gloas, and 12.41 to 12.98 µs on
+Izar. We see no consistent gain on fresh votes.
+
+These times are for one vote with its data still in memory. How often a live node gets a
+duplicate and how much CPU it saves there remain unmeasured.
 
 ## The pause of attester slashings
 
