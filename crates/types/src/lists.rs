@@ -602,8 +602,7 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
         last
     }
 
-    /// Replaces all elements. Pages that stay the same are still shared, and only chunks
-    /// that differ are hashed again.
+    /// Replaces all elements. Pages that stay the same are still shared.
     pub fn replace(&mut self, items: Vec<T>) {
         let mut items = Pages::new(items, page_shift::<T>());
         let same = items.share(&self.items);
@@ -625,6 +624,13 @@ impl<T: Ssz + Clone + PartialEq, C: Capacity> Tracked<T, C> {
                 if self.items.run(i, per) != old.run(i, per) {
                     self.touch_chunk(chunk);
                 }
+            }
+            // After an epoch most balances change. Once the whole tree will be rebuilt,
+            // there is no need to compare the remaining pages chunk by chunk.
+            if self.has_many_changes() {
+                self.is_all_stale = true;
+                self.stale.clear();
+                return;
             }
         }
     }

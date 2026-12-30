@@ -8,13 +8,13 @@ from the sources with these SHA-256 hashes:
 
 ```sh
 find crates bin tests -name '*.rs' -o -name '*.rt' -o -name '*.antt' | LC_ALL=C sort | xargs sha256sum | sha256sum
-# e4e2a80594d76dd871d85ab88178957f822517d20c04528831cdb9dd75d3e0c5
+# c877d079e8a06b73ed4b820147815ff059c881a0b58a2c9998d7fff658227fa5
 sha256sum bazel-bin/tests/conformance/conformance bazel-bin/bin/beacon/beacon \
     bazel-bin/bin/validator/validator bazel-bin/tests/speed/speed
-# 4c657a449f659ad0b906b695ba0ec2676a49b0ad1bcb71bfba7604ebe877836f
-# 63bab23fe4b095c9d0efa0ed06ac526938ff8a1eb9b57190559a0bb7cdc65da0
+# ce847b380011258c7f994d7954e7668748b6563ace685fbf01c08f0f4be0fd1c
+# 319a4bf8a0f242412454a6431cf731ddf1248c590a8121315c8d3f4a86ed14bf
 # 27d9dd12186b7cc71519616cf7a6896b3793c39816228455d50ae9583d1b2275
-# 359ab66739dc4fd26869463c4c45f0430550e555a6cf6f087cd9294b0d9db527
+# b4886ca838aeb80a13e89f99675246ee3e9cf76cdb49337c252f446561f9e441
 ```
 
 ## The vectors
@@ -518,6 +518,43 @@ The times don't have the copy that fork choice makes of a state before each bloc
 short, the new program can take longer the first time that it needs some: it asks for huge
 pages, for which Linux may have to move other memory first. With six programs at once, that
 made the root of the whole state take 12 s instead of 2.8 s.
+
+### Two fewer passes over the validators
+
+On December 30, 2026, we compared v0.5.5 with a version that finds candidates for registry
+updates and slashing penalties while counting votes. It also stops comparing chunks of balances
+as soon as enough have changed to rebuild the whole tree.
+
+We ran the two proved builds of `speed 1000000` on one thread each. On an Intel Xeon at
+2.20 GHz, four cores ran four trials each. Two ran v0.5.5 first and last, with the new version
+in between. The other two did the reverse. On a shared AMD EPYC 7B12, one core ran five pairs,
+v0.5.5 first. These are medians in ms.
+
+| A million validators | Xeon, v0.5.5 | Xeon, now | EPYC, v0.5.5 | EPYC, now |
+|---|---:|---:|---:|---:|
+| Last slot of the epoch | 153.23 | 134.12 | 147.71 | 147.90 |
+| Root after that | 40.49 | 41.18 | 49.51 | 55.30 |
+| Block with new committees | 325.29 | 373.84 | 385.79 | 387.67 |
+| Block with committees seen before | 47.47 | 46.75 | 36.85 | 38.24 |
+| The same, where one in a hundred didn't sign | 49.64 | 49.86 | 40.09 | 40.88 |
+
+On the Xeon the last slot took 12.5% less time, but the block with new committees took
+15% more. The EPYC gave no clear gain in those five pairs. The last slot took 119 to 193 ms
+before and 102 to 573 ms after. In five other pairs while replaying Hoodi on another core the
+medians were 152.23 and 140.93 ms. All six [SSZ files](#against-other-clients) were identical
+to v0.5.5's. The state after the epoch also matched those saved from Lighthouse, Nimbus and Teku.
+
+To time the transition alone on the Xeon, we used release builds with Cargo and a copy of
+`before_epoch.ssz` with its tree ready. After `learn_totals`, we timed only `process_slots`
+to the next slot and checked the resulting root afterwards. In three rounds of seven runs
+each, rotating the order, the median was 294.33 ms before, 264.14 ms with just the two passes
+saved, and 257.57 ms with both changes.
+
+On the EPYC we also ran `speed keep` three times per version from Hoodi slot 4,637,536 through
+4,637,653. All 110 blocks gave the expected roots. The three blocks that began an epoch
+in each replay took a median of 651 ms before and 552 ms after over the nine measurements.
+The other blocks took 92 and 90 ms. The sums of the 110 block times overlapped (12.27 to 14.37 s
+before, 13.32 to 14.72 s after), so these runs don't establish a speedup over the whole replay.
 
 ### While nothing becomes final
 

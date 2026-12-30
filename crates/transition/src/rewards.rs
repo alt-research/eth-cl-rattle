@@ -6,6 +6,7 @@ use crate::constants::{
 };
 use crate::edit::Edit;
 use crate::math::{Invalid, Outcome, add, at, divide, ensure, multiply, scale, subtract};
+use crate::registry::Candidates;
 use crate::step::Step;
 use crate::validators::{is_active, largest_balance};
 use types::{Fork, Validator};
@@ -184,8 +185,13 @@ impl<'a> Step<'a> {
     /// Goes through the validators once. This holds until one of them changes, or the
     /// epoch does.
     pub(crate) fn brief(&self) -> Outcome<Brief> {
+        self.summarize(None)
+    }
+
+    /// At an epoch boundary the same pass also finds candidates for the registry and slashings.
+    pub(crate) fn summarize(&self, mut candidates: Option<&mut Candidates>) -> Outcome<Brief> {
         if self.s.has(Fork::Izar) {
-            return self.brief_of_sets();
+            return self.brief_of_sets(candidates);
         }
         let previous = self.previous_epoch();
         let current = self.current_epoch();
@@ -194,6 +200,9 @@ impl<'a> Step<'a> {
         let mut effective_balances = Vec::with_capacity(count);
         for page in self.state.validators.pages() {
             for validator in page.iter() {
+                if let Some(list) = &mut candidates {
+                    list.note(kinds.len(), validator, self.s.ejection_balance);
+                }
                 let mut kind = 0;
                 if self.is_eligible(validator) {
                     kind |= ELIGIBLE;
@@ -229,7 +238,7 @@ impl<'a> Step<'a> {
     }
 
     /// The same from Izar on, when only those count who were chosen to attest.
-    fn brief_of_sets(&self) -> Outcome<Brief> {
+    fn brief_of_sets(&self, mut candidates: Option<&mut Candidates>) -> Outcome<Brief> {
         let previous_epoch = self.previous_epoch();
         let next = previous_epoch.saturating_add(1);
         let count = self.state.validators.len();
@@ -238,6 +247,9 @@ impl<'a> Step<'a> {
         let mut is_slashed = Vec::with_capacity(count);
         for page in self.state.validators.pages() {
             for validator in page.iter() {
+                if let Some(list) = &mut candidates {
+                    list.note(kinds.len(), validator, self.s.ejection_balance);
+                }
                 let is_punished = validator.slashed() && next < validator.withdrawable_epoch;
                 kinds.push(if is_punished { ELIGIBLE } else { 0 });
                 effective_balances.push(validator.effective_balance);
