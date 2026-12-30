@@ -79,7 +79,7 @@ impl Engine {
     /// Asks the client which program it is. That is only for people to read, so a client
     /// that doesn't say is as good.
     pub fn version(&mut self) -> Option<ClientVersion> {
-        let mut parts = crate::api::VERSION.split('/');
+        let mut parts = crate::version().split('/');
         let own = ClientVersion {
             code: "RC".to_string(),
             name: parts.next().unwrap_or("").to_string(),

@@ -29,6 +29,10 @@ mod voting;
 #[cfg(test)]
 mod tests;
 
+#[path = "../../version.rs"]
+mod version;
+use version::version;
+
 /// The time. `never_panics.rt` has this with calls that Rust's library doesn't
 /// have.
 mod clock {

@@ -25,9 +25,6 @@ use peers::Pool;
 use transition::Shared;
 use types::{Checkpoint, Fork, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec};
 
-/// What `--version` and the Beacon API say.
-pub const VERSION: &str = "eth-cl-rattle/v0.5.5/x86_64-linux";
-
 /// The chain, for one round of requests.
 pub struct Api<'n, 'a> {
     pub node: &'n mut Node<'a>,
@@ -442,7 +439,7 @@ impl beacon_api::Node for Api<'_, '_> {
     }
 
     fn version(&self) -> &str {
-        VERSION
+        crate::version()
     }
 
     fn execution_client(&self) -> Option<ClientVersion> {

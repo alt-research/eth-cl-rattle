@@ -18,9 +18,6 @@ use types::{Root, Spec};
 use validator_core::builders::{DEFINITIONS, Definitions};
 use validator_core::per_key::Defaults;
 
-/// What `--version` says.
-pub const VERSION: &str = "eth-cl-rattle/v0.5.5/x86_64-linux";
-
 const USAGE: &str =
     "usage: validator run --beacon-nodes URL[,URL...] [--beacon-nodes-tls-certs FILE[,FILE...]]
                      --data-dir FOLDER
@@ -679,7 +676,7 @@ pub fn main() -> ExitCode {
 fn others() -> Result<(), String> {
     if matches!(arguments().as_deref(), Ok([only]) if only == "--version") {
         return stdout()
-            .write_all(format!("{VERSION}\n").as_bytes())
+            .write_all(format!("{}\n", crate::version()).as_bytes())
             .map_err(|error| format!("can't print: {error}"));
     }
     match options() {

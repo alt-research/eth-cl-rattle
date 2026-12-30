@@ -1,6 +1,5 @@
 // The commands of `beacon`.
 
-use crate::api::VERSION;
 use crate::archive::{EXPONENTS, Layers};
 use crate::connection::LONG_MS;
 use crate::execution::{Engine, Trouble, word};
@@ -581,7 +580,7 @@ pub fn learn_keys(step: &mut Step, threads: usize, blocks: usize) {
 
 pub(crate) fn run(arguments: Vec<String>) -> Result<bool, String> {
     if matches!(arguments.as_slice(), [only] if only == "--version") {
-        print(&format!("{VERSION}\n"))?;
+        print(&format!("{}\n", crate::version()))?;
         return Ok(true);
     }
     let options = options(arguments)?;

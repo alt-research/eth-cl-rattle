@@ -193,6 +193,11 @@ mod locks {
 
 use std::process::ExitCode;
 
+// The only target of this build, as specified above.
+fn version() -> &'static str {
+    "eth-cl-rattle/v0.5.5/x86_64-linux"
+}
+
 fn main() -> ExitCode {
     commands::main()
 }
