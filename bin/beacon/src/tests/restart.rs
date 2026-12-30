@@ -1,9 +1,10 @@
 // A node that starts again goes on with its chain, also if the epoch of the state that it
 // saved began with an empty slot.
 
-use super::explorer::{extend, genesis, spec};
+use super::explorer::{Rest, extend, genesis, spec};
 use super::light::with_real_keys;
 use crate::node::{Origin, Settings, Start, anchor_epochs, open};
+use beacon_api::{Id, Node as _, Stored};
 use follow::Genesis;
 use store::Record;
 use types::{FAR_FUTURE, Fork, encode};
@@ -59,7 +60,7 @@ fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64, points_later: bo
             if let Some(start) = next.take() {
                 let before = node.anchor;
                 assert_ne!(before, start.place);
-                node.database.save(&[start.record().unwrap()]).unwrap();
+                node.database.save(&start.records().unwrap()).unwrap();
                 node.start_saved(start.place);
             }
             if let Some(start) = node.next_start.take() {
@@ -90,7 +91,60 @@ fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64, points_later: bo
     };
     assert_eq!(anchor.slot, expected);
 
+    let root = follow::last_block(&s, &state);
+    if empty == 1 {
+        // An older database lacks the genesis block and has already pruned
+        // the genesis state. The earliest stored child is at slot two.
+        let name = store::Name::of_block(store::Kind::Block, 0, root);
+        std::fs::remove_file(data.join(name.path())).unwrap();
+        let old = open(&settings, network(), Origin::Folder).unwrap();
+        assert!(old.database.blocks_between(0, 0).is_empty());
+        assert!(crate::backfill::genesis_root(&old).is_none());
+        let first = old.database.index().oldest_block().unwrap();
+        assert_eq!(first.slot, 2);
+        let child = data.join(store::Name::of_block(store::Kind::Block, 2, first.root).path());
+        drop(old);
+
+        // A gap in the history leaves no way to confirm the candidate.
+        let hidden = folder.join("child");
+        std::fs::rename(&child, &hidden).unwrap();
+        let mut partial = open(&settings, network(), Origin::Folder).unwrap();
+        assert!(partial.restore_genesis(file.to_str().unwrap()).is_err());
+        assert!(partial.database.blocks_between(0, 0).is_empty());
+        drop(partial);
+        std::fs::rename(hidden, child).unwrap();
+
+        let mut old = open(&settings, network(), Origin::Folder).unwrap();
+        let wrong = folder.join("wrong.ssz");
+        let mut other = state.clone();
+        other.eth1_data.block_hash[0] ^= 1;
+        std::fs::write(&wrong, encode(&s, &other)).unwrap();
+        assert!(old.restore_genesis(wrong.to_str().unwrap()).is_err());
+        assert!(old.database.blocks_between(0, 0).is_empty());
+        old.restore_genesis(file.to_str().unwrap()).unwrap();
+        old.restore_genesis("not-needed.ssz").unwrap();
+        assert!(old.first_block.is_none());
+        assert_eq!(old.head, head);
+    }
+    std::fs::remove_file(&file).unwrap();
     let mut node = open(&settings, network(), Origin::Folder).unwrap();
+    let mut rest = Rest::new();
+    let api = rest.api(&mut node);
+    for id in [Id::Genesis, Id::Slot(0), Id::Root(root)] {
+        let place = api.find_block(&id).unwrap();
+        assert_eq!((place.slot, place.root), (0, root));
+        assert!(place.is_canonical && place.is_finalized && !place.is_optimistic);
+    }
+    assert_eq!(api.find_blocks(Some(0), None).len(), 1);
+    let bytes = match api.block(&root).unwrap() {
+        Stored::Value(block) => encode(&s, block),
+        Stored::Made(block) => encode(&s, block.as_ref()),
+        Stored::Encoded(bytes) => bytes,
+    };
+    assert_eq!(
+        bytes,
+        encode(&s, &follow::genesis_block(&s, &state).unwrap())
+    );
     node.tick();
     assert_eq!(node.anchor, anchor);
     assert_eq!(node.head, head);
@@ -110,6 +164,11 @@ fn a_large_state_is_saved_less_often() {
     assert_eq!(anchor_epochs(100_000), 8);
     assert_eq!(anchor_epochs(100_001), 32);
     assert_eq!(anchor_epochs(1_000_000), 32);
+}
+
+#[test]
+fn restores_genesis_in_an_old_folder_after_an_empty_first_slot() {
+    starts_again_after_an_empty_slot(1, FAR_FUTURE, false);
 }
 
 #[test]

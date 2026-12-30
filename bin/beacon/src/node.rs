@@ -322,7 +322,7 @@ impl Execution for Payloads {
     }
 }
 
-/// The block that a chain begins with. It isn't in the database, since nobody has signed it.
+/// The block that a chain begins with, if this run started at the genesis.
 pub struct FirstBlock {
     pub root: Root,
     pub signed: SignedBeaconBlock,
@@ -409,19 +409,29 @@ pub struct Start {
     /// The rules of the state's fork.
     s: Spec,
     state: BeaconState,
+    // When leaving slot zero the old state can be pruned. Keep its block
+    // with the first replacement state, before the pointers can move.
+    genesis: Option<Record>,
 }
 
 impl Start {
     pub fn new(place: store::Place, s: Spec, state: BeaconState) -> Start {
-        Start { place, s, state }
+        Start {
+            place,
+            s,
+            state,
+            genesis: None,
+        }
     }
 
     /// The state in bytes. A large one takes a while.
-    pub fn record(&self) -> Result<Record, String> {
-        match Record::state(self.place.root, encode(&self.s, &self.state)) {
-            Some(record) => Ok(record),
-            None => Err("a state is too short".to_string()),
-        }
+    pub fn records(&self) -> Result<Vec<Record>, String> {
+        let state = Record::state(self.place.root, encode(&self.s, &self.state))
+            .ok_or("a state is too short")?;
+        let mut records = Vec::new();
+        records.extend(self.genesis.clone());
+        records.push(state);
+        Ok(records)
     }
 }
 
@@ -653,6 +663,11 @@ fn saved_anchor(
     Ok(signed)
 }
 
+fn genesis_record(s: &Spec, root: Root, block: &SignedBeaconBlock) -> Result<Record, String> {
+    Record::block(root, encode(s, block))
+        .ok_or_else(|| "the genesis block is too short".to_string())
+}
+
 /// Reads the state of the genesis from a file, and saves it.
 fn genesis_anchor(
     settings: &Settings,
@@ -709,6 +724,48 @@ fn first_anchor(
 }
 
 impl Node<'_> {
+    /// Old folders only kept the genesis block in memory. Check the file
+    /// against this chain before adding the missing block. Knowing that block
+    /// alone does not mean a checkpoint node has filled the intervening slots.
+    pub fn restore_genesis(&mut self, path: &str) -> Result<(), String> {
+        let Some(first) = self.database.index().oldest_block() else {
+            return Ok(());
+        };
+        if first.slot == 0 || first.slot > self.anchor.slot {
+            return Ok(());
+        }
+        let (s, state) = crate::files::read_state(self.settings.spec, path, self.settings.threads)?;
+        check_network(self.settings.spec, &state)?;
+        if state.genesis_time != self.genesis.time
+            || state.genesis_validators_root != self.genesis.validators_root
+        {
+            return Err(format!("{path} is of another network"));
+        }
+        let block =
+            genesis_block(&s, &state).map_err(|invalid| format!("{path}: {}", invalid.0))?;
+        let root = block.message.root(&s);
+        let known = match crate::backfill::genesis_root(self) {
+            Some(root) => root,
+            None => {
+                // The state may have overwritten block_roots[0] already. The
+                // first non-empty slot after genesis still names its parent.
+                let Some(bytes) = self.database.block_or_blinded(&first.root)? else {
+                    return Ok(());
+                };
+                let Some((_, parent)) = store::block_place(&bytes) else {
+                    return Ok(());
+                };
+                parent
+            }
+        };
+        if root != known {
+            return Err(format!(
+                "can't confirm the genesis block of {path} from the saved chain"
+            ));
+        }
+        self.database.save(&[genesis_record(&s, root, &block)?])
+    }
+
     pub fn spec_at(&self, slot: u64) -> Spec {
         let spec = self.settings.spec;
         let epoch = slot.checked_div(spec.slots_per_epoch).unwrap_or(0);
@@ -1647,13 +1704,20 @@ impl Node<'_> {
             slot: state.slot,
             root: entry.root,
         };
-        let start = Start::new(place, self.settings.spec.at(entry.fork), state);
+        let mut start = Start::new(place, self.settings.spec.at(entry.fork), state);
+        if self.anchor.slot == 0
+            && place.slot != 0
+            && let Some(first) = &self.first_block
+            && self.database.slot_of_block(&first.root).is_none()
+        {
+            start.genesis = Some(genesis_record(&self.spec_at(0), first.root, &first.signed)?);
+        }
         if self.points_later {
             self.is_start_coming = true;
             self.next_start = Some(start);
             return Ok(());
         }
-        self.database.save(&[start.record()?])?;
+        self.database.save(&start.records()?)?;
         self.anchor = start.place;
         Ok(())
     }

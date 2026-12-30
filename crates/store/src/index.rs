@@ -657,6 +657,23 @@ impl Index {
         found
     }
 
+    /// A block in the first occupied slot, without sorting the whole history.
+    pub fn oldest_block(&self) -> Option<Place> {
+        let mut first: Option<Place> = None;
+        for (root, block) in self.blocks.entries() {
+            if first.is_none_or(|place| block.slot < place.slot) {
+                first = Some(Place {
+                    slot: block.slot,
+                    root: *root,
+                });
+                if block.slot == 0 {
+                    break;
+                }
+            }
+        }
+        first
+    }
+
     /// The blocks from one slot up to another, in the order of their slots. Those that lost
     /// to a fork are among them until something after them is final.
     pub fn blocks_between(&self, first: u64, last: u64) -> Vec<Place> {

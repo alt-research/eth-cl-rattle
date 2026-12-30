@@ -165,9 +165,9 @@ impl Saver {
 
     fn write_start(&self, start: &Start) {
         let mut records = Vec::new();
-        let trouble = match start.record() {
-            Ok(record) => {
-                records.push(record);
+        let trouble = match start.records() {
+            Ok(saved) => {
+                records = saved;
                 self.files.write_together(&[&records]).err()
             }
             Err(reason) => Some(reason),

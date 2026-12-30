@@ -860,6 +860,8 @@ fn pruning_keeps_what_is_asked_for() {
     };
     let (index, newest) = blocks_of(&NOTHING_MORE);
     let left = index.blocks_between(0, u64::MAX);
+    assert_eq!(Index::new().oldest_block(), None);
+    assert_eq!(index.oldest_block().unwrap().slot, left[0].slot);
     assert!(left[0].slot > 0 && left[0].slot <= newest.anchor.slot);
     // One state for the newest anchor, and one for that before.
     assert_eq!(index.pointers().len(), 3);
