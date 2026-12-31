@@ -61,6 +61,34 @@ pub struct Open {
     pub purpose: Purpose,
     /// When the next part has to be here.
     pub until: u64,
+    decoded: usize,
+    limit: u64,
+}
+
+impl Open {
+    fn new(number: u64, purpose: Purpose, until: u64) -> Self {
+        Self {
+            number,
+            purpose,
+            until,
+            decoded: 0,
+            limit: until.saturating_add(4 * super::PATIENCE),
+        }
+    }
+
+    /// A large block may span several timeout intervals. Require at least
+    /// 64 KiB of new decoded data per extension and cap the time per chunk.
+    pub fn still_receiving(&mut self, now: u64, decoded: usize) -> bool {
+        if !matches!(self.purpose, Purpose::Chain(_))
+            || decoded.saturating_sub(self.decoded) < 64 * 1024
+            || now >= self.limit
+        {
+            return false;
+        }
+        self.decoded = decoded;
+        self.until = self.until.saturating_add(super::PATIENCE).min(self.limit);
+        now < self.until
+    }
 }
 
 pub struct Call {
@@ -440,11 +468,7 @@ impl Call {
     pub fn ask(&mut self, purpose: Purpose, requests: Vec<Request>, until: u64) -> bool {
         match self.link.ask(requests) {
             Some(number) => {
-                self.open.push(Open {
-                    number,
-                    purpose,
-                    until,
-                });
+                self.open.push(Open::new(number, purpose, until));
                 true
             }
             None => false,
@@ -469,7 +493,7 @@ impl Call {
     pub fn extend(&mut self, number: u64, until: u64) -> Option<Purpose> {
         for open in self.open.iter_mut() {
             if open.number == number {
-                open.until = until;
+                *open = Open::new(number, open.purpose, until);
                 return Some(open.purpose);
             }
         }
@@ -498,4 +522,21 @@ impl Call {
         }
         false
     }
+}
+
+#[test]
+fn only_progress_on_the_current_chain_chunk_buys_more_time() {
+    use super::PATIENCE as window;
+    let frame = 64 * 1024;
+    let mut open = Open::new(1, Purpose::Chain(7), window);
+    assert!(!open.still_receiving(window, frame - 1));
+    assert!(open.still_receiving(window, frame));
+    assert_eq!(open.until, 2 * window);
+    assert!(!open.still_receiving(2 * window, frame));
+    assert!(open.still_receiving(2 * window, 2 * frame));
+    assert_eq!(open.until, 3 * window);
+    assert!(open.still_receiving(3 * window, 3 * frame));
+    assert!(open.still_receiving(4 * window, 4 * frame));
+    assert!(!open.still_receiving(5 * window, 5 * frame));
+    assert!(!Open::new(2, Purpose::Ping, window).still_receiving(window, frame));
 }

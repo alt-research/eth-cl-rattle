@@ -1029,18 +1029,20 @@ fn ranges_go_up_to_the_head() {
     pool.update(1, status(0, 80), Vec::new());
     pool.update(2, status(0, 80), Vec::new());
     // The last slots are few, but they come together, too.
-    let mut ranges = Vec::new();
-    for ask in pool.next(&s, 1, 0, 0, &|_| false) {
-        match ask.request {
-            Request::BlocksByRange(range) => ranges.push((range.start_slot, range.count)),
-            _ => panic!("only ranges"),
-        }
-    }
-    assert_eq!(ranges, [(1, 32), (33, 32), (65, 16)]);
-    // Close to the head, blocks come by their roots.
+    let first = pool.next(&s, 1, 0, 0, &|_| false);
+    assert_eq!(asked(&first), [(1, 1, 32), (2, 33, 32)]);
+    send(&mut pool, &first[0], 1..=32, 10);
+    pool.end(first[0].number, true, 11);
+    let last = pool.next(&s, 12, 0, 0, &|r| *r == root(0, 0));
+    assert_eq!(asked(&last), [(1, 65, 16)]);
+    // Joining gossip must not force a long walk backwards by parent root.
     let mut pool = Pool::new(60);
     pool.update(1, status(0, 80), Vec::new());
-    let asks = pool.next(&s, 1, 60, 0, &|_| false);
+    assert_eq!(asked(&pool.next(&s, 1, 60, 0, &|_| false)), [(1, 61, 20)]);
+    // Close to the head, blocks still come by their roots.
+    let mut pool = Pool::new(78);
+    pool.update(1, status(0, 80), Vec::new());
+    let asks = pool.next(&s, 1, 78, 0, &|_| false);
     assert_eq!(asks.len(), 1);
     assert!(matches!(asks[0].request, Request::BlocksByRoot(_)));
 }
@@ -1261,7 +1263,7 @@ fn others_are_asked_for_the_rest_of_a_slow_range() {
     }
     let first = pool.next(&s, 1, 0, 0, &is_known);
     assert_eq!(asked(&first), [(1, 1, 32), (2, 33, 32), (3, 65, 32)]);
-    // The first one is the quickest, but sends nothing, so it is asked again.
+    // A quick empty reply must not outrank a stream of useful blocks.
     pool.end(first[0].number, true, 2);
     for (ask, start) in [(&first[1], 33), (&first[2], 65)] {
         send(&mut pool, ask, start..=start + 31, 100);
@@ -1269,11 +1271,11 @@ fn others_are_asked_for_the_rest_of_a_slow_range() {
     }
     // Then it sends some blocks, and no more.
     let slow = pool.next(&s, 102, 0, 0, &is_known);
-    assert_eq!(asked(&slow), [(1, 1, 32)]);
+    assert_eq!(asked(&slow), [(2, 1, 32)]);
     send(&mut pool, &slow[0], 1..=10, 200);
-    assert!(pool.next(&s, 502, 0, 0, &is_known).is_empty());
-    let more = pool.next(&s, 503, 0, 0, &is_known);
-    assert_eq!(asked(&more), [(2, 11, 22)]);
+    assert!(pool.next(&s, 406, 0, 0, &is_known).is_empty());
+    let more = pool.next(&s, 407, 0, 0, &is_known);
+    assert_eq!(asked(&more), [(3, 11, 22)]);
     // It isn't asked of a third one, too, however long both take.
     assert!(pool.next(&s, 5_000, 0, 0, &is_known).is_empty());
     // What comes from the slow one counts.
@@ -1394,4 +1396,193 @@ fn short_answers_take_few_requests() {
         println!("{length} slots, {} requests, {} ms", world.asks, world.now);
         assert!(world.asks < length / 3);
     }
+}
+
+#[test]
+fn a_failed_range_retries_only_what_is_still_missing() {
+    let s = Spec::mainnet(Fork::Izar);
+    let mut pool = Pool::new(100);
+    pool.update(1, status(0, 132), Vec::new());
+    pool.update(2, status(0, 132), Vec::new());
+    let known = |r: &Root| *r == root(100, 0);
+    let first = pool.next(&s, 0, 100, 0, &known);
+    assert_eq!(asked(&first), [(1, 101, 32)]);
+    send(&mut pool, &first[0], 101..=110, 1);
+    pool.end(first[0].number, false, 10_000);
+    let rest = pool.next(&s, 10_001, 100, 0, &known);
+    assert_eq!(asked(&rest), [(2, 111, 22)]);
+    send(&mut pool, &rest[0], 111..=132, 10_010);
+    // The last chunk arrived, but the connection closed before the end.
+    pool.remove(2, 10_011);
+    assert!(pool.next(&s, 21_000, 100, 0, &known).is_empty());
+}
+
+#[test]
+fn a_timeout_is_not_a_speed_sample() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let mut pool = Pool::new(0);
+    for peer in 1..=3 {
+        pool.update(peer, status(1, 32), Vec::new());
+    }
+    // Each timeout lasts as long as the rest after the previous timeout.
+    for (peer, now) in [(1, 0), (2, 10_000), (3, 20_000)] {
+        let asks = pool.next(&s, now, 0, 0, &|_| false);
+        assert_eq!(asked(&asks), [(peer, 1, 32)]);
+        pool.end(asks[0].number, false, now + 10_000);
+    }
+    assert_eq!(pool.next(&s, 30_000, 0, 0, &|_| false).len(), 1);
+}
+
+#[test]
+fn losing_the_only_peer_for_a_range_does_not_block_a_shorter_chain() {
+    let s = Spec::mainnet(Fork::Fulu);
+    let mut pool = Pool::new(0);
+    pool.update(1, status(1, 32), Vec::new());
+    let first = pool.next(&s, 0, 0, 0, &|_| false);
+    assert_eq!(asked(&first), [(1, 1, 32)]);
+    pool.remove(1, 1);
+    pool.update(2, status(0, 12), Vec::new());
+    let asks = pool.next(&s, 2, 0, 0, &|_| false);
+    assert_eq!(asked(&asks), [(2, 1, 12)]);
+    pool.update(3, status(1, 32), Vec::new());
+    assert_eq!(asked(&pool.next(&s, 3, 0, 0, &|_| false)), [(3, 13, 20)]);
+}
+
+#[test]
+fn gossip_and_head_readiness_have_different_thresholds() {
+    let mut pool = Pool::new(100);
+    assert!(pool.is_catching_up(100, 107));
+    pool.update(1, status(0, 107), Vec::new());
+    assert!(pool.is_near(100, 107));
+    assert!(pool.is_catching_up(100, 107));
+    assert!(!pool.is_catching_up(105, 107));
+    // One peer ahead does not force everyone to stop during skipped slots.
+    pool.update(2, status(0, 100), Vec::new());
+    assert!(!pool.is_catching_up(100, 107));
+    pool.update(3, status(0, 108), Vec::new());
+    assert!(pool.is_catching_up(100, 108));
+}
+
+#[test]
+fn a_cold_start_does_not_depend_on_the_first_connection() {
+    let mut pool = Pool::new(0);
+    let s = Spec::mainnet(Fork::Izar);
+    for peer in 1..=3 {
+        pool.update(peer, status(1, 32), Vec::new());
+    }
+    let first = pool.next(&s, 0, 0, 0, &|_| false);
+    assert_eq!(asked(&first), [(1, 1, 32)]);
+    assert!(pool.next(&s, 1_999, 0, 0, &|_| false).is_empty());
+    let second = pool.next(&s, 2_000, 0, 0, &|_| false);
+    assert_eq!(asked(&second), [(2, 1, 32)]);
+    assert!(pool.next(&s, 5_000, 0, 0, &|_| false).is_empty());
+    send(&mut pool, &first[0], 1..=2, 5_001);
+    assert_eq!(pool.len(), 2);
+}
+
+#[test]
+fn interrupted_ranges_share_bandwidth_again_after_recovery() {
+    let mut pool = Pool::new(0);
+    let s = Spec::mainnet(Fork::Izar);
+    for peer in 1..=6 {
+        pool.update(peer, status(3, 96), Vec::new());
+    }
+    let first = pool.next(&s, 0, 0, 0, &|_| false);
+    assert_eq!(asked(&first), [(1, 1, 32), (2, 33, 32), (3, 65, 32)]);
+    pool.end(first[0].number, false, 10_000);
+    pool.end(first[1].number, false, 10_010);
+    // The last range may still finish. Retry the oldest gap first.
+    let retry = pool.next(&s, 10_011, 0, 0, &|_| false);
+    assert_eq!(asked(&retry), [(4, 1, 32)]);
+    // Only the stalled front can get a backup during recovery.
+    let backup = pool.next(&s, 13_000, 0, 0, &|_| false);
+    assert_eq!(asked(&backup), [(5, 1, 32)]);
+    assert!(pool.next(&s, 16_000, 0, 0, &|_| false).is_empty());
+    let resumed = pool.next(&s, 40_011, 0, 0, &|_| false);
+    assert!(
+        asked(&resumed)
+            .iter()
+            .any(|&(_, first, count)| (first, count) == (33, 32))
+    );
+}
+
+#[test]
+fn peers_with_complementary_history_can_cover_one_range() {
+    let mut pool = Pool::new(100);
+    let s = Spec::mainnet(Fork::Izar);
+    let mut recent = status(0, 124);
+    recent.earliest_available_slot = 113;
+    pool.update(1, recent, Vec::new());
+    pool.update(2, status(0, 112), Vec::new());
+    let asks = pool.next(&s, 1, 100, 0, &|_| false);
+    assert_eq!(asked(&asks), [(2, 101, 12), (1, 113, 12)]);
+
+    // The same split must work for an interrupted stream.
+    let mut pool = Pool::new(100);
+    pool.update(3, status(0, 124), Vec::new());
+    let whole = pool.next(&s, 1, 100, 0, &|_| false);
+    assert_eq!(asked(&whole), [(3, 101, 24)]);
+    pool.remove(3, 2);
+    pool.update(1, recent, Vec::new());
+    pool.update(2, status(0, 112), Vec::new());
+    assert_eq!(asked(&pool.next(&s, 3, 100, 0, &|_| false)), asked(&asks));
+}
+
+#[test]
+fn only_new_blocks_postpone_a_backup_for_the_front() {
+    let s = Spec::mainnet(Fork::Izar);
+    let mut pool = Pool::new(0);
+    pool.update(1, status(2, 64), Vec::new());
+    let first = pool.next(&s, 0, 0, 0, &|r| *r == root(0, 0));
+    assert_eq!(asked(&first), [(1, 1, 32)]);
+    pool.update(2, status(1, 32), Vec::new());
+    send(&mut pool, &first[0], 1..=1, 1_900);
+    send(&mut pool, &first[0], 2..=2, 3_800);
+    send(&mut pool, &first[0], 2..=2, 5_600);
+    assert!(pool.next(&s, 5_799, 2, 0, &|r| *r == root(0, 0)).is_empty());
+    assert_eq!(
+        asked(&pool.next(&s, 5_800, 2, 0, &|r| *r == root(0, 0))),
+        [(2, 3, 30)]
+    );
+}
+
+#[test]
+fn an_interrupted_prefix_counts_after_the_peer_rests() {
+    let s = Spec::mainnet(Fork::Izar);
+    let mut pool = Pool::new(0);
+    pool.update(1, status(1, 32), Vec::new());
+    let first = pool.next(&s, 0, 0, 0, &|r| *r == root(0, 0));
+    send(&mut pool, &first[0], 1..=8, 800);
+    pool.end(first[0].number, false, 10_800);
+    assert!(
+        pool.next(&s, 20_799, 8, 0, &|r| *r == root(0, 0))
+            .is_empty()
+    );
+    pool.update(2, status(1, 32), Vec::new());
+    assert_eq!(
+        asked(&pool.next(&s, 20_800, 8, 0, &|r| *r == root(0, 0))),
+        [(1, 9, 24)]
+    );
+}
+
+#[test]
+fn probe_a_bounded_window_before_filling_the_buffer() {
+    let s = Spec::mainnet(Fork::Izar);
+    let mut pool = Pool::new(0);
+    for peer in 1..=8 {
+        pool.update(peer, status(5, 160), Vec::new());
+    }
+    let known = |r: &Root| *r == root(0, 0);
+    let first = pool.next(&s, 0, 0, 0, &known);
+    assert_eq!(asked(&first), [(1, 1, 32), (2, 33, 32), (3, 65, 32)]);
+    // A fast answer beyond the gap opens the window, but only the front
+    // gets a duplicate even though the other batch has taken just as long.
+    send(&mut pool, &first[2], 65..=96, 300);
+    pool.end(first[2].number, true, 301);
+    let more = pool.next(&s, 302, 0, 0, &known);
+    let ranges = asked(&more);
+    assert_eq!(
+        ranges.iter().map(|r| (r.1, r.2)).collect::<Vec<_>>(),
+        [(1, 32), (97, 32), (129, 32)]
+    );
 }

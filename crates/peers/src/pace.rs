@@ -16,12 +16,18 @@ pub struct Line {
     pub open: u64,
     /// How long an answer takes, in milliseconds, and 0 before the first one.
     pub time: u64,
+    /// A timeout must not make this node look faster than an untried one.
+    pub failed: bool,
 }
 
 impl Line {
     /// An answer took so long. The newest counts for half.
-    pub fn end(&mut self, took: u64) {
+    pub fn end(&mut self, took: u64, good: bool) {
         self.open = self.open.saturating_sub(1);
+        self.failed = !good;
+        if !good {
+            return;
+        }
         let took = took.max(1);
         self.time = if self.time == 0 {
             took

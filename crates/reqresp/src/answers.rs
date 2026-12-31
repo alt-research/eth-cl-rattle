@@ -126,6 +126,14 @@ impl AnswerReader {
         }
     }
 
+    /// Decoded bytes in the unfinished response chunk. A new chunk starts at zero.
+    pub fn decoded(&self) -> usize {
+        match &self.stage {
+            Stage::Data(_, payload) => payload.decoded(),
+            _ => 0,
+        }
+    }
+
     /// Whether nothing more may come, so that the stream can be closed.
     pub fn is_over(&self) -> bool {
         match self.stage {

@@ -61,6 +61,10 @@ impl PayloadReader {
         }
     }
 
+    pub fn decoded(&self) -> usize {
+        self.stream.as_ref().map_or(0, Unframer::decoded)
+    }
+
     pub fn is_done(&self) -> bool {
         match &self.stream {
             Some(stream) => stream.is_done(),

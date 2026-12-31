@@ -184,7 +184,7 @@ impl Rest {
             subnet_peers: &[],
             blobs: None,
             slasher: None,
-            is_syncing: false,
+            waiting_for_chain: false,
             archive: None,
             blinding: None,
             beside: None,
@@ -804,5 +804,33 @@ fn operations_are_checked_kept_and_published() {
         assert!(api.pooled_proposer_slashings().unwrap() == [proposer]);
         assert!(api.pooled_attester_slashings().unwrap() == [attester]);
         assert!(api.pooled_exits().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn syncing_uses_the_distance_of_the_reported_head() {
+    use beacon_api::Node as _;
+    let s = spec(Fork::Altair);
+    with_genesis("sync-distance", &s, &genesis(&s, 0), |node| {
+        let mut rest = Rest::new();
+        let mut api = rest.api(node);
+        let start = api.node.store.genesis_time_ms;
+        for slot in [2, 3, 4, 32] {
+            api.node.store.on_tick(start + slot * s.slot_duration_ms);
+            let status = api.syncing();
+            assert_eq!((status.head_slot, status.distance), (0, slot));
+            assert_eq!(status.is_syncing, slot > 2);
+        }
+        // A shared stretch of missed slots still permits validator work.
+        assert!(matches!(api.payload_data(32), Ok(None)));
+        api.waiting_for_chain = true;
+        assert!(matches!(api.payload_data(32), Err(Refusal::Behind)));
+        api.waiting_for_chain = false;
+        extend(api.node, 31);
+        let status = api.syncing();
+        assert_eq!((status.head_slot, status.distance), (31, 1));
+        assert!(!status.is_syncing);
+        api.waiting_for_chain = true;
+        assert!(api.syncing().is_syncing);
     });
 }
