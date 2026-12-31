@@ -22,7 +22,7 @@ use types::{BeaconBlock, Root, Seq, Spec};
 const BATCH: u64 = 32;
 const BUFFER: usize = 160;
 
-/// With at most so many slots to go, blocks come by their roots.
+/// How close a node should be to join gossip. This is not a download threshold.
 const NEAR: u64 = 32;
 
 /// If so many slots are empty before a block whose parent is missing, a node may have left out
@@ -64,6 +64,12 @@ const MOST_OPEN: u64 = 2;
 /// quickest takes, and this many milliseconds.
 const SLOW: u64 = 2;
 const LEEWAY: u64 = 200;
+
+/// Before any speed is known, give an idle helper a turn on a stalled first range.
+const FIRST_RANGE_WAIT: u64 = 2_000;
+
+/// Distinct ranges to try before the first fast answer, apart from a backup.
+const PROBES: usize = 3;
 
 /// An answer that lacks something counts as so much slower, or whoever has nothing would be
 /// the quickest.
@@ -164,6 +170,9 @@ struct Asked {
     goal: Goal,
     /// When.
     at: u64,
+    /// Only new blocks count as progress. A range may run for many slots.
+    last_block: u64,
+    blocks: u64,
     /// Whether others were asked for the same since.
     is_late: bool,
 }
@@ -222,6 +231,9 @@ pub struct Pool {
     again: Vec<(u64, u64)>,
     /// All slots before this one were asked for.
     next_slot: u64,
+    /// After a burst of interrupted ranges, give the oldest gap the bandwidth.
+    last_failure: Option<u64>,
+    recover_until: u64,
     number: u64,
     /// Blocks that nobody had, and when to ask for them again.
     lost: Vec<(Root, u64)>,
@@ -255,6 +267,8 @@ impl Pool {
             shelf: Shelf::new(),
             again: Vec::new(),
             next_slot: slot.saturating_add(1),
+            last_failure: None,
+            recover_until: 0,
             number: 0,
             lost: Vec::new(),
             doubts: Vec::new(),
@@ -485,6 +499,16 @@ impl Pool {
             || is_gift && !self.make_room_for_gift(from, &block)
         {
             return false;
+        }
+        if let Some(number) = number
+            && let Some(asked) = self
+                .asked
+                .iter_mut()
+                .find(|a| a.number == number && a.peer == from)
+            && matches!(asked.goal, Goal::Range(..))
+        {
+            asked.last_block = now;
+            asked.blocks = asked.blocks.saturating_add(1);
         }
         self.unwant(&root);
         self.count = self.count.saturating_add(1);
@@ -791,11 +815,22 @@ impl Pool {
         };
         let kind = asked.goal.kind();
         let mut took = now.saturating_sub(asked.at);
-        if !is_good || self.lacks(&asked) {
+        // Compare a range with a single block by the cost of each useful
+        // block. A reset after a prefix still tells us how fast it arrived.
+        if let Some(per_block) = asked
+            .last_block
+            .saturating_sub(asked.at)
+            .checked_div(asked.blocks)
+        {
+            took = per_block;
+        } else if is_good && (matches!(asked.goal, Goal::Range(..)) || self.lacks(&asked)) {
             took = took.saturating_add(LACK);
         }
         if let Some(helper) = self.helper(asked.peer) {
-            helper.pace.line_mut(kind).end(took);
+            helper
+                .pace
+                .line_mut(kind)
+                .end(took, is_good || asked.blocks > 0);
             if !is_good {
                 helper.wait_until = now.saturating_add(REST);
             }
@@ -805,6 +840,13 @@ impl Pool {
             _ if asked.is_late => {}
             Goal::Range(first, count) => {
                 if !is_good {
+                    if self
+                        .last_failure
+                        .is_some_and(|at| now.saturating_sub(at) <= REST)
+                    {
+                        self.recover_until = now.saturating_add(3 * REST);
+                    }
+                    self.last_failure = Some(now);
                     self.again.push((first, count));
                 }
             }
@@ -1042,7 +1084,7 @@ impl Pool {
         let last = newest.max(self.next_slot.saturating_sub(1));
         if last_final > last {
             last_final
-        } else if head > last && head > newest.saturating_add(NEAR) {
+        } else if head > last && head >= newest.saturating_add(GAP) {
             head
         } else {
             0
@@ -1073,6 +1115,20 @@ impl Pool {
         ahead > level
     }
 
+    /// Allow for a block still propagating and a missed slot.
+    pub const HEAD_TOLERANCE: u64 = 2;
+
+    /// Readiness follows the canonical head, not the newest block on a side
+    /// branch. A missed slot or an empty stretch shared by the network is
+    /// different from a majority of peers reporting blocks we haven't seen.
+    pub fn is_catching_up(&self, head: u64, now: u64) -> bool {
+        if now.saturating_sub(head) <= Self::HEAD_TOLERANCE {
+            return false;
+        }
+        let (ahead, level) = self.compare(head, Self::HEAD_TOLERANCE);
+        ahead > level || level == 0
+    }
+
     /// Whether this node can join the gossip. Unless its newest block is from about now, one
     /// of the others has to be about where it is: the first one that comes can be stuck far
     /// behind.
@@ -1092,8 +1148,9 @@ impl Pool {
     fn typical(&self, kind: Kind) -> u64 {
         let mut least = 0;
         for helper in &self.helpers {
-            let time = helper.pace.line(kind).time;
-            if time > 0 && (least == 0 || time < least) {
+            let line = helper.pace.line(kind);
+            let time = line.time;
+            if !line.failed && time > 0 && (least == 0 || time < least) {
                 least = time;
             }
         }
@@ -1104,14 +1161,14 @@ impl Pool {
     /// what it took before, and of equal ones the one that wasn't asked for longest.
     fn choose(&self, kind: Kind, now: u64, suits: &impl Fn(&Helper) -> bool) -> Choice {
         let typical = self.typical(kind);
-        let mut least = (u64::MAX, u64::MAX, u64::MAX);
+        let mut least = (true, u64::MAX, u64::MAX, u64::MAX);
         let mut choice = Choice::Nobody;
         for helper in &self.helpers {
             if helper.wait_until > now || !suits(helper) {
                 continue;
             }
             let line = helper.pace.line(kind);
-            let cost = (line.cost(typical), line.open, helper.last);
+            let cost = (line.failed, line.cost(typical), line.open, helper.last);
             if cost < least {
                 least = cost;
                 choice = if line.open < MOST_OPEN {
@@ -1141,6 +1198,11 @@ impl Pool {
     /// Whether it is worth it to ask another node for what is left of a range: the chain will
     /// have to wait for it soon, and only one node was asked for it so far.
     fn is_urgent(&self, first: u64, count: u64, newest: u64) -> bool {
+        // An empty buffer can also mean that the earlier requests are
+        // still in flight. Don't duplicate every later stream in that case.
+        if first.saturating_sub(newest) > BATCH {
+            return false;
+        }
         let mut before = 0u64;
         for held in &self.held {
             if held.block.place.slot < first {
@@ -1190,7 +1252,7 @@ impl Pool {
     /// Whether a quicker node could give all that a slow one was asked for.
     fn has_quicker(&self, asked: &Asked, now: u64, newest: u64) -> bool {
         let kind = asked.goal.kind();
-        let took = now.saturating_sub(asked.at);
+        let took = now.saturating_sub(asked.last_block);
         let slow = self.helpers.iter().find(|helper| helper.peer == asked.peer);
         let Some(slow) = slow else {
             return false;
@@ -1200,12 +1262,24 @@ impl Pool {
         {
             return false;
         }
+        // A partial answer can stall at the front just like a fresh one.
+        // Even during recovery allow one backup for that gap, but leave
+        // later ranges alone until the network recovers.
+        let front =
+            matches!(asked.goal, Goal::Range(first, _) if first <= newest.saturating_add(1));
+        if matches!(asked.goal, Goal::Range(..)) && now < self.recover_until && !front {
+            return false;
+        }
+        let stalled = front && took >= FIRST_RANGE_WAIT;
         for helper in &self.helpers {
-            let time = helper.pace.line(kind).time;
-            if time > 0
+            let line = helper.pace.line(kind);
+            let time = line.time;
+            let quicker = time > 0 && time.saturating_mul(SLOW).saturating_add(LEEWAY) < took;
+            if !line.failed
+                && line.open < MOST_OPEN
+                && (quicker || stalled && time == 0 && line.open == 0)
                 && helper.peer != asked.peer
                 && helper.wait_until <= now
-                && time.saturating_mul(SLOW).saturating_add(LEEWAY) < took
                 && self.can_replace(helper, slow, &asked.goal)
             {
                 return true;
@@ -1299,6 +1373,8 @@ impl Pool {
             peer,
             goal,
             at: now,
+            last_block: now,
+            blocks: 0,
             is_late: false,
         });
         asks.push(Ask {
@@ -1356,23 +1432,96 @@ impl Pool {
 
     fn ask_for_ranges(&mut self, now: u64, newest: u64, per_epoch: u64, asks: &mut Vec<Ask>) {
         self.next_slot = self.next_slot.max(newest.saturating_add(1));
+        // A failed stream may already have delivered a prefix. Also discard
+        // retries that no remaining peer can serve, or is_coming will prevent
+        // even the parent and head requests that could close the gap.
+        if !self.again.is_empty() {
+            // If the highest peer left, any tail we drop must become
+            // eligible again as soon as a peer advertises it.
+            let head = self
+                .helpers
+                .iter()
+                .map(|h| h.status.head_slot)
+                .max()
+                .unwrap_or(0);
+            self.next_slot = self.next_slot.min(head.max(newest).saturating_add(1));
+            let old = std::mem::take(&mut self.again);
+            for (first, count) in old {
+                let (start, left) = self.rest_of(first, count, newest);
+                if left > 0 && head >= start {
+                    self.again.push((
+                        start,
+                        left.min(head.saturating_sub(start).saturating_add(1)),
+                    ));
+                }
+            }
+            // Serve the oldest gap first, even if a later stream failed last.
+            self.again
+                .sort_unstable_by_key(|&(first, _)| std::cmp::Reverse(first));
+        }
         let target = self.target(newest, per_epoch);
+        // Leave bandwidth for columns, payloads and one backup at the
+        // front until a helper has shown it can keep up with a batch.
+        let speed = self.typical(Kind::Blocks);
+        let probing = speed == 0 || speed >= FIRST_RANGE_WAIT;
         for _ in 0..BUFFER {
             let waiting = self.held.len().saturating_add(self.slots_asked());
             let is_old = !self.again.is_empty();
-            let (first, count) = match self.again.last() {
+            let (first, requested) = match self.again.last() {
                 Some(range) => *range,
                 None => {
                     let left = target.saturating_add(1).saturating_sub(self.next_slot);
                     (self.next_slot, left.min(BATCH))
                 }
             };
-            if count == 0 || !is_old && waiting >= BUFFER {
+            if requested == 0 || !is_old && waiting >= BUFFER {
+                return;
+            }
+            if probing
+                && first > newest.saturating_add(1)
+                && self
+                    .asked
+                    .iter()
+                    .filter(|a| !a.is_late && matches!(a.goal, Goal::Range(..)))
+                    .count()
+                    >= PROBES
+            {
+                return;
+            }
+            // The peer with the newest head may have pruned the beginning
+            // of the range. Another peer can supply just that prefix.
+            let available = self
+                .helpers
+                .iter()
+                .filter(|h| {
+                    h.status.earliest_available_slot <= first && h.status.head_slot >= first
+                })
+                .map(|h| h.status.head_slot.saturating_sub(first).saturating_add(1))
+                .max()
+                .unwrap_or(0);
+            let count = requested.min(available);
+            if count == 0 {
+                if is_old {
+                    self.again.pop();
+                    continue;
+                }
+                return;
+            }
+            // Later streams must not block a retry of the first missing range.
+            if now < self.recover_until
+                && self.asked.iter().any(|a| {
+                    !a.is_late && matches!(a.goal, Goal::Range(start, _) if start <= first)
+                })
+            {
                 return;
             }
             let last = first.saturating_add(count - 1);
             let suits = |helper: &Helper| {
-                helper.status.earliest_available_slot <= first
+                // Don't put two batches on the first untested connection.
+                let line = helper.pace.line(Kind::Blocks);
+                line.open < MOST_OPEN
+                    && (line.open == 0 || line.time > 0 && !line.failed)
+                    && helper.status.earliest_available_slot <= first
                     && helper.status.head_slot >= last
                     && !self.owes(helper.peer, first, count)
             };
@@ -1381,6 +1530,10 @@ impl Pool {
             };
             if is_old {
                 self.again.pop();
+                if count < requested {
+                    self.again
+                        .push((last.saturating_add(1), requested.saturating_sub(count)));
+                }
             } else {
                 self.next_slot = last.saturating_add(1);
             }
