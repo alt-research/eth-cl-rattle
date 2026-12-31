@@ -811,6 +811,18 @@ impl Link {
         Some(number)
     }
 
+    /// Bytes decoded so far in this request's current response chunk.
+    pub fn answer_progress(&self, number: u64) -> usize {
+        for stream in &self.streams {
+            if let Role::Answer(other, reader) = &stream.role
+                && *other == number
+            {
+                return reader.decoded();
+            }
+        }
+        0
+    }
+
     /// Gives up on a request.
     pub fn cancel(&mut self, number: u64) {
         let mut found = None;

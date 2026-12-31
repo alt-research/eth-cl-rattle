@@ -628,7 +628,19 @@ fn a_connection_over_quic_carries_answers_without_end() {
             round_quic(&mut first, &mut second, &s, &mut now, news);
         }
         let (stream, _) = asked(&at_second);
-        second.send(stream, &bytes);
+        if round == 1 {
+            let (prefix, rest) = bytes.split_at(150_000);
+            second.send(stream, prefix);
+            carry_quic(&mut first, &mut second, &s, &mut now);
+            assert!(first.answer_progress(number) >= 64 * 1024);
+            assert_eq!(first.answer_progress(number + 1), 0);
+            second.send(stream, rest);
+            let (more, _) = carry_quic(&mut first, &mut second, &s, &mut now);
+            at_first.extend(more);
+            assert_eq!(first.answer_progress(number), 0);
+        } else {
+            second.send(stream, &bytes);
+        }
         second.send(stream, &bytes);
         if round % 3 == 0 {
             // The asker loses its patience while the answer is on its way.

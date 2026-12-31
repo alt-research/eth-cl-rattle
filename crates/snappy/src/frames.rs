@@ -114,6 +114,11 @@ impl Unframer {
         }
     }
 
+    /// Bytes decoded from complete data frames, excluding skipped frames.
+    pub fn decoded(&self) -> usize {
+        self.data.len()
+    }
+
     /// Whether all data is there.
     pub fn is_done(&self) -> bool {
         self.data.len() >= self.length

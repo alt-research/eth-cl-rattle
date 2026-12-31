@@ -1606,39 +1606,34 @@ impl Network {
             }
             News::Answered(number) => {
                 if let Some(purpose) = call.close(number) {
-                    self.finish(place, purpose, true, now);
+                    self.finish(place, purpose, true);
                 }
             }
             News::Failed(number, reason) => {
-                let purpose = call.close(number);
-                if reason == Reason::Malformed {
-                    self.blame(place, Fault::Wrong, now);
-                }
-                if let Some(purpose) = purpose {
-                    self.finish(place, purpose, false, now);
+                if let Some(purpose) = call.close(number) {
+                    self.failed(place, purpose, Some(reason), now);
                 }
             }
         }
     }
 
-    /// A request is over. `is_good` says whether it ended as it should.
-    fn finish(&mut self, place: usize, purpose: Purpose, is_good: bool, now: u64) {
-        let Some(call) = self.calls.get_mut(place) else {
-            return;
-        };
-        match purpose {
-            Purpose::Chain(number) => {
-                if let Some(protocol) = call.protocol_of(number) {
-                    call.to_them.close(protocol);
-                }
-                self.tell(Event::End(number, is_good));
+    /// Score a failed reply once. A late ping or status used to count
+    /// both as a timeout and as a refusal to answer.
+    fn failed(&mut self, place: usize, purpose: Purpose, reason: Option<Reason>, now: u64) {
+        if let Some(fault) = request_fault(purpose, reason) {
+            self.blame(place, fault, now);
+        }
+        self.finish(place, purpose, false);
+    }
+
+    fn finish(&mut self, place: usize, purpose: Purpose, is_good: bool) {
+        if let Purpose::Chain(number) = purpose
+            && let Some(call) = self.calls.get_mut(place)
+        {
+            if let Some(protocol) = call.protocol_of(number) {
+                call.to_them.close(protocol);
             }
-            Purpose::Goodbye | Purpose::Metadata => {}
-            Purpose::Status | Purpose::Ping => {
-                if !is_good {
-                    self.blame(place, Fault::Useless, now);
-                }
-            }
+            self.tell(Event::End(number, is_good));
         }
     }
 
@@ -1898,8 +1893,10 @@ impl Network {
             return;
         }
         let mut late = Vec::new();
-        for open in &call.open {
-            if open.until <= now {
+        for open in &mut call.open {
+            if open.until <= now
+                && !open.still_receiving(now, call.link.answer_progress(open.number))
+            {
                 late.push(open.number);
             }
         }
@@ -1931,7 +1928,7 @@ impl Network {
         }
         self.hand_on(place, now);
         for purpose in unasked {
-            self.finish(place, purpose, false, now);
+            self.finish(place, purpose, false);
         }
         for number in late {
             self.give_up(place, number, now);
@@ -1948,8 +1945,7 @@ impl Network {
         };
         call.link.cancel(number);
         if let Some(purpose) = call.close(number) {
-            self.blame(place, Fault::Slow, now);
-            self.finish(place, purpose, false, now);
+            self.failed(place, purpose, None, now);
         }
     }
 
@@ -2086,4 +2082,30 @@ impl Network {
             }
         }
     }
+}
+
+/// No reason from the link means the local timer expired.
+fn request_fault(purpose: Purpose, reason: Option<Reason>) -> Option<Fault> {
+    match reason {
+        None => Some(Fault::Slow),
+        Some(Reason::Malformed) => Some(Fault::Wrong),
+        Some(_) if matches!(purpose, Purpose::Status | Purpose::Ping) => Some(Fault::Useless),
+        Some(_) => None,
+    }
+}
+
+#[test]
+fn a_timeout_is_only_one_fault() {
+    for purpose in [Purpose::Ping, Purpose::Status] {
+        assert_eq!(request_fault(purpose, None), Some(Fault::Slow));
+        assert_eq!(
+            request_fault(purpose, Some(Reason::Malformed)),
+            Some(Fault::Wrong)
+        );
+        assert_eq!(
+            request_fault(purpose, Some(Reason::Cut)),
+            Some(Fault::Useless)
+        );
+    }
+    assert_eq!(request_fault(Purpose::Chain(1), Some(Reason::Cut)), None);
 }
