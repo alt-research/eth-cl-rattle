@@ -37,8 +37,9 @@ verdict is about, and then packs it. The same commit gives the same archive, byt
 
 ## Making one
 
-1. Set the version in `Cargo.toml`, in `bin/beacon/src/api.rs`, `bin/beacon/src/network/call.rs` and
-   `bin/validator/src/commands.rs`. The tests fail if they differ.
+1. Set the version in `Cargo.toml`, `bin/beacon/src/network/call.rs`, `bin/beacon/src/never_panics.rt`
+   and `bin/validator/src/never_panics.rt`. Cargo builds use the package version and target platform.
+   The tests check the network agent and `tools/release.sh` checks both release binaries.
 2. Run all of [TESTS.md](TESTS.md) that the changes touch, and write the new hashes there.
 3. Merge that into `main`, and tag the merge: `git tag -a vVERSION -m "eth-cl-rattle vVERSION"`.
 4. In a fresh clone of the tag, build and pack it as above, and compare the programs' hashes with those in

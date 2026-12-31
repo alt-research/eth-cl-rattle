@@ -322,8 +322,12 @@ impl Execution for Payloads {
     }
 }
 
-/// The block that a chain begins with. It isn't in the database, since nobody has signed it.
+/// The verified block that the chain begins with.
 pub struct FirstBlock {
+    /// Starting at the genesis and recovering its block are different for backfill.
+    pub original: bool,
+    /// Verified siblings of the genesis root in the first history window.
+    pub branch: Vec<Root>,
     pub root: Root,
     pub signed: SignedBeaconBlock,
 }
@@ -379,8 +383,10 @@ pub struct Node<'a> {
     /// since 1970, since the next block may replace it.
     held_until: Option<u64>,
     final_epoch: u64,
-    /// The genesis block, if the chain started from it.
+    /// The genesis block, if it has been verified.
     pub first_block: Option<FirstBlock>,
+    // Retain the source for a legacy chain with a gap until backfill reaches it.
+    genesis_file: Option<String>,
     /// The roots of blocks and of the states after them, for all in the fork choice.
     state_roots: Vec<(Root, Root)>,
     /// What light clients need, if they are served.
@@ -409,19 +415,29 @@ pub struct Start {
     /// The rules of the state's fork.
     s: Spec,
     state: BeaconState,
+    // When leaving slot zero the old state can be pruned. Keep its block
+    // with the first replacement state, before the pointers can move.
+    genesis: Option<Record>,
 }
 
 impl Start {
     pub fn new(place: store::Place, s: Spec, state: BeaconState) -> Start {
-        Start { place, s, state }
+        Start {
+            place,
+            s,
+            state,
+            genesis: None,
+        }
     }
 
-    /// The state in bytes. A large one takes a while.
-    pub fn record(&self) -> Result<Record, String> {
-        match Record::state(self.place.root, encode(&self.s, &self.state)) {
-            Some(record) => Ok(record),
-            None => Err("a state is too short".to_string()),
-        }
+    /// The pin is durable before this job is queued.
+    pub fn records(&self) -> Result<Vec<Record>, String> {
+        let state = Record::state(self.place.root, encode(&self.s, &self.state))
+            .ok_or("a state is too short")?;
+        let mut records = Vec::new();
+        records.extend(self.genesis.clone());
+        records.push(state);
+        Ok(records)
     }
 }
 
@@ -432,16 +448,17 @@ pub fn open<'a>(
     genesis: Genesis,
     origin: Origin,
 ) -> Result<Node<'a>, String> {
-    open_with(settings, genesis, origin, None)
+    open_with(settings, genesis, origin, None, None)
 }
 
 /// The same for a node whose database keeps an archive with windows of so many slots. It
 /// has to know that before the blocks of the last run come again, which prunes.
 pub fn open_with<'a>(
     settings: &'a Settings<'a>,
-    genesis: Genesis,
+    mut genesis: Genesis,
     origin: Origin,
     archive: Option<u64>,
+    file: Option<&str>,
 ) -> Result<Node<'a>, String> {
     let engine = settings
         .engine
@@ -475,8 +492,13 @@ pub fn open_with<'a>(
     }
     let mut again = Vec::new();
     let mut old_head = None;
+    let file = match &origin {
+        Origin::File(path) => Some(*path),
+        _ => file,
+    };
+    let saved = restart.found.is_some();
     let (state, block, anchor) = match (restart.found, origin) {
-        (Some(found), _) => {
+        (Some(found), source) => {
             let (s, state) = parse_state(
                 settings.spec,
                 &found.state,
@@ -484,6 +506,19 @@ pub fn open_with<'a>(
                 settings.threads,
             )?;
             check_network(settings.spec, &state)?;
+            if state.genesis_validators_root != genesis.validators_root {
+                return Err("the genesis validators root differs from the saved chain".to_string());
+            }
+            if state.genesis_time != genesis.time {
+                if !matches!(source, Origin::Folder) {
+                    return Err("the genesis time differs from the saved chain".to_string());
+                }
+                // An older node could copy the time of a different file to
+                // beginning.txt. Only correct that cached value for the
+                // same validators and fork schedule, never an external source.
+                log("Correcting the genesis time of beginning.txt from the saved state");
+                genesis.time = state.genesis_time;
+            }
             let anchor = found.pointers.anchor;
             let block = saved_anchor(&database, &s, &state, &anchor)?;
             if found.is_whole {
@@ -517,10 +552,18 @@ pub fn open_with<'a>(
                 .unwrap_or(0),
         )),
     );
-    let first_block = (slot == 0).then(|| FirstBlock {
-        root: anchor.root,
-        signed: block.clone(),
-    });
+    let first_block = if slot == 0 {
+        Some(FirstBlock {
+            root: anchor.root,
+            signed: block.clone(),
+            original: true,
+            branch: Vec::new(),
+        })
+    } else if saved {
+        crate::genesis::restore(settings, &mut database, &state, file)
+    } else {
+        None
+    };
     let mut store = Store::new(settings.spec, state, &block.message)
         .map_err(|invalid| format!("can't start: {}", invalid.0))?;
     // The database has the blocks to make them again from.
@@ -552,6 +595,7 @@ pub fn open_with<'a>(
         held_until: None,
         final_epoch: 0,
         first_block,
+        genesis_file: file.map(str::to_owned),
         state_roots: vec![(anchor.root, state_root)],
         light,
         trusted: settings.trusted,
@@ -653,6 +697,11 @@ fn saved_anchor(
     Ok(signed)
 }
 
+fn genesis_record(s: &Spec, root: Root, block: &SignedBeaconBlock) -> Result<Record, String> {
+    Record::block(root, encode(s, block))
+        .ok_or_else(|| "the genesis block is too short".to_string())
+}
+
 /// Reads the state of the genesis from a file, and saves it.
 fn genesis_anchor(
     settings: &Settings,
@@ -709,6 +758,32 @@ fn first_anchor(
 }
 
 impl Node<'_> {
+    /// History has reached the first window. A missing parent may now
+    /// be present, even when slot zero itself was never downloaded.
+    pub fn retry_genesis(&mut self, oldest: u64) {
+        let window = self.settings.spec.slots_per_historical_root;
+        if oldest > window
+            || self
+                .first_block
+                .as_ref()
+                .is_some_and(|first| self.anchor.slot <= window || !first.branch.is_empty())
+        {
+            return;
+        }
+        if let Some(place) = self.store.find(&self.store.finalized.root)
+            && let Ok(state) = self.store.state(place)
+            && state.slot != 0
+            && let Some(first) = crate::genesis::restore(
+                self.settings,
+                &mut self.database,
+                state,
+                self.genesis_file.as_deref(),
+            )
+        {
+            self.first_block = Some(first);
+        }
+    }
+
     pub fn spec_at(&self, slot: u64) -> Spec {
         let spec = self.settings.spec;
         let epoch = slot.checked_div(spec.slots_per_epoch).unwrap_or(0);
@@ -1584,16 +1659,58 @@ impl Node<'_> {
                     .saturating_sub(kept)
                     .saturating_mul(spec.slots_per_epoch)
             };
-            let blocks_from = start_of(kept_epochs(spec, epoch));
+            let mut blocks_from = start_of(kept_epochs(spec, epoch));
             let periods_from = period_of(spec, blocks_from);
+            if blocks_from > 0
+                && self.anchor.slot > spec.slots_per_historical_root
+                && self
+                    .first_block
+                    .as_ref()
+                    .is_some_and(|block| block.branch.is_empty())
+                && !self.database.index().has_archive()
+            {
+                // A legacy folder can have a verified parent chain but
+                // lack the state needed to prove the first window. Keep
+                // those links until the proof can be rebuilt. Other data
+                // (including columns) still follows normal retention.
+                log("Keeping block history until the genesis proof can be rebuilt");
+                blocks_from = 0;
+            }
             if let Some(light) = &mut self.light {
                 light.prune(periods_from);
             }
-            self.database.prune(&Keep {
+            if let Some(first) = &self.first_block
+                && self.anchor.slot != 0
+                && let Err(reason) =
+                    crate::genesis::protect(self.settings.folder, &self.spec_at(0), first)
+            {
+                // Keep every source needed for another attempt. The next
+                // finalized checkpoint will retry even without a new anchor.
+                log(&format!(
+                    "Deferring pruning until genesis can be saved: {reason}"
+                ));
+                return Ok(());
+            }
+            let keep = Keep {
                 blocks_from,
                 columns_from: start_of(spec.min_epochs_for_data_column_sidecars_requests),
                 periods_from,
-            })?;
+            };
+            let window = spec.slots_per_historical_root;
+            // A gap is not permission to discard the last migration source.
+            // Keeping blocks alone would still let the index drop state zero.
+            let pending = self
+                .first_block
+                .as_ref()
+                .is_none_or(|first| self.anchor.slot > window && first.branch.is_empty());
+            if pending
+                && (self.database.index().archived_before(0).is_some()
+                    || self.genesis_file.is_some())
+            {
+                self.database.prune_around_genesis(&keep, window)?;
+            } else {
+                self.database.prune(&keep)?;
+            }
         }
         Ok(())
     }
@@ -1647,13 +1764,37 @@ impl Node<'_> {
             slot: state.slot,
             root: entry.root,
         };
-        let start = Start::new(place, self.settings.spec.at(entry.fork), state);
+        let mut start = Start::new(place, self.settings.spec.at(entry.fork), state);
+        let initial = self.spec_at(0);
+        if let Some(first) = &mut self.first_block {
+            crate::genesis::prepare(
+                &initial,
+                first,
+                &start.state,
+                &self.store.shared.genesis_branch,
+            );
+            // Serialize the two small files here. A background anchor write
+            // can then never race a prune or a repair using the same .part.
+            if let Err(reason) = crate::genesis::protect(self.settings.folder, &initial, first) {
+                log(&format!(
+                    "Keeping the old anchor until genesis can be saved: {reason}"
+                ));
+                return Ok(());
+            }
+        }
+        if self.anchor.slot == 0
+            && place.slot != 0
+            && let Some(first) = &self.first_block
+            && self.database.slot_of_block(&first.root).is_none()
+        {
+            start.genesis = Some(genesis_record(&self.spec_at(0), first.root, &first.signed)?);
+        }
         if self.points_later {
             self.is_start_coming = true;
             self.next_start = Some(start);
             return Ok(());
         }
-        self.database.save(&[start.record()?])?;
+        self.database.save(&start.records()?)?;
         self.anchor = start.place;
         Ok(())
     }

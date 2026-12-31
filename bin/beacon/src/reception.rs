@@ -9,7 +9,6 @@
 // This learns from Lighthouse, Grandine and ethlambda, whose servers run beside the chain and
 // look at a copy of its head.
 
-use crate::api::VERSION;
 use crate::clock::{milliseconds, seconds};
 use crate::locks::Mutex;
 use crate::queue::{Bell, Queue};
@@ -320,7 +319,7 @@ impl Node for Desk {
     }
 
     fn version(&self) -> &str {
-        VERSION
+        crate::version()
     }
 
     fn execution_client(&self) -> Option<ClientVersion> {

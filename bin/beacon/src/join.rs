@@ -313,13 +313,13 @@ fn begin<'a>(
             ));
         }
     };
+    let archive = place.archive.as_ref().map(|layers| layers.states);
+    let node = open_with(settings, genesis, origin, archive, place.genesis.as_deref())?;
     let clock = Clock {
         spec: settings.spec.clone(),
-        genesis_time: genesis.time,
-        genesis_validators_root: genesis.validators_root,
+        genesis_time: node.genesis.time,
+        genesis_validators_root: node.genesis.validators_root,
     };
-    let archive = place.archive.as_ref().map(|layers| layers.states);
-    let node = open_with(settings, genesis, origin, archive)?;
     Ok((clock, node))
 }
 

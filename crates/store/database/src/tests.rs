@@ -1087,3 +1087,38 @@ fn new_folders_above_are_synced_too() {
     assert!(sync_above(&format!("{path}/none/none")).is_err());
     fs::remove_dir_all(&top).unwrap();
 }
+
+#[test]
+fn a_pending_genesis_replay_keeps_whole_packs_until_it_finishes() {
+    let scratch = Scratch::new("genesis-window");
+    let mut database = with_old_blocks(&scratch.0);
+    database
+        .save(&[
+            Record::state(at(0).root, state(0)).unwrap(),
+            Record::state(at(32).root, state(32)).unwrap(),
+            columns(32),
+        ])
+        .unwrap();
+    assert_eq!(pack(&mut database), [0, 1]);
+    let keep = Keep {
+        blocks_from: 150,
+        columns_from: 150,
+        periods_from: 0,
+    };
+    // The block at slot 64 can supply the parent missing from slot 63.
+    database.prune_around_genesis(&keep, 64).unwrap();
+    assert!(database.index().has_state(&at(0)));
+    assert!(!database.index().has_state(&at(32)));
+    assert_eq!(database.column(&at(32).root, 3).unwrap(), None);
+    assert!(database.block(&at(128).root).unwrap().is_none());
+    check_all(&database, 1..=127);
+    drop(database);
+
+    let mut database = Database::open(&scratch.0, NETWORK).unwrap().database;
+    check_all(&database, 1..=127);
+    database.prune(&keep).unwrap();
+    assert!(!database.index().has_state(&at(0)));
+    assert!(database.blocks_between(0, 127).is_empty());
+    assert!(database.index().packs().is_empty());
+    check_all(&database, 150..=200);
+}

@@ -282,7 +282,12 @@ impl Backfiller {
             root: anchor.root,
             parent: NO_ROOT,
         };
-        if anchor.slot == 0 || node.first_block.is_some() {
+        if anchor.slot == 0
+            || node
+                .first_block
+                .as_ref()
+                .is_some_and(|first| first.original)
+        {
             return over(at_anchor);
         }
         let (start, is_whole) = match node.database.index().history() {
@@ -1240,6 +1245,7 @@ impl Backfiller {
             }
         }
         if let Some(link) = oldest {
+            node.retry_genesis(link.slot);
             self.saved = link;
             self.is_whole = true;
         }

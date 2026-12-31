@@ -1,13 +1,16 @@
 // Every place that names a version names the one of the release.
 
-use crate::api::VERSION;
 use crate::commands::run;
 use crate::network::call::AGENT;
 
 #[test]
 fn all_versions_are_the_same() {
     let version = env!("CARGO_PKG_VERSION");
-    assert_eq!(VERSION, format!("eth-cl-rattle/v{version}/x86_64-linux"));
+    let (arch, os) = (std::env::consts::ARCH, std::env::consts::OS);
+    assert_eq!(
+        crate::version(),
+        format!("eth-cl-rattle/v{version}/{arch}-{os}")
+    );
     assert_eq!(AGENT, format!("eth-cl-rattle/{version}"));
 }
 

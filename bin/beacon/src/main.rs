@@ -19,6 +19,7 @@ mod explorer;
 mod fetcher;
 mod files;
 mod follow;
+mod genesis;
 mod join;
 mod keys;
 mod light;
@@ -51,6 +52,10 @@ mod writer;
 
 #[cfg(test)]
 mod tests;
+
+#[path = "../../version.rs"]
+mod version;
+use version::version;
 
 /// The time. `never_panics.rt` has this with calls that Rust's library doesn't
 /// have.

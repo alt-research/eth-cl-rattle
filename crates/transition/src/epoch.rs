@@ -107,6 +107,15 @@ impl<'a> Step<'a> {
         self.state.state_roots.refresh(&self.s);
         let blocks = self.state.block_roots.root(&self.s);
         let states = self.state.state_roots.root(&self.s);
+        if self.state.slot.saturating_add(1) == self.s.slots_per_historical_root {
+            // Even when the next slot is empty, both vectors are complete here.
+            let depth = ssz::merkle::depth_for(self.s.slots_per_historical_root);
+            let mut branch = ssz::proof::branch_of(&self.state.block_roots.to_vec(), depth, 0);
+            if !self.s.has(Fork::Capella) {
+                branch.push(states);
+            }
+            self.shared.genesis_branch = branch;
+        }
         if self.s.has(Fork::Capella) {
             self.state.historical_summaries.push(HistoricalSummary {
                 block_summary_root: blocks,

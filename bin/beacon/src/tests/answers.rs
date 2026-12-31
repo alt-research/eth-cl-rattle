@@ -134,7 +134,9 @@ fn small_and_large_answers_need_no_other_ring() {
         let mut stream = connect(port);
         for _ in 0..3 {
             stream.write_all(VERSION.as_bytes()).unwrap();
-            assert_eq!(answer(&mut stream).0, "HTTP/1.1 200 OK");
+            let (status, body) = answer(&mut stream);
+            assert_eq!(status, "HTTP/1.1 200 OK");
+            assert!(String::from_utf8(body).unwrap().contains(crate::version()));
             stream.write_all(STATE.as_bytes()).unwrap();
             let (status, body) = answer(&mut stream);
             assert_eq!(status, "HTTP/1.1 200 OK");

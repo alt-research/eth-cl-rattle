@@ -288,7 +288,7 @@ impl Library<'_, '_> {
         if let Some(first) = &self.node.first_block
             && first.root == *root
         {
-            // The genesis block isn't on the disk, but others need it to end at the genesis.
+            // The genesis block can outlive the first pack.
             return Ok(Some(self.found(first.signed.clone())));
         }
         Ok(None)

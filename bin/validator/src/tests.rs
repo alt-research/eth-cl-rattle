@@ -10,7 +10,6 @@ mod manager;
 mod remote;
 mod secure;
 
-use crate::commands::VERSION;
 use crate::keeper::{Keeper, Start};
 use slashing_protection::Root;
 use std::fs;
@@ -26,7 +25,11 @@ const NETWORK: Root = [7; 32];
 #[test]
 fn the_version_is_the_release() {
     let version = env!("CARGO_PKG_VERSION");
-    assert_eq!(VERSION, format!("eth-cl-rattle/v{version}/x86_64-linux"));
+    let (arch, os) = (std::env::consts::ARCH, std::env::consts::OS);
+    assert_eq!(
+        crate::version(),
+        format!("eth-cl-rattle/v{version}/{arch}-{os}")
+    );
 }
 
 /// A port of 127.0.0.1 on which nothing listens. The system gives ports from 32768 on to

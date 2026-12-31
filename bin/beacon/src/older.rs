@@ -94,7 +94,12 @@ impl Older {
             rest_until: 0,
             trouble: String::new(),
         };
-        if anchor.slot == 0 || node.first_block.is_some() {
+        if anchor.slot == 0
+            || node
+                .first_block
+                .as_ref()
+                .is_some_and(|first| first.original)
+        {
             return older;
         }
         let (link, signed) = match node.database.index().history() {
@@ -235,6 +240,7 @@ impl Older {
         let Some((link, child_hash)) = oldest else {
             return 0;
         };
+        node.retry_genesis(link.slot);
         self.oldest = link;
         self.child_hash = child_hash;
         let history = History {

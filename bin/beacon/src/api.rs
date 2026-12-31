@@ -25,9 +25,6 @@ use peers::Pool;
 use transition::Shared;
 use types::{Checkpoint, Fork, Root, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Spec};
 
-/// What `--version` and the Beacon API say.
-pub const VERSION: &str = "eth-cl-rattle/v0.5.5/x86_64-linux";
-
 /// The chain, for one round of requests.
 pub struct Api<'n, 'a> {
     pub node: &'n mut Node<'a>,
@@ -128,6 +125,9 @@ impl Api<'_, '_> {
             return Some(Self::old_place(*root, 0, true));
         }
         let slot = self.node.database.slot_of_block(root)?;
+        if slot == 0 && self.node.first_block.is_some() {
+            return None;
+        }
         let place = store::Place { slot, root: *root };
         let is_final = self.node.final_chain(slot, slot).has(&place);
         Some(Self::old_place(*root, slot, is_final))
@@ -143,6 +143,14 @@ impl Api<'_, '_> {
                 found.push(block);
             }
         }
+        if slot == 0
+            && let Some(first) = &self.node.first_block
+        {
+            if found.is_empty() {
+                found.push(Self::old_place(first.root, 0, true));
+            }
+            return found;
+        }
         let mut old = self.node.database.blocks_between(slot, slot);
         old.retain(|place| store.find(&place.root).is_none());
         if !old.is_empty() {
@@ -150,12 +158,6 @@ impl Api<'_, '_> {
             for place in &old {
                 found.push(Self::old_place(place.root, slot, chain.has(place)));
             }
-        }
-        if slot == 0
-            && found.is_empty()
-            && let Some(first) = &self.node.first_block
-        {
-            found.push(Self::old_place(first.root, 0, true));
         }
         found
     }
@@ -338,7 +340,7 @@ impl Api<'_, '_> {
         let entry = entry.ok_or_else(no_rewards)?;
         let ssz = match self.node.database.block(&block.root) {
             Ok(Some(ssz)) => ssz,
-            // The genesis is only in memory, and has no rewards.
+            // The genesis may be outside the ordinary block store and has no rewards.
             Ok(None) => return Err(no_rewards()),
             Err(reason) => return Err(Refusal::Failed(reason)),
         };
@@ -442,7 +444,7 @@ impl beacon_api::Node for Api<'_, '_> {
     }
 
     fn version(&self) -> &str {
-        VERSION
+        crate::version()
     }
 
     fn execution_client(&self) -> Option<ClientVersion> {

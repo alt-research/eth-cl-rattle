@@ -43,7 +43,8 @@ database.save_history(&History { oldest, parent })?;   // older blocks, once the
   older than the finalized checkpoint. A state of Hoodi takes 235 MB, so writing one in
   each epoch would be 50 GB a day. The blocks after it are applied again.
 - Take the anchor's state right after its block, before any empty slot: `fork_choice`
-  begins only with that one. A chain that begins at genesis has no block to save there.
+  begins only with that one. At slot zero, the node can make the unsigned block from the
+  genesis state. It saves the block with the first replacement anchor.
 - `prune` is for when something new is final. It removes older pointers and states, blocks
   that lost to a fork, and whatever is older than `Keep` and the anchor both allow.
 - If `found.is_whole` is false, blocks between the anchor and the head are damaged. Then
@@ -54,6 +55,8 @@ database.save_history(&History { oldest, parent })?;   // older blocks, once the
 
 ```text
 beacon-db/lock
+beacon-db/genesis.pin
+beacon-db/genesis.proof
 beacon-db/states/000011841536-<block root>.state
 beacon-db/diffs/000011841792-<block root>.diff
 beacon-db/blocks/000011841537-<block root>.block
@@ -68,6 +71,33 @@ beacon-db/history/00000000000000000070.history
 beacon-db/packs/00000000000000184906.pack
 beacon-db/column_packs/00000000000000184906.columnpack
 ```
+
+Include `genesis.pin` and, once present, `genesis.proof` when copying a node's folder.
+[The beacon node](../../bin/beacon/src/genesis.rs) saves the unsigned block under its own
+root before moving the anchor. While slot zero is still in the anchor's block roots, that
+entry verifies the block. After the first window the node verifies the root and its SSZ
+branch against the first historical root or block summary. Writing the proof leaves the
+old anchor's copy usable. Neither file says how far back complete history goes.
+
+Versions predating the pin ignore both files. A pin named by the first historical
+commitment is migrated only after the node has independently verified the block root.
+For a post-Capella first window, the node can check the block index against the saved
+summary. The next window's first block can supply a missing last parent. For a
+pre-Capella window, the node can replay that window from the genesis state even when
+later blocks are missing. If it has to follow parents from the anchor, it checks each
+whole block against its root. A blinded record alone cannot prove a parent link.
+
+If a gap prevents verification, the node leaves genesis unavailable and retries as
+older blocks arrive. During migration it keeps the initial state and the packs through
+the first successor while other expired states and columns can go. When only a verified
+parent chain establishes the root, the node keeps block history until it can rebuild
+the proof. Restore the original network genesis state and missing first-window blocks
+in that case. A failed write or directory sync defers pruning until both the contents
+and the names of the files are confirmed on disk.
+
+The saved network and genesis time must match an external start. When the folder alone
+supplies an outdated time in `beginning.txt`, the saved state supplies the correct time
+for the clock and the next copy of that file.
 
 A history says how far back the blocks go from before the first state: the oldest block such
 that all after it are there, with their data, and the root of its parent, which is the next

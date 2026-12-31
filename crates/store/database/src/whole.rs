@@ -33,6 +33,11 @@ pub fn write_whole(path: &str, bytes: &[u8]) -> Result<(), String> {
         Some((folder, _)) => folder,
         None => ".",
     };
+    sync_folder(folder)
+}
+
+/// Confirm the names even after a previous rename whose directory sync failed.
+pub fn sync_folder(folder: &str) -> Result<(), String> {
     File::open(folder)
         .and_then(|folder| sync(&folder))
         .map_err(|error| format!("{folder}: {error}"))
