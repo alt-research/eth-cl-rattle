@@ -520,7 +520,12 @@ impl<'a> Chain<'a> {
 
     /// Answers the Beacon API's clients, and tells them what is new.
     fn show(&mut self) {
-        let is_syncing = !self.follows || self.pool.is_far_behind(self.node.newest_slot());
+        let store = &self.node.store;
+        let head = store
+            .find(&self.node.head)
+            .and_then(|i| store.entries.get(i));
+        let waiting_for_chain = !self.follows
+            || head.is_none_or(|entry| self.pool.is_catching_up(entry.slot, store.current_slot()));
         let Some(front) = &mut self.front else {
             return;
         };
@@ -551,7 +556,7 @@ impl<'a> Chain<'a> {
                 .as_ref()
                 .map(|fetching| (fetching.asked, fetching.found)),
             slasher: self.slashing.as_ref().map(|link| link.report),
-            is_syncing,
+            waiting_for_chain,
             archive: self.archive.as_ref(),
             blinding: self.blinding.as_ref(),
             beside: self.beside.as_mut(),

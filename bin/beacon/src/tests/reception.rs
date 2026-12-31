@@ -158,6 +158,10 @@ fn simple_questions_need_no_round_of_the_chain() {
                 play.front.part(number);
             }
             assert_eq!(play.front.peers().len(), 2);
+            // The fixture starts 34 slots behind. Bring it to the head
+            // before expecting a healthy response from the board.
+            let slot = play.node.store.current_slot();
+            extend(play.node, slot);
             play.write();
             assert_eq!(answer(&mut early).0, OK);
             for path in SIMPLE {
@@ -218,8 +222,15 @@ fn an_old_board_counts_for_nothing() {
         |play| {
             play.front.meet(1, somebody("somebody"));
             play.write();
-            assert_eq!(answer(&mut asked(play.port, SIMPLE[3])).0, OK);
+            // The board is fresh, but the head is still at genesis.
+            assert_eq!(
+                answer(&mut asked(play.port, SIMPLE[3])).0,
+                "HTTP/1.1 206 Partial Content"
+            );
+            let slot = play.node.store.current_slot();
+            extend(play.node, slot);
             std::thread::sleep(Duration::from_millis(1200));
+            // Once the board expires, health must come from the caught-up chain.
             for path in SIMPLE {
                 let mut stream = asked(play.port, path);
                 assert!(is_silent(&mut stream), "{path}");

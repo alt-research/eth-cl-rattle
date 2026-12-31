@@ -103,7 +103,9 @@ impl Api<'_, '_> {
     /// Whether the head is one that validators can sign for.
     fn expect_ready(&self) -> Result<(), Refusal> {
         let syncing = beacon_api::Node::syncing(self);
-        if syncing.is_syncing || syncing.is_optimistic {
+        // Validators must be able to produce the first block after a run
+        // of missed slots when the rest of the network shares our head.
+        if self.waiting_for_chain || syncing.is_optimistic {
             return Err(Refusal::Behind);
         }
         Ok(())

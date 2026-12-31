@@ -53,7 +53,8 @@ pub struct Api<'n, 'a> {
     pub blobs: Option<(u64, u64)>,
     /// What the slasher has done, if it runs.
     pub slasher: Option<Report>,
-    pub is_syncing: bool,
+    /// Fork choice or the network is not ready for validator duties.
+    pub waiting_for_chain: bool,
     /// Makes old states, with --archive.
     pub archive: Option<&'n Archive>,
     /// Fills old blocks and payloads that are kept without their bodies.
@@ -474,10 +475,13 @@ impl beacon_api::Node for Api<'_, '_> {
             Some(place) => self.node.has_engine() && store.is_optimistic(place),
             None => false,
         };
+        // Report lag immediately, even if peer statuses still describe
+        // the previous slot. Both fields use the same canonical head.
+        let distance = store.current_slot().saturating_sub(head_slot);
         Syncing {
             head_slot,
-            distance: store.current_slot().saturating_sub(head_slot),
-            is_syncing: self.is_syncing,
+            distance,
+            is_syncing: self.waiting_for_chain || distance > Pool::HEAD_TOLERANCE,
             is_optimistic,
             is_execution_offline: self.node.is_engine_away(),
         }
