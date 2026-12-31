@@ -19,6 +19,9 @@ const COMMITTEES_KEPT: usize = 8;
 const PLACES_KEPT: usize = 1 << 40;
 
 pub struct Shared {
+    /// Siblings of slot zero in the first historical commitment. A cache
+    /// only: consumers must verify it against their own finalized state.
+    pub genesis_branch: Vec<Root>,
     /// A large network has more than a million, so only the half of each is kept that its bytes
     /// don't hold.
     keys: Table<Pubkey, HalfKey>,
@@ -92,6 +95,7 @@ impl KeyBatch {
 impl Shared {
     pub fn new() -> Shared {
         Shared {
+            genesis_branch: Vec::new(),
             keys: Table::new(),
             key_places: Vec::new(),
             places: Table::new(),

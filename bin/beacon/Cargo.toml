@@ -43,6 +43,7 @@ reqresp = { path = "../../crates/reqresp" }
 sidecars = { path = "../../crates/sidecars" }
 slasher = { path = "../../crates/slasher" }
 snappy = { path = "../../crates/snappy" }
+ssz = { path = "../../crates/ssz" }
 store = { path = "../../crates/store" }
 table = { path = "../../crates/table" }
 tls = { workspace = true }

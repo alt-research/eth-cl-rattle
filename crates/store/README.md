@@ -56,6 +56,7 @@ database.save_history(&History { oldest, parent })?;   // older blocks, once the
 ```text
 beacon-db/lock
 beacon-db/genesis.pin
+beacon-db/genesis.proof
 beacon-db/states/000011841536-<block root>.state
 beacon-db/diffs/000011841792-<block root>.diff
 beacon-db/blocks/000011841537-<block root>.block
@@ -71,15 +72,24 @@ beacon-db/packs/00000000000000184906.pack
 beacon-db/column_packs/00000000000000184906.columnpack
 ```
 
-Keep `genesis.pin` when copying a node's folder. [The beacon node](../../bin/beacon/src/genesis.rs)
-writes this small, checksummed copy of the verified genesis block before moving the anchor.
-It binds the copy to the genesis root until the first historical commitment is available,
-then to that commitment. This lets the node answer block queries for slot zero after the
-first pack and state are gone. The pin says nothing about which other slots are available.
+Include `genesis.pin` and, once present, `genesis.proof` when copying a node's folder.
+[The beacon node](../../bin/beacon/src/genesis.rs) saves the unsigned block under its own
+root before moving the anchor. While slot zero is still in the anchor's block roots, that
+entry verifies the block. After the first window the node verifies the root and its SSZ
+branch against the first historical root or block summary. Writing the proof leaves the
+old anchor's copy usable. Neither file says how far back complete history goes.
 
-Older versions ignore the pin. For an older folder without one, the node checks the saved
-chain before using a block, an archived genesis state or the network's genesis file.
-If a gap prevents verification, the node can still restart without serving that block.
+Older versions ignore both files. During migration the node can check the first window
+against the saved summary or follow parents from the anchor. A pre-Capella window may
+need a one-time replay from the genesis state. If the chain cannot be verified, the node
+leaves genesis unavailable and retries as older blocks arrive. If a verified chain lacks
+the proof needed after pruning, the node keeps its block history until it can rebuild the
+proof. Restore the original network genesis state and any missing first-window records
+in that case. A write failure defers pruning until the node can save the files again.
+
+The saved network and genesis time must match an external start. When the folder alone
+supplies an outdated time in `beginning.txt`, the saved state supplies the correct time
+for the clock and the next copy of that file.
 
 A history says how far back the blocks go from before the first state: the oldest block such
 that all after it are there, with their data, and the root of its parent, which is the next

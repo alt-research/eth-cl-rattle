@@ -42,6 +42,7 @@ dependencies = [
  "sidecars",
  "slasher",
  "snappy",
+ "ssz",
  "store",
  "table",
  "tls",

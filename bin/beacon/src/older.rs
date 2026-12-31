@@ -240,6 +240,7 @@ impl Older {
         let Some((link, child_hash)) = oldest else {
             return 0;
         };
+        node.retry_genesis(link.slot);
         self.oldest = link;
         self.child_hash = child_hash;
         let history = History {

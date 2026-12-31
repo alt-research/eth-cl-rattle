@@ -1245,6 +1245,7 @@ impl Backfiller {
             }
         }
         if let Some(link) = oldest {
+            node.retry_genesis(link.slot);
             self.saved = link;
             self.is_whole = true;
         }

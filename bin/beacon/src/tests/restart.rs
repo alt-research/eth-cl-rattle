@@ -98,6 +98,7 @@ fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64, points_later: bo
         let block = data.join(name.path());
         let pin = data.join("genesis.pin");
         let _ = std::fs::remove_file(&pin);
+        let _ = std::fs::remove_file(data.join("genesis.proof"));
         std::fs::remove_file(&block).unwrap();
         let old = open(&settings, network(), Origin::Folder).unwrap();
         assert!(old.database.blocks_between(0, 0).is_empty());
@@ -117,8 +118,24 @@ fn starts_again_after_an_empty_slot(empty: u64, next_fork: u64, points_later: bo
                 .is_none()
         );
         assert!(!block.exists() && !pin.exists());
-        drop(partial);
+        // The backfill completion hook must also recover it without a restart.
         std::fs::rename(hidden, child).unwrap();
+        let restored = store::Name::of_block(store::Kind::Block, 2, first.root);
+        partial.database.learn(&[restored]);
+        partial.retry_genesis(2);
+        assert_eq!(partial.first_block.as_ref().unwrap().root, root);
+        drop(partial);
+        std::fs::remove_file(&block).unwrap();
+        std::fs::remove_file(&pin).unwrap();
+        let _ = std::fs::remove_file(data.join("genesis.proof"));
+        let mut times = network();
+        times.time += 120;
+        let wrong_clock = open(&settings, times, Origin::File(file.to_str().unwrap()));
+        assert!(wrong_clock.err().unwrap().contains("genesis time"));
+        assert!(!block.exists() && !pin.exists());
+        let corrected = open(&settings, times, Origin::Folder).unwrap();
+        assert_eq!(corrected.genesis.time, state.genesis_time);
+        drop(corrected);
 
         // A loose block from another chain appears earlier than the real child.
         let wrong = folder.join("wrong.ssz");
@@ -264,6 +281,7 @@ fn after_retention(archive: Option<u64>) {
     if archive.is_some() {
         // An old archive retains the SSZ state but neither form of the block.
         let _ = std::fs::remove_file(data.join("genesis.pin"));
+        let _ = std::fs::remove_file(data.join("genesis.proof"));
         std::fs::remove_file(block).unwrap();
     } else {
         // Check before replay has a chance to prune a mistakenly restored file.
@@ -403,4 +421,155 @@ fn saved_blocks_are_let_go_once_a_later_one_is_final() {
     assert_eq!(second.store.entries.len(), first.store.entries.len());
     drop(nodes);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_bad_pin_is_repaired_before_pruning() {
+    protect_genesis("torn");
+}
+
+#[test]
+fn a_failed_pin_write_keeps_the_archived_source() {
+    protect_genesis("failed");
+}
+
+#[test]
+fn the_previous_anchor_can_read_a_new_pin() {
+    protect_genesis("interrupted");
+}
+
+#[test]
+fn a_valid_checksum_does_not_prove_a_genesis_root() {
+    protect_genesis("foreign");
+}
+
+fn protect_genesis(case: &str) {
+    use std::fs;
+    use types::Ssz;
+    let mut s = spec(Fork::Altair);
+    if case == "interrupted" {
+        s.slots_per_historical_root = 256;
+    }
+    let folder = std::env::temp_dir().join(format!("pin-{case}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let state = with_real_keys(&s, genesis(&s, 276 * 8 + 1));
+    let file = folder.join("genesis.ssz");
+    fs::write(&file, encode(&s, &state)).unwrap();
+    let data = folder.join("data");
+    let rules = s.at(Fork::Phase0);
+    let settings = Settings {
+        spec: &rules,
+        folder: data.to_str().unwrap(),
+        start: "",
+        engine: None,
+        threads: 1,
+        light: true,
+        ignores_age: true,
+        trusted: None,
+    };
+    let network = || Genesis {
+        time: state.genesis_time,
+        validators_root: state.genesis_validators_root,
+    };
+    let root = follow::last_block(&s, &state);
+    let zero = store::Place { slot: 0, root };
+    let pin = data.join("genesis.pin");
+    let proof = data.join("genesis.proof");
+    let mut node = open_with(
+        &settings,
+        network(),
+        Origin::File(file.to_str().unwrap()),
+        (case == "failed").then_some(64),
+        None,
+    )
+    .unwrap();
+    node.tick();
+    for slot in 1..=280 {
+        if case == "interrupted" && slot == 251 {
+            assert_eq!(node.anchor.slot, 192);
+            assert!(!node.database.index().has_state(&zero));
+            node.points_later = true;
+        }
+        extend(&mut node, slot);
+        if case == "torn" && slot == 100 {
+            assert!(node.database.index().has_state(&zero));
+            fs::write(&pin, [0; 10]).unwrap();
+            fs::write(&proof, [0; 10]).unwrap();
+        }
+        if let Some(start) = node.next_start.take() {
+            assert_eq!(start.place.slot, 256);
+            // Stop after the pin is durable but before saving the state or pointers.
+            let _ = start.records().unwrap();
+            break;
+        }
+    }
+    let head = node.head;
+    let at = node.store.find(&head).unwrap();
+    let key = node
+        .store
+        .state(at)
+        .unwrap()
+        .historical_roots
+        .get(0)
+        .copied()
+        .unwrap();
+    drop(node);
+    fs::remove_file(file).unwrap();
+    if case == "failed" {
+        fs::remove_file(&pin).unwrap();
+        let _ = fs::remove_file(&proof);
+        fs::remove_file(data.join(store::Name::of_block(store::Kind::Block, 0, root).path()))
+            .unwrap();
+        let tmp = data.join("genesis.pin.part");
+        fs::create_dir(&tmp).unwrap();
+        let n = open(&settings, network(), Origin::Folder).unwrap();
+        assert_eq!(n.head, head);
+        assert!(n.database.index().has_state(&zero));
+        drop(n);
+        fs::remove_dir(tmp).unwrap();
+    }
+    if case == "foreign" {
+        let mut other = state.clone();
+        other.eth1_data.block_hash[0] ^= 1;
+        let signed = follow::genesis_block(&s, &other).unwrap();
+        let foreign = signed.message.root(&s);
+        assert_ne!(root, foreign);
+        let mut forged = fs::read(&proof).unwrap();
+        for (name, change_proof) in [
+            (key, false),
+            (foreign, false),
+            (root, false),
+            (foreign, true),
+        ] {
+            if change_proof {
+                forged[..32].copy_from_slice(&foreign);
+                fs::write(&proof, &forged).unwrap();
+            }
+            fs::write(
+                &pin,
+                Record::block(name, encode(&s, &signed)).unwrap().to_bytes(),
+            )
+            .unwrap();
+            let mut n = open(&settings, network(), Origin::Folder).unwrap();
+            assert_eq!(n.head, head);
+            assert!(Rest::new().api(&mut n).find_block(&Id::Genesis).is_none());
+        }
+    } else {
+        for _ in 0..2 {
+            let mut n = open(&settings, network(), Origin::Folder).unwrap();
+            assert_eq!(n.head, head);
+            assert!(!n.database.index().has_state(&zero));
+            assert!(n.database.block(&root).unwrap().is_none());
+            assert_eq!(
+                Rest::new()
+                    .api(&mut n)
+                    .find_block(&Id::Genesis)
+                    .unwrap()
+                    .root,
+                root
+            );
+        }
+    }
+    fs::remove_dir_all(folder).unwrap();
 }

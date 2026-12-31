@@ -31,6 +31,7 @@ rattle_binary(
         "//crates/sidecars",
         "//crates/slasher",
         "//crates/snappy",
+        "//crates/ssz",
         "//crates/store",
         "//crates/store/database",
         "//crates/table",
