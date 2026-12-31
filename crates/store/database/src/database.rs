@@ -107,6 +107,26 @@ impl Database {
         Ok(names.len())
     }
 
+    /// An unfinished genesis migration still needs the initial state and
+    /// first history window, including the first possible successor. Packs
+    /// are indivisible. Other states and sidecars expire on schedule.
+    pub fn prune_around_genesis(&mut self, keep: &Keep, window: u64) -> Result<usize, String> {
+        // Keep the index in step with the files, including payloads and
+        // the rest of the last pack, even while it is being assembled.
+        let through = window / store::PACK_SLOTS;
+        let mut names = self.index.prunable(keep);
+        names.retain(|name| match name.kind {
+            Kind::State => name.slot != 0,
+            Kind::Block | Kind::BlindedBlock | Kind::Envelope | Kind::Blinded => {
+                name.slot / store::PACK_SLOTS > through
+            }
+            Kind::Pack => name.number > through,
+            _ => true,
+        });
+        self.remove(&names)?;
+        Ok(names.len())
+    }
+
     fn remove(&mut self, names: &[Name]) -> Result<(), String> {
         self.folder.perform_all(&removals(names))?;
         self.index.remove_all(names);

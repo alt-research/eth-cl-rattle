@@ -8,7 +8,7 @@ use crate::files::{parse_block, parse_state, read_state};
 use crate::network::Clock;
 use crate::node::{FirstBlock, Settings, log};
 use crate::trusted::check_network;
-use database::{Database, write_whole};
+use database::{Database, sync_folder, write_whole};
 use follow::genesis_block;
 use ssz::merkle::depth_for;
 use ssz::proof::{branch_of, is_valid_branch};
@@ -73,7 +73,9 @@ pub fn protect(folder: &str, s: &Spec, first: &FirstBlock) -> Result<(), String>
         proof.extend_from_slice(first.branch.as_flattened());
         ensure(&format!("{folder}/genesis.proof"), &proof)?;
     }
-    Ok(())
+    // A previous attempt may have renamed the file and then failed to
+    // sync the directory. Matching bytes alone cannot clear that failure.
+    sync_folder(folder)
 }
 
 /// A cache from processing the first window may belong to a losing fork.
@@ -153,12 +155,15 @@ fn ancestor(db: &Database, spec: &Spec, state: &BeaconState) -> Option<Root> {
         if at > slot {
             return None;
         }
-        let bytes = db.block_or_blinded(&root).ok()??;
-        let (found, parent) = store::block_place(&bytes)?;
-        if found != at {
+        // A record checksum covers the supplied key, not the SSZ tree
+        // root. A blinded record lacks the lists needed to derive it.
+        // Such records can still contribute to a verified summary above.
+        let bytes = db.block(&root).ok()??;
+        let (rules, signed) = parse_block(spec, &bytes, "genesis ancestor").ok()?;
+        if signed.message.slot != at || signed.message.root(&rules) != root {
             return None;
         }
-        root = parent;
+        root = signed.message.parent_root;
         slot = at - 1;
     }
     None
@@ -169,7 +174,6 @@ fn from_state(
     anchor: &BeaconState,
     s: &Spec,
     state: &BeaconState,
-    root: Root,
 ) -> Option<FirstBlock> {
     check_network(settings.spec, state).ok()?;
     if state.genesis_time != anchor.genesis_time
@@ -178,9 +182,7 @@ fn from_state(
         return None;
     }
     let signed = genesis_block(s, state).ok()?;
-    if signed.message.root(s) != root {
-        return None;
-    }
+    let root = signed.message.root(s);
     Some(FirstBlock {
         root,
         signed,
@@ -198,7 +200,9 @@ fn from_index(db: &Database, s: &Spec, anchor: &BeaconState, root: Root) -> Opti
     }
     let window = s.slots_per_historical_root;
     let depth = depth_for(window);
-    let places = db.blocks_between(1, window.saturating_sub(1));
+    // Include the successor as a witness for the last slot. The slice
+    // ending at window is exclusive, so the successor itself is never a leaf.
+    let places = db.blocks_between(1, window);
     let mut roots = vec![root; window as usize];
     let mut previous = root;
     let mut next = 1;
@@ -235,9 +239,12 @@ fn replay(db: &Database, s: &Spec, state: &BeaconState, root: Root) -> Option<Ve
     rules.checks_signatures = false;
     let mut previous = root;
     for place in db.blocks_between(1, s.slots_per_historical_root.saturating_sub(1)) {
-        let bytes = db.block_or_blinded(&place.root).ok()??;
-        let (_, signed) = parse_block(s, &bytes, "first history window").ok()?;
-        if signed.message.parent_root != previous {
+        let bytes = db.block(&place.root).ok()??;
+        let (at, signed) = parse_block(s, &bytes, "first history window").ok()?;
+        if signed.message.slot != place.slot
+            || signed.message.parent_root != previous
+            || signed.message.root(&at) != place.root
+        {
             continue;
         }
         let mut step = Step::new(&rules, &mut state, &mut shared);
@@ -285,8 +292,70 @@ fn origin(
             }
         }
     }
-    let root = ancestor(db, s, anchor)?;
-    Some((root, Vec::new()))
+    None
+}
+
+/// Try the archive and the external file independently. Neither a
+/// slot-zero filename nor the validators root alone identifies the block.
+fn initial(
+    settings: &Settings,
+    db: &Database,
+    anchor: &BeaconState,
+    file: Option<&str>,
+    expected: Option<Root>,
+) -> Option<FirstBlock> {
+    let saved = match expected {
+        Some(root) => Some(Name::of_block(Kind::State, 0, root)),
+        None => db
+            .index()
+            .archived_before(0)
+            .filter(|name| name.kind == Kind::State),
+    };
+    let check = |(s, state): (Spec, BeaconState)| {
+        let mut block = from_state(settings, anchor, &s, &state)?;
+        if let Some(root) = expected {
+            return (block.root == root).then_some(block);
+        }
+        // Pre-Capella history commits to both vectors. Verify this batch
+        // independently of every block in later windows.
+        let branch = replay(db, &s, &state, block.root)?;
+        if !proves(&s, anchor, &block.root, &branch) {
+            return None;
+        }
+        block.branch = branch;
+        Some(block)
+    };
+    saved
+        .and_then(|name| db.files().read(&name).ok().flatten())
+        .and_then(|record| {
+            parse_state(
+                settings.spec,
+                &record.content,
+                "saved genesis",
+                settings.threads,
+            )
+            .ok()
+        })
+        .and_then(check)
+        .or_else(|| check(read_state(settings.spec, file?, settings.threads).ok()?))
+}
+
+/// Earlier builds named the record by the first historical commitment.
+/// That key only selects a decoder. Both forms must yield the independently
+/// verified block root.
+fn pinned(folder: &str, s: &Spec, anchor: &BeaconState, root: Root) -> Option<FirstBlock> {
+    let bytes = read_small(&format!("{folder}/genesis.pin"))?;
+    let legacy = anchor.historical_roots.get(0).copied().or_else(|| {
+        anchor
+            .historical_summaries
+            .get(0)
+            .map(|summary| summary.block_summary_root)
+    });
+    let name = Name::of_block(Kind::Block, 0, root);
+    let record = Record::read(&name, bytes.clone())
+        .ok()
+        .or_else(|| Record::read(&Name::of_block(Kind::Block, 0, legacy?), bytes).ok())?;
+    checked(s, &record.content, root)
 }
 
 fn candidate(
@@ -296,61 +365,24 @@ fn candidate(
     file: Option<&str>,
     s: &Spec,
 ) -> Option<FirstBlock> {
-    let (root, branch) = origin(db, s, anchor, settings.folder)?;
-    let name = Name::of_block(Kind::Block, 0, root);
-    let mut block = read_small(&format!("{}/genesis.pin", settings.folder))
-        .and_then(|bytes| Record::read(&name, bytes).ok())
-        .and_then(|record| checked(s, &record.content, root))
-        .or_else(|| {
-            db.files()
-                .read(&name)
-                .ok()
-                .flatten()
-                .and_then(|record| checked(s, &record.content, root))
-        });
-    let mut branch = branch;
-    if branch.is_empty()
-        && anchor.slot > s.slots_per_historical_root
-        && anchor.historical_roots.get(0).is_none()
-    {
-        branch = from_index(db, s, anchor, root).unwrap_or_default();
-    }
-    if block.is_none() || branch.is_empty() && anchor.historical_roots.get(0).is_some() {
-        let name = Name::of_block(Kind::State, 0, root);
-        let initial = db
-            .files()
-            .read(&name)
-            .ok()
-            .flatten()
-            .and_then(|record| {
-                parse_state(
-                    settings.spec,
-                    &record.content,
-                    "saved genesis",
-                    settings.threads,
-                )
-                .ok()
-            })
-            .and_then(|(rules, state)| {
-                from_state(settings, anchor, &rules, &state, root).map(|first| (first, state))
-            })
-            .or_else(|| {
-                let (rules, state) = read_state(settings.spec, file?, settings.threads).ok()?;
-                let first = from_state(settings, anchor, &rules, &state, root)?;
-                Some((first, state))
-            });
-        if let Some((first, state)) = initial {
-            block = Some(first);
-            if branch.is_empty()
-                && anchor.historical_roots.get(0).is_some()
-                && let Some(found) = replay(db, s, &state, root)
-                && proves(s, anchor, &root, &found)
-            {
-                branch = found;
-            }
+    let (root, branch) = if let Some(found) = origin(db, s, anchor, settings.folder) {
+        found
+    } else {
+        if anchor.historical_roots.get(0).is_some()
+            && let Some(first) = initial(settings, db, anchor, file, None)
+        {
+            return Some(first);
         }
-    }
-    let mut first = block?;
+        let root = ancestor(db, s, anchor)?;
+        (root, from_index(db, s, anchor, root).unwrap_or_default())
+    };
+    let mut first = pinned(settings.folder, s, anchor, root)
+        .or_else(|| {
+            let name = Name::of_block(Kind::Block, 0, root);
+            let record = db.files().read(&name).ok()??;
+            checked(s, &record.content, root)
+        })
+        .or_else(|| initial(settings, db, anchor, file, Some(root)))?;
     first.branch = branch;
     prepare(s, &mut first, anchor, &[]);
     Some(first)

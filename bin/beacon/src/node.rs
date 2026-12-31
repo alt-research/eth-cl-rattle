@@ -1691,11 +1691,26 @@ impl Node<'_> {
                 ));
                 return Ok(());
             }
-            self.database.prune(&Keep {
+            let keep = Keep {
                 blocks_from,
                 columns_from: start_of(spec.min_epochs_for_data_column_sidecars_requests),
                 periods_from,
-            })?;
+            };
+            let window = spec.slots_per_historical_root;
+            // A gap is not permission to discard the last migration source.
+            // Keeping blocks alone would still let the index drop state zero.
+            let pending = self
+                .first_block
+                .as_ref()
+                .is_none_or(|first| self.anchor.slot > window && first.branch.is_empty());
+            if pending
+                && (self.database.index().archived_before(0).is_some()
+                    || self.genesis_file.is_some())
+            {
+                self.database.prune_around_genesis(&keep, window)?;
+            } else {
+                self.database.prune(&keep)?;
+            }
         }
         Ok(())
     }

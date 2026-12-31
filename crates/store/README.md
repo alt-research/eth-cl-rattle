@@ -79,13 +79,21 @@ entry verifies the block. After the first window the node verifies the root and 
 branch against the first historical root or block summary. Writing the proof leaves the
 old anchor's copy usable. Neither file says how far back complete history goes.
 
-Older versions ignore both files. During migration the node can check the first window
-against the saved summary or follow parents from the anchor. A pre-Capella window may
-need a one-time replay from the genesis state. If the chain cannot be verified, the node
-leaves genesis unavailable and retries as older blocks arrive. If a verified chain lacks
-the proof needed after pruning, the node keeps its block history until it can rebuild the
-proof. Restore the original network genesis state and any missing first-window records
-in that case. A write failure defers pruning until the node can save the files again.
+Versions predating the pin ignore both files. A pin named by the first historical
+commitment is migrated only after the node has independently verified the block root.
+For a post-Capella first window, the node can check the block index against the saved
+summary. The next window's first block can supply a missing last parent. For a
+pre-Capella window, the node can replay that window from the genesis state even when
+later blocks are missing. If it has to follow parents from the anchor, it checks each
+whole block against its root. A blinded record alone cannot prove a parent link.
+
+If a gap prevents verification, the node leaves genesis unavailable and retries as
+older blocks arrive. During migration it keeps the initial state and the packs through
+the first successor while other expired states and columns can go. When only a verified
+parent chain establishes the root, the node keeps block history until it can rebuild
+the proof. Restore the original network genesis state and missing first-window blocks
+in that case. A failed write or directory sync defers pruning until both the contents
+and the names of the files are confirmed on disk.
 
 The saved network and genesis time must match an external start. When the folder alone
 supplies an outdated time in `beginning.txt`, the saved state supplies the correct time

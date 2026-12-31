@@ -443,10 +443,39 @@ fn a_valid_checksum_does_not_prove_a_genesis_root() {
     protect_genesis("foreign");
 }
 
+#[test]
+fn a_legacy_pin_must_match_the_proved_root() {
+    protect_genesis("legacy");
+}
+
+#[test]
+fn a_missing_first_window_block_keeps_the_replay_source() {
+    protect_genesis("early");
+}
+
+#[test]
+fn a_later_gap_does_not_prevent_first_window_replay() {
+    protect_genesis("late");
+}
+
+#[test]
+fn a_record_name_cannot_authenticate_a_parent_link() {
+    protect_genesis("parent");
+}
+
+#[test]
+fn the_next_window_can_supply_the_last_missing_root() {
+    protect_genesis("boundary");
+}
+
 fn protect_genesis(case: &str) {
     use std::fs;
     use types::Ssz;
-    let mut s = spec(Fork::Altair);
+    let mut s = spec(if case == "boundary" {
+        Fork::Capella
+    } else {
+        Fork::Altair
+    });
     if case == "interrupted" {
         s.slots_per_historical_root = 256;
     }
@@ -480,18 +509,23 @@ fn protect_genesis(case: &str) {
         &settings,
         network(),
         Origin::File(file.to_str().unwrap()),
-        (case == "failed").then_some(64),
+        matches!(
+            case,
+            "failed" | "early" | "late" | "legacy" | "parent" | "boundary"
+        )
+        .then_some(64),
         None,
     )
     .unwrap();
     node.tick();
+    let mut roots = vec![root];
     for slot in 1..=280 {
         if case == "interrupted" && slot == 251 {
             assert_eq!(node.anchor.slot, 192);
             assert!(!node.database.index().has_state(&zero));
             node.points_later = true;
         }
-        extend(&mut node, slot);
+        roots.push(extend(&mut node, slot));
         if case == "torn" && slot == 100 {
             assert!(node.database.index().has_state(&zero));
             fs::write(&pin, [0; 10]).unwrap();
@@ -506,21 +540,119 @@ fn protect_genesis(case: &str) {
     }
     let head = node.head;
     let at = node.store.find(&head).unwrap();
-    let key = node
-        .store
-        .state(at)
-        .unwrap()
+    let end = node.store.state(at).unwrap();
+    let key = end
         .historical_roots
         .get(0)
         .copied()
-        .unwrap();
+        .unwrap_or_else(|| end.historical_summaries.get(0).unwrap().block_summary_root);
+    let block = |slot: u64| {
+        data.join(store::Name::of_block(store::Kind::Block, slot, roots[slot as usize]).path())
+    };
+    let one = block(1);
     drop(node);
     fs::remove_file(file).unwrap();
+    let plain = block(0);
+    let initial = data.join(store::Name::of_block(store::Kind::State, 0, root).path());
+    if matches!(case, "early" | "late" | "boundary") {
+        // Keep only the initial state for pre-Capella replay. The summary
+        // case instead uses the first block of the following window.
+        let missing = block(match case {
+            "early" => 20,
+            "boundary" => s.slots_per_historical_root - 1,
+            _ => 100,
+        });
+        let expected = fs::read(&proof).unwrap();
+        fs::remove_file(&proof).unwrap();
+        if case != "boundary" {
+            fs::remove_file(&pin).unwrap();
+            fs::remove_file(&plain).unwrap();
+        }
+        let hidden = folder.join("gap");
+        fs::rename(&missing, &hidden).unwrap();
+        let n = open(&settings, network(), Origin::Folder).unwrap();
+        assert_eq!(n.head, head);
+        if case == "early" {
+            assert!(n.first_block.is_none());
+            assert!(initial.exists() && one.exists());
+            assert!(!pin.exists() && !proof.exists());
+            assert!(!n.database.index().has_state(&store::Place {
+                slot: 64,
+                root: roots[64]
+            }));
+        } else {
+            assert_eq!(n.first_block.as_ref().unwrap().root, root);
+            assert_eq!(fs::read(&proof).unwrap(), expected);
+            assert!(!initial.exists() && !one.exists());
+        }
+        drop(n);
+        fs::rename(hidden, &missing).unwrap();
+    }
+    if matches!(case, "legacy" | "parent") {
+        fs::remove_file(&initial).unwrap();
+        fs::remove_file(&plain).unwrap();
+        let mut other = state.clone();
+        other.eth1_data.block_hash[0] ^= 1;
+        let foreign = follow::genesis_block(&s, &other).unwrap();
+        let wrong = foreign.message.root(&s);
+        if case == "parent" {
+            fs::remove_file(&proof).unwrap();
+            let name = store::Name::of_block(store::Kind::Block, 1, roots[1]);
+            let bytes = Record::read(&name, fs::read(&one).unwrap())
+                .unwrap()
+                .content;
+            let mut child = types::SignedBeaconBlock::read(&s, &bytes).unwrap();
+            child.message.parent_root = wrong;
+            assert_ne!(child.message.root(&s), roots[1]);
+            fs::write(
+                &one,
+                Record::block(roots[1], encode(&s, &child))
+                    .unwrap()
+                    .to_bytes(),
+            )
+            .unwrap();
+            fs::write(
+                &pin,
+                Record::block(wrong, encode(&s, &foreign))
+                    .unwrap()
+                    .to_bytes(),
+            )
+            .unwrap();
+            let n = open(&settings, network(), Origin::Folder).unwrap();
+            assert_eq!(n.head, head);
+            assert!(n.first_block.is_none());
+            drop(n);
+            fs::remove_dir_all(folder).unwrap();
+            return;
+        }
+        let signed = follow::genesis_block(&s, &state).unwrap();
+        fs::write(
+            &pin,
+            Record::block(key, encode(&s, &foreign)).unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert!(
+            open(&settings, network(), Origin::Folder)
+                .unwrap()
+                .first_block
+                .is_none()
+        );
+        fs::write(
+            &pin,
+            Record::block(key, encode(&s, &signed)).unwrap().to_bytes(),
+        )
+        .unwrap();
+        let n = open(&settings, network(), Origin::Folder).unwrap();
+        assert_eq!(n.first_block.unwrap().root, root);
+        assert_eq!(
+            fs::read(&pin).unwrap(),
+            Record::block(root, encode(&s, &signed)).unwrap().to_bytes()
+        );
+    }
     if case == "failed" {
         fs::remove_file(&pin).unwrap();
         let _ = fs::remove_file(&proof);
-        fs::remove_file(data.join(store::Name::of_block(store::Kind::Block, 0, root).path()))
-            .unwrap();
+        fs::remove_file(&plain).unwrap();
         let tmp = data.join("genesis.pin.part");
         fs::create_dir(&tmp).unwrap();
         let n = open(&settings, network(), Origin::Folder).unwrap();

@@ -11,7 +11,7 @@ mod whole;
 
 pub use database::{Database, Restart};
 pub use folder::{Blind, Files, Folder, Whole};
-pub use whole::{sync_above, write_whole};
+pub use whole::{sync_above, sync_folder, write_whole};
 
 /// `lib.rs` has a stand-in for Cargo's builds.
 mod disk {
